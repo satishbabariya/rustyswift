@@ -369,6 +369,9 @@ impl<'a> Lcx<'a> {
             true,
             sp,
         ));
+        // matching inside `indirect` payloads (`Box<T>`) uses deref patterns (#139)
+        v.push(self.rb.attr_list(self.sess, "feature", &["deref_patterns"], true, sp));
+        v.push(self.rb.attr_list(self.sess, "allow", &["incomplete_features"], true, sp));
         v
     }
 }
