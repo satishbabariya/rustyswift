@@ -1,0 +1,10 @@
+let dog = Dog(name: "Rex")
+let cat = Cat(name: "Tom")
+print(dog.greet())
+print(cat.greet(), cat.lives)
+print(kind(), dogKind(), describeLegs())
+
+let shelter = Shelter()
+shelter.admit(dog.name)
+shelter.admit(cat.name)
+print(shelter.animals)

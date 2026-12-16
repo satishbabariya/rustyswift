@@ -1,0 +1,6 @@
+[package]
+name = "App"
+type = "bin"
+
+[dependencies]
+Geometry = { path = "../Geometry" }

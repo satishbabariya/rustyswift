@@ -51,10 +51,10 @@ counted with `Rc`, like Swift's ARC but without atomics; see [Classes](reference
 
 ### Can I use Rust crates?
 
-The Rust standard library, yes: call Rust methods by their Rust names and name Rust types in type
-positions. Third-party crates and Cargo integration are planned
-([issue #10](https://github.com/satishbabariya/rustyswift/issues/10)). See
-[Rust interop](reference/rust-interop.md).
+Yes. Call the standard library's methods by their Rust names and name Rust types in type
+positions; crates from crates.io come from a Cargo package passed with `--deps`, or named in a
+package's `tswift.toml`. See [Rust interop](reference/rust-interop.md) and
+[Modules, access control and packages](reference/modules.md).
 
 ### Can I use Foundation, SwiftUI or other Apple frameworks?
 

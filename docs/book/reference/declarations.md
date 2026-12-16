@@ -523,8 +523,9 @@ print(ledger)
 ## Attributes and modifiers
 
 - `@derive(Trait, …)` adds Rust derives to a struct or enum: `@derive(Debug, Clone, PartialOrd, Ord)`.
-- `public`, `internal`, `private`, `fileprivate` are accepted. A program is a single module, so
-  they have no effect yet; `private(set)` is accepted and ignored.
+- `public`, `internal` (the default), `fileprivate` and `private` control what other files and
+  other modules see; see [Modules, access control and packages](modules.md#access-control).
+  `private(set)` is accepted and ignored.
 - `final`, `convenience`, `weak` and `unowned` are for classes; see [Classes](classes.md).
   `lazy` is not supported, and `open`, `override` and `required` are errors (classes cannot be
   subclassed).

@@ -1,0 +1,4 @@
+# A library package: `import Geometry` in the packages that depend on it.
+[package]
+name = "Geometry"
+type = "lib"

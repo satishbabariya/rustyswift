@@ -1,0 +1,29 @@
+public enum Shape {
+    case circle(radius: Int)
+    case rectangle(width: Int, height: Int)
+
+    public var area: Int {
+        switch self {
+        case .circle(let r): return 3 * r * r
+        case .rectangle(let w, let h): return w * h
+        }
+    }
+}
+
+public enum GeometryError: Error {
+    case negative(Int)
+}
+
+public func scaled(_ n: Int) throws(GeometryError) -> Int {
+    if n < 0 { throw .negative(n) }
+    return n * scale()
+}
+
+public protocol Measurable {
+    func measure() -> Int
+}
+
+// An extension of a public type, in another file than the type.
+extension Point: Measurable {
+    public func measure() -> Int { distance(to: origin()) }
+}

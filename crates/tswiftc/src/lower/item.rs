@@ -56,7 +56,7 @@ impl<'a> Lcx<'a> {
             if let ItemKind::Extension(x) = &it.kind
                 && let Some(n) = type_head_name(&x.ty)
                 && matches!(x.ty.kind, TypeKind::Path(_))
-                && (self.ix.structs.contains_key(&n) || self.ix.enums.contains_key(&n) || self.ix.protocols.contains_key(&n))
+                && self.ix.is_local_type(&n)
             {
                 ext_by_type.entry(n).or_default().push(it);
             }
@@ -94,7 +94,7 @@ impl<'a> Lcx<'a> {
                 ItemKind::Extension(x) => {
                     let local = type_head_name(&x.ty)
                         .filter(|_| matches!(x.ty.kind, TypeKind::Path(_)))
-                        .is_some_and(|n| self.ix.structs.contains_key(&n) || self.ix.enums.contains_key(&n) || self.ix.protocols.contains_key(&n));
+                        .is_some_and(|n| self.ix.is_local_type(&n));
                     if !local {
                         out.extend(self.foreign_extension(it, x));
                     }
@@ -417,7 +417,7 @@ impl<'a> Lcx<'a> {
                                 },
                             };
                             let id = self.rb.ident(&fname, fsp);
-                            fields.push(self.rb.field_def(Some(id), ty, m.vis == Visibility::Public || public, fsp));
+                            fields.push(self.rb.field_def(Some(id), ty, m.vis == Visibility::Public, fsp));
                         }
                     }
                 }

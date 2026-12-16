@@ -548,7 +548,13 @@ impl Rb {
             is_placeholder: false,
         }
     }
-    pub fn impl_(&self, generics: Generics, trait_path: Option<Path>, self_ty: Box<Ty>, items: ThinVec<Box<AssocItem>>, sp: Span) -> Box<Item> {
+    pub fn impl_(&self, generics: Generics, trait_path: Option<Path>, self_ty: Box<Ty>, mut items: ThinVec<Box<AssocItem>>, sp: Span) -> Box<Item> {
+        // the items of a trait impl have the trait's visibility (`public func` in a conformance)
+        if trait_path.is_some() {
+            for it in items.iter_mut() {
+                it.vis = self.vis(false, it.span);
+            }
+        }
         self.item(
             ItemKind::Impl(Impl {
                 generics,

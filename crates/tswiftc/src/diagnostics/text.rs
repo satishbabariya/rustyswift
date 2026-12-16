@@ -51,6 +51,7 @@ fn rewrite_prose(s: &str) -> String {
         ("you must specify a type for this binding, like `Int32`", "you must specify a type for this binding, like `Int`"),
         ("unsatisfied trait bound", "unsatisfied protocol requirement"),
         ("required by a bound introduced by this call", "required by this call"),
+        ("private field", "inaccessible property"),
         ("this trait has no implementations, consider adding one", "no type conforms to this protocol yet"),
         // class references are `Rc`s (docs/book/reference/classes.md)
         ("the type `Rc` does not implement `Copyable`", "a class reference is not `Copyable`: assigning or passing it moves it"),
@@ -97,6 +98,26 @@ fn rewrite_prose(s: &str) -> String {
         && let Some(ty) = rest.strip_suffix('`')
     {
         return format!("`{ty}` might need to conform to `{proto}`");
+    }
+    // access control: "field `tag` of struct `Point` is private", "function `f` is private"
+    if let Some(rest) = s.strip_prefix("field `")
+        && let Some((field, rest)) = rest.split_once("` of ")
+        && let Some(owner) = rest.strip_suffix(" is private")
+    {
+        let owner = owner.split_once(' ').map_or(owner, |(_, o)| o);
+        return format!("property `{field}` of {owner} is inaccessible due to its protection level");
+    }
+    for kind in ["function", "method", "associated function", "struct", "unit struct", "tuple struct", "enum", "trait", "type alias", "constant", "static"] {
+        if let Some(rest) = s.strip_prefix(&format!("{kind} `"))
+            && let Some(name) = rest.strip_suffix("` is private")
+        {
+            return format!("`{name}` is inaccessible due to its protection level");
+        }
+        if let Some(rest) = s.strip_prefix(&format!("{kind} `"))
+            && let Some(name) = rest.strip_suffix("` exists but is inaccessible")
+        {
+            return format!("`{name}` exists but is inaccessible due to its protection level");
+        }
     }
     // "the trait bound `T: P` is not satisfied"
     if let Some(rest) = s.strip_prefix("the trait bound `")
@@ -680,7 +701,11 @@ fn print_ty(t: &Ty) -> String {
 }
 
 fn print_path(segs: &[String], args: &[Ty]) -> String {
-    let mut segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    // `__file0_shapes::Circle`: a file's module in a multi-file module (`module.rs`)
+    let mut segs: Vec<&str> = segs.iter().map(String::as_str).filter(|s| !is_file_module(s)).collect();
+    if segs.is_empty() {
+        return String::new();
+    }
     // `std::vec::Vec`, `::tswift_rt::prelude::Promote` → last segment
     if segs.len() > 1 && STRIP_ROOTS.contains(&segs[0]) {
         segs = vec![*segs.last().unwrap()];
@@ -728,6 +753,11 @@ fn print_path(segs: &[String], args: &[Ty]) -> String {
         out.push('>');
     }
     out
+}
+
+/// `__file3_main`: the Rust module of one file of a multi-file module.
+fn is_file_module(s: &str) -> bool {
+    s.strip_prefix("__file").and_then(|r| r.split_once('_')).is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Undo the lowering's name mangling and runtime prefixes:
@@ -859,6 +889,10 @@ mod tests {
     fn runtime_paths_and_demangling() {
         code("::tswift_rt::Promote", "Promote");
         code("tswift_rt::prelude::SwiftDescription", "SwiftDescription");
+        code("__file2_shapes::Circle", "Circle");
+        code("crate::__file0_main::Point<i64>", "Point<Int>");
+        assert_eq!(rewrite_message("field `tag` of struct `Point` is private"), "property `tag` of `Point` is inaccessible due to its protection level");
+        assert_eq!(rewrite_message("function `secret` exists but is inaccessible"), "`secret` exists but is inaccessible due to its protection level");
         code("ts_count", "count");
         code("xs.ts_count()", "xs.count()");
         code("ts_removeFirst_1", "removeFirst");

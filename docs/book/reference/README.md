@@ -20,5 +20,6 @@ The reference describes each part of the language precisely, with its Rust meani
 | [Collections](collections.md) | `Array`, `Dictionary`, `Set` |
 | [Numerics](numerics.md) | integer and floating-point types, overflow, conversions |
 | [Printing](printing.md) | `print`, formatting, `CustomStringConvertible` |
+| [Modules, access control and packages](modules.md) | multi-file modules, `public`/`internal`/`private`, libraries, `tswift.toml` packages |
 | [Rust interop](rust-interop.md) | Rust methods and types, derives, what is missing |
 | [Diagnostics guide](diagnostics.md) | the common errors and how to fix them |

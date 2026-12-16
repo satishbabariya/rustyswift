@@ -20,6 +20,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
 mod deps;
+mod package;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The nightly `tswiftc` is built with (from `rust-toolchain.toml`).
@@ -33,15 +34,27 @@ const HELP: &str = "\
 tswift: Swift syntax, Rust semantics
 
 USAGE:
-    tswift run [--release] [crates] <file.tswift> [args...]
+    tswift run [--release] [crates] <file.tswift | dir> [args...]
                                                      compile (cached) and run a program
-    tswift build [--release] [crates] [-o <out>] <file.tswift> [-- <rustc flags>...]
+    tswift build [--release] [crates] [-o <out>] <file.tswift | dir>... [-- <rustc flags>...]
                                                      compile a program to an executable
     tswift test [--release] [crates] [<file-or-dir>...]
                                                      run test programs (default: ./tests)
     tswift setup [--bundle <path-or-url>] [--force]  install the pinned toolchain and the compiler
     tswift --version                                 print the version and the pinned toolchain
     tswift <file.tswift> [args...]                   same as `tswift run`
+
+Several files, or a directory, are compiled together as one module.
+
+In a package (a directory with tswift.toml, or below one; or --package-path <dir>):
+    tswift build [--release]                         build the package and its dependencies
+    tswift run [--release] [args...]                 build, then run the program
+    tswift test [--release]                          build, then run the programs in tests/
+
+    tswift.toml:   [package]       name = \"App\"   type = \"bin\" | \"lib\"
+                   [dependencies]  Geometry = { path = \"../Geometry\" }
+                   [rust]          deps = \"rust-deps\"   (a Cargo package, as --deps)
+    sources in src/, test programs in tests/, output in .build/debug or .build/release
 
 [crates] are Rust crates the program can `import`:
     --deps <Cargo.toml or dir>   build the [dependencies] of a Cargo package with tswift's
@@ -216,13 +229,14 @@ fn is_source(a: &OsStr) -> bool {
     Path::new(a).extension().is_some_and(|e| e == "tswift")
 }
 
-/// Compile `src` to `out`. Diagnostics go straight to our stderr.
-fn compile(inst: &Install, src: &Path, out: &Path, release: bool, extra: &[OsString]) -> Result<bool, String> {
+/// Compile the module made of `srcs` (files or directories) to `out`. Diagnostics go straight
+/// to our stderr.
+fn compile(inst: &Install, srcs: &[PathBuf], out: &Path, release: bool, extra: &[OsString]) -> Result<bool, String> {
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let mut cmd = tswiftc(inst)?;
-    cmd.arg(src).arg("-o").arg(out);
+    cmd.args(srcs).arg("-o").arg(out);
     cmd.arg(if release { "-O" } else { "-g" });
     cmd.args(extra);
     let status = cmd.status().map_err(|e| format!("cannot run {}: {e}", inst.tswiftc.display()))?;
@@ -258,11 +272,21 @@ fn compile_cached(inst: &Install, src: &Path, release: bool, extra: &[OsString])
     extra.hash(&mut h);
     let stem = canon.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
     let out = cache_dir().join(if release { "release" } else { "debug" }).join(format!("{stem}-{:016x}{EXE}", h.finish()));
-    let fresh = match (mtime(&out), mtime(&canon), mtime(&inst.tswiftc)) {
-        (Some(o), Some(s), Some(c)) => o > s && o > c && extern_files(extra).all(|f| mtime(f).is_some_and(|m| o > m)),
-        _ => false,
-    };
-    if fresh || compile(inst, &canon, &out, release, extra)? { Ok(Some(out)) } else { Ok(None) }
+    // a directory is a multi-file module: every file in it counts
+    let mut inputs = vec![];
+    if canon.is_dir() {
+        collect_sources(&canon, &mut inputs)?;
+    } else {
+        inputs.push(canon.clone());
+    }
+    inputs.push(inst.tswiftc.clone());
+    inputs.extend(extern_files(extra).map(Path::to_path_buf));
+    if is_fresh(&out, &inputs) || compile(inst, std::slice::from_ref(&canon), &out, release, extra)? { Ok(Some(out)) } else { Ok(None) }
+}
+
+/// Is `out` newer than every input?
+fn is_fresh(out: &Path, inputs: &[PathBuf]) -> bool {
+    mtime(out).is_some_and(|o| inputs.iter().all(|i| mtime(i).is_some_and(|m| o > m)))
 }
 
 /// The files named by `--extern name=path` flags.
@@ -307,37 +331,88 @@ impl Crates {
     }
 }
 
-/// `tswift run [--release] file.tswift [args...]`: everything after the file goes to the program.
+/// `tswift run [--release] <file.tswift | dir> [args...]`: everything after the program goes to
+/// it. Without a program, in a package (`tswift.toml`): build the package and run it.
 fn run(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "usage: tswift run [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] <file.tswift> [args...]";
+    const USAGE: &str = "usage: tswift run [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [<file.tswift> | <dir>] [args...]";
     let mut release = false;
     let mut crates = Crates::default();
+    let mut package_path = None;
     let mut it = args.iter();
     let mut i = 0;
+    let mut program = None;
     while let Some(a) = it.next() {
-        if is_source(a) {
+        if is_source(a) || Path::new(a).is_dir() {
+            program = Some(i);
             break;
         }
         match a.to_str() {
             Some("--release" | "-O") => release = true,
-            Some("--") => {}
+            Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
+            Some("--") => {
+                i = args.len() - it.len();
+                break;
+            }
             _ if crates.take(a, &mut it).map_err(|e| format!("{e}\n{USAGE}"))? => {}
+            _ if package::find(package_path.as_deref()).is_some() => break, // the package program's arguments
             _ => return Err(format!("unexpected argument `{}`\n{USAGE}", a.to_string_lossy())),
         }
         i = args.len() - it.len();
     }
-    let Some(src) = args.get(i) else {
-        return Err(format!("no `.tswift` file given\n{USAGE}"));
-    };
     let inst = locate()?;
+    let Some(p) = program else {
+        // a package
+        let Some(dir) = package::find(package_path.as_deref()) else {
+            return Err(format!("no `.tswift` file given, and no {} here\n{USAGE}", package::MANIFEST));
+        };
+        let m = package::Manifest::load(&dir)?;
+        if m.kind == package::Kind::Lib {
+            return Err(format!("`{}` is a library package (type = \"lib\"); `tswift run` needs a program", m.name));
+        }
+        let Some(bin) = build_package(&inst, &dir, release, crates)? else {
+            return Ok(ExitCode::from(1));
+        };
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args[i..]);
+        return exec(cmd);
+    };
+    let src = &args[p];
     let extra = crates.resolve(&inst, release)?;
     let Some(bin) = compile_cached(&inst, Path::new(src), release, &extra)? else {
         return Ok(ExitCode::from(1));
     };
     let mut cmd = Command::new(&bin);
-    cmd.arg0(src).args(&args[i + 1..]);
+    cmd.arg0(src).args(&args[p + 1..]);
     exec(cmd)
 }
+
+/// Build a package and its dependencies (`package.rs`). Returns the root package's output, or
+/// `None` if a compilation failed (diagnostics were printed).
+fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates) -> Result<Option<PathBuf>, String> {
+    let root = package::Manifest::load(dir)?;
+    let toolchain = inst.toolchain.clone();
+    let steps = package::plan(&root, release, &mut |c: &Path| deps::flags(c, &toolchain, release))?;
+    let extra = crates.resolve(inst, release)?;
+    let mut last = None;
+    let n = steps.len();
+    for (k, step) in steps.into_iter().enumerate() {
+        let mut flags = step.flags.clone();
+        if k + 1 == n {
+            flags.extend(extra.iter().cloned()); // command-line crates are for the root package
+        }
+        let mut inputs = step.inputs.clone();
+        inputs.push(inst.tswiftc.clone());
+        if !is_fresh(&step.out, &inputs) {
+            eprintln!("   Compiling {} ({})", step.manifest.name, step.manifest.dir.display());
+            if !compile(inst, &[step.manifest.dir.join("src")], &step.out, release, &flags)? {
+                return Ok(None);
+            }
+        }
+        last = Some((step.out, flags, step.manifest));
+    }
+    Ok(last.map(|(out, _, _)| out))
+}
+
 
 trait Arg0 {
     fn arg0(&mut self, a: &OsStr) -> &mut Self;
@@ -365,35 +440,53 @@ fn exec(mut cmd: Command) -> Result<ExitCode, String> {
     Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
 }
 
-/// `tswift build [--release] [-o out] file.tswift [-- rustc flags...]`
+/// `tswift build [--release] [-o out] <file.tswift | dir>... [-- rustc flags...]`; without
+/// sources, in a package: build the package.
 fn build(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "usage: tswift build [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [-o <out>] <file.tswift> [-- <rustc flags>...]";
-    let (mut release, mut out, mut src, mut extra) = (false, None, None, Vec::new());
+    const USAGE: &str = "usage: tswift build [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [-o <out>] [<file.tswift> | <dir>]... [-- <rustc flags>...]";
+    let (mut release, mut out, mut srcs, mut extra) = (false, None, Vec::new(), Vec::new());
     let mut crates = Crates::default();
+    let mut package_path = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--release" | "-O") => release = true,
             Some("-o") => out = Some(PathBuf::from(it.next().ok_or(format!("`-o` needs a value\n{USAGE}"))?)),
+            Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
             Some("--") => {
                 extra.extend(it.by_ref().cloned());
             }
-            _ if is_source(a) && src.is_none() => src = Some(PathBuf::from(a)),
+            _ if is_source(a) || Path::new(a).is_dir() => srcs.push(PathBuf::from(a)),
             _ if crates.take(a, &mut it).map_err(|e| format!("{e}\n{USAGE}"))? => {}
             _ => return Err(format!("unexpected argument `{}`\n{USAGE}", a.to_string_lossy())),
         }
     }
-    let src = src.ok_or(format!("no `.tswift` file given\n{USAGE}"))?;
+    let inst = locate()?;
+    if srcs.is_empty() {
+        let Some(dir) = package::find(package_path.as_deref()) else {
+            return Err(format!("no `.tswift` file given, and no {} here\n{USAGE}", package::MANIFEST));
+        };
+        if out.is_some() || !extra.is_empty() {
+            return Err("`-o` and rustc flags are not supported when building a package".into());
+        }
+        return Ok(match build_package(&inst, &dir, release, crates)? {
+            Some(out) => {
+                eprintln!("    Finished {}", out.display());
+                ExitCode::SUCCESS
+            }
+            None => ExitCode::from(1),
+        });
+    }
     let out = out.unwrap_or_else(|| {
-        let stem = src.file_stem().map(OsStr::to_os_string).unwrap_or_else(|| "main".into());
-        let mut name = stem;
+        let first = srcs[0].canonicalize().unwrap_or_else(|_| srcs[0].clone());
+        let stem = if srcs.len() == 1 && !first.is_dir() { first.file_stem() } else if first.is_dir() { first.file_name() } else { None };
+        let mut name = stem.map(OsStr::to_os_string).unwrap_or_else(|| "main".into());
         name.push(EXE);
         PathBuf::from(name)
     });
-    let inst = locate()?;
     let mut flags = crates.resolve(&inst, release)?;
     flags.extend(extra);
-    Ok(if compile(&inst, &src, &out, release, &flags)? { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    Ok(if compile(&inst, &srcs, &out, release, &flags)? { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 fn collect_sources(p: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -415,22 +508,55 @@ fn collect_sources(p: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     }
 }
 
-/// `tswift test [--release] [paths...]`: compile and run each program; see `HELP`.
+/// `tswift test [--release] [paths...]`: compile and run each program; see `HELP`. In a package
+/// without paths: build the package, then run its `tests/`, which can `import` a library package.
 fn test(args: &[OsString]) -> Result<ExitCode, String> {
     const USAGE: &str = "usage: tswift test [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [<file-or-dir>...]";
     let mut release = false;
     let mut paths = Vec::new();
     let mut crates = Crates::default();
+    let mut package_path = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--release" | "-O") => release = true,
+            Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
             _ if crates.take(a, &mut it).map_err(|e| format!("{e}\n{USAGE}"))? => {}
             Some(s) if s.starts_with('-') => return Err(format!("unexpected argument `{s}`\n{USAGE}")),
             _ => paths.push(PathBuf::from(a)),
         }
     }
-    if paths.is_empty() {
+    let inst = locate()?;
+    let mut extra = vec![];
+    let pkg = if paths.is_empty() { package::find(package_path.as_deref()) } else { None };
+    if let Some(dir) = &pkg {
+        let m = package::Manifest::load(dir)?;
+        let toolchain = inst.toolchain.clone();
+        let steps = package::plan(&m, release, &mut |c: &Path| deps::flags(c, &toolchain, release))?;
+        let Some(out) = build_package(&inst, dir, release, Crates::default())? else {
+            return Ok(ExitCode::from(1));
+        };
+        // the tests see the package's own crates, and the package itself if it is a library
+        let root = steps.last().ok_or("empty build plan")?;
+        let mut w = root.flags.iter();
+        while let Some(f) = w.next() {
+            if f == "--crate-name" || f == "--crate-type" {
+                w.next();
+                continue;
+            }
+            extra.push(f.clone());
+        }
+        if m.kind == package::Kind::Lib {
+            extra.push("--extern".into());
+            extra.push(format!("{}={}", m.name, out.display()).into());
+        }
+        let tests = m.tests();
+        if tests.is_empty() {
+            println!("no tests in {}", dir.join("tests").display());
+            return Ok(ExitCode::SUCCESS);
+        }
+        paths = tests;
+    } else if paths.is_empty() {
         if !Path::new("tests").is_dir() {
             return Err("no test paths given and no `tests` directory here\nusage: tswift test [--release] [<file-or-dir>...]".into());
         }
@@ -440,8 +566,8 @@ fn test(args: &[OsString]) -> Result<ExitCode, String> {
     for p in &paths {
         collect_sources(p, &mut files)?;
     }
-    let inst = locate()?;
-    let extra = crates.resolve(&inst, release)?;
+    extra.extend(crates.resolve(&inst, release)?);
+
     let (mut passed, mut failed) = (0, Vec::new());
     for f in &files {
         let name = f.display().to_string();
@@ -543,7 +669,7 @@ fn setup(args: &[OsString]) -> Result<ExitCode, String> {
     let src = tmp.join("hello.tswift");
     std::fs::write(&src, "let who = \"tswift\"\nprint(\"Hello from \\(who)!\")\n").map_err(|e| e.to_string())?;
     let bin = tmp.join(format!("hello{EXE}"));
-    let ok = compile(&inst, &src, &bin, false, &[])?;
+    let ok = compile(&inst, std::slice::from_ref(&src), &bin, false, &[])?;
     let out = if ok { Command::new(&bin).output().ok() } else { None };
     std::fs::remove_dir_all(&tmp).ok();
     match out {

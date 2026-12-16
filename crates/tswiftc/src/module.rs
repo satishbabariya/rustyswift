@@ -1,0 +1,428 @@
+//! Modules: several `.tswift` files compiled together as one crate, like a Swift module.
+//!
+//! - **Loading.** Every file is loaded into rustc's `SourceMap`, so a diagnostic names the file
+//!   it is in. The tswift AST uses byte offsets; each file is parsed at its own offset from the
+//!   first file's start (`parse_at`), so one [`Rb`] maps every span of every file.
+//! - **One index, one lowering.** The files' items are concatenated into one [`File`]; the
+//!   declaration index and the lowering see the whole module, so every top-level declaration
+//!   is visible in every file (extensions, conformances and top-level `let`s included).
+//! - **Top-level code** is allowed only in `main.tswift` (or in the only file), as in Swift.
+//! - **Access control** (`modularize`, multi-file modules only): each file becomes a private
+//!   Rust module, so `private`/`fileprivate` declarations (Rust-private) are visible in their
+//!   own file only. Every other declaration is `pub(crate)` (Swift's default `internal`) or
+//!   `pub` (`public`), and each file module imports the other files' non-private names.
+//!   The crate root re-exports the `public` names, for libraries.
+//! - **Libraries** (`--crate-type lib`) also get a textual interface, `lib<name>.tswiftmodule`
+//!   next to the `.rlib`: the module's `public` declarations, sliced from the source. An
+//!   `import Name` of a crate passed with `--extern Name=…/libName.rlib` loads that interface
+//!   into the declaration index (`load_interfaces`), so calls get their argument labels, fields
+//!   and `throws` right, while the items themselves come from the crate through `use ::Name::*`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rustc_ast as ast;
+use rustc_session::Session;
+use rustc_span::{BytePos, Span};
+use thin_vec::ThinVec;
+use tswift_syntax::ast::{File, Item, ItemKind, TypeKind, Visibility};
+
+use crate::rb::Rb;
+
+/// One source file of the module (or one loaded interface).
+pub struct Unit {
+    pub path: PathBuf,
+    /// offset of the file's first byte from the module's base (the first file's start)
+    pub lo: u32,
+    pub src: Arc<String>,
+    pub file: File,
+    pub is_main: bool,
+}
+
+impl Unit {
+    pub fn hi(&self) -> u32 {
+        self.lo + self.src.len() as u32
+    }
+    /// The source text of a span of this file.
+    pub fn text(&self, s: tswift_syntax::Span) -> &str {
+        let lo = s.lo.saturating_sub(self.lo) as usize;
+        let hi = s.hi.saturating_sub(self.lo) as usize;
+        self.src.get(lo..hi).unwrap_or("")
+    }
+}
+
+/// The `.tswift` files under `dir`, sorted, skipping hidden directories and `.build`.
+pub fn sources_in(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for e in entries {
+        let hidden = e.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+        if e.is_dir() && !hidden {
+            sources_in(&e, out)?;
+        } else if e.extension().is_some_and(|x| x == "tswift") {
+            out.push(e);
+        }
+    }
+    Ok(())
+}
+
+/// Parse `src` as if it started at byte `lo` of a larger text, so its spans are offsets from the
+/// module's base. The parser reads tokens back out of its source by span, so it gets a text with
+/// `lo` newlines in front.
+pub fn parse_at(src: &str, lo: u32) -> (File, Vec<tswift_syntax::Diagnostic>) {
+    if lo == 0 {
+        return tswift_syntax::parse_file(src);
+    }
+    let mut padded = String::with_capacity(lo as usize + src.len());
+    padded.extend(std::iter::repeat_n('\n', lo as usize));
+    padded.push_str(src);
+    tswift_syntax::parse_file(&padded)
+}
+
+/// Load a file into the source map and parse it at its offset from `base`.
+pub fn load(sess: &Session, path: &Path, base: Option<BytePos>) -> Result<(Unit, BytePos, Vec<tswift_syntax::Diagnostic>), String> {
+    let sf = sess.source_map().load_file(path).map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
+    let src = sf.src.clone().ok_or_else(|| format!("couldn't read {}", path.display()))?;
+    let base = base.unwrap_or(sf.start_pos);
+    let lo = (sf.start_pos - base).0;
+    let (file, diags) = parse_at(&src, lo);
+    Ok((Unit { path: path.to_path_buf(), lo, src, file, is_main: false }, base, diags))
+}
+
+/// Top-level code outside `main.tswift`, or in a library, is an error.
+pub fn check_top_level(units: &[Unit], lib_only: bool, diags: &mut Vec<tswift_syntax::Diagnostic>) {
+    for u in units {
+        let Some(stmt) = u.file.items.iter().find(|i| matches!(i.kind, ItemKind::Stmt(_))) else { continue };
+        if lib_only {
+            diags.push(
+                tswift_syntax::Diagnostic::error(stmt.span, "expressions are not allowed at the top level of a library")
+                    .with_note("a library has no `main.tswift`; move this code into a function"),
+            );
+        } else if !u.is_main {
+            let name = u.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            diags.push(
+                tswift_syntax::Diagnostic::error(stmt.span, "expressions are not allowed at the top level")
+                    .with_note(format!("top-level code is only allowed in `main.tswift`, and `{name}` is another file of the module")),
+            );
+        }
+    }
+}
+
+/// All files' items as one file: the other files first, then `main.tswift`, so top-level
+/// `let`s of other files come before the program's code.
+pub fn combine(units: &[Unit]) -> File {
+    let mut items = vec![];
+    for u in units.iter().filter(|u| !u.is_main).chain(units.iter().filter(|u| u.is_main)) {
+        items.extend(u.file.items.iter().cloned());
+    }
+    let lo = units.iter().map(|u| u.lo).min().unwrap_or(0);
+    let hi = units.iter().map(|u| u.hi()).max().unwrap_or(0);
+    File { items, span: tswift_syntax::Span::new(lo, hi) }
+}
+
+// ─────────────────────────────────────────────────────────────── interfaces
+
+pub const INTERFACE_EXT: &str = "tswiftmodule";
+
+/// The module's interface: its `public` declarations, plus extensions of its public types,
+/// sliced from the source.
+pub fn interface(units: &[Unit], crate_name: &str) -> String {
+    let public_types: HashSet<String> = units
+        .iter()
+        .flat_map(|u| &u.file.items)
+        .filter(|i| i.vis == Visibility::Public)
+        .filter_map(|i| match &i.kind {
+            ItemKind::Struct(s) | ItemKind::Class(s) => Some(s.name.name.clone()),
+            ItemKind::Enum(e) => Some(e.name.name.clone()),
+            ItemKind::Protocol(p) => Some(p.name.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut out = format!("// tswift module interface of `{crate_name}`: its public declarations (generated by tswiftc)\n");
+    for u in units {
+        let name = u.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut wrote = false;
+        for it in &u.file.items {
+            let keep = match &it.kind {
+                ItemKind::Func(_) | ItemKind::Struct(_) | ItemKind::Class(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) | ItemKind::TypeAlias(_) => {
+                    it.vis == Visibility::Public
+                }
+                ItemKind::Extension(x) => crate::index::type_head_name(&x.ty).is_some_and(|n| public_types.contains(&n)) && matches!(x.ty.kind, TypeKind::Path(_)),
+                _ => false,
+            };
+            if keep {
+                if !wrote {
+                    out.push_str(&format!("\n// {name}\n"));
+                    wrote = true;
+                }
+                out.push_str(u.text(it.span));
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Where the interface of the crate being built goes: next to the output file
+/// (`libfoo.rlib` → `libfoo.tswiftmodule`), else `<out-dir>/lib<crate>.tswiftmodule`.
+pub fn interface_path(sess: &Session, crate_name: &str) -> PathBuf {
+    if let Some(rustc_session::config::OutFileName::Real(p)) = &sess.io.output_file {
+        return p.with_extension(INTERFACE_EXT);
+    }
+    let dir = sess.io.output_dir.clone().unwrap_or_default();
+    dir.join(format!("lib{crate_name}.{INTERFACE_EXT}"))
+}
+
+/// The interface file of an `--extern` crate, if it is a tswift library.
+fn find_interface(sess: &Session, name: &str) -> Option<PathBuf> {
+    let entry = sess.opts.externs.get(name)?;
+    let mut cands = vec![];
+    if let rustc_session::config::ExternLocation::ExactPaths(paths) = &entry.location {
+        for p in paths {
+            cands.push(p.original().with_extension(INTERFACE_EXT));
+            cands.push(p.canonicalized().with_extension(INTERFACE_EXT));
+        }
+    }
+    for sp in &sess.opts.search_paths {
+        cands.push(sp.dir.join(format!("lib{name}.{INTERFACE_EXT}")));
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+/// Load the interfaces of the tswift libraries the module imports. Returns their units (to be
+/// indexed, not lowered).
+pub fn load_interfaces(sess: &Session, base: BytePos, module: &File, diags: &mut Vec<tswift_syntax::Diagnostic>) -> Vec<Unit> {
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for it in &module.items {
+        let ItemKind::Import(path) = &it.kind else { continue };
+        let Some(first) = path.first() else { continue };
+        if !seen.insert(first.name.clone()) {
+            continue;
+        }
+        let Some(p) = find_interface(sess, &first.name) else { continue };
+        match load(sess, &p, Some(base)) {
+            Ok((u, _, d)) => {
+                if d.iter().any(|d| d.level == tswift_syntax::diag::Level::Error) {
+                    diags.push(tswift_syntax::Diagnostic::error(first.span, format!("the interface of module `{}` ({}) does not parse", first.name, p.display())));
+                    diags.extend(d);
+                    continue;
+                }
+                out.push(u);
+            }
+            Err(e) => diags.push(tswift_syntax::Diagnostic::error(first.span, e)),
+        }
+    }
+    out
+}
+
+/// The type names an interface declares (so the lowering treats them as another crate's).
+pub fn declared_types(units: &[Unit]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for u in units {
+        for it in &u.file.items {
+            match &it.kind {
+                ItemKind::Struct(s) | ItemKind::Class(s) => out.insert(s.name.name.clone()),
+                ItemKind::Enum(e) => out.insert(e.name.name.clone()),
+                ItemKind::Protocol(p) => out.insert(p.name.name.clone()),
+                ItemKind::TypeAlias(t) => out.insert(t.name.name.clone()),
+                _ => false,
+            };
+        }
+    }
+    out
+}
+
+// ─────────────────────────────────────────────────────────────── access control
+
+/// Spans of the `private`/`fileprivate` declarations (top level and members).
+pub fn private_spans(rb: &Rb, items: &[Item], out: &mut HashSet<(BytePos, BytePos)>) {
+    for it in items {
+        if matches!(it.vis, Visibility::Private | Visibility::FilePrivate) {
+            let sp = rb.sp(it.span);
+            out.insert((sp.lo(), sp.hi()));
+        }
+        match &it.kind {
+            ItemKind::Struct(s) | ItemKind::Class(s) => private_spans(rb, &s.members, out),
+            ItemKind::Enum(e) => private_spans(rb, &e.members, out),
+            ItemKind::Protocol(p) => private_spans(rb, &p.members, out),
+            ItemKind::Extension(x) => private_spans(rb, &x.members, out),
+            _ => {}
+        }
+    }
+}
+
+fn pub_crate(sp: Span) -> ast::Visibility {
+    let path = ast::Path::from_ident(rustc_span::Ident::new(rustc_span::kw::Crate, sp));
+    ast::Visibility {
+        kind: ast::VisibilityKind::Restricted { path: Box::new(path), id: ast::DUMMY_NODE_ID, shorthand: true },
+        span: sp.shrink_to_lo(),
+    }
+}
+
+struct Files {
+    ranges: Vec<(BytePos, BytePos)>,
+    main: usize,
+}
+
+impl Files {
+    fn of(&self, sp: Span) -> usize {
+        if sp.is_dummy() {
+            return self.main;
+        }
+        self.ranges.iter().position(|(lo, hi)| *lo <= sp.lo() && sp.lo() <= *hi).unwrap_or(self.main)
+    }
+}
+
+/// Internal (not private) declarations are `pub(crate)`. `in_file` is the file of the module the
+/// declaration ends up in: a `private` member of an extension in another file is lowered into
+/// the type's `impl`, so it stays visible crate-wide (looser than Swift).
+fn set_vis(vis: &mut ast::Visibility, sp: Span, private: &HashSet<(BytePos, BytePos)>, files: &Files, in_file: usize) {
+    if !matches!(vis.kind, ast::VisibilityKind::Inherited) {
+        return;
+    }
+    if private.contains(&(sp.lo(), sp.hi())) && files.of(sp) == in_file {
+        return;
+    }
+    *vis = pub_crate(sp);
+}
+
+fn fix_item(it: &mut ast::Item, private: &HashSet<(BytePos, BytePos)>, files: &Files, in_file: usize) {
+    let sp = it.span;
+    match &mut it.kind {
+        ast::ItemKind::Fn(_)
+        | ast::ItemKind::Enum(..)
+        | ast::ItemKind::Union(..)
+        | ast::ItemKind::Trait(_)
+        | ast::ItemKind::TyAlias(_)
+        | ast::ItemKind::Const(_)
+        | ast::ItemKind::Static(_) => set_vis(&mut it.vis, sp, private, files, in_file),
+        ast::ItemKind::Struct(_, _, data) => {
+            let fields = match data {
+                ast::VariantData::Struct { fields, .. } | ast::VariantData::Tuple(fields, _) => &mut fields[..],
+                ast::VariantData::Unit(_) => &mut [],
+            };
+            for f in fields {
+                set_vis(&mut f.vis, f.span, private, files, in_file);
+            }
+            set_vis(&mut it.vis, sp, private, files, in_file);
+        }
+        ast::ItemKind::Impl(imp) if imp.of_trait.is_none() => {
+            for a in imp.items.iter_mut() {
+                set_vis(&mut a.vis, a.span, private, files, in_file);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The name an item declares in the type or value namespace, if it can be imported.
+fn declared_name(it: &ast::Item) -> Option<rustc_span::Ident> {
+    match &it.kind {
+        ast::ItemKind::Fn(f) => Some(f.ident),
+        ast::ItemKind::Struct(id, ..) | ast::ItemKind::Enum(id, ..) | ast::ItemKind::Union(id, ..) => Some(*id),
+        ast::ItemKind::Trait(t) => Some(t.ident),
+        ast::ItemKind::TyAlias(t) => Some(t.ident),
+        ast::ItemKind::Const(c) => Some(c.ident),
+        ast::ItemKind::Static(s) => Some(s.ident),
+        _ => None,
+    }
+}
+
+fn mod_name(path: &Path, i: usize) -> String {
+    let stem: String = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file").chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    format!("__file{i}_{stem}")
+}
+
+fn is_prelude_use(it: &ast::Item) -> bool {
+    matches!(&it.kind, ast::ItemKind::Use(t) if matches!(t.kind, ast::UseTreeKind::Glob(_))
+        && t.prefix.segments.iter().any(|s| s.ident.name.as_str() == "tswift_rt"))
+}
+
+/// Split a lowered multi-file crate into one Rust module per file (see the module docs).
+pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(BytePos, BytePos)>, krate: &mut ast::Crate) {
+    let files = Files { ranges: units.iter().map(|u| (rb.base + BytePos(u.lo), rb.base + BytePos(u.hi()))).collect(), main: units.iter().position(|u| u.is_main).unwrap_or(0) };
+    let names: Vec<String> = units.iter().enumerate().map(|(i, u)| mod_name(&u.path, i)).collect();
+    let mut per_file: Vec<ThinVec<Box<ast::Item>>> = units.iter().map(|_| ThinVec::new()).collect();
+    let mut prelude: Option<Box<ast::Item>> = None;
+    for mut it in std::mem::take(&mut krate.items) {
+        if is_prelude_use(&it) && prelude.is_none() {
+            prelude = Some(it);
+            continue;
+        }
+        // the program's `main` (its body can start with another file's top-level `let`s)
+        let is_main = matches!(&it.kind, ast::ItemKind::Fn(fun) if fun.ident.name.as_str() == "main");
+        let f = if is_main { files.main } else { files.of(it.span) };
+        fix_item(&mut it, private, &files, f);
+        per_file[f].push(it);
+    }
+
+    // names each file exports to the others; a name declared in two files is a redeclaration
+    let mut exported: Vec<Vec<rustc_span::Ident>> = vec![vec![]; units.len()];
+    let mut public: Vec<Vec<rustc_span::Ident>> = vec![vec![]; units.len()];
+    let mut first: HashMap<rustc_span::Symbol, (usize, Span)> = HashMap::new();
+    for (f, items) in per_file.iter().enumerate() {
+        for it in items {
+            let Some(id) = declared_name(it) else { continue };
+            if matches!(it.vis.kind, ast::VisibilityKind::Inherited) {
+                continue;
+            }
+            if let Some((g, prev)) = first.get(&id.name) {
+                if *g != f {
+                    sess.dcx()
+                        .struct_span_err(it.span, format!("invalid redeclaration of `{}`", id.name))
+                        .with_span_label(*prev, format!("`{}` previously declared here", id.name))
+                        .emit();
+                }
+                continue;
+            }
+            first.insert(id.name, (f, it.span));
+            exported[f].push(id);
+            if matches!(it.vis.kind, ast::VisibilityKind::Public) {
+                public[f].push(id);
+            }
+        }
+    }
+
+    // every name each file declares itself (a private one too): not imported from elsewhere
+    let own: Vec<HashSet<rustc_span::Symbol>> = per_file.iter().map(|items| items.iter().filter_map(|it| declared_name(it)).map(|id| id.name).collect()).collect();
+    let allow = |sp: Span| rb.attr_list(sess, "allow", &["unused_imports", "private_interfaces", "private_bounds"], false, sp);
+    let mut root: ThinVec<Box<ast::Item>> = ThinVec::new();
+    for (f, items) in per_file.into_iter().enumerate() {
+        let sp = files.ranges.get(f).map(|(lo, hi)| Span::new(*lo, *hi, rustc_span::SyntaxContext::root(), None)).unwrap_or(krate.spans.inner_span);
+        let at = sp.shrink_to_lo();
+        let mut body: ThinVec<Box<ast::Item>> = ThinVec::new();
+        if let Some(p) = &prelude {
+            body.push(p.clone());
+        }
+        for (g, ids) in exported.iter().enumerate() {
+            if g == f {
+                continue;
+            }
+            for id in ids {
+                if own[f].contains(&id.name) {
+                    continue;
+                }
+                let path = rb.path(&["crate", &names[g], id.name.as_str()], at);
+                body.push(rb.use_simple(path, at));
+            }
+        }
+        let has_main = items.iter().any(|it| matches!(&it.kind, ast::ItemKind::Fn(fun) if fun.ident.name.as_str() == "main"));
+        body.extend(items);
+        let mod_id = rb.ident(&names[f], at);
+        let spans = ast::ModSpans { inner_span: sp, inject_use_span: at };
+        let mut m = rb.item(ast::ItemKind::Mod(ast::Safety::Default, mod_id, ast::ModKind::Loaded(body, ast::Inline::Yes, spans)), ast::AttrVec::new(), false, sp);
+        m.attrs.push(allow(at));
+        root.push(m);
+        if has_main && f == files.main {
+            root.push(rb.use_simple(rb.path(&["crate", &names[f], "main"], at), at));
+        }
+        for id in &public[f] {
+            let mut u = rb.use_simple(rb.path(&["crate", &names[f], id.name.as_str()], id.span), id.span);
+            u.vis = rb.vis(true, id.span);
+            root.push(u);
+        }
+    }
+    krate.items = root;
+}

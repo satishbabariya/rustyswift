@@ -1,0 +1,5 @@
+[package]
+name = "BadApp"
+
+[dependencies]
+Geometry = { path = "../Geometry" }
