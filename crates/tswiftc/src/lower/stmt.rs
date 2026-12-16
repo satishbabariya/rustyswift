@@ -526,6 +526,10 @@ impl<'a> Lcx<'a> {
         {
             self.err(p.span, "a `do` that catches with `as`/`is` can only also mix in error patterns of a named error type; write `catch E.case`");
         }
+        // only catch-all clauses, and every `try` in the body calls a `throws(E)` function with
+        // the same `E`: the `do` throws `E`, and `error` is an `E` (#131)
+        let body_err = if !casts && !typed && catches.iter().all(|c| c.patterns.iter().all(is_catch_all)) { self.do_body_error_type(body) } else { None };
+        let typed = typed || body_err.is_some();
         let dl = self.gensym("do").trim_start_matches('_').to_string();
         self.fcx().do_labels.push((dl.clone(), typed));
         let mut stmts = ThinVec::new();
@@ -572,7 +576,7 @@ impl<'a> Lcx<'a> {
         };
         let mut arms = thin_vec![ok_arm];
         // `catch E.bad(let n)`: match the error as an `E`, typed or untyped (#37)
-        if let Some(groups) = mixed_groups.or_else(|| if typed { self.catch_error_types(catches) } else { None }) {
+        if let Some(groups) = mixed_groups.or_else(|| if typed && body_err.is_none() { self.catch_error_types(catches) } else { None }) {
             let e = self.gensym("err");
             let chain = self.catch_chain(&e, catches, &groups, 0, sp);
             arms.push(self.rb.arm(self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident(&e, false, sp)], sp), None, chain, sp));
@@ -588,6 +592,9 @@ impl<'a> Lcx<'a> {
                     has_catch_all = true;
                 }
                 self.fcx().locals.insert("error".into());
+                if let Some(t) = &body_err {
+                    self.bind_var("error", Some(t.clone()));
+                }
                 let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident("error", false, csp)], csp);
                 let guard = c.where_clause.as_ref().map(|w| self.expr(w));
                 let mut b = self.block(&c.body);
@@ -625,6 +632,9 @@ impl<'a> Lcx<'a> {
                             has_catch_all = true;
                         }
                         let rp = self.pat_refutable(p, None, None);
+                        if let Some(t) = &body_err {
+                            self.bind_pattern(p, Some(t));
+                        }
                         let pg = self.take_pat_guard(csp);
                         (rp, pg, self.rebind_stmts(p, false).into_iter().collect())
                     }
@@ -683,6 +693,69 @@ impl<'a> Lcx<'a> {
 }
 
 impl<'a> Lcx<'a> {
+    /// The one error type a `do` body throws (#131): every plain `try` in it calls a crate
+    /// function or method declared `throws(E)`, all with the same `E`, and the body has no
+    /// `throw` statement. `None` when any of that is unknown.
+    fn do_body_error_type(&self, body: &Block) -> Option<Type> {
+        if body.stmts.iter().any(stmt_throws) {
+            return None;
+        }
+        let mut found: Option<Type> = None;
+        let mut ok = true;
+        let name = |t: &Type| match &t.kind {
+            TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() => Some(segs[0].name.name.clone()),
+            _ => None,
+        };
+        super::class::walk_block(body, &mut |e| {
+            let ExprKind::Try(TryKind::Plain, inner) = &e.kind else { return true };
+            // `try` covers its whole operand (`try parse(s) + 1`): every throwing call in it
+            let mut any = false;
+            super::class::walk_expr(inner, &mut |x| {
+                let ExprKind::Call(c, args) = &x.kind else { return true };
+                match self.callee_throws(c, args) {
+                    Ok(None) => true,
+                    Ok(Some(t)) if name(&t).is_some() && found.as_ref().is_none_or(|f| name(f) == name(&t)) => {
+                        found = Some(t);
+                        any = true;
+                        true
+                    }
+                    _ => {
+                        ok = false;
+                        false
+                    }
+                }
+            });
+            ok = ok && any;
+            ok
+        });
+        if ok { found } else { None }
+    }
+
+    /// What the crate function or method a call resolves to throws: `Ok(None)` for nothing,
+    /// `Ok(Some(E))` for `throws(E)`, `Err(())` for untyped `throws`, `rethrows` or an unknown callee.
+    fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
+        let fs: Vec<crate::index::FuncInfo> = match &callee.kind {
+            ExprKind::Ident(id, _) => {
+                let free: Vec<crate::index::FuncInfo> = self.ix.candidates(&id.name, false).into_iter().cloned().collect();
+                if free.is_empty() { self.ix.candidates(&id.name, true).into_iter().cloned().collect() } else { free }
+            }
+            ExprKind::Member(base, name) => match self.type_of(base).map(|t| self.recv_of(&t)) {
+                Some(super::tyenv::Recv::Crate(n)) => self.method_on(&n, &name.name, args).into_iter().collect(),
+                _ => self.ix.candidates(&name.name, true).into_iter().cloned().collect(),
+            },
+            _ => vec![],
+        };
+        let Some(first) = fs.first() else {
+            // a type's initializer or a standard-library call: does not throw unless unknown
+            return if matches!(&callee.kind, ExprKind::Ident(id, _) if id.name.chars().next().is_some_and(char::is_uppercase)) || matches!(callee.kind, ExprKind::Member(..)) { Ok(None) } else { Err(()) };
+        };
+        let key = |f: &crate::index::FuncInfo| (f.throws, f.rethrows, f.throws_ty.as_ref().map(|t| format!("{:?}", t.kind)));
+        if fs.iter().any(|f| key(f) != key(first)) || first.rethrows || first.throws && first.throws_ty.is_none() {
+            return Err(());
+        }
+        Ok(first.throws_ty.clone())
+    }
+
     /// The error type each catch clause matches: `None` for a catch-all clause, `Some(E)` for
     /// `catch E.case(…)` / `catch .case(…)`. `None` overall when a pattern's type is unknown.
     fn catch_error_types(&self, catches: &[CatchClause]) -> Option<Vec<Option<String>>> {
@@ -859,3 +932,35 @@ fn is_catch_all(p: &Pattern) -> bool {
 }
 
 
+
+/// Does a statement (outside closures) contain a `throw`?
+fn stmt_throws(s: &Stmt) -> bool {
+    let block = |b: &Block| b.stmts.iter().any(stmt_throws);
+    match &s.kind {
+        StmtKind::Throw(_) => true,
+        StmtKind::Item(it) => matches!(&it.kind, ItemKind::Stmt(s) if stmt_throws(s)),
+        StmtKind::Guard { else_block, .. } => block(else_block),
+        StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::For { body, .. } | StmtKind::Defer(body) => block(body),
+        StmtKind::Do { body, catches } => block(body) || catches.iter().any(|c| block(&c.body)),
+        StmtKind::Labeled(_, s) => stmt_throws(s),
+        StmtKind::Expr(e) => expr_throws(e),
+        _ => false,
+    }
+}
+
+/// Does an `if`/`switch` used as a statement contain a `throw`?
+fn expr_throws(e: &Expr) -> bool {
+    let block = |b: &Block| b.stmts.iter().any(stmt_throws);
+    match &e.kind {
+        ExprKind::If(i) => {
+            block(&i.then_block)
+                || match &i.else_branch {
+                    Some(ElseBranch::If(e)) => expr_throws(e),
+                    Some(ElseBranch::Block(b)) => block(b),
+                    None => false,
+                }
+        }
+        ExprKind::Switch(sw) => sw.cases.iter().any(|c| c.body.iter().any(stmt_throws)),
+        _ => false,
+    }
+}

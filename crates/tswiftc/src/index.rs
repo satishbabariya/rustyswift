@@ -47,6 +47,8 @@ pub struct FuncInfo {
     pub mutating: bool,
     /// `rethrows`: a call without `try` is unwrapped (its closure arguments do not throw)
     pub rethrows: bool,
+    /// `throws(E)`: the thrown error type (#131)
+    pub throws_ty: Option<Type>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -261,6 +263,7 @@ impl Index {
             generics: vec![],
             mutating: false,
             rethrows: effects.rethrows,
+            throws_ty: effects.throws.clone().flatten().map(|t| *t),
         }
     }
 
