@@ -24,6 +24,7 @@
   - [Modules, access control and packages](reference/modules.md)
   - [Rust interop](reference/rust-interop.md)
   - [Diagnostics guide](reference/diagnostics.md)
+  - [Standard library coverage](reference/stdlib-coverage.md)
 - [Editor setup](editors.md)
 - [Differences from Swift](differences-from-swift.md)
 - [FAQ](faq.md)

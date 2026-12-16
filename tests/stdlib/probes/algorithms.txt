@@ -1,0 +1,290 @@
+# Sequence, Collection, BidirectionalCollection, RangeReplaceableCollection, MutableCollection,
+# global functions
+
+=== Sequence | zip(_:_:)
+for (a, b) in zip([1, 2, 3], ["a", "b"]) {
+    print(a, b)
+}
+---
+1 a
+2 b
+
+=== Sequence | Array(zip(_:_:))
+print(Array(zip([1, 2], [3, 4])).map { $0 + $1 })
+---
+[4, 6]
+
+=== Sequence | enumerated() map
+print(["a", "b"].enumerated().map { "\($0.offset):\($0.element)" })
+---
+["0:a", "1:b"]
+
+=== Sequence | sequence(first:next:)
+print(Array(sequence(first: 1, next: { $0 < 8 ? $0 * 2 : nil })))
+---
+[1, 2, 4, 8]
+
+=== Sequence | repeatElement(_:count:)
+print(Array(repeatElement("x", count: 3)))
+---
+["x", "x", "x"]
+
+=== Sequence | makeIterator(), next()
+var it = [1, 2].makeIterator()
+print(it.next()!, it.next()!, it.next() == nil)
+---
+1 2 true
+
+=== Sequence | lexicographicallyPrecedes(_:)
+print([1, 2].lexicographicallyPrecedes([1, 3]))
+---
+true
+
+=== Sequence | min(), max() with a custom Comparable
+struct V: Comparable {
+    let n: Int
+    static func < (a: V, b: V) -> Bool { a.n < b.n }
+}
+print([V(n: 3), V(n: 1)].min()!.n)
+---
+1
+
+=== Sequence | split(maxSplits:whereSeparator:)
+print([1, 0, 2, 0, 3].split(maxSplits: 1, whereSeparator: { $0 == 0 }))
+---
+[[1], [2, 0, 3]]
+
+=== Sequence | flatMap with optionals (compactMap)
+print(["1", "a"].compactMap(Int.init))
+---
+[1]
+
+=== Sequence | map with a function reference
+func double(_ x: Int) -> Int { x * 2 }
+print([1, 2].map(double))
+---
+[2, 4]
+
+=== Sequence | sorted() of tuples by key
+let pairs = [(2, "b"), (1, "a")]
+print(pairs.sorted(by: { $0.0 < $1.0 }).map { $0.1 })
+---
+["a", "b"]
+
+=== Sequence | reduce into a string
+print([1, 2, 3].reduce("") { $0 + String($1) })
+---
+123
+
+=== Sequence | shuffled(using:) with a seeded generator
+struct Lcg: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+}
+var g = Lcg(state: 42)
+print([1, 2, 3, 4].shuffled(using: &g).sorted())
+---
+[1, 2, 3, 4]
+
+=== Sequence | Int.random(in:using:)
+struct Lcg: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+}
+var g = Lcg(state: 7)
+let x = Int.random(in: 1...6, using: &g)
+print((1...6).contains(x))
+---
+true
+
+=== Sequence | contains(_:) on a lazy filter
+print([1, 2, 3].lazy.filter { $0 > 1 }.contains(3))
+---
+true
+
+=== Sequence | first on a lazy map
+print([1, 2, 3].lazy.map { $0 * 3 }.first!)
+---
+3
+
+=== Collection | isEmpty, count, first
+let c = [5, 6]
+print(c.isEmpty, c.count, c.first!)
+---
+false 2 5
+
+=== Collection | index(after:), index(_:offsetBy:)
+let a = [5, 6, 7]
+print(a[a.index(after: 0)], a[a.index(0, offsetBy: 2)])
+---
+6 7
+
+=== Collection | prefix(upTo:), suffix(from:), prefix(through:)
+let a = [1, 2, 3, 4]
+print(a.prefix(upTo: 2), a.suffix(from: 2), a.prefix(through: 1))
+---
+[1, 2] [3, 4] [1, 2]
+
+=== Collection | distance(from:to:)
+let a = [1, 2, 3]
+print(a.distance(from: 0, to: 3))
+---
+3
+
+=== Collection | firstIndex(of:) on strings
+print(["a", "b"].firstIndex(of: "b")!)
+---
+1
+
+=== Collection | randomElement() on a range
+print((1...3).contains((1...3).randomElement()!))
+---
+true
+
+=== Collection | generic function over Collection
+func middle<C: Collection>(_ c: C) -> C.Element? {
+    guard !c.isEmpty else { return nil }
+    return c[c.index(c.startIndex, offsetBy: c.count / 2)]
+}
+print(middle([1, 2, 3])!)
+---
+2
+
+=== Collection | generic function over Sequence
+func total<S: Sequence>(_ s: S) -> Int where S.Element == Int {
+    var t = 0
+    for x in s { t += x }
+    return t
+}
+print(total([1, 2]), total(1...3))
+---
+3 6
+
+=== BidirectionalCollection | last, index(before:)
+let a = [1, 2, 3]
+print(a.last!, a[a.index(before: a.endIndex)])
+---
+3 3
+
+=== BidirectionalCollection | lastIndex(of:)
+print([1, 2, 1].lastIndex(of: 1)!)
+---
+2
+
+=== BidirectionalCollection | reversed() of a string array
+print(Array(["a", "b"].reversed()))
+---
+["b", "a"]
+
+=== BidirectionalCollection | suffix(_:), dropLast()
+let a = [1, 2, 3]
+print(a.suffix(1), a.dropLast())
+---
+[3] [1, 2]
+
+=== RangeReplaceableCollection | init(repeating:count:) for String
+print(String(repeating: "-", count: 3))
+---
+---
+
+=== RangeReplaceableCollection | removeAll(keepingCapacity:)
+var a = [1, 2]
+a.removeAll(keepingCapacity: true)
+print(a.count)
+---
+0
+
+=== RangeReplaceableCollection | append(contentsOf:) a range
+var a = [1]
+a.append(contentsOf: 2...4)
+print(a)
+---
+[1, 2, 3, 4]
+
+=== RangeReplaceableCollection | + with a range
+print([0] + (1...2))
+---
+[0, 1, 2]
+
+=== MutableCollection | subscript range assignment
+var a = [1, 2, 3, 4]
+a[1...2] = [8, 9]
+print(a)
+---
+[1, 8, 9, 4]
+
+=== MutableCollection | shuffle()
+var a = [1, 2, 3]
+a.shuffle()
+print(a.sorted())
+---
+[1, 2, 3]
+
+=== MutableCollection | sort() of strings in place
+var a = ["b", "a"]
+a.sort()
+print(a)
+---
+["a", "b"]
+
+=== MutableCollection | mutate through indices
+var a = [1, 2, 3]
+for i in a.indices {
+    a[i] *= 2
+}
+print(a)
+---
+[2, 4, 6]
+
+=== Global functions | print(_:separator:terminator:)
+print("a", "b", separator: "-", terminator: "!\n")
+print(1, 2, separator: "")
+---
+a-b!
+12
+
+=== Global functions | swap(_:_:)
+var a = 1
+var b = 2
+swap(&a, &b)
+print(a, b)
+---
+2 1
+
+=== Global functions | type(of:)
+print(type(of: 1), type(of: "a"), type(of: [1.5]))
+---
+Int String Array<Double>
+
+=== Global functions | precondition passes
+precondition(1 < 2, "ok")
+print("fine")
+---
+fine
+
+=== Global functions | assert passes
+assert(true)
+print("fine")
+---
+fine
+
+=== Global functions | debugPrint
+debugPrint("a", 1)
+---
+"a" 1
+
+=== Global functions | max of three, min of strings
+print(max(1, 7, 3), min("b", "a"))
+---
+7 a
+
+=== Global functions | abs of Double and Int
+print(abs(-3), abs(-1.5))
+---
+3 1.5

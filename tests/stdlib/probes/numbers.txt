@@ -1,0 +1,322 @@
+# Int, fixed-width integers, Double, Float, Bool
+
+=== Int | arithmetic
+print(7 + 2, 7 - 2, 7 * 2, 7 / 2, 7 % 2, -7 / 2, -7 % 3)
+---
+9 5 14 3 1 -3 -1
+
+=== Int | max, min
+print(Int.max, Int.min)
+---
+9223372036854775807 -9223372036854775808
+
+=== Int | abs(_:), magnitude
+print(abs(-3), (-3).magnitude)
+---
+3 3
+
+=== Int | signum()
+print((-5).signum(), 0.signum(), 9.signum())
+---
+-1 0 1
+
+=== Int | isMultiple(of:)
+print(12.isMultiple(of: 4), 12.isMultiple(of: 5))
+---
+true false
+
+=== Int | quotientAndRemainder(dividingBy:)
+let r = 17.quotientAndRemainder(dividingBy: 5)
+print(r.quotient, r.remainder)
+---
+3 2
+
+=== Int | init(_:) from Double truncates
+print(Int(3.9), Int(-3.9))
+---
+3 -3
+
+=== Int | init(exactly:)
+print(Int(exactly: 3.0)!, Int(exactly: 3.5) == nil)
+---
+3 true
+
+=== Int | init(_:radix:)
+print(Int("ff", radix: 16)!, Int("101", radix: 2)!)
+---
+255 5
+
+=== Int | String(_:radix:)
+print(String(255, radix: 16), String(5, radix: 2))
+---
+ff 101
+
+=== Int | overflow operators
+print(Int.max &+ 1 == Int.min, 2 &* 3)
+---
+true 6
+
+=== Int | addingReportingOverflow(_:)
+let r = Int.max.addingReportingOverflow(1)
+print(r.overflow, 1.addingReportingOverflow(2).partialValue)
+---
+true 3
+
+=== Int | bitwise operators
+print(5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 4, -16 >> 2)
+---
+1 7 6 -6 16 -4
+
+=== Int | nonzeroBitCount, trailingZeroBitCount
+print(12.nonzeroBitCount, 8.trailingZeroBitCount)
+---
+2 3
+
+=== Int | leadingZeroBitCount
+print(Int8(1).leadingZeroBitCount, 1.leadingZeroBitCount)
+---
+7 63
+
+=== Int | bitWidth
+print(Int.bitWidth, Int8.bitWidth)
+---
+64 8
+
+=== Int | advanced(by:), distance(to:)
+print(5.advanced(by: 3), 2.distance(to: 7))
+---
+8 5
+
+=== Int | min(_:_:), max(_:_:)
+print(min(3, 9), max(3, 9), min(4, 2, 8), max(1, 5, 3))
+---
+3 9 2 5
+
+=== Int | random(in:)
+let x = Int.random(in: 1...6)
+print((1...6).contains(x))
+---
+true
+
+=== Int | description
+print(42.description, (-1).description)
+---
+42 -1
+
+=== Int | compound assignment
+var x = 10
+x += 5
+x -= 3
+x *= 2
+x /= 4
+x %= 4
+print(x)
+---
+2
+
+=== Int | Hashable and Comparable
+print([3, 1, 2].max()!, Set([1, 1]).count)
+---
+3 1
+
+=== Fixed-width integers | Int8, UInt8 bounds
+print(Int8.max, Int8.min, UInt8.max)
+---
+127 -128 255
+
+=== Fixed-width integers | Int16, Int32, Int64
+print(Int16.min, Int32.max, Int64.max)
+---
+-32768 2147483647 9223372036854775807
+
+=== Fixed-width integers | UInt, UInt32, UInt64
+let a: UInt = 5
+let b: UInt32 = 7
+let c: UInt64 = 10
+print(a * 2, b + 1, c * 2)
+---
+10 8 20
+
+=== Fixed-width integers | conversions
+let a: Int32 = 5
+let b = Int(a) + 1
+let c = UInt8(200)
+print(b, Int(c) + 100)
+---
+6 300
+
+=== Fixed-width integers | init(truncatingIfNeeded:)
+print(Int8(truncatingIfNeeded: 300), UInt8(truncatingIfNeeded: -1))
+---
+44 255
+
+=== Fixed-width integers | init(clamping:)
+print(UInt8(clamping: 300), Int8(clamping: -500))
+---
+255 -128
+
+=== Fixed-width integers | init(exactly:)
+print(UInt8(exactly: 300) == nil, UInt8(exactly: 200)!)
+---
+true 200
+
+=== Fixed-width integers | UInt8 arithmetic wraps with &+
+let x: UInt8 = 255
+print(x &+ 1)
+---
+0
+
+=== Fixed-width integers | magnitude of Int8.min
+print(Int8.min.magnitude)
+---
+128
+
+=== Double | literals print
+print(1.0, 2.5, 100.0, 1e20, 1.5e-7)
+---
+1.0 2.5 100.0 1e+20 1.5e-07
+
+=== Double | arithmetic
+print(0.1 + 0.2, 7.0 / 2, 1 / 3.0)
+---
+0.30000000000000004 3.5 0.3333333333333333
+
+=== Double | rounded()
+print(2.5.rounded(), (-2.5).rounded(), 2.4.rounded())
+---
+3.0 -3.0 2.0
+
+=== Double | rounded(_:)
+print(2.5.rounded(.toNearestOrEven), 2.7.rounded(.down), 2.1.rounded(.up), (-2.7).rounded(.towardZero))
+---
+2.0 2.0 3.0 -2.0
+
+=== Double | squareRoot()
+print(9.0.squareRoot(), 2.0.squareRoot())
+---
+3.0 1.4142135623730951
+
+=== Double | truncatingRemainder(dividingBy:)
+print(7.5.truncatingRemainder(dividingBy: 2))
+---
+1.5
+
+=== Double | pi
+print(Double.pi)
+---
+3.141592653589793
+
+=== Double | infinity, nan
+print(Double.infinity, -Double.infinity, Double.nan.isNaN, (0.0 / 0.0).isNaN)
+---
+inf -inf true true
+
+=== Double | isFinite, isInfinite, isZero
+print(1.0.isFinite, Double.infinity.isInfinite, 0.0.isZero)
+---
+true true true
+
+=== Double | init(_:) from Int
+let n = 7
+print(Double(n) / 2)
+---
+3.5
+
+=== Double | abs(_:), magnitude
+print(abs(-2.5), (-2.5).magnitude)
+---
+2.5 2.5
+
+=== Double | greatestFiniteMagnitude, leastNonzeroMagnitude
+print(Double.greatestFiniteMagnitude, Double.leastNonzeroMagnitude)
+---
+1.7976931348623157e+308 5e-324
+
+=== Double | sign
+print((-1.0).sign == .minus, 1.0.sign == .plus)
+---
+true true
+
+=== Double | min(_:_:), max(_:_:)
+print(min(1.5, 2.5), max(1.5, 2.5))
+---
+1.5 2.5
+
+=== Double | random(in:)
+let x = Double.random(in: 0..<1)
+print(x >= 0 && x < 1)
+---
+true
+
+=== Double | description
+print(3.75.description)
+---
+3.75
+
+=== Double | Double(Int.max)
+print(Double(Int.max))
+---
+9.223372036854776e+18
+
+=== Double | compound assignment
+var d = 1.5
+d += 1
+d *= 2
+print(d)
+---
+5.0
+
+=== Double | comparison
+print(1.5 < 2.5, 2.0 == 2)
+---
+true true
+
+=== Double | exponent literal and negative zero
+print(-0.0, 2e3)
+---
+-0.0 2000.0
+
+=== Float | literals and arithmetic
+let f: Float = 2.5
+print(f * 2, Float(1) / 4)
+---
+5.0 0.25
+
+=== Float | pi
+print(Float.pi)
+---
+3.1415925
+
+=== Float | conversions
+let f: Float = 1.5
+print(Double(f), Float(2.25))
+---
+1.5 2.25
+
+=== Bool | toggle(), !
+var b = true
+b.toggle()
+print(b, !b)
+---
+false true
+
+=== Bool | && and ||
+print(true && false, true || false)
+---
+false true
+
+=== Bool | init(_:) from a String
+print(Bool("true")!, Bool("x") == nil)
+---
+true true
+
+=== Bool | random()
+let b = Bool.random()
+print(b || !b)
+---
+true
+
+=== Bool | description
+print(true.description)
+---
+true

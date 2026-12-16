@@ -1,0 +1,467 @@
+# String, Substring, Character (no Foundation)
+
+=== String | count, isEmpty
+print("héllo".count, "".isEmpty, "a".isEmpty)
+---
+5 true false
+
+=== String | + and +=
+var s = "ab"
+s += "c"
+print(s + "d")
+---
+abcd
+
+=== String | append(_:)
+var s = "ab"
+s.append("c")
+let ch: Character = "d"
+s.append(ch)
+print(s)
+---
+abcd
+
+=== String | append(contentsOf:)
+var s = "ab"
+s.append(contentsOf: "cd")
+print(s)
+---
+abcd
+
+=== String | uppercased(), lowercased()
+print("Hello".uppercased(), "Hello".lowercased())
+---
+HELLO hello
+
+=== String | hasPrefix(_:), hasSuffix(_:)
+print("hello".hasPrefix("he"), "hello".hasSuffix("lo"), "hello".hasPrefix("x"))
+---
+true true false
+
+=== String | contains(_:) a substring
+print("hello world".contains("o w"), "hello".contains("z"))
+---
+true false
+
+=== String | contains(_:) a character
+let c: Character = "e"
+print("hello".contains(c))
+---
+true
+
+=== String | contains(where:)
+print("abc1".contains(where: { $0.isNumber }))
+---
+true
+
+=== String | split(separator:)
+print("a,b,,c".split(separator: ","))
+---
+["a", "b", "c"]
+
+=== String | split(separator:maxSplits:)
+print("a b c".split(separator: " ", maxSplits: 1))
+---
+["a", "b c"]
+
+=== String | split(separator:omittingEmptySubsequences:)
+print("a,,b".split(separator: ",", omittingEmptySubsequences: false))
+---
+["a", "", "b"]
+
+=== String | split(whereSeparator:)
+print("a b\nc".split(whereSeparator: { $0 == " " || $0 == "\n" }))
+---
+["a", "b", "c"]
+
+=== String | reversed()
+print(String("abc".reversed()))
+---
+cba
+
+=== String | first, last
+let s = "abc"
+print(s.first!, s.last!)
+---
+a c
+
+=== String | dropFirst(), dropLast()
+print("hello".dropFirst(), "hello".dropLast(2))
+---
+ello hel
+
+=== String | prefix(_:), suffix(_:)
+print("hello".prefix(2), "hello".suffix(3))
+---
+he llo
+
+=== String | prefix(while:)
+print("abc123".prefix(while: { $0.isLetter }))
+---
+abc
+
+=== String | Array(_:) of characters
+print(Array("abc"))
+---
+["a", "b", "c"]
+
+=== String | for-in over characters
+for c in "ab" {
+    print(c)
+}
+---
+a
+b
+
+=== String | init(repeating:count:)
+print(String(repeating: "ab", count: 3))
+---
+ababab
+
+=== String | init(_:) from Int and Double
+print(String(42) + String(2.5))
+---
+422.5
+
+=== String | Int(_:) parsing
+print(Int("42")! + 1, Int("x") == nil)
+---
+43 true
+
+=== String | Double(_:) parsing
+print(Double("2.5")! * 2, Double("x") == nil)
+---
+5.0 true
+
+=== String | interpolation
+let n = 3
+print("n is \(n), twice \(n * 2)")
+---
+n is 3, twice 6
+
+=== String | index(_:offsetBy:) and subscript
+let s = "hello"
+let i = s.index(s.startIndex, offsetBy: 1)
+print(s[i])
+---
+e
+
+=== String | index(after:), index(before:)
+let s = "abc"
+print(s[s.index(after: s.startIndex)], s[s.index(before: s.endIndex)])
+---
+b c
+
+=== String | firstIndex(of:)
+let s = "hello"
+let i = s.firstIndex(of: "l")!
+print(s.distance(from: s.startIndex, to: i), s[..<i])
+---
+2 he
+
+=== String | subscript with a range of indices
+let s = "hello"
+let a = s.index(s.startIndex, offsetBy: 1)
+let b = s.index(s.startIndex, offsetBy: 3)
+print(s[a..<b], s[a...])
+---
+el ello
+
+=== String | insert(_:at:)
+var s = "ac"
+s.insert("b", at: s.index(after: s.startIndex))
+print(s)
+---
+abc
+
+=== String | remove(at:)
+var s = "abc"
+let c = s.remove(at: s.startIndex)
+print(c, s)
+---
+a bc
+
+=== String | removeLast(), removeFirst()
+var s = "abcd"
+s.removeLast()
+s.removeFirst()
+print(s)
+---
+bc
+
+=== String | removeAll(where:)
+var s = "a-b-c"
+s.removeAll(where: { $0 == "-" })
+print(s)
+---
+abc
+
+=== String | filter
+print("hello".filter { $0 != "l" })
+---
+heo
+
+=== String | map over characters
+print("abc".map { $0.uppercased() })
+---
+["A", "B", "C"]
+
+=== String | allSatisfy
+print("123".allSatisfy { $0.isNumber }, "12a".allSatisfy { $0.isNumber })
+---
+true false
+
+=== String | sorted()
+print(String("cab".sorted()))
+---
+abc
+
+=== String | comparison
+print("apple" < "banana", "a" == "a", "b" > "a")
+---
+true true true
+
+=== String | replacing(_:with:)
+print("hello".replacing("l", with: "L"))
+---
+heLLo
+
+=== String | init(_:) from [Character]
+let cs: [Character] = ["h", "i"]
+print(String(cs))
+---
+hi
+
+=== String | utf8.count, unicodeScalars.count
+print("é".utf8.count, "é".unicodeScalars.count, "é".count)
+---
+2 1 1
+
+=== String | utf8 bytes
+print(Array("AB".utf8))
+---
+[65, 66]
+
+=== String | unicodeScalars values
+for u in "AB".unicodeScalars {
+    print(u.value)
+}
+---
+65
+66
+
+=== String | multi-line literal
+let s = """
+    one
+    two
+    """
+print(s)
+---
+one
+two
+
+=== String | starts(with:)
+print("hello".starts(with: "he"))
+---
+true
+
+=== String | joined of split
+print("a b c".split(separator: " ").joined(separator: "+"))
+---
+a+b+c
+
+=== String | description, String(describing:)
+print(String(describing: 5), [1].description)
+---
+5 [1]
+
+=== String | lowercased() comparison
+print("ABC".lowercased() == "abc")
+---
+true
+
+=== String | isEmpty after removeAll()
+var s = "x"
+s.removeAll()
+print(s.isEmpty)
+---
+true
+
+=== String | count(where:)
+print("banana".count(where: { $0 == "a" }))
+---
+3
+
+=== String | firstIndex(where:)
+let s = "ab1"
+let i = s.firstIndex(where: { $0.isNumber })!
+print(s[i])
+---
+1
+
+=== String | enumerated()
+for (i, c) in "ab".enumerated() {
+    print(i, c)
+}
+---
+0 a
+1 b
+
+=== String | max() of characters
+print("hello".max()!)
+---
+o
+
+=== String | String.Index comparison
+let s = "abc"
+print(s.startIndex < s.endIndex)
+---
+true
+
+=== String | uppercased first letter
+let s = "hello"
+print(s.prefix(1).uppercased() + s.dropFirst())
+---
+Hello
+
+=== Substring | String(_:) of a substring
+let sub = "hello".dropFirst()
+print(String(sub))
+---
+ello
+
+=== Substring | count, uppercased()
+let sub = "hello".dropFirst(2)
+print(sub.count, sub.uppercased())
+---
+3 LLO
+
+=== Substring | hasPrefix, == String
+let sub = "hello".dropFirst()
+print(sub.hasPrefix("el"), sub == "ello")
+---
+true true
+
+=== Substring | elements of split are substrings
+let parts = "1,2,3".split(separator: ",")
+print(parts.map { Int($0)! }.reduce(0, +))
+---
+6
+
+=== Substring | Int(_:) of a substring
+let sub = "x42".dropFirst()
+print(Int(sub)! + 1)
+---
+43
+
+=== Substring | substring of a substring
+let sub = "hello".dropFirst().dropLast()
+print(sub)
+---
+ell
+
+=== Character | isLetter, isNumber, isWhitespace
+let a: Character = "a"
+let one: Character = "1"
+let sp: Character = " "
+print(a.isLetter, one.isNumber, sp.isWhitespace, a.isNumber)
+---
+true true true false
+
+=== Character | isUppercase, isLowercase
+let a: Character = "A"
+print(a.isUppercase, a.isLowercase)
+---
+true false
+
+=== Character | uppercased(), lowercased()
+let a: Character = "a"
+print(a.uppercased(), Character("B").lowercased())
+---
+A b
+
+=== Character | asciiValue
+let a: Character = "a"
+print(a.asciiValue!)
+---
+97
+
+=== Character | wholeNumberValue
+let c: Character = "7"
+print(c.wholeNumberValue!, Character("x").wholeNumberValue == nil)
+---
+7 true
+
+=== Character | isHexDigit, hexDigitValue
+let c: Character = "f"
+print(c.isHexDigit, c.hexDigitValue!)
+---
+true 15
+
+=== Character | isPunctuation
+let c: Character = "!"
+print(c.isPunctuation)
+---
+true
+
+=== Character | comparison
+let a: Character = "a"
+let b: Character = "b"
+print(a < b, a == "a")
+---
+true true
+
+=== Character | String(_:) of a character
+let c: Character = "x"
+print(String(c) + "y")
+---
+xy
+
+=== Character | init from a Unicode scalar
+print(Character(Unicode.Scalar(UInt8(65))))
+---
+A
+
+=== Character | isNewline
+let c: Character = "\n"
+print(c.isNewline)
+---
+true
+
+=== Character | isASCII
+let c: Character = "a"
+print(c.isASCII)
+---
+true
+
+=== String | split(separator:) with a String separator
+print("a--b--c".split(separator: "--"))
+---
+["a", "b", "c"]
+
+=== String | trimmingPrefix(_:)
+print("xxabc".trimmingPrefix("xx"))
+---
+abc
+
+=== String | firstRange(of:)
+let s = "hello world"
+let r = s.firstRange(of: "world")!
+print(s[r], s.distance(from: s.startIndex, to: r.lowerBound))
+---
+world 6
+
+=== String | lines by split on newlines
+let text = "one\ntwo\nthree"
+print(text.split(separator: "\n").count)
+---
+3
+
+=== String | Character in a switch
+let c: Character = "b"
+switch c {
+case "a", "b": print("ab")
+default: print("other")
+}
+---
+ab

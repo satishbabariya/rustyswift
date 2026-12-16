@@ -1,0 +1,264 @@
+# Optional, Result, Range, ClosedRange, stride
+
+=== Optional | ?? (nil-coalescing)
+let a: Int? = nil
+let b: Int? = 3
+print(a ?? 0, b ?? 0)
+---
+0 3
+
+=== Optional | if let
+let a: Int? = 5
+if let x = a {
+    print(x)
+}
+---
+5
+
+=== Optional | if let shorthand
+let value: Int? = 5
+if let value {
+    print(value + 1)
+}
+---
+6
+
+=== Optional | guard let
+func f(_ a: Int?) -> Int {
+    guard let x = a else { return -1 }
+    return x * 2
+}
+print(f(4), f(nil))
+---
+8 -1
+
+=== Optional | map, flatMap
+let a: Int? = 4
+print(a.map { $0 * 2 }!, a.flatMap { $0 > 3 ? $0 : nil }!)
+---
+8 4
+
+=== Optional | optional chaining
+let s: String? = "abc"
+print(s?.count ?? 0, s?.uppercased() ?? "")
+---
+3 ABC
+
+=== Optional | force unwrap
+let a: Int? = 2
+print(a! + 1)
+---
+3
+
+=== Optional | == nil, != nil, == value
+let a: Int? = 3
+print(a == nil, a != nil, a == 3)
+---
+false true true
+
+=== Optional | print an optional
+let a: Int? = 3
+let b: Int? = nil
+print(String(describing: a), String(describing: b))
+---
+Optional(3) nil
+
+=== Optional | switch on some and none
+let a: Int? = 3
+switch a {
+case .some(let x): print("some", x)
+case .none: print("none")
+}
+---
+some 3
+
+=== Optional | case let x?
+let a: Int? = 3
+if case let x? = a {
+    print(x)
+}
+---
+3
+
+=== Optional | optional binding with a condition
+let a: Int? = 5
+if let x = a, x > 3 {
+    print("big")
+}
+---
+big
+
+=== Optional | chained ??
+let a: Int? = nil
+let b: Int? = nil
+print(a ?? b ?? 7)
+---
+7
+
+=== Optional | compactMap over optionals
+let xs: [Int?] = [1, nil, 3]
+print(xs.compactMap { $0 })
+---
+[1, 3]
+
+=== Result | success and failure with switch
+enum E: Error { case bad }
+let r: Result<Int, E> = .success(3)
+switch r {
+case .success(let v): print("ok", v)
+case .failure: print("failed")
+}
+---
+ok 3
+
+=== Result | get()
+enum E: Error { case bad }
+let r: Result<Int, E> = .failure(.bad)
+do {
+    _ = try r.get()
+} catch {
+    print("caught")
+}
+---
+caught
+
+=== Result | map, mapError
+enum E: Error { case bad }
+struct Wrapped: Error { let inner: E }
+let r: Result<Int, E> = .success(2)
+let m = r.map { $0 * 10 }.mapError { Wrapped(inner: $0) }
+print(try! m.get())
+---
+20
+
+=== Result | flatMap
+enum E: Error { case bad }
+let r: Result<Int, E> = .success(2)
+let m = r.flatMap { $0 > 1 ? Result<Int, E>.success($0 * 3) : .failure(.bad) }
+print(try! m.get())
+---
+6
+
+=== Result | init(catching:)
+enum E: Error { case bad }
+func f(_ x: Int) throws -> Int {
+    if x < 0 { throw E.bad }
+    return x
+}
+let r = Result { try f(5) }
+let s = Result { try f(-1) }
+print(try! r.get(), (try? s.get()) == nil)
+---
+5 true
+
+=== Range | count, contains, isEmpty
+let r = 0..<5
+print(r.count, r.contains(3), r.contains(5), (3..<3).isEmpty)
+---
+5 true false true
+
+=== Range | lowerBound, upperBound
+let r = 2..<7
+print(r.lowerBound, r.upperBound)
+---
+2 7
+
+=== Range | print a range
+print(0..<3, 1...3)
+---
+0..<3 1...3
+
+=== Range | ClosedRange count and contains
+let r = 1...5
+print(r.count, r.contains(5))
+---
+5 true
+
+=== Range | reversed()
+for i in (1...3).reversed() {
+    print(i)
+}
+---
+3
+2
+1
+
+=== Range | map, filter, reduce
+print((1...4).map { $0 * $0 }, (1...6).filter { $0 % 3 == 0 }, (1...4).reduce(0, +))
+---
+[1, 4, 9, 16] [3, 6] 10
+
+=== Range | clamped(to:)
+print((0..<10).clamped(to: 2..<5))
+---
+2..<5
+
+=== Range | overlaps(_:)
+print((0..<5).overlaps(3..<8), (0..<3).overlaps(3..<8))
+---
+true false
+
+=== Range | pattern match in switch
+let x = 7
+switch x {
+case 0..<5: print("small")
+case 5...10: print("medium")
+default: print("large")
+}
+---
+medium
+
+=== Range | ~= operator
+print((1...5) ~= 3)
+---
+true
+
+=== Range | one-sided ranges on arrays
+let a = [1, 2, 3, 4]
+print(a[2...], a[..<2], a[...1])
+---
+[3, 4] [1, 2] [1, 2]
+
+=== Range | first, last
+print((3..<6).first!, (3..<6).last!)
+---
+3 5
+
+=== Range | Range of Double contains
+let r = 0.0..<1.0
+print(r.contains(0.5), r.contains(1.0))
+---
+true false
+
+=== Range | for-in over a range
+var s = 0
+for i in 1...4 {
+    s += i
+}
+print(s)
+---
+10
+
+=== stride | stride(from:to:by:)
+print(Array(stride(from: 0, to: 10, by: 3)))
+---
+[0, 3, 6, 9]
+
+=== stride | stride(from:through:by:)
+print(Array(stride(from: 0, through: 9, by: 3)))
+---
+[0, 3, 6, 9]
+
+=== stride | negative step
+for i in stride(from: 3, to: 0, by: -1) {
+    print(i)
+}
+---
+3
+2
+1
+
+=== stride | Double stride
+print(Array(stride(from: 0.0, to: 1.0, by: 0.25)))
+---
+[0.0, 0.25, 0.5, 0.75]
