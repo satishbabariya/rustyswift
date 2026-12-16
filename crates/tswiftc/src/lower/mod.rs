@@ -138,6 +138,11 @@ pub struct Lcx<'a> {
     /// set right before lowering a closure whose first parameter is `&mut` (`reduce(into:)`'s
     /// accumulator): its uses are lowered as `(*acc)`. Consumed by the next closure.
     pub closure_inout_first: bool,
+    /// labels of the optional chains being lowered (innermost last): `a?` breaks out of it
+    /// (with whether the chain mutates: `a?.b = v`, `xs?.append(1)`)
+    pub chain_labels: Vec<(String, bool)>,
+    /// spans of the chains being lowered, so the chain's own top is not lowered as a chain again
+    pub chain_tops: Vec<(u32, u32)>,
 }
 
 impl<'a> Lcx<'a> {
@@ -161,6 +166,8 @@ impl<'a> Lcx<'a> {
             printable: HashSet::new(),
             call_expected: None,
             closure_inout_first: false,
+            chain_labels: vec![],
+            chain_tops: vec![],
         }
     }
 

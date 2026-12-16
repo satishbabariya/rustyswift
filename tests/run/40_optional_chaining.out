@@ -1,0 +1,12 @@
+Optional("Bern") none
+Optional("City of Bern") nil
+Optional("Bern") nil
+Optional(1)
+Optional("yz") Optional(2)
+BERN
+-
+many 2
+Optional(2) nil
+true
+Optional("Zurich")
+Optional([1, 2])

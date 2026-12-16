@@ -363,7 +363,6 @@ tswift is a research prototype. Some Swift features are missing, and some never 
 The ones you are most likely to hit:
 
 - **Classes** are designed but not implemented. Use structs and enums.
-- **Optional chaining** (`a?.b`) is not supported yet. Use `if let`.
 - **`any P` values** cannot be created yet; use generics or `some P`.
 - **Top-level variables are not globals**: functions cannot see them. Pass them as arguments.
 - **Nested types** (a struct inside a struct) are not supported yet.

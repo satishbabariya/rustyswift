@@ -315,6 +315,15 @@ impl<'a> Lcx<'a> {
 
     /// Best-effort Swift type of an expression; `None` when not known.
     pub fn type_of(&self, e: &Expr) -> Option<Type> {
+        // `a?.b.c`: the whole chain is optional (`T?` stays `T?`, not `T??`)
+        if !matches!(e.kind, ExprKind::OptionalChain(_)) && super::expr::chain_spine_has_optional(e) {
+            let t = self.norm_ty(&self.type_of_plain(e)?);
+            return Some(if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) });
+        }
+        self.type_of_plain(e)
+    }
+
+    pub fn type_of_plain(&self, e: &Expr) -> Option<Type> {
         let t = match &e.kind {
             ExprKind::Int(_) => named_type("Int"),
             ExprKind::Float(_) => named_type("Double"),
@@ -338,7 +347,8 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(i) | ExprKind::Await(i) | ExprKind::Ownership(OwnershipOp::Consume | OwnershipOp::Copy, i) => return self.type_of(i),
             ExprKind::Unary(UnOp::Not, _) => named_type("Bool"),
             ExprKind::Unary(_, i) => return self.type_of(i),
-            ExprKind::ForceUnwrap(i) => match self.norm_ty(&self.type_of(i)?).kind {
+            // inside a chain, `a?` is the unwrapped value
+            ExprKind::ForceUnwrap(i) | ExprKind::OptionalChain(i) => match self.norm_ty(&self.type_of(i)?).kind {
                 TypeKind::Optional(t) => *t,
                 _ => return None,
             },
