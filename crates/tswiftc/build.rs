@@ -1,4 +1,6 @@
-//! 1. Embed an rpath to the toolchain's lib dir so `tswiftc` finds `librustc_driver-*.so`.
+//! 1. Embed rpaths so `tswiftc` finds `librustc_driver-*.so`: first `<exe>/../toolchain/lib`
+//!    (an installed toolchain, where `tswift setup` links `toolchain` to the rustup sysroot),
+//!    then the build toolchain's lib dir (a checkout). `tswift` also sets `LD_LIBRARY_PATH`.
 //! 2. Compile the runtime crate (`tswift-rt`, no dependencies) with the *same* rustc into
 //!    `OUT_DIR`, and bake that directory in as `TSWIFT_RT_BUILTIN_DIR`. User programs link
 //!    against it with `--extern tswift_rt=…`; the rlib must come from the identical compiler.
@@ -10,6 +12,8 @@ fn main() {
     let rustc = std::env::var("RUSTC").expect("RUSTC");
     let out = Command::new(&rustc).args(["--print", "sysroot"]).output().expect("rustc --print sysroot");
     let sysroot = String::from_utf8(out.stdout).expect("utf8 sysroot");
+    let origin = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") { "@executable_path" } else { "$ORIGIN" };
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{origin}/../toolchain/lib");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}/lib", sysroot.trim());
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));

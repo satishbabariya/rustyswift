@@ -1,0 +1,10 @@
+[package]
+name = "tswift"
+description = "The tswift command-line tool: build, run and test tswift programs, and set up the toolchain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Deliberately no dependencies and no rustc_private: this binary builds with stable Rust.
+# It finds and runs `tswiftc` (which links the pinned nightly's librustc_driver).
+[dependencies]

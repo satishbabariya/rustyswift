@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tswift-syntax", "crates/tswiftc", "crates/tswift-rt"]
+members = ["crates/tswift-syntax", "crates/tswiftc", "crates/tswift-rt", "crates/tswift"]
 
 [workspace.package]
 version = "0.1.0"

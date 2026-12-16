@@ -132,6 +132,7 @@ fn runtime_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(d));
     }
     let exe = std::env::current_exe().ok()?;
+    let exe = exe.canonicalize().unwrap_or(exe); // `~/.tswift/bin/tswiftc` may be a symlink
     let dir = exe.parent()?;
     for cand in [dir.to_path_buf(), dir.join("..").join("lib").join("tswift"), PathBuf::from(env!("TSWIFT_RT_BUILTIN_DIR"))] {
         if cand.join("libtswift_rt.rlib").exists() {
