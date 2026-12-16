@@ -604,11 +604,20 @@ impl<'a> Lcx<'a> {
                 let lt = if chain_spine_has_optional(l) { self.type_of_plain(l) } else { self.type_of(l) };
                 if *op == AssignOp::Add && (lt.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Array(_))) || self.is_array_operand(rhs)) {
                     // `xs += ys` → `::tswift_rt::ts_concat_assign(&mut xs, ys)`
+                    // `grid[0] += grid[1]`: Swift reads the right side before the inout access
+                    // to the target begins, so a right side that reads the target is bound first (#335)
+                    let mut pre = ThinVec::new();
+                    let v = self.concat_operand(rhs, lt.as_ref());
+                    let v = if expr_mentions(rhs, &self.target_roots(l)) { self.hoist_owned(v, cmp_place(rhs), &mut pre, sp) } else { v };
                     let lhs = self.place(l, true);
                     let lsp = lhs.span;
                     let lm = self.rb.addr_of(true, lhs, lsp);
-                    let v = self.concat_operand(rhs, lt.as_ref());
-                    return self.rb.call_global(&["tswift_rt", "ts_concat_assign"], thin_vec![lm, v], sp);
+                    let call = self.rb.call_global(&["tswift_rt", "ts_concat_assign"], thin_vec![lm, v], sp);
+                    if pre.is_empty() {
+                        return call;
+                    }
+                    pre.push(self.rb.tail(call));
+                    return self.rb.block_expr(self.rb.block(pre, sp), None);
                 }
                 // `a[i()] += v()`: Swift evaluates the index before the value, but Rust evaluates a
                 // primitive compound assignment's right side first, so the index is bound first (#105)
@@ -638,6 +647,7 @@ impl<'a> Lcx<'a> {
                     }
                     _ => self.place(l, true),
                 };
+                let mut rhs_by_ref = false;
                 let rhs_v = match op {
                     AssignOp::Shl | AssignOp::Shr => self.expr(rhs),
                     // (also when only the value is known to be text: `s.value += "!"` on a generic `T`)
@@ -652,6 +662,7 @@ impl<'a> Lcx<'a> {
                             None => {
                                 let v = self.expr(rhs);
                                 let vsp = v.span;
+                                rhs_by_ref = true;
                                 self.rb.addr_of(false, v, vsp)
                             }
                         }
@@ -663,6 +674,11 @@ impl<'a> Lcx<'a> {
                     }
                 };
                 let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
+                // `ws[0] += ws[1]`, `s += s`: an overloaded compound assignment takes `&mut` of the
+                // target before evaluating its right side, but Swift reads the right side before
+                // the inout access begins; a right side that reads the target is bound first (#335).
+                // The target's own indices were bound before it, so the order stays Swift's.
+                let rhs_v = if *op != AssignOp::Assign && expr_mentions(rhs, &self.target_roots(l)) { self.hoist_owned(rhs_v, rhs_by_ref, &mut pre, sp) } else { rhs_v };
                 let v = match op {
                     AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
                     op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
@@ -2589,6 +2605,29 @@ impl<'a> Lcx<'a> {
         let at = self.rb.call_global(&["tswift_rt", "Subscript", "ts_at"], thin_vec![br, idx], sp);
         let d = self.rb.deref(at, sp);
         Some(self.rb.addr_of(false, d, sp))
+    }
+
+    /// The names an assignment target's access borrows: just the variable for a place rooted at
+    /// a local (`s`, `ws[0]`), else every name on the path and `self` ([`place_roots`]).
+    fn target_roots(&self, l: &Expr) -> Vec<String> {
+        if let Some(n) = place_root(l)
+            && self.fns.last().is_some_and(|f| f.locals.contains(&n) || f.deref_names.contains(&n))
+        {
+            return vec![n];
+        }
+        place_roots(l)
+    }
+
+    /// Binds `v` to a fresh local before an access begins (#335). A borrow (`by_ref`: `v` is
+    /// `&x`) is bound as a copy, `let __h = Clone::clone(&x)`, and `&__h` is returned, so nothing
+    /// stays borrowed from the target.
+    fn hoist_owned(&mut self, v: PExpr, by_ref: bool, st: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) -> PExpr {
+        if !by_ref {
+            return self.hoist(v, st, sp);
+        }
+        let owned = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![v], sp);
+        let h = self.hoist(owned, st, sp);
+        self.rb.addr_of(false, h, sp)
     }
 
     /// An assignment target that goes through a setter: `(base, property)`.
