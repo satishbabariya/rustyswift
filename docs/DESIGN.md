@@ -483,6 +483,12 @@ pub trait SwiftDescription {
 
 ### What the lowering emits
 
+Implemented in `lower/describe.rs`: `compute_printable` runs once per file over every struct and
+enum declaration (nested ones included) and computes the printable set as a greatest fixed point;
+`description_impl` emits the impl after the type's `Display` impl. A memberwise argument for a
+field typed by the struct's own parameter (`Wrapper(value: 1)`) is lowered without context, so
+the literal is `Int` (it was an unsuffixed literal, which rustc made `i32`).
+
 Emit **one** extra impl next to the derives for every `struct` and `enum` that already derives
 `Debug`, that is, every type without a function-typed field. Paths are always global
 (`::tswift_rt::…`). Labels are the Swift names, as written.
@@ -605,4 +611,4 @@ required emission is listed here and in a comment on the issue.
 | `xs + ys`, `xs += ys` (Arrays) | `::tswift_rt::ts_concat(xs, ys)`, `::tswift_rt::ts_concat_assign(&mut xs, ys)`; when an operand type is unknown: `(&&::tswift_rt::Plus::new(a, b)).ts_plus()` / `(&&::tswift_rt::PlusAssign::new(&mut a, b)).ts_plus_assign()`, which pick concatenation or `Add`/`AddAssign` | lowering |
 | `s + t`, `s += t` (String, `t` not a literal) | as above, or `a + &t` / `a += &t` | lowering |
 | `String(chars)` | `(&&&::tswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
-| `print(p)` for user types | the generated impl above | lowering |
+| `print(p)` for user types | the generated impl above (`lower/describe.rs`) | works |

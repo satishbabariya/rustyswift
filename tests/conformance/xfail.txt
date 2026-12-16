@@ -10,8 +10,6 @@
 012_sets                             #46                    Set API
 014_optional_chaining                #45                    optional chaining
 015_enums_basic                      #35                    self is a reference
-016_enum_payloads                    #17                    Debug-format description
-017_raw_values                       #17                    Debug-format description
 018_switch_patterns                  #38                    one-sided ranges
 020_functions                        #33                    tuple labels
 021_closures                         #26,#22,#40            trailing closure label; collection API; Fn/FnMut choice
@@ -20,7 +18,6 @@
 024_extensions                       #20,#35,#53,#43        Int literal in Double context; self is a reference; extension init; implicit self in std extensions
 025_errors                           #23,#37,#48            numeric API; catch on untyped throws; top-level try
 027_rethrows                         #47                    rethrows/throwing closures
-028_structs                          #17                    Debug-format description
 030_computed_static                  #20,#44                Int literal in Double context; static stored properties
 031_tuples                           #33                    tuple labels
 033_recursion                        #29                    array + / +=
@@ -37,12 +34,11 @@
 052_sorting_searching                #22,#29,#34,#38        collection API; array + / +=; two-phase borrows; one-sided ranges
 053_caesar_cipher                    #30                    String/Character API
 055_integer_literal_typing           #1,#27                 Int literals fall back to i32; [T]() init
-058_operators_subscripts             #17                    Debug-format description
 060_static_members                   #23,#44                numeric API; static stored properties
 061_closure_capture                  #40                    Fn/FnMut choice
 062_generic_constraints              #28,#22,#27,#43        Optional promotion; collection API; [T]() init; implicit self in std extensions
 064_string_indices                   #38,#30                one-sided ranges; String/Character API
 065_dictionary_grouping              #26,#22                trailing closure label; collection API
 066_print_formatting                 #27,#30                [T]() init; String/Character API
-067_custom_description               #17,#35                Debug-format description; self is a reference
+067_custom_description               #35                    self is a reference
 068_queue_bfs                        #34,#54                two-phase borrows; associated types

@@ -1,0 +1,302 @@
+//! Swift-format printing of user types (issue #17): one `::tswift_rt::SwiftDescription` impl
+//! per struct and enum. See `docs/DESIGN.md`, "Printing user types".
+
+use std::collections::{HashMap, HashSet};
+
+use rustc_ast as r;
+use thin_vec::{ThinVec, thin_vec};
+use tswift_syntax::ast::*;
+
+use super::Lcx;
+use super::ty::builtin_type;
+
+/// What decides whether a crate type can print by reflection.
+struct TypeShape {
+    generics: Vec<String>,
+    /// stored property / payload types (`None`: unannotated, a literal's builtin type)
+    members: Vec<Option<Type>>,
+    /// conforms to `CustomStringConvertible` / `CustomDebugStringConvertible`: always printable
+    custom: bool,
+    has_fn: bool,
+}
+
+fn is_fn_type(t: &Type) -> bool {
+    matches!(t.kind, TypeKind::Function { .. })
+}
+
+fn head(t: &Type) -> Option<&str> {
+    match &t.kind {
+        TypeKind::Path(segs) if segs.len() == 1 => Some(&segs[0].name.name),
+        _ => None,
+    }
+}
+
+fn collect(items: &[Item], shapes: &mut HashMap<String, TypeShape>, custom: &mut HashSet<String>) {
+    for it in items {
+        match &it.kind {
+            ItemKind::Struct(s) => {
+                let mut members = vec![];
+                for m in &s.members {
+                    if let ItemKind::Var(v) = &m.kind
+                        && v.getter.is_none()
+                        && !m.mods.is_static
+                    {
+                        members.extend(crate::index::stored_names(&v.pattern, v.ty.as_ref()).into_iter().map(|(_, t)| t));
+                    }
+                }
+                let has_fn = members.iter().flatten().any(is_fn_type);
+                let c = s.inherits.iter().filter_map(head).any(|n| n == "CustomStringConvertible" || n == "CustomDebugStringConvertible");
+                let generics = s.generics.params.iter().map(|p| p.name.name.clone()).collect();
+                shapes.insert(s.name.name.clone(), TypeShape { generics, members, custom: c, has_fn });
+                collect(&s.members, shapes, custom);
+            }
+            ItemKind::Enum(e) => {
+                let members: Vec<Option<Type>> = e.cases.iter().flat_map(|c| c.payload.iter().flatten().map(|p| Some(p.ty.clone()))).collect();
+                let has_fn = members.iter().flatten().any(is_fn_type);
+                let c = e.inherits.iter().filter_map(head).any(|n| n == "CustomStringConvertible" || n == "CustomDebugStringConvertible");
+                let generics = e.generics.params.iter().map(|p| p.name.name.clone()).collect();
+                shapes.insert(e.name.name.clone(), TypeShape { generics, members, custom: c, has_fn });
+                collect(&e.members, shapes, custom);
+            }
+            ItemKind::Extension(x) => {
+                if x.inherits.iter().filter_map(head).any(|n| n == "CustomStringConvertible" || n == "CustomDebugStringConvertible")
+                    && let Some(n) = head(&x.ty)
+                {
+                    custom.insert(n.to_string());
+                }
+                collect(&x.members, shapes, custom);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// The crate types that get a reflecting `SwiftDescription` impl: a greatest fixed point
+    /// (assume every candidate is printable, then drop those with an unprintable member until
+    /// nothing changes), so recursive and `indirect` types qualify.
+    pub fn compute_printable(&mut self, file: &File) {
+        let mut shapes = HashMap::new();
+        let mut custom = HashSet::new();
+        collect(&file.items, &mut shapes, &mut custom);
+        for n in &custom {
+            if let Some(s) = shapes.get_mut(n) {
+                s.custom = true;
+            }
+        }
+        let mut set: HashSet<String> = shapes.iter().filter(|(_, s)| s.custom || !s.has_fn).map(|(n, _)| n.clone()).collect();
+        loop {
+            let drop: Vec<String> = set
+                .iter()
+                .filter(|n| {
+                    let s = &shapes[*n];
+                    !s.custom && !s.members.iter().flatten().all(|t| self.printable_type(t, &s.generics, &set, 0))
+                })
+                .cloned()
+                .collect();
+            if drop.is_empty() {
+                break;
+            }
+            for d in drop {
+                set.remove(&d);
+            }
+        }
+        self.printable = set;
+    }
+
+    fn printable_type(&self, t: &Type, generics: &[String], set: &HashSet<String>, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let go = |t: &Type| self.printable_type(t, generics, set, depth + 1);
+        match &t.kind {
+            TypeKind::Array(e) | TypeKind::Optional(e) => go(e),
+            TypeKind::Dictionary(k, v) => go(k) && go(v),
+            TypeKind::Tuple(ts) => ts.len() <= 6 && ts.iter().all(go),
+            TypeKind::SelfType => true,
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);
+                if generics.contains(n) {
+                    return true;
+                }
+                if let Some(target) = self.ix.alias_targets.get(n) {
+                    return go(target);
+                }
+                if set.contains(n) {
+                    return ga.iter().all(go);
+                }
+                if self.ix.types.contains(n) {
+                    return false;
+                }
+                match n.as_str() {
+                    "Array" | "Optional" | "Dictionary" | "Set" => ga.iter().all(go),
+                    "Void" => true,
+                    _ => builtin_type(n).is_some() && ga.is_empty() && !matches!(n.as_str(), "Result"),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The `SwiftDescription` impl of a struct or enum, if it gets one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn description_impl(
+        &mut self,
+        name: &Ident,
+        decl_generics: &Generics,
+        g: &r::Generics,
+        self_ty: &Box<r::Ty>,
+        conformances: &[&Type],
+        body: DescribeBody<'_>,
+        sp: rustc_span::Span,
+    ) -> Option<Box<r::Item>> {
+        let names: Vec<&str> = conformances.iter().filter_map(|t| head(t)).collect();
+        let csc = names.contains(&"CustomStringConvertible");
+        let cdsc = names.contains(&"CustomDebugStringConvertible");
+        if !csc && !cdsc && !self.printable.contains(&name.name) {
+            return None;
+        }
+        fn rt(s: &str) -> [&str; 2] {
+            ["tswift_rt", s]
+        }
+        let mut items = ThinVec::new();
+        // fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Point"); n.arg::<T>(); }
+        {
+            let mut st = ThinVec::new();
+            let lit = self.rb.str_lit(&name.name, sp);
+            st.push(self.rb.semi(self.rb.method(self.rb.expr_ident("__n", sp), "name", sp, thin_vec![lit], sp)));
+            if !(csc || cdsc) {
+                for p in &decl_generics.params {
+                    let t = self.rb.ty_name(&p.name.name, sp);
+                    let c = self.method_turbofish(self.rb.expr_ident("__n", sp), "arg", t, ThinVec::new(), sp);
+                    st.push(self.rb.semi(c));
+                }
+            }
+            let tn = self.rb.ty_path(self.rb.global_path(&rt("TypeName"), sp));
+            let pty = self.rb.ty_ref(true, tn, sp);
+            let f = self.rb.fn_(
+                self.rb.ident("ts_type_name", sp),
+                self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                thin_vec![self.rb.param(self.rb.pat_ident("__n", false, sp), pty, sp)],
+                None,
+                Some(self.rb.block(st, sp)),
+                false,
+                sp,
+            );
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
+        }
+        let string_ty = || ["std", "string", "String"];
+        let mut forward = |this: &mut Self, fname: &str, body: Box<r::Expr>| {
+            let ret = this.rb.ty_path(this.rb.global_path(&string_ty(), sp));
+            let f = this.rb.fn_(
+                this.rb.ident(fname, sp),
+                this.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                thin_vec![this.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp)],
+                Some(ret),
+                Some(this.rb.block_of_expr(body)),
+                false,
+                sp,
+            );
+            items.push(this.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
+        };
+        if csc || cdsc {
+            let self_dd = |this: &mut Self| this.rb.call(this.rb.expr_path(this.rb.path(&["Self", "debugDescription"], sp)), thin_vec![this.rb.expr_ident("self", sp)], sp);
+            if csc {
+                let b = self.rb.call_global(&["std", "string", "ToString", "to_string"], thin_vec![self.rb.expr_ident("self", sp)], sp);
+                forward(self, "description", b);
+            } else {
+                let b = self_dd(self);
+                forward(self, "description", b);
+            }
+            if cdsc {
+                let b = self_dd(self);
+                forward(self, "debugDescription", b);
+            }
+            let path = self.rb.global_path(&rt("SwiftDescription"), sp);
+            return Some(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), items, sp));
+        }
+        // fn ts_reflect(&self, m: &mut ::tswift_rt::Mirror) { … }
+        let m = |this: &Self| this.rb.expr_ident("__m", sp);
+        let field = |this: &mut Self, label: &str, v: Box<r::Expr>| {
+            let l = this.rb.str_lit(label, sp);
+            this.rb.semi(this.rb.method(m(this), "field", sp, thin_vec![l, v], sp))
+        };
+        let self_t = self.rb.ty_name("Self", sp);
+        let mut st = ThinVec::new();
+        match body {
+            DescribeBody::Struct(fields) => {
+                let c = self.method_turbofish(m(self), "ts_struct", self_t, ThinVec::new(), sp);
+                st.push(self.rb.semi(c));
+                for f in fields {
+                    let fe = self.rb.field(self.rb.expr_ident("self", sp), &f, sp, sp);
+                    let r = self.rb.addr_of(false, fe, sp);
+                    st.push(field(self, &f, r));
+                }
+            }
+            DescribeBody::Enum(cases) => {
+                let c = self.method_turbofish(m(self), "ts_enum", self_t, ThinVec::new(), sp);
+                st.push(self.rb.semi(c));
+                let mut arms = ThinVec::new();
+                for c in cases {
+                    let path = self.rb.path(&["Self", &c.name.name], sp);
+                    let cl = self.rb.str_lit(&c.name.name, sp);
+                    let mut body = thin_vec![self.rb.semi(self.rb.method(m(self), "case", sp, thin_vec![cl], sp))];
+                    let pat = match &c.payload {
+                        None => self.rb.pat_path(path),
+                        Some(ps) => {
+                            let all_labeled = !ps.is_empty() && ps.iter().all(|p| p.label.is_some());
+                            let binds: Vec<String> = (0..ps.len()).map(|i| format!("__{i}")).collect();
+                            for (p, b) in ps.iter().zip(&binds) {
+                                let label = p.label.as_ref().map_or("", |l| l.name.as_str());
+                                let v = self.rb.expr_ident(b, sp);
+                                body.push(field(self, label, v));
+                            }
+                            if all_labeled {
+                                let fs = ps.iter().zip(&binds).map(|(p, b)| (self.ident(p.label.as_ref().expect("labeled")), self.rb.pat_ident(b, false, sp))).collect();
+                                self.rb.pat_struct(path, fs, sp)
+                            } else {
+                                let pats = binds.iter().map(|b| *self.rb.pat_ident(b, false, sp)).collect();
+                                self.rb.pat_tuple_struct(path, pats, sp)
+                            }
+                        }
+                    };
+                    let b = self.rb.block_expr(self.rb.block(body, sp), None);
+                    arms.push(self.rb.arm(pat, None, b, sp));
+                }
+                if !arms.is_empty() {
+                    st.push(self.rb.semi(self.rb.match_(self.rb.expr_ident("self", sp), arms, sp)));
+                }
+            }
+        }
+        let mirror = self.rb.ty_path(self.rb.global_path(&rt("Mirror"), sp));
+        let mty = self.rb.ty_ref(true, mirror, sp);
+        let f = self.rb.fn_(
+            self.rb.ident("ts_reflect", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![
+                self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp),
+                self.rb.param(self.rb.pat_ident("__m", false, sp), mty, sp)
+            ],
+            None,
+            Some(self.rb.block(st, sp)),
+            false,
+            sp,
+        );
+        items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
+        // every type parameter must be printable too
+        let mut g = g.clone();
+        for p in g.params.iter_mut() {
+            let path = self.rb.global_path(&rt("SwiftDescription"), sp);
+            p.bounds.push(self.rb.trait_bound(path, false));
+        }
+        let path = self.rb.global_path(&rt("SwiftDescription"), sp);
+        Some(self.rb.impl_(g, Some(path), self_ty.clone(), items, sp))
+    }
+}
+
+/// What `ts_reflect` lists.
+pub enum DescribeBody<'x> {
+    /// stored property names, in declaration order
+    Struct(Vec<String>),
+    Enum(&'x [EnumCase]),
+}

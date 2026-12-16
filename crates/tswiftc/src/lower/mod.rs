@@ -6,6 +6,7 @@
 //! - `expr.rs` – expressions (calls, literals, closures, operators)
 //! - `stmt.rs` – statements and control flow
 
+mod describe;
 mod expr;
 mod item;
 mod pat;
@@ -113,6 +114,8 @@ pub struct Lcx<'a> {
     /// Closure parameter types bound while `type_of` looks into a closure body (innermost
     /// last); `type_of` takes `&self`, so this is a `RefCell`.
     pub ty_overlay: std::cell::RefCell<Vec<HashMap<String, Type>>>,
+    /// crate structs/enums that get a reflecting `SwiftDescription` impl (`describe.rs`)
+    pub printable: HashSet<String>,
 }
 
 impl<'a> Lcx<'a> {
@@ -132,6 +135,7 @@ impl<'a> Lcx<'a> {
             pat_guards: Vec::new(),
             pat_depth: 0,
             ty_overlay: Default::default(),
+            printable: HashSet::new(),
         }
     }
 
@@ -171,6 +175,7 @@ impl<'a> Lcx<'a> {
         prelude.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
         items.push(prelude);
 
+        self.compute_printable(file);
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
         for item in &file.items {
