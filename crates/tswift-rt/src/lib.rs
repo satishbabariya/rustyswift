@@ -95,6 +95,7 @@ pub mod numeric;
 pub mod optional;
 pub mod convert;
 pub mod promote;
+pub mod lazy;
 pub mod sequence;
 pub mod set;
 pub mod slice;
@@ -124,6 +125,7 @@ pub use numeric::{
     ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
 };
 pub use sequence::{ToSwiftArray, ts_array, ts_range_contains, ts_set};
+pub use lazy::{Lazy, SwiftLazy};
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
@@ -170,6 +172,7 @@ pub mod prelude {
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
         SwiftRangeUpper as _, SwiftSequence as _,
     };
+    pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next, swap};
     pub use crate::set::{SwiftOptionSet as _, SwiftSet as _, SwiftSetSequence as _};
     pub use crate::string::{
         ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,

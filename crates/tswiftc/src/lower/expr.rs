@@ -3176,8 +3176,26 @@ impl<'a> Lcx<'a> {
     }
 
     /// `where` guard with the pattern's bindings rebound as copies: `{ let r = …; cond }`
+    ///
+    /// A guard may not move its bindings (#128), so each is rebound from a borrow:
+    /// `let w = Unref::new(Unref::new(&w).ts_unref()).ts_unref().clone();`: the inner part is the
+    /// value of a `Copy` binding (bound by value or by reference) and a `&T` otherwise, and
+    /// `.clone()` makes the copy Swift's binding is.
     pub fn guard_expr(&mut self, p: &Pattern, w: &Expr) -> PExpr {
-        let mut stmts: ThinVec<r::Stmt> = self.rebind_stmts(p, false).into_iter().collect();
+        let sp = self.sp(p.span);
+        let mut stmts: ThinVec<r::Stmt> = bound_names_mut(p, false)
+            .into_iter()
+            .map(|(n, _)| {
+                let v = self.rb.expr_ident(&n, sp);
+                let mut u = self.rb.addr_of(false, v, sp);
+                for _ in 0..2 {
+                    let w = self.rb.call_global(&["tswift_rt", "Unref", "new"], thin_vec![u], sp);
+                    u = self.rb.method(w, "ts_unref", sp, ThinVec::new(), sp);
+                }
+                let u = self.rb.method(u, "clone", sp, ThinVec::new(), sp);
+                self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(u), None, sp)
+            })
+            .collect();
         let c = self.expr(w);
         if stmts.is_empty() {
             return c;

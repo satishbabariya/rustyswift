@@ -174,6 +174,14 @@ keeps the base Array's indices, as in Swift, but owns a copy of its elements ins
 Array's storage. **Why:** sharing storage needs a reference count (copy-on-write); a tswift value
 has one owner. `split` and `prefix(while:)`/`drop(while:)` still return Arrays.
 
+### A lazy sequence is read once
+
+`xs.lazy`, `(1...).lazy` and `sequence(first:next:)` give lazy sequences whose `map`, `filter`,
+`compactMap`, `prefix` and `dropFirst` run their closures only when the elements are read, as in
+Swift. Reading one (`Array(seq)`, `first(where:)`, `for … in`) consumes it, and reading it a second
+time traps. To read the elements more than once, copy them into an Array first. **Why:** the
+closures may capture mutable state, so the sequence cannot be copied.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
