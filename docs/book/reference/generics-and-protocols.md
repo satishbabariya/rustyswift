@@ -271,7 +271,10 @@ print(doubled(unitSquare()))
 `any P` is a value of any type conforming to `P`, with dynamic dispatch (`Box<dyn P>`). The type
 exists, but converting a value to it is not implemented, so the classic heterogeneous array does
 not compile yet ([issue #63](https://github.com/satishbabariya/rustyswift/issues/63),
-[issue #52](https://github.com/satishbabariya/rustyswift/issues/52)). This is the planned form:
+[issue #52](https://github.com/satishbabariya/rustyswift/issues/52)). Class existentials work
+today: when the conforming types are classes and the protocol is `AnyObject`-constrained, `any P`
+is a reference and the heterogeneous array compiles; see
+[Classes](classes.md#protocols-and-class-existentials). This is the planned form for structs:
 
 ```swift,ignore
 protocol Shape { func area() -> Double }

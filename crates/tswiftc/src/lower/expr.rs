@@ -137,6 +137,11 @@ impl<'a> Lcx<'a> {
         {
             return self.optional_chain(e, sp);
         }
+        if let Some(t) = expected
+            && let Some(v) = self.class_upcast(e, t, sp)
+        {
+            return v;
+        }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
             return self.expr_with(&w, expected);
@@ -400,6 +405,7 @@ impl<'a> Lcx<'a> {
                     let p = self.rb.paren(i, sp);
                     self.rb.cast(p, t, sp)
                 }
+                _ if let Some(v) = self.class_cast(inner, *kind, ty, sp) => v,
                 _ => {
                     self.err(e.span, "dynamic casts (`as?`, `as!`, `is`) are not supported: tswift has no runtime type information");
                     self.rb.err_expr(sp)

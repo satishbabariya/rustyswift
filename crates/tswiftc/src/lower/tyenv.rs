@@ -364,6 +364,9 @@ impl<'a> Lcx<'a> {
                 if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
             }
             ExprKind::Cast(_, CastKind::As, t) => t.clone(),
+            ExprKind::Cast(_, CastKind::AsForce, t) => t.clone(),
+            ExprKind::Cast(_, CastKind::AsOptional, t) => mk(TypeKind::Optional(Box::new(t.clone()))),
+            ExprKind::Cast(_, CastKind::Is, _) => named_type("Bool"),
             ExprKind::Binary(op, l, r) => return self.binary_type(*op, l, r),
             ExprKind::Ternary(_, a, b) if matches!(a.kind, ExprKind::Nil) != matches!(b.kind, ExprKind::Nil) => {
                 // `c ? x : nil` is `T?`

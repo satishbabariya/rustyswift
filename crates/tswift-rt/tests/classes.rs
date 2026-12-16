@@ -467,7 +467,7 @@ mod observer {
 
 #[test]
 fn observer() {
-    check_program!(observer, "pending/classes/");
+    check_program!(observer);
 }
 
 // ═════════════════════════════════════════════════════════════════════ counter_closures
@@ -1144,7 +1144,7 @@ mod shapes {
 
 #[test]
 fn shapes() {
-    check_program!(shapes, "pending/classes/");
+    check_program!(shapes);
 }
 
 // ═════════════════════════════════════════════════════════════════════ lifetimes

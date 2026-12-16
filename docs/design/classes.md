@@ -5,8 +5,8 @@ is `crates/tswiftc/src/lower/class.rs`. The user-facing chapter is
 [docs/book/reference/classes.md](../book/reference/classes.md).
 
 **Proof:** `crates/tswift-rt/tests/classes.rs` contains nine Swift class programs,
-hand-lowered exactly as specified here. The same programs are in `tests/run/*.tswift` (and,
-until class-constrained protocols and casts land, `tests/pending/classes/`), compiled by tswift.
+hand-lowered exactly as specified here. The same programs are in `tests/run/*.tswift`, where
+tswift compiles them. Section 23 lists where the implementation differs from this document.
 
 ## 0. Decisions at a glance
 
@@ -550,7 +550,7 @@ The open problem is the one in (1): knowing, at each use, which static class typ
   `Optional(main.C)`, `[main.C, main.C]` and `nil` follow from the existing impls.
   - **Module name**: the crate name if it is a valid Swift identifier (it does not start with a
     digit), else `main`. swiftc names the module after the file in the same way, so
-    `tests/pending/classes/bank_account.tswift` prints `bank_account.Account`.
+    `tests/run/bank_account.tswift` prints `bank_account.Account`.
   - **`CustomStringConvertible`**: override `fn ts_description(&self) -> String { self.description() }`,
     and also emit `impl ::std::fmt::Display for C` (writing `self.description()`), so that
     `Rc<C>: Display` satisfies `T: CustomStringConvertible` bounds.
@@ -723,5 +723,39 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    - E0381 in an init → Swift's "'self' used before all stored properties are initialized";
    - `Rc<…>` cannot be sent between threads → "class instances are not `Sendable`";
    - `ObjectRef` not implemented → "expected to be an instance of a class".
-7. **Tests:** move `tests/pending/classes/*` into `tests/run/`. The `.tswift` files are Swift (5.9+)
+7. **Tests:** (done) move `tests/pending/classes/*` into `tests/run/`. The `.tswift` files are Swift (5.9+)
    programs, and their `.out` files are what Swift prints.
+
+## 23. Implementation status
+
+Implemented in `crates/tswiftc/src/lower/class.rs`, as specified above, with these differences
+found while implementing:
+
+- **Parameters.** A class-typed parameter is owned, like every tswift parameter, so passing a
+  reference moves it. Write `borrowing` (or pass `copy x`).
+- **Conformance forwarders** are blanket impls, not one per class:
+  - `impl<__T: ?Sized + P> P for Rc<__T>` for a class-constrained protocol;
+  - `impl<__T: ?Sized + P + Class> P for Rc<__T>` for any other protocol that a class conforms
+    to. This one is emitted only when every requirement can be forwarded through `&self`: it is
+    left out when a requirement is `mutating` or mentions `Self`.
+- **Stored properties as witnesses.** A stored property that satisfies a property requirement
+  gets a getter in the protocol impl.
+- **Upcasts.** A class value flowing into a class existential (an annotated `let`, an element of
+  `[any P]`, an argument) is cast with `(v) as Rc<dyn P>`.
+- **Failed `as!`.** It traps with `Could not cast value to 'module.C'`; Swift's message also
+  names the source type.
+- **Diagnostics.**
+  - `Rc<C>` prints as `C`, `Field<T>` as `T`, `WeakRef<C>` as `C?` and `Unowned<C>` as `C`.
+  - A use after a reference moved says "a class reference is not `Copyable`" and suggests
+    `copy`.
+
+Not implemented yet:
+
+- `Sendable` classes as `Arc` (section 17);
+- operators (`==`), subscripts and property observers declared in a class;
+- `@derive` on a class;
+- `weak`/`unowned` locals;
+- capture initializers (`[x = expr]`);
+- class-constrained protocols with static requirements, initializers, generic methods or
+  associated types;
+- compile-time detection of conflicting accesses (they all trap at run time).

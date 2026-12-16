@@ -655,6 +655,11 @@ fn print_path(segs: &[String], args: &[Ty]) -> String {
             ("Box" | "Rc", [d @ Ty::Dyn(_)]) => return print_ty(d),
             // a class type `C` is `Rc<C>` (docs/design/classes.md)
             ("Rc", [t]) => return print_ty(t),
+            ("Field" | "Unowned", [t]) => return print_ty(t),
+            ("WeakRef", [t]) => {
+                let inner = print_ty(t);
+                return if needs_parens_for_postfix(t) || matches!(t, Ty::Dyn(_)) { format!("({inner})?") } else { format!("{inner}?") };
+            }
             ("Vec", []) => return "Array".into(),
             ("Option", []) => return "Optional".into(),
             ("HashMap", []) => return "Dictionary".into(),
@@ -755,6 +760,10 @@ mod tests {
         code("std::collections::HashMap<std::string::String, i64>", "[String: Int]");
         code("HashSet<i64>", "Set<Int>");
         code("Vec<Vec<Option<f64>>>", "[[Double?]]");
+        code("std::rc::Rc<Account>", "Account");
+        code("tswift_rt::Field<i64>", "Int");
+        code("tswift_rt::WeakRef<dyn Shape>", "(any Shape)?");
+        code("WeakRef<Node>", "Node?");
         code("Option<Vec<i64>>", "[Int]?");
         code("[i64]", "[Int]");
         code("[u8; 4]", "[UInt8]");

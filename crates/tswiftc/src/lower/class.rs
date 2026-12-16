@@ -575,6 +575,129 @@ impl<'a> Lcx<'a> {
         self.rb.call_global(&["tswift_rt", "ObjectIdentifier", "new"], thin_vec![v], sp)
     }
 
+    // ───────────────────────────────────────────── class-constrained protocols
+
+    /// The supertraits of `protocol P: AnyObject` (or `: class`): `::tswift_rt::ClassObject`
+    /// in place of `AnyObject`, so `dyn P` can be printed, compared by identity and downcast.
+    pub fn class_protocol_bounds(&mut self, inherits: &[Type], sp: rustc_span::Span) -> r::GenericBounds {
+        let rest: Vec<Type> = inherits.iter().filter(|t| !matches!(type_head_name(t).as_deref(), Some("AnyObject" | "class"))).cloned().collect();
+        let mut b = self.bounds(&rest);
+        let path = self.rb.global_path(&["tswift_rt", "ClassObject"], sp);
+        b.insert(0, self.rb.trait_bound(path, false));
+        b
+    }
+
+    /// `impl<__T: ?Sized + P> P for Rc<__T>`: a class reference conforms to its object's
+    /// class protocols, so `T: P` accepts a `C` (an `Rc<C>`) as well as an `any P`.
+    /// Each requirement forwards: `fn m(&self, a: A) -> R { P::m(&**self, a) }`.
+    pub fn class_protocol_forwarder(&mut self, name: &Ident, reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, only_classes: bool) -> Box<r::Item> {
+        let nsp = self.sp(name.span);
+        let mut items = ThinVec::new();
+        for mut f in reqs {
+            let fsp = f.sig.span;
+            let this = self.rb.expr_ident("self", fsp);
+            let d1 = self.rb.deref(this, fsp);
+            let d2 = self.rb.deref(d1, fsp);
+            let mut args = thin_vec![self.rb.addr_of(false, d2, fsp)];
+            for p in f.sig.decl.inputs.iter().skip(1) {
+                if let r::PatKind::Ident(_, id, _) = &p.pat.kind {
+                    args.push(self.rb.expr_ident(id.name.as_str(), fsp));
+                }
+            }
+            let callee = self.rb.expr_path(self.rb.path(&[&name.name, f.ident.name.as_str()], fsp));
+            let call = self.rb.call(callee, args, fsp);
+            f.body = Some(self.rb.block_of_expr(call));
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+        }
+        let tb = {
+            let path = self.rb.path(&[&name.name], nsp);
+            let sized = self.rb.trait_bound(self.rb.path(&["Sized"], nsp), true);
+            let mut b = thin_vec![sized, self.rb.trait_bound(path, false)];
+            if only_classes {
+                b.push(self.rb.trait_bound(self.rb.global_path(&["tswift_rt", "Class"], nsp), false));
+            }
+            b
+        };
+        let gp = self.rb.generic_param(self.rb.ident("__T", nsp), tb);
+        let g = self.rb.generics(thin_vec![gp], ThinVec::new(), nsp);
+        let t = self.rb.ty_name("__T", nsp);
+        let self_ty = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![t], nsp);
+        let path = self.rb.path(&[&name.name], nsp);
+        self.rb.impl_(g, Some(path), self_ty, items, sp)
+    }
+
+    /// `impl<__T: ?Sized + P + Class> P for Rc<__T>` for a protocol that is not class-constrained
+    /// but that a class conforms to. `None` when a requirement cannot be forwarded through a
+    /// shared reference (`mutating`, `consuming`, or `Self` in its signature).
+    pub fn class_conformance_forwarder(&mut self, name: &Ident, members: &[Item], reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span) -> Option<Box<r::Item>> {
+        for m in members {
+            if m.mods.is_mutating || m.mods.is_consuming {
+                return None;
+            }
+            if let ItemKind::Func(f) = &m.kind
+                && (f.params.iter().any(|p| type_mentions_self(&p.ty)) || f.ret.as_ref().is_some_and(type_mentions_self))
+            {
+                return None;
+            }
+            if let ItemKind::Var(v) = &m.kind
+                && v.ty.as_ref().is_some_and(type_mentions_self)
+            {
+                return None;
+            }
+        }
+        Some(self.class_protocol_forwarder(name, reqs, sp, true))
+    }
+
+    // ───────────────────────────────────────────── casts
+
+    /// A class reference flowing into a class existential (`let s: any Shape = Circle()`,
+    /// an element of `[any Shape]`, an argument): `(v) as Rc<dyn P>`, Rust's unsizing coercion.
+    pub fn class_upcast(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if matches!(self.norm_ty(expected).kind, TypeKind::Optional(_)) || !self.is_class_existential(expected) {
+            return None;
+        }
+        if matches!(e.kind, ExprKind::Nil) || self.class_of_expr(e).is_none() {
+            return None;
+        }
+        let v = self.expr_with_none(e);
+        let t = self.ty(expected, TyPos::Other);
+        let p = self.rb.paren(v, sp);
+        Some(self.rb.cast(p, t, sp))
+    }
+
+    fn expr_with_none(&mut self, e: &Expr) -> PExpr {
+        self.expr_expect(e, None)
+    }
+
+    /// `x as? C` → `::tswift_rt::ts_downcast::<C, _>(&x)` (`Option<Rc<C>>`), `x is C` →
+    /// `….is_some()`, `x as! C` → `….expect(…)`, for a class `C` and a class existential or
+    /// class reference `x`. `None` for any other cast.
+    pub fn class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let target = self.class_of_type(ty)?;
+        let it = self.type_of(inner);
+        if it.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_))) {
+            return None;
+        }
+        let storage = self.class_target_ty(ty, "cast", ty.span);
+        let v = self.place(inner, false);
+        let r_ = self.rb.addr_of(false, v, sp);
+        let mut path = self.rb.global_path(&["tswift_rt", "ts_downcast"], sp);
+        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+            span: sp,
+            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(storage)), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(sp)))],
+        })));
+        let d = self.rb.call(self.rb.expr_path(path), thin_vec![r_], sp);
+        Some(match kind {
+            CastKind::AsOptional => d,
+            CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
+            CastKind::AsForce => {
+                let msg = format!("Could not cast value to '{}.{target}'", self.module_name());
+                self.rb.method(d, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+            }
+            CastKind::As => return None,
+        })
+    }
+
     // ───────────────────────────────────────────── types
 
     /// The Rust type of a class reference (`Rc<C>`), a class existential (`Rc<dyn P>`) or
@@ -890,7 +1013,41 @@ impl<'a> Lcx<'a> {
             .filter_map(|c| type_head_name(c).map(|n| (*c, n)))
             .filter(|(_, n)| self.ix.protocols.contains_key(n) && !self.is_class(n))
             .collect();
+        // a stored property that satisfies a property requirement (`let name: String` for
+        // `var name: String { get }`) stays a field; the impl gets a getter `{ self.name }`
+        let witnesses: Vec<(usize, Item)> = all_members
+            .iter()
+            .flat_map(|m| {
+                let key = super::item::member_key(m);
+                trait_impls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, pname))| key.as_ref().is_some_and(|k| self.ix.protocols.get(pname).is_some_and(|p| p.properties.contains(k))))
+                    .map(|(i, _)| (i, *m))
+                    .collect::<Vec<_>>()
+            })
+            .filter_map(|(i, m)| {
+                let ItemKind::Var(v) = &m.kind else { return None };
+                if v.getter.is_some() || m.mods.is_static {
+                    return None;
+                }
+                let id = match &v.pattern.kind {
+                    PatternKind::Ident(id) => id.clone(),
+                    PatternKind::Typed(p, _) if let PatternKind::Ident(id) = &p.kind => id.clone(),
+                    _ => return None,
+                };
+                let ty = info.prop(&id.name).and_then(|p| p.ty.clone())?;
+                let sp = m.span;
+                let body = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
+                let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span: sp }], span: sp };
+                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+                Some((i, Item { attrs: vec![], vis: m.vis, mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
+            })
+            .collect();
         let mut routed: Vec<Vec<&Item>> = vec![vec![]; trait_impls.len()];
+        for (i, w) in &witnesses {
+            routed[*i].push(w);
+        }
         let mut inherent: Vec<&Item> = vec![];
         let mut deinit: Option<&Block> = None;
         for m in &all_members {
@@ -1411,5 +1568,18 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
             walk_expr(&s.subject, f) && s.cases.iter().all(|c| c.items.iter().all(|i| i.where_clause.as_ref().is_none_or(|w| walk_expr(w, f))) && c.body.iter().all(|s| walk_stmt(s, f)))
         }
         _ => true,
+    }
+}
+
+/// Does `t` mention `Self`?
+fn type_mentions_self(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::SelfType => true,
+        TypeKind::Path(segs) => segs.iter().any(|s| s.name.name == "Self" || s.generic_args.iter().any(type_mentions_self)),
+        TypeKind::Array(a) | TypeKind::Optional(a) | TypeKind::Suppressed(a) => type_mentions_self(a),
+        TypeKind::Dictionary(k, v) => type_mentions_self(k) || type_mentions_self(v),
+        TypeKind::Tuple(ts, _) | TypeKind::Some(ts) | TypeKind::Any(ts) | TypeKind::Composition(ts) => ts.iter().any(type_mentions_self),
+        TypeKind::Function { params, ret, .. } => params.iter().any(type_mentions_self) || type_mentions_self(ret),
+        TypeKind::Infer => false,
     }
 }
