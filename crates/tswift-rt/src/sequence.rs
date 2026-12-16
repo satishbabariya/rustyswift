@@ -700,10 +700,22 @@ pub fn ts_range_contains<T: PartialOrd, R: std::ops::RangeBounds<T>>(r: &R, x: &
 /// Swift `Sequence` (and `Collection`) as a generic constraint: `func f<S: Sequence>(_ s: S)
 /// where S.Element: P` is `fn f<S: Sequence>(s: S) where S::Element: P`, and `for x in s` iterates
 /// it. Every Rust `IntoIterator` is one, with its `Item` as the `Element` (#120).
+///
+/// `Element` is `Clone + 'static`, like a generic parameter (Swift elements are copyable values
+/// that never borrow), so generic code can copy one out (`xs[i]` on `[S.Element]`, #305).
 pub trait Sequence: IntoIterator<Item = <Self as Sequence>::Element> {
     /// Swift `Element`.
-    type Element;
+    type Element: Clone + 'static;
 }
-impl<I: IntoIterator> Sequence for I {
+impl<I: IntoIterator> Sequence for I
+where
+    I::Item: Clone + 'static,
+{
     type Element = I::Item;
+}
+
+/// `Array(s)` for a generic `S: Sequence`: the elements of a copy of `s`, in order (Swift does
+/// not consume `s`).
+pub fn ts_sequence_array<S: Sequence + Clone>(s: &S) -> Vec<S::Element> {
+    s.clone().into_iter().collect()
 }
