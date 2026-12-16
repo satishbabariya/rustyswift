@@ -6,8 +6,9 @@ return values. There is no unwinding, and the cost of a `throw` is the cost of a
 
 ## Declaring errors
 
-Any struct or enum that conforms to `Error` can be thrown. Conforming derives `Debug`, `Display`
-and `std::error::Error` for it.
+Any struct or enum that conforms to `Error` can be thrown. A conformance can also come through a
+protocol that refines `Error`. Conforming derives `Debug`, `Display` and `std::error::Error` for
+the type.
 
 ```swift
 enum ParseError: Error {
@@ -16,6 +17,23 @@ enum ParseError: Error {
 }
 
 struct Timeout: Error {}
+
+protocol HTTPError: Error {
+    var status: Int { get }
+}
+struct NotFound: HTTPError {
+    var status: Int { 404 }
+}
+
+do {
+    throw NotFound()
+} catch let e as NotFound {
+    print(e.status)
+} catch {}
+```
+
+```output
+404
 ```
 
 ## Throwing functions

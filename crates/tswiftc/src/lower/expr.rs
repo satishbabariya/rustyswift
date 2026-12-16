@@ -1920,6 +1920,13 @@ impl<'a> Lcx<'a> {
                 let ee = self.expect_enum(expected, &name.name);
                 self.enum_case_value(None, name, Some(args), ee.as_deref(), sp)
             }
+            // `rule.1(x)`: a closure stored in a tuple element is called in place (#207)
+            ExprKind::Member(base, name) if self.tuple_element_call(base, &name.name) => {
+                let f = self.place(callee, false);
+                let f = self.rb.paren(f, sp);
+                let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
+                self.rb.call(f, a, sp)
+            }
             ExprKind::Member(base, name) => {
                 if let Some(t) = self.type_ref_of(base) {
                     let tname = self.type_ref_name(&t);
@@ -4334,5 +4341,19 @@ impl Lcx<'_> {
         }
         let t = self.type_of(e)?;
         self.is_type_named(&t, "Character").then(|| crate::index::named_type("Character"))
+    }
+
+    /// Is `base.name(…)` a call of a closure stored in a tuple element: `rule.1(x)`, or
+    /// `rule.apply(x)` on a `(name: String, apply: Rule)` (#207)?
+    fn tuple_element_call(&self, base: &Expr, name: &str) -> bool {
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+        self.type_of(base).is_some_and(|t| match self.norm_ty(&t).kind {
+            TypeKind::Tuple(ts, ls) => {
+                ls.iter().position(|l| l.as_deref() == Some(name)).is_some_and(|i| matches!(ts[i].kind, TypeKind::Function { .. }))
+            }
+            _ => false,
+        })
     }
 }

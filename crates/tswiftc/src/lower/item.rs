@@ -545,6 +545,10 @@ impl<'a> Lcx<'a> {
                 _ => trait_impls.push((c, cname)),
             }
         }
+        // `struct E: AppError` with `protocol AppError: Error` is an error too (#227)
+        is_error |= conformances.iter().any(|c| {
+            type_head_name(c).is_some_and(|n| self.ix.protocols.contains_key(&n) && self.ix.owners_for(&n).iter().any(|p| p == "Error"))
+        });
         // a closure or an `any P` (`Box<dyn P>`) cannot derive `Debug`/`Clone`
         let has_fn_field = members.iter().any(|m| {
             matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| underivable_ty(t) || underivable_ty(&self.norm_ty(t))))
