@@ -504,7 +504,11 @@ impl<'a> Lcx<'a> {
                 };
                 let rhs_v = match op {
                     AssignOp::Shl | AssignOp::Shr => self.expr(rhs),
-                    AssignOp::Add if lt.as_ref().is_some_and(|t| self.is_type_named(t, "String")) => {
+                    // (also when only the value is known to be text: `s.value += "!"` on a generic `T`)
+                    AssignOp::Add
+                        if lt.as_ref().is_some_and(|t| self.is_type_named(t, "String"))
+                            || self.is_string_operand(rhs) && lt.as_ref().is_none_or(|t| self.maybe_text(t)) =>
+                    {
                         // `s += t` → `s += &t` (`String: AddAssign<&str>`)
                         match self.str_literal_text(rhs) {
                             Some(t) => self.rb.str_lit(&t, self.sp(rhs.span)),
@@ -1125,6 +1129,15 @@ impl<'a> Lcx<'a> {
                 {
                     return self.rb.expr_ident(&format!("__self_{}", name.name), sp);
                 }
+                // a labeled tuple element (`g.dijkstra(from: a).dist[k]`): `.0`, not a crate field
+                if name.name.parse::<usize>().is_err()
+                    && let Some(t) = self.type_of(base)
+                    && let TypeKind::Tuple(_, ls) = &self.norm_ty(&t).kind
+                    && let Some(i) = ls.iter().position(|l| l.as_deref() == Some(name.name.as_str()))
+                {
+                    let b = self.place(base, mutable);
+                    return self.rb.field(b, &i.to_string(), self.sp(name.span), sp);
+                }
                 if self.is_field_access(base, &name.name) {
                     let b = self.place(base, mutable);
                     self.rb.field(b, &name.name, self.sp(name.span), sp)
@@ -1373,6 +1386,30 @@ impl<'a> Lcx<'a> {
                     Some((pl, pr)) => (Some(pl), Some(pr)),
                     None => (lc, rc),
                 };
+                // `($0.team, $0.n) < ($1.team, $1.n)`: Swift compares copies; the elements that are
+                // places on both sides are compared through borrows instead of moved out (#137)
+                if is_comparison(op)
+                    && let (ExprKind::Tuple(xs), ExprKind::Tuple(ys)) = (&l.kind, &r_.kind)
+                    && xs.len() == ys.len()
+                    && xs.iter().zip(ys).any(|(x, y)| cmp_place(&x.value) && cmp_place(&y.value))
+                {
+                    let (mut ta, mut tb) = (ThinVec::new(), ThinVec::new());
+                    for (x, y) in xs.iter().zip(ys) {
+                        let c = self.operand_ctx(&[&x.value, &y.value], None);
+                        let (vx, vy) = (self.expr_with(&x.value, c.as_ref()), self.expr_with(&y.value, c.as_ref()));
+                        if cmp_place(&x.value) && cmp_place(&y.value) {
+                            let (sx, sy) = (vx.span, vy.span);
+                            ta.push(self.rb.addr_of(false, vx, sx));
+                            tb.push(self.rb.addr_of(false, vy, sy));
+                        } else {
+                            ta.push(vx);
+                            tb.push(vy);
+                        }
+                    }
+                    let (lsp, rsp) = (self.sp(l.span), self.sp(r_.span));
+                    let (a, b) = (self.rb.tuple(ta, lsp), self.rb.tuple(tb, rsp));
+                    return self.compare(op, a, b, op_sp, sp);
+                }
                 let a = self.expr_with(l, lc.as_ref());
                 let b = self.expr_with(r_, rc.as_ref());
                 let (a, b) = if user {
@@ -1441,6 +1478,19 @@ impl<'a> Lcx<'a> {
     }
 
     /// A `String` operand of `+`: a string literal, or a value the type environment knows is a `String`.
+    /// Could a value of type `t` be a `String` (unknown, or a type parameter such as a generic
+    /// class's `T`), so that `x += "!"` is text concatenation?
+    fn maybe_text(&self, t: &Type) -> bool {
+        match &self.norm_ty(t).kind {
+            TypeKind::Infer => true,
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let n = &segs[0].name.name;
+                n == "String" || !self.ix.types.contains(n) && builtin_type(n).is_none()
+            }
+            _ => false,
+        }
+    }
+
     fn is_string_operand(&self, e: &Expr) -> bool {
         matches!(e.kind, ExprKind::Str(_)) || self.type_of(e).is_some_and(|t| self.is_type_named(&t, "String"))
     }
@@ -2010,7 +2060,8 @@ impl<'a> Lcx<'a> {
         // `books.map { $0.title }`: the closure's parameters are class references
         let class_elem = match callee {
             Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
-                TypeKind::Array(e) if self.class_of_type(&e).is_some() => Some(*e),
+                // and labeled tuples: `rows.map { $0.name }`
+                TypeKind::Array(e) if self.class_of_type(&e).is_some() || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty()) => Some(*e),
                 _ => None,
             },
             _ => None,
@@ -3228,6 +3279,15 @@ fn is_simple_index(e: &Expr) -> bool {
 
 /// An expression naming existing storage (a variable, property or element), as opposed
 /// to a temporary value.
+/// A place, or a member of a closure's `$0` (`$0.team`), for a tuple comparison's borrows.
+fn cmp_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Dollar(..) => true,
+        ExprKind::Member(b, _) | ExprKind::Paren(b) => cmp_place(b),
+        _ => is_place_like(e),
+    }
+}
+
 fn is_place_like(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Ident(..) | ExprKind::SelfValue | ExprKind::Subscript(..) => true,

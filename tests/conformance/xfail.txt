@@ -2,7 +2,6 @@
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 074_class_deinit_order #114 swap(_:_:) missing
-076_generic_class #115,#116,#117 conditional extension of a generic class; String += on generic property
 078_class_identity #119 === nil
 079_generic_where #115,#120 conditional conformance; Sequence constraint
 081_protocol_ext_constraints #120,#121 Collection constraint; refined-protocol extension ambiguity
@@ -10,23 +9,18 @@
 083_some_opaque #122 some P lacks Clone bound
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
-087_generic_algorithms #125,#126 labeled tuple from generic result; contains moves generic arg
 089_nested_do_catch #127,#128 catch-as mixed with pattern catches; where guard on String binding
 091_result_api #130 Result(catching:), explicit Result<..>.success, .failure into any Error
 092_typed_throws #131 typed throws: catch error is any Error
 094_throwing_init #133 self = value in struct init
-099_text_transforms #116 String + on unresolved method results
-105_tuples_sorting #125,#137 labels on [(name:...)] elements; tuple comparison of String fields
 106_dictionary_transforms #138 double-quoted literal as Character argument
 107_zip_stride_lazy #114 lazy on ranges, sequence(first:next:), repeatElement
-110_inout_nested #116 String + on generic T = String
 111_expr_evaluator #139 nested patterns inside indirect payloads
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 117_composition_currying #163 generic captures moved into nested Fn closures (curried closure literals)
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
 121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)
-124_dijkstra_suite #125 labels lost on method result tuple
 125_text_adventure #133 custom init on enum
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
@@ -36,3 +30,6 @@
 143_generic_bst #145 ClosedRange<T> as a parameter type
 147_date_math #133 self.init(...) delegation
 150_run_length #136 runs[runs.count - 1].count += 1
+076_generic_class #115,#117 conditional extension of a generic class
+087_generic_algorithms #126 contains moves generic arg
+110_inout_nested #116 $0 + $0 in a closure for a generic (T) -> T with T = String

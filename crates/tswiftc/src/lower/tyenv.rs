@@ -678,6 +678,34 @@ impl<'a> Lcx<'a> {
         Some(self.norm_ty(&t))
     }
 
+    /// The return type of a call of a generic function, with its type parameters bound from the
+    /// arguments' types (`minMax([3, 1])` → `(min: Int, max: Int)?`), when every one is bound.
+    fn generic_ret_of(&self, f: &FuncInfo, args: &[Arg]) -> Option<Type> {
+        let r = f.ret.as_ref()?;
+        let mapping = match_args(&f.params, args)?;
+        let mut map = HashMap::new();
+        for (p, m) in f.params.iter().zip(mapping) {
+            let super::expr::ArgMap::Arg(i) = m else { continue };
+            if matches!(args[i].value.kind, ExprKind::Closure(_)) {
+                continue;
+            }
+            let Some(at) = self.type_of(&args[i].value) else { continue };
+            let (pt, at) = (self.norm_ty(&p.ty), self.norm_ty(&at));
+            for g in &f.generics {
+                if !map.contains_key(g)
+                    && let Some(t) = super::item::bind_assoc(&pt, &at, g)
+                    && !mentions(&t, &f.generics)
+                {
+                    map.insert(g.clone(), t);
+                }
+            }
+        }
+        if f.generics.iter().any(|g| !map.contains_key(g) && mentions(r, std::slice::from_ref(g))) {
+            return None;
+        }
+        Some(self.norm_ty(&subst(r, &map, None)))
+    }
+
     /// The type of a single-expression closure's result, given its parameter types.
     pub fn closure_result_type(&self, c: &Closure, params: &[Type]) -> Option<Type> {
         if let Some(r) = &c.ret {
@@ -769,6 +797,11 @@ impl<'a> Lcx<'a> {
             }
             (TypeKind::Path(_), "sorted") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("Character")))),
             (TypeKind::Array(_), "joined") => named_type("String"),
+            // `(offset: Int, element: T)`
+            (TypeKind::Array(e), "enumerated") if args.is_empty() => mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(
+                vec![named_type("Int"), (**e).clone()],
+                vec![Some("offset".into()), Some("element".into())],
+            ))))),
             (TypeKind::Array(e), "reduce") => match first {
                 Some(x) if !is_literalish(x) => self.type_of(x)?,
                 Some(_) if self.numeric_of(e).is_some() => (**e).clone(),
@@ -820,7 +853,7 @@ impl<'a> Lcx<'a> {
                 }
                 let cands = self.ix.candidates(&id.name, false);
                 if let Some(f) = cands.iter().find(|f| match_args(&f.params, args).is_some()) {
-                    return self.ret_of(f, None);
+                    return self.ret_of(f, None).or_else(|| self.generic_ret_of(f, args));
                 }
                 if cands.is_empty() && matches!(id.name.as_str(), "abs" | "min" | "max") {
                     let vals: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
@@ -846,8 +879,13 @@ impl<'a> Lcx<'a> {
                     let f = self.method_on(&tname, &name.name, args)?;
                     return self.ret_of(&f, Some(&named_type(&tname)));
                 }
-                let bt = self.type_of(base)?;
-                self.method_ret(&bt, &name.name, args)
+                // `w.prefix(1).uppercased()`: Swift's case conversions return a String whatever
+                // the (text) receiver, unless a crate method of that name could be meant
+                let text_method = args.is_empty() && matches!(name.name.as_str(), "uppercased" | "lowercased") && !self.ix.methods.contains_key(&name.name);
+                let Some(bt) = self.type_of(base) else {
+                    return text_method.then(|| named_type("String"));
+                };
+                self.method_ret(&bt, &name.name, args).or_else(|| text_method.then(|| named_type("String")))
             }
             _ => None,
         }
