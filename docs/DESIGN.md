@@ -2337,9 +2337,20 @@ no fit otherwise leaves the call to the ordinary label lookup.
   `Character`, as Swift ranks a non-default literal type below value-to-optional), conversion 2,
   generic 0. A call none of the overloads takes is reported here ("no exact matches", listing
   them) when no other function has the name.
-- *Not overloaded.* Local functions of one block with one base name and labels, and
-  initializers that differ only in parameter types, are reported with Swift-worded errors
-  instead of Rust's duplicate-definition errors.
+- *Not overloaded.* Local functions of one block with one base name and labels are reported
+  with a Swift-worded error instead of Rust's duplicate-definition error.
+- *Initializers (#326).* A type's `init`s with one label list (or label lists one call can name
+  both of, through defaults) that differ in parameter types are overloaded too. The pass sets
+  `InitDecl::rust_base` to `init_ts` + the signature's hash, `index::init_mangled` names the
+  Rust function after it, and the set is keyed `(type, static, "init", labels)`.
+  `overload_set` treats `T(…)`, `Self(…)`, `T.init(…)` and `self.init(…)` as calls of that set
+  and rebuilds the winner as `T.init_ts…(…)` / `self.init_ts…(…)`. The lowering (`construct_with`)
+  constructs with that initializer: `Lcx::init_pick` narrows `resolve_args`'s candidates, and
+  `type_of` reads failability and type arguments from it. Struct, class (designated and
+  `convenience`, with `self.init` delegation; tswift has no `super.init`) and enum inits are
+  covered, as are public ones, whose names a library's client computes from its interface. Not
+  overloaded: inits with the labels of a protocol `init` requirement the type conforms to (the
+  witness is found by its labels).
 - *Type arguments of constructed values (#327).* `type_of` binds a generic type's parameters
   from the arguments of the `init` a construction calls (`Node(1)` is `Node<Int>`, `Bag(1, 2)`
   with `init(_ xs: T...)` is `Bag<Int>`) and a generic enum's from a case's payload

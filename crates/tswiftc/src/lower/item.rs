@@ -1633,7 +1633,7 @@ impl<'a> Lcx<'a> {
                 return None;
             }
         };
-        let name = mangle("init", &param_labels(&init.params));
+        let name = crate::index::init_mangled(init);
         self.push_generics(&init.generics);
         let generics = self.generics(&init.generics, vec![]);
         let mut params = ThinVec::new();
@@ -1985,7 +1985,7 @@ impl<'a> Lcx<'a> {
                     strip_param_mut(&mut params);
                     let self_ty = self.rb.ty_name("Self", msp);
                     let ret = if i.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![self_ty], msp) } else { self_ty };
-                    let id = self.rb.ident(&mangle("init", &param_labels(&i.params)), self.sp(i.kw_span));
+                    let id = self.rb.ident(&crate::index::init_mangled(i), self.sp(i.kw_span));
                     let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
                     let f = self.rb.fn_(id, g, params, Some(ret), None, false, msp);
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, msp));
@@ -2489,7 +2489,7 @@ pub fn member_key(m: &Item) -> Option<String> {
             PatternKind::Ident(id) => Some(id.name.clone()),
             _ => None,
         },
-        ItemKind::Init(i) => Some(mangle("init", &param_labels(&i.params))),
+        ItemKind::Init(i) => Some(crate::index::init_mangled(i)),
         _ => None,
     }
 }

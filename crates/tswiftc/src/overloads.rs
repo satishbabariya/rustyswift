@@ -13,6 +13,9 @@
 //! of its interface to the names the library compiled. An overload set of a protocol
 //! requirement's name is reported with a Swift-worded error (a witness is found by name), as are
 //! two declarations with the same signature.
+//!
+//! Initializers (#326) are overloaded the same way: `InitDecl::rust_base` becomes `init_ts` and
+//! the hash, and a construction is resolved like a call (`overload_set`'s constructor callees).
 
 use std::collections::{HashMap, HashSet};
 
@@ -70,18 +73,20 @@ pub fn type_text(t: &Type) -> String {
 
 /// The signature that names an overload: labels, parameter types and generic constraints.
 fn signature_text(f: &FuncDecl) -> String {
-    let gs: Vec<String> = f
-        .generics
+    signature_of(&f.params, &f.generics)
+}
+
+fn signature_of(params: &[Param], generics: &Generics) -> String {
+    let gs: Vec<String> = generics
         .params
         .iter()
         .map(|g| format!("{}:{}", g.name.name, g.bounds.iter().map(type_text).collect::<Vec<_>>().join("&")))
-        .chain(f.generics.where_clause.iter().map(|r| match r {
+        .chain(generics.where_clause.iter().map(|r| match r {
             Requirement::Conforms(t, ps) => format!("{}:{}", type_text(t), ps.iter().map(type_text).collect::<Vec<_>>().join("&")),
             Requirement::SameType(a, b) => format!("{}=={}", type_text(a), type_text(b)),
         }))
         .collect();
-    let ps: Vec<String> = f
-        .params
+    let ps: Vec<String> = params
         .iter()
         .map(|p| format!("{}:{}{}", p.label.as_ref().map_or("_", |l| l.name.as_str()), type_text(&p.ty), if p.variadic { "..." } else { "" }))
         .collect();
@@ -123,21 +128,24 @@ pub fn source_name(n: &str) -> String {
 }
 
 fn candidate(name: String, f: &FuncDecl) -> Candidate {
+    candidate_of(name, &f.params, &f.generics)
+}
+
+fn candidate_of(name: String, params: &[Param], generics: &Generics) -> Candidate {
     let element = |p: &Param| match (&p.ty.kind, p.variadic) {
         (TypeKind::Array(e), true) => (**e).clone(),
         _ => p.ty.clone(),
     };
     Candidate {
         name,
-        params: f.params.iter().map(element).collect(),
-        shape: f.params.iter().map(|p| (p.label.as_ref().map(|l| l.name.clone()), p.default.is_some(), p.variadic)).collect(),
-        generics: f
-            .generics
+        params: params.iter().map(element).collect(),
+        shape: params.iter().map(|p| (p.label.as_ref().map(|l| l.name.clone()), p.default.is_some(), p.variadic)).collect(),
+        generics: generics
             .params
             .iter()
             .map(|g| {
                 let mut ps: Vec<String> = g.bounds.iter().filter_map(crate::index::type_head_name).collect();
-                for r in &f.generics.where_clause {
+                for r in &generics.where_clause {
                     if let Requirement::Conforms(t, bs) = r
                         && type_text(t) == g.name.name
                     {
@@ -286,28 +294,126 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             n += 1;
         }
     }
-    // initializers are named by their labels too, and are not overloaded by type (#317)
+    // initializers overloaded by parameter type (#326): one type's inits with one label list (or
+    // label lists one call can name both of, through defaults) are renamed `init_ts` + the hash
+    // of their signature, and resolved at each construction like functions
+    let mut init_renames: HashMap<(usize, usize), String> = HashMap::new();
+    let mut init_sets: Overloads = Overloads::new();
     {
-        let mut seen: HashMap<(String, Vec<Option<String>>), (Span, Vec<String>)> = HashMap::new();
-        for (owner, members) in scopes(file) {
-            let Some(owner) = owner else { continue };
-            let owner = owner.split(' ').next().unwrap_or_default().to_string();
-            for m in members.iter() {
-                let ItemKind::Init(init) = &m.kind else { continue };
-                let labels: Vec<Option<String>> = init.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
-                let types: Vec<String> = init.params.iter().map(|p| type_text(&p.ty)).collect();
-                let shown = signature("init", &labels);
-                if let Some((prev, prev_types)) = seen.insert((owner.clone(), labels), (init.kw_span, types.clone())) {
-                    let d = if prev_types == types {
-                        Diagnostic::error(init.kw_span, format!("invalid redeclaration of `{shown}`")).with_label(prev, format!("`{shown}` previously declared here"))
-                    } else {
-                        Diagnostic::error(init.kw_span, format!("initializers `{shown}` of `{owner}` that differ only in parameter types are not supported"))
-                            .with_label(prev, format!("`{shown}` previously declared here"))
-                            .with_note("give the initializers different argument labels, or add a `static func` that builds the value")
-                    };
-                    diags.push(d);
+        // a protocol's init requirement is witnessed by its labels: each type's required label
+        // lists, through the protocols it (or an extension) conforms to
+        let mut proto_inits: HashMap<String, (Vec<String>, Vec<Vec<Option<String>>>)> = HashMap::new();
+        let mut conforms: HashMap<String, Vec<String>> = HashMap::new();
+        for it in file.items.iter().chain(more_protocols.iter().flat_map(|f| f.items.iter())) {
+            match &it.kind {
+                ItemKind::Protocol(p) => {
+                    let inits = p.members.iter().filter_map(|m| match &m.kind {
+                        ItemKind::Init(i) => Some(i.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect()),
+                        _ => None,
+                    });
+                    proto_inits.insert(p.name.name.clone(), (p.inherits.iter().filter_map(crate::index::type_head_name).collect(), inits.collect()));
+                }
+                ItemKind::Struct(d) | ItemKind::Class(d) => conforms.entry(d.name.name.clone()).or_default().extend(d.inherits.iter().filter_map(crate::index::type_head_name)),
+                ItemKind::Enum(d) => conforms.entry(d.name.name.clone()).or_default().extend(d.inherits.iter().filter_map(crate::index::type_head_name)),
+                ItemKind::Extension(x) => {
+                    if let Some(n) = crate::index::type_head_name(&x.ty) {
+                        conforms.entry(n).or_default().extend(x.inherits.iter().filter_map(crate::index::type_head_name));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let required_inits = |owner: &str| -> HashSet<Vec<Option<String>>> {
+            let mut out = HashSet::new();
+            let mut todo: Vec<String> = conforms.get(owner).cloned().unwrap_or_default();
+            let mut seen = HashSet::new();
+            while let Some(p) = todo.pop() {
+                if !seen.insert(p.clone()) {
+                    continue;
+                }
+                if let Some((parents, inits)) = proto_inits.get(&p) {
+                    out.extend(inits.iter().cloned());
+                    todo.extend(parents.iter().cloned());
                 }
             }
+            out
+        };
+        type InitKey = (String, Vec<Option<String>>);
+        let mut groups: HashMap<InitKey, Vec<(usize, usize)>> = HashMap::new();
+        let mut decls: HashMap<(usize, usize), InitDecl> = HashMap::new();
+        for (n, (owner, members)) in scopes(file).into_iter().enumerate() {
+            let Some(owner) = owner else { continue };
+            let owner = owner.split(' ').next().unwrap_or_default().to_string();
+            for (i, m) in members.iter().enumerate() {
+                let ItemKind::Init(init) = &m.kind else { continue };
+                if init.body.is_none() {
+                    continue;
+                }
+                let labels: Vec<Option<String>> = init.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
+                groups.entry((owner.clone(), labels)).or_default().push((n, i));
+                decls.insert((n, i), init.clone());
+            }
+        }
+        let mut linked: HashSet<InitKey> = HashSet::new();
+        {
+            let all: Vec<(&InitKey, Candidate)> = groups.iter().flat_map(|(k, v)| v.iter().map(move |at| (k, at))).map(|(k, at)| (k, candidate_of(String::new(), &decls[at].params, &decls[at].generics))).collect();
+            for (x, (ka, a)) in all.iter().enumerate() {
+                for (kb, b) in &all[x + 1..] {
+                    if ka.0 == kb.0 && ka.1 != kb.1 && overlap(a, b) {
+                        linked.insert((*ka).clone());
+                        linked.insert((*kb).clone());
+                    }
+                }
+            }
+        }
+        let mut keys: Vec<&InitKey> = groups.keys().collect();
+        keys.sort();
+        for key in keys {
+            let fs = &groups[key];
+            if fs.len() < 2 && !linked.contains(key) {
+                continue;
+            }
+            let (owner, labels) = key;
+            let shown = signature("init", labels);
+            let mut seen: HashMap<String, Span> = HashMap::new();
+            let mut dup = false;
+            for at in fs {
+                let d = &decls[at];
+                if let Some(prev) = seen.insert(signature_of(&d.params, &d.generics), d.kw_span) {
+                    diags.push(Diagnostic::error(d.kw_span, format!("invalid redeclaration of `{shown}`")).with_label(prev, format!("`{shown}` previously declared here")));
+                    dup = true;
+                }
+            }
+            if dup {
+                continue;
+            }
+            if required_inits(owner).contains(labels) {
+                if fs.len() > 1 {
+                    let d = &decls[&fs[1]];
+                    diags.push(
+                        Diagnostic::error(d.kw_span, format!("initializers `{shown}` of `{owner}` differ only in parameter types"))
+                            .with_note("a protocol's `init` requirement is witnessed by its labels, so initializers with a required init's labels are not overloaded")
+                            .with_note("give the initializers different argument labels"),
+                    );
+                }
+                continue;
+            }
+            let mut cands = vec![];
+            for at in fs {
+                let d = &decls[at];
+                let base = format!("init_ts{:08x}", fnv(&signature_of(&d.params, &d.generics)));
+                init_renames.insert(*at, base.clone());
+                let mut c = candidate_of(base, &d.params, &d.generics);
+                if let Some(gs) = type_generics.get(owner) {
+                    for g in gs {
+                        if !c.generics.iter().any(|(n, _)| *n == g.0) {
+                            c.generics.push(g.clone());
+                        }
+                    }
+                }
+                cands.push(c);
+            }
+            init_sets.insert((Some(owner.clone()), true, "init".to_string(), labels.clone()), cands);
         }
     }
     // functions whose label lists differ but that one call can name (`f(_:)` and
@@ -394,5 +500,15 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         apply(n, members);
         n += 1;
     }
+    for (n, (_, members)) in scopes(file).into_iter().enumerate() {
+        for (i, m) in members.iter_mut().enumerate() {
+            if let Some(b) = init_renames.get(&(n, i))
+                && let ItemKind::Init(init) = &mut m.kind
+            {
+                init.rust_base = Some(b.clone());
+            }
+        }
+    }
+    out.extend(init_sets);
     out
 }

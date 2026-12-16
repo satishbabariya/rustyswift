@@ -236,6 +236,9 @@ pub struct Lcx<'a> {
     /// the expected type of the free-function call whose arguments are being lowered: infers a
     /// generic callee's type parameters from its return type (`order: by { $0.age }`)
     pub generic_call_expected: Option<Type>,
+    /// the overload base (`init_ts…`) of the initializer the construction being lowered calls,
+    /// chosen by its argument types (#326)
+    pub init_pick: Option<String>,
     /// crate structs/enums that get a reflecting `SwiftDescription` impl (`describe.rs`)
     pub printable: HashSet<String>,
     /// free generic functions → their type parameters that are printed, directly or by
@@ -342,6 +345,7 @@ impl<'a> Lcx<'a> {
             async_sequence_bound: false,
             closure_annotate: false,
             generic_call_expected: None,
+            init_pick: None,
             printable: HashSet::new(),
             describe_params: HashMap::new(),
             inherent_type_params: None,

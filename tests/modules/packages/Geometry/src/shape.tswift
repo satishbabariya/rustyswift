@@ -51,3 +51,9 @@ extension Shape {
     }
     public func scaled(by k: Double) -> Shape { scaled(by: Int(k.rounded())) }
 }
+
+// Public initializers overloaded by parameter type (#326): named by their signatures too.
+extension Shape {
+    public init(_ side: Int) { self = .rectangle(width: side, height: side) }
+    public init(_ r: Double) { self = .circle(radius: Int(r)) }
+}
