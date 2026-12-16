@@ -437,3 +437,170 @@ the string operations. An optimized (`-C opt-level=2`), stripped binary using `c
 and `hasPrefix` grows from 348 KB to 449 KB. `print("hi")` grows by under 1 KB. The tables are
 `static`s, so they are stored once and are not copied into the rlib's metadata.
 
+
+## Printing user types
+
+Swift prints a value with no `CustomStringConvertible` conformance by reflection. tswift gets the
+same text from a `::tswift_rt::SwiftDescription` impl that the lowering generates for each struct
+and enum. The runtime side is in `crates/tswift-rt/src/describe.rs`, and
+`crates/tswift-rt/tests/describe.rs` contains the impls below verbatim, so they compile.
+
+**What Swift prints** (`print(x)`; `debugDescription` is how a value looks inside an Array,
+Optional, Dictionary, tuple, struct field or enum payload):
+
+| value | `print` | inside a container |
+|---|---|---|
+| `Point(x: 1, y: 2)` | `Point(x: 1, y: 2)` | `main.Point(x: 1, y: 2)` |
+| `Wrapper(value: 1)` (generic) | `Wrapper<Int>(value: 1)` | `main.Wrapper<Swift.Int>(value: 1)` |
+| `Shape.dot` | `dot` | `main.Shape.dot` |
+| `.circle(radius: 2.0)` | `circle(radius: 2.0)` | `main.Shape.circle(radius: 2.0)` |
+| `.word("hi")`, `.triangle(1.0, 1.0, 1.0)` | `word("hi")`, `triangle(1.0, 1.0, 1.0)` | `main.Token.word("hi")` |
+| `Money` with `description` | `$5` | `$5` |
+| `Optional(Point(…))`, `nil` | `Optional(main.Point(x: 1, y: 2))`, `nil` | the same |
+
+Field and payload values always use `debugDescription`: strings and characters are quoted,
+optionals show as `Optional(…)` or `nil`, and nested user types are module-qualified. This is
+what real Swift does: `print([p])` gives `[main.Point(x: 1, y: 2)]`. The module is
+`::tswift_rt::MODULE_NAME` (`"main"`), which is what `swiftc file.swift` uses when the file name
+is not an identifier.
+
+**How it plugs in.** `SwiftDescription` is already priority 1 of the `Describe` hook used by
+`print` and interpolation, so a user type with an impl beats `Display` and `Debug`. The same goes
+for `[Point]`, `Point?`, `[String: Point]` and tuples, because their impls need
+`T: SwiftDescription`. The trait has defaults, so a user type overrides either `ts_reflect` or
+`description`, never both:
+
+```rust
+pub trait SwiftDescription {
+    fn description(&self) -> String { Mirror::render(self, false) }
+    fn debugDescription(&self) -> String { Mirror::render(self, true) }
+    fn ts_reflect(&self, m: &mut Mirror) { m.opaque(self.description()) }
+    fn ts_type_name(n: &mut TypeName) where Self: Sized { n.name("_") }
+}
+```
+
+### What the lowering emits
+
+Emit **one** extra impl next to the derives for every `struct` and `enum` that already derives
+`Debug`, that is, every type without a function-typed field. Paths are always global
+(`::tswift_rt::…`). Labels are the Swift names, as written.
+
+**Struct** `struct Point { var x: Int; var y: Int }`: list the stored properties in declaration
+order, including `let` properties and properties with defaults. Leave out computed and `static`
+ones.
+
+```rust
+impl ::tswift_rt::SwiftDescription for Point {
+    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Point"); }
+    fn ts_reflect(&self, m: &mut ::tswift_rt::Mirror) {
+        m.ts_struct::<Self>();
+        m.field("x", &self.x);
+        m.field("y", &self.y);
+    }
+}
+```
+
+A struct with no stored properties emits only `m.ts_struct::<Self>();`, which prints `Empty()`.
+
+**Enum** `enum Shape { case circle(radius: Double); case rectangle(width: Double, height: Double); case triangle(Double, Double, Double); case dot }`:
+- emit one arm per case, binding the payloads by reference (match ergonomics on `&self`);
+- a labeled payload passes its label, and an unlabeled one passes `""`;
+- `indirect` payloads (`Box<…>`) are passed as they are, because `Box` forwards;
+- raw-value enums are the same, because Swift prints the case name, not the raw value.
+
+```rust
+impl ::tswift_rt::SwiftDescription for Shape {
+    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Shape"); }
+    fn ts_reflect(&self, m: &mut ::tswift_rt::Mirror) {
+        m.ts_enum::<Self>();
+        match self {
+            Shape::circle { radius } => { m.case("circle"); m.field("radius", radius); }
+            Shape::rectangle { width, height } => { m.case("rectangle"); m.field("width", width); m.field("height", height); }
+            Shape::triangle(__0, __1, __2) => { m.case("triangle"); m.field("", __0); m.field("", __1); m.field("", __2); }
+            Shape::dot => { m.case("dot"); }
+        }
+    }
+}
+```
+
+**Generic struct or enum** `struct Wrapper<T> { var value: T }`:
+- the impl gets the type's own generics and where-clauses, including the implicit `Clone`;
+- add `::tswift_rt::SwiftDescription` to **every** type parameter;
+- `ts_type_name` adds one `n.arg::<P>()` per parameter, in order.
+
+If a parameter is not printable, the impl simply does not apply, and printing falls back to
+`Debug` as before.
+
+```rust
+impl<T: Clone + ::tswift_rt::SwiftDescription> ::tswift_rt::SwiftDescription for Wrapper<T> {
+    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Wrapper"); n.arg::<T>(); }
+    fn ts_reflect(&self, m: &mut ::tswift_rt::Mirror) {
+        m.ts_struct::<Self>();
+        m.field("value", &self.value);
+    }
+}
+```
+
+**`CustomStringConvertible`.** The type keeps its `impl Display`. The `SwiftDescription` impl
+forwards to it, uses the type's own generics with no extra bounds, and gives the type name
+without arguments:
+
+```rust
+impl ::tswift_rt::SwiftDescription for Money {
+    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Money"); }
+    fn description(&self) -> String { ::std::string::ToString::to_string(self) }
+}
+```
+
+`debugDescription` defaults to `description`, so `[Money(cents: 5)]` prints `[$5]` and
+`Optional(Money(…))` prints `Optional($5)`, as Swift does. The generated `Display` calls
+`Self::description(self)`, which resolves to the user's inherent `description` before the
+trait's.
+
+For a type that also conforms to `CustomDebugStringConvertible`, add
+`fn debugDescription(&self) -> String { Self::debugDescription(self) }`. For one that conforms
+**only** to `CustomDebugStringConvertible`, also add
+`fn description(&self) -> String { Self::debugDescription(self) }`, because `print` falls back
+to `debugDescription`.
+
+**When to emit nothing.** Emit the impl only when every stored property and payload type is
+printable:
+- builtin value types;
+- `Array`, `Optional`, `Dictionary`, `Set` and tuples of up to 6 elements of printable types;
+- generic parameters, which get the bound;
+- crate structs and enums that get this impl themselves. Compute this as a fixed point, assuming
+  the types being checked are printable, so recursive and `indirect` types work.
+
+An `any P` field, a class reference or an unknown foreign type means no impl, and the `Debug`
+fallback stays. `Error` enums get the impl too, so `print(error)` shows the case as Swift does.
+
+**Caveat.** A user protocol with a `description`, `debugDescription`, `ts_reflect` or
+`ts_type_name` requirement makes `x.description` ambiguous on a type that implements both traits,
+unless the method is inherent. This is the same rule as for every runtime trait method name.
+
+## Runtime API reached through the lowering (issues #17, #19, #22, #23, #24, #29, #46, #50)
+
+The runtime implements the APIs below. Where the current lowering does not reach one yet, the
+required emission is listed here and in a comment on the issue.
+
+| Swift | emission | status |
+|---|---|---|
+| `Int(s)`, `Double(s)` (text) | `::tswift_rt::ts_convert::<i64, _>(s)`, unchanged; the result is `Option<i64>` for a `String`/`&str`/`Character` source (`ConvertFrom::Output`). Pass a place argument as `&x` so a `String` is not moved; `&number` converts too | works |
+| `Int(s, radix: 16)`, `Int8(exactly: x)`, `Int(truncatingIfNeeded:)`, `Int(clamping:)`, `Double(exactly:)` | `i64::init___radix(s, 16)`, `i8::init__exactly(x)`, … (the lowering already emits these) | works |
+| `String(255, radix: 2)`, `String(v, radix: 16, uppercase: true)` | `String::init___radix(…)`, `String::init___radix_uppercase(…)` | works |
+| `x.rounded(.down)`, `x.round()`, `x.round(.up)` | arity renames `rounded`/1 → `ts_rounded_1`, `round`/0 → `ts_round`, `round`/1 → `ts_round_1`; `.down` → `::tswift_rt::FloatingPointRoundingRule::down` | lowering |
+| `min(a, b, c)`, `max(a, b, c, d)` | `ts_min_3`, `ts_max_4` (free-function arity renames, 3 and 4 arguments) | lowering |
+| `a &+ b`, `&-`, `&*`, `&<<`, `&>>`; `a &+= b` | `::tswift_rt::ts_wrapping_add(a, b)`, …; `::tswift_rt::ts_wrapping_add_assign(&mut a, b)` | parser + lowering |
+| `x.addingReportingOverflow(y).overflow`, `.partialValue`, `quotientAndRemainder(…).quotient` | methods; tuple labels → `overflow()`/`partialValue()`/`quotient()`/`remainder()` (`SwiftPair`) | works |
+| `Array(seq)`, `[T](seq)` | `::tswift_rt::ts_array(&seq)` (borrows; for a slice, `ts_array(&*ts_at(&xs, r))`); today `collect::<Vec>()` fails with "missing generics" | lowering |
+| `Set(seq)`, `Set<T>` literal, `let s: Set = [..]` | `::tswift_rt::ts_set(&seq)`; a literal in a `Set` slot → `HashSet::from([..])`; a bare `Set` annotation → `HashSet<_>` | lowering |
+| `s.insert(x)`, `s.remove(x)`, `s.union(t)`, `s.intersection(t)` | renames `insert`/1 → `ts_insert`, `remove`/1 → `ts_remove`, `union` → `ts_union`, `intersection` → `ts_intersection` (inherent `HashSet` methods win otherwise) | lowering |
+| `subtracting`, `symmetricDifference`, `isSubset(of:)`, `isSuperset(of:)`, `isDisjoint(with:)`, `formUnion`, … | method calls (`SwiftSet`), arguments: any sequence of `T`/`&T` | works |
+| `Dictionary(uniqueKeysWithValues:)`, `Dictionary(grouping:by:)`, `Dictionary(_:uniquingKeysWith:)` | `HashMap::init__uniqueKeysWithValues(…)` etc. (already emitted) | works |
+| `d.merge(o, uniquingKeysWith: f)`, `merging` | `merge___uniquingKeysWith`; with a trailing closure it needs #26 | works / #26 |
+| `xs.prefix(while:)`, `drop(while:)`, `split(separator:)`, `split(whereSeparator:)`, `chunks(ofCount:)`, `joined()` on `[[T]]`, `last(where:)` | method calls | works |
+| `xs.reduce(into: 0) { $0 += $1 }` | the accumulator is `&mut U`: `$0 += $1` must lower to `*__0 += __1` | lowering |
+| `xs + ys`, `xs += ys` (Arrays) | `::tswift_rt::ts_concat(xs, ys)`, `::tswift_rt::ts_concat_assign(&mut xs, ys)`; when an operand type is unknown: `(&&::tswift_rt::Plus::new(a, b)).ts_plus()` / `(&&::tswift_rt::PlusAssign::new(&mut a, b)).ts_plus_assign()`, which pick concatenation or `Add`/`AddAssign` | lowering |
+| `s + t`, `s += t` (String, `t` not a literal) | as above, or `a + &t` / `a += &t` | lowering |
+| `String(chars)` | `(&&&::tswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
+| `print(p)` for user types | the generated impl above | lowering |

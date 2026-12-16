@@ -24,6 +24,27 @@ pub fn max<T: PartialOrd>(a: T, b: T) -> T {
     if b >= a { b } else { a }
 }
 
+/// Swift `min(_:_:_:_:)` with three arguments (variadic: arity overload,
+/// the compiler renames 3-argument `min` to `ts_min_3`). The first minimal value.
+pub fn ts_min_3<T: PartialOrd>(a: T, b: T, c: T) -> T {
+    min(min(a, b), c)
+}
+
+/// Swift `min` with four arguments (`ts_min_4`).
+pub fn ts_min_4<T: PartialOrd>(a: T, b: T, c: T, d: T) -> T {
+    min(min(min(a, b), c), d)
+}
+
+/// Swift `max(_:_:_:_:)` with three arguments (`ts_max_3`). The last maximal value.
+pub fn ts_max_3<T: PartialOrd>(a: T, b: T, c: T) -> T {
+    max(max(a, b), c)
+}
+
+/// Swift `max` with four arguments (`ts_max_4`).
+pub fn ts_max_4<T: PartialOrd>(a: T, b: T, c: T, d: T) -> T {
+    max(max(max(a, b), c), d)
+}
+
 /// Swift `readLine()`: one line from stdin without its line terminator, or `nil` at EOF.
 pub fn readLine() -> Option<String> {
     let mut line = String::new();

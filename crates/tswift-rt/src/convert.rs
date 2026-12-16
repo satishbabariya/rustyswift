@@ -1,15 +1,24 @@
 //! Swift numeric conversions `UInt8(x)`, `Int(d)`, `Double(i)`: value-preserving or trapping,
 //! never silently wrapping or saturating like Rust's `as`.
+//!
+//! The same hook parses text: `Int("42")` and `Double("2.5")` are Swift's failable
+//! initializers, so with a `String`/`&str`/`Character` source the result is an
+//! `Option` (`Output = Option<T>`).
 
-/// `Target(source)` — implemented for every pair of primitive numeric types.
+/// `Target(source)` — implemented for every pair of primitive numeric types
+/// (`Output = Self`, trapping when the value does not fit), and for text
+/// sources (`Output = Option<Self>`, `nil` when the text is not a number).
 pub trait ConvertFrom<S>: Sized {
-    fn ts_convert_from(s: S) -> Self;
+    /// `Self` for numbers, `Option<Self>` for text.
+    type Output;
+    fn ts_convert_from(s: S) -> Self::Output;
 }
 
 /// What `UInt8(x)` lowers to: `::tswift_rt::ts_convert::<u8, _>(x)`.
+/// `Int("42")` → `::tswift_rt::ts_convert::<i64, _>(String::from("42"))` is `Some(42)`.
 #[track_caller]
 #[inline]
-pub fn ts_convert<T: ConvertFrom<S>, S>(s: S) -> T {
+pub fn ts_convert<T: ConvertFrom<S>, S>(s: S) -> T::Output {
     T::ts_convert_from(s)
 }
 
@@ -17,6 +26,7 @@ macro_rules! int_to_int {
     ($($s:ty),*) => { $( int_to_int!(@from $s => i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize); )* };
     (@from $s:ty => $($t:ty),*) => { $(
         impl ConvertFrom<$s> for $t {
+            type Output = $t;
             #[track_caller]
             #[inline]
             fn ts_convert_from(s: $s) -> $t {
@@ -34,6 +44,7 @@ macro_rules! float_to_int {
     ($($f:ty),*) => { $( float_to_int!(@from $f => i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize); )* };
     (@from $f:ty => $($t:ty),*) => { $(
         impl ConvertFrom<$f> for $t {
+            type Output = $t;
             #[track_caller]
             #[inline]
             fn ts_convert_from(s: $f) -> $t {
@@ -58,12 +69,133 @@ macro_rules! lossy_to_float {
     ($($s:ty),*) => { $( lossy_to_float!(@from $s => f32, f64); )* };
     (@from $s:ty => $($t:ty),*) => { $(
         impl ConvertFrom<$s> for $t {
+            type Output = $t;
             #[inline]
             fn ts_convert_from(s: $s) -> $t { s as $t } // Swift rounds to nearest here too
         }
     )* };
 }
 lossy_to_float!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
+
+/// A borrowed source converts like the value (`Int(x)` may lower to
+/// `ts_convert::<i64, _>(&x)` so that a `String` argument is not moved).
+macro_rules! by_ref {
+    ($($s:ty),*) => { $( by_ref!(@from $s => i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64); )* };
+    (@from $s:ty => $($t:ty),*) => { $(
+        impl ConvertFrom<&$s> for $t {
+            type Output = <$t as ConvertFrom<$s>>::Output;
+            #[track_caller]
+            #[inline]
+            fn ts_convert_from(s: &$s) -> Self::Output {
+                <$t as ConvertFrom<$s>>::ts_convert_from(*s)
+            }
+        }
+    )* };
+}
+by_ref!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64);
+
+/// Swift `Int(_ text:)`: optional sign, then decimal digits only; `nil` on overflow.
+pub(crate) fn parse_int<T: std::str::FromStr>(s: &str) -> Option<T> {
+    parse_radix_digits(s, 10).and_then(|_| s.parse().ok())
+}
+
+/// Validates Swift's integer syntax (`[+-]?[0-9a-zA-Z]+` in `radix`), returning `()`.
+fn parse_radix_digits(s: &str, radix: u32) -> Option<()> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    (!digits.is_empty() && digits.chars().all(|c| c.is_digit(radix))).then_some(())
+}
+
+/// Swift `Int(_:radix:)` digits → value, for every integer type.
+pub(crate) fn parse_radix<T: TryFrom<i128>>(s: &str, radix: u32) -> Option<T> {
+    parse_radix_digits(s, radix)?;
+    let v = i128::from_str_radix(s, radix).ok()?;
+    T::try_from(v).ok()
+}
+
+/// Swift `Double(_ text:)`: decimal or hexadecimal floating-point text,
+/// `inf`/`infinity`/`nan` (any case, optional sign). No surrounding spaces.
+pub(crate) fn parse_float(s: &str) -> Option<f64> {
+    let (neg, body) = match s.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    if body.is_empty() || body.starts_with(['+', '-']) {
+        return None;
+    }
+    let v = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        parse_hex_float(hex)?
+    } else {
+        let lower = body.to_ascii_lowercase();
+        if lower.contains(|c: char| c.is_ascii_alphabetic() && c != 'e')
+            && !matches!(lower.as_str(), "inf" | "infinity" | "nan")
+        {
+            return None;
+        }
+        body.parse::<f64>().ok()?
+    };
+    Some(if neg { -v } else { v })
+}
+
+fn parse_hex_float(s: &str) -> Option<f64> {
+    let (mant, exp) = match s.split_once(['p', 'P']) {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (s, 0),
+    };
+    let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    if int.is_empty() && frac.is_empty() {
+        return None;
+    }
+    let mut v = 0f64;
+    for c in int.chars() {
+        v = v * 16.0 + c.to_digit(16)? as f64;
+    }
+    let mut scale = 1.0 / 16.0;
+    for c in frac.chars() {
+        v += c.to_digit(16)? as f64 * scale;
+        scale /= 16.0;
+    }
+    Some(v * 2f64.powi(exp))
+}
+
+macro_rules! text_to_num {
+    ($($t:ty => $parse:ident),*) => { $(
+        impl ConvertFrom<String> for $t {
+            type Output = Option<$t>;
+            fn ts_convert_from(s: String) -> Option<$t> { $parse(&s) }
+        }
+        impl ConvertFrom<&String> for $t {
+            type Output = Option<$t>;
+            fn ts_convert_from(s: &String) -> Option<$t> { $parse(s) }
+        }
+        impl ConvertFrom<&str> for $t {
+            type Output = Option<$t>;
+            fn ts_convert_from(s: &str) -> Option<$t> { $parse(s) }
+        }
+        impl ConvertFrom<crate::character::Character> for $t {
+            type Output = Option<$t>;
+            fn ts_convert_from(s: crate::character::Character) -> Option<$t> { $parse(s.as_str()) }
+        }
+        impl ConvertFrom<&crate::character::Character> for $t {
+            type Output = Option<$t>;
+            fn ts_convert_from(s: &crate::character::Character) -> Option<$t> { $parse(s.as_str()) }
+        }
+        impl ConvertFrom<&&str> for $t {
+            type Output = Option<$t>;
+            fn ts_convert_from(s: &&str) -> Option<$t> { $parse(s) }
+        }
+    )* };
+}
+fn parse_f64(s: &str) -> Option<f64> {
+    parse_float(s)
+}
+fn parse_f32(s: &str) -> Option<f32> {
+    parse_float(s).map(|v| v as f32)
+}
+text_to_num!(
+    i8 => parse_int, i16 => parse_int, i32 => parse_int, i64 => parse_int, i128 => parse_int, isize => parse_int,
+    u8 => parse_int, u16 => parse_int, u32 => parse_int, u64 => parse_int, u128 => parse_int, usize => parse_int,
+    f64 => parse_f64, f32 => parse_f32
+);
 
 #[cfg(test)]
 mod tests {

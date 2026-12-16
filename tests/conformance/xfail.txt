@@ -2,7 +2,6 @@
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 003_wrapping_ops                     #50                    overflow operators
-004_integer_conversions              #20,#23                Int literal in Double context; numeric API
 005_double_formatting                #20,#23                Int literal in Double context; numeric API
 007_unicode                          #4,#25,#30             grapheme count/equality; String iteration; String/Character API
 008_characters                       #25,#21,#30            String iteration; Character literals; String/Character API
@@ -10,7 +9,6 @@
 010_array_algorithms                 #26,#28,#22,#41        trailing closure label; Optional promotion; collection API; tuple closure params
 011_dictionaries                     #25,#22,#27            String iteration; collection API; [T]() init
 012_sets                             #46                    Set API
-013_optionals                        #28,#23                Optional promotion; numeric API
 014_optional_chaining                #45                    optional chaining
 015_enums_basic                      #35                    self is a reference
 016_enum_payloads                    #17,#20,#21            Debug-format description; Int literal in Double context; Character literals
