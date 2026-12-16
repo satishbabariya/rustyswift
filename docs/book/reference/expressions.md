@@ -1,0 +1,244 @@
+# Expressions
+
+Expressions have Swift's syntax and precedence. This chapter lists them, with notes where the
+meaning comes from Rust.
+
+## Literals
+
+Integer, floating-point, string, character and Boolean literals, `nil`, and array and dictionary
+literals. See [Lexical structure](lexical-structure.md) for their spelling.
+
+An integer literal takes its type from its context: an annotation, a parameter, a field, the other
+operand of an operator, or an array's element type. With no context it is an `Int`. In a
+floating-point context, `2` means `2.0`.
+
+```swift
+let small: UInt8 = 200
+let ratio: Double = 3
+func half(_ x: Double) -> Double { x / 2 }
+print(small + 50, ratio, half(3), [1, 2, 3])
+```
+
+```output
+250 3.0 1.5 [1, 2, 3]
+```
+
+An empty array or dictionary literal needs a type from its context: `let xs: [Int] = []`,
+`var d: [String: Int] = [:]`. An array literal whose expected type is a `Set` builds a set.
+
+## Operators
+
+Binary operators, from tightest to loosest binding, as in Swift:
+
+| precedence | operators | associativity |
+|---|---|---|
+| shift | `<<` `>>` | none |
+| multiplication | `*` `/` `%` `&` | left |
+| addition | `+` `-` `|` `^` | left |
+| range | `..<` `...` | none |
+| casting | `as` | left |
+| nil-coalescing | `??` | right |
+| comparison | `==` `!=` `<` `<=` `>` `>=` | none |
+| logical and | `&&` | left |
+| logical or | `||` | left |
+| ternary | `? :` | right |
+| assignment | `=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | right |
+
+```swift
+print(2 + 3 * 4, (2 + 3) * 4, 10 - 2 - 3, 2 * 3 % 4)
+print(1 << 4 + 1, 1 < 2 && 2 < 3 || false, !(1 == 1))
+```
+
+```output
+14 20 5 2
+17 true false
+```
+
+Notes:
+
+- Arithmetic **traps on overflow** and on division by zero. See [Numerics](numerics.md).
+- `+` on two strings concatenates without consuming either operand, as in Swift.
+- `==` and `<` on your own types come from `Equatable`/`Comparable` (derived) or from your operator
+  functions. See [Declarations](declarations.md#operator-functions).
+- Comparing two `String`s or `Character`s uses canonical equivalence, as in Swift: `"caf\u{E9}" ==
+  "cafe\u{301}"` is `true`. See [Strings](strings.md).
+- An assignment is a statement, not an expression: it has no value.
+
+## Unary operators
+
+`-x`, `!b` and `~bits` are prefix operators. `x!` force-unwraps an optional and traps on `nil`.
+`&x` passes `x` to an `inout` parameter.
+
+## Ownership operators
+
+Three contextual keywords at the start of an expression control ownership. See
+[Values and ownership](ownership.md).
+
+| expression | meaning | Rust |
+|---|---|---|
+| `copy x` | an independent copy of `x` | `x.clone()` |
+| `consume x` | move `x`, ending its lifetime | `x` |
+| `borrow x` | a shared borrow of `x` | `&x` |
+
+## Optionals
+
+```swift
+let a: Int? = nil
+let b: Int? = 4
+print(a ?? 7, b!, a == nil, b.map { $0 * 2 })
+```
+
+```output
+7 4 true Optional(8)
+```
+
+- `x ?? y` is `x` unwrapped, or `y` if `x` is `nil`. `y` is only evaluated when needed.
+- `x!` traps on `nil`.
+- `x == nil` and `x != nil` test for a value.
+- A value is promoted to an optional automatically where one is expected.
+- Optional chaining (`x?.count`, `x?.method()`) is not supported yet
+  ([issue #45](https://github.com/satishbabariya/rustyswift/issues/45)). Use `if let`, `map`, or `??`:
+
+```swift,fail
+struct Box2 { var items: [Int] }
+let b: Box2? = Box2(items: [1])
+print(b?.items.count)
+```
+
+```error
+optional chaining (`?.`) is not supported yet
+```
+
+```swift
+struct Box2 { var items: [Int] }
+let b: Box2? = Box2(items: [1])
+if let b {
+    print(b.items.count)
+}
+```
+
+```output
+1
+```
+
+## The conditional operator and `if`/`switch` expressions
+
+`c ? x : y` chooses a value. `if` and `switch` can also be used as expressions when every branch is
+a single expression:
+
+```swift
+let grade = 85
+let pass = grade >= 50 ? "pass" : "fail"
+let kind = if grade > 80 { "high" } else { "normal" }
+let letter = switch grade {
+case 90...: "A"
+case 80..<90: "B"
+default: "C"
+}
+print(pass, kind, letter)
+```
+
+```output
+pass high B
+```
+
+## Ranges
+
+`a..<b` is a half-open range and `a...b` a closed one (Rust's `a..b` and `a..=b`). One-sided ranges
+(`a...`, `..<b`, `...b`) work in subscripts, in `switch` patterns, and as sequences:
+
+```swift
+let xs = [1, 2, 3, 4]
+print(xs[1...], xs[..<2], xs[...1])
+```
+
+```output
+[2, 3, 4] [1, 2] [1, 2]
+```
+
+```swift
+let r = 1..<4
+print(r.count, r.contains(3), r.map { $0 * 2 })
+for i in 1...3 {
+    print(i, terminator: ",")
+}
+print()
+```
+
+```output
+3 true [2, 4, 6]
+1,2,3,
+```
+
+## Tuples
+
+`(a, b)` builds a tuple. Elements are read by position (`t.0`) or, when the tuple's type has labels,
+by label (`t.name`).
+
+```swift
+let t = (1, "one")
+let named = (name: "Ada", age: 36)
+print(t.0, t.1, named.name, named.age)
+let (n, word) = t
+print(n + 1, word)
+```
+
+```output
+1 one Ada 36
+2 one
+```
+
+Labels in a function's result type work too, and a labeled tuple prints its labels:
+
+```swift
+func minMax(_ xs: borrowing [Int]) -> (min: Int, max: Int) {
+    (xs.min()!, xs.max()!)
+}
+let m = minMax([3, 1, 2])
+print(m.min, m.max, m)
+```
+
+```output
+1 3 (min: 1, max: 3)
+```
+
+## Member access, calls and subscripts
+
+- `x.name` reads a stored property, or calls a computed property. `x.f(a: 1)` calls a method with
+  its argument labels.
+- `.case` and `.case(x)` are implicit member expressions: an enum case of the expected type.
+- `Type(args)` calls an initializer: the memberwise one, a declared `init`, or a conversion
+  (`Int(x)`, `String(x)`, `Double(x)`).
+- `a[i]` subscripts an array, a dictionary, a string or a user type. An array index is an `Int`, and
+  an index out of range traps.
+- Inside a method, a bare property or method name means `self.name`, as in Swift.
+
+## Closures
+
+`{ (params) -> R in body }`, `{ x in … }`, and `{ $0 + $1 }`. A trailing closure follows the call's
+parentheses. See [Closures](closures.md).
+
+## `try`
+
+`try f()` propagates an error, `try? f()` turns it into `nil`, `try! f()` traps on it. See
+[Errors](errors.md).
+
+## Casts
+
+`x as T` is only for numeric conversions between literal-compatible types (`3 as Double`). Use
+`Int(x)`, `Double(x)` and friends to convert values; they check the range. `is`, `as?` and `as!`
+are not supported, because tswift values carry no runtime type information:
+
+```swift,fail
+let n = 3
+print(n is Int)
+```
+
+```error
+dynamic casts (`as?`, `as!`, `is`) are not supported
+```
+
+## Not supported
+
+Key paths (`\Type.property`), `#selector`, `await` outside an `async` context, and custom
+operators.

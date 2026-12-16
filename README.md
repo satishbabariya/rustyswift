@@ -61,6 +61,14 @@ Hello, world!
 p = (4, 2)
 ```
 
+## Documentation
+
+**[The tswift book](docs/book/README.md)** is the user documentation: a
+[tutorial](docs/book/tutorial.md) for Swift and for Rust developers, a
+[language reference](docs/book/reference/README.md), the complete list of
+[differences from Swift](docs/book/differences-from-swift.md), and an [FAQ](docs/book/faq.md).
+Every code sample in it is compiled and run by `tests/docs/run.sh`.
+
 ## Install
 
 tswift needs [rustup](https://rustup.rs) and a C toolchain (`cc`, used as the linker). It is
@@ -134,7 +142,8 @@ errors).
 ## Differences from Swift
 
 tswift keeps Swift's syntax but uses Rust's semantics. It does not aim to compile existing Swift
-code. The main differences (details in [docs/DESIGN.md](docs/DESIGN.md)):
+code. The main differences (the full list, with reasons, is in
+[Differences from Swift](docs/book/differences-from-swift.md); the design is in [docs/DESIGN.md](docs/DESIGN.md)):
 
 - **Values move.** `let b = a` moves `a` unless its type is `Copyable` (`Int`, `Double`, `Bool`, or
   a type that conforms). Use `copy a` for an explicit clone. There is no copy-on-write.
