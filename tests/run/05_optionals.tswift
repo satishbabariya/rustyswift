@@ -1,4 +1,4 @@
-func findIndex(of target: Int, in values: [Int]) -> Int? {
+func findIndex(of target: Int, in values: borrowing [Int]) -> Int? {
     var i = 0
     while i < values.count {
         if values[i] == target {

@@ -20,7 +20,7 @@ mod index;
 mod lower;
 mod rb;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustc_driver::{Callbacks, Compilation};
@@ -115,7 +115,7 @@ fn runtime_dir() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    for cand in [dir.to_path_buf(), dir.join("..").join("lib").join("tswift")] {
+    for cand in [dir.to_path_buf(), dir.join("..").join("lib").join("tswift"), PathBuf::from(env!("TSWIFT_RT_BUILTIN_DIR"))] {
         if cand.join("libtswift_rt.rlib").exists() {
             return Some(cand);
         }
@@ -150,8 +150,6 @@ fn main() -> ExitCode {
             let rlib = dir.join("libtswift_rt.rlib");
             rustc_args.push("--extern".into());
             rustc_args.push(format!("tswift_rt={}", rlib.display()));
-            rustc_args.push("-L".into());
-            rustc_args.push(format!("dependency={}", Path::new(&dir).join("deps").display()));
         }
         None => {
             eprintln!("error: cannot find the tswift runtime (libtswift_rt.rlib); set TSWIFT_RT_DIR");

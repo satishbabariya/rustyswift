@@ -68,6 +68,14 @@ impl<'a> Lcx<'a> {
             let v = self.expr_with(e, Some(inner));
             return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
         }
+        if let Some(Type { kind: TypeKind::Optional(_), .. }) = expected
+            && needs_promote(e)
+        {
+            // value of unknown optionality flowing into `T?`: let rustc's method resolution decide
+            let v = self.expr_with(e, None);
+            let w = self.rb.call_global(&["tswift_rt", "Promote", "new"], thin_vec![v], sp);
+            return self.rb.method(w, "ts_promote", sp, ThinVec::new(), sp);
+        }
         let expect_enum = expected.and_then(enum_name_of);
         match &e.kind {
             ExprKind::Int(t) => self.rb.int(t, None, sp),
@@ -236,8 +244,39 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── names, members, places
 
+    /// Swift's implicit `self`: an unqualified name that is not a local but is a member
+    /// of the enclosing type.
+    pub fn implicit_member(&self, name: &str) -> Option<crate::index::MemberKind> {
+        let f = self.fns.last()?;
+        if f.locals.contains(name) || f.deref_names.contains(name) {
+            return None;
+        }
+        let ty = self.self_types.last()?;
+        let kind = *self.ix.type_members.get(ty)?.get(name)?;
+        use crate::index::MemberKind as K;
+        match kind {
+            K::Field | K::Computed | K::Method if f.is_static => None,
+            k => Some(k),
+        }
+    }
+
+    fn implicit_base(&self, kind: crate::index::MemberKind, span: tswift_syntax::Span) -> Expr {
+        use crate::index::MemberKind as K;
+        let k = match kind {
+            K::StaticMethod | K::StaticVar => ExprKind::SelfType,
+            _ => ExprKind::SelfValue,
+        };
+        Expr { kind: k, span: span.shrink_to_lo() }
+    }
+
     fn ident_expr(&mut self, id: &Ident, gargs: &[Type], sp: rustc_span::Span) -> PExpr {
         let name = id.name.as_str();
+        if gargs.is_empty()
+            && let Some(k) = self.implicit_member(name)
+        {
+            let base = self.implicit_base(k, id.span);
+            return self.member(&base, id, sp);
+        }
         if gargs.is_empty() && self.fns.last().is_some_and(|f| f.deref_names.contains(name)) {
             let i = self.rb.expr_ident(name, sp);
             let d = self.rb.deref(i, sp);
@@ -585,6 +624,13 @@ impl<'a> Lcx<'a> {
                 self.print(args, sp)
             }
             ExprKind::Ident(id, gargs) => {
+                if gargs.is_empty()
+                    && let Some(k) = self.implicit_member(&id.name)
+                {
+                    let base = self.implicit_base(k, id.span);
+                    let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
+                    return self.call(&callee2, args, expect_enum, sp);
+                }
                 if let Some(t) = self.type_ref_of_ident(id, gargs) {
                     return self.construct(&t, args, callee.span, sp);
                 }
@@ -960,7 +1006,21 @@ impl<'a> Lcx<'a> {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
             _ => None,
         });
-        self.fns.push(FnCtx { throws: c.effects.throws.is_some(), ret: ret_swift.clone(), deref_names: parent_deref, ..Default::default() });
+        let (parent_locals, parent_static) = self.fns.last().map(|f| (f.locals.clone(), f.is_static)).unwrap_or_default();
+        let mut locals = parent_locals;
+        for p in c.params.iter().flatten() {
+            if let Some(n) = &p.name {
+                locals.insert(n.name.clone());
+            }
+        }
+        self.fns.push(FnCtx {
+            throws: c.effects.throws.is_some(),
+            ret: ret_swift.clone(),
+            deref_names: parent_deref,
+            locals,
+            is_static: parent_static,
+            ..Default::default()
+        });
         let body = if c.body.stmts.len() == 1
             && let StmtKind::Expr(e) = &c.body.stmts[0].kind
         {
@@ -1051,11 +1111,12 @@ impl<'a> Lcx<'a> {
         acc.unwrap_or_else(|| self.rb.bool_lit(true, sp))
     }
 
-    /// Bound names shadow `inout`/`borrowing` parameters: stop dereferencing them.
+    /// Bound names shadow `inout`/`borrowing` parameters and implicit-`self` members.
     pub fn unshadow(&mut self, p: &Pattern) {
-        for (n, _) in crate::index::stored_names(p, None) {
+        for n in bound_names(p) {
             if let Some(f) = self.fns.last_mut() {
                 f.deref_names.remove(&n);
+                f.locals.insert(n);
             }
         }
     }
@@ -1161,6 +1222,22 @@ impl<'a> Lcx<'a> {
     }
 }
 
+/// Every name a pattern binds.
+pub fn bound_names(p: &Pattern) -> Vec<String> {
+    let mut out = vec![];
+    fn go(p: &Pattern, out: &mut Vec<String>) {
+        match &p.kind {
+            PatternKind::Ident(id) => out.push(id.name.clone()),
+            PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => go(inner, out),
+            PatternKind::Tuple(ps) => ps.iter().for_each(|p| go(p, out)),
+            PatternKind::EnumCase { payload: Some(args), .. } => args.iter().for_each(|a| go(&a.pattern, out)),
+            _ => {}
+        }
+    }
+    go(p, &mut out);
+    out
+}
+
 /// Map call arguments to parameters. Returns for each parameter the argument index, or
 /// `None` when the parameter's default is used.
 fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> {
@@ -1230,6 +1307,15 @@ fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             }
         }),
         _ => {}
+    }
+}
+
+/// Expressions whose optionality is unknown syntactically (variables, calls, members…).
+fn needs_promote(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::Binary(..) => true,
+        ExprKind::Paren(i) | ExprKind::Try(TryKind::Plain, i) | ExprKind::Await(i) => needs_promote(i),
+        _ => false,
     }
 }
 

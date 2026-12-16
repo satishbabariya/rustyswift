@@ -63,12 +63,14 @@ pub mod dictionary;
 pub mod functions;
 pub mod numeric;
 pub mod optional;
+pub mod promote;
 pub mod sequence;
 pub mod string;
 pub mod subscript;
 pub mod tuple;
 
 pub use describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription};
+pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 
 /// Everything a tswift crate needs in scope: every extension trait (imported
@@ -86,6 +88,7 @@ pub mod prelude {
     };
     pub use crate::numeric::{SwiftAbs as _, SwiftFloatingPoint as _, SwiftInteger as _};
     pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
+    pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
     pub use crate::sequence::{SwiftCollection as _, SwiftIteratorSequence as _, SwiftSequence as _};
     pub use crate::string::{SwiftJoined as _, SwiftString as _, SwiftStringMut as _};
     pub use crate::subscript::{

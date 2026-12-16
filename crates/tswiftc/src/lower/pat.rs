@@ -12,7 +12,13 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(p.span);
         match &p.kind {
             PatternKind::Wildcard => self.rb.pat_wild(sp),
-            PatternKind::Ident(id) => self.rb.pat_ident(&id.name, mutable, self.sp(id.span)),
+            PatternKind::Ident(id) => {
+                if let Some(f) = self.fns.last_mut() {
+                    f.locals.insert(id.name.clone());
+                    f.deref_names.remove(&id.name);
+                }
+                self.rb.pat_ident(&id.name, mutable, self.sp(id.span))
+            }
             PatternKind::Binding { is_let, inner } => self.pat_irrefutable(inner, !*is_let),
             PatternKind::Tuple(ps) => {
                 let ps: ThinVec<_> = ps.iter().map(|p| *self.pat_irrefutable(p, mutable)).collect();
@@ -30,7 +36,13 @@ impl<'a> Lcx<'a> {
         match &p.kind {
             PatternKind::Wildcard => self.rb.pat_wild(sp),
             PatternKind::Ident(id) => match binding {
-                Some(m) => self.rb.pat_ident(&id.name, m, self.sp(id.span)),
+                Some(m) => {
+                    if let Some(f) = self.fns.last_mut() {
+                        f.locals.insert(id.name.clone());
+                        f.deref_names.remove(&id.name);
+                    }
+                    self.rb.pat_ident(&id.name, m, self.sp(id.span))
+                }
                 None => {
                     self.err_with_note(
                         id.span,

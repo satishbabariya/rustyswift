@@ -58,6 +58,11 @@ pub struct FnCtx {
     pub dollar_max: Option<u32>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
+    /// names bound in this function so far (params, lets, pattern bindings): they shadow
+    /// members reached through Swift's implicit `self`
+    pub locals: HashSet<String>,
+    /// inside a `static func` (no instance `self`)
+    pub is_static: bool,
 }
 
 #[derive(Clone)]
@@ -130,11 +135,12 @@ impl<'a> Lcx<'a> {
         // `use ::tswift_rt::prelude::*;`
         items.push(self.rb.use_glob(&["tswift_rt", "prelude"], sp.shrink_to_lo()));
 
-        let mut top_stmts: Vec<&Stmt> = vec![];
+        let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
         for item in &file.items {
             match &item.kind {
-                ItemKind::Stmt(s) => top_stmts.push(s),
+                ItemKind::Stmt(s) => top_owned.push(s.clone()),
+                ItemKind::Var(_) => top_owned.push(Stmt { kind: StmtKind::Item(Box::new(item.clone())), span: item.span }),
                 ItemKind::Func(f) if f.name.name == "main" && f.params.is_empty() => {
                     has_main_fn = true;
                 }
@@ -143,7 +149,8 @@ impl<'a> Lcx<'a> {
         }
         // Top-level `let`/`var` become locals of the synthesized `main`.
         // (Swift's main.swift globals; v0 does not support referencing them from functions.)
-        let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_))).collect());
+        let top_stmts: Vec<&Stmt> = top_owned.iter().collect();
+        let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_))).collect());
         items.append(&mut items_out);
 
         if !top_stmts.is_empty() {

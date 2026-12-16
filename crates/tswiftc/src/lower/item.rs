@@ -127,8 +127,16 @@ impl<'a> Lcx<'a> {
         }
         let deref_names = self.lower_params(&f.params, &mut params);
         let ret = self.ret_type(f.ret.as_ref(), &f.effects, sp);
+        let locals = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         let body = f.body.as_ref().map(|b| {
-            self.fns.push(FnCtx { throws: f.effects.throws.is_some(), ret: f.ret.clone(), deref_names, ..Default::default() });
+            self.fns.push(FnCtx {
+                throws: f.effects.throws.is_some(),
+                ret: f.ret.clone(),
+                deref_names,
+                locals,
+                is_static: it.mods.is_static,
+                ..Default::default()
+            });
             let body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
             body
@@ -542,9 +550,18 @@ impl<'a> Lcx<'a> {
                         self.err(v.pattern.span, "a static property needs a simple name");
                         return;
                     };
+                    let ctor_ty = match v.init.as_ref().map(|e| &e.kind) {
+                        Some(ExprKind::Call(c, _)) => match &c.kind {
+                            ExprKind::Ident(id, _) if self.ix.types.contains(&id.name) => Some(id.name.clone()),
+                            ExprKind::SelfType => Some("Self".to_string()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
                     let ty = match (&v.ty, v.init.as_ref().and_then(literal_type)) {
                         (Some(t), _) => self.ty(t, TyPos::Other),
                         (None, Some(t)) => self.rb.ty_name(t, sp),
+                        (None, None) if ctor_ty.is_some() => self.rb.ty_name(ctor_ty.as_deref().unwrap_or("Self"), sp),
                         (None, None) => {
                             self.err(v.pattern.span, "a static property needs a type annotation");
                             self.rb.ty_infer(sp)
@@ -616,6 +633,7 @@ impl<'a> Lcx<'a> {
         self.fns.push(FnCtx {
             throws,
             deref_names,
+            locals: init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
             init: Some(InitCtx { fields: fields.clone(), failable: init.failable, throws }),
             ..Default::default()
         });
@@ -776,7 +794,7 @@ impl<'a> Lcx<'a> {
 
     fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> Box<r::Item> {
         let sp = self.sp(it.span);
-        self.self_types.push("Self".into());
+        self.self_types.push(p.name.name.clone());
         let bounds = self.bounds(&p.inherits);
         let mut preds = ThinVec::new();
         for req in &p.where_clause {

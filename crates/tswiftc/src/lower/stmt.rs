@@ -364,6 +364,7 @@ impl<'a> Lcx<'a> {
                     if c.where_clause.is_none() {
                         has_catch_all = true;
                     }
+                    self.fcx().locals.insert("error".into());
                     self.rb.pat_ident("error", false, csp)
                 }
                 Some(p) => {

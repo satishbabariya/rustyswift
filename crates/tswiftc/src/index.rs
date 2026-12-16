@@ -2,6 +2,7 @@
 //! lowering needs but cannot see locally (labels → mangled names, struct fields, enum
 //! cases, which functions throw, parameter conventions). It is a symbol table keyed by
 //! names visible in the syntax, not type inference.
+#![allow(dead_code)] // some recorded facts are only used by later lowering passes
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,8 +70,20 @@ pub struct ProtocolInfo {
     pub assoc_types: HashSet<String>,
 }
 
+/// What an unqualified name inside a type's body can refer to (Swift's implicit `self`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberKind {
+    Field,
+    Computed,
+    Method,
+    StaticMethod,
+    StaticVar,
+}
+
 #[derive(Default, Debug)]
 pub struct Index {
+    /// type (or protocol) name → member base name → kind
+    pub type_members: HashMap<String, HashMap<String, MemberKind>>,
     /// free functions by mangled name
     pub funcs: HashMap<String, FuncInfo>,
     /// methods by mangled name (across all types)
@@ -121,7 +134,30 @@ impl Index {
         }
     }
 
+    fn member(&mut self, owner: Option<&str>, name: &str, kind: MemberKind) {
+        if let Some(o) = owner {
+            self.type_members.entry(o.to_string()).or_default().entry(name.to_string()).or_insert(kind);
+        }
+    }
+
     fn item(&mut self, item: &Item, owner: Option<&str>) {
+        match &item.kind {
+            ItemKind::Func(f) if owner.is_some() => {
+                let k = if item.mods.is_static { MemberKind::StaticMethod } else { MemberKind::Method };
+                self.member(owner, &f.name.name, k);
+            }
+            ItemKind::Var(v) if owner.is_some() => {
+                for (n, _) in stored_names(&v.pattern, v.ty.as_ref()) {
+                    let k = match (item.mods.is_static, v.getter.is_some() || v.init.is_none() && owner.is_some_and(|o| self.protocols.contains_key(o))) {
+                        (true, _) => MemberKind::StaticVar,
+                        (false, true) => MemberKind::Computed,
+                        (false, false) => MemberKind::Field,
+                    };
+                    self.member(owner, &n, k);
+                }
+            }
+            _ => {}
+        }
         match &item.kind {
             ItemKind::Func(f) => {
                 let info = Self::func_info(&f.name.name, &f.params, &f.effects, f.ret.as_ref(), item.mods.is_static);
