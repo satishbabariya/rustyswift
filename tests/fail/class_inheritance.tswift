@@ -1,9 +1,10 @@
-// error: class 'Dog' has no initializers; inheriting the initializers of 'Animal' is not supported in tswift yet
-// error: add a designated `init` that calls `super.init(…)`
+// error: class 'Dog' has no initializers
+// error: stored property 'tricks' without initial value prevents synthesized initializers
 class Animal {
     let name: String
     init(name: String) { self.name = name }
 }
 
 final class Dog: Animal {
+    let tricks: Int
 }

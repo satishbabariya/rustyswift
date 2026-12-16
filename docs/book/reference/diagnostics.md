@@ -264,7 +264,7 @@ final class Dog: Animal {
 
 ```error
 'super.init' isn't called on all paths before returning from initializer
-an implicit `super.init()` is not supported in tswift yet
+it is implicit only when the superclass has a designated `init()`
 ```
 
 ## Warnings

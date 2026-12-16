@@ -233,7 +233,15 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
     for it in &all {
         match &it.kind {
             ItemKind::Class(s) => {
-                members.entry(s.name.name.clone()).or_default().extend(members_of(&s.members, false));
+                // a class without a designated init whose properties all have initial values has
+                // Swift's implicit `init()`
+                let mut ms = s.members.clone();
+                if !ms.iter().any(|m| matches!(m.kind, ItemKind::Init(_)) && !m.mods.is_convenience) && props_have_defaults(&ms) {
+                    let sp = s.name.span;
+                    let decl = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: None, kw_span: sp, rust_base: None };
+                    ms.push(Item { attrs: vec![], vis: it.vis, mods: Modifiers::default(), kind: ItemKind::Init(decl), span: sp });
+                }
+                members.entry(s.name.name.clone()).or_default().extend(members_of(&ms, false));
                 if it.mods.is_actor {
                     actors.insert(s.name.name.clone());
                 }
@@ -332,14 +340,18 @@ fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Membe
         let overriding = m.mods.subclassing_mod("override");
         // the overridden declaration: the nearest ancestor's (an init: the superclass's own)
         let found: Option<(&String, &Member)> = if m.kind == MemberKind::Init {
-            direct.and_then(|d| members.get(d).and_then(|ms| ms.iter().find(|x| x.same_slot(m)).map(|x| (d, x))))
+            // the superclass's own inits, or (when it declares no designated init) those it inherits
+            let has_designated = |c: &String| members.get(c).is_some_and(|ms| ms.iter().any(|x| x.kind == MemberKind::Init && !x.convenience));
+            let from = direct.and_then(|d| if has_designated(d) { Some(d) } else { ancestors.iter().find(|a| has_designated(a)) });
+            from.and_then(|d| members.get(d).and_then(|ms| ms.iter().find(|x| x.same_slot(m)).map(|x| (d, x))))
         } else {
             ancestors.iter().find_map(|a| members.get(a).and_then(|ms| ms.iter().find(|x| x.same_slot(m) && x.is_static == m.is_static)).map(|x| (a, x)))
         };
         let Some(osp) = overriding else {
             // no `override`: it must not redeclare an inherited member
             if let Some((_, base)) = found {
-                if m.kind == MemberKind::Init && (base.convenience || m.convenience) {
+                // (`required` on an init implies `override`)
+                if m.kind == MemberKind::Init && (base.convenience || m.convenience || m.mods.subclassing_mod("required").is_some()) {
                     continue;
                 }
                 if m.kind == MemberKind::Property && m.stored {
@@ -436,4 +448,215 @@ mod tests {
         let h = hierarchy("class A: B {}\nclass B: A {}\n");
         assert_eq!(h.ancestors("A"), vec!["B".to_string()]);
     }
+}
+
+/// The parameter signature of an initializer: labels and parameter types.
+fn init_signature(i: &InitDecl) -> String {
+    let parts: Vec<String> = i.params.iter().map(|p| format!("{}:{}", p.label.as_ref().map_or("_", |l| l.name.as_str()), type_text(&p.ty))).collect();
+    parts.join(",")
+}
+
+/// `init(a:b:)`
+fn init_display(i: &InitDecl) -> String {
+    crate::overloads::signature("init", &i.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())
+}
+
+fn is_super_init(s: &Stmt) -> bool {
+    let StmtKind::Expr(e) = &s.kind else { return false };
+    let inner = match &e.kind {
+        ExprKind::Try(_, i) => &**i,
+        _ => e,
+    };
+    matches!(&inner.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(b.kind, ExprKind::Super) && n.name == "init"))
+}
+
+fn is_self_init(s: &Stmt) -> bool {
+    let StmtKind::Expr(e) = &s.kind else { return false };
+    let inner = match &e.kind {
+        ExprKind::Try(_, i) => &**i,
+        _ => e,
+    };
+    matches!(&inner.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) && n.name == "init"))
+}
+
+/// Does every stored instance property of these members have an initial value (or is an
+/// optional `var`, which starts as `nil`)?
+fn props_have_defaults(members: &[Item]) -> bool {
+    members.iter().all(|m| match &m.kind {
+        ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
+            let optional = matches!(v.ty.as_ref().or(match &v.pattern.kind {
+                PatternKind::Typed(_, t) => Some(t),
+                _ => None,
+            }).map(|t| &t.kind), Some(TypeKind::Optional(_)));
+            v.init.is_some() || (optional && !v.is_let)
+        }
+        _ => true,
+    })
+}
+
+/// Swift's initializer rules for class hierarchies (proposal section 4, step 3), applied to
+/// the AST before it is indexed, so the initializers they produce are ordinary members:
+///
+/// - a root class with subclasses, no `init` and every stored property initialized gets its
+///   default `init() {}`;
+/// - a designated `init` of a subclass that does not call `super.init` calls `super.init()` at its
+///   end, when the superclass has a designated `init()` that cannot fail or throw;
+/// - **rule 1:** a subclass that declares no designated `init`, and whose new stored properties
+///   all have initial values, inherits every designated `init` of its superclass (a forwarder
+///   `init(x:) { super.init(x: x) }`);
+/// - **rule 2:** a subclass that has every designated `init` of its superclass (declared or
+///   inherited) inherits its convenience inits (a copy, whose `self.init(…)` names the
+///   subclass's own);
+/// - a `required init` must be provided (or inherited) by every subclass, marked `required`.
+pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
+    let h = Hierarchy::build(&file.items);
+    if h.superclass.is_empty() {
+        return vec![];
+    }
+    let mut diags = vec![];
+    let mut classes: Vec<String> = h.superclass.keys().chain(h.subclasses.keys()).cloned().collect::<HashSet<_>>().into_iter().collect();
+    classes.sort_by_key(|c| (h.ancestors(c).len(), c.clone()));
+    // class → (designated, convenience) inits, after this pass
+    let mut designated: HashMap<String, Vec<(InitDecl, Modifiers)>> = HashMap::new();
+    let mut convenience: HashMap<String, Vec<(InitDecl, Modifiers)>> = HashMap::new();
+    for c in &classes {
+        let Some(idx) = file.items.iter().position(|it| matches!(&it.kind, ItemKind::Class(s) if s.name.name == *c)) else { continue };
+        // convenience inits declared in extensions are inherited too
+        let ext_conv: Vec<(InitDecl, Modifiers)> = file
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Extension(x) if type_head_name(&x.ty).as_deref() == Some(c.as_str()) => Some(x),
+                _ => None,
+            })
+            .flat_map(|x| x.members.iter())
+            .filter_map(|m| match &m.kind {
+                ItemKind::Init(i) if m.mods.is_convenience => Some((i.clone(), m.mods.clone())),
+                _ => None,
+            })
+            .collect();
+        let (vis, span, sup) = (file.items[idx].vis, file.items[idx].span, h.superclass.get(c).cloned());
+        let ItemKind::Class(s) = &mut file.items[idx].kind else { continue };
+        let own_conv: Vec<(InitDecl, Modifiers)> =
+            s.members.iter().filter_map(|m| match &m.kind {
+                ItemKind::Init(i) if m.mods.is_convenience => Some((i.clone(), m.mods.clone())),
+                _ => None,
+            }).chain(ext_conv).collect();
+        let has_designated = s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)) && !m.mods.is_convenience);
+        let Some(sup) = sup else {
+            // the root: its default `init()`
+            if !has_designated && own_conv.is_empty() && props_have_defaults(&s.members) {
+                let decl = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: Some(Block { stmts: vec![], span: s.name.span }), kw_span: s.name.span, rust_base: None };
+                s.members.push(Item { attrs: vec![], vis, mods: Modifiers::default(), kind: ItemKind::Init(decl), span: s.name.span });
+            }
+            let d = s.members.iter().filter_map(|m| match &m.kind {
+                ItemKind::Init(i) if !m.mods.is_convenience => Some((i.clone(), m.mods.clone())),
+                _ => None,
+            }).collect();
+            designated.insert(c.clone(), d);
+            convenience.insert(c.clone(), own_conv);
+            continue;
+        };
+        let sup_d = designated.get(&sup).cloned().unwrap_or_default();
+        let sup_c = convenience.get(&sup).cloned().unwrap_or_default();
+        // the implicit `super.init()`
+        let zero = sup_d.iter().any(|(i, _)| i.params.is_empty() && !i.failable && i.effects.throws.is_none() && !i.effects.is_async);
+        if zero {
+            for m in s.members.iter_mut() {
+                if m.mods.is_convenience {
+                    continue;
+                }
+                if let ItemKind::Init(i) = &mut m.kind
+                    && let Some(b) = &mut i.body
+                    && !b.stmts.iter().any(|s| is_super_init(s) || is_self_init(s))
+                {
+                    let sp = Span::new(b.span.hi.saturating_sub(1), b.span.hi.saturating_sub(1));
+                    let callee = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::Super, span: sp }), Ident { name: "init".into(), span: sp }), span: sp };
+                    let call = Expr { kind: ExprKind::Call(Box::new(callee), vec![]), span: sp };
+                    b.stmts.push(Stmt { kind: StmtKind::Expr(call), span: sp });
+                }
+            }
+        }
+        // rule 1: inherited designated inits
+        if !has_designated && props_have_defaults(&s.members) {
+            for (d, mods) in &sup_d {
+                if d.params.iter().any(|p| p.variadic) || !d.generics.params.is_empty() {
+                    continue;
+                }
+                let sp = d.kw_span;
+                let mut params = d.params.clone();
+                let mut args = vec![];
+                for (k, p) in params.iter_mut().enumerate() {
+                    let name = p.name.clone().unwrap_or(Ident { name: format!("__arg{k}"), span: p.span });
+                    p.name = Some(name.clone());
+                    // the default is the superclass's to apply: pass it on
+                    let value = Expr { kind: ExprKind::Ident(name, vec![]), span: p.span };
+                    let value = match p.mode {
+                        ParamMode::Inout => Expr { kind: ExprKind::InOut(Box::new(value)), span: p.span },
+                        _ => value,
+                    };
+                    args.push(Arg { label: p.label.clone(), value, span: p.span });
+                }
+                let callee = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::Super, span: sp }), Ident { name: "init".into(), span: sp }), span: sp };
+                let mut call = Expr { kind: ExprKind::Call(Box::new(callee), args), span: sp };
+                if d.effects.throws.is_some() {
+                    call = Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(call)), span: sp };
+                }
+                if d.effects.is_async {
+                    call = Expr { kind: ExprKind::Await(Box::new(call)), span: sp };
+                }
+                let decl = InitDecl {
+                    failable: d.failable,
+                    generics: Generics::default(),
+                    params,
+                    effects: d.effects.clone(),
+                    body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp }),
+                    kw_span: sp,
+                    rust_base: None,
+                };
+                let mut m = Modifiers::default();
+                if let Some(r) = mods.subclassing_mod("required") {
+                    m.subclassing.push(("required".into(), r));
+                }
+                s.members.push(Item { attrs: vec![], vis, mods: m, kind: ItemKind::Init(decl), span: sp });
+            }
+        }
+        let own_d: Vec<(InitDecl, Modifiers)> = s.members.iter().filter_map(|m| match &m.kind {
+            ItemKind::Init(i) if !m.mods.is_convenience => Some((i.clone(), m.mods.clone())),
+            _ => None,
+        }).collect();
+        let sigs: HashSet<String> = own_d.iter().map(|(i, _)| init_signature(i)).collect();
+        // rule 2: inherited convenience inits
+        let mut conv = own_conv.clone();
+        if sup_d.iter().all(|(i, _)| sigs.contains(&init_signature(i))) {
+            let declared: HashSet<String> = sigs.iter().cloned().chain(own_conv.iter().map(|(i, _)| init_signature(i))).collect();
+            for (ci, cm) in &sup_c {
+                if declared.contains(&init_signature(ci)) {
+                    continue;
+                }
+                let mut ci = ci.clone();
+                ci.rust_base = None;
+                s.members.push(Item { attrs: vec![], vis, mods: cm.clone(), kind: ItemKind::Init(ci.clone()), span: ci.kw_span });
+                conv.push((ci, cm.clone()));
+            }
+        }
+        // `required init`
+        for (r, rm) in sup_d.iter().chain(sup_c.iter()) {
+            if rm.subclassing_mod("required").is_none() {
+                continue;
+            }
+            let sig = init_signature(r);
+            match own_d.iter().chain(conv.iter()).find(|(i, _)| init_signature(i) == sig) {
+                Some((i, m)) if m.subclassing_mod("required").is_none() => {
+                    diags.push(Diagnostic::error(i.kw_span, "'required' modifier must be present on all overrides of a required initializer"));
+                }
+                Some(_) => {}
+                None => diags.push(Diagnostic::error(s.name.span, format!("'required' initializer '{}' must be provided by subclass of '{sup}'", init_display(r)))),
+            }
+        }
+        let _ = span;
+        designated.insert(c.clone(), own_d);
+        convenience.insert(c.clone(), conv);
+    }
+    diags
 }
