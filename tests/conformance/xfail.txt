@@ -17,15 +17,12 @@
 092_typed_throws #131 typed throws: catch error is any Error
 094_throwing_init #133 self = value in struct init
 099_text_transforms #116 String + on unresolved method results
-104_nested_mutation #135,#136 mutation through d[k]?[i]; index reading same collection
 105_tuples_sorting #125,#137 labels on [(name:...)] elements; tuple comparison of String fields
 106_dictionary_transforms #138 double-quoted literal as Character argument
 107_zip_stride_lazy #114 lazy on ranges, sequence(first:next:), repeatElement
-109_value_semantics_copy #135 mutation through optional lvalue
 110_inout_nested #116 String + on generic T = String
 111_expr_evaluator #139 nested patterns inside indirect payloads
 113_nested_patterns #139,#128 nested indirect patterns; where guard
-114_optional_patterns #135 counter? += 1 / counter! += 10
 116_escaping_closures #113 storing @escaping closure parameters
 117_composition_currying #113 storing @escaping closure parameters; generic values captured by nested Fn closures move
 118_comparator_builders #113 stored closure passed to sorted(by:); generic Comparator typealias
