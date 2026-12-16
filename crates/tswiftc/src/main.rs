@@ -123,6 +123,17 @@ impl Callbacks for TswiftCallbacks {
         // `where T == U`: one parameter replaces the other (#296); `extension Array where Element ==
         // Int` uses `Int` for `Element` (#304)
         same_type::rewrite(&mut units, &mut externals);
+        // a library's overloads by parameter type get the Rust names the library compiled
+        // them to, from their signatures (#301)
+        let mut extern_overloads = overloads::Overloads::new();
+        for i in 0..externals.len() {
+            let others: Vec<tswift_syntax::ast::File> = externals.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, u)| u.file.clone()).collect();
+            let others: Vec<&tswift_syntax::ast::File> = others.iter().collect();
+            let mut ignored = vec![];
+            for (k, v) in overloads::rename_with(&mut externals[i].file, &mut ignored, &others) {
+                extern_overloads.entry(k).or_default().extend(v);
+            }
+        }
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
         let file = module::combine(&units);
@@ -161,7 +172,11 @@ impl Callbacks for TswiftCallbacks {
         }
         // functions that differ only in parameter types get one Rust name each (#266)
         let mut overload_diags = vec![];
-        let overloads = overloads::rename(&mut file, &mut overload_diags);
+        let extern_files: Vec<&tswift_syntax::ast::File> = externals.iter().map(|u| &u.file).collect();
+        let mut overloads = overloads::rename_with(&mut file, &mut overload_diags, &extern_files);
+        for (k, v) in extern_overloads {
+            overloads.entry(k).or_default().extend(v);
+        }
         if emit(sess, &rb, &overload_diags) {
             return Compilation::Stop;
         }

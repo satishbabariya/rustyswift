@@ -2291,6 +2291,25 @@ used to report an "invalid redeclaration", or merge two types' members.
   resolve per file. Swift may report an ambiguous use in the private one's file; tswift picks the
   file's own declaration.
 
+**Overloading by parameter type (#266, #301).** `crates/tswiftc/src/overloads.rs` runs on the
+combined file before indexing. Functions of one scope with one base name are an overload set when
+their labels are equal, or when one call's labels can name both (a defaulted parameter left out,
+a variadic one taking any number of arguments: `f(_:)` and `f(_:precise:)`). Each overload is
+renamed `name_ts` + the FNV-1a hash (8 hex digits) of its signature: labels, parameter type texts
+(with `...`) and generic constraints. Calls are resolved in `lower/overload.rs`: the candidates
+whose label shape binds the arguments (`overloads::bind`) are scored per argument (exact type 2,
+conversion 1, generic parameter 0, with its constraints checked against the index's conformances
+and a table of builtin conformances), ranked by (score, fewer defaults used, fewer generic
+parameters); a tie is "ambiguous use", no fit with the exact labels is "no exact matches", and
+no fit otherwise leaves the call to the ordinary label lookup.
+- *Why a hash.* The name must not depend on the order of declarations or on what else the module
+  declares, so that a client of a library computes the same Rust names from the library's
+  interface. `main.rs` renames each external interface with `rename_with` (which also sees the
+  other modules' protocol requirements) and merges its overload sets into the client's.
+- *Still rejected.* Overloads of a protocol requirement's name (a witness is matched by name), and
+  two declarations with one signature ("invalid redeclaration").
+- *What the user sees.* `diagnostics::text::demangle` drops the `_ts` + hash suffix.
+
 **Command help (#236).** `tswift run|build|test|setup` accept `-h`/`--help` (that command's usage,
 exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for before `--` and, for
 `run`, before the program, since later arguments belong to the program; in package mode

@@ -1,5 +1,0 @@
-// A generic overload set must differ in argument labels (#266).
-func show<T>(_ x: T) -> String { "value" }
-func show(_ x: String) -> String { x }
-print(show("a"))
-// error: overloads of `show(_:)` differ only in parameter types

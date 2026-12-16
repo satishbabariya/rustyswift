@@ -135,13 +135,23 @@ Top-level variables are globals, as in a Swift script (see
 ### Overloading by type is limited
 
 Two functions can share a base name when their labels differ, or when only their parameter types
-differ. In the second case each overload gets its own Rust name and a call is resolved by the
-argument types the compiler can see; a referenced but uncalled overloaded name (`let f = describe`)
-is an error. Generic functions, functions with default or variadic parameters, `public` functions,
-and methods named like a protocol requirement must differ in labels. **Why:** a function's Rust
-name is built from its labels (`move(by:)` is `move__by`), Rust has no overloading by type, and
-tswift has no constraint solver to choose among generic overloads. A library's Rust names must not
-depend on overload resolution.
+differ; generic functions, functions with default or variadic parameters, and `public` functions
+can be overloaded this way too. Each overload gets its own Rust name, built from a hash of its
+signature (`describe_ts1a2b3c4d`), and a call is resolved by the argument types the compiler can
+see: a concrete parameter type is preferred to a generic one, and an overload that leaves fewer
+defaulted arguments out is preferred. The differences:
+
+- A referenced but uncalled overloaded name (`let f = describe`) is an error.
+- Methods named like a protocol requirement must differ in labels: a witness is found by name.
+- There is no constraint solver: an argument whose type the compiler cannot see (a closure's
+  result, a literal passed on to a generic) fits every overload, so such a call can be
+  ambiguous where Swift picks one.
+- A generic parameter's constraints are checked against the conformances tswift knows (the
+  crate's declarations and the standard numeric, string and collection types).
+
+**Why:** a function's Rust name is built from its labels (`move(by:)` is `move__by`) and Rust has
+no overloading by type. The hashed name depends only on the declaration, so a library's client
+gives the overloads in the library's interface the same Rust names.
 
 ### Generic parameters are implicitly `Clone`
 

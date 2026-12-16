@@ -3,13 +3,16 @@
 //! Rust has no overloading, and tswift's Rust names come from a function's base name and argument
 //! labels. Functions of one scope (the top level, or one type's members and extensions) that
 //! share a base name and labels, and differ only in their parameter types, are renamed here
-//! before indexing: `describe(_: Int)` and `describe(_: String)` become `describe_ts0` and
-//! `describe_ts1`. Each call is then resolved by its argument types (`Lcx::resolve_overload`),
+//! before indexing: `describe(_: Int)` and `describe(_: String)` become `describe_ts` and a
+//! hash of each signature. Each call is then resolved by its argument types (`Lcx::resolve_overload`),
 //! and the call is lowered as a call of the chosen function.
 //!
-//! Supported: non-generic, non-`public` functions and methods without default or variadic
-//! parameters, whose name is not a protocol requirement. Other overload sets are reported with a
-//! Swift-worded error, as are two declarations with the same parameter types.
+//! Supported (#301): functions and methods, generic ones, ones with default or variadic
+//! parameters, and `public` ones. The new name is `name_ts` and a hash of the signature
+//! (labels, parameter types, generic constraints), so a library's client renames the overloads
+//! of its interface to the names the library compiled. An overload set of a protocol
+//! requirement's name is reported with a Swift-worded error (a witness is found by name), as are
+//! two declarations with the same signature.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +23,12 @@ use tswift_syntax::ast::*;
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub name: String,
+    /// the parameter types (a variadic parameter: its element type)
     pub params: Vec<Type>,
+    /// each parameter's label, whether it has a default, whether it is variadic
+    pub shape: Vec<(Option<String>, bool, bool)>,
+    /// the function's own generic parameters, with the protocols each is constrained to
+    pub generics: Vec<(String, Vec<String>)>,
 }
 
 /// (owner type, or `None` at the top level; static; base name; argument labels) → the set.
@@ -58,6 +66,130 @@ pub fn type_text(t: &Type) -> String {
         TypeKind::SelfType => "Self".into(),
         TypeKind::Infer => "_".into(),
     }
+}
+
+/// The signature that names an overload: labels, parameter types and generic constraints.
+fn signature_text(f: &FuncDecl) -> String {
+    let gs: Vec<String> = f
+        .generics
+        .params
+        .iter()
+        .map(|g| format!("{}:{}", g.name.name, g.bounds.iter().map(type_text).collect::<Vec<_>>().join("&")))
+        .chain(f.generics.where_clause.iter().map(|r| match r {
+            Requirement::Conforms(t, ps) => format!("{}:{}", type_text(t), ps.iter().map(type_text).collect::<Vec<_>>().join("&")),
+            Requirement::SameType(a, b) => format!("{}=={}", type_text(a), type_text(b)),
+        }))
+        .collect();
+    let ps: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| format!("{}:{}{}", p.label.as_ref().map_or("_", |l| l.name.as_str()), type_text(&p.ty), if p.variadic { "..." } else { "" }))
+        .collect();
+    format!("<{}>({})", gs.join(","), ps.join(","))
+}
+
+/// FNV-1a: stable across compilers and runs (a library and its client must agree).
+fn fnv(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// `describe_ts1a2b3c4d` → `describe`, also inside a mangled name
+/// (`describe_ts1a2b3c4d__x`), for diagnostics.
+pub fn source_name(n: &str) -> String {
+    let b = n.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < n.len() {
+        if i > 0
+            && n[i..].starts_with("_ts")
+            && i + 11 <= n.len()
+            && b[i + 3..i + 11].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+            && (i + 11 == n.len() || b[i + 11] == b'_')
+        {
+            i += 11;
+            continue;
+        }
+        let c = n[i..].chars().next().unwrap();
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+fn candidate(name: String, f: &FuncDecl) -> Candidate {
+    let element = |p: &Param| match (&p.ty.kind, p.variadic) {
+        (TypeKind::Array(e), true) => (**e).clone(),
+        _ => p.ty.clone(),
+    };
+    Candidate {
+        name,
+        params: f.params.iter().map(element).collect(),
+        shape: f.params.iter().map(|p| (p.label.as_ref().map(|l| l.name.clone()), p.default.is_some(), p.variadic)).collect(),
+        generics: f
+            .generics
+            .params
+            .iter()
+            .map(|g| {
+                let mut ps: Vec<String> = g.bounds.iter().filter_map(crate::index::type_head_name).collect();
+                for r in &f.generics.where_clause {
+                    if let Requirement::Conforms(t, bs) = r
+                        && type_text(t) == g.name.name
+                    {
+                        ps.extend(bs.iter().filter_map(crate::index::type_head_name));
+                    }
+                }
+                (g.name.name.clone(), ps)
+            })
+            .collect(),
+    }
+}
+
+/// The arguments each parameter takes, by argument labels: a defaulted parameter may be left
+/// out, a variadic one takes its labeled argument and the unlabeled ones after it.
+pub fn bind(shape: &[(Option<String>, bool, bool)], args: &[Option<String>]) -> Option<Vec<Vec<usize>>> {
+    let mut out = vec![];
+    let mut ai = 0;
+    for (pi, (l, default, variadic)) in shape.iter().enumerate() {
+        let matches = |i: usize| i < args.len() && args[i] == *l;
+        if *variadic {
+            let mut v = vec![];
+            if matches(ai) {
+                v.push(ai);
+                ai += 1;
+                // the unlabeled arguments that follow, short of what the next parameters need
+                let rest_unlabeled = shape[pi + 1..].iter().filter(|(l, d, _)| l.is_none() && !d).count();
+                while ai < args.len() && args[ai].is_none() && args[ai..].iter().filter(|a| a.is_none()).count() > rest_unlabeled {
+                    v.push(ai);
+                    ai += 1;
+                }
+            }
+            out.push(v);
+        } else if matches(ai) {
+            out.push(vec![ai]);
+            ai += 1;
+        } else if *default {
+            out.push(vec![]);
+        } else {
+            return None;
+        }
+    }
+    (ai == args.len()).then_some(out)
+}
+
+/// Whether one call's labels can name both functions (default and variadic parameters make
+/// a function take several label lists): the two then overload each other by type.
+fn overlap(a: &Candidate, b: &Candidate) -> bool {
+    let calls = |c: &Candidate| -> [Vec<Option<String>>; 2] {
+        let required = c.shape.iter().filter(|(_, d, v)| !d && !v).map(|(l, ..)| l.clone()).collect();
+        let full = c.shape.iter().map(|(l, ..)| l.clone()).collect();
+        [required, full]
+    };
+    calls(a).iter().any(|ls| bind(&b.shape, ls).is_some()) || calls(b).iter().any(|ls| bind(&a.shape, ls).is_some())
 }
 
 fn is_identifier(n: &str) -> bool {
@@ -100,10 +232,12 @@ fn scopes(file: &mut File) -> Vec<(Option<String>, &mut Vec<Item>)> {
 }
 
 /// Renames the functions of every supported overload set, and reports the unsupported ones.
-pub fn rename(file: &mut File, diags: &mut Vec<Diagnostic>) -> Overloads {
+/// The protocol requirements of `more_protocols` (the imported libraries' interfaces) count
+/// too.
+pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols: &[&File]) -> Overloads {
     // protocol requirements are found by name: overloads of one are not renamed
     let mut required: HashSet<String> = HashSet::new();
-    for it in &file.items {
+    for it in file.items.iter().chain(more_protocols.iter().flat_map(|f| f.items.iter())) {
         if let ItemKind::Protocol(p) = &it.kind {
             for m in &p.members {
                 if let ItemKind::Func(f) = &m.kind {
@@ -114,7 +248,7 @@ pub fn rename(file: &mut File, diags: &mut Vec<Diagnostic>) -> Overloads {
     }
     // 1. group the functions by key, over all scopes (a type's extensions join its declaration)
     let mut groups: HashMap<Key, Vec<(usize, usize, Span)>> = HashMap::new();
-    let mut infos: HashMap<(usize, usize), (bool, bool, Vec<Type>)> = HashMap::new();
+    let mut infos: HashMap<(usize, usize), (bool, String, FuncDecl)> = HashMap::new();
     {
         let mut visit = |scope: usize, owner: &Option<String>, items: &[Item]| {
             for (i, it) in items.iter().enumerate() {
@@ -124,11 +258,8 @@ pub fn rename(file: &mut File, diags: &mut Vec<Diagnostic>) -> Overloads {
                 }
                 let key = (owner.clone(), it.mods.is_static, f.name.name.clone(), labels(f));
                 groups.entry(key).or_default().push((scope, i, f.name.span));
-                let simple = f.generics.params.is_empty()
-                    && it.vis != Visibility::Public
-                    && f.params.iter().all(|p| p.default.is_none() && !p.variadic)
-                    && !required.contains(&f.name.name);
-                infos.insert((scope, i), (simple, it.vis == Visibility::Public, f.params.iter().map(|p| p.ty.clone()).collect()));
+                let simple = !required.contains(&f.name.name);
+                infos.insert((scope, i), (simple, signature_text(f), f.clone()));
             }
         };
         visit(0, &None, &file.items);
@@ -138,6 +269,24 @@ pub fn rename(file: &mut File, diags: &mut Vec<Diagnostic>) -> Overloads {
             n += 1;
         }
     }
+    // functions whose label lists differ but that one call can name (`f(_:)` and
+    // `f(_:precise:)` with a default) overload each other too (#301)
+    let mut linked: HashSet<Key> = HashSet::new();
+    {
+        let infos = &infos;
+        let all: Vec<(&Key, Candidate)> = groups
+            .iter()
+            .flat_map(|(k, fs)| fs.iter().map(move |(s, i, _)| (k, candidate(String::new(), &infos[&(*s, *i)].2))))
+            .collect();
+        for (x, (ka, a)) in all.iter().enumerate() {
+            for (kb, b) in &all[x + 1..] {
+                if ka.3 != kb.3 && ka.0 == kb.0 && ka.1 == kb.1 && ka.2 == kb.2 && overlap(a, b) {
+                    linked.insert((*ka).clone());
+                    linked.insert((*kb).clone());
+                }
+            }
+        }
+    }
     // 2. decide each set: renamed, or reported
     let mut renames: HashMap<(usize, usize), String> = HashMap::new();
     let mut out = Overloads::new();
@@ -145,15 +294,14 @@ pub fn rename(file: &mut File, diags: &mut Vec<Diagnostic>) -> Overloads {
     keys.sort();
     for key in keys {
         let fs = &groups[key];
-        if fs.len() < 2 {
+        if fs.len() < 2 && !(linked.contains(key) && infos[&(fs[0].0, fs[0].1)].0) {
             continue;
         }
         let shown = signature(&key.2, &key.3);
-        let mut seen: HashMap<Vec<String>, Span> = HashMap::new();
+        let mut seen: HashMap<String, Span> = HashMap::new();
         let mut dup = false;
         for (s, i, sp) in fs {
-            let texts: Vec<String> = infos[&(*s, *i)].2.iter().map(type_text).collect();
-            if let Some(prev) = seen.insert(texts, *sp) {
+            if let Some(prev) = seen.insert(infos[&(*s, *i)].1.clone(), *sp) {
                 diags.push(Diagnostic::error(*sp, format!("invalid redeclaration of `{shown}`")).with_label(prev, format!("`{shown}` previously declared here")));
                 dup = true;
             }
@@ -161,21 +309,17 @@ pub fn rename(file: &mut File, diags: &mut Vec<Diagnostic>) -> Overloads {
         if dup {
             continue;
         }
-        if let Some((s, i, sp)) = fs.iter().find(|(s, i, _)| !infos[&(*s, *i)].0) {
-            let public = infos[&(*s, *i)].1;
-            let why = if public {
-                "a `public` function's Rust name comes from its labels, so its overloads must differ in argument labels"
-            } else {
-                "tswift overloads by parameter type only non-generic functions without default or variadic parameters that are not protocol requirements"
-            };
+        if let Some((_, _, sp)) = fs.iter().find(|(s, i, _)| !infos[&(*s, *i)].0) {
+            let why = "a protocol requirement's witness is found by its name, so overloads of a requirement's name are not supported";
             diags.push(Diagnostic::error(*sp, format!("overloads of `{shown}` differ only in parameter types")).with_note(why).with_note("give the overloads different argument labels"));
             continue;
         }
         let mut cands = vec![];
-        for (n, (s, i, _)) in fs.iter().enumerate() {
-            let name = format!("{}_ts{n}", key.2);
+        for (s, i, _) in fs {
+            let (_, sig, f) = &infos[&(*s, *i)];
+            let name = format!("{}_ts{:08x}", key.2, fnv(sig));
             renames.insert((*s, *i), name.clone());
-            cands.push(Candidate { name, params: infos[&(*s, *i)].2.clone() });
+            cands.push(candidate(name, f));
         }
         out.insert(key.clone(), cands);
     }

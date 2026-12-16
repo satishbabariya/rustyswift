@@ -8,3 +8,6 @@ true cm 20 units: cm
 units: mm 0 101
 [30, 2, 6] 30
 true 1 12 2
+shape of area 3 point point (1, 2) measurable 30
+6 5
+12 27
