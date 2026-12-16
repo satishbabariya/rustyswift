@@ -19,7 +19,7 @@ tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready
 ## 3. Usable
 - [ ] Every diagnostic is in Swift terms and points at tswift source only (#3).
 - [ ] `tswift build | run | test` CLI with one-command setup of the pinned toolchain, plus release binaries (#8).
-- [ ] Derive macros (serde etc.) and attribute macros work on tswift items (#9).
+- [x] Derive macros (serde etc.) and attribute macros work on tswift items (#9, #87): see [Rust interop](book/reference/rust-interop.md#attributes).
 - [ ] Debug info maps to .tswift lines (already true), and panics show tswift locations.
 - [x] Language reference and a tutorial in `docs/` ([docs/book](book/README.md)), with every sample compiled and run in CI (`tests/docs/run.sh`).
 

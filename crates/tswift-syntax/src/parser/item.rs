@@ -5,7 +5,7 @@ use super::Parser;
 use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::span::Span;
-use crate::token::{Keyword, Op, Token, TokenKind};
+use crate::token::{Keyword, Op, StrSeg, Token, TokenKind};
 
 /// Where a declaration appears (affects what is allowed).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,34 +98,130 @@ impl<'a> Parser<'a> {
             let Some(name) = self.parse_ident() else {
                 break;
             };
-            let mut args = Vec::new();
-            if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
-                let open = self.bump().span;
-                loop {
-                    if self.eat(TokenKind::RParen) {
+            // `@tokio.main`: a dotted path (no spaces around the dots)
+            let mut path = vec![name.clone()];
+            while self.at(&TokenKind::Period) && self.tok().left_bound && self.tok().right_bound {
+                self.bump();
+                match self.attr_name() {
+                    Some(id) => path.push(id),
+                    None => {
+                        self.error(self.span(), "expected a name after `.` in an attribute");
                         break;
                     }
-                    match self.parse_ident() {
-                        Some(id) => args.push(id),
-                        None => {
-                            self.recover_to(&[TokenKind::RParen]);
-                            self.eat(TokenKind::RParen);
-                            break;
-                        }
+                }
+            }
+            let mut args = Vec::new();
+            let mut meta = None;
+            if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
+                let list = self.parse_attr_args();
+                for a in &list {
+                    if let AttrArg::Path(p) = a
+                        && p.len() == 1
+                    {
+                        args.push(p[0].clone());
                     }
-                    if self.eat(TokenKind::Comma) {
-                        continue;
-                    }
-                    if !self.expect_closing(TokenKind::RParen, open) {
-                        self.recover_to(&[TokenKind::RParen]);
-                        self.eat(TokenKind::RParen);
-                    }
+                }
+                meta = Some(list);
+            }
+            attrs.push(Attribute { name, path, args, meta, span: lo.to(self.prev_span) });
+        }
+        attrs
+    }
+
+    /// An identifier, or a keyword used as a name (`default`, `crate` in Rust attributes).
+    fn attr_name(&mut self) -> Option<Ident> {
+        let t = self.tok().clone();
+        let name = match &t.kind {
+            TokenKind::Ident { name, .. } => name.clone(),
+            TokenKind::Keyword(k) => k.as_str().to_string(),
+            _ => return None,
+        };
+        self.bump();
+        Some(Ident { name, span: t.span })
+    }
+
+    /// `( arg, … )` of an attribute; the current token is `(`.
+    fn parse_attr_args(&mut self) -> Vec<AttrArg> {
+        let open = self.bump().span;
+        let mut out = vec![];
+        loop {
+            if self.eat(TokenKind::RParen) {
+                break;
+            }
+            match self.parse_attr_arg() {
+                Some(a) => out.push(a),
+                None => {
+                    self.error(self.span(), "expected an attribute argument: a name, a literal, `label: value` or `name(…)`");
+                    self.recover_to(&[TokenKind::RParen]);
+                    self.eat(TokenKind::RParen);
                     break;
                 }
             }
-            attrs.push(Attribute { name, args, span: lo.to(self.prev_span) });
+            if self.eat(TokenKind::Comma) {
+                continue;
+            }
+            if !self.expect_closing(TokenKind::RParen, open) {
+                self.recover_to(&[TokenKind::RParen]);
+                self.eat(TokenKind::RParen);
+            }
+            break;
         }
-        attrs
+        out
+    }
+
+    fn parse_attr_arg(&mut self) -> Option<AttrArg> {
+        let t = self.tok().clone();
+        let lit = |kind| Some(AttrArg::Lit(AttrLit { kind, span: t.span }));
+        match &t.kind {
+            TokenKind::Str(s) => {
+                let mut text = String::new();
+                for seg in &s.segments {
+                    match seg {
+                        StrSeg::Lit(l) => text.push_str(l),
+                        StrSeg::Interp { span, .. } => {
+                            self.error(*span, "string interpolation is not allowed in an attribute argument");
+                        }
+                    }
+                }
+                self.bump();
+                lit(AttrLitKind::Str(text))
+            }
+            TokenKind::Int(n) => {
+                let n = n.clone();
+                self.bump();
+                lit(AttrLitKind::Int(n))
+            }
+            TokenKind::Float(n) => {
+                let n = n.clone();
+                self.bump();
+                lit(AttrLitKind::Float(n))
+            }
+            TokenKind::Keyword(k @ (Keyword::True | Keyword::False)) => {
+                let b = *k == Keyword::True;
+                self.bump();
+                lit(AttrLitKind::Bool(b))
+            }
+            TokenKind::Ident { .. } | TokenKind::Keyword(_) => {
+                let first = self.attr_name()?;
+                if self.at(&TokenKind::Colon) {
+                    self.bump();
+                    let v = self.parse_attr_arg()?;
+                    return Some(AttrArg::Labeled(first, Box::new(v)));
+                }
+                let mut path = vec![first];
+                while self.at(&TokenKind::Period) {
+                    self.bump();
+                    path.push(self.attr_name()?);
+                }
+                if self.at(&TokenKind::LParen) {
+                    let lo = path[0].span;
+                    let args = self.parse_attr_args();
+                    return Some(AttrArg::Call(path, args, lo.to(self.prev_span)));
+                }
+                Some(AttrArg::Path(path))
+            }
+            _ => None,
+        }
     }
 
     fn parse_modifiers(&mut self) -> (Visibility, Modifiers) {
@@ -369,10 +465,24 @@ impl<'a> Parser<'a> {
             self.expected.clear();
             let start = self.progress_marker();
             let nd = self.diags.len();
+            // attributes before a `case` belong to the cases; before a declaration, to it
+            let attrs = if ctx == DeclCtx::Enum && self.at(&TokenKind::At) { self.parse_attributes() } else { vec![] };
             let is_case = self.at_kw(Keyword::Case) || (self.at_contextual("indirect") && self.nth(1).is_kw(Keyword::Case));
-            if is_case {
+            if !attrs.is_empty() && !is_case {
+                let mut items = self.parse_decl(ctx);
+                for it in items.iter_mut() {
+                    let mut a = attrs.clone();
+                    a.append(&mut it.attrs);
+                    it.attrs = a;
+                }
+                members.extend(items);
+            } else if is_case {
                 if ctx == DeclCtx::Enum {
+                    let first = cases.len();
                     self.parse_enum_cases(cases);
+                    for c in cases[first..].iter_mut() {
+                        c.attrs = attrs.clone();
+                    }
                 } else {
                     let sp = self.span();
                     self.error(sp, "enum cases are only allowed inside an `enum`");
@@ -869,7 +979,7 @@ impl<'a> Parser<'a> {
                 None
             };
             let raw_value = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-            out.push(EnumCase { name, indirect, payload, raw_value, span: lo.to(self.prev_span) });
+            out.push(EnumCase { name, indirect, payload, raw_value, attrs: vec![], span: lo.to(self.prev_span) });
             if !self.eat(TokenKind::Comma) {
                 break;
             }

@@ -523,14 +523,19 @@ print(ledger)
 ## Attributes and modifiers
 
 - `@derive(Trait, …)` adds Rust derives to a struct or enum: `@derive(Debug, Clone, PartialOrd, Ord)`.
+- Other attributes that are not Swift's own pass through to Rust: `@serde(rename: "id")` is
+  `#[serde(rename = "id")]`. Swift attributes without a Rust meaning (`@discardableResult`,
+  `@available`, `@objc`, …) are accepted and ignored. See
+  [Rust interop](rust-interop.md#attributes).
 - `public`, `internal` (the default), `fileprivate` and `private` control what other files and
   other modules see; see [Modules, access control and packages](modules.md#access-control).
   `private(set)` is accepted and ignored.
 - `final`, `convenience`, `weak` and `unowned` are for classes; see [Classes](classes.md).
   `lazy` is not supported, and `open`, `override` and `required` are errors (classes cannot be
   subclassed).
-- `import` declarations are accepted and ignored. `import Foundation` is harmless; nothing is
-  imported.
+- `import` brings a Rust crate's names into scope (`import serde`, `import serde_json.to_string`);
+  see [Rust interop](rust-interop.md#using-rust-crates). An `import` of anything that is not a
+  crate passed to the compiler, such as `import Foundation`, is accepted and ignored.
 
 ```swift,fail
 struct Cache {

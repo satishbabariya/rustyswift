@@ -633,6 +633,56 @@ impl<'a> Lcx<'a> {
 
     /// Swift's implicit `self`: an unqualified name that is not a local but is a member
     /// of the enclosing type.
+    /// `serde_json.to_string`, `std.cmp.max`: an expression that is a path into a crate (one passed
+    /// with `--extern`, or `std`, `core`, `alloc`) whose first name is not shadowed by a local, a
+    /// member or a declaration of the module.
+    pub fn crate_path(&self, e: &Expr) -> Option<Vec<Ident>> {
+        match &e.kind {
+            ExprKind::Ident(id, g) if g.is_empty() => {
+                let n = id.name.as_str();
+                let is_crate = matches!(n, "std" | "core" | "alloc") || self.is_extern_crate(n);
+                let shadowed = self.fns.iter().any(|f| f.locals.contains(n) || f.deref_names.contains(n))
+                    || self.ix.types.contains(n)
+                    || self.ix.funcs_by_base.contains_key(n)
+                    || self.globals.contains_key(n)
+                    || self.implicit_member(n).is_some();
+                (is_crate && !shadowed).then(|| vec![id.clone()])
+            }
+            ExprKind::Member(b, n) => {
+                let mut p = self.crate_path(b)?;
+                p.push(n.clone());
+                Some(p)
+            }
+            _ => None,
+        }
+    }
+
+    /// `::serde_json::to_string`
+    fn crate_path_expr(&self, path: &[Ident], sp: rustc_span::Span) -> PExpr {
+        let mut segments = ThinVec::with_capacity(path.len() + 1);
+        segments.push(r::PathSegment::path_root(sp.shrink_to_lo()));
+        segments.extend(path.iter().map(|id| r::PathSegment::from_ident(self.rb.ident(&id.name, self.sp(id.span)))));
+        self.rb.expr_path(self.rb.path_from_segments(segments, sp))
+    }
+
+    /// The arguments of a call to a Rust function of another crate. Rust has no argument labels;
+    /// a string literal is a `&str` (`serde_json.from_str("{}")`), as the function most likely
+    /// takes one.
+    pub fn crate_fn_args(&mut self, args: &[Arg]) -> ThinVec<PExpr> {
+        let mut out = ThinVec::new();
+        for a in args {
+            if let Some(l) = &a.label {
+                self.err(l.span, format!("functions of Rust crates take no argument labels; remove `{}:`", l.name));
+            }
+            if let Some(text) = self.str_literal_text(&a.value) {
+                out.push(self.rb.str_lit(&text, self.sp(a.value.span)));
+            } else {
+                out.push(self.expr(&a.value));
+            }
+        }
+        out
+    }
+
     pub fn implicit_member(&self, name: &str) -> Option<crate::index::MemberKind> {
         let f = self.fns.last()?;
         if f.locals.contains(name) || f.deref_names.contains(name) {
@@ -757,6 +807,11 @@ impl<'a> Lcx<'a> {
 
     fn member(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span) -> PExpr {
         let nsp = self.sp(name.span);
+        // `std.f64.consts.PI`, `serde_json.Value.Null`: an item of a crate, by its path
+        if let Some(mut path) = self.crate_path(base) {
+            path.push(name.clone());
+            return self.crate_path_expr(&path, sp);
+        }
         // static member / enum case on a type
         if let Some(t) = self.type_ref_of(base) {
             let tname = self.type_ref_name(&t);
@@ -1327,6 +1382,12 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.class_inout_call(callee, args, expected, sp) {
             return v;
         }
+        // `serde_json.to_string(x)`, `std.cmp.max(a, b)`: a function of a crate, by its path
+        if let Some(path) = self.crate_path(callee).filter(|p| p.len() >= 2) {
+            let f = self.crate_path_expr(&path, self.sp(callee.span));
+            let lowered = self.crate_fn_args(args);
+            return self.rb.call(f, lowered, sp);
+        }
         match &callee.kind {
             ExprKind::Ident(id, gargs) if id.name == "print" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("print") => {
                 self.print(args, sp)
@@ -1668,7 +1729,14 @@ impl<'a> Lcx<'a> {
             _ => None,
         };
         let mut out = ThinVec::new();
+        // a function imported from a crate (`import serde_json.from_str`) most likely takes a
+        // string literal as `&str`
+        let imported = matches!(callee, Callee::Free) && self.ix.imported_items.contains(base) && !self.ix.funcs_by_base.contains_key(base);
         for (i, a) in args.iter().enumerate() {
+            if imported && let Some(text) = self.str_literal_text(&a.value) {
+                out.push(self.rb.str_lit(&text, self.sp(a.value.span)));
+                continue;
+            }
             let ctx = match callee {
                 Callee::Free => free_ctx.clone(),
                 Callee::Method(recv, _) if element_arg(i) && a.label.as_ref().is_none_or(|l| l.name == "of") => match (&elem, recv) {

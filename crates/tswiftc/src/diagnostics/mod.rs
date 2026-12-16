@@ -402,6 +402,13 @@ impl SwiftEmitter {
                 .chain(diag.span.primary_spans().iter().copied())
                 .find(|sp| sp.lo() == parts[0].span.lo() && sp.hi() > sp.lo())
                 .and_then(|sp| self.snippet(sp));
+            // a Rust function that takes `&T` (`serde_json.to_string(x)`): the call needs a borrow
+            if diag.code.is_some_and(|c| c.to_string() == "E0308") {
+                return Rewritten::Help(match expr {
+                    Some(e) => format!("this function takes a borrow: pass `borrow {e}`"),
+                    None => "this function takes a borrow: pass `borrow` and the value".into(),
+                });
+            }
             return Rewritten::Help(match expr {
                 Some(e) => format!("if the callee only reads it, declare that parameter `borrowing`; otherwise pass `copy {e}`"),
                 None => "if the callee only reads it, declare that parameter `borrowing`".into(),

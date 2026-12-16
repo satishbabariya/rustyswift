@@ -64,7 +64,10 @@ impl<'a> Lcx<'a> {
         let mut out = ThinVec::new();
         for it in items {
             match &it.kind {
-                ItemKind::Import(_) => {}
+                ItemKind::Import(path) => {
+                    self.reject_rust_attrs(&it.attrs, "an `import`");
+                    out.extend(self.import(it, path));
+                }
                 ItemKind::Func(f) if is_operator_name(&f.name.name) => {
                     let mut assoc = ThinVec::new();
                     self.operator_fn(it, f, None, &mut assoc, &mut out);
@@ -79,6 +82,12 @@ impl<'a> Lcx<'a> {
                     out.extend(self.nominal(it, Nominal::Struct(s), exts));
                 }
                 ItemKind::Class(s) => {
+                    self.reject_rust_attrs(&it.attrs, "a class");
+                    for m in &s.members {
+                        if matches!(m.kind, ItemKind::Var(_)) {
+                            self.reject_rust_attrs(&m.attrs, "a property of a class");
+                        }
+                    }
                     let exts = ext_by_type.remove(&s.name.name).unwrap_or_default();
                     out.extend(self.class_item(it, s, exts));
                 }
@@ -88,10 +97,12 @@ impl<'a> Lcx<'a> {
                     out.extend(self.nominal(it, Nominal::Enum(e), exts));
                 }
                 ItemKind::Protocol(p) => {
+                    self.reject_rust_attrs(&it.attrs, "a protocol");
                     let exts = ext_by_type.remove(&p.name.name).unwrap_or_default();
                     out.extend(self.protocol(it, p, exts));
                 }
                 ItemKind::Extension(x) => {
+                    self.reject_rust_attrs(&it.attrs, "an extension");
                     let local = type_head_name(&x.ty)
                         .filter(|_| matches!(x.ty.kind, TypeKind::Path(_)))
                         .is_some_and(|n| self.ix.is_local_type(&n));
@@ -100,13 +111,15 @@ impl<'a> Lcx<'a> {
                     }
                 }
                 ItemKind::TypeAlias(t) => {
+                    self.reject_rust_attrs(&it.attrs, "a type alias");
                     let sp = self.sp(it.span);
                     let g = self.generics(&t.generics, vec![]);
                     let ty = self.ty(&t.ty, TyPos::Other);
                     let name = self.ident(&t.name);
                     out.push(self.rb.type_alias(name, g, ty, it.vis == Visibility::Public, sp));
                 }
-                ItemKind::Var(_) | ItemKind::Stmt(_) => {} // handled by lower_file (main)
+                ItemKind::Var(_) => self.reject_rust_attrs(&it.attrs, "a top-level variable"),
+                ItemKind::Stmt(_) => {} // handled by lower_file (main)
                 ItemKind::Init(_) => self.err(it.span, "`init` is only allowed inside a type"),
                 ItemKind::Subscript(_) => self.err(it.span, "`subscript` is only allowed inside a type"),
                 ItemKind::AssociatedType(_) => self.err(it.span, "`associatedtype` is only allowed inside a protocol"),
@@ -115,12 +128,53 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    // ───────────────────────────────────────────────── imports
+
+    /// `import` of a Rust crate passed with `--extern`. Swift's `import Module` brings every public
+    /// name of the module into scope; for a crate tswift does the same:
+    ///
+    /// | tswift                        | Rust                           |
+    /// |-------------------------------|--------------------------------|
+    /// | `import serde`                | `use ::serde::*;`              |
+    /// | `import serde_json.to_string` | `use ::serde_json::to_string;` |
+    ///
+    /// so `@derive(Serialize)` finds serde's derive macro and `to_string(borrow p)` calls
+    /// `serde_json::to_string`. Any other `import` (`import Foundation`) is accepted and ignored.
+    /// The lowering itself uses absolute paths (`::std::result::Result`), so a glob that exports a
+    /// `Result` or an `Error` cannot capture them.
+    fn import(&mut self, it: &Item, path: &[Ident]) -> Option<Box<r::Item>> {
+        let first = path.first()?;
+        if first.name == "tswift_rt" || !self.is_extern_crate(&first.name) {
+            return None;
+        }
+        let sp = self.sp(it.span);
+        let segs: Vec<&str> = path.iter().map(|id| id.name.as_str()).collect();
+        let mut item = if segs.len() == 1 {
+            self.rb.use_glob(&segs, sp)
+        } else {
+            let mut segments = ThinVec::with_capacity(segs.len() + 1);
+            segments.push(r::PathSegment::path_root(sp));
+            segments.extend(path.iter().map(|id| r::PathSegment::from_ident(self.rb.ident(&id.name, self.sp(id.span)))));
+            self.rb.use_simple(self.rb.path_from_segments(segments, sp), sp)
+        };
+        // a glob that only brings in a derive macro, or a trait used for its methods, may look
+        // unused to rustc
+        item.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp));
+        Some(item)
+    }
+
+    /// Is `name` a crate given to the compiler with `--extern` (not the runtime)?
+    pub fn is_extern_crate(&self, name: &str) -> bool {
+        name != "tswift_rt" && self.sess.opts.externs.get(name).is_some()
+    }
+
     // ───────────────────────────────────────────────── functions
 
     fn free_fn(&mut self, it: &Item, f: &FuncDecl) -> Option<Box<r::Item>> {
         let sp = self.sp(it.span);
+        let attrs = self.rust_attrs(&it.attrs);
         let func = self.func(it, f, FnKind::Free)?;
-        Some(self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), it.vis == Visibility::Public, sp))
+        Some(self.rb.item(r::ItemKind::Fn(func), attrs, it.vis == Visibility::Public, sp))
     }
 
     /// Lower a `func` declaration (free, method, or trait item).
@@ -315,12 +369,9 @@ impl<'a> Lcx<'a> {
 
         // derives
         let mut derives: Vec<&str> = vec![];
-        for a in &it.attrs {
-            if a.name.name == "derive" {
-                for arg in &a.args {
-                    derives.push(Box::leak(arg.name.clone().into_boxed_str()));
-                }
-            }
+        self.check_derive(&it.attrs);
+        for d in Self::derive_paths(&it.attrs) {
+            derives.push(Box::leak(d.into_boxed_str()));
         }
         let add = |d: &'static str, derives: &mut Vec<&str>| {
             if !derives.contains(&d) {
@@ -396,6 +447,9 @@ impl<'a> Lcx<'a> {
         if !derives.is_empty() {
             attrs.push(self.rb.attr_list(self.sess, "derive", &derives, false, sp));
         }
+        // Rust attributes (attribute macros, derive helpers such as `@serde(…)`) after the derive
+        let mut rust = self.rust_attrs(&it.attrs);
+        attrs.append(&mut rust);
         let type_item = match n {
             Nominal::Struct(_) => {
                 let mut fields = ThinVec::new();
@@ -417,7 +471,9 @@ impl<'a> Lcx<'a> {
                                 },
                             };
                             let id = self.rb.ident(&fname, fsp);
-                            fields.push(self.rb.field_def(Some(id), ty, m.vis == Visibility::Public, fsp));
+                            let mut fd = self.rb.field_def(Some(id), ty, m.vis == Visibility::Public, fsp);
+                            fd.attrs = self.rust_attrs(&m.attrs);
+                            fields.push(fd);
                         }
                     }
                 }
@@ -452,7 +508,9 @@ impl<'a> Lcx<'a> {
                         }
                     };
                     let disr = None;
-                    variants.push(self.rb.variant(self.ident(&c.name), data, disr, csp));
+                    let mut v = self.rb.variant(self.ident(&c.name), data, disr, csp);
+                    v.attrs = self.rust_attrs(&c.attrs);
+                    variants.push(v);
                 }
                 r::ItemKind::Enum(self.ident(name), g.clone(), r::EnumDef { variants })
             }
@@ -700,6 +758,25 @@ impl<'a> Lcx<'a> {
 
     /// Lower one member (method, computed/static property, init, nested type alias…) into an impl.
     pub fn member_into(&mut self, m: &Item, out: &mut ThinVec<Box<r::AssocItem>>, kind: FnKind, in_struct: bool) {
+        // Rust attributes go on methods and initializers; a stored struct property's are on its field
+        let first = out.len();
+        let attrs = match &m.kind {
+            ItemKind::Func(_) | ItemKind::Init(_) => self.rust_attrs(&m.attrs),
+            ItemKind::Var(v) if in_struct && !m.mods.is_static && v.getter.is_none() => r::AttrVec::new(),
+            _ => {
+                self.reject_rust_attrs(&m.attrs, "this declaration");
+                r::AttrVec::new()
+            }
+        };
+        self.member_into_inner(m, out, kind, in_struct);
+        if !attrs.is_empty()
+            && let Some(a) = out.get_mut(first)
+        {
+            a.attrs.extend(attrs);
+        }
+    }
+
+    fn member_into_inner(&mut self, m: &Item, out: &mut ThinVec<Box<r::AssocItem>>, kind: FnKind, in_struct: bool) {
         let sp = self.sp(m.span);
         let public = m.vis == Visibility::Public;
         match &m.kind {

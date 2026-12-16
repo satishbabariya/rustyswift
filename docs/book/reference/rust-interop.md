@@ -75,15 +75,28 @@ pear 3
 0 1
 ```
 
-Paths are only understood in type positions. An expression path such as `std.cmp.max(1, 2)` or
-`std.mem.swap(&a, &b)` is not supported yet.
+A path also works in an expression: a dotted name whose first part is `std`, `core`, `alloc` or an
+imported crate, and is not a local, type or function of the program, is a Rust path. Rust
+functions have no argument labels, so a call by path takes none.
+
+```swift
+let m = std.cmp.max(3, 4)
+var a = 1
+var b = 2
+std.mem.swap(&a, &b)
+print(m, a, b, std.f64.consts.PI > 3.14)
+```
+
+```output
+4 2 1 true
+```
 
 ```swift,fail
-let m = std.cmp.max(3, 4)
+print(std.cmp.max(a: 3, b: 4))
 ```
 
 ```error
-cannot find value `std` in this scope
+functions of Rust crates take no argument labels; remove `a:`
 ```
 
 ## Rust traits as constraints
@@ -156,7 +169,8 @@ yourself with the same toolchain can be passed directly with `--extern name=path
 
 `import` brings a crate's names into scope, as it does for a Swift module: `import serde` makes
 every public name of `serde` visible (including its `Serialize` and `Deserialize` derives), and
-`import serde_json.to_string` imports a single item. An `import` of something that is not a crate
+`import serde_json.to_string` imports a single item. Without an import, a crate's items are
+reached by path: `serde_json.to_string(borrow p)`. An `import` of something that is not a crate
 passed to the compiler (`import Foundation`) is still accepted and ignored.
 
 This program round-trips a struct through JSON. Because it needs crates, the doc tests skip it;
@@ -181,7 +195,11 @@ print(back, back == p)
 ```
 
 `to_string` and `from_str` are Rust functions, so they take Rust references (`borrow p`) and
-return a Rust `Result`; `.unwrap()` traps on an error, and a `switch` over `.success`/`.failure`
+return a Rust `Result`. tswift does not know a Rust function's parameter types when it lowers a
+call, so it does not insert the borrow; forgetting it is an error that says what to write
+(`this function takes a borrow: pass \`borrow p\``). A string literal is the exception: passed
+to a Rust function (called by path or imported by name), it is a Rust `&str`, so
+`from_str("{\"x\":1}")` needs no `borrow`. The result is a Rust `Result`; `.unwrap()` traps on an error, and a `switch` over `.success`/`.failure`
 handles it. Enums with payloads, optionals, arrays and generic structs serialize the way serde
 does for the equivalent Rust types; enum cases keep their Swift names (`{"circle":{…}}`).
 
@@ -215,10 +233,58 @@ error[E0277]: type `Secret` does not conform to protocol `serde.Serialize`
    | |_^ unsatisfied protocol requirement
 ```
 
-Not there yet: attribute arguments for a derive's helper attributes (serde's
-`#[serde(rename = "…")]` has no tswift spelling, because `@name(…)` only takes identifiers),
-attribute macros (`@tokio.main`), and calling a crate's functions by path (`serde_json.to_string(…)`
-in an expression); import the function instead.
+## Attributes
+
+An attribute that is not one of Swift's own is passed to Rust as an attribute, with its arguments
+translated:
+
+| tswift | Rust |
+|---|---|
+| `@must_use` | `#[must_use]` |
+| `@serde(default)` | `#[serde(default)]` |
+| `@serde(rename: "id")` | `#[serde(rename = "id")]` |
+| `@serde(skip_serializing_if: "Option::is_none")` | `#[serde(skip_serializing_if = "Option::is_none")]` |
+| `@serde(tag: "type", rename_all: "snake_case")` | `#[serde(tag = "type", rename_all = "snake_case")]` |
+| `@cfg(not(test))` | `#[cfg(not(test))]` |
+| `@derive_hello.traced("label")` | `#[derive_hello::traced("label")]` |
+| `@tokio.main` | `#[tokio::main]` |
+| `@inlinable`, `@inline(__always)` | `#[inline]`, `#[inline(always)]` |
+
+A label `name: value` becomes `name = value`, a dotted name becomes a `::` path, and literals
+(strings, integers, floats, `true`/`false`) and nested `name(…)` lists are copied as they are.
+Swift attributes without a Rust meaning (`@discardableResult`, `@available`, `@objc`, `@frozen`,
+`@MainActor`, …) are accepted and ignored.
+
+Rust attributes go on functions, methods, initializers, structs, enums, enum cases and stored
+properties of structs, so derive helper attributes such as serde's work:
+
+```swift,ignore
+import serde
+
+@derive(Serialize, Deserialize)
+@serde(rename_all: "camelCase")
+struct User {
+    var userName: String
+    @serde(rename: "id")
+    var userId: Int
+    @serde(default)
+    var nickName: String
+}
+
+@derive(Serialize)
+@serde(tag: "type")
+enum Event {
+    @serde(rename: "start")
+    case started(at: Int)
+    case stopped
+}
+```
+
+Attribute macros from a crate work the same way (`@tokio.main`, or `@traced` after
+`import derive_hello`), and their errors point into the tswift source. A Rust attribute on a class,
+a property of a class, an extension, a protocol, a type alias or a top-level variable is an error:
+tswift lowers those to several Rust items, so there is no one item to put it on. An unknown
+attribute is rustc's error: ``cannot find attribute `no_such_attribute` in this scope``.
 
 ## Using tswift code from Rust
 
@@ -240,7 +306,6 @@ members of public types, are visible outside the crate (see
 
 - A package registry: crates come from a Cargo package passed with `--deps` (or named in a
   package's `tswift.toml`).
-- Expression paths into Rust modules (`std.mem.swap`), Rust macros (`vec!`, `format!`), lifetimes,
-  `unsafe`, and raw pointers.
-- Attribute macros, and arguments for a derive's helper attributes
-  ([issue #9](https://github.com/satishbabariya/rustyswift/issues/9)).
+- Rust macros (`vec!`, `format!`), lifetimes, `unsafe`, and raw pointers.
+- Automatic borrows for Rust functions that take `&T`: write `borrow x`.
+- Rust attributes on classes, extensions, protocols and type aliases.

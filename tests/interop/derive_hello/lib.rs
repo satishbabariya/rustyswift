@@ -5,6 +5,10 @@
 //! `fn field_names() -> Vec<String>` (a struct's named fields or an enum's variants).
 //! A field or variant named `forbidden` is rejected with `compile_error!` spanned at its name,
 //! which checks that the input tokens carry spans that point into the `.tswift` source.
+//!
+//! `#[traced]` / `#[traced("label")]` on a function is an attribute macro: the function prints
+//! `-> <name>` (or `-> label`) when it is called. A function named `forbidden` is rejected with
+//! `compile_error!` spanned at its name.
 
 extern crate proc_macro;
 
@@ -53,6 +57,36 @@ pub fn hello_macro(input: TokenStream) -> TokenStream {
     )
     .parse()
     .unwrap()
+}
+
+#[proc_macro_attribute]
+pub fn traced(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mut toks: Vec<TokenTree> = item.into_iter().collect();
+    let name = toks.windows(2).find_map(|w| match (&w[0], &w[1]) {
+        (TokenTree::Ident(f), TokenTree::Ident(n)) if f.to_string() == "fn" => Some(n.clone()),
+        _ => None,
+    });
+    let Some(name) = name else {
+        return compile_error("traced: expected a function", Span::call_site());
+    };
+    if name.to_string() == "forbidden" {
+        return compile_error("traced: a function may not be called `forbidden`", name.span());
+    }
+    let label = match attr.into_iter().next() {
+        Some(TokenTree::Literal(l)) => l.to_string().trim_matches('"').to_string(),
+        _ => name.to_string(),
+    };
+    let Some(pos) = toks.iter().rposition(|t| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)) else {
+        return compile_error("traced: expected a function body", name.span());
+    };
+    let TokenTree::Group(body) = &toks[pos] else { unreachable!() };
+    let print: TokenStream = format!("println!(\"-> {label}\");").parse().unwrap();
+    let mut inner = print;
+    inner.extend(body.stream());
+    let mut g = Group::new(Delimiter::Brace, inner);
+    g.set_span(body.span());
+    toks[pos] = TokenTree::Group(g);
+    toks.into_iter().collect()
 }
 
 /// Field names of a braced struct body (`[pub] name: Type,`) or variant names of an enum body.

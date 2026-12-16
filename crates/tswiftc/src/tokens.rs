@@ -43,10 +43,17 @@ struct Filler<'a> {
     psess: &'a ParseSess,
 }
 
+/// Does the item carry an attribute that may be a macro (anything but the lowering's `allow`s)?
+fn has_macro_attr(attrs: &[ast::Attribute]) -> bool {
+    attrs.iter().any(|a| !a.has_name(rustc_span::sym::allow))
+}
+
 impl MutVisitor for Filler<'_> {
     fn visit_item(&mut self, item: &mut ast::Item) {
         mut_visit::walk_item(self, item);
-        if !matches!(item.kind, ast::ItemKind::Struct(..) | ast::ItemKind::Enum(..) | ast::ItemKind::Union(..)) {
+        let is_adt = matches!(item.kind, ast::ItemKind::Struct(..) | ast::ItemKind::Enum(..) | ast::ItemKind::Union(..));
+        // derives run on types; attribute macros (`@tokio.main`, `@traced`) on any item
+        if !is_adt && !has_macro_attr(&item.attrs) {
             return;
         }
         for attr in item.attrs.iter_mut() {
@@ -54,6 +61,25 @@ impl MutVisitor for Filler<'_> {
         }
         if item.tokens.is_none() {
             item.tokens = Some(LazyTokenStream::new_direct(item_tokens(self.psess, item)));
+        }
+    }
+
+    fn visit_assoc_item(&mut self, item: &mut ast::AssocItem, ctxt: rustc_ast::visit::AssocCtxt) {
+        mut_visit::walk_assoc_item(self, item, ctxt);
+        if !has_macro_attr(&item.attrs) {
+            return;
+        }
+        for attr in item.attrs.iter_mut() {
+            attr_tokens(self.psess, attr);
+        }
+        if item.tokens.is_none() {
+            // a method's tokens are all spanned at the method (an attribute macro's errors point there)
+            let mut bare = item.clone();
+            bare.attrs = Default::default();
+            let src = pprust::assoc_item_to_string(&bare);
+            if let Some(ts) = lex(self.psess, &src, Some(item.span)) {
+                item.tokens = Some(LazyTokenStream::new_direct(ts));
+            }
         }
     }
 }
