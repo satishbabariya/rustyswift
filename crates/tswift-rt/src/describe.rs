@@ -680,6 +680,14 @@ where
         self.as_slice().ts_push_chars(out)
     }
 }
+impl<T> CharacterSequence for crate::slice::ArraySlice<T>
+where
+    [T]: CharacterSequence,
+{
+    fn ts_push_chars(&self, out: &mut String) {
+        self[..].ts_push_chars(out)
+    }
+}
 impl<T: CharacterSequence + ?Sized> CharacterSequence for &T {
     fn ts_push_chars(&self, out: &mut String) {
         (**self).ts_push_chars(out)

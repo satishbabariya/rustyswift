@@ -42,6 +42,9 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Set" => &["{{root}}", "std", "collections", "HashSet"],
         "Optional" => &["{{root}}", "std", "option", "Option"],
         "Result" => &["{{root}}", "std", "result", "Result"],
+        // Swift's ranges are Rust's (#145)
+        "Range" => &["{{root}}", "std", "ops", "Range"],
+        "ClosedRange" => &["{{root}}", "std", "ops", "RangeInclusive"],
         "ObjectIdentifier" => &["{{root}}", "tswift_rt", "ObjectIdentifier"],
         _ => return None,
     })

@@ -690,3 +690,9 @@ impl<T: Clone> SwiftRangeUpper<T> for std::ops::RangeToInclusive<T> {
         self.end.clone()
     }
 }
+
+/// Swift `Range.contains(_:)` / `ClosedRange.contains(_:)`: a comparison with the bounds, so the
+/// bound type only needs to be `Comparable` (no iteration).
+pub fn ts_range_contains<T: PartialOrd, R: std::ops::RangeBounds<T>>(r: &R, x: &T) -> bool {
+    r.contains(x)
+}

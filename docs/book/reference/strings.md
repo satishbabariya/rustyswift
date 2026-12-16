@@ -175,6 +175,21 @@ true 7 true 120 X
 
 A literal that is not exactly one grapheme cluster is not a `Character`.
 
+The context includes an argument for an element of a `[Character]` or of one of its slices, and a
+key of a dictionary whose keys are characters:
+
+```swift
+let chars = Array("[x](y)")
+let groups = Dictionary(grouping: ["apple", "avocado", "banana"], by: { $0.first! })
+print(chars.firstIndex(of: "]")!, chars[1...].firstIndex(of: "(")!, String(chars[3...]))
+print(groups["a"]!)
+```
+
+```output
+2 3 (y)
+["apple", "avocado"]
+```
+
 ## Iterating over characters
 
 `for c in s` iterates over the characters of a string, as in Swift. `Array(s)` makes an array of
