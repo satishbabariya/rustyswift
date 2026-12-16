@@ -1,0 +1,6 @@
+ID(x1) OP(+) NUM(42) OP(*) LP ID(y) OP(-) NUM(7) RP
+count: 9
+ID(a) OP(/) ID(b2)
+count: 3
+error: unexpected '$' at 2
+true

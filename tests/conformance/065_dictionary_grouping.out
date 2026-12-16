@@ -1,0 +1,8 @@
+eng ["ann", "cy"]
+hr ["di"]
+ops ["bob", "ed"]
+["apple=3", "pear=5", "plum=2"]
+pear apple ?
+["apple", "pear"]
+plum 2
+2

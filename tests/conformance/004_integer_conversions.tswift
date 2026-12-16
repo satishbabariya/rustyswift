@@ -1,0 +1,21 @@
+// Conversions between numeric types and to/from strings.
+let i = 42
+let d = Double(i) / 5
+print(d)
+print(Int(d))
+print(Int(-7.9))
+print(Int(7.9))
+let u = UInt8(200)
+print(Int(u) + 100)
+print(Int16(i) * 100)
+print(Int("123")!)
+print(Int("12a"))
+print(Int("-45"))
+print(Double("2.5"))
+print(Int8(exactly: 300))
+print(Int8(exactly: 100))
+print(String(255, radix: 16))
+print(String(255, radix: 2))
+print(Int("ff", radix: 16)!)
+print(String(42) + "!")
+print(Double(3) == 3.0)

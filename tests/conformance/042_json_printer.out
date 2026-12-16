@@ -1,0 +1,15 @@
+{
+  "name": "tswift",
+  "version": 0.1,
+  "stars": 42,
+  "tags": [
+    "swift",
+    "rust"
+  ],
+  "license": null,
+  "meta": {
+    "stable": false,
+    "deps": []
+  }
+}
+3

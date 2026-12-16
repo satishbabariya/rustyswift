@@ -1,0 +1,8 @@
+3
+division by zero
+sqrt(16) = 4
+sqrt(15) = 3
+failed: negative(-4)
+[3, -1]
+70
+Optional(5) nil nil

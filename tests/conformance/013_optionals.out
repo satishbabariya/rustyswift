@@ -1,0 +1,15 @@
+Optional("one")
+nil
+one
+one none
+found two
+no 3
+Optional(42)
+nil
+Optional(17)
+true true
+nil
+Optional(3)
+20
+nothing value 8
+some 3

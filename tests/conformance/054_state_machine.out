@@ -1,0 +1,7 @@
+idle -> running
+running -> paused
+ignored start in paused
+paused -> running
+running -> stopped
+ignored start in stopped
+final: stopped
