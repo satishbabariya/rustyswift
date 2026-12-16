@@ -149,6 +149,8 @@ impl<'a> Lcx<'a> {
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], sp);
                     bounds.push(self.rb.trait_bound(clone, false));
                 }
+                // and `'static`, as a generic parameter is (#293)
+                bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
                 if pos == TyPos::Other {
                     self.err(t.span, "`some` types are only supported in parameter and return position");
                 }
@@ -372,10 +374,14 @@ impl<'a> Lcx<'a> {
             .iter()
             .map(|p| {
                 let mut b = self.bounds(&p.bounds);
-                // Swift generic parameters are implicitly `Copyable`; tswift's copy is `Clone`
+                // Swift generic parameters are implicitly `Copyable`; tswift's copy is `Clone`.
+                // They are also `'static`: a Swift value never borrows, and a class object
+                // (`Rc<C<T>>`) or a shared closure requires it, so a generic struct can hold a
+                // `Node<T>?` (#293)
                 let psp = self.sp(p.name.span);
                 let clone = self.rb.global_path(&["std", "clone", "Clone"], psp);
                 b.push(self.rb.trait_bound(clone, false));
+                b.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
                 let id = self.ident(&p.name);
                 self.rb.generic_param(id, b)
             })

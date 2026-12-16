@@ -461,6 +461,14 @@ impl Index {
                             if let (Some(init), [(n, _)]) = (&v.init, names.as_slice()) {
                                 info.field_defaults.insert(n.clone(), init.clone());
                             }
+                            // `var next: Node?` starts as `nil`, so the memberwise initializer
+                            // may leave it out (Swift's implicit default)
+                            if !v.is_let
+                                && v.init.is_none()
+                                && let [(n, Some(Type { kind: TypeKind::Optional(_), .. }))] = names.as_slice()
+                            {
+                                info.field_defaults.insert(n.clone(), Expr { kind: ExprKind::Nil, span: m.span });
+                            }
                             for (n, ty) in names {
                                 self.stored_fields.insert(n.clone());
                                 info.fields.push((n, ty));
