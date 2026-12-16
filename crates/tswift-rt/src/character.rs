@@ -112,6 +112,7 @@ impl Character {
     }
 
     /// The only scalar, if this cluster is a single Unicode scalar.
+    #[inline]
     pub fn as_char(&self) -> Option<char> {
         let mut cs = self.as_str().chars();
         match (cs.next(), cs.next()) {
@@ -244,6 +245,7 @@ impl fmt::Debug for Character {
 
 // Canonical equivalence: equality, order and hash all go through NFC.
 impl PartialEq for Character {
+    #[inline]
     fn eq(&self, other: &Character) -> bool {
         unicode::canonical_eq(self.as_str(), other.as_str())
     }
@@ -270,11 +272,13 @@ impl Hash for Character {
 macro_rules! text_cmp {
     ($($t:ty),*) => {$(
         impl PartialEq<$t> for Character {
+            #[inline]
             fn eq(&self, other: &$t) -> bool {
                 crate::string::StrPiece::with_str(other, |o| unicode::canonical_eq(self.as_str(), o))
             }
         }
         impl PartialEq<Character> for $t {
+            #[inline]
             fn eq(&self, other: &Character) -> bool {
                 other == self
             }
@@ -357,6 +361,7 @@ impl SwiftCharacter for char {
     fn asciiValue(&self) -> Option<u8> {
         self.is_ascii().then_some(*self as u8)
     }
+    #[inline]
     fn wholeNumberValue(&self) -> Option<i64> {
         crate::unicode::whole_number_value(*self)
     }
@@ -421,6 +426,7 @@ impl SwiftCharacter for Character {
             _ => None,
         }
     }
+    #[inline]
     fn wholeNumberValue(&self) -> Option<i64> {
         self.as_char().and_then(|c| c.wholeNumberValue())
     }
