@@ -1151,8 +1151,27 @@ impl<'a> Lcx<'a> {
         self.rb.method(p, "ts_describe", sp, ThinVec::new(), sp)
     }
 
+    /// `debugPrint(x)`: like `print`, but each item is its `debugDescription`
+    /// → `(&::tswift_rt::DebugDescribe(&x)).ts_debug_describe()`.
+    fn debug_describe(&mut self, e: &Expr) -> PExpr {
+        let sp = self.sp(e.span);
+        if let Some(labels) = self.tuple_labels_of(e) {
+            return self.describe_labeled(e, &labels, sp);
+        }
+        let v = self.expr(e);
+        let r = self.rb.addr_of(false, v, sp);
+        let d = self.rb.call_global(&["tswift_rt", "DebugDescribe"], thin_vec![r], sp);
+        let p = self.rb.paren(self.rb.addr_of(false, d, sp), sp);
+        self.rb.method(p, "ts_debug_describe", sp, ThinVec::new(), sp)
+    }
+
     /// `print(a, b, separator: ", ", terminator: "")`
     fn print(&mut self, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        self.print_with(args, false, sp)
+    }
+
+    fn print_with(&mut self, args: &[Arg], debug: bool, sp: rustc_span::Span) -> PExpr {
+        let fname = if debug { "debugPrint" } else { "print" };
         let mut items = vec![];
         let mut sep: Option<&Expr> = None;
         let mut term: Option<&Expr> = None;
@@ -1163,7 +1182,7 @@ impl<'a> Lcx<'a> {
                 Some("terminator") => term = Some(&a.value),
                 Some(other) => {
                     let lsp = a.label.as_ref().map(|l| l.span).unwrap_or(a.span);
-                    self.err(lsp, format!("`print` has no parameter labeled `{other}`"));
+                    self.err(lsp, format!("`{fname}` has no parameter labeled `{other}`"));
                 }
             }
         }
@@ -1184,7 +1203,7 @@ impl<'a> Lcx<'a> {
                 let push = self.rb.method(self.rb.expr_ident(&tmp, sp), "push_str", sp, thin_vec![s], sp);
                 stmts.push(self.rb.semi(push));
             }
-            let d = self.describe(it);
+            let d = if debug { self.debug_describe(it) } else { self.describe(it) };
             let dsp = d.span;
             let r = self.rb.addr_of(false, d, dsp);
             let push = self.rb.method(self.rb.expr_ident(&tmp, sp), "push_str", dsp, thin_vec![r], dsp);
@@ -1219,6 +1238,9 @@ impl<'a> Lcx<'a> {
         match &callee.kind {
             ExprKind::Ident(id, gargs) if id.name == "print" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("print") => {
                 self.print(args, sp)
+            }
+            ExprKind::Ident(id, gargs) if id.name == "debugPrint" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("debugPrint") => {
+                self.print_with(args, true, sp)
             }
             ExprKind::Ident(id, gargs) => {
                 if gargs.is_empty()
@@ -1686,6 +1708,12 @@ impl<'a> Lcx<'a> {
                 }
                 ("String", [a]) if a.label.is_none() || a.label.as_ref().is_some_and(|l| l.name == "describing") => {
                     return self.describe(&a.value);
+                }
+                ("UnicodeScalar", [a]) if a.label.is_none() => {
+                    // `UnicodeScalar(65 as UInt8)` is a `char`; a wider integer gives
+                    // `Option<char>` (Swift's failable init) → `::tswift_rt::ts_unicode_scalar(v)`
+                    let v = self.expr(&a.value);
+                    return self.rb.call_global(&["tswift_rt", "ts_unicode_scalar"], thin_vec![v], sp);
                 }
                 ("Array" | "Set", [a]) if a.label.is_none() => {
                     // `Array(seq)` / `Set(seq)` copy the elements: `::tswift_rt::ts_array(&seq)`

@@ -35,6 +35,8 @@ done
 | an array | `[1, 2]`, with strings quoted: `["a", "b"]` |
 | a dictionary | `["k": 1]` (in unspecified order) |
 | a tuple | `(1, "one")` |
+| a range | `0..<3`, `1...5`; `PartialRangeFrom<Int>(lowerBound: 2)` for `2...` |
+| a `Result` | `success(3)`, `failure(main.E.bad)` |
 
 Inside a container, strings and characters are quoted, as Swift's `debugDescription` does.
 
@@ -53,6 +55,22 @@ print("interpolated: \(name) \([1, 2]) \(3.0)")
 Optional("Ada") nil [1, 2] ["a", "b"] ["x"]
 ["k": 1] (1, "one") [[1.5], [2.0]]
 interpolated: Optional("Ada") [1, 2] 3.0
+```
+
+`debugPrint` takes the same arguments as `print` and prints each value's `debugDescription`:
+strings and characters are quoted, and a range or `Result` inside a container is shown with its
+type, as in Swift.
+
+```swift
+enum E: Error { case bad }
+let r: Result<Int, E> = .failure(.bad)
+debugPrint("tab\t", 1...3, Optional(2))
+print(0..<3, [0..<3], r)
+```
+
+```output
+"tab\t" ClosedRange(1...3) Optional(2)
+0..<3 [Range(0..<3)] failure(main.E.bad)
 ```
 
 ## Your own types: `CustomStringConvertible`
@@ -180,8 +198,6 @@ value: one
 
 ## Not supported yet
 
-- `debugPrint` and `dump`.
+- `dump`.
 - `print(…, to: &stream)`.
-- Ranges and `Result` print in Rust's format (`1..<3` prints as `1..3`, `.success(2)` as `Ok(2)`;
-  [issue #74](https://github.com/satishbabariya/rustyswift/issues/74)).
 - Formatting numbers (`String(format:)`); use interpolation and arithmetic.

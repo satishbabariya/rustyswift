@@ -418,6 +418,87 @@ impl<T: SwiftDescription + ?Sized> SwiftDescription for &mut T {
         (**self).ts_reflect(m)
     }
 }
+/// Swift `Range`: `0..<3`, and `Range(0..<3)` as `debugDescription`.
+impl<T: SwiftDescription> SwiftDescription for std::ops::Range<T> {
+    fn description(&self) -> String {
+        format!("{}..<{}", self.start.description(), self.end.description())
+    }
+    fn debugDescription(&self) -> String {
+        format!("Range({}..<{})", self.start.debugDescription(), self.end.debugDescription())
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("Range");
+        n.arg::<T>();
+    }
+}
+/// Swift `ClosedRange`: `1...3`, and `ClosedRange(1...3)` as `debugDescription`.
+impl<T: SwiftDescription> SwiftDescription for std::ops::RangeInclusive<T> {
+    fn description(&self) -> String {
+        format!("{}...{}", self.start().description(), self.end().description())
+    }
+    fn debugDescription(&self) -> String {
+        format!("ClosedRange({}...{})", self.start().debugDescription(), self.end().debugDescription())
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("ClosedRange");
+        n.arg::<T>();
+    }
+}
+/// Swift `PartialRangeFrom` (`1...`): `PartialRangeFrom<Int>(lowerBound: 1)`.
+impl<T: SwiftDescription> SwiftDescription for std::ops::RangeFrom<T> {
+    fn ts_reflect(&self, m: &mut Mirror) {
+        m.ts_struct::<Self>();
+        m.field("lowerBound", &self.start);
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("PartialRangeFrom");
+        n.arg::<T>();
+    }
+}
+/// Swift `PartialRangeUpTo` (`..<3`): `PartialRangeUpTo<Int>(upperBound: 3)`.
+impl<T: SwiftDescription> SwiftDescription for std::ops::RangeTo<T> {
+    fn ts_reflect(&self, m: &mut Mirror) {
+        m.ts_struct::<Self>();
+        m.field("upperBound", &self.end);
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("PartialRangeUpTo");
+        n.arg::<T>();
+    }
+}
+/// Swift `PartialRangeThrough` (`...3`): `PartialRangeThrough<Int>(upperBound: 3)`.
+impl<T: SwiftDescription> SwiftDescription for std::ops::RangeToInclusive<T> {
+    fn ts_reflect(&self, m: &mut Mirror) {
+        m.ts_struct::<Self>();
+        m.field("upperBound", &self.end);
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("PartialRangeThrough");
+        n.arg::<T>();
+    }
+}
+/// Swift `Result`: `success(3)`, `failure(main.E.bad)`; qualified as
+/// `Swift.Result<Swift.Int, main.E>.success(3)` in `debugDescription`.
+impl<T: SwiftDescription, E: SwiftDescription> SwiftDescription for Result<T, E> {
+    fn ts_reflect(&self, m: &mut Mirror) {
+        m.ts_enum::<Self>();
+        match self {
+            Ok(v) => {
+                m.case("success");
+                m.field("", v);
+            }
+            Err(e) => {
+                m.case("failure");
+                m.field("", e);
+            }
+        }
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("Result");
+        n.arg::<T>();
+        n.arg::<E>();
+    }
+}
 /// `Box<T>` is how `indirect` enum payloads are stored: it is transparent.
 impl<T: SwiftDescription + ?Sized> SwiftDescription for Box<T> {
     fn description(&self) -> String {
@@ -473,6 +554,49 @@ pub trait DescribeDebug {
 }
 impl<T: Debug + ?Sized> DescribeDebug for Describe<'_, T> {
     fn ts_describe(self) -> String {
+        format!("{:?}", self.0)
+    }
+}
+
+/// Wrapper for the `debugPrint` hook: `(&::tswift_rt::DebugDescribe(&x)).ts_debug_describe()`.
+/// Autoref specialization picks `debugDescription` ([`SwiftDescription`]), then
+/// `Display`, then `Debug`, like [`Describe`].
+pub struct DebugDescribe<'a, T: ?Sized>(pub &'a T);
+
+impl<T: ?Sized> Clone for DebugDescribe<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: ?Sized> Copy for DebugDescribe<'_, T> {}
+
+/// Priority 1 of [`DebugDescribe`]: [`SwiftDescription::debugDescription`].
+pub trait DebugDescribeSwift {
+    /// The Swift `debugDescription` of the wrapped value.
+    fn ts_debug_describe(&self) -> String;
+}
+impl<T: SwiftDescription + ?Sized> DebugDescribeSwift for DebugDescribe<'_, T> {
+    fn ts_debug_describe(&self) -> String {
+        self.0.debugDescription()
+    }
+}
+/// Priority 2 of [`DebugDescribe`]: `Display`.
+pub trait DebugDescribeDisplay {
+    /// The `Display` rendering of the wrapped value.
+    fn ts_debug_describe(&self) -> String;
+}
+impl<T: Display + ?Sized> DebugDescribeDisplay for &DebugDescribe<'_, T> {
+    fn ts_debug_describe(&self) -> String {
+        self.0.to_string()
+    }
+}
+/// Priority 3 of [`DebugDescribe`]: `Debug`.
+pub trait DebugDescribeDebug {
+    /// The `Debug` rendering of the wrapped value.
+    fn ts_debug_describe(self) -> String;
+}
+impl<T: Debug + ?Sized> DebugDescribeDebug for DebugDescribe<'_, T> {
+    fn ts_debug_describe(self) -> String {
         format!("{:?}", self.0)
     }
 }
