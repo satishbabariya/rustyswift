@@ -417,6 +417,10 @@ impl<'a> Lcx<'a> {
         {
             return self.optional_chain(e, sp);
         }
+        // a change below a property with a setter: get, change, set (#366)
+        if let Some(v) = self.writeback_mutation(e, expected) {
+            return v;
+        }
         if let Some(t) = expected
             && let Some(v) = self.class_upcast(e, t, sp)
         {
@@ -1588,7 +1592,7 @@ impl<'a> Lcx<'a> {
     /// `x.name` (no call): a stored-field access, or a computed property / zero-argument
     /// accessor call? Decided by the receiver's type when the type environment knows it;
     /// otherwise by the crate-wide field-name table.
-    fn is_field_access(&self, base: &Expr, name: &str) -> bool {
+    pub(super) fn is_field_access(&self, base: &Expr, name: &str) -> bool {
         if name.chars().all(|c| c.is_ascii_digit()) {
             return true;
         }
@@ -1665,6 +1669,9 @@ impl<'a> Lcx<'a> {
                     let b = self.place(base, mutable);
                     self.rb.field(b, &name.name, self.sp(name.span), sp)
                 } else {
+                    if mutable && (self.is_value_property(e) || self.is_requirement_property(e)) {
+                        self.writeback_unsupported(e, name);
+                    }
                     self.expr(e)
                 }
             }
@@ -1685,6 +1692,11 @@ impl<'a> Lcx<'a> {
                     && self.fns.last().and_then(|f| f.init.as_ref()).is_some_and(|i| i.fields.contains(&id.name)) =>
             {
                 self.rb.expr_ident(&format!("__self_{}", id.name), sp)
+            }
+            // a computed property of `self` (`items.append(x)` in a method): a getter's value
+            ExprKind::Ident(id, ga) if mutable && ga.is_empty() && self.is_value_property(e) => {
+                self.writeback_unsupported(e, id);
+                self.expr(e)
             }
             // `a?` inside a chain is a reference to the payload: `counter? += 1` assigns through it
             ExprKind::OptionalChain(_) => {
@@ -2586,6 +2598,9 @@ impl<'a> Lcx<'a> {
                     (None, Recv::Crate(_)) => false,
                     (None, _) => MUTATING_BUILTINS.contains(&name.name.as_str()),
                 };
+                if mutating {
+                    self.check_mutated_chain(base);
+                }
                 let r = if mutating && (through_subscript(base) || through_unwrap(base)) { self.place(base, true) } else { self.recv_value(base) };
                 let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
                 let throws = match (&info, &recv) {
@@ -2791,7 +2806,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// An assignment target that goes through a setter: `(base, property)`.
-    fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
+    pub(super) fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
         let (base, name) = match &l.kind {
             ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
             ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_some() => {

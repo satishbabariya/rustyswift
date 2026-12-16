@@ -1,0 +1,29 @@
+set p [1]
+set p [5]
+next
+set p [9]
+set b
+set b
+set b
+set p [2, 7]
+set p [2, 7, 100]
+[2, 7, 100] 4 [5]
+pick
+set c
+set b
+[7] []
+set items
+set items
+set items
+[6, 6]
+will 2
+did 1 2
+will 2
+did 2 2
+will 3
+did 2 3
+will 2
+did 2 2
+will 2
+did 2 2
+[11, 5]
