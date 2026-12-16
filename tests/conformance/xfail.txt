@@ -19,5 +19,4 @@
 127_bank_errors #131 typed throws: catch error is any Error
 129_markdown_render #138 Character literal argument
 143_generic_bst #145 ClosedRange<T> as a parameter type
-110_inout_nested #116 $0 + $0 in a closure for a generic (T) -> T with T = String
 089_nested_do_catch #128 where guard on String binding

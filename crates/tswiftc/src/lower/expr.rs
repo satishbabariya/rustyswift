@@ -1241,6 +1241,15 @@ impl<'a> Lcx<'a> {
                 let i = self.place(inner, mutable);
                 self.rb.paren(i, sp)
             }
+            // `value = v` in an init: the implicit `self.value` is the field's local, assigned in
+            // place (not the copy a class init reads)
+            ExprKind::Ident(id, ga)
+                if ga.is_empty()
+                    && self.implicit_member(&id.name).is_some()
+                    && self.fns.last().and_then(|f| f.init.as_ref()).is_some_and(|i| i.fields.contains(&id.name)) =>
+            {
+                self.rb.expr_ident(&format!("__self_{}", id.name), sp)
+            }
             // `a?` inside a chain is a reference to the payload: `counter? += 1` assigns through it
             ExprKind::OptionalChain(_) => {
                 let v = self.expr(e);
@@ -1429,8 +1438,8 @@ impl<'a> Lcx<'a> {
             }
             BinOp::Add if self.is_string_operand(l) || self.is_string_operand(r_) => {
                 // String concatenation: `String + &str`. Like Swift's, it does not consume its
-                // operands: a left operand that names a value is copied first.
-                let a = if is_place_like(l) {
+                // operands: a left operand that names a value (or a `$0`) is copied first.
+                let a = if cmp_place(l) {
                     let p = self.place(l, false);
                     let psp = p.span;
                     self.rb.method(p, "clone", psp, ThinVec::new(), psp)
@@ -1560,7 +1569,7 @@ impl<'a> Lcx<'a> {
 
     /// An operand of Array `+`/`+=`: a named value is borrowed (`&xs`), anything else is moved.
     fn concat_operand(&mut self, e: &Expr, ty: Option<&Type>) -> PExpr {
-        if is_place_like(e) {
+        if cmp_place(e) {
             let p = self.place(e, false);
             let psp = p.span;
             self.rb.addr_of(false, p, psp)
@@ -2121,7 +2130,10 @@ impl<'a> Lcx<'a> {
         let generic_expected = self.generic_call_expected.take();
         for f in &cands {
             if let Some(mapping) = match_args(&f.params, args) {
-                let gmap = self.generic_bindings(f, generic_expected.as_ref());
+                // (a method's parameter types may also mention its owner's type parameters, which the
+                // receiver binds: only a free function's are bound from its arguments)
+                let bind_args: &[Arg] = if matches!(callee, Callee::Free) { args } else { &[] };
+                let gmap = self.generic_bindings(f, generic_expected.as_ref(), bind_args);
                 let mut out = ThinVec::new();
                 for (p, m) in f.params.iter().zip(mapping) {
                     let v = match m {
@@ -2891,6 +2903,8 @@ impl<'a> Lcx<'a> {
                 }
             }
             None => {
+                // an enclosing closure's `$0` is not this closure's
+                vars.retain(|k, _| !k.starts_with("__dollar"));
                 for (i, t) in expected_params.iter().enumerate() {
                     vars.insert(format!("__dollar{i}"), self.norm_ty(t));
                 }
@@ -3886,19 +3900,38 @@ impl<'a> Lcx<'a> {
 impl<'a> Lcx<'a> {
     /// A generic callee's type parameters that its return type binds against the call's expected
     /// type (`func by<T, K>(…) -> Comparator<T>` where `Comparator<Employee>` is expected: `T`).
-    fn generic_bindings(&self, f: &FuncInfo, expected: Option<&Type>) -> std::collections::HashMap<String, Type> {
+    fn generic_bindings(&self, f: &FuncInfo, expected: Option<&Type>, args: &[Arg]) -> std::collections::HashMap<String, Type> {
         let mut map = std::collections::HashMap::new();
-        let (Some(ret), Some(exp)) = (f.ret.as_ref(), expected) else { return map };
         if f.generics.is_empty() {
             return map;
         }
-        let (ret, exp) = (self.norm_ty(ret), self.norm_ty(exp));
-        for g in &f.generics {
-            if let Some(t) = super::item::bind_assoc(&ret, &exp, g)
-                && !super::tyenv::mentions(&t, &f.generics)
-                && !matches!(t.kind, TypeKind::Infer)
-            {
-                map.insert(g.clone(), t);
+        let mut pairs = Vec::new();
+        if let (Some(ret), Some(exp)) = (f.ret.as_ref(), expected) {
+            pairs.push((self.norm_ty(ret), self.norm_ty(exp)));
+        }
+        // the other arguments' types (`twice(&label) { $0 + $0 }` binds `T` from `label`, #116)
+        if let Some(mapping) = match_args(&f.params, args) {
+            for (p, m) in f.params.iter().zip(mapping) {
+                let ArgMap::Arg(i) = m else { continue };
+                let v = match &args[i].value.kind {
+                    ExprKind::Closure(_) => continue,
+                    ExprKind::InOut(inner) => inner,
+                    _ => &args[i].value,
+                };
+                if let Some(at) = self.type_of(v) {
+                    pairs.push((self.norm_ty(&p.ty), self.norm_ty(&at)));
+                }
+            }
+        }
+        for (pt, at) in &pairs {
+            for g in &f.generics {
+                if !map.contains_key(g)
+                    && let Some(t) = super::item::bind_assoc(pt, at, g)
+                    && !super::tyenv::mentions(&t, &f.generics)
+                    && !matches!(t.kind, TypeKind::Infer)
+                {
+                    map.insert(g.clone(), t);
+                }
             }
         }
         map
