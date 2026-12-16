@@ -38,16 +38,33 @@
 //! | `sort` | `ts_sort` | `[T]::sort` (requires `Ord`, so it rejects `[Double]`) |
 //! | `keys` / `values` | `ts_keys` / `ts_values` | `HashMap::keys`/`values` (iterators) |
 //! | `capacity` | `ts_capacity` | `Vec::capacity -> usize` |
+//! | `insert` (1 argument) | `ts_insert` | `HashSet::insert -> bool` (Swift: `(inserted:memberAfterInsert:)`) |
+//! | `remove` (1 argument) | `ts_remove` | `HashSet::remove -> bool` (Swift: `Element?`) |
+//! | `union` / `intersection` | `ts_union` / `ts_intersection` | `HashSet::union`/`intersection` (iterators) |
+//! | `round` (0 arguments) | `ts_round` | `f64::round`, which returns a value instead of mutating |
 //!
 //! Arity overloads (Swift default arguments) are renamed by `(name, argc)`:
 //! `dropFirst`/1 → `ts_dropFirst_1`, `dropLast`/1 → `ts_dropLast_1`,
-//! `removeFirst`/1 → `ts_removeFirst_1`, `removeLast`/1 → `ts_removeLast_1`
-//! (methods), and `fatalError`/0 → `ts_fatalError_0`, `assert`/1 → `ts_assert_1`,
-//! `precondition`/1 → `ts_precondition_1` (free functions).
+//! `removeFirst`/1 → `ts_removeFirst_1`, `removeLast`/1 → `ts_removeLast_1`,
+//! `rounded`/1 → `ts_rounded_1`, `round`/1 → `ts_round_1` (methods), and
+//! `fatalError`/0 → `ts_fatalError_0`, `assert`/1 → `ts_assert_1`,
+//! `precondition`/1 → `ts_precondition_1`, `min`/3 → `ts_min_3`, `min`/4 → `ts_min_4`,
+//! `max`/3 → `ts_max_3`, `max`/4 → `ts_max_4` (free functions).
 //! Free function calls (`min(a, b)`, `max(a, b)`) are **not** renamed.
 //!
 //! `reverse`, `signum` and Rust-only names are not wrapped: the std inherent
 //! methods already have Swift's meaning.
+//!
+//! ## Compiler hooks besides methods
+//! * `print(x)` / `"\(x)"`: [`Describe`]; user structs and enums implement
+//!   [`SwiftDescription`] through [`Mirror`] (`docs/DESIGN.md`, "Printing user types").
+//! * `String(x)`: [`StringInit`] (`String([Character])` concatenates).
+//! * `Array(x)` / `Set(x)`: [`ts_array`] / [`ts_set`]; `Dictionary(…)` initializers
+//!   are associated functions (`HashMap::init__uniqueKeysWithValues`, `init__grouping_by`).
+//! * `Int(text)` / `Double(text)`: [`ts_convert`] returns an `Option` for text sources.
+//! * Array/String `+`, `+=`: [`ts_concat`], [`ts_concat_assign`], or the [`Plus`] /
+//!   [`PlusAssign`] hooks when an operand type is unknown.
+//! * `&+`, `&-`, `&*`, `&<<`, `&>>`: [`ts_wrapping_add`] and friends.
 //!
 //! ## Subscripts
 //! See [`Subscript`], [`SubscriptGet`], [`SubscriptSet`], [`SubscriptDefault`].
@@ -68,6 +85,7 @@ pub mod array;
 pub mod character;
 pub mod class;
 pub mod compare;
+pub mod concat;
 pub mod describe;
 pub mod dictionary;
 pub mod functions;
@@ -91,7 +109,16 @@ pub use class::{
 };
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters};
-pub use describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription};
+pub use describe::{
+    CharacterSequence, Describe, DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit,
+    SwiftDescription, TypeName,
+};
+pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
+pub use numeric::{
+    FloatingPointRoundingRule, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
+    ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
+};
+pub use sequence::{ToSwiftArray, ts_array, ts_set};
 pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Unref, UnrefCopy, UnrefKeep};
@@ -104,22 +131,37 @@ pub mod prelude {
     pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
     pub use crate::character::{Character, SwiftCharacter as _};
     pub use crate::compare::{CmpTextEq as _, CmpTextOrd as _, CmpValueEq as _, CmpValueOrd as _};
-    pub use crate::describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription as _};
-    pub use crate::dictionary::{SwiftDictionary as _, SwiftDictionarySequence as _};
+    pub use crate::concat::{
+        PlusAdd as _, PlusAssignAdd as _, PlusAssignConcat as _, PlusConcat as _, SwiftConcat as _,
+        SwiftConcatAssign as _,
+    };
+    pub use crate::describe::{
+        Describe, DescribeDebug, DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
+        StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
+    };
+    pub use crate::dictionary::{
+        SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,
+        SwiftDictionarySequence as _,
+    };
     pub use crate::functions::{
         abs, assert, ceil, fatalError, floor, max, min, pow, precondition, readLine, sqrt,
-        stride__from_through_by, stride__from_to_by, ts_assert_1, ts_fatalError_0,
-        ts_precondition_1, zip,
+        stride__from_through_by, stride__from_to_by, ts_assert_1, ts_fatalError_0, ts_max_3, ts_max_4,
+        ts_min_3, ts_min_4, ts_precondition_1, zip,
     };
-    pub use crate::numeric::{SwiftAbs as _, SwiftFloatingPoint as _, SwiftInteger as _};
+    pub use crate::numeric::{
+        FloatingPointRoundingRule, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,
+        SwiftIntegerInit as _, SwiftRounding as _, SwiftStringRadix as _, SwiftWrapping as _,
+    };
     pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
     pub use crate::unref::{UnrefCopy as _, UnrefKeep as _};
-    pub use crate::sequence::{SwiftCollection as _, SwiftIteratorSequence as _, SwiftSequence as _};
+    pub use crate::sequence::{
+        SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftSequence as _,
+    };
+    pub use crate::set::{SwiftSet as _, SwiftSetSequence as _};
     pub use crate::string::{ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringMut as _};
     pub use crate::subscript::{
         Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,
     };
     pub use crate::tuple::SwiftPair as _;
-    pub use crate::set::{SwiftSet as _, SwiftSetSequence as _};
 }

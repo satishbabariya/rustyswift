@@ -205,6 +205,18 @@ fn split_pieces(hay: &str, sep: &str) -> Vec<String> {
     out
 }
 
+/// Splits `s` at the clusters `is_sep` accepts (Swift `split` on a String).
+#[track_caller]
+fn split_clusters(s: &str, mut is_sep: impl FnMut(Character) -> bool, max_splits: i64, omit_empty: bool) -> Vec<String> {
+    let pieces = crate::sequence::split_impl(
+        Graphemes::new(s),
+        |g: &&str| is_sep(Character::from_cluster(g)),
+        max_splits,
+        omit_empty,
+    );
+    pieces.into_iter().map(|p| p.concat()).collect()
+}
+
 /// Swift `String` read-only API, implemented for `str`, so also for `String`
 /// (through autoderef). Includes the shared sequence algorithms over
 /// [`Character`] elements: `ts_map`, `forEach`, `enumerated`, `sorted`, …
@@ -234,6 +246,17 @@ pub trait SwiftString {
     fn uppercased(&self) -> String;
     /// Swift `split(separator:)`: drops empty pieces, as Swift does by default.
     fn split__separator<P: StrPiece>(&self, sep: P) -> Vec<String>;
+    /// Swift `split(whereSeparator:)`: pieces between the characters the
+    /// predicate accepts, empty pieces dropped.
+    fn split__whereSeparator<F: FnMut(Character) -> bool>(&self, f: F) -> Vec<String>;
+    /// Swift `split(separator:omittingEmptySubsequences:)` (a `Character` separator).
+    fn split__separator_omittingEmptySubsequences<P: StrPiece>(&self, sep: P, omit: bool) -> Vec<String>;
+    /// Swift `split(separator:maxSplits:)` (a `Character` separator).
+    fn split__separator_maxSplits<P: StrPiece>(&self, sep: P, maxSplits: i64) -> Vec<String>;
+    /// Swift `prefix(while:)`.
+    fn prefix__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
+    /// Swift `drop(while:)`.
+    fn drop__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Foundation `components(separatedBy:)`: keeps empty pieces.
     fn components__separatedBy<P: StrPiece>(&self, sep: P) -> Vec<String>;
     /// Foundation `replacingOccurrences(of:with:)`.
@@ -319,6 +342,36 @@ impl SwiftString for str {
     }
     fn split__separator<P: StrPiece>(&self, sep: P) -> Vec<String> {
         sep.with_str(|sep| split_pieces(self, sep).into_iter().filter(|s| !s.is_empty()).collect())
+    }
+    fn split__whereSeparator<F: FnMut(Character) -> bool>(&self, mut f: F) -> Vec<String> {
+        split_clusters(self, &mut f, i64::MAX, true)
+    }
+    fn split__separator_omittingEmptySubsequences<P: StrPiece>(&self, sep: P, omit: bool) -> Vec<String> {
+        sep.with_str(|sep| {
+            let sep = Character::from(sep);
+            split_clusters(self, |c| c == sep, i64::MAX, omit)
+        })
+    }
+    #[track_caller]
+    fn split__separator_maxSplits<P: StrPiece>(&self, sep: P, maxSplits: i64) -> Vec<String> {
+        sep.with_str(|sep| {
+            let sep = Character::from(sep);
+            split_clusters(self, |c| c == sep, maxSplits, true)
+        })
+    }
+    fn prefix__while<F: FnMut(Character) -> bool>(&self, mut f: F) -> String {
+        let mut end = 0;
+        for g in Graphemes::new(self) {
+            if !f(Character::from_cluster(g)) {
+                break;
+            }
+            end += g.len();
+        }
+        self[..end].to_string()
+    }
+    fn drop__while<F: FnMut(Character) -> bool>(&self, f: F) -> String {
+        let n = self.prefix__while(f).len();
+        self[n..].to_string()
     }
     fn components__separatedBy<P: StrPiece>(&self, sep: P) -> Vec<String> {
         sep.with_str(|sep| split_pieces(self, sep))

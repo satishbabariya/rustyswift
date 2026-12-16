@@ -196,6 +196,50 @@ macro_rules! seq_search {
             let mut it = self.ts_elems();
             prefix.into_iter().all(|p| it.next().is_some_and(|e| &e == p.borrow()))
         }
+        /// Swift `split(separator:)` on an array: the pieces between separators,
+        /// empty pieces omitted. Returns an Array of Arrays.
+        fn split__separator<Q: Borrow<Self::Element>>(&self, separator: Q) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: PartialEq,
+        {
+            let sep = separator.borrow();
+            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, i64::MAX, true)
+        }
+        /// Swift `split(separator:maxSplits:)`.
+        #[track_caller]
+        fn split__separator_maxSplits<Q: Borrow<Self::Element>>(&self, separator: Q, maxSplits: i64) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: PartialEq,
+        {
+            let sep = separator.borrow();
+            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, maxSplits, true)
+        }
+        /// Swift `split(separator:omittingEmptySubsequences:)`.
+        fn split__separator_omittingEmptySubsequences<Q: Borrow<Self::Element>>(
+            &self,
+            separator: Q,
+            omittingEmptySubsequences: bool,
+        ) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: PartialEq,
+        {
+            let sep = separator.borrow();
+            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, i64::MAX, omittingEmptySubsequences)
+        }
+        /// Swift `split(separator:maxSplits:omittingEmptySubsequences:)`.
+        #[track_caller]
+        fn split__separator_maxSplits_omittingEmptySubsequences<Q: Borrow<Self::Element>>(
+            &self,
+            separator: Q,
+            maxSplits: i64,
+            omittingEmptySubsequences: bool,
+        ) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: PartialEq,
+        {
+            let sep = separator.borrow();
+            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, maxSplits, omittingEmptySubsequences)
+        }
         /// Swift `elementsEqual(_:)`.
         fn elementsEqual<S>(&self, other: S) -> bool
         where
@@ -269,6 +313,64 @@ macro_rules! seq_array_like {
             v.truncate(v.len().saturating_sub(n));
             v
         }
+        /// Swift `prefix(while:)`: the longest prefix whose elements satisfy the predicate.
+        fn prefix__while<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element>
+        where
+            Self::Element: Clone,
+        {
+            self.ts_elems().take_while(|e| f(e.clone())).collect()
+        }
+        /// Swift `drop(while:)`: everything after the longest prefix that satisfies the predicate.
+        fn drop__while<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element>
+        where
+            Self::Element: Clone,
+        {
+            self.ts_elems().skip_while(|e| f(e.clone())).collect()
+        }
+        /// Swift `split(whereSeparator:)` on an array (empty pieces omitted).
+        fn split__whereSeparator<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: Clone,
+        {
+            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), i64::MAX, true)
+        }
+        /// Swift `split(maxSplits:omittingEmptySubsequences:whereSeparator:)`.
+        #[track_caller]
+        fn split__maxSplits_omittingEmptySubsequences_whereSeparator<F: FnMut(Self::Element) -> bool>(
+            &self,
+            maxSplits: i64,
+            omittingEmptySubsequences: bool,
+            mut f: F,
+        ) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: Clone,
+        {
+            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), maxSplits, omittingEmptySubsequences)
+        }
+        /// swift-algorithms `chunks(ofCount:)`: consecutive Arrays of `n`
+        /// elements (the last one may be shorter).
+        #[track_caller]
+        fn chunks__ofCount(&self, n: i64) -> Vec<Vec<Self::Element>> {
+            if n <= 0 {
+                panic!("Fatal error: chunks(ofCount:) needs a count greater than 0");
+            }
+            let n = n as usize;
+            let mut out: Vec<Vec<Self::Element>> = Vec::new();
+            for e in self.ts_elems() {
+                match out.last_mut() {
+                    Some(c) if c.len() < n => c.push(e),
+                    _ => out.push(vec![e]),
+                }
+            }
+            out
+        }
+        /// Swift `last(where:)`.
+        fn last__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element>
+        where
+            Self::Element: Clone,
+        {
+            self.ts_elems().filter(|e| f(e.clone())).last()
+        }
         /// Swift `last` (renamed: collides with slice `last()` and `Iterator::last`).
         fn ts_last(&self) -> Option<Self::Element> {
             self.ts_elems().last()
@@ -287,6 +389,165 @@ macro_rules! seq_array_like {
 }
 
 pub(crate) use seq_core;
+
+/// Swift's `split`: pieces between elements matching `is_sep`, at most
+/// `max_splits` splits, empty pieces dropped when `omit_empty`.
+#[track_caller]
+pub(crate) fn split_impl<T>(
+    elems: impl Iterator<Item = T>,
+    mut is_sep: impl FnMut(&T) -> bool,
+    max_splits: i64,
+    omit_empty: bool,
+) -> Vec<Vec<T>> {
+    if max_splits < 0 {
+        panic!("Fatal error: Must take zero or more splits");
+    }
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    let mut splits = 0i64;
+    for e in elems {
+        if splits < max_splits && is_sep(&e) {
+            if !(omit_empty && cur.is_empty()) {
+                out.push(std::mem::take(&mut cur));
+                splits += 1;
+            }
+        } else {
+            cur.push(e);
+        }
+    }
+    if !(omit_empty && cur.is_empty()) {
+        out.push(cur);
+    }
+    out
+}
+
+/// Swift `Array(seq)` / `Set(seq)` / `[T](seq)` source: anything whose
+/// elements can be copied out into an Array. The compiler lowers `Array(x)` to
+/// `::tswift_rt::ts_array(&x)` and `Set(x)` to `::tswift_rt::ts_set(&x)`
+/// (the argument is borrowed and its elements cloned, as Swift copies).
+pub trait ToSwiftArray {
+    /// The element type.
+    type Element;
+    /// The elements, in order, as an Array.
+    fn ts_to_array(&self) -> Vec<Self::Element>;
+}
+impl<T: Clone> ToSwiftArray for [T] {
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        self.to_vec()
+    }
+}
+impl<T: Clone> ToSwiftArray for Vec<T> {
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        self.clone()
+    }
+}
+impl<T: Clone, const N: usize> ToSwiftArray for [T; N] {
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        self.to_vec()
+    }
+}
+impl<T> ToSwiftArray for std::ops::Range<T>
+where
+    std::ops::Range<T>: Iterator<Item = T> + Clone,
+{
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        self.clone().collect()
+    }
+}
+impl<T> ToSwiftArray for std::ops::RangeInclusive<T>
+where
+    std::ops::RangeInclusive<T>: Iterator<Item = T> + Clone,
+{
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        self.clone().collect()
+    }
+}
+impl ToSwiftArray for str {
+    type Element = crate::character::Character;
+    fn ts_to_array(&self) -> Vec<crate::character::Character> {
+        crate::string::Characters::new(self).collect()
+    }
+}
+impl ToSwiftArray for String {
+    type Element = crate::character::Character;
+    fn ts_to_array(&self) -> Vec<crate::character::Character> {
+        self.as_str().ts_to_array()
+    }
+}
+impl<T: Clone> ToSwiftArray for std::collections::HashSet<T> {
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        self.iter().cloned().collect()
+    }
+}
+impl<K: Clone, V: Clone> ToSwiftArray for std::collections::HashMap<K, V> {
+    type Element = (K, V);
+    fn ts_to_array(&self) -> Vec<(K, V)> {
+        self.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+impl<S: ToSwiftArray + ?Sized> ToSwiftArray for &S {
+    type Element = S::Element;
+    fn ts_to_array(&self) -> Vec<S::Element> {
+        (**self).ts_to_array()
+    }
+}
+impl<S: ToSwiftArray + ?Sized> ToSwiftArray for &mut S {
+    type Element = S::Element;
+    fn ts_to_array(&self) -> Vec<S::Element> {
+        (**self).ts_to_array()
+    }
+}
+
+/// Swift `Array(seq)`: `::tswift_rt::ts_array(&seq)`.
+pub fn ts_array<S: ToSwiftArray + ?Sized>(seq: &S) -> Vec<S::Element> {
+    seq.ts_to_array()
+}
+
+/// Swift `Set(seq)`: `::tswift_rt::ts_set(&seq)`.
+pub fn ts_set<S: ToSwiftArray + ?Sized>(seq: &S) -> std::collections::HashSet<S::Element>
+where
+    S::Element: Eq + std::hash::Hash,
+{
+    seq.ts_to_array().into_iter().collect()
+}
+
+/// Swift `joined()` / `joined(separator:)` on an Array of Arrays (flattening).
+pub trait SwiftJoinedArrays {
+    /// Swift `Element` of the inner arrays.
+    type Element;
+    /// Swift `joined()`: the inner arrays concatenated.
+    fn joined(&self) -> Vec<Self::Element>;
+    /// Swift `joined(separator:)`: the inner arrays concatenated with `separator` between them.
+    fn joined__separator<S: IntoIterator>(&self, separator: S) -> Vec<Self::Element>
+    where
+        S::Item: Borrow<Self::Element>;
+}
+impl<T: Clone> SwiftJoinedArrays for [Vec<T>] {
+    type Element = T;
+    fn joined(&self) -> Vec<T> {
+        self.concat()
+    }
+    fn joined__separator<S: IntoIterator>(&self, separator: S) -> Vec<T>
+    where
+        S::Item: Borrow<T>,
+    {
+        let sep: Vec<T> = separator.into_iter().map(|e| e.borrow().clone()).collect();
+        let mut out = Vec::new();
+        for (i, xs) in self.iter().enumerate() {
+            if i > 0 {
+                out.extend_from_slice(&sep);
+            }
+            out.extend_from_slice(xs);
+        }
+        out
+    }
+}
 
 /// Swift `Collection` properties that need no `Clone`: `count`, `isEmpty`,
 /// `indices`, `startIndex`, `endIndex`. Implemented for `[T]`, so it covers
