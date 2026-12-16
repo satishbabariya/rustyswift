@@ -144,6 +144,7 @@ impl<'a> Lcx<'a> {
                 is_static: it.mods.is_static,
                 self_ref: kind != FnKind::Free && !it.mods.is_static && !it.mods.is_consuming,
                 fn_params: f.params.iter().filter(|p| matches!(p.ty.kind, TypeKind::Function { .. })).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+                borrow_params: borrow_param_names(&f.params),
                 ..Default::default()
             });
             let body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
@@ -1160,6 +1161,7 @@ impl<'a> Lcx<'a> {
             locals: init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
             vars: self.param_env(&init.params),
             init: Some(InitCtx { fields: fields.clone(), failable: init.failable, throws }),
+            borrow_params: borrow_param_names(&init.params),
             ..Default::default()
         });
         let bsp = self.sp(body.span);
@@ -1689,4 +1691,9 @@ fn strip_param_mut(params: &mut ThinVec<r::Param>) {
             mode.1 = r::Mutability::Not;
         }
     }
+}
+
+/// The names of the `borrowing` parameters.
+fn borrow_param_names(params: &[Param]) -> std::collections::HashSet<String> {
+    params.iter().filter(|p| p.mode == ParamMode::Borrowing).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect()
 }

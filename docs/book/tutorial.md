@@ -364,7 +364,8 @@ The ones you are most likely to hit:
 
 - **Classes** are designed but not implemented. Use structs and enums.
 - **`any P` values** cannot be created yet; use generics or `some P`.
-- **Top-level variables are not globals**: functions cannot see them. Pass them as arguments.
+- **Top-level variables are not globals**: functions see only top-level `let` constants. Pass other
+  values as arguments.
 - **Nested types** (a struct inside a struct) are not supported yet.
 
 [Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.

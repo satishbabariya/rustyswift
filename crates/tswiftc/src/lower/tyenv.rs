@@ -224,6 +224,9 @@ impl<'a> Lcx<'a> {
         if let Some(t) = f.vars.get(name) {
             return Some(t.clone());
         }
+        if self.is_global(name) && self.implicit_member(name).is_none() {
+            return self.globals.get(name).cloned();
+        }
         match self.implicit_member(name)? {
             MemberKind::Field | MemberKind::Computed | MemberKind::StaticVar => {
                 let owner = named_type(&self.self_type_name()?);

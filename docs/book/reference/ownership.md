@@ -296,7 +296,7 @@ example) is copied out, so you can use it as a plain value.
 
 A `switch` over a value moves the bound payloads out of it. Switch over `borrow x` to keep `x`;
 the bindings are then borrows, and `copy` turns one into an owned value. Inside a method,
-`switch self` always borrows.
+`switch self` always borrows, and so does a `switch` over a `borrowing` parameter.
 
 ```swift
 enum Token {

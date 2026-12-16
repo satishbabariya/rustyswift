@@ -833,3 +833,29 @@ calls the getter.
 **Extension `init`s keep the memberwise initializer.** `StructInfo::body_init` records whether an
 `init` is declared in the struct's body. If not, a call whose labels do not match a declared `init`
 uses the memberwise initializer, as in Swift.
+
+## Top-level constants in functions; capturing nested functions; `switch` over `borrowing`; `W<Int>?` (issues #65, #67, #68)
+
+**Top-level `let`s that functions use** (`lower/globals.rs`). A top-level `let name = init` that a
+declaration (function, type, extension) names without binding the name itself, and that is no
+type's member, is lowered to `fn __g_name() -> T { init }`, and every use, in `main` too, is the
+call `__g_name()`. The `let` statement in `main` is dropped. Only an initializer built from
+literals, operators, string interpolation, arrays, dictionaries, tuples, ranges, enum cases,
+memberwise initializers, numeric conversions and other such `let`s is hoisted, so evaluating it at
+each use (like a `static let`, #44) is not observable. The type is the annotation or the
+initializer's `type_of`; without one the `let` stays local. Uses are found in a `Debug` dump of
+each declaration's AST (an expression `Ident(…, [])` that the declaration does not also bind as a
+pattern or parameter). A `var` is never hoisted: Rust has no safe mutable globals.
+
+**Nested functions that capture.** A nested `func` whose body names a local or parameter of the
+enclosing function is lowered as `let name = { (params) -> R in body }`, a closure, and calls go
+through the local-function path. Generic, recursive (the body names the function), variadic,
+`inout` and default-argument functions stay `fn` items.
+
+**`switch` over a `borrowing` parameter** matches the reference itself (`match t`), not `(*t)`,
+so payload bindings are borrows by match ergonomics, as with `switch self` in a method. Bindings
+are rebound through `Unref` as usual, so a `Copyable` payload is a value.
+
+**`>?` and `>!`.** The lexer splits an operator run made of `>`s followed only by `?`/`!` into
+`>` tokens and postfix `?`/`!`, so `W<Int>?` and `Array<W<Int>>!` parse; no Swift operator is
+spelled that way.

@@ -110,6 +110,14 @@ impl<'a> Lcx<'a> {
         if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
             return self.rb.expr_ident("self", self.sp(e.span));
         }
+        // a `borrowing` parameter is a `&T`: match through the reference, so payload bindings
+        // are borrows (`(*t)` would move them out)
+        if let ExprKind::Ident(id, g) = &e.kind
+            && g.is_empty()
+            && self.fns.last().is_some_and(|f| f.borrow_params.contains(&id.name) && f.deref_names.contains(&id.name))
+        {
+            return self.rb.expr_ident(&id.name, self.sp(e.span));
+        }
         self.expr(e)
     }
 
@@ -647,6 +655,9 @@ impl<'a> Lcx<'a> {
             let i = self.rb.expr_ident(name, sp);
             let d = self.rb.deref(i, sp);
             return self.rb.paren(d, sp);
+        }
+        if gargs.is_empty() && self.is_global(name) {
+            return self.global_use(name, sp);
         }
         if let Some(t) = self.type_ref_of_ident(id, gargs) {
             return self.type_ref_expr(&t, sp);

@@ -8,6 +8,7 @@
 
 mod describe;
 mod expr;
+mod globals;
 mod item;
 mod pat;
 mod stmt;
@@ -83,6 +84,8 @@ pub struct FnCtx {
     pub fn_params: HashSet<String>,
     /// >0 inside any `try`/`try?`/`try!` operand: a `rethrows` call there is not unwrapped
     pub any_try: u32,
+    /// `borrowing` parameters (`&T`): a `switch` over one matches through the reference (#65)
+    pub borrow_params: HashSet<String>,
 }
 
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
@@ -143,6 +146,8 @@ pub struct Lcx<'a> {
     pub chain_labels: Vec<(String, bool)>,
     /// spans of the chains being lowered, so the chain's own top is not lowered as a chain again
     pub chain_tops: Vec<(u32, u32)>,
+    /// top-level `let`s lowered to functions `__g_name()` because functions use them (#68)
+    pub globals: HashMap<String, Type>,
 }
 
 impl<'a> Lcx<'a> {
@@ -168,6 +173,7 @@ impl<'a> Lcx<'a> {
             closure_inout_first: false,
             chain_labels: vec![],
             chain_tops: vec![],
+            globals: HashMap::new(),
         }
     }
 
@@ -223,6 +229,8 @@ impl<'a> Lcx<'a> {
         // Top-level `let`/`var` become locals of the synthesized `main`.
         // (Swift's main.swift globals; v0 does not support referencing them from functions.)
         let top_stmts: Vec<&Stmt> = top_owned.iter().collect();
+        let mut globals = self.top_level_globals(file);
+        items.append(&mut globals);
         let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_))).collect());
         items.append(&mut items_out);
 

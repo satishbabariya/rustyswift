@@ -127,14 +127,12 @@ print(best, find(3, in: [1, 3]), find(9, in: [1, 3]))
 Optional(5) Optional(1) nil
 ```
 
-A generic type followed by `?` (`W<Int>?`, `[Int]` written as `Array<Int>?`) does not parse yet
-([issue #67](https://github.com/satishbabariya/rustyswift/issues/67)); write `Optional<W<Int>>`
-instead. `[Int]?` and `Int?` are fine.
+A generic type can be made optional with `?` too (`W<Int>?`, `Array<Int>?`).
 
 ```swift
 struct W<T> { var v: T }
-let w: Optional<W<Int>> = nil
-let xs: [Int]? = [1]
+let w: W<Int>? = nil
+let xs: Array<Int>? = [1]
 print(w == nil, xs!)
 ```
 
