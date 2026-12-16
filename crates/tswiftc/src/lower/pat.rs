@@ -252,18 +252,29 @@ impl<'a> Lcx<'a> {
                                 .enumerate()
                                 .map(|(i, (l, a))| {
                                     let id = self.rb.ident(l.as_deref().unwrap_or("_"), self.sp(a.pattern.span));
-                                    (id, sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect)))
+                                    (id, sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect || is_plain_binding(&a.pattern, binding))))
                                 })
                                 .collect();
                             self.rb.pat_struct(path, fields, sp)
                         } else {
-                            let ps: ThinVec<_> = args.iter().enumerate().map(|(i, a)| *sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect))).collect();
+                            let ps: ThinVec<_> = args.iter().enumerate().map(|(i, a)| *sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect || is_plain_binding(&a.pattern, binding)))).collect();
                             self.rb.pat_tuple_struct(path, ps, sp)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// Is `p` a plain name binding (`let x`, or `x` under `let`)? An `indirect` payload (`Box<T>`) bound
+/// to a name is rebound to a `T` by `Unref`, so the binding has the payload type (#148's program);
+/// any other sub-pattern still sees the `Box`.
+fn is_plain_binding(p: &Pattern, binding: Option<bool>) -> bool {
+    match &p.kind {
+        PatternKind::Binding { inner, .. } => matches!(inner.kind, PatternKind::Ident(_)),
+        PatternKind::Ident(_) => binding.is_some(),
+        _ => false,
     }
 }
 

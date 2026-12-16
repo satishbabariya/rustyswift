@@ -91,11 +91,17 @@ impl<'a> Lcx<'a> {
             StmtKind::While { label, conds, body } => {
                 let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
                 let rl = self.loop_label(label.as_deref());
-                let cond = self.conditions(conds, sp);
+                // `while true { … }` is Rust's `loop`, so a function ending in one whose exits all
+                // `return` type-checks (Swift knows it never falls through, #148)
+                let forever = matches!(conds.as_slice(), [Condition::Expr(Expr { kind: ExprKind::Bool(true), .. })]);
+                let cond = if forever { None } else { Some(self.conditions(conds, sp)) };
                 self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
                 let body = self.block(body);
                 self.fcx().breakables.pop();
-                let w = self.rb.while_(cond, body, Some(&rl), sp);
+                let w = match cond {
+                    Some(cond) => self.rb.while_(cond, body, Some(&rl), sp),
+                    None => self.rb.loop_(body, Some(&rl), sp),
+                };
                 out.push(self.rb.semi(w));
             }
             StmtKind::Repeat { label, body, cond } => {
@@ -302,6 +308,10 @@ impl<'a> Lcx<'a> {
             };
             return self.ret_with_defers(Some(val), sp);
         }
+        // `defer { log.append(…) }; return log`: Swift copies the returned value before the deferred
+        // code runs, so a named value that a pending `defer` uses is copied, not moved (#132)
+        let copied = v.filter(|e| self.defer_uses(e)).map(|e| Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(e.clone())), span: e.span });
+        let v = copied.as_ref().or(v);
         let val = v.map(|e| self.expr_unboxed(e, ret.as_ref()));
         let val = if throws {
             let inner = val.unwrap_or_else(|| self.rb.unit(sp));
@@ -324,6 +334,22 @@ impl<'a> Lcx<'a> {
             args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(t))],
         })));
         self.rb.method_seg(recv, seg, args, sp)
+    }
+
+    /// Does a pending `defer` block of the function name the root of the place `e`?
+    fn defer_uses(&self, e: &Expr) -> bool {
+        let mut root = e;
+        while let ExprKind::Member(b, _) | ExprKind::Paren(b) = &root.kind {
+            root = b;
+        }
+        let name = match &root.kind {
+            ExprKind::Ident(id, _) => id.name.as_str(),
+            ExprKind::SelfValue => "self",
+            _ => return false,
+        };
+        let Some(f) = self.fns.last() else { return false };
+        let needle = if name == "self" { "SelfValue".to_string() } else { format!("name: {name:?}") };
+        f.defers.iter().any(|d| d.blocks.iter().any(|b| format!("{b:?}").contains(&needle)))
     }
 
     fn ret_with_defers(&mut self, val: Option<Box<r::Expr>>, sp: rustc_span::Span) -> Box<r::Expr> {

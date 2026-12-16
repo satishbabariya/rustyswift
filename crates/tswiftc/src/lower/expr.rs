@@ -191,6 +191,15 @@ impl<'a> Lcx<'a> {
             let c = self.rb.cast(b, ty, sp);
             return self.rb.paren(c, sp);
         }
+        // a function-typed parameter passed on to a crate function: lend it as
+        // `(&mut f as &mut dyn FnMut(A) -> B)`, so it can be passed again (`apply(apply(xs, f), f)`,
+        // #129) and a recursive function instantiates once
+        if unboxed
+            && let Some(Type { kind: TypeKind::Function { .. }, .. }) = expected
+            && let Some(v) = self.lend_fn_param(e, true, sp)
+        {
+            return v;
+        }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
             return self.expr_with(&w, expected);
@@ -1925,6 +1934,13 @@ impl<'a> Lcx<'a> {
             // `reduce(into: acc) { $0 += $1 }`: the accumulator is `&mut U`
             self.closure_inout_first = base == "reduce" && i == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "into") && matches!(a.value.kind, ExprKind::Closure(_));
             // `xs.map(square)` with a stored function value: `xs.map { square($0) }`
+            // a function-typed parameter passed to a standard-library method: `&mut f` (#129)
+            if matches!(callee, Callee::Method(..))
+                && let Some(v) = self.lend_fn_param(&a.value, false, self.sp(a.value.span))
+            {
+                out.push(v);
+                continue;
+            }
             let wrapped = if matches!(callee, Callee::Method(..)) { self.fn_value_wrapper(&a.value, None) } else { None };
             let value = wrapped.as_ref().unwrap_or(&a.value);
             self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(value.kind, ExprKind::Closure(_));
@@ -3229,6 +3245,32 @@ pub fn binop_text(op: BinOp) -> &'static str {
 }
 
 impl<'a> Lcx<'a> {
+    /// `f`, a function-typed (`impl FnMut`) parameter of the current function, lent instead of moved:
+    /// `&mut f`, cast to `&mut dyn FnMut(A) -> B` when `dyn_cast`.
+    fn lend_fn_param(&mut self, e: &Expr, dyn_cast: bool, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Ident(id, g) = &e.kind else { return None };
+        if !g.is_empty() || !self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name)) {
+            return None;
+        }
+        let Some(Type { kind: TypeKind::Function { params, effects, ret }, .. }) = self.var_type(&id.name).map(|t| self.norm_ty(&t)) else {
+            return None;
+        };
+        let v = self.rb.expr_ident(&id.name, sp);
+        let r = self.rb.addr_of(true, v, sp);
+        if !dyn_cast {
+            return Some(r);
+        }
+        let inputs: ThinVec<_> = params.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+        let ret_ty = self.ty(&ret, TyPos::Other);
+        let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, &effects, sp) } else { ret_ty };
+        let path = self.rb.fn_trait_path("FnMut", inputs, Some(ret_ty), sp);
+        let bound = self.rb.trait_bound(path, false);
+        let dynt = self.rb.ty_dyn(thin_vec![bound], sp);
+        let t = self.rb.ty_ref(true, dynt, sp);
+        let c = self.rb.cast(r, t, sp);
+        Some(self.rb.paren(c, sp))
+    }
+
     /// A stored function value (`let square: (Int) -> Int`, a field, an element, a parameter)
     /// passed to an `impl FnMut` slot is an `Rc<dyn Fn>` or an `impl FnMut`, neither of which
     /// fits directly: pass `{ square($0, …) }` instead, which calls it (#66).
