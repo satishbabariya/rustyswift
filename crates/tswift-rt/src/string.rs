@@ -276,6 +276,8 @@ pub trait SwiftString {
     fn split__separator_omittingEmptySubsequences<P: StrPiece>(&self, sep: P, omit: bool) -> Vec<String>;
     /// Swift `split(separator:maxSplits:)` (a `Character` separator).
     fn split__separator_maxSplits<P: StrPiece>(&self, sep: P, maxSplits: i64) -> Vec<String>;
+    /// Swift `split(separator:maxSplits:omittingEmptySubsequences:)` (a `Character` separator).
+    fn split__separator_maxSplits_omittingEmptySubsequences<P: StrPiece>(&self, sep: P, maxSplits: i64, omit: bool) -> Vec<String>;
     /// Swift `prefix(while:)`.
     fn prefix__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Swift `drop(while:)`.
@@ -390,6 +392,13 @@ impl SwiftString for str {
         sep.with_str(|sep| {
             let sep = Character::from(sep);
             split_clusters(self, |c| c == sep, maxSplits, true)
+        })
+    }
+    #[track_caller]
+    fn split__separator_maxSplits_omittingEmptySubsequences<P: StrPiece>(&self, sep: P, maxSplits: i64, omit: bool) -> Vec<String> {
+        sep.with_str(|sep| {
+            let sep = Character::from(sep);
+            split_clusters(self, |c| c == sep, maxSplits, omit)
         })
     }
     fn prefix__while<F: FnMut(Character) -> bool>(&self, mut f: F) -> String {

@@ -651,9 +651,13 @@ impl<'a> Lcx<'a> {
                 "first" | "last" => mk(TypeKind::Optional(e.clone())),
                 _ => self.ix.property_type("Array", name)?.clone(),
             },
-            TypeKind::Dictionary(..) => match name {
+            TypeKind::Dictionary(k, v) => match name {
                 "count" => named_type("Int"),
                 "isEmpty" => named_type("Bool"),
+                // the runtime's `ts_keys`/`ts_values` return Arrays: `rooms.values.filter { $0.visits > 0 }`
+                // gets its closure parameter's type (#258)
+                "keys" => mk(TypeKind::Array(k.clone())),
+                "values" => mk(TypeKind::Array(v.clone())),
                 _ => self.ix.property_type("Dictionary", name)?.clone(),
             },
             TypeKind::Path(segs) if segs.len() == 1 => {
@@ -893,6 +897,8 @@ impl<'a> Lcx<'a> {
                 mk(TypeKind::Optional(Box::new(range)))
             }
             (TypeKind::Path(_), "sorted") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("Character")))),
+            // the runtime's `split`/`components(separatedBy:)` on a String return `[String]` (#262)
+            (TypeKind::Path(_), "split" | "components") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("String")))),
             (TypeKind::Array(_), "joined") => named_type("String"),
             // `(offset: Int, element: T)`
             (TypeKind::Array(e), "enumerated") if args.is_empty() => mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(

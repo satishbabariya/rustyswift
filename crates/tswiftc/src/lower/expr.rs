@@ -610,7 +610,14 @@ impl<'a> Lcx<'a> {
                     (None, _, ExprKind::Str(_)) => self.character_branch(t),
                     _ => None,
                 };
-                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(expected);
+                // `c ? 0 : x / 2.0`: a literal branch takes the other branch's numeric type (#263)
+                let num_ty = match (expected, is_literalish(t), is_literalish(f)) {
+                    (None, true, false) => self.type_of(f),
+                    (None, false, true) => self.type_of(t),
+                    _ => None,
+                }
+                .filter(|o| self.numeric_of(o).is_some());
+                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(expected);
                 let c = self.expr(c);
                 let t = self.expr_with(t, expected);
                 let f = self.expr_with(f, expected);
@@ -1542,6 +1549,22 @@ impl<'a> Lcx<'a> {
                     // promoted to the optional type (Swift compares `T?` with `T` that way)
                     let opt = |t: Option<Type>| t.map(|t| self.norm_ty(&t)).filter(|t| matches!(t.kind, TypeKind::Optional(_)));
                     match (opt(self.type_of(l)), opt(self.type_of(r_))) {
+                        // `opt == name`: the named side is promoted from a copy; the comparison
+                        // does not consume it (#256)
+                        (Some(_), None) if is_place_like(r_) => {
+                            let a = self.expr(l);
+                            let b = self.expr(r_);
+                            let b = self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp);
+                            let b = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![b], sp);
+                            return self.compare(op, a, b, op_sp, sp);
+                        }
+                        (None, Some(_)) if is_place_like(l) => {
+                            let a = self.expr(l);
+                            let a = self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp);
+                            let a = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![a], sp);
+                            let b = self.expr(r_);
+                            return self.compare(op, a, b, op_sp, sp);
+                        }
                         (Some(o), None) | (None, Some(o)) => (Some(o.clone()), Some(o)),
                         _ => {
                             let c = self.operand_ctx(&[l, r_], None);
