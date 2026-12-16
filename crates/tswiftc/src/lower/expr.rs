@@ -38,9 +38,23 @@ pub const ARITY_RENAMES: &[(&str, usize, &str)] = &[
     ("dropLast", 1, "ts_dropLast_1"),
     ("removeFirst", 1, "ts_removeFirst_1"),
     ("removeLast", 1, "ts_removeLast_1"),
+    ("rounded", 1, "ts_rounded_1"),
+    ("round", 0, "ts_round"),
+    ("round", 1, "ts_round_1"),
 ];
 pub const FREE_ARITY_RENAMES: &[(&str, usize, &str)] =
-    &[("fatalError", 0, "ts_fatalError_0"), ("assert", 1, "ts_assert_1"), ("precondition", 1, "ts_precondition_1")];
+    &[
+        ("fatalError", 0, "ts_fatalError_0"),
+        ("assert", 1, "ts_assert_1"),
+        ("precondition", 1, "ts_precondition_1"),
+        ("min", 3, "ts_min_3"),
+        ("min", 4, "ts_min_4"),
+        ("max", 3, "ts_max_3"),
+        ("max", 4, "ts_max_4"),
+    ];
+
+/// Swift's `FloatingPointRoundingRule` cases (`x.rounded(.down)`).
+const ROUNDING_RULES: &[&str] = &["up", "down", "toNearestOrEven", "toNearestOrAwayFromZero", "towardZero", "awayFromZero"];
 
 /// How a type is referenced in expression position (`Point(...)`, `Int.max`, `Shape.circle`).
 #[derive(Clone, Debug)]
@@ -129,7 +143,15 @@ impl<'a> Lcx<'a> {
             ExprKind::Dollar(n, _) => {
                 let f = self.fcx();
                 f.dollar_max = Some(f.dollar_max.map_or(*n, |m| m.max(*n)));
-                self.rb.expr_ident(&format!("__dollar{n}"), sp)
+                let name = format!("__dollar{n}");
+                let deref = f.deref_names.contains(&name);
+                let v = self.rb.expr_ident(&name, sp);
+                if deref {
+                    let d = self.rb.deref(v, sp);
+                    self.rb.paren(d, sp)
+                } else {
+                    v
+                }
             }
             ExprKind::Discard => self.rb.expr(r::ExprKind::Underscore, sp),
             ExprKind::ImplicitMember(name) => {
@@ -225,6 +247,14 @@ impl<'a> Lcx<'a> {
                 // the target's type (when known) is the value's expected type: literal typing,
                 // Optional promotion (`best = 5` into an `Int?`)
                 let lt = self.type_of(l);
+                if *op == AssignOp::Add && (lt.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Array(_))) || self.is_array_operand(rhs)) {
+                    // `xs += ys` → `::tswift_rt::ts_concat_assign(&mut xs, ys)`
+                    let lhs = self.place(l, true);
+                    let lsp = lhs.span;
+                    let lm = self.rb.addr_of(true, lhs, lsp);
+                    let v = self.concat_operand(rhs, lt.as_ref());
+                    return self.rb.call_global(&["tswift_rt", "ts_concat_assign"], thin_vec![lm, v], sp);
+                }
                 let lhs = self.place(l, true);
                 let rhs_v = match op {
                     AssignOp::Shl | AssignOp::Shr => self.expr(rhs),
@@ -252,6 +282,20 @@ impl<'a> Lcx<'a> {
                 }
             }
             ExprKind::Ternary(c, t, f) => {
+                // `c ? x : nil` with no optional context: the other branch is promoted
+                let opt_ctx = match (expected.map(|t| &t.kind), &t.kind, &f.kind) {
+                    (Some(TypeKind::Optional(_)), ..) => None,
+                    (_, ExprKind::Nil, ExprKind::Nil) => None,
+                    (_, ExprKind::Nil, _) => Some(self.type_of(f)),
+                    (_, _, ExprKind::Nil) => Some(self.type_of(t)),
+                    _ => None,
+                };
+                let opt_ty = opt_ctx.map(|other| match other.map(|o| self.norm_ty(&o)) {
+                    Some(o) if matches!(o.kind, TypeKind::Optional(_)) => o,
+                    Some(o) => Type { kind: TypeKind::Optional(Box::new(o)), span: e.span },
+                    None => Type { kind: TypeKind::Optional(Box::new(infer_ty())), span: e.span },
+                });
+                let expected = opt_ty.as_ref().or(expected);
                 let c = self.expr(c);
                 let t = self.expr_with(t, expected);
                 let f = self.expr_with(f, expected);
@@ -573,7 +617,8 @@ impl<'a> Lcx<'a> {
         if let Some(t) = self.type_ref_of(base) {
             let tname = self.type_ref_name(&t);
             if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
-                let segs = vec![PathSegment { name: Ident { name: tname.clone(), span: base.span }, generic_args: vec![] }];
+                let ga = match &t { TypeRef::Named(_, g) => g.clone(), _ => vec![] };
+                let segs = vec![PathSegment { name: Ident { name: tname.clone(), span: base.span }, generic_args: ga }];
                 return self.enum_case_value(Some(&segs), name, None, None, sp);
             }
             if let TypeRef::Builtin(b, _) = &t
@@ -781,6 +826,17 @@ impl<'a> Lcx<'a> {
                 let b = self.expr_with(r_, ctx.as_ref());
                 self.rb.range(Some(a), Some(b), op == BinOp::RangeClosed, sp)
             }
+            BinOp::Add if self.is_array_operand(l) || self.is_array_operand(r_) => {
+                // Array concatenation: `::tswift_rt::ts_concat(a, b)`; a named operand is
+                // borrowed (and copied by the runtime), as Swift's `+` does not consume it
+                let el = [l, r_].iter().find_map(|e| match self.type_of(e).map(|t| self.norm_ty(&t).kind) {
+                    Some(TypeKind::Array(el)) => Some(Type { kind: TypeKind::Array(el), span: e.span }),
+                    _ => None,
+                });
+                let a = self.concat_operand(l, el.as_ref());
+                let b = self.concat_operand(r_, el.as_ref());
+                self.rb.call_global(&["tswift_rt", "ts_concat"], thin_vec![a, b], sp)
+            }
             BinOp::Add if self.is_string_operand(l) || self.is_string_operand(r_) => {
                 // String concatenation: `String + &str`. Like Swift's, it does not consume its
                 // operands: a left operand that names a value is copied first.
@@ -874,6 +930,25 @@ impl<'a> Lcx<'a> {
         let br = self.rb.addr_of(false, b, bsp);
         let c = self.rb.call_global(&["tswift_rt", "Cmp"], thin_vec![ar, br], sp);
         self.rb.method(c, m, op_sp, ThinVec::new(), sp)
+    }
+
+    /// An Array operand of `+`: an array literal, or a value known to be an Array.
+    fn is_array_operand(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Array(_))
+            || matches!(&e.kind, ExprKind::Binary(BinOp::Add, a, b) if self.is_array_operand(a) || self.is_array_operand(b))
+            || matches!(&e.kind, ExprKind::Paren(i) if self.is_array_operand(i))
+            || self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Array(_)))
+    }
+
+    /// An operand of Array `+`/`+=`: a named value is borrowed (`&xs`), anything else is moved.
+    fn concat_operand(&mut self, e: &Expr, ty: Option<&Type>) -> PExpr {
+        if is_place_like(e) {
+            let p = self.place(e, false);
+            let psp = p.span;
+            self.rb.addr_of(false, p, psp)
+        } else {
+            self.expr_with(e, ty)
+        }
     }
 
     /// A `String` operand of `+`: a string literal, or a value the type environment knows is a `String`.
@@ -1038,7 +1113,8 @@ impl<'a> Lcx<'a> {
                 if let Some(t) = self.type_ref_of(base) {
                     let tname = self.type_ref_name(&t);
                     if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
-                        let segs = vec![PathSegment { name: Ident { name: tname, span: base.span }, generic_args: vec![] }];
+                        let ga = match &t { TypeRef::Named(_, g) => g.clone(), _ => vec![] };
+                        let segs = vec![PathSegment { name: Ident { name: tname, span: base.span }, generic_args: ga }];
                         return self.enum_case_value(Some(&segs), name, Some(args), None, sp);
                     }
                     if matches!(&t, TypeRef::Builtin(..)) && name.name == "init" {
@@ -1068,7 +1144,10 @@ impl<'a> Lcx<'a> {
                 // instance method: resolved against the receiver's type when it is known
                 let recv_ty = self.type_of(base);
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
+                let ce = expected.filter(|t| self.numeric_of(t).is_some()).cloned();
+                let saved = std::mem::replace(&mut self.call_expected, ce);
                 let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty));
+                self.call_expected = saved;
                 // a mutating call through a subscript (`a[i].append(x)`, `d[k, default: []].append(x)`)
                 // mutates the element in place, not a copy read by `ts_get`
                 let mutating = match (&info, &recv) {
@@ -1094,8 +1173,13 @@ impl<'a> Lcx<'a> {
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
             // `[Int]()`, `[String: Int]()`: empty collections
-            ExprKind::Array(es) if args.is_empty() && es.len() == 1 => self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), sp),
-            ExprKind::Dictionary(ps) if args.is_empty() && ps.len() == 1 => self.rb.call_global(&["std", "collections", "HashMap", "new"], ThinVec::new(), sp),
+            // `[Int]()`, `[Int](seq)`, `[String: Int]()`: the sugared type is the callee
+            ExprKind::Array(es) if es.len() == 1 && let Some(t) = type_of_type_expr(&es[0]) => {
+                self.construct(&TypeRef::Builtin("Array".into(), vec![t]), args, callee.span, sp)
+            }
+            ExprKind::Dictionary(ps) if ps.len() == 1 && let (Some(k), Some(v)) = (type_of_type_expr(&ps[0].0), type_of_type_expr(&ps[0].1)) => {
+                self.construct(&TypeRef::Builtin("Dictionary".into(), vec![k, v]), args, callee.span, sp)
+            }
             _ => {
                 // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out)
                 let f = if matches!(callee.kind, ExprKind::Subscript(..)) { self.place(callee, false) } else { self.expr(callee) };
@@ -1230,6 +1314,15 @@ impl<'a> Lcx<'a> {
                 return (f.mangled.clone(), out, Some(f.clone()));
             }
         }
+        // a trailing closure to a standard-library method keeps its parameter's label
+        // (`xs.sorted { … }` is `sorted(by:)`)
+        let mut call_labels = call_labels;
+        if !matches!(callee, Callee::Free)
+            && args.last().is_some_and(|a| a.label.is_none() && matches!(a.value.kind, ExprKind::Closure(_)))
+            && let Some(l) = trailing_closure_label(base, &call_labels[..call_labels.len() - 1])
+        {
+            *call_labels.last_mut().expect("closure") = Some(l.to_string());
+        }
         let name = mangle(base, &call_labels);
         let lowered = self.foreign_args(base, args, &callee);
         (name, lowered, None)
@@ -1241,6 +1334,8 @@ impl<'a> Lcx<'a> {
     /// default to `Int`; anything else is left for rustc to infer from the callee's signature.
     fn foreign_args(&mut self, base: &str, args: &[Arg], callee: &Callee) -> ThinVec<PExpr> {
         let elem = match callee {
+            // `reduce`'s initial value has the result's type when the call's context says it
+            Callee::Method(..) if base == "reduce" && self.call_expected.is_some() => self.call_expected.take(),
             Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                 TypeKind::Array(e) => Some(*e),
                 _ => None,
@@ -1271,7 +1366,19 @@ impl<'a> Lcx<'a> {
                 },
                 _ => Some(infer_ty()),
             };
+            // `x.rounded(.down)`: Swift's `FloatingPointRoundingRule`
+            if matches!(base, "rounded" | "round")
+                && let ExprKind::ImplicitMember(rule) = &a.value.kind
+                && ROUNDING_RULES.contains(&rule.name.as_str())
+                && self.ix.cases_by_name.get(&rule.name).is_none()
+            {
+                out.push(self.rb.expr_global(&["tswift_rt", "FloatingPointRoundingRule", &rule.name], self.sp(a.value.span)));
+                continue;
+            }
+            // `reduce(into: acc) { $0 += $1 }`: the accumulator is `&mut U`
+            self.closure_inout_first = base == "reduce" && i == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "into") && matches!(a.value.kind, ExprKind::Closure(_));
             out.push(self.expr_with(&a.value, ctx.as_ref()));
+            self.closure_inout_first = false;
         }
         out
     }
@@ -1316,8 +1423,15 @@ impl<'a> Lcx<'a> {
                     return self.rb.method(p, "ok", sp, ThinVec::new(), sp);
                 }
                 (n, [a]) if is_primitive_numeric(n) && a.label.is_none() => {
-                    // Swift conversions trap when the value doesn't fit (never `as`)
-                    let v = self.expr(&a.value);
+                    // Swift conversions trap when the value doesn't fit (never `as`); a named
+                    // argument is borrowed, so a `String` converted with `Int(text)` is not moved
+                    let v = if is_place_like(&a.value) {
+                        let p = self.place(&a.value, false);
+                        let psp = p.span;
+                        self.rb.addr_of(false, p, psp)
+                    } else {
+                        self.expr(&a.value)
+                    };
                     let tp = self.type_ref_path(t, csp);
                     let ty = self.rb.ty_path(tp);
                     let infer = self.rb.ty_infer(csp);
@@ -1465,7 +1579,13 @@ impl<'a> Lcx<'a> {
                 }
             }
             CaseTarget::Crate { enum_name, info } => {
-                let path = self.case_path(&enum_name, case);
+                let mut path = self.case_path(&enum_name, case);
+                // `List<Int>.empty` → `List::<i64>::empty`
+                if let Some(seg) = ty.and_then(|s| s.last()).filter(|s| !s.generic_args.is_empty()) {
+                    let args: ThinVec<_> = seg.generic_args.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+                    let psp = path.segments[0].ident.span;
+                    path.segments[0] = self.rb.segment(&enum_name, psp, Some(args));
+                }
                 match (&info.payload, args) {
                     (None, None) => self.rb.expr_path(path),
                     (None, Some(_)) => {
@@ -1586,6 +1706,7 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── closures
 
     fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
+        let inout_first = std::mem::take(&mut self.closure_inout_first);
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
             && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(r.kind, TypeKind::Function { .. }));
@@ -1617,6 +1738,17 @@ impl<'a> Lcx<'a> {
                 for (i, t) in expected_params.iter().enumerate() {
                     vars.insert(format!("__dollar{i}"), self.norm_ty(t));
                 }
+            }
+        }
+        let mut parent_deref = parent_deref;
+        if inout_first {
+            let first = match &c.params {
+                Some(ps) => ps.first().and_then(|p| p.name.as_ref()).map(|n| n.name.clone()),
+                None => Some("__dollar0".to_string()),
+            };
+            if let Some(n) = first {
+                locals.remove(&n);
+                parent_deref.insert(n);
             }
         }
         self.fns.push(FnCtx {
@@ -1944,6 +2076,35 @@ const MUTATING_BUILTINS: &[&str] = &[
 ];
 
 /// Is `e` a place reached through a subscript (`a[i]`, `a[i].field`, `(a[i])`)?
+/// The label of a standard-library method's closure parameter, for a trailing closure after
+/// arguments with `labels` (`sorted { }` → `by`, `merge(d) { }` → `uniquingKeysWith`).
+fn trailing_closure_label(base: &str, labels: &[Option<String>]) -> Option<&'static str> {
+    let l: Vec<Option<&str>> = labels.iter().map(|l| l.as_deref()).collect();
+    Some(match (base, l.as_slice()) {
+        ("sorted" | "sort" | "max" | "min" | "partition", []) => "by",
+        ("first" | "last" | "firstIndex" | "lastIndex" | "contains" | "removeAll" | "count", []) => "where",
+        ("prefix" | "drop", []) => "while",
+        ("split", []) => "whereSeparator",
+        ("merge" | "merging", [None]) => "uniquingKeysWith",
+        ("init", [None]) => "uniquingKeysWith",
+        ("init", [Some("grouping")]) => "by",
+        _ => return None,
+    })
+}
+
+/// A type written in expression position (`Int`, `[Int]`, `[String: Int]`, `Point`) as a type.
+pub fn type_of_type_expr(e: &Expr) -> Option<Type> {
+    let kind = match &e.kind {
+        ExprKind::Ident(id, gargs) if id.name.starts_with(|c: char| c.is_uppercase()) => {
+            TypeKind::Path(vec![PathSegment { name: id.clone(), generic_args: gargs.clone() }])
+        }
+        ExprKind::Array(es) if es.len() == 1 => TypeKind::Array(Box::new(type_of_type_expr(&es[0])?)),
+        ExprKind::Dictionary(ps) if ps.len() == 1 => TypeKind::Dictionary(Box::new(type_of_type_expr(&ps[0].0)?), Box::new(type_of_type_expr(&ps[0].1)?)),
+        _ => return None,
+    };
+    Some(Type { kind, span: e.span })
+}
+
 pub fn through_subscript(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Subscript(..) => true,
@@ -2156,7 +2317,7 @@ fn parse_int_literal(text: &str) -> Option<u128> {
 /// Expressions whose optionality is unknown syntactically (variables, calls, members…).
 fn needs_promote(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::Binary(..) => true,
+        ExprKind::Ident(..) | ExprKind::Dollar(..) | ExprKind::Member(..) | ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::Binary(..) => true,
         ExprKind::Paren(i) | ExprKind::Try(TryKind::Plain, i) | ExprKind::Await(i) => needs_promote(i),
         _ => false,
     }

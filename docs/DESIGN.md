@@ -186,6 +186,20 @@ non-matching elements are skipped (`for case let x? in xs`, `for case .circle(le
   `Err(__e) if __e.is::<T>() => { let e = *__e.downcast::<T>().unwrap(); … }`. In such a `do`,
   the other clauses can only be catch-alls (match the cases inside the `as` clause instead).
 
+**Trailing closures to standard-library methods** keep the label of the closure parameter
+(`trailing_closure_label` in `lower/expr.rs`): `sorted`/`sort`/`min`/`max`/`partition` → `by:`,
+`first`/`last`/`firstIndex`/`lastIndex`/`contains`/`removeAll`/`count` → `where:`, `prefix`/`drop`
+→ `while:`, `split` → `whereSeparator:`, `merge(_:)`/`merging(_:)`/`Dictionary(_:)` →
+`uniquingKeysWith:`, `Dictionary(grouping:)` → `by:`. Crate methods resolve by their own labels
+first, so a user `sorted(_:)` still wins.
+
+**Optional promotion in ternaries and comparisons.** `c ? x : nil` is `T?` (the type environment
+says so, and the non-`nil` branch is lowered against `T?`); comparing a `T?` with a `T` lowers the
+`T` side against `T?`. A `$0` of unknown type in an optional slot goes through `Promote`.
+`reduce`'s initial value takes the call's expected numeric type when there is one
+(`var total: Double { items.reduce(0) { … } }`). A numeric conversion `Int(x)` of a named value
+borrows it (`ts_convert::<i64, _>(&x)`), so `Int(text)` does not move `text`.
+
 **Failable numeric parsing:** `Int(s)` with a `String` argument is `s.parse::<i64>().ok()` (an `Int?`).
 
 **Operator functions** (`static func + (lhs: V, rhs: V) -> V`, in a type, an extension or at top
@@ -596,19 +610,19 @@ required emission is listed here and in a comment on the issue.
 | `Int(s)`, `Double(s)` (text) | `::tswift_rt::ts_convert::<i64, _>(s)`, unchanged; the result is `Option<i64>` for a `String`/`&str`/`Character` source (`ConvertFrom::Output`). Pass a place argument as `&x` so a `String` is not moved; `&number` converts too | works |
 | `Int(s, radix: 16)`, `Int8(exactly: x)`, `Int(truncatingIfNeeded:)`, `Int(clamping:)`, `Double(exactly:)` | `i64::init___radix(s, 16)`, `i8::init__exactly(x)`, … (the lowering already emits these) | works |
 | `String(255, radix: 2)`, `String(v, radix: 16, uppercase: true)` | `String::init___radix(…)`, `String::init___radix_uppercase(…)` | works |
-| `x.rounded(.down)`, `x.round()`, `x.round(.up)` | arity renames `rounded`/1 → `ts_rounded_1`, `round`/0 → `ts_round`, `round`/1 → `ts_round_1`; `.down` → `::tswift_rt::FloatingPointRoundingRule::down` | lowering |
-| `min(a, b, c)`, `max(a, b, c, d)` | `ts_min_3`, `ts_max_4` (free-function arity renames, 3 and 4 arguments) | lowering |
+| `x.rounded(.down)`, `x.round()`, `x.round(.up)` | arity renames `rounded`/1 → `ts_rounded_1`, `round`/0 → `ts_round`, `round`/1 → `ts_round_1`; `.down` → `::tswift_rt::FloatingPointRoundingRule::down` | works (a `.rule` argument of `rounded`/`round` resolves to `FloatingPointRoundingRule` unless a crate enum has that case) |
+| `min(a, b, c)`, `max(a, b, c, d)` | `ts_min_3`, `ts_max_4` (free-function arity renames, 3 and 4 arguments) | works |
 | `a &+ b`, `&-`, `&*`, `&<<`, `&>>`; `a &+= b` | `::tswift_rt::ts_wrapping_add(a, b)`, …; `::tswift_rt::ts_wrapping_add_assign(&mut a, b)` | parser + lowering |
 | `x.addingReportingOverflow(y).overflow`, `.partialValue`, `quotientAndRemainder(…).quotient` | methods; tuple labels → `overflow()`/`partialValue()`/`quotient()`/`remainder()` (`SwiftPair`) | works |
-| `Array(seq)`, `[T](seq)` | `::tswift_rt::ts_array(&seq)` (borrows; for a slice, `ts_array(&*ts_at(&xs, r))`); today `collect::<Vec>()` fails with "missing generics" | lowering |
+| `Array(seq)`, `[T](seq)` | `::tswift_rt::ts_array(&seq)` (borrows; for a slice, `ts_array(&*ts_at(&xs, r))`); today `collect::<Vec>()` fails with "missing generics" | works (`[T](…)`/`[K: V](…)` construct like `Array<T>(…)`/`Dictionary<K, V>(…)`) |
 | `Set(seq)`, `let s: Set = [..]` | `::tswift_rt::ts_set(&seq)`; a bare `Set` annotation → `HashSet<_>` (literals in a `Set<T>` slot already lower to `HashSet::from`) | lowering |
 | `s.insert(x)`, `s.union(t)`, `s.intersection(t)` | renames `insert`/1 → `ts_insert`, `union` → `ts_union`, `intersection` → `ts_intersection` (inherent `HashSet` methods win otherwise; `remove` → `ts_remove` is already renamed) | lowering |
 | `subtracting`, `symmetricDifference`, `isSubset(of:)`, `isSuperset(of:)`, `isDisjoint(with:)`, `formUnion`, … | method calls (`SwiftSet`), arguments: any sequence of `T`/`&T` | works |
 | `Dictionary(uniqueKeysWithValues:)`, `Dictionary(grouping:by:)`, `Dictionary(_:uniquingKeysWith:)` | `HashMap::init__uniqueKeysWithValues(…)` etc. (already emitted) | works |
-| `d.merge(o, uniquingKeysWith: f)`, `merging` | `merge___uniquingKeysWith`; with a trailing closure it needs #26 | works / #26 |
+| `d.merge(o, uniquingKeysWith: f)`, `merging` | `merge___uniquingKeysWith`; with a trailing closure it needs #26 | works |
 | `xs.prefix(while:)`, `drop(while:)`, `split(separator:)`, `split(whereSeparator:)`, `chunks(ofCount:)`, `joined()` on `[[T]]`, `last(where:)` | method calls | works |
-| `xs.reduce(into: 0) { $0 += $1 }` | the accumulator is `&mut U`: `$0 += $1` must lower to `*__0 += __1` | lowering |
-| `xs + ys`, `xs += ys` (Arrays) | `::tswift_rt::ts_concat(xs, ys)`, `::tswift_rt::ts_concat_assign(&mut xs, ys)`; when an operand type is unknown: `(&&::tswift_rt::Plus::new(a, b)).ts_plus()` / `(&&::tswift_rt::PlusAssign::new(&mut a, b)).ts_plus_assign()`, which pick concatenation or `Add`/`AddAssign` | lowering |
-| `s + t`, `s += t` (String, `t` not a literal) | as above, or `a + &t` / `a += &t` | lowering |
+| `xs.reduce(into: 0) { $0 += $1 }` | the accumulator is `&mut U`: `$0 += $1` must lower to `*__0 += __1` | works (the closure's first parameter is in `deref_names`) |
+| `xs + ys`, `xs += ys` (Arrays) | `::tswift_rt::ts_concat(xs, ys)`, `::tswift_rt::ts_concat_assign(&mut xs, ys)`; when an operand type is unknown: `(&&::tswift_rt::Plus::new(a, b)).ts_plus()` / `(&&::tswift_rt::PlusAssign::new(&mut a, b)).ts_plus_assign()`, which pick concatenation or `Add`/`AddAssign` | works for a known Array operand or an array literal (also nested in `+`); a named operand is passed as `&xs`. The `Plus` hook for two unknown operands is not emitted |
+| `s + t`, `s += t` (String, `t` not a literal) | as above, or `a + &t` / `a += &t` | works |
 | `String(chars)` | `(&&&::tswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
 | `print(p)` for user types | the generated impl above (`lower/describe.rs`) | works |

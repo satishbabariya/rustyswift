@@ -116,6 +116,12 @@ pub struct Lcx<'a> {
     pub ty_overlay: std::cell::RefCell<Vec<HashMap<String, Type>>>,
     /// crate structs/enums that get a reflecting `SwiftDescription` impl (`describe.rs`)
     pub printable: HashSet<String>,
+    /// the expected type of the method call whose arguments are being lowered (types
+    /// `reduce`'s initial value: `items.reduce(0) { … }` returning `Double`)
+    pub call_expected: Option<Type>,
+    /// set right before lowering a closure whose first parameter is `&mut` (`reduce(into:)`'s
+    /// accumulator): its uses are lowered as `(*acc)`. Consumed by the next closure.
+    pub closure_inout_first: bool,
 }
 
 impl<'a> Lcx<'a> {
@@ -136,6 +142,8 @@ impl<'a> Lcx<'a> {
             pat_depth: 0,
             ty_overlay: Default::default(),
             printable: HashSet::new(),
+            call_expected: None,
+            closure_inout_first: false,
         }
     }
 
@@ -248,6 +256,7 @@ impl<'a> Lcx<'a> {
                 "dead_code",
                 "unused_parens",
                 "unused_mut",
+                "unused_assignments",
                 "unused_labels",
                 "unreachable_code",
                 "unused_braces",
