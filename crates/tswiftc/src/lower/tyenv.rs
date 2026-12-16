@@ -662,10 +662,17 @@ impl<'a> Lcx<'a> {
             }
             return self.ix.property_type(&tname, &name.name).filter(|t| !mentions(t, &[])).map(|t| self.norm_ty(t));
         }
+        // a local initialized from a labeled tuple literal: `t.a` is element `i` of its type,
+        // by the labels the lowering uses for `t.a` → `t.i` (#341)
         if let ExprKind::Ident(id, _) = &base.kind
-            && self.fns.last().is_some_and(|f| f.tuple_labels.contains_key(&id.name))
+            && let Some(labels) = self.fns.last().and_then(|f| f.tuple_labels.get(&id.name))
         {
-            return None;
+            let i = name.name.parse::<usize>().ok().or_else(|| labels.iter().position(|l| l.as_deref() == Some(name.name.as_str())))?;
+            let n = labels.len();
+            return match self.norm_ty(&self.type_of(base)?).kind {
+                TypeKind::Tuple(ts, _) if ts.len() == n => ts.get(i).cloned(),
+                _ => None,
+            };
         }
         let bt = self.type_of(base)?;
         self.member_type(&bt, &name.name)
