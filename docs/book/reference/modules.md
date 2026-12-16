@@ -184,6 +184,11 @@ are not visible. A name can be qualified by its module, as in Swift: `Geometry.o
 `Geometry.Point`, and `Swift.min(a, b)` for the standard library. Inside a type with a `min`
 member, `Swift.min` reaches the global function.
 
+A library's public nested types are named as in the library: `Canvas.Pixel`, or
+`Graphics.Canvas.Pixel` with the module, and `Box<Int>.Slot` for one inside a generic type. A
+nested type without `public` is internal to the library, and naming it from a client is
+"'Cache' is inaccessible due to 'internal' protection level".
+
 A library's `public` global variables and constants, and the `public static var`s of its public
 types, are shared with its clients: a client reads and writes the library's own variable, with
 the same run-time checks. The interface lists each global with its type (`public var unitCount:

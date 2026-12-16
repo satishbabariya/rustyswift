@@ -99,13 +99,17 @@ impl Callbacks for TswiftCallbacks {
         if units.len() > 1 || lib_only {
             module::check_top_level(&units, lib_only, &mut diags);
         }
-        // nested types become top-level types (#280)
-        diags.extend(nested::hoist(&mut units));
+        // 2. the interfaces of imported tswift libraries (one index over everything, below)
+        let mut externals = module::load_interfaces(sess, base, &units, &mut diags);
+        let libraries: Vec<String> = externals
+            .iter()
+            .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))
+            .collect();
+        // nested types become top-level types (#280), the libraries' too (#295)
+        diags.extend(nested::hoist(&mut units, &mut externals, &libraries));
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
         let file = module::combine(&units);
-        // 2. the interfaces of imported tswift libraries, then one index over everything
-        let externals = module::load_interfaces(sess, base, &file, &mut diags);
         errors |= emit(sess, &rb, &diags);
         if errors {
             return Compilation::Stop;
@@ -125,10 +129,6 @@ impl Callbacks for TswiftCallbacks {
         };
         let mut file = file;
         // `Swift.min`, `Lib.f`: module qualification is dropped (#265)
-        let libraries: Vec<String> = externals
-            .iter()
-            .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))
-            .collect();
         let qualified = file_private::strip_module_qualifiers(&mut file, &libraries, &module::declared_types(&externals));
         // a top-level `var x: T?` without an initializer starts as `nil`, as in Swift (#271)
         for item in &mut file.items {

@@ -1,0 +1,9 @@
+public struct Box<T> {
+    public struct Slot {
+        public var value: T
+        public init(value: T) { self.value = value }
+    }
+    public var slots: [Slot]
+    public init() { slots = [] }
+    public mutating func put(_ v: T) { slots.append(Slot(value: v)) }
+}
