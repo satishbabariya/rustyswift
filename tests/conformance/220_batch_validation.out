@@ -1,0 +1,6 @@
+valid: [1, 2, 3]
+rejected batch: record 11: bad email 'broken'
+rejected batch: record 21: bad age 200
+valid: []
+accepted records: 3
+waitForAll: record 99: bad age -1

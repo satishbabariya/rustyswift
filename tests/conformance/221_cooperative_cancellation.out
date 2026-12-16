@@ -1,0 +1,5 @@
+finished: true primes: 25 steps: 99
+finished: false stopped early: true made progress: true
+sum: 55
+drain cancelled
+child saw group cancellation: [true]

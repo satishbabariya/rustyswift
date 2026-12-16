@@ -406,8 +406,10 @@ pub enum StmtKind {
     Guard { conds: Vec<Condition>, else_block: Block },
     While { label: Option<Ident>, conds: Vec<Condition>, body: Block },
     Repeat { label: Option<Ident>, body: Block, cond: Expr },
-    /// `is_case`: `for case <refutable pattern> in seq` (non-matching elements are skipped)
-    For { label: Option<Ident>, is_case: bool, pattern: Pattern, seq: Expr, where_clause: Option<Expr>, body: Block },
+    /// `is_case`: `for case <refutable pattern> in seq` (non-matching elements are skipped);
+    /// `is_await`: `for await x in s` / `for try await x in s`, with `seq` = `await s` /
+    /// `try await s` (`for x in await f()` iterates an awaited value: `is_await` is false)
+    For { label: Option<Ident>, is_case: bool, is_await: bool, pattern: Pattern, seq: Expr, where_clause: Option<Expr>, body: Block },
     /// `fallthrough` (the last statement of a `switch` case)
     Fallthrough,
     Do { body: Block, catches: Vec<CatchClause> },

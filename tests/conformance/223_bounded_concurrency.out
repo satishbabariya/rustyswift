@@ -1,0 +1,4 @@
+limit 1: 12 results, sum 650, within bound: true, peak > 0: true
+limit 3: 12 results, sum 650, within bound: true, peak > 0: true
+limit 20: 12 results, sum 650, within bound: true, peak > 0: true
+[4, 25, 81]

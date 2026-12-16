@@ -212,19 +212,40 @@ impl<'a> Lcx<'a> {
         let vars = self.param_env(&f.params);
         // a function-typed parameter that a closure inside a returned closure calls
         // (`{ a in { b in f(a, b) } }`) is shared: each inner closure holds a copy (#163)
-        let shared: Vec<(String, usize)> = match &f.body {
+        // so is an `async` one that any closure calls: each task body that calls it
+        // (`group.addTask { await transform(x) }`) holds a copy, and the calls may overlap
+        let shared: Vec<(String, usize, bool)> = match &f.body {
             Some(b) => f
                 .params
                 .iter()
                 .filter(|p| p.escaping && p.mode == ParamMode::Owned)
                 .filter_map(|p| match self.norm_ty(&p.ty).kind {
-                    TypeKind::Function { params, .. } if params.len() <= 6 => Some((p.name.as_ref()?.name.clone(), params.len())),
+                    TypeKind::Function { params, effects, .. } if params.len() <= 6 => Some((p.name.as_ref()?.name.clone(), params.len(), effects.is_async)),
                     _ => None,
                 })
-                .filter(|(n, _)| used_in_nested_closure(b, n))
+                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) } else { used_in_nested_closure(b, n) })
                 .collect(),
             None => vec![],
         };
+        // a shared async parameter is `impl AsyncFn`: the calls of a shared closure may overlap,
+        // so it cannot mutate what it captured (as a `@Sendable` closure cannot)
+        for (n, _, _) in shared.iter().filter(|s| s.2) {
+            for p in params.iter_mut() {
+                if let r::PatKind::Ident(_, id, _) = &p.pat.kind
+                    && id.name.as_str() == n
+                    && let r::TyKind::ImplTrait(_, bounds) = &mut p.ty.kind
+                {
+                    for b in bounds.iter_mut() {
+                        if let r::GenericBound::Trait(poly) = b
+                            && let Some(seg) = poly.trait_ref.path.segments.last_mut()
+                            && seg.ident.name.as_str() == "AsyncFnMut"
+                        {
+                            seg.ident.name = rustc_span::Symbol::intern("AsyncFn");
+                        }
+                    }
+                }
+            }
+        }
         // the shared closure is an `Rc<dyn Fn>`, which owns what it holds: the type parameters
         // are `'static`, as an `@escaping` closure's captures are
         let mut generics = generics;
@@ -297,18 +318,20 @@ impl<'a> Lcx<'a> {
                     .iter()
                     .filter(|p| matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. }))
                     .filter_map(|p| p.name.as_ref().map(|n| n.name.clone()))
-                    .filter(|n| !shared.iter().any(|(s, _)| s == n))
+                    .filter(|n| !shared.iter().any(|(s, _, _)| s == n))
                     .collect(),
                 borrow_params: borrow_param_names(&f.params),
                 box_fn_ret,
                 is_async: f.effects.is_async,
+                shared_async_fns: shared.iter().filter(|s| s.2).map(|s| s.0.clone()).collect(),
                 ..Default::default()
             });
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
-            for (i, (n, arity)) in shared.iter().enumerate() {
+            for (i, (n, arity, is_async)) in shared.iter().enumerate() {
                 let bsp = body.span;
-                let v = self.rb.call_global(&["tswift_rt", &format!("ts_shared_fn{arity}")], thin_vec![self.rb.expr_ident(n, bsp)], bsp);
+                let helper = if *is_async { format!("ts_shared_async_fn{arity}") } else { format!("ts_shared_fn{arity}") };
+                let v = self.rb.call_global(&["tswift_rt", &helper], thin_vec![self.rb.expr_ident(n, bsp)], bsp);
                 body.stmts.insert(i, self.rb.local(self.rb.pat_ident(n, false, bsp), None, Some(v), None, bsp));
             }
             body
@@ -2578,6 +2601,23 @@ fn used_in_nested_closure(b: &Block, name: &str) -> bool {
                         }
                         !found
                     });
+                }
+                !found
+            });
+        }
+        !found
+    });
+    found
+}
+
+/// Whether a closure in `b` (at any depth) uses `name`.
+fn used_in_closure(b: &Block, name: &str) -> bool {
+    let mut found = false;
+    super::class::walk_block(b, &mut |e| {
+        if let ExprKind::Closure(c) = &e.kind {
+            super::class::walk_block(&c.body, &mut |e2| {
+                if matches!(&e2.kind, ExprKind::Ident(id, _) if id.name == name) {
+                    found = true;
                 }
                 !found
             });

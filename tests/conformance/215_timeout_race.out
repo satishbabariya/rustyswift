@@ -1,0 +1,5 @@
+ACME: 400
+GLOBEX: timed out after 1 ms
+INITECH: 700
+slow fetch: timed out after 2 ms
+["slow fetch cancelled"]

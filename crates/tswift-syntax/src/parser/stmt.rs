@@ -227,7 +227,7 @@ impl<'a> Parser<'a> {
             };
             let where_clause = if self.eat_kw(Keyword::Where) { Some(self.parse_expr_nc()) } else { None };
             let body = self.parse_block();
-            StmtKind::For { label, is_case, pattern, seq, where_clause, body }
+            StmtKind::For { label, is_case, is_await: for_await, pattern, seq, where_clause, body }
         };
         Stmt { kind, span: lo.to(self.prev_span) }
     }

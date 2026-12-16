@@ -1657,6 +1657,12 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 - Closures:
   - A closure literal passed where an async function type is expected, such as `Task`, `addTask`, or a parameter of type `() async -> T`, is lowered as an `async move { … }` block when the callee is a runtime entry point (`Task`, `addTask`, `async let`).
   - A user function parameter `() async -> T` is `impl AsyncFnMut() -> T` in parameter position. `AsyncFn*` is stable in the pinned toolchain.
+  - An `@escaping` async parameter that a closure or task body calls (`group.addTask { await transform(x) }`) is shared instead.
+    - Its type is `impl AsyncFn(..) -> T + 'static`. The function body rebinds it as `ts_shared_async_fn<N>(op)`: an `Rc` of the closure, called through a shared `Fn` that returns a boxed future holding its own `Rc`.
+    - Each task body that names it starts with `let op = op.clone();`, the same hoisting as `copy x`.
+    - Because the calls may overlap, the closure is `AsyncFn` and cannot mutate its captures. That matches a `@Sendable` closure. A non-`Sendable` one that mutates is a rustc error ("captured variable in a `Fn` closure").
+  - `copy x` inside any escaping closure is hoisted to `let x = x.clone();` before the closure, as in a task body. This gives the closure its own copy, and the enclosing scope keeps `x`.
+  - A task body that ends with `throw` has no `Ok(())` tail: its value type comes from the context, as with a body that returns a value.
   - A stored async closure (`Rc<dyn Fn() -> Pin<Box<dyn Future<Output = T>>>>`) is deferred (§6).
 
 #### 1.2 Entry points
@@ -1677,6 +1683,14 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 | `try Task.checkCancellation()` | `::tswift_rt::task::check_cancellation()?` (`Result<(), CancellationError>`) |
 | `try await Task.sleep(nanoseconds: n)` / `Task.sleep(for: .milliseconds(n))` | `::tswift_rt::task::sleep_ns(n).await?` |
 | `await Task.yield()` | `::tswift_rt::task::yield_now().await` |
+| `Task<T, Never>` / `Task<T, Error>` (a type annotation) | `::tswift_rt::task::Task<T>` / `Task<Result<T, Box<dyn Error>>>` |
+| `CancellationError()` | `::tswift_rt::task::CancellationError::new()` |
+
+`type_of` knows a task's value type when the body is one expression (`Task { await work() }`)
+or declares it (`Task { () -> Int in … }`). That is how `t.value` gets its type, including the
+labels of a tuple result. `for x in await f()` is an ordinary loop over an awaited value. The
+AST marks a real `for await` with `StmtKind::For::is_await`, because both forms carry an `Await`
+expression as `seq`.
 
 A `Task` body captures by `move`, as every escaping closure in tswift already does
 ("Closures do not share captured variables"). Swift 6 rejects mutating a captured `var` inside

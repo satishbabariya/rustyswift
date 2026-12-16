@@ -211,6 +211,17 @@ impl<'a> Lcx<'a> {
         {
             return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
         }
+        // `Task<T, Never>` / `Task<T, Error>`: the runtime's task handle (`task.rs`)
+        if let [seg] = segs
+            && seg.name.name == "Task"
+            && seg.generic_args.len() == 2
+            && !self.ix.types.contains("Task")
+        {
+            let ok = self.ty(&seg.generic_args[0], TyPos::Other);
+            let never = matches!(&seg.generic_args[1].kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Never");
+            let out = if never { ok } else { self.result_ty(ok, &Effects { is_async: false, throws: Some(None), rethrows: false }, sp) };
+            return self.rb.ty_global_generic(&["tswift_rt", "task", "Task"], thin_vec::thin_vec![out], sp);
+        }
         // `Error` as a type (`Result<Int, Error>`) is the existential `any Error`, as in Swift 5 (#130)
         if let [seg] = segs
             && seg.name.name == "Error"

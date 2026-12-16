@@ -286,6 +286,11 @@ is part of the tswift runtime:
   `MainActor.run { … }` runs its body.
 - Task group results arrive in the order the children finish, which here is the same on every
   run; in Swift it is not, so portable code should not depend on it.
+- An `@escaping` async closure parameter that a task or another closure calls is shared, and
+  its calls may overlap, so it cannot mutate what it captured (Swift allows that for a closure
+  that is not `@Sendable`). Each task that calls it holds its own reference.
+- `copy x` inside an escaping closure (not only a task body) gives the closure its own copy when
+  the closure is created, so `x` stays usable afterwards.
 
 ### Exhaustiveness and other errors come from rustc
 
