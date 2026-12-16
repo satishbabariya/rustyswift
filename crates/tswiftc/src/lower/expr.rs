@@ -363,7 +363,12 @@ impl<'a> Lcx<'a> {
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
             ExprKind::Member(base, name) => self.member(base, name, sp),
-            ExprKind::Call(callee, args) => self.call(callee, args, expected, sp),
+            ExprKind::Call(callee, args) => {
+                self.arg_preludes.push(vec![]);
+                let c = self.call(callee, args, expected, sp);
+                let pre = self.arg_preludes.pop().unwrap_or_default();
+                self.with_arg_prelude(pre, c, sp)
+            }
             ExprKind::Subscript(base, args) => self.subscript_get(base, args, sp),
             ExprKind::ForceUnwrap(inner) => {
                 let i = self.expr(inner);
@@ -2274,6 +2279,7 @@ impl<'a> Lcx<'a> {
                     };
                     out.push(v);
                 }
+                self.hoist_inout_conflicts(&f.params, args, &mut out);
                 return (f.mangled.clone(), out, Some(f.clone()));
             }
         }
@@ -2475,6 +2481,58 @@ impl<'a> Lcx<'a> {
             }
             _ => false,
         }
+    }
+
+    /// `reverse(&a, i + 1, a.count - 1)`: Swift evaluates every argument before the `inout`
+    /// access starts; Rust takes `&mut a` first, so a later argument reading `a` conflicts. Such an
+    /// argument is evaluated first, into a temporary (#213).
+    fn hoist_inout_conflicts(&mut self, params: &[Param], args: &[Arg], out: &mut ThinVec<PExpr>) {
+        let roots: Vec<String> = args.iter().filter_map(|a| match &a.value.kind {
+            ExprKind::InOut(x) => place_root(x),
+            _ => None,
+        }).collect();
+        if roots.is_empty() || out.len() != params.len() || self.arg_preludes.is_empty() {
+            return;
+        }
+        let (params_n, args_n) = (params.len(), args.len());
+        if params_n != args_n {
+            return;
+        }
+        for (i, a) in args.iter().enumerate() {
+            if params[i].mode == ParamMode::Inout || matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::InOut(_)) {
+                continue;
+            }
+            let mut reads = false;
+            super::class::walk_expr(&a.value, &mut |e| {
+                if let ExprKind::Ident(n, _) = &e.kind
+                    && roots.contains(&n.name)
+                {
+                    reads = true;
+                }
+                true
+            });
+            if !reads {
+                continue;
+            }
+            let name = format!("__arg{}_{}", self.arg_preludes.iter().map(|v| v.len()).sum::<usize>(), i);
+            let sp = out[i].span;
+            let v = std::mem::replace(&mut out[i], self.rb.expr_ident(&name, sp));
+            self.arg_preludes.last_mut().unwrap().push((name, v));
+        }
+    }
+
+    /// `match (v0, v1) { (__arg0, __arg1) => call }`: the hoisted arguments are evaluated before
+    /// the call (and live as long as it does, like call arguments).
+    fn with_arg_prelude(&mut self, pre: Vec<(String, PExpr)>, call: PExpr, sp: rustc_span::Span) -> PExpr {
+        if pre.is_empty() {
+            return call;
+        }
+        let (names, vals): (Vec<String>, ThinVec<PExpr>) = pre.into_iter().unzip();
+        let pats: ThinVec<r::Pat> = names.iter().map(|n| *self.rb.pat_ident(n, false, sp)).collect();
+        let pat = self.rb.pat(r::PatKind::Tuple(pats), sp);
+        let scrut = self.rb.tuple(vals, sp);
+        let arm = self.rb.arm(pat, None, call, sp);
+        self.rb.match_(scrut, thin_vec![arm], sp)
     }
 
     fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
@@ -3186,6 +3244,8 @@ impl<'a> Lcx<'a> {
 
     pub fn conditions(&mut self, conds: &[Condition], sp: rustc_span::Span) -> PExpr {
         let mut acc: Option<PExpr> = None;
+        // names bound by earlier conditions of this chain (`if let p = …, let a = p.address`)
+        let mut chain_bound: Vec<String> = vec![];
         for c in conds {
             let e = match c {
                 Condition::Expr(e) => self.expr(e),
@@ -3193,6 +3253,16 @@ impl<'a> Lcx<'a> {
                     let csp = self.sp(*span);
                     let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
                     let init = match init {
+                        // a part of an earlier binding is copied, as Swift's binding is a copy: moving it
+                        // out would leave the earlier binding partly moved for the body (#212)
+                        Some(i) if matches!(i.kind, ExprKind::Member(..) | ExprKind::Subscript(..))
+                            && is_place_like(i)
+                            && place_root(i).is_some_and(|r| chain_bound.contains(&r)) =>
+                        {
+                            let v = self.expr(i);
+                            let vsp = v.span;
+                            self.rb.method(v, "clone", vsp, ThinVec::new(), vsp)
+                        }
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
                             PatternKind::Ident(id) => self.ident_expr(id, &[], self.sp(id.span)),
@@ -3203,6 +3273,7 @@ impl<'a> Lcx<'a> {
                         },
                     };
                     let inner = self.pat_irrefutable(pattern, !*is_let);
+                    chain_bound.extend(bound_idents_mut(pattern, false).into_iter().map(|(id, _)| id.name.clone()));
                     self.unshadow(pattern);
                     self.bind_pattern(pattern, bound_ty.as_ref());
                     let p = self.rb.pat_some(inner, csp);
@@ -4334,5 +4405,14 @@ impl Lcx<'_> {
         }
         let t = self.type_of(e)?;
         self.is_type_named(&t, "Character").then(|| crate::index::named_type("Character"))
+    }
+}
+
+/// The variable an `inout` argument's place starts from: `a`, `a[i]`, `a.x` → `a`.
+fn place_root(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(n, _) => Some(n.name.clone()),
+        ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) => place_root(b),
+        _ => None,
     }
 }
