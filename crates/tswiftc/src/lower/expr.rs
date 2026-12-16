@@ -348,9 +348,21 @@ impl<'a> Lcx<'a> {
                 let v = self.gensym("v");
                 // an inner chain (`a?.b?.c`) leaves through the same label
                 self.chain_tops.push((inner.span.lo, inner.span.hi));
-                let subject = if mutable { self.place(inner, true) } else { self.expr(inner) };
+                let subject = match &inner.kind {
+                    // `d[k]?.x = v`: the entry, borrowed mutably if present (#135)
+                    ExprKind::Subscript(b, args) if mutable && args.len() == 1 && default_arg(args).is_none() && self.key_type(b).is_some() => {
+                        let kt = self.key_type(b);
+                        let k = self.expr_with(&args[0].value, kt.as_ref());
+                        let kr = self.rb.addr_of(false, k, sp);
+                        let m = self.place(b, true);
+                        self.rb.method(m, "get_mut", sp, thin_vec![kr], sp)
+                    }
+                    _ => {
+                        let s = if mutable { self.place(inner, true) } else { self.expr(inner) };
+                        self.rb.addr_of(mutable, s, sp)
+                    }
+                };
                 self.chain_tops.pop();
-                let subject = self.rb.addr_of(mutable, subject, sp);
                 let some = self.rb.pat_some(self.rb.pat_ident(&v, false, sp), sp);
                 let none = self.rb.pat_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
                 let nonev = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
@@ -1123,6 +1135,12 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(inner) => {
                 let i = self.place(inner, mutable);
                 self.rb.paren(i, sp)
+            }
+            // `a?` inside a chain is a reference to the payload: `counter? += 1` assigns through it
+            ExprKind::OptionalChain(_) => {
+                let v = self.expr(e);
+                let d = self.rb.deref(v, sp);
+                self.rb.paren(d, sp)
             }
             // `opt!` of a class reference as a place: borrowed, not moved out of the optional
             ExprKind::ForceUnwrap(inner) if !mutable && self.is_class_recv(e) => {
@@ -3214,7 +3232,7 @@ fn is_place_like(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Ident(..) | ExprKind::SelfValue | ExprKind::Subscript(..) => true,
         ExprKind::Member(b, _) => is_place_like(b),
-        ExprKind::Paren(i) => is_place_like(i),
+        ExprKind::Paren(i) | ExprKind::ForceUnwrap(i) => is_place_like(i),
         _ => false,
     }
 }
