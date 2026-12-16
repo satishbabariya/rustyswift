@@ -269,6 +269,9 @@ pub struct Lcx<'a> {
     /// the byte range of `main.tswift` in a module of several files (its globals are set by
     /// top-level code; the others are lazy)
     pub main_file: Option<(u32, u32)>,
+    /// names written with a module qualifier (`Swift.min`), by span start: never a member of
+    /// `self` (#265)
+    pub qualified: std::collections::HashSet<u32>,
     /// the global cells declared with `let` (assigning them is an error)
     pub global_lets: HashSet<String>,
     /// global cells of an imported library: the library's static (`__tsG_Lib`) (#241)
@@ -337,6 +340,7 @@ impl<'a> Lcx<'a> {
             rebind_elsewhere: None,
             global_cells: HashMap::new(),
             main_file: None,
+            qualified: Default::default(),
             global_lets: HashSet::new(),
             cell_base: HashMap::new(),
             static_cells: HashMap::new(),

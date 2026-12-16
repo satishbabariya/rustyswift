@@ -100,7 +100,7 @@ pub fn mangle(units: &mut [Unit]) {
         if map.is_empty() {
             continue;
         }
-        let mut r = Renamer { map: &map, members: &members, skip: HashSet::new() };
+        let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &HashSet::new(), stripped: HashSet::new() };
         for it in &mut u.file.items {
             r.item(it, false);
         }
@@ -112,6 +112,37 @@ struct Renamer<'a> {
     members: &'a HashMap<String, HashSet<String>>,
     /// names that mean a member of the type being walked (`self.name`)
     skip: HashSet<String>,
+    /// module names whose qualification is dropped (`Swift.min` → `min`, #265)
+    strip: &'a HashSet<String>,
+    /// where a qualification was dropped: the name's span start
+    stripped: HashSet<u32>,
+}
+
+/// Drops module qualification: `Swift.min(a, b)` is `min(a, b)`, `Swift.Int` is `Int`, and
+/// `JSONKit.parse(s)` in a client of the library `JSONKit` is `parse(s)` (#265). A name that the
+/// program declares, or that is in `taken` (the imported libraries' types), is not a qualifier.
+/// `libraries` are the imported tswift libraries.
+pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &HashSet<String>) -> HashSet<u32> {
+    // `Swift` and every imported tswift library (not a Rust crate: `serde_json.Error` stays a
+    // path), unless the program uses the name for something else
+    let mut modules: HashSet<String> = HashSet::from(["Swift".to_string()]);
+    modules.extend(libraries.iter().cloned());
+    for it in &file.items {
+        if let Some(n) = declared(it) {
+            modules.remove(n);
+        }
+    }
+    modules.retain(|m| !taken.contains(m));
+    if modules.is_empty() {
+        return HashSet::new();
+    }
+    let modules = &modules;
+    let (map, members) = (HashMap::new(), HashMap::new());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: modules, stripped: HashSet::new() };
+    for it in &mut file.items {
+        r.item(it, false);
+    }
+    r.stripped
 }
 
 impl Renamer<'_> {
@@ -318,6 +349,13 @@ impl Renamer<'_> {
     }
 
     fn ty(&mut self, t: &mut Type) {
+        if let TypeKind::Path(segs) = &mut t.kind
+            && segs.len() > 1
+            && segs[0].generic_args.is_empty()
+            && self.strip.contains(&segs[0].name.name)
+        {
+            segs.remove(0);
+        }
         match &mut t.kind {
             TypeKind::Path(segs) => self.segments(segs),
             TypeKind::Array(a) | TypeKind::Optional(a) | TypeKind::Suppressed(a) => self.ty(a),
@@ -417,6 +455,14 @@ impl Renamer<'_> {
     }
 
     fn expr(&mut self, e: &mut Expr) {
+        if let ExprKind::Member(b, n) = &e.kind
+            && let ExprKind::Ident(q, g) = &b.kind
+            && g.is_empty()
+            && self.strip.contains(&q.name)
+        {
+            self.stripped.insert(n.span.lo);
+            e.kind = ExprKind::Ident(n.clone(), vec![]);
+        }
         match &mut e.kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)

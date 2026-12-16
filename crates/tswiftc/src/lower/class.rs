@@ -139,14 +139,14 @@ impl<'a> Lcx<'a> {
             // an implicit `count` in a member of the type
             ExprKind::Ident(id, g)
                 if g.is_empty()
-                    && self.implicit_member(&id.name) == Some(crate::index::MemberKind::StaticVar)
+                    && self.implicit_member_of(id) == Some(crate::index::MemberKind::StaticVar)
                     && let Some(field) = self.self_type_name().and_then(|t| self.static_cell(&t, &id.name)) =>
             {
                 let ExprKind::Member(b, n) = self.cell_member(&Ident { name: field, span: id.span }).kind else { unreachable!() };
                 Some((*b, n))
             }
             ExprKind::Member(b, n) if self.type_ref_of(b).is_none() => Some(((**b).clone(), n.clone())),
-            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member(&id.name) == Some(crate::index::MemberKind::Field) => {
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id) == Some(crate::index::MemberKind::Field) => {
                 Some((mk(ExprKind::SelfValue, id.span.shrink_to_lo()), id.clone()))
             }
             _ => None,
@@ -965,7 +965,7 @@ impl<'a> Lcx<'a> {
         walk_block(b, &mut |e| {
             match &e.kind {
                 ExprKind::SelfValue => found = true,
-                ExprKind::Ident(id, _) if self.implicit_member(&id.name).is_some_and(|k| !matches!(k, crate::index::MemberKind::StaticMethod | crate::index::MemberKind::StaticVar)) => {
+                ExprKind::Ident(id, _) if self.implicit_member_of(id).is_some_and(|k| !matches!(k, crate::index::MemberKind::StaticMethod | crate::index::MemberKind::StaticVar)) => {
                     found = true
                 }
                 _ => {}
@@ -1594,7 +1594,7 @@ impl<'a> Lcx<'a> {
             ExprKind::Unary(_, i) | ExprKind::Paren(i) => self.simple_operand(i),
             ExprKind::Ident(id, g) => {
                 g.is_empty()
-                    && self.implicit_member(&id.name).is_none()
+                    && self.implicit_member_of(id).is_none()
                     && self.fns.last().is_some_and(|f| (f.locals.contains(&id.name) || f.deref_names.contains(&id.name)) && !f.init_moved.contains_key(&id.name) && !f.ref_captures.contains_key(&id.name))
             }
             _ => false,

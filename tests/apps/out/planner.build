@@ -1,0 +1,71 @@
+   Compiling GraphKit (/home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/graphkit)
+error[E0277]: `GraphError<Node>` doesn't implement `Debug`
+ --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/graphkit/src/algorithms.tswift:1:13
+  |
+1 | public enum GraphError<Node>: Error {
+  |             ^^^^^^^^^^ unsatisfied protocol requirement
+  |
+help: type `GraphError<Node>` does not conform to protocol `Debug`
+ --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/graphkit/src/algorithms.tswift:1:1
+  |
+1 | public enum GraphError<Node>: Error {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: add `#[derive(Debug)]` to `GraphError<Node>` or manually `some Debug for GraphError<Node>`
+help: consider extending the `where` clause, but there might be an alternative better way to express this requirement
+  |
+1 | public enum GraphError<Node> GraphError<Node>: Debug: Error {
+  |                              +++++++++++++++++++++++
+
+error[E0277]: type `Node` does not conform to protocol `SwiftDescription`
+ --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/graphkit/src/algorithms.tswift:1:1
+  |
+1 | / public enum GraphError<Node>: Error {
+2 | |     case cycle([Node])
+3 | |     case missing(Node)
+4 | | }
+  | |_^ type `Node` does not conform to protocol `SwiftDescription`
+  |
+note: required for `GraphError<Node>` to implement `SwiftDescription`
+ --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/graphkit/src/algorithms.tswift:1:1
+  |
+1 |   public enum GraphError<Node>: Error {
+  |  _^           ^^^^^^^^^^
+2 | |     case cycle([Node])
+3 | |     case missing(Node)
+4 | | }
+  | |_^
+  = help: consider further restricting type parameter `Node` with trait `SwiftDescription`: `SwiftDescription`
+
+error[E0382]: use of moved value: `m`
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/graphkit/src/algorithms.tswift:54:34
+   |
+45 |         for m in successors(n).sorted() {
+   |             - move occurs because `m` has type `Node`, which is not `Copyable`
+46 |             let s = state[m, default: 0]
+   |                           - value moved here
+...
+54 |                 if let c = visit(m, &state, &stack) { return c }
+   |                                  ^ value used here after move
+   |
+help: consider passing a copy if the performance cost is acceptable
+   |
+46 |             let s = state[copy m, default: 0]
+   |                           ++++
+
+error[E0382]: borrow of moved value: `start`
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/graphkit/src/algorithms.tswift:37:35
+   |
+35 |         for start in nodes.sorted() {
+   |             ----- move occurs because `start` has type `Node`, which is not `Copyable`
+36 |             if state[start, default: 0] != 0 { continue }
+   |                      ----- value moved here
+37 |             if let c = visit(copy start, &state, &stack) { return c }
+   |                                   ^^^^^ value borrowed here after move
+   |
+help: consider passing a copy if the performance cost is acceptable
+   |
+36 |             if state[copy start, default: 0] != 0 { continue }
+   |                      ++++
+
+error: aborting due to 4 previous errors
+

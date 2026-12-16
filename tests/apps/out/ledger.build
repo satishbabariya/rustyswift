@@ -1,0 +1,33 @@
+   Compiling ledger (/home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/ledger)
+error[E0308]: mismatched types
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/ledger/src/bank.tswift:92:51
+   |
+92 |         accounts.values.reduce(Money.zero) { $0 + $1.balance }
+   |                                              --   ^^^^^^^^^^ expected `Money`, found `Money`
+   |                                              |
+   |                                              expected because this is `Money`
+   |
+   = note: expected `Money`
+              found `Money`
+
+error[E0382]: use of moved value: `label`
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/ledger/src/bank.tswift:67:38
+   |
+61 |             let label = "\(t.from)->\(t.to) \(t.amount)"
+   |                 -----   -------------------------------- this reinitialization might get skipped
+   |                 |
+   |                 move occurs because `label` has type `String`, which is not `Copyable`
+...
+64 |                 out.append(.done(label))
+   |                                  ----- value moved here
+...
+67 |                 out.append(.rejected(label, error))
+   |                                      ^^^^^ value used here after move
+   |
+help: consider passing a copy if the performance cost is acceptable
+   |
+64 |                 out.append(.done(copy label))
+   |                                  ++++
+
+error: aborting due to 2 previous errors
+

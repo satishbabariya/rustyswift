@@ -166,7 +166,7 @@ impl<'a> Lcx<'a> {
             return false;
         }
         match &e.kind {
-            ExprKind::Ident(id, g) => g.is_empty() && self.implicit_member(&id.name) == Some(crate::index::MemberKind::Field),
+            ExprKind::Ident(id, g) => g.is_empty() && self.implicit_member_of(id) == Some(crate::index::MemberKind::Field),
             ExprKind::Member(b, n) => matches!(b.kind, ExprKind::SelfValue) && self.is_field_access(b, &n.name),
             _ => false,
         }
@@ -975,6 +975,15 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    /// `implicit_member` for a written name: one with a module qualifier (`Swift.min`) is not a
+    /// member (#265)
+    pub fn implicit_member_of(&self, id: &Ident) -> Option<crate::index::MemberKind> {
+        if self.qualified.contains(&id.span.lo) {
+            return None;
+        }
+        self.implicit_member(&id.name)
+    }
+
     pub fn implicit_member(&self, name: &str) -> Option<crate::index::MemberKind> {
         let f = self.fns.last()?;
         if f.locals.contains(name) || f.deref_names.contains(name) {
@@ -1314,7 +1323,7 @@ impl<'a> Lcx<'a> {
             // place (not the copy a class init reads)
             ExprKind::Ident(id, ga)
                 if ga.is_empty()
-                    && self.implicit_member(&id.name).is_some()
+                    && self.implicit_member_of(id).is_some()
                     && self.fns.last().and_then(|f| f.init.as_ref()).is_some_and(|i| i.fields.contains(&id.name)) =>
             {
                 self.rb.expr_ident(&format!("__self_{}", id.name), sp)
@@ -1952,7 +1961,7 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Ident(id, gargs) => {
                 if gargs.is_empty()
-                    && let Some(k) = self.implicit_member(&id.name)
+                    && let Some(k) = self.implicit_member_of(id)
                 {
                     let base = self.implicit_base(k, id.span);
                     let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
@@ -2248,7 +2257,7 @@ impl<'a> Lcx<'a> {
     fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
         let (base, name) = match &l.kind {
             ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
-            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member(&id.name).is_some() => {
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_some() => {
                 (Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }, id.clone())
             }
             _ => return None,
@@ -3998,7 +4007,7 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
                 matches!(cx.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some())
             }
             // a method reached through implicit `self` (`try -eval(3)` in a method, #146)
-            ExprKind::Ident(id, _) if matches!(cx.implicit_member(&id.name), Some(crate::index::MemberKind::Method | crate::index::MemberKind::StaticMethod)) => {
+            ExprKind::Ident(id, _) if matches!(cx.implicit_member_of(id), Some(crate::index::MemberKind::Method | crate::index::MemberKind::StaticMethod)) => {
                 match cx.self_type_name().and_then(|o| cx.method_on(&o, &id.name, args)) {
                     Some(f) => f.throws,
                     None => cx.ix.candidates(&id.name, true).iter().any(|f| f.throws),
@@ -4337,7 +4346,7 @@ impl<'a> Lcx<'a> {
                 g.is_empty()
                     && (self.fns.last().is_some_and(|f| (f.locals.contains(&id.name) || f.deref_names.contains(&id.name)) && !f.fn_params.contains(&id.name))
                         // a stored closure reached through implicit `self` (`staff.filter(filter)`)
-                        || self.implicit_member(&id.name).is_some())
+                        || self.implicit_member_of(id).is_some())
             }
             ExprKind::Member(..) | ExprKind::Subscript(..) => true,
             _ => false,

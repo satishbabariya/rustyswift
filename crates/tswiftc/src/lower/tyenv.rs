@@ -941,7 +941,7 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Ident(id, gargs) => {
                 if gargs.is_empty()
-                    && let Some(k) = self.implicit_member(&id.name)
+                    && let Some(k) = self.implicit_member_of(id)
                 {
                     let owner = named_type(&self.self_type_name()?);
                     return match k {
