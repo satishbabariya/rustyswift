@@ -155,13 +155,22 @@ impl<'a> Lcx<'a> {
                 let pat = if *is_case {
                     // `for case P in seq` → `for __el in seq { let P = __el else { continue }; … }`
                     let el = self.gensym("el");
+                    // a pattern that binds inside an `indirect` payload (`Rc`) matches a borrow
+                    let through_ref = self.binds_inside_rc(pattern, false);
+                    if through_ref {
+                        self.mark_owned_binds(pattern);
+                    }
                     let rp = self.pat_refutable(pattern, None, elem.as_ref());
                     let pg = self.take_pat_guard(sp);
                     self.unshadow(pattern);
                     let cont = self.rb.continue_(Some(&rl), sp);
                     let els = self.rb.block(thin_vec![self.rb.semi(cont)], sp);
                     let refutable = !matches!(rp.kind, r::PatKind::Ident(..));
-                    stmts.push(self.rb.local(rp, None, Some(self.rb.expr_ident(&el, sp)), refutable.then(|| els.clone()), sp));
+                    let mut init = self.rb.expr_ident(&el, sp);
+                    if through_ref {
+                        init = self.rb.addr_of(false, init, sp);
+                    }
+                    stmts.push(self.rb.local(rp, None, Some(init), refutable.then(|| els.clone()), sp));
                     if let Some(g) = pg {
                         let not = self.rb.unary(r::UnOp::Not, g, sp);
                         let e = self.rb.if_(not, els, None, sp);
@@ -546,7 +555,7 @@ impl<'a> Lcx<'a> {
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
                     let st = self.type_of(init);
-                    let init = self.match_subject(init);
+                    let init = self.match_subject_for(init, &[pattern]);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
                     let pg = self.take_pat_guard(csp);
                     let els = self.block(else_block);

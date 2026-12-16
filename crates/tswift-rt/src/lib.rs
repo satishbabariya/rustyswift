@@ -133,7 +133,7 @@ pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, 
 pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
 pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
-pub use unref::{Unref, UnrefCopy, UnrefKeep};
+pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
@@ -175,7 +175,7 @@ pub mod prelude {
     };
     pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
-    pub use crate::unref::{UnrefCopy as _, UnrefKeep as _};
+    pub use crate::unref::{OwnedKeep as _, OwnedRef as _, UnrefCopy as _, UnrefKeep as _};
     pub use crate::slice::SwiftSliceOps as _;
     pub use crate::sequence::{
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,

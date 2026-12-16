@@ -123,9 +123,22 @@ pub struct CaseInfo {
     /// enum's own declaration, where its generic parameters are in scope (#182)
     pub declared_payload_types: Vec<Type>,
     pub indirect: bool,
+    /// per payload: stored behind a pointer (an `indirect` payload that could contain the enum)
+    pub boxed: Vec<bool>,
+    /// the pointer is an `Rc` (shared on copy, so copying the enum is cheap) rather than a `Box`;
+    /// `Box` for an enum that cannot be copied (an `any P` payload)
+    pub rc: bool,
 }
 
 impl CaseInfo {
+    /// Is payload `i` stored behind a pointer?
+    pub fn is_boxed(&self, i: usize) -> bool {
+        self.boxed.get(i).copied().unwrap_or(false)
+    }
+    /// The pointer of boxed payloads: `Rc` or `Box`.
+    pub fn pointer(&self) -> &'static [&'static str] {
+        if self.rc { &["std", "rc", "Rc"] } else { &["std", "boxed", "Box"] }
+    }
     pub fn is_struct_variant(&self) -> bool {
         matches!(&self.payload, Some(ls) if !ls.is_empty() && ls.iter().all(|l| l.is_some()))
     }
@@ -487,7 +500,9 @@ impl Index {
                 self.conforms(&name, &e.inherits);
                 let generics: Vec<String> = e.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 let mut cases = vec![];
+                let rc = indirect_rc(e);
                 for c in &e.cases {
+                    let indirect = c.indirect || item.mods.is_indirect;
                     let info = CaseInfo {
                         enum_name: name.clone(),
                         payload: c.payload.as_ref().map(|ps| ps.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect()),
@@ -497,7 +512,9 @@ impl Index {
                             .map(|ps| ps.iter().map(|p| (!mentions_any(&p.ty, &generics)).then(|| p.ty.clone())).collect())
                             .unwrap_or_default(),
                         declared_payload_types: c.payload.as_ref().map(|ps| ps.iter().map(|p| p.ty.clone()).collect()).unwrap_or_default(),
-                        indirect: c.indirect || item.mods.is_indirect,
+                        indirect,
+                        boxed: c.payload.as_ref().map(|ps| ps.iter().map(|p| indirect && needs_box(&p.ty)).collect()).unwrap_or_default(),
+                        rc,
                     };
                     self.cases_by_name.entry(c.name.name.clone()).or_default().push(name.clone());
                     cases.push((c.name.name.clone(), info));
@@ -745,6 +762,37 @@ pub fn stored_names(p: &Pattern, ty: Option<&Type>) -> Vec<(String, Option<Type>
 }
 
 /// Does `t` mention any of `names`?
+/// Does an `indirect` payload of type `t` need a pointer? Not when the type cannot contain the
+/// enum by value: a scalar, a `String`, or a collection (already on the heap).
+pub fn needs_box(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Array(_) | TypeKind::Dictionary(..) | TypeKind::Any(_) | TypeKind::Function { .. } => false,
+        TypeKind::Optional(i) => needs_box(i),
+        TypeKind::Path(segs) if segs.len() == 1 => !matches!(
+            segs[0].name.name.as_str(),
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Double" | "Float"
+                | "Bool" | "String" | "Character" | "Set" | "Array" | "Dictionary"
+        ),
+        _ => true,
+    }
+}
+
+/// An `indirect` enum's payloads are `Rc`s unless a payload holds an `any P`: such an enum is not
+/// `Clone`, and taking a payload out of a shared `Rc` needs `Clone`.
+fn indirect_rc(e: &EnumDecl) -> bool {
+    fn has_any(t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Any(_) => true,
+            TypeKind::Array(e) | TypeKind::Optional(e) => has_any(e),
+            TypeKind::Dictionary(k, v) => has_any(k) || has_any(v),
+            TypeKind::Tuple(ts, _) => ts.iter().any(has_any),
+            TypeKind::Path(segs) => segs.iter().any(|s| s.generic_args.iter().any(has_any)),
+            _ => false,
+        }
+    }
+    !e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| has_any(&p.ty)))
+}
+
 pub fn mentions_any(t: &Type, names: &[String]) -> bool {
     match &t.kind {
         TypeKind::Path(segs) => segs.iter().any(|s| names.contains(&s.name.name) || s.generic_args.iter().any(|a| mentions_any(a, names))),
