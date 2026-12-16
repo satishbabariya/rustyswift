@@ -163,7 +163,30 @@ let s = Vault.Secret(code: 1)
 'Secret' is inaccessible due to 'private' protection level
 ```
 
-Types declared inside a function body are not supported yet.
+A type can also be declared inside a function, or inside any other block. It is then visible
+only in that block, as in Swift. A local type cannot be declared in a generic function or in a
+member of a generic type, and a local protocol is an error.
+
+```swift
+func median(_ values: [Double]) -> Double? {
+    struct Sorted {
+        let items: [Double]
+        init(_ xs: [Double]) { items = xs.sorted() }
+        var middle: Double? {
+            if items.isEmpty { return nil }
+            let m = items.count / 2
+            return items.count % 2 == 1 ? items[m] : (items[m - 1] + items[m]) / 2
+        }
+    }
+    return Sorted(values).middle
+}
+
+print(median([5, 1, 4, 2]) ?? 0)
+```
+
+```output
+3.0
+```
 
 ## Optional types
 

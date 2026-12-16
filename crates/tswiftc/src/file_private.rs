@@ -107,6 +107,19 @@ pub fn mangle(units: &mut [Unit]) {
     }
 }
 
+/// Rename `map`'s names in `stmts` and `items` (local types hoisted out of a block, #294).
+pub(crate) fn rename_scoped(stmts: &mut [Stmt], items: &mut [Item], map: &HashMap<String, String>) {
+    let members = HashMap::new();
+    let strip = HashSet::new();
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new() };
+    for s in stmts {
+        r.stmt(s);
+    }
+    for it in items {
+        r.item(it, false);
+    }
+}
+
 struct Renamer<'a> {
     map: &'a HashMap<String, String>,
     members: &'a HashMap<String, HashSet<String>>,
