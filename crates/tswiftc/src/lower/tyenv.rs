@@ -349,6 +349,12 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Cast(_, CastKind::As, t) => t.clone(),
             ExprKind::Binary(op, l, r) => return self.binary_type(*op, l, r),
+            ExprKind::Ternary(_, a, b) if matches!(a.kind, ExprKind::Nil) != matches!(b.kind, ExprKind::Nil) => {
+                // `c ? x : nil` is `T?`
+                let other = if matches!(a.kind, ExprKind::Nil) { b } else { a };
+                let t = self.norm_ty(&self.type_of(other)?);
+                if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
+            }
             ExprKind::Ternary(_, a, b) => {
                 let pick = |x: &Expr| if is_literalish(x) { None } else { self.type_of(x) };
                 return pick(a).or_else(|| pick(b)).or_else(|| self.type_of(a));
@@ -610,6 +616,12 @@ impl<'a> Lcx<'a> {
             },
             (TypeKind::Dictionary(_, v), "removeValue" | "updateValue") => mk(TypeKind::Optional(v.clone())),
             (TypeKind::Path(_), "uppercased" | "lowercased") => named_type("String"),
+            // floating-point methods that return their receiver's type
+            (TypeKind::Path(_), "squareRoot" | "rounded" | "truncatingRemainder" | "remainder" | "addingProduct")
+                if matches!(self.numeric_of(&o), Some("f64" | "f32")) =>
+            {
+                o.clone()
+            }
             _ => return None,
         };
         Some(self.norm_ty(&t))
@@ -617,6 +629,11 @@ impl<'a> Lcx<'a> {
 
     fn call_type(&self, callee: &Expr, args: &[Arg]) -> Option<Type> {
         match &callee.kind {
+            // `[Int]()`, `[String: Int]()`, `[Int](seq)`
+            ExprKind::Array(_) | ExprKind::Dictionary(_) => {
+                let t = super::expr::type_of_type_expr(callee)?;
+                (args.len() <= 1 && args.iter().all(|a| a.label.is_none())).then(|| self.norm_ty(&t))
+            }
             ExprKind::Ident(id, gargs) => {
                 if gargs.is_empty()
                     && let Some(k) = self.implicit_member(&id.name)
