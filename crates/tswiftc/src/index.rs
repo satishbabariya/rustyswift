@@ -224,6 +224,9 @@ pub struct SubscriptInfo {
     /// position among the type's subscripts (names the lowered accessors)
     pub index: usize,
     pub kw_span: Span,
+    /// the subscript's own generic parameters (`subscript<T>(…)`): called through its accessor
+    /// methods, not the runtime traits (#235)
+    pub generics: Vec<String>,
 }
 
 impl Index {
@@ -576,7 +579,7 @@ impl Index {
             ItemKind::Subscript(s) => {
                 if let Some(o) = owner {
                     let v = self.subscripts.entry(o.to_string()).or_default();
-                    v.push(SubscriptInfo { params: s.params.clone(), ret: s.ret.clone(), settable: s.setter.is_some(), index: v.len(), kw_span: s.kw_span });
+                    v.push(SubscriptInfo { params: s.params.clone(), ret: s.ret.clone(), settable: s.setter.is_some(), index: v.len(), kw_span: s.kw_span, generics: s.generics.params.iter().map(|p| p.name.name.clone()).collect() });
                 }
             }
             ItemKind::Import(path) if owner.is_none() && path.len() >= 2 => {
@@ -686,8 +689,13 @@ impl Index {
     }
 
     /// Subscripts of `name` taking `argc` indices.
-    pub fn subscript_on(&self, name: &str, argc: usize) -> Option<&SubscriptInfo> {
-        self.subscripts.get(name)?.iter().find(|s| s.params.len() == argc)
+    /// The subscript of `name` taking these index labels (`s[wrap: x]`), else the first one with
+    /// as many indices (whose labels the caller then checks).
+    pub fn subscript_on(&self, name: &str, labels: &[Option<&str>]) -> Option<&SubscriptInfo> {
+        let subs = self.subscripts.get(name)?;
+        subs.iter()
+            .find(|s| s.params.len() == labels.len() && s.params.iter().zip(labels).all(|(p, l)| p.label.as_ref().map(|x| x.name.as_str()) == *l))
+            .or_else(|| subs.iter().find(|s| s.params.len() == labels.len()))
     }
 
     pub fn is_stored_field(&self, name: &str) -> bool {

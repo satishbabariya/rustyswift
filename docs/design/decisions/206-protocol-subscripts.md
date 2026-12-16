@@ -13,7 +13,7 @@ conformer's own subscript impl satisfies it. No forwarding methods are needed.
 - `any P` (`Box<dyn P>`) gets forwarding `SubscriptGet`/`SubscriptSet` impls, so
   `items[0][i]` works on existentials.
 
-**Not covered.** These are existing limits on subscripts in general:
+**Not covered** (since resolved by #235). These were existing limits on subscripts in general:
 - generic subscripts;
 - subscripts declared in classes;
 - multi-index call syntax `t[a, b]`. A tuple index works.

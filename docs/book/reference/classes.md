@@ -461,5 +461,6 @@ body, so a method can call other methods on the same object.
 - No inheritance: every class is `final`.
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- A class cannot declare `mutating` methods, operators, subscripts, or property observers yet.
+- A class cannot declare `mutating` methods, operators, or property observers yet. It can declare
+  subscripts.
 - `is`, `as?` and `as!` work only between class references.

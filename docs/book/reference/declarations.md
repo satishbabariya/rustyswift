@@ -434,6 +434,38 @@ print(g[1, 0], g.cells)
 A subscript getter returns a copy, so a `mutating` method cannot be called through a user-defined
 subscript (`g[0].append(x)`); it works through `Array` and `Dictionary` subscripts.
 
+A subscript can be generic and can label its indices. A class can declare subscripts too:
+
+```swift
+struct Store {
+    var data: [String: Int] = [:]
+    subscript<T>(pair x: T) -> [T] { [copy x, x] }
+    subscript(key k: String) -> Int {
+        get { data[k] ?? 0 }
+        set { data[k] = newValue }
+    }
+}
+var s = Store()
+s[key: "a"] += 2
+print(s[pair: "x"], s[key: "a"])
+
+final class Board {
+    var cells = [0, 0, 0, 0]
+    subscript(r: Int, c: Int) -> Int {
+        get { cells[r * 2 + c] }
+        set { cells[r * 2 + c] = newValue }
+    }
+}
+let b = Board()
+b[1, 1] = 4
+print(b[1, 1], b.cells)
+```
+
+```output
+["x", "x"] 2
+4 [0, 0, 0, 4]
+```
+
 ### `callAsFunction`
 
 A value whose type declares `callAsFunction` methods can be called like a function; `f(x)` is

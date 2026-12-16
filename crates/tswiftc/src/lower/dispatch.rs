@@ -72,7 +72,7 @@ impl Lcx<'_> {
     /// The protocols a value of static type `t` is known to conform to, transitively; `None`
     /// when the member `base` is the type's own (it wins over every extension) or `t` is not a
     /// type that conforms to protocols.
-    fn static_protocols(&self, t: &Type, base: &str) -> Option<Vec<String>> {
+    pub(super) fn static_protocols(&self, t: &Type, base: &str) -> Option<Vec<String>> {
         let t = self.norm_ty(t);
         let heads: Vec<String> = match &t.kind {
             TypeKind::SelfType => self.self_types.last().cloned().into_iter().collect(),

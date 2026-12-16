@@ -1205,13 +1205,19 @@ impl<'a> Lcx<'a> {
             body: Some(body),
         };
         let mut si = m.clone();
-        si.mods = Modifiers { is_mutating: true, ..Default::default() };
+        // an object's setter writes through its cells: `&self` (#235)
+        si.mods = Modifiers { is_mutating: !self.in_class_type(), ..Default::default() };
         let saved = self.observing.replace(prop.name.clone());
         let func = self.func(&si, &f, kind);
         self.observing = saved;
         if let Some(func) = func {
             out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
         }
+    }
+
+    /// Is the type being lowered a class?
+    fn in_class_type(&self) -> bool {
+        self.self_type_name().is_some_and(|n| self.ix.classes.contains_key(&n))
     }
 
     fn subscript_index(&self, s: &SubscriptDecl) -> usize {
@@ -1255,7 +1261,7 @@ impl<'a> Lcx<'a> {
                 body: Some(set.body.clone()),
             };
             let mut si = m.clone();
-            si.mods = Modifiers { is_mutating: true, ..Default::default() };
+            si.mods = Modifiers { is_mutating: !self.in_class_type(), ..Default::default() };
             if let Some(f) = self.func(&si, &f, FnKind::Method) {
                 out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
             }
@@ -1263,12 +1269,16 @@ impl<'a> Lcx<'a> {
     }
 
     /// `impl SubscriptGet<I> for T` (and `SubscriptSet<I, R>`) forwarding to the inherent accessors.
-    fn subscript_impls(&mut self, m: &Item, s: &SubscriptDecl, g: &r::Generics, self_ty: &Box<r::Ty>, out: &mut ThinVec<Box<r::Item>>) {
+    pub(super) fn subscript_impls(&mut self, m: &Item, s: &SubscriptDecl, g: &r::Generics, self_ty: &Box<r::Ty>, out: &mut ThinVec<Box<r::Item>>) {
         let sp = self.sp(m.span);
+        // `subscript<T>(…)`: called through its accessors (the impls could overlap, #235)
         if !s.generics.params.is_empty() {
-            self.err(s.kw_span, "generic subscripts are not supported");
             return;
         }
+        self.subscript_impls_with(s, g, self_ty, out, sp);
+    }
+
+    fn subscript_impls_with(&mut self, s: &SubscriptDecl, g: &r::Generics, self_ty: &Box<r::Ty>, out: &mut ThinVec<Box<r::Item>>, sp: rustc_span::Span) {
         let n = self.subscript_index(s);
         let tys: ThinVec<Box<r::Ty>> = s.params.iter().map(|p| self.ty(&p.ty, TyPos::Other)).collect();
         let idx_ty = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys.clone(), sp) };
@@ -1283,7 +1293,8 @@ impl<'a> Lcx<'a> {
         let ret = self.ty(&s.ret, TyPos::Other);
         // get
         let a = args(self);
-        let call = self.rb.method(self.rb.expr_ident("self", sp), &format!("ts_subscript_get{n}"), sp, a, sp);
+        // (labeled indices are part of the accessor's name: `subscript(key k: String)`)
+        let call = self.rb.method(self.rb.expr_ident("self", sp), &super::expr::subscript_accessor_name(&s.params, n, "get"), sp, a, sp);
         let f = self.rb.fn_(
             self.rb.ident("ts_get", sp),
             self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
@@ -1312,7 +1323,7 @@ impl<'a> Lcx<'a> {
         if s.setter.is_some() {
             let mut a = args(self);
             a.push(self.rb.expr_ident("__v", sp));
-            let call = self.rb.method(self.rb.expr_ident("self", sp), &format!("ts_subscript_set{n}"), sp, a, sp);
+            let call = self.rb.method(self.rb.expr_ident("self", sp), &super::expr::subscript_accessor_name(&s.params, n, "set"), sp, a, sp);
             let f = self.rb.fn_(
                 self.rb.ident("ts_set", sp),
                 self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
@@ -1851,7 +1862,7 @@ impl<'a> Lcx<'a> {
                 // every conformer's own subscript implements (#206)
                 ItemKind::Subscript(s) if s.getter.is_none() && s.setter.is_none() => {
                     if !s.generics.params.is_empty() {
-                        self.err(s.kw_span, "generic subscripts are not supported");
+                        self.err(s.kw_span, "a protocol cannot require a generic subscript yet");
                         continue;
                     }
                     forwardable = false;

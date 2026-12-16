@@ -1209,9 +1209,19 @@ impl<'a> Lcx<'a> {
             }
             out.push(self.rb.impl_(cg, None, self_ty.clone(), a, xsp));
         }
+        // `g[r, c]` on an object: the accessors take `&self` (the fields are cells); the runtime
+        // traits are implemented for the storage and, for assignments through a shared
+        // reference, for `&C` (#235)
         for m in &all_members {
-            if let ItemKind::Subscript(_) = &m.kind {
-                self.err(m.span, "subscripts on classes are not supported yet");
+            if let ItemKind::Subscript(s) = &m.kind {
+                self.subscript_impls(m, s, &g, &self_ty, &mut out);
+                // (`SubscriptGet` already has the runtime's blanket impl for `&S`)
+                if s.setter.is_some() {
+                    let shared = self.rb.ty_ref(false, self_ty.clone(), self.sp(m.span));
+                    let mut both = ThinVec::new();
+                    self.subscript_impls(m, s, &g, &shared, &mut both);
+                    out.extend(both.into_iter().skip(1));
+                }
             }
         }
         // protocol impls (on the storage: `impl P for C`)
