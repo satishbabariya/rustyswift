@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 pub mod stream;
 pub use stream::{
-    AsyncStream, AsyncStreamIterator, AsyncThrowingStream, AsyncThrowingStreamIterator, CheckedContinuation, Continuation, with_checked_continuation,
+    AsyncIteratorProtocol, AsyncSequence, AsyncStream, AsyncStreamIterator, AsyncThrowingStream, AsyncThrowingStreamIterator, CheckedContinuation, Continuation, with_checked_continuation,
     with_checked_throwing_continuation,
 };
 

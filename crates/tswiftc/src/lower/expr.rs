@@ -2885,7 +2885,7 @@ impl<'a> Lcx<'a> {
                 // a closure field over the struct's parameter (`f: (K) -> Int`) is still a stored
                 // closure: the parameters are the explicit arguments (`S<String>`) or inferred (#234)
                 let fn_ctx = match fty.as_ref().map(|t| self.norm_ty(t)) {
-                    Some(ft) if generic && matches!(ft.kind, TypeKind::Function { .. }) => Some(self.generic_field_type(t, info, &ft)),
+                    Some(ft) if generic && matches!(ft.kind, TypeKind::Function { .. }) => Some(self.generic_field_type(t, info, &ft, args)),
                     _ => None,
                 };
                 let v = self.expr_expect(&a.value, if generic { fn_ctx.as_ref() } else { fty.as_ref() });
@@ -4634,18 +4634,60 @@ fn place_root(e: &Expr) -> Option<String> {
 impl Lcx<'_> {
     /// Field type `ft` of generic struct `info` with its parameters replaced by the explicit
     /// arguments of `t` (`S<String>`), or by `_` (#234).
-    fn generic_field_type(&self, t: &TypeRef, info: &crate::index::StructInfo, ft: &Type) -> Type {
+    /// A parameter with no explicit argument is bound from a field typed by it alone
+    /// (`base: Base` with `base: stream`), so `Base.Element` in the closure's type can be named.
+    fn generic_field_type(&self, t: &TypeRef, info: &crate::index::StructInfo, ft: &Type, call_args: &[Arg]) -> Type {
         let args: Vec<Type> = match t {
             TypeRef::Named(_, ga) => ga.clone(),
             _ => vec![],
+        };
+        let bound = |p: &str| {
+            info.fields.iter().find_map(|(fname, fty)| match fty.as_ref().map(|t| &t.kind) {
+                Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == p && segs[0].generic_args.is_empty() => {
+                    let a = call_args.iter().find(|a| a.label.as_ref().is_some_and(|l| &l.name == fname))?;
+                    self.type_of(&a.value).filter(|t| !super::tyenv::mentions(t, &info.generic_params))
+                }
+                _ => None,
+            })
         };
         let map: std::collections::HashMap<String, Type> = info
             .generic_params
             .iter()
             .enumerate()
-            .map(|(i, p)| (p.clone(), args.get(i).cloned().unwrap_or(Type { kind: TypeKind::Infer, span: ft.span })))
+            .map(|(i, p)| (p.clone(), args.get(i).cloned().or_else(|| bound(p)).unwrap_or(Type { kind: TypeKind::Infer, span: ft.span })))
             .collect();
-        super::tyenv::subst(ft, &map, None)
+        let ft = self.resolve_assoc_paths(ft, &map);
+        super::tyenv::subst(&ft, &map, None)
+    }
+
+    /// `P.Element` with `P` bound in `map` to a type whose associated type is known: an
+    /// `AsyncStream<Int>` (`Int`), a type declaring `typealias Element = String`.
+    fn resolve_assoc_paths(&self, t: &Type, map: &std::collections::HashMap<String, Type>) -> Type {
+        let go = |t: &Type| self.resolve_assoc_paths(t, map);
+        let mk = |kind| Type { kind, span: t.span };
+        match &t.kind {
+            TypeKind::Path(segs) if segs.len() == 2 && segs[0].generic_args.is_empty() && let Some(b) = map.get(&segs[0].name.name) => {
+                self.assoc_of(b, &segs[1].name.name).unwrap_or_else(|| t.clone())
+            }
+            TypeKind::Array(e) => mk(TypeKind::Array(Box::new(go(e)))),
+            TypeKind::Optional(e) => mk(TypeKind::Optional(Box::new(go(e)))),
+            TypeKind::Dictionary(k, v) => mk(TypeKind::Dictionary(Box::new(go(k)), Box::new(go(v)))),
+            TypeKind::Tuple(ts, ls) => mk(TypeKind::Tuple(ts.iter().map(go).collect(), ls.clone())),
+            TypeKind::Function { params, effects, ret } => mk(TypeKind::Function { params: params.iter().map(go).collect(), effects: effects.clone(), ret: Box::new(go(ret)) }),
+            _ => t.clone(),
+        }
+    }
+
+    /// The associated type `name` of a concrete type, when tswift knows it.
+    pub fn assoc_of(&self, t: &Type, name: &str) -> Option<Type> {
+        let t = self.norm_ty(t);
+        if let Some((_, _, Some(elem))) = self.stream_part(&t)
+            && name == "Element"
+        {
+            return Some(elem);
+        }
+        let h = crate::index::type_head_name(&t)?;
+        self.ix.member_aliases.get(&h)?.get(name).cloned().filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == name))
     }
 }
 

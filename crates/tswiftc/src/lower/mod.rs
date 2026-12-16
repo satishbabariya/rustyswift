@@ -221,6 +221,9 @@ pub struct Lcx<'a> {
     pub actor_reported: HashSet<(u32, u32)>,
     /// protocols with an `async` requirement (no `any P` yet)
     pub async_protocols: HashSet<String>,
+    /// an `AsyncSequence`/`AsyncIteratorProtocol` constraint was lowered: the file imports
+    /// `AsyncIteratorProtocol` so `it.next()` works on `S.AsyncIterator`
+    pub async_sequence_bound: bool,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -324,6 +327,7 @@ impl<'a> Lcx<'a> {
             actor_free: HashSet::new(),
             actor_reported: HashSet::new(),
             async_protocols: HashSet::new(),
+            async_sequence_bound: false,
             closure_annotate: false,
             generic_call_expected: None,
             printable: HashSet::new(),
@@ -425,6 +429,7 @@ impl<'a> Lcx<'a> {
         let mut prelude = self.rb.use_glob(&["tswift_rt", "prelude"], sp.shrink_to_lo());
         prelude.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
         items.push(prelude);
+        self.async_sequence_bound = false;
 
         (self.actors, self.actor_free) = actor::collect(file);
         self.async_protocols = file
@@ -457,6 +462,21 @@ impl<'a> Lcx<'a> {
         items.append(&mut globals);
         let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_))).collect());
         items.append(&mut items_out);
+        if self.async_sequence_bound {
+            // a method of a bound on an associated type (`S.AsyncIterator`) needs its trait in
+            // scope. Only this trait: `AsyncSequence.makeAsyncIterator(self)` in scope would be
+            // picked over a type's own `&self` method and consume the sequence.
+            let lo = sp.shrink_to_lo();
+            let path = self.rb.global_path(&["tswift_rt", "AsyncIteratorProtocol"], lo);
+            let mut u = self.rb.item(
+                r::ItemKind::Use(r::UseTree { prefix: path, kind: r::UseTreeKind::Simple(Some(self.rb.ident("_", lo))) }),
+                r::AttrVec::new(),
+                false,
+                lo,
+            );
+            u.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, lo));
+            items.insert(1, u);
+        }
 
         let at_main = self.at_main_entry(file, !top_stmts.is_empty() || has_main_fn);
         let has_at_main = at_main.is_some();

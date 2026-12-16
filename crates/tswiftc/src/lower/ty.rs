@@ -158,7 +158,8 @@ impl<'a> Lcx<'a> {
                 for p in ps {
                     if let TypeKind::Path(segs) = &p.kind
                         && let [seg] = segs.as_slice()
-                        && self.async_protocols.contains(&seg.name.name)
+                        && (self.async_protocols.contains(&seg.name.name)
+                            || (matches!(seg.name.name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") && !self.ix.protocols.contains_key(&seg.name.name)))
                     {
                         self.diags.push(
                             tswift_syntax::Diagnostic::error(p.span, format!("a protocol with 'async' requirements cannot be used as 'any {}' yet", seg.name.name))
@@ -322,9 +323,11 @@ impl<'a> Lcx<'a> {
                         out.push(self.rb.trait_bound(path, false));
                     }
                 } else if matches!(name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") && !self.ix.types.contains(name) && !self.ix.protocols.contains_key(name) {
-                    // conformances are checked by shape (`for await` calls the methods); a
-                    // constraint would need runtime traits (docs/DESIGN.md, "Concurrency" §1.6)
-                    self.err(p.span, format!("`{name}` as a generic constraint is not supported yet; take the concrete sequence type (`for await` works over any type with `makeAsyncIterator()`)"));
+                    // the runtime traits (docs/DESIGN.md, "Concurrency" §1.6); conformances get
+                    // forwarding impls (`stream.rs`)
+                    self.async_sequence_bound = true;
+                    let path = self.rb.global_path(&["tswift_rt", name], sp);
+                    out.push(self.rb.trait_bound(path, false));
                 } else if name == "AnyObject" && !self.ix.types.contains(name) {
                     // `T: AnyObject`: a class reference
                     let path = self.rb.global_path(&["tswift_rt", "AnyObject"], sp);
@@ -384,6 +387,35 @@ impl<'a> Lcx<'a> {
         self.rb.generics(params, preds, sp)
     }
 
+    /// `T.X == U` where `X` is an associated type of a protocol `T` is constrained to.
+    fn assoc_same_type(&mut self, a: &Type, b: &Type) -> Option<r::WherePredicate> {
+        let TypeKind::Path(segs) = &a.kind else { return None };
+        let [t, x] = segs.as_slice() else { return None };
+        if !t.generic_args.is_empty() || !x.generic_args.is_empty() {
+            return None;
+        }
+        let protos = self.generic_protocols(&t.name.name);
+        let sp = self.sp(a.span);
+        let x = x.name.name.as_str();
+        let trait_path = protos.iter().find_map(|p| {
+            if let Some(info) = self.ix.protocols.get(p) {
+                return info.assoc_types.contains(x).then(|| self.rb.path(&[p.as_str()], sp));
+            }
+            match (p.as_str(), x) {
+                ("AsyncSequence" | "AsyncIteratorProtocol", "Element") if !self.ix.types.contains(p) => Some(self.rb.global_path(&["tswift_rt", p], sp)),
+                ("Sequence" | "Collection", "Element") => Some(self.rb.global_path(&["tswift_rt", "Sequence"], sp)),
+                _ => None,
+            }
+        })?;
+        let mut trait_path = trait_path;
+        let rhs = self.ty(b, TyPos::Other);
+        let n = trait_path.segments.len();
+        let last = trait_path.segments[n - 1].ident.name.to_ident_string();
+        trait_path.segments[n - 1] = self.rb.segment_with_constraints(&last, sp, ThinVec::new(), vec![(x.to_string(), rhs)]);
+        let ty = self.rb.ty_name(&t.name.name, self.sp(t.name.span));
+        Some(self.rb.where_bound(ty, thin_vec::thin_vec![self.rb.trait_bound(trait_path, false)], sp))
+    }
+
     pub fn requirement(&mut self, req: &Requirement, preds: &mut ThinVec<r::WherePredicate>) {
         match req {
             Requirement::Conforms(t, ps) => {
@@ -392,8 +424,13 @@ impl<'a> Lcx<'a> {
                 let b = self.bounds(ps);
                 preds.push(self.rb.where_bound(ty, b, sp));
             }
-            Requirement::SameType(a, _) => {
-                // `T.Item == X` needs the owning protocol (`T: P<Item = X>`); not inferred in v0.
+            Requirement::SameType(a, b) => {
+                // `S.Element == Int` with `S: AsyncSequence` (or a crate protocol with that
+                // associated type): `S: ::tswift_rt::AsyncSequence<Element = i64>`
+                if let Some(pred) = self.assoc_same_type(a, b) {
+                    preds.push(pred);
+                    return;
+                }
                 self.err(a.span, "same-type requirements (`==`) are not supported yet; constrain the protocol directly");
             }
         }

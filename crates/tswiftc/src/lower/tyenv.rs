@@ -141,6 +141,15 @@ pub(super) fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type
         TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && map.contains_key(&segs[0].name.name) => {
             map[&segs[0].name.name].clone()
         }
+        // `Base.Element` with `Base` replaced: the associated type of the replacement is not
+        // known here, so it is inferred
+        TypeKind::Path(segs)
+            if segs.len() > 1
+                && segs[0].generic_args.is_empty()
+                && map.get(&segs[0].name.name).is_some_and(|r| !matches!(&r.kind, TypeKind::Path(rs) if rs.len() == 1 && rs[0].name.name == segs[0].name.name)) =>
+        {
+            mk(TypeKind::Infer)
+        }
         TypeKind::Path(segs) => mk(TypeKind::Path(
             segs.iter()
                 .map(|s| PathSegment { name: s.name.clone(), generic_args: s.generic_args.iter().map(|a| subst(a, map, self_ty)).collect() })
