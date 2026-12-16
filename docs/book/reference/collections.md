@@ -93,9 +93,19 @@ print(grid)
 [[1, 2, 9], [0, 4]]
 ```
 
-Reading one element and writing another of the same array in one statement (`a[i] = a[j]`,
-`a.swapAt(0, a.count - 1)`) is rejected by the borrow checker today
-([issue #34](https://github.com/satishbabariya/rustyswift/issues/34)); read into a local first.
+Reading the array in the arguments of a statement that changes it works as in Swift: the
+arguments are evaluated first.
+
+```swift
+var a = [1, 2, 3]
+a[0] = a[2]
+a.swapAt(1, a.count - 1)
+print(a)
+```
+
+```output
+[3, 3, 2]
+```
 
 ### Iterating
 

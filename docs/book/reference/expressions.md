@@ -165,8 +165,8 @@ print()
 
 ## Tuples
 
-`(a, b)` builds a tuple. Elements are read by position (`t.0`) or, for a tuple built from a labeled
-literal, by label (`t.name`).
+`(a, b)` builds a tuple. Elements are read by position (`t.0`) or, when the tuple's type has labels,
+by label (`t.name`).
 
 ```swift
 let t = (1, "one")
@@ -181,8 +181,19 @@ print(n + 1, word)
 2 one
 ```
 
-Labels are only known for a local initialized from a labeled literal; a function's labeled tuple
-result is read by position ([issue #33](https://github.com/satishbabariya/rustyswift/issues/33)).
+Labels in a function's result type work too, and a labeled tuple prints its labels:
+
+```swift
+func minMax(_ xs: borrowing [Int]) -> (min: Int, max: Int) {
+    (xs.min()!, xs.max()!)
+}
+let m = minMax([3, 1, 2])
+print(m.min, m.max, m)
+```
+
+```output
+1 3 (min: 1, max: 3)
+```
 
 ## Member access, calls and subscripts
 

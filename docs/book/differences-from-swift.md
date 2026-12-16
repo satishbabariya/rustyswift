@@ -55,8 +55,9 @@ a Swift `~Copyable` type, except that it can always be copied explicitly with `c
 Overlapping access to a variable (changing it while it is borrowed, two `inout` borrows of one
 variable) is a compile-time error. Swift checks some of these statically and the rest at run time.
 
-**Why:** it is the borrow checker. It also means a few patterns Swift accepts need a temporary,
-for example `a[i] = a[j]` ([issue #34](https://github.com/satishbabariya/rustyswift/issues/34)).
+**Why:** it is the borrow checker. Arguments are evaluated before a mutable borrow starts, so
+`a[i] = a[j]` and `a.swapAt(0, a.count - 1)` work; a borrow that is kept in a variable
+(`let view = borrow a`) and used after `a` changes does not.
 
 ### Closures do not share captured variables
 
@@ -179,8 +180,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | passing a stored closure to a function parameter | bug | [#66](https://github.com/satishbabariya/rustyswift/issues/66) |
 | `W<Int>?` (a generic type followed by `?`) | bug (write `Optional<W<Int>>`) | [#67](https://github.com/satishbabariya/rustyswift/issues/67) |
 | top-level constants visible in functions; nested functions capturing locals | planned | [#68](https://github.com/satishbabariya/rustyswift/issues/68) |
-| `a[i] = a[j]`, `a.swapAt(i, a.count - 1)` (reading and writing one array in a statement) | bug | [#34](https://github.com/satishbabariya/rustyswift/issues/34) |
-| tuple labels on function results | planned | [#33](https://github.com/satishbabariya/rustyswift/issues/33) |
 | one-sided ranges outside patterns (`xs[1...]`) | planned | [#38](https://github.com/satishbabariya/rustyswift/issues/38) |
 | returned closures that do not mutate, in a `let` | planned | [#40](https://github.com/satishbabariya/rustyswift/issues/40) |
 | overflow operators `&+`, `&-`, `&*` | planned | [#50](https://github.com/satishbabariya/rustyswift/issues/50) |
