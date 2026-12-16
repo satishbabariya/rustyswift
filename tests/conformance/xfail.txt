@@ -5,5 +5,3 @@
 081_protocol_ext_constraints #120 Collection constraint
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
-092_typed_throws #131 typed throws: catch error is any Error
-127_bank_errors #131 typed throws: catch error is any Error

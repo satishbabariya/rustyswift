@@ -259,6 +259,39 @@ not a number: x
 
 An error that no clause matches goes on to the enclosing `do` or out of the throwing function.
 
+When every `try` in a `do` body calls a function declared `throws(E)` with the same `E`, and the
+body has no `throw` statement, the `do` throws `E`, as in Swift. A catch-all then binds `error` as
+an `E`, so it can be switched over exhaustively:
+
+```swift
+enum BankError: Error {
+    case insufficient(need: Int)
+    case frozen
+}
+
+func withdraw(_ n: Int, from balance: Int) throws(BankError) -> Int {
+    if n > balance { throw .insufficient(need: n - balance) }
+    return balance - n
+}
+
+do {
+    print(try withdraw(3, from: 10))
+    print(try withdraw(15, from: 10))
+} catch {
+    switch error {
+    case .insufficient(let need): print("need \(need) more")
+    case .frozen: print("frozen")
+    }
+}
+```
+
+```output
+7
+need 5 more
+```
+
+A body that also throws other errors, or contains its own `throw`, catches `any Error`.
+
 A `do`/`catch` in which every branch returns can be the last statement of a function:
 
 ```swift
