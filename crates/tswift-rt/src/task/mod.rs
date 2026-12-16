@@ -112,9 +112,18 @@ impl TaskState {
         if self.cancelled.get() {
             child.cancelled.set(true);
         }
-        self.children.borrow_mut().retain(|c| Rc::strong_count(c) > 1);
-        self.children.borrow_mut().push(child);
+        push_child(&mut self.children.borrow_mut(), child);
     }
+}
+
+/// Adds `child` to a list of child tasks, first dropping the finished ones (held by nothing else)
+/// when the list is full. Pruning only when the list would grow keeps adding amortized O(1):
+/// pruning on every add made a group of n children O(n²) (#319).
+fn push_child(children: &mut Vec<Rc<TaskState>>, child: Rc<TaskState>) {
+    if children.len() == children.capacity() {
+        children.retain(|c| Rc::strong_count(c) > 1);
+    }
+    children.push(child);
 }
 
 struct Slot {
@@ -445,7 +454,7 @@ impl<T: 'static> GroupInner<T> {
         if self.cancelled.get() {
             state.cancelled.set(true);
         }
-        self.children.borrow_mut().push(state.clone());
+        push_child(&mut self.children.borrow_mut(), state.clone());
         self.running.set(self.running.get() + 1);
         let group = self.clone();
         let parent = current_task();
@@ -751,6 +760,23 @@ mod tests {
             sleep_ns(5_000_000).await.unwrap();
         });
         assert_eq!(*l.borrow(), ["fast", "tie1", "tie2", "slow"]);
+    }
+
+    #[test]
+    fn finished_children_are_pruned_and_live_ones_still_cancelled() {
+        let parent = TaskState::default();
+        let mut live = vec![];
+        for i in 0..1000 {
+            let c = Rc::new(TaskState::default());
+            parent.add_child(c.clone());
+            if i % 100 == 0 {
+                live.push(c);
+            }
+        }
+        // the finished children (held by nothing else) were dropped along the way
+        assert!(parent.children.borrow().len() < 1000, "{}", parent.children.borrow().len());
+        parent.cancel();
+        assert!(live.iter().all(|c| c.is_cancelled()));
     }
 
     #[test]
