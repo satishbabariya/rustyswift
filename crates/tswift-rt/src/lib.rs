@@ -103,6 +103,7 @@ pub mod slice;
 pub mod shared_fn;
 pub mod string;
 pub mod subscript;
+pub mod task;
 pub mod tuple;
 pub mod unicode;
 pub mod unref;

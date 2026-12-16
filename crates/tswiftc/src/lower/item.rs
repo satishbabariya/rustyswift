@@ -284,6 +284,7 @@ impl<'a> Lcx<'a> {
                     .collect(),
                 borrow_params: borrow_param_names(&f.params),
                 box_fn_ret,
+                is_async: f.effects.is_async,
                 ..Default::default()
             });
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
@@ -1520,6 +1521,7 @@ impl<'a> Lcx<'a> {
             borrow_params: borrow_param_names(&init.params),
             fn_params: self.fn_param_names(&init.params),
             init_value: value_style.then(|| "__self_value".to_string()),
+            is_async: init.effects.is_async,
             ..Default::default()
         });
         let bsp = self.sp(body.span);

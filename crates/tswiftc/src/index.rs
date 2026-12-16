@@ -49,6 +49,8 @@ pub struct FuncInfo {
     pub rethrows: bool,
     /// `throws(E)`: the thrown error type (#131)
     pub throws_ty: Option<Type>,
+    /// `async func`: a call is awaited (`.await`) only when this is set
+    pub is_async: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -276,6 +278,7 @@ impl Index {
             mutating: false,
             rethrows: effects.rethrows,
             throws_ty: effects.throws.clone().flatten().map(|t| *t),
+            is_async: effects.is_async,
         }
     }
 

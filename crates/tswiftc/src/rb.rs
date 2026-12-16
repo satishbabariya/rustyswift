@@ -226,6 +226,11 @@ impl Rb {
             sp,
         )
     }
+    /// `async move { .. }` (or `async { .. }`)
+    pub fn async_block(&self, body: Box<Block>, is_move: bool, sp: Span) -> PExpr {
+        let capture = if is_move { CaptureBy::Value { move_kw: sp } } else { CaptureBy::Ref };
+        self.expr(ExprKind::Gen(capture, body, CoroutineKind::Async, sp), sp)
+    }
     pub fn struct_lit(&self, path: Path, fields: Vec<(Ident, PExpr)>, sp: Span) -> PExpr {
         self.expr(
             ExprKind::Struct(Box::new(StructExpr {

@@ -242,6 +242,20 @@ initializer whose type tswift can work out; otherwise annotate it. A `do` whose 
 are all catch-alls catches a typed error only when every `try` in its body calls a function
 declared `throws(E)` with the same `E`; a `throw` in the body makes it catch `any Error`.
 
+### Async code runs on one thread, in a fixed order
+
+`async` functions, `await`, top-level `await` and `@main` with an `async` `main` work as in Swift.
+The program runs on a single-threaded executor that is part of the tswift runtime:
+
+- Ready tasks run in the order they became ready, and a task gives up the thread only at an
+  `await` that suspends. Every run of a program therefore prints the same output. Swift makes
+  no such promise; code that relies on it is not portable.
+- A `Task.sleep` ends only when no task is ready to run, and sleepers wake in deadline order,
+  ties in the order they started sleeping. A task that never suspends delays every sleeper.
+- When every task is waiting and nothing (no timer, no other task) can wake one, the program
+  traps with `Fatal error: all tasks are suspended; nothing can resume them`. Swift would hang.
+- `Sendable` is accepted and not checked: nothing crosses a thread.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
@@ -262,7 +276,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
-| `async`/`await` | `async func` lowers to a Rust `async fn`; no executor or top-level `await` yet | |
+| `Task`, `async let`, task groups, actors, `@MainActor` isolation | designed in [docs/DESIGN.md](../DESIGN.md), "Concurrency"; `async`/`await`, top-level `await` and `@main` work | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | public global variables of a library (clients cannot use them); `static var` | planned | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
