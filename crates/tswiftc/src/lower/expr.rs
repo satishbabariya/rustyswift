@@ -2906,6 +2906,9 @@ impl<'a> Lcx<'a> {
                 // closure: the parameters are the explicit arguments (`S<String>`) or inferred (#234)
                 let fn_ctx = match fty.as_ref().map(|t| self.norm_ty(t)) {
                     Some(ft) if generic && matches!(ft.kind, TypeKind::Function { .. }) => Some(self.generic_field_type(t, info, &ft, args)),
+                    // `next: Node<T>?` given a `Node(1)`: the value is wrapped as for a
+                    // non-generic optional field
+                    Some(ft) if generic && matches!(ft.kind, TypeKind::Optional(_)) => Some(self.generic_field_type(t, info, &ft, args)),
                     _ => None,
                 };
                 let v = self.expr_expect(&a.value, if generic { fn_ctx.as_ref() } else { fty.as_ref() });
@@ -2921,7 +2924,7 @@ impl<'a> Lcx<'a> {
                 });
                 let sig = info.fields.iter().map(|(f, _)| format!("{f}:")).collect::<String>();
                 self.err_with_note(
-                    args.get(ai).map_or(csp_to_tswift(args, csp), |a| a.span),
+                    args.get(ai).map_or_else(|| args.last().map_or(self.tsp(sp), |a| a.span), |a| a.span),
                     format!("missing argument for `{fname}` in call to `{tname}({sig})`, found {found}"),
                     format!("the memberwise initializer is `{tname}({sig})`"),
                 );
@@ -4225,10 +4228,6 @@ fn default_arg(args: &[Arg]) -> Option<&Expr> {
         [k, d] if k.label.is_none() && d.label.as_ref().is_some_and(|l| l.name == "default") => Some(&d.value),
         _ => None,
     }
-}
-
-fn csp_to_tswift(args: &[Arg], _csp: rustc_span::Span) -> tswift_syntax::Span {
-    args.last().map(|a| a.span).unwrap_or_default()
 }
 
 pub fn bin_op(op: BinOp) -> r::BinOpKind {

@@ -245,6 +245,11 @@ Program shape
 - **Copying is `Clone`:**
   - Every nominal type without function-typed fields derives `Clone`, so `copy x` works.
   - Every generic parameter gets an implicit `Clone` bound. This mirrors Swift's implicit `Copyable`, and it is what lets runtime algorithms hand elements out by value.
+  - It also gets `'static` (#293). A Swift value never borrows, so every Swift type satisfies it.
+    - A class object (`Rc<C<T>>`) and a shared closure already required it.
+    - Before this, a generic struct holding `Node<T>?` failed with E0310, because the class storage declares `T: 'static` and the struct did not.
+    - Removing `'static` from class storage instead broke methods like `func map<U>() -> Ref<U>`. There, the class storage's bound had been the source of `U: 'static`.
+  - An optional `var` field with no initializer defaults to `nil` in the memberwise initializer. Swift gives it that implicit default, so `Queue<Int>()` works with `var head: Node<T>?`.
   - A plain assignment still **moves** (Rust core).
 - **Conditional extensions** (`extension T where …`) become separate `impl` blocks that carry the predicates.
 - **Escaping closures:** a returned function type becomes `impl FnMut(..)`, and the returned closure becomes `move`. Swift's shared capture boxes do not exist, which is deliberate. See "Closures and captures" below.
