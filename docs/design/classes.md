@@ -201,6 +201,10 @@ right (`__a0`, `__a1`, …, `__rhs`, `__v`). This makes `self.value += self.valu
 **Old values die after the access.** `set` and `replace` drop the old value *after* releasing
 the borrow. A `deinit` triggered by overwriting a property may therefore read that property.
 
+Top-level variables that functions use reuse this table unchanged (#220): each is a field of a
+thread-local struct, and `counter` is lowered as the property `__tsG.counter`. See "Global
+variables" in [DESIGN.md](../DESIGN.md#statics-and-top-level-constants).
+
 ### 4.2 Projections without copies (an optimization)
 `get` clones the value. That is O(1) for numbers, `Character`, class references and closures,
 but O(n) for `String`, arrays and dictionaries, where Swift's copy-on-write is O(1). When the

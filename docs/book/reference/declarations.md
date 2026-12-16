@@ -33,48 +33,68 @@ cannot mutate `xs`: it is a `let` constant
 change `let` to `var` to make it mutable
 ```
 
-**Top-level variables are local to `main`.** A top-level `let` or `var` belongs to the program's
-entry point; it is not a global. There is one exception: a function can use a top-level `let`
-whose value is built only from literals, operators, structs' memberwise initializers, enum cases
-and other such `let`s. Such a constant is evaluated where it is used, like a `static let`.
+**Top-level variables are globals.** As in a Swift script, every function, method and closure
+can read and write a top-level `let` or `var`. Each use reads the value at that moment, so a
+function sees what top-level code (or another function) last stored.
 
 ```swift
-let limit = 10
-let names = ["ann", "bob"]
-func check(_ x: Int) -> Bool { x < limit }
-func first() -> String { copy names[0] }
-print(check(3), first(), names.count)
-```
+var calls = 0
+var cache: [Int: Int] = [:]
+let greeting = String(repeating: "hi ", count: 2)
 
-```output
-true ann 2
-```
-
-Other top-level values (a `var`, or a `let` initialized by a function call such as `readLine()`)
-are not visible in functions. Pass them as arguments, or use a `static let` on a type for a shared
-constant.
-
-```swift,fail
-var limit = 10
-func check(_ x: Int) -> Bool { x < limit }
-print(check(3))
-```
-
-```error
-cannot find value `limit` in this scope
-```
-
-```swift
-struct Config {
-    static let limit = 10
+func fib(_ n: Int) -> Int {
+    calls += 1
+    if let v = cache[n] { return v }
+    let v = n < 2 ? n : fib(n - 1) + fib(n - 2)
+    cache[n] = v
+    return v
 }
-func check(_ x: Int) -> Bool { x < Config.limit }
-print(check(3))
+
+print(greeting, fib(20), calls)
+calls = 0
+print(fib(21), calls)
 ```
 
 ```output
-true
+hi hi  6765 39
+10946 3
 ```
+
+The rules follow Swift's `main.swift`:
+
+- A global of `main.tswift` (or of a one-file program) is initialized when its declaration runs,
+  in source order. A function that uses it before that traps with "global variable 'x' used
+  before its declaration ran" (Swift reads zeroed memory there).
+- A global declared in another file of the module, or in a library, is initialized the first
+  time it is used, once.
+- Accesses are checked at run time, as for class properties. A read copies the value out at
+  once, so `counter = counter + bump()` is fine even when `bump()` changes `counter`. A
+  modification (`+=`, a `mutating` call, an `&counter` argument) lasts for the whole operation,
+  and using the global inside it traps:
+
+```swift,trap
+var total = 1
+func addTotal(_ x: inout Int) { x += total }
+addTotal(&total)
+```
+
+```trap
+Simultaneous accesses to total, but modification requires exclusive access
+```
+
+- Globals belong to the main thread. Another thread that uses one traps ("used from a thread
+  other than the main thread"); Swift 6 rejects that at compile time.
+- A global is never destroyed when the program ends, as in Swift: a class object held in one
+  does not run its `deinit` at exit. Assigning a new value destroys the old one at once.
+- A global cannot be consumed (`consume counter` is an error), as in Swift.
+
+A top-level `let` whose value is built only from literals, operators, structs' memberwise
+initializers, enum cases and other such `let`s costs nothing: it is evaluated where it is used,
+like a constant. A top-level variable that no declaration uses stays a local of the program's
+entry point.
+
+Two files of a module cannot declare globals with the same name, `private` ones included. Public
+globals of a library are not visible to its clients yet; export a function instead.
 
 ## Functions
 
@@ -329,7 +349,7 @@ was 10, now 0
 
 `static func` and `static let` are supported. A `static let` can hold any value; one that needs a
 call or an allocation (a `String`, a struct) is initialized lazily, the first time it is read, as in
-Swift. `static var` is rejected, because Rust has no mutable globals without `unsafe`.
+Swift. `static var` is not supported yet; a top-level `var` can hold shared mutable state.
 
 ```swift
 struct Point {

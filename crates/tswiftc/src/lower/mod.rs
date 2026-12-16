@@ -231,6 +231,12 @@ pub struct Lcx<'a> {
     /// `Debug` dump of the places outside the body where the pattern bindings being rebound may
     /// be read (`rebind_in`); `None`: unknown (#202)
     pub rebind_elsewhere: Option<String>,
+    /// top-level variables that declarations use, lowered to fields of the thread-local
+    /// `__tsG` (#220): a `var` or `let` "property" of the globals
+    pub global_cells: HashMap<String, crate::index::ClassProp>,
+    /// the byte range of `main.tswift` in a module of several files (its globals are set by
+    /// top-level code; the others are lazy)
+    pub main_file: Option<(u32, u32)>,
     /// the protocols each generic parameter in scope is constrained to, by
     /// (`generic_names` depth, name) (#198)
     pub generic_bounds: HashMap<(usize, String), Vec<String>>,
@@ -277,6 +283,8 @@ impl<'a> Lcx<'a> {
             depth_guard: Default::default(),
             shadow_exts: HashMap::new(),
             rebind_elsewhere: None,
+            global_cells: HashMap::new(),
+            main_file: None,
             generic_bounds: HashMap::new(),
             clone_protos: HashSet::new(),
             extern_items: Vec::new(),
@@ -446,6 +454,10 @@ impl<'a> Lcx<'a> {
         ));
         // matching inside `indirect` payloads (`Box<T>`) uses deref patterns (#139)
         v.push(self.rb.attr_list(self.sess, "feature", &["deref_patterns"], true, sp));
+        // the globals that functions use live in a thread-local static (#220)
+        if !self.global_cells.is_empty() {
+            v.push(self.rb.attr_list(self.sess, "feature", &["thread_local"], true, sp));
+        }
         v.push(self.rb.attr_list(self.sess, "allow", &["incomplete_features"], true, sp));
         v
     }

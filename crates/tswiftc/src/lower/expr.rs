@@ -649,6 +649,15 @@ impl<'a> Lcx<'a> {
                 self.rb.await_(i, sp)
             }
             ExprKind::Ownership(op, inner) => match op {
+                // a global (#220) is not a local binding: Swift rejects consuming it
+                OwnershipOp::Consume
+                    if let ExprKind::Ident(id, g) = &inner.kind
+                        && g.is_empty()
+                        && self.global_cell(&id.name).is_some() =>
+                {
+                    self.err(inner.span, "'consume' can only be applied to a local binding ('let', 'var', or parameter)");
+                    self.rb.err_expr(sp)
+                }
                 // `consume x` ends `x`'s lifetime: `{ x }` moves out of the place even where
                 // Rust would only read it (`_ = consume x`, `let _ = consume x`, #110)
                 OwnershipOp::Consume if is_place_like(inner) => {
@@ -915,6 +924,7 @@ impl<'a> Lcx<'a> {
                     || self.ix.types.contains(n)
                     || self.ix.funcs_by_base.contains_key(n)
                     || self.globals.contains_key(n)
+                    || self.global_cells.contains_key(n)
                     || self.implicit_member(n).is_some();
                 (is_crate && !shadowed).then(|| vec![id.clone()])
             }
@@ -970,7 +980,9 @@ impl<'a> Lcx<'a> {
                 && !self.ix.types.contains(name)
                 && !self.is_generic_name(name)
                 && !name.starts_with(|c: char| c.is_uppercase())
-                && !SWIFT_FREE_FUNCTIONS.contains(&name);
+                && !SWIFT_FREE_FUNCTIONS.contains(&name)
+                && !self.globals.contains_key(name)
+                && !self.global_cells.contains_key(name);
             return (foreign && unresolved && !f.is_static).then_some(K::Computed);
         };
         match kind {
@@ -1012,6 +1024,11 @@ impl<'a> Lcx<'a> {
             let i = self.rb.expr_ident(name, sp);
             let d = self.rb.deref(i, sp);
             return self.rb.paren(d, sp);
+        }
+        // a global cell (#220): a class-property read of `__tsG.x`
+        if gargs.is_empty() && self.global_cell(name).is_some() {
+            let m = self.cell_member(id);
+            return self.expr(&m);
         }
         if gargs.is_empty() && self.is_global(name) {
             return self.global_use(name, sp);
@@ -1251,6 +1268,11 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(inner) => {
                 let i = self.place(inner, mutable);
                 self.rb.paren(i, sp)
+            }
+            // a global cell (#220): as a class property, `__tsG.x`
+            ExprKind::Ident(id, ga) if ga.is_empty() && self.global_cell(&id.name).is_some() => {
+                let m = self.cell_member(id);
+                self.place(&m, mutable)
             }
             // `value = v` in an init: the implicit `self.value` is the field's local, assigned in
             // place (not the copy a class init reads)
@@ -1871,8 +1893,10 @@ impl<'a> Lcx<'a> {
                 if let Some(t) = self.type_ref_of_ident(id, gargs) {
                     return self.construct(&t, args, callee.span, sp);
                 }
-                if self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name) || f.locals.contains(&id.name)) {
-                    // a function-typed local or parameter
+                if self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name) || f.locals.contains(&id.name))
+                    || (gargs.is_empty() && self.global_cell(&id.name).is_some())
+                {
+                    // a function-typed local, parameter or global variable (#220)
                     let ptys = match self.var_type(&id.name).map(|t| t.kind) {
                         Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
                         _ => vec![Some(infer_ty()); args.len()],

@@ -57,6 +57,20 @@ Hi Ada from Zurich 1
 Hi Linus from Helsinki
 ```
 
+Top-level variables are globals, so functions can use them:
+
+```swift
+var calls = 0
+func record() { calls += 1 }
+record()
+record()
+print(calls)
+```
+
+```output
+2
+```
+
 ### Structs and methods
 
 Structs, stored and computed properties, `mutating` methods, and memberwise initializers are all
@@ -363,8 +377,6 @@ tswift is a research prototype. Some Swift features are missing, and some never 
 The ones you are most likely to hit:
 
 - **Classes** have no inheritance; use protocols and composition. See [Classes](reference/classes.md).
-- **Top-level variables are not globals**: functions see only top-level `let` constants. Pass other
-  values as arguments.
 - **Nested types** (a struct inside a struct) are not supported yet.
 
 [Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.
@@ -402,6 +414,7 @@ same program written in Swift syntax.
 | `|x| x + 1` | `{ x in x + 1 }` or `{ $0 + 1 }` |
 | `println!("{} {}", a, b)` | `print(a, b)` |
 | `format!("x = {x}")` | `"x = \(x)"` |
+| a `thread_local!` `RefCell` checked on each access | a top-level `var` used by functions |
 | `panic!` | `fatalError("…")` |
 
 ### Ownership is Rust's

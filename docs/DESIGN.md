@@ -1023,17 +1023,79 @@ indexed. Anything else (a `String`, an Array, a function call, a user-written `i
 in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. The type is the annotation
 if there is one, otherwise the initializer's `type_of`. `static var` is rejected.
 
-**Top-level `let`s that functions use** (`lower/globals.rs`). A top-level `let name = init` that a
-declaration names without binding the name itself, and that is no type's member, is lowered to
-`fn __g_name() -> T { init }`, and every use, in `main` too, is the call `__g_name()`. Only an
-initializer built from literals, operators, interpolation, arrays, dictionaries, tuples, ranges,
-enum cases, memberwise initializers, numeric conversions and other such `let`s is hoisted, so
-evaluating it at each use is not observable. Uses are found in a `Debug` dump of each
-declaration's AST. A `var` is never hoisted: Rust has no safe mutable globals.
+**Top-level constants that functions use** (`lower/globals.rs`, #68). A top-level `let name =
+init` that a declaration names without binding the name itself, and that is no type's member, is
+lowered to `fn __g_name() -> T { init }`, and every use, in `main` too, is the call
+`__g_name()`. Only an initializer built from literals, operators, interpolation, arrays,
+dictionaries, tuples, ranges, enum cases, memberwise initializers, numeric conversions and other
+such `let`s is hoisted, so evaluating it at each use is not observable. Uses are found in a
+`Debug` dump of each declaration's AST. Assigning such a constant, or a part of it, is the error
+"cannot assign to value: 'x' is a 'let' constant".
+
+**Global variables** (#220, `lower/globals.rs`, `tswift-rt/src/global.rs`). Every other top-level
+`var` or `let` (one simple binding, with an initializer) that a declaration uses is a *global
+cell*, with Swift's `main.swift` semantics. A variable that only top-level code uses stays a local
+of `main` and costs nothing.
+
+- *Representation.* A module's cells are the fields of one struct, in one thread-local static:
+
+  ```rust
+  #[doc(hidden)] pub(crate) struct __TsGlobals { counter: ::tswift_rt::Global<i64>, names: ::tswift_rt::Global<Vec<String>> }
+  #[doc(hidden)] #[thread_local] pub(crate) static __tsG: __TsGlobals =
+      __TsGlobals { counter: ::tswift_rt::Global::new(), names: ::tswift_rt::Global::lazy(__gi_names) };
+  ```
+
+  `#[thread_local]` (`#![feature(thread_local)]`, added to the crate only when there are cells)
+  rather than `thread_local!`: a field access is a TLS offset, with no `LocalKey::with` closure,
+  and a `static` would need `T: Sync` (globals often hold `Rc`). `Global<T>` is a
+  `RefCell<State<T>>` (`Uninit`, `Initializing`, `Init(ManuallyDrop<T>)`) plus an optional
+  initializer function, with the accessors of `Field<T>`: `get`, `set`, `replace`, `read`,
+  `modify`, each taking the variable's name for trap messages.
+- *Lowering.* A use of the name `counter` (not shadowed by a local) is lowered as the member
+  `__tsG.counter`, a marker that `as_member`/`class_prop_of` resolve to a `ClassProp` with an
+  empty class name. The whole class-property lowering of `docs/design/classes.md` section 4.1
+  then applies unchanged: a value read is `get` (a copy), `counter = v` is `set`, `counter += v`,
+  `xs.append(v)`, `xs[i] = v` and `f(&counter)` are one `modify` with the hoisting rule, a
+  non-mutating member is a `read` projection. Calling a function-typed global calls its `get`
+  copy. Top-level code, closures and functions all go through the cell, so a closure never
+  captures a global; it shares it, as in Swift. The type is the annotation or the initializer's
+  `type_of`; otherwise the error is "cannot infer the type of global variable `x`, which
+  functions use" with "add a type annotation".
+- *Initialization.* A global of `main.tswift` (or of a one-file program) in a binary with
+  top-level code is *eager*: its declaration statement lowers to `__tsG.counter.init("counter",
+  v)`. Any use before it traps: "global variable 'counter' used before its declaration ran"
+  (Swift reads zeroed storage; a deviation, a safer one). A global of another file, or of a
+  library, is *lazy*: its initializer becomes `fn __gi_x() -> T`, the declaration statement lowers
+  to `()`, and the first access runs it, once. An initializer that reaches its own global traps
+  ("is used by its own initializer").
+- *Exclusivity.* As for class properties, and as in Swift: a read copies out and releases the
+  flag before the rest of the expression is evaluated, so `counter = counter + bump()`,
+  `print(counter, bump())` and `xs.append(next())` (where the called function changes the
+  global) do not conflict. Only `modify` (compound assignment, a mutating call, an `&global`
+  argument) holds the cell for its duration; an overlapping access traps with "Simultaneous
+  accesses to counter, but modification requires exclusive access. Previous access (…), current
+  access (…)".
+- *Threads.* The first initialization (eager or lazy) records the main thread. Another thread
+  that uses a global finds its own thread-local copy uninitialized and traps: "global variable
+  'x' used from a thread other than the main thread". Swift 6 makes top-level variables
+  `@MainActor` and rejects this at compile time. A lazy global never silently gets a second
+  copy on another thread.
+- *Exit.* The value is in `ManuallyDrop`, so a global is never destroyed at exit (as in Swift,
+  whatever the platform does with thread-local destructors). `set` drops the old value after the
+  access ends, so a `deinit` it runs may use the global.
+- *Errors.* `consume counter` is "'consume' can only be applied to a local binding", as in Swift.
+  Assigning a global `let` is "cannot assign to value: 'x' is a 'let' constant". Two files that
+  declare globals with the same name (`private` included) are an error, since the module has one
+  struct of cells.
+- *Selection* is per module: names are found as for #68, and only globals a declaration names
+  become cells, so programs without such globals are unchanged. Measured on the `tests/run` and
+  conformance programs when this landed: no change in total run time.
 
 **Deviations.** Swift evaluates a static once, lazily; tswift evaluates a non-constant one on
-each access, which is the same for a pure initializer. `static var` and global `var`s used by
-functions are not supported.
+each access, which is the same for a pure initializer. `static var` is not supported. Using a
+global before its declaration ran, or from another thread, traps (see above). A top-level
+variable that no declaration uses is a local of `main` and is destroyed when `main` returns;
+Swift never destroys globals. A library's public globals are not exported to its clients yet.
 
 ## Statements and patterns
 

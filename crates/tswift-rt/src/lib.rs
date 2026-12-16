@@ -90,6 +90,7 @@ pub mod describe;
 pub mod dictionary;
 pub mod errors;
 pub mod functions;
+pub mod global;
 pub mod labeled;
 pub mod numeric;
 pub mod optional;
@@ -131,6 +132,7 @@ pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
+pub use global::Global;
 pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 

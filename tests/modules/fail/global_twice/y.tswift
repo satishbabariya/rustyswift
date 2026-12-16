@@ -1,0 +1,4 @@
+// error-at: y.tswift:3
+// error: global variable `count` is declared twice in this module
+private var count = 2
+func b() -> Int { count }

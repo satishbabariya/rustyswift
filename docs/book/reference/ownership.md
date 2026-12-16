@@ -344,7 +344,7 @@ captured a variable by move, the variable is gone from the enclosing scope. See
 | `let b = a` copies `a` (copy-on-write for arrays, strings, dictionaries) | moves `a`; `copy a` copies |
 | parameters are borrowed; the compiler copies when needed | parameters are owned; write `borrowing` to borrow |
 | `for x in xs` iterates a copy | consumes `xs`; write `for x in borrow xs` |
-| exclusivity is checked at run time for class properties and globals | checked at compile time, except class `var` properties (at run time, as in Swift) |
+| exclusivity is checked at run time for class properties and globals | checked at compile time, except class `var` properties and globals (at run time, as in Swift) |
 | `consume`, `borrowing`, `consuming` are for `~Copyable` types | they apply to every type |
 | implicit copies of structs, strings, arrays | only `Copyable` types are copied implicitly |
 
