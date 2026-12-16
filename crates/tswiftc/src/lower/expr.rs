@@ -306,6 +306,9 @@ impl<'a> Lcx<'a> {
                 if let Some(v) = self.class_self_expr(e.span, sp) {
                     return v;
                 }
+                if let Some(v) = self.fns.last().and_then(|f| f.init_value.clone()) {
+                    return self.rb.expr_ident(&v, sp);
+                }
                 if self.fns.last().is_some_and(|f| f.init.is_some()) {
                     self.err(e.span, "`self` can only be used to assign stored properties inside an `init` (tswift v0)");
                 }
@@ -1700,6 +1703,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if let Some(v) = self.init_delegation(callee, args, sp) {
+            return v;
+        }
         // `f(&obj.p)`: one modify access to the class property for the call (`class.rs`)
         if let Some(v) = self.class_inout_call(callee, args, expected, sp) {
             return v;
@@ -1918,6 +1924,37 @@ impl<'a> Lcx<'a> {
                 self.rb.call(f, a, sp)
             }
         }
+    }
+
+    /// `self.init(…)` in an initializer (#133): `__self_value = Self::init__labels(…)`. A failable
+    /// delegate that fails ends this initializer with `nil`.
+    fn init_delegation(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Member(b, n) = &callee.kind else { return None };
+        if n.name != "init" || !matches!(b.kind, ExprKind::SelfValue) {
+            return None;
+        }
+        let target = self.fns.last().and_then(|f| f.init_value.clone())?;
+        let c = self.construct(&TypeRef::SelfType, args, callee.span, sp);
+        let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+        let mangled = mangle("init", &labels);
+        let failable = self
+            .self_type_name()
+            .and_then(|t| self.ix.inits.get(&t))
+            .is_some_and(|fs| fs.iter().any(|f| f.mangled == mangled && f.failable));
+        let c = if failable {
+            let v = self.gensym("init");
+            let some = self.rb.pat_some(self.rb.pat_ident(&v, false, sp), sp);
+            let none = self.rb.pat_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
+            let nonev = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
+            let throws = self.fns.last().and_then(|f| f.init.as_ref()).is_some_and(|i| i.throws);
+            let nonev = if throws { self.ok(nonev) } else { nonev };
+            let ret = self.rb.expr(r::ExprKind::Ret(Some(nonev)), sp);
+            let arms = thin_vec![self.rb.arm(some, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(none, None, ret, sp)];
+            self.rb.match_(c, arms, sp)
+        } else {
+            c
+        };
+        Some(self.rb.assign(self.rb.expr_ident(&target, sp), c, sp))
     }
 
     /// `s.unicodeScalars.append(c)` → `s.push(c)`; `s.unicodeScalars.append(contentsOf: cs)` →
@@ -2413,6 +2450,17 @@ impl<'a> Lcx<'a> {
                     format!("available: {}", available.join(", ")),
                 );
             }
+            let throws = finfo.is_some_and(|f| f.throws) && self.in_known_try();
+            let mut p = self.type_ref_path(t, csp);
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
+            let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+            return if throws { self.apply_try_inner(c, sp) } else { c };
+        }
+        // an enum with a matching `init` (#133)
+        if self.ix.enums.contains_key(&tname)
+            && self.ix.inits.get(&tname).is_some_and(|fs| fs.iter().any(|f| match_args(&f.params, args).is_some()))
+        {
+            let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(tname.clone()));
             let throws = finfo.is_some_and(|f| f.throws) && self.in_known_try();
             let mut p = self.type_ref_path(t, csp);
             p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));

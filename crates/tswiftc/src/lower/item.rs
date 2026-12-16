@@ -1317,9 +1317,16 @@ impl<'a> Lcx<'a> {
             self.err(init.kw_span, "`init` outside a type");
             return None;
         };
-        let Some(info) = self.ix.structs.get(&self_name).cloned() else {
-            self.err(init.kw_span, "initializers are only supported on structs (enums: use a `static func`)");
-            return None;
+        // an enum's init, or a struct init that delegates (`self.init(…)`, `self = v`), builds
+        // `self` as one value (#133)
+        let value_style = self.ix.enums.contains_key(&self_name) || init.body.as_ref().is_some_and(init_assigns_self);
+        let info = match self.ix.structs.get(&self_name).cloned() {
+            _ if value_style => crate::index::StructInfo::default(),
+            Some(info) => info,
+            None => {
+                self.err(init.kw_span, "initializers are only supported on structs and enums");
+                return None;
+            }
         };
         let name = mangle("init", &param_labels(&init.params));
         self.generic_names.push(init.generics.params.iter().map(|p| p.name.name.clone()).collect());
@@ -1343,10 +1350,17 @@ impl<'a> Lcx<'a> {
             vars: self.param_env(&init.params),
             init: Some(InitCtx { fields: fields.clone(), failable: init.failable, throws }),
             borrow_params: borrow_param_names(&init.params),
+            init_value: value_style.then(|| "__self_value".to_string()),
             ..Default::default()
         });
         let bsp = self.sp(body.span);
         let mut stmts = ThinVec::new();
+        if value_style {
+            // `let mut __self_value: Self;`, assigned by `self.init(…)` / `self = v`
+            let lsp = bsp.shrink_to_lo();
+            let pat = self.rb.pat_ident("__self_value", true, lsp);
+            stmts.push(self.rb.local(pat, Some(self.rb.ty_name("Self", lsp)), None, None, lsp));
+        }
         // declare field locals
         for (fname, fty) in &info.fields {
             let lsp = bsp.shrink_to_lo();
@@ -1373,7 +1387,10 @@ impl<'a> Lcx<'a> {
             .iter()
             .map(|f| (self.rb.ident(f, sp), self.rb.expr_ident(&format!("__self_{f}"), sp)))
             .collect();
-        let mut e = self.rb.struct_lit(self.rb.path(&["Self"], sp), fields, sp);
+        let mut e = match self.fcx().init_value.clone() {
+            Some(v) => self.rb.expr_ident(&v, sp),
+            None => self.rb.struct_lit(self.rb.path(&["Self"], sp), fields, sp),
+        };
         if ctx.failable {
             e = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![e], sp);
         }
@@ -1979,4 +1996,16 @@ fn underivable_ty(t: &Type) -> bool {
 /// The names of the `borrowing` parameters.
 fn borrow_param_names(params: &[Param]) -> std::collections::HashSet<String> {
     params.iter().filter(|p| p.mode == ParamMode::Borrowing).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect()
+}
+
+/// Does an initializer body delegate (`self.init(…)`) or assign `self` as a whole (`self = v`)?
+/// Found in a `Debug` dump of the body, as `globals.rs` finds uses (an initializer's `self`
+/// cannot occur in a nested type).
+fn init_assigns_self(body: &Block) -> bool {
+    let dump = format!("{body:?}");
+    let delegates = dump.match_indices("Member(Expr { kind: SelfValue, span: Span {").any(|(i, _)| {
+        let rest = &dump[i..];
+        rest.find(" } }, Ident { name: ").is_some_and(|j| j < 80 && rest[j..].starts_with(" } }, Ident { name: \"init\""))
+    });
+    delegates || dump.contains("Assign(Assign, Expr { kind: SelfValue")
 }

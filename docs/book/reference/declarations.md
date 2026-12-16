@@ -259,6 +259,28 @@ print(Even(4)!.value, Even(3) == nil)
 4 true
 ```
 
+An initializer can delegate to another with `self.init(...)`, or assign the whole value with
+`self = ...`. Enums can declare initializers too; they must assign `self`:
+
+```swift
+struct Temp {
+    var celsius: Int
+    init(celsius: Int) { self.celsius = celsius }
+    init(fahrenheit: Int) { self.init(celsius: (fahrenheit - 32) * 5 / 9) }
+}
+
+enum Light {
+    case on, off
+    init(_ flag: Bool) { self = flag ? .on : .off }
+}
+
+print(Temp(fahrenheit: 212).celsius, Light(true))
+```
+
+```output
+100 on
+```
+
 ### Computed properties, setters and observers
 
 A computed property has a getter and an optional setter. A stored property can have `willSet`
