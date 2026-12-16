@@ -909,7 +909,27 @@ impl<'a> Lcx<'a> {
         }
         for (x_item, xd) in conditional {
             let xsp = self.sp(x_item.span);
-            let cg = self.generics(generics, xd.where_clause.iter().collect());
+            // `extension Box where T == String` (or `Box<String>`, #304): the members are for that
+            // instantiation only, `impl Box<String>`; `same_type.rs` already put `String` in them
+            let names: Vec<String> = generics.params.iter().map(|p| p.name.name.clone()).collect();
+            let (subst, rest) = crate::same_type::ext_substitution(&names, &xd.where_clause);
+            let (cg, self_ty) = if subst.is_empty() {
+                (self.generics(generics, xd.where_clause.iter().collect()), self_ty.clone())
+            } else {
+                let kept = Generics { params: generics.params.iter().filter(|p| !subst.contains_key(&p.name.name)).cloned().collect(), where_clause: vec![], span: generics.span };
+                let cg = self.generics(&kept, rest.iter().collect());
+                let nsp = self.sp(name.span);
+                let args: ThinVec<_> = generics
+                    .params
+                    .iter()
+                    .map(|p| match subst.get(&p.name.name) {
+                        Some(t) => self.ty(t, TyPos::Other),
+                        None => self.rb.ty_name(&p.name.name, self.sp(p.name.span)),
+                    })
+                    .collect();
+                let seg = self.rb.segment(&name.name, nsp, Some(args));
+                (cg, self.rb.ty_path(self.rb.path_from_segments(thin_vec![seg], nsp)))
+            };
             let mut routed: HashMap<String, Vec<&Item>> = HashMap::new();
             let mut inherent = ThinVec::new();
             for m in &xd.members {
@@ -2212,26 +2232,44 @@ impl<'a> Lcx<'a> {
             (TypeKind::Path(segs), "Optional") if segs[0].generic_args.is_empty() => &["Wrapped"],
             _ => &[],
         };
-        let gen_params: Vec<GenericParam> = implicit
+        // `extension Array where Element == Int` (#304): `Element` is fixed, so the extension
+        // trait is implemented for `Vec<i64>` only (`same_type.rs` put `Int` in the members)
+        let names: Vec<String> = implicit.iter().map(|s| s.to_string()).collect();
+        let (subst, rest) = crate::same_type::ext_substitution(&names, &x.where_clause);
+        let free: Vec<&str> = implicit.iter().copied().filter(|n| !subst.contains_key(*n)).collect();
+        // a Dictionary's keys and a Set's elements are `Hashable`, as Swift declares them
+        let hashed = matches!((head.as_str(), free.first()), ("Dictionary", Some(&"Key")) | ("Set", Some(&"Element")));
+        let gen_params: Vec<GenericParam> = free
             .iter()
-            .map(|n| GenericParam { name: Ident { name: n.to_string(), span: x.ty.span }, bounds: vec![] })
+            .enumerate()
+            .map(|(i, n)| GenericParam {
+                name: Ident { name: n.to_string(), span: x.ty.span },
+                bounds: if hashed && i == 0 {
+                    vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Hashable".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span }]
+                } else {
+                    vec![]
+                },
+            })
             .collect();
-        let gens = Generics { params: gen_params, where_clause: x.where_clause.clone(), span: x.ty.span };
-        self.push_generic_names(implicit.iter().map(|s| s.to_string()).collect());
+        let gens = Generics { params: gen_params, where_clause: if subst.is_empty() { x.where_clause.clone() } else { rest }, span: x.ty.span };
+        self.push_generic_names(free.iter().map(|s| s.to_string()).collect());
         let self_ty = match (&x_ty.kind, implicit.is_empty()) {
             (TypeKind::Path(segs), false) => {
                 let mut segs = segs.clone();
                 segs[0].generic_args = implicit
                     .iter()
-                    .map(|n| Type {
-                        kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: x.ty.span }, generic_args: vec![] }]),
-                        span: x.ty.span,
+                    .map(|n| {
+                        subst.get(*n).cloned().unwrap_or_else(|| Type {
+                            kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: x.ty.span }, generic_args: vec![] }]),
+                            span: x.ty.span,
+                        })
                     })
                     .collect();
                 self.ty(&Type { kind: TypeKind::Path(segs), span: x.ty.span }, TyPos::Other)
             }
             _ => self.ty(x_ty, TyPos::Other),
         };
+        let implicit: &[&str] = &free;
         self.self_types.push(head.clone());
         let impl_generics = self.generics(&gens, vec![]);
 
@@ -2294,7 +2332,8 @@ impl<'a> Lcx<'a> {
             let seg = self.rb.segment(&tname, sp, Some(targs));
             let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
             out.push(self.rb.impl_(impl_generics, Some(tpath), self_ty, impls, sp));
-            if seq_ext && let Some(i) = self.string_seq_ext(&tname, &sig_fns, sp) {
+            // a `Sequence` extension for one element type is not one for Strings (#304)
+            if seq_ext && subst.is_empty() && let Some(i) = self.string_seq_ext(&tname, &sig_fns, sp) {
                 out.push(i);
             }
         }

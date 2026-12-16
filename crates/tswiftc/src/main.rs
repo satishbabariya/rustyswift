@@ -120,9 +120,9 @@ impl Callbacks for TswiftCallbacks {
                 }
             }
         }
-        // `where T == U`: one parameter replaces the other (#296)
-        same_type::rewrite(&mut units);
-        same_type::rewrite(&mut externals);
+        // `where T == U`: one parameter replaces the other (#296); `extension Array where Element ==
+        // Int` uses `Int` for `Element` (#304)
+        same_type::rewrite(&mut units, &mut externals);
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
         let file = module::combine(&units);

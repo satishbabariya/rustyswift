@@ -396,11 +396,30 @@ impl<'a> Lcx<'a> {
     /// `T.X == U` where `X` is an associated type of a protocol `T` is constrained to.
     fn assoc_same_type(&mut self, a: &Type, b: &Type) -> Option<r::WherePredicate> {
         let TypeKind::Path(segs) = &a.kind else { return None };
-        let [t, x] = segs.as_slice() else { return None };
+        // `extension Container where Item == Int`: a bare associated type is `Self.Item` (#304)
+        let self_seg;
+        let (t, x) = match segs.as_slice() {
+            [t, x] => (t, x),
+            [x] if let Some(owner) = self.self_type_name()
+                && self.ix.protocols.contains_key(&owner)
+                && self.ix.owners_for(&owner).iter().any(|p| self.ix.protocols.get(p).is_some_and(|i| i.assoc_types.contains(&x.name.name))) =>
+            {
+                self_seg = PathSegment { name: Ident { name: "Self".into(), span: x.name.span }, generic_args: vec![] };
+                (&self_seg, x)
+            }
+            _ => return None,
+        };
         if !t.generic_args.is_empty() || !x.generic_args.is_empty() {
             return None;
         }
-        let protos = self.generic_protocols(&t.name.name);
+        let protos = if t.name.name == "Self"
+            && let Some(owner) = self.self_type_name()
+            && self.ix.protocols.contains_key(&owner)
+        {
+            self.ix.owners_for(&owner)
+        } else {
+            self.generic_protocols(&t.name.name)
+        };
         let sp = self.sp(a.span);
         let x = x.name.name.as_str();
         let trait_path = protos.iter().find_map(|p| {
@@ -442,7 +461,7 @@ impl<'a> Lcx<'a> {
                 // a function's own parameters were replaced before lowering (`same_type.rs`)
                 self.err(
                     a.span,
-                    "this same-type requirement is not supported yet: write it on a function's own generic parameter (`where T == U`) or on an associated type (`where S.Element == T`)",
+                    "this same-type requirement is not supported yet: write it on a generic parameter (`where T == U`, `extension Array where Element == Int`) or on an associated type (`where S.Element == T`)",
                 );
             }
         }

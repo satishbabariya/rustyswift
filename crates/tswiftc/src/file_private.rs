@@ -100,7 +100,7 @@ pub fn mangle(units: &mut [Unit]) {
         if map.is_empty() {
             continue;
         }
-        let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &HashSet::new(), stripped: HashSet::new() };
+        let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &HashSet::new(), stripped: HashSet::new(), types: None };
         for it in &mut u.file.items {
             r.item(it, false);
         }
@@ -111,7 +111,7 @@ pub fn mangle(units: &mut [Unit]) {
 pub(crate) fn rename_scoped(stmts: &mut [Stmt], items: &mut [Item], map: &HashMap<String, String>) {
     let members = HashMap::new();
     let strip = HashSet::new();
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new() };
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None };
     for s in stmts {
         r.stmt(s);
     }
@@ -129,6 +129,8 @@ struct Renamer<'a> {
     strip: &'a HashSet<String>,
     /// where a qualification was dropped: the name's span start
     stripped: HashSet<u32>,
+    /// type names replaced by a whole type (`Element` → `[Int]`, #304)
+    types: Option<&'a HashMap<String, Type>>,
 }
 
 /// Drops module qualification: `Swift.min(a, b)` is `min(a, b)`, `Swift.Int` is `Int`, and
@@ -151,7 +153,7 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
     }
     let modules = &modules;
     let (map, members) = (HashMap::new(), HashMap::new());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: modules, stripped: HashSet::new() };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: modules, stripped: HashSet::new(), types: None };
     for it in &mut file.items {
         r.item(it, false);
     }
@@ -162,8 +164,20 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
 /// (`same_type.rs`, #296).
 pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
     let (members, strip) = (HashMap::new(), HashSet::new());
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new() };
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None };
     r.item(it, true);
+}
+
+/// Replace the type names in `types` by their types, and rename identifiers by `map` (the
+/// replacements that are simple names, for expressions such as `Element.self`), throughout
+/// some items and requirements (`same_type.rs`, #304).
+pub fn substitute_in(items: &mut [Item], reqs: &mut [Requirement], map: &HashMap<String, String>, types: &HashMap<String, Type>) {
+    let (members, strip) = (HashMap::new(), HashSet::new());
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: Some(types) };
+    for it in items {
+        r.item(it, true);
+    }
+    r.requirements(reqs);
 }
 
 impl Renamer<'_> {
@@ -370,6 +384,15 @@ impl Renamer<'_> {
     }
 
     fn ty(&mut self, t: &mut Type) {
+        if let Some(types) = self.types
+            && let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && seg.generic_args.is_empty()
+            && let Some(to) = types.get(&seg.name.name)
+        {
+            *t = to.clone();
+            return;
+        }
         if let TypeKind::Path(segs) = &mut t.kind
             && segs.len() > 1
             && segs[0].generic_args.is_empty()

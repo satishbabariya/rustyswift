@@ -216,9 +216,10 @@ A same-type constraint on an associated type works (`where S.Element == Int`,
 `where C.Item == String`), also between two associated types or written the other way round
 (`where A.Element == B.Element`, `where T == S.Element`). On a function's own type parameter,
 `where T == U` and `where T == Int` make the two the same type, so one is enough: the function
-is compiled as if it had only `T`, and `U` means `T`. Same-type constraints on the type
-parameters of a type or an extension (`extension Pair where First == Second`,
-`extension Box where T == String`) are not supported yet.
+is compiled as if it had only `T`, and `U` means `T`. Extensions can be constrained the same
+way (see [Generic types](#generic-types)). A member's own `where` on its type's parameters
+(`func both() -> [First] where First == Second` inside `Pair`) is not supported yet. Put the
+member in a constrained extension instead.
 
 ```swift
 func sum<S: Sequence>(_ s: S) -> Int where S.Element == Int {
@@ -311,6 +312,42 @@ types that satisfy them. A conditional conformance to `Equatable` or `Hashable` 
 `extension Pair: Equatable where A: Equatable, B: Equatable {}`, becomes a derive, which Rust
 already makes conditional on the type parameters. Other conditional conformances are not
 supported yet.
+
+A same-type constraint fixes a type parameter: `extension Box where T == String` (or
+`extension Box<String>`) adds members to `Box<String>` only, and inside the extension `T` is
+`String`. Two parameters can be made equal (`extension Pair where First == Second`). A
+protocol extension can fix an associated type (`extension Container where Item == Int`). A
+conformance declared on such an extension (`extension Box: Summable where T == [Int]`) is
+implemented for that type only.
+
+```swift
+struct Box<T> {
+    var value: T
+}
+
+extension Box where T == String {
+    func shout() -> String { value.uppercased() + "!" }
+}
+
+extension Box<Int> {
+    func twice() -> Int { value * 2 }
+}
+
+struct Pair<First, Second> {
+    var first: First
+    var second: Second
+}
+
+extension Pair where First == Second {
+    func both() -> [First] { [copy first, copy second] }
+}
+
+print(Box(value: "hi").shout(), Box(value: 21).twice(), Pair(first: 1, second: 2).both())
+```
+
+```output
+HI! 42 [1, 2]
+```
 
 ## Associated types
 
@@ -575,4 +612,35 @@ print([1, 2, 5].isAscending(), [3, 1].isAscending(), "abc".isAscending())
 
 ```output
 true false true
+```
+
+The built-in types can be extended for one element type, as in Swift. The members exist for that
+type only, `[Int]` here and not `[String]`, and two such extensions may declare members with
+the same name. `extension [Double]` is the same as
+`extension Array where Element == Double`. An `extension Sequence where Element == Int` adds its
+members to `[Int]`, not to Strings:
+
+```swift
+extension Array where Element == Int {
+    func total() -> Int { reduce(0, +) }
+    func describe() -> String { "\(count) numbers" }
+}
+
+extension Array where Element == String {
+    func describe() -> String { "\(count) words" }
+}
+
+extension [Double] {
+    func mean() -> Double { isEmpty ? 0 : reduce(0, +) / Double(count) }
+}
+
+extension Dictionary where Value == Int {
+    func sumValues() -> Int { values.reduce(0, +) }
+}
+
+print([1, 2, 3].total(), [1, 2].describe(), ["a"].describe(), [1.0, 3.0].mean(), ["a": 1, "b": 2].sumValues())
+```
+
+```output
+6 2 numbers 1 words 2.0 3
 ```
