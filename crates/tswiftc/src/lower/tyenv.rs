@@ -678,6 +678,59 @@ impl<'a> Lcx<'a> {
         Some(self.norm_ty(&t))
     }
 
+    /// The return type of a call of a generic method (`r.map { "v\($0)" }` → `Ref<String>`), with
+    /// the receiver's type arguments substituted and the method's type parameters bound from the
+    /// arguments, including a closure argument's result (#117).
+    fn generic_method_ret(&self, f: &FuncInfo, owner: &Type, args: &[Arg]) -> Option<Type> {
+        let r = f.ret.as_ref()?;
+        let mut owner_map: HashMap<String, Type> = match &owner.kind {
+            TypeKind::Path(segs) if segs.len() == 1 => self
+                .ix
+                .structs
+                .get(&segs[0].name.name)
+                .map(|i| i.generic_params.iter().cloned().zip(segs[0].generic_args.iter().cloned()).collect())
+                .unwrap_or_default(),
+            _ => HashMap::new(),
+        };
+        let mapping = match_args(&f.params, args)?;
+        let mut map: HashMap<String, Type> = HashMap::new();
+        for (p, m) in f.params.iter().zip(mapping) {
+            let super::expr::ArgMap::Arg(i) = m else { continue };
+            let pt = self.norm_ty(&subst(&p.ty, &owner_map, Some(owner)));
+            let at = match (&args[i].value.kind, &pt.kind) {
+                (ExprKind::Closure(c), TypeKind::Function { params, effects, ret: _ }) => {
+                    if params.iter().any(|t| mentions(t, &f.generics)) {
+                        continue;
+                    }
+                    let Some(rt) = self.closure_result_type(c, params) else { continue };
+                    mk(TypeKind::Function { params: params.clone(), effects: effects.clone(), ret: Box::new(rt) })
+                }
+                (ExprKind::Closure(_), _) => continue,
+                _ => match self.type_of(&args[i].value) {
+                    Some(t) => self.norm_ty(&t),
+                    None => continue,
+                },
+            };
+            for g in &f.generics {
+                if !map.contains_key(g)
+                    && let Some(t) = super::item::bind_assoc(&pt, &at, g)
+                    && !mentions(&t, &f.generics)
+                {
+                    map.insert(g.clone(), t);
+                }
+            }
+        }
+        if f.generics.iter().any(|g| !map.contains_key(g) && mentions(r, std::slice::from_ref(g))) {
+            return None;
+        }
+        owner_map.extend(map);
+        let t = subst(r, &owner_map, Some(owner));
+        if matches!(t.kind, TypeKind::SelfType) {
+            return None;
+        }
+        Some(self.norm_ty(&t))
+    }
+
     /// The return type of a call of a generic function, with its type parameters bound from the
     /// arguments' types (`minMax([3, 1])` → `(min: Int, max: Int)?`), when every one is bound.
     fn generic_ret_of(&self, f: &FuncInfo, args: &[Arg]) -> Option<Type> {
@@ -757,7 +810,7 @@ impl<'a> Lcx<'a> {
             Recv::Unknown => return None,
         };
         if let Some(f) = self.method_on(&owner_name, name, args) {
-            return self.ret_of(&f, Some(&o));
+            return self.ret_of(&f, Some(&o)).or_else(|| self.generic_method_ret(&f, &o, args));
         }
         // an `OptionSet`'s set algebra (#153)
         if self.option_set_type(Some(&o)).is_some() {
