@@ -362,6 +362,10 @@ impl<'a> Lcx<'a> {
             return self.rb.err_expr(sp);
         }
         self.check_actor_access(e);
+        // `super.m(…)`, `super.p` (`hier.rs`)
+        if let Some(v) = self.super_member(e, expected) {
+            return v;
+        }
         let unboxed = std::mem::take(&mut self.unboxed_fn);
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
@@ -499,6 +503,10 @@ impl<'a> Lcx<'a> {
                 } else {
                     v
                 }
+            }
+            ExprKind::Super => {
+                self.err(e.span, "'super' cannot be used as a value; use 'super.member'");
+                self.rb.err_expr(sp)
             }
             ExprKind::SelfType => self.rb.expr_ident("Self", sp),
             ExprKind::Dollar(n, _) => {
@@ -799,7 +807,9 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 }
                 .filter(|o| self.numeric_of(o).is_some());
-                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(expected);
+                // `c ? Dog() : Cat()`: both branches upcast to the common superclass
+                let join_ty = if expected.is_none() { self.class_join_of(&[t, f]).map(|j| crate::index::named_type(&j)) } else { None };
+                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(join_ty.as_ref()).or(expected);
                 let c = self.expr(c);
                 let t = self.expr_with(t, expected);
                 let f = self.expr_with(f, expected);
@@ -898,6 +908,9 @@ impl<'a> Lcx<'a> {
                 };
                 // without context, an array literal's elements share one type: `[1, x]` with
                 // `x: UInt8` is `[UInt8]`, `[1, 2.5]` is `[Double]`
+                if et.is_none() && !self.check_class_join(elems, e.span) {
+                    return self.rb.err_expr(sp);
+                }
                 let inferred = if et.is_none() { self.type_of(e) } else { None };
                 let et = match (et, inferred.as_ref().map(|t| &t.kind)) {
                     (None, Some(TypeKind::Array(t))) => Some(&**t),
@@ -3296,6 +3309,12 @@ impl<'a> Lcx<'a> {
             },
             ParamMode::Borrowing => match &a.value.kind {
                 ExprKind::Ownership(OwnershipOp::Borrow, _) => self.expr(&a.value),
+                // `borrowing Animal` is `&dyn Animal__Class`: `&*x` coerces from any subclass
+                _ if self.class_of_type(&p.ty).is_some_and(|c| self.is_dispatch_class(&c)) => {
+                    let v = self.place(&a.value, false);
+                    let d = self.rb.deref(v, sp);
+                    self.rb.addr_of(false, d, sp)
+                }
                 _ => {
                     let v = self.place(&a.value, false);
                     self.rb.addr_of(false, v, sp)

@@ -15,6 +15,7 @@ mod element_ref;
 mod expr;
 mod foundation;
 mod globals;
+mod hier;
 pub use globals::type_source;
 mod infer;
 mod item;
@@ -112,6 +113,9 @@ pub struct FnCtx {
     pub class_self: Option<ClassSelf>,
     /// inside a class `init`: (failable, throws), for `return` in phase 2
     pub class_init: Option<(bool, bool)>,
+    /// inside the part function of a designated `init` of a class with subclasses (`hier.rs`):
+    /// the class, whose `self` value is `__self_obj` upcast to it
+    pub hier_part: Option<String>,
     /// names captured `[weak x]` / `[unowned x]` by the closures being lowered: reads go
     /// through `.get()`
     pub ref_captures: HashMap<String, RefOwnership>,
@@ -277,6 +281,9 @@ pub struct Lcx<'a> {
     /// class properties being modified in place (`obj.p.modify(N, |__p| …)`): the property's
     /// name span → the closure parameter that stands for it (see `class.rs`)
     pub class_subst: Vec<(tswift_syntax::Span, String)>,
+    /// the classes of hierarchies lowered so far, in order; their trait impls are emitted at
+    /// the end of the crate (`hier.rs`)
+    pub hier: Vec<(String, hier::HierClass)>,
     /// top-level `let`s lowered to functions `__g_name()` because functions use them (#68)
     pub globals: HashMap<String, Type>,
     /// recursion depth of `expr_with` / `type_of` (see `tyenv::DepthGuard`)
@@ -371,6 +378,7 @@ impl<'a> Lcx<'a> {
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),
+            hier: Vec::new(),
             globals: HashMap::new(),
             depth_guard: Default::default(),
             shadow_exts: HashMap::new(),
@@ -497,6 +505,9 @@ impl<'a> Lcx<'a> {
         items.append(&mut globals);
         let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_))).collect());
         items.append(&mut items_out);
+        if !self.hier.is_empty() {
+            items.extend(self.hier_impls(sp));
+        }
         if self.async_sequence_bound {
             // a method of a bound on an associated type (`S.AsyncIterator`) needs its trait in
             // scope. Only this trait: `AsyncSequence.makeAsyncIterator(self)` in scope would be

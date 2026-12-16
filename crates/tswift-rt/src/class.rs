@@ -310,6 +310,15 @@ impl<T: Hash> Hash for Field<T> {
 /// (`__tswift_self`). It is weak, so it never keeps the object alive.
 pub struct SelfRef<T: ?Sized>(Weak<T>);
 
+impl<T: ?Sized> SelfRef<T> {
+    /// A self pointer for an object reached through a reference: `self` in a member of a class
+    /// with subclasses, whose dispatch trait has no `__tswift_self` field to hand out.
+    #[inline]
+    pub fn of(strong: &Rc<T>) -> SelfRef<T> {
+        SelfRef(Rc::downgrade(strong))
+    }
+}
+
 impl<T: ?Sized + ClassObject> SelfRef<T> {
     /// `self` used as a value inside a method or `init` phase 2: a new strong reference.
     ///
@@ -557,6 +566,12 @@ pub trait ObjectRef {
 
 fn addr<T: ?Sized>(p: *const T) -> ObjectIdentifier {
     ObjectIdentifier(p as *const () as usize)
+}
+
+/// The identity of an object reached by reference: a `borrowing` parameter of a class with
+/// subclasses is `&dyn C__Class`, whose generated `ObjectRef` impl calls this.
+pub fn ts_object_addr<T: ?Sized>(object: &T) -> Option<ObjectIdentifier> {
+    Some(addr(object as *const T))
 }
 
 impl<T: ?Sized> ObjectRef for Rc<T> {

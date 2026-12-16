@@ -1,0 +1,893 @@
+//! Class hierarchies: classes with a superclass or subclasses (`docs/design/proposals/class-inheritance.md`).
+//!
+//! A *plain* class (no superclass, no subclass) never reaches this module: `class.rs` lowers it
+//! as before. For a hierarchy `class Animal { … }`, `class Dog: Animal { … }`:
+//!
+//! - **Fields.** A class with subclasses (a *dispatch* class) keeps its stored properties in
+//!   `Animal__Fields`. A concrete storage embeds its ancestors' field structs, one per level
+//!   (`struct Dog { __tswift_self, __f_Animal: Animal__Fields, __f_Dog: Dog__Fields }`); a
+//!   subclass without subclasses (a *leaf*) keeps its own properties as plain fields. A property
+//!   is reached through its declaring class's accessor: `x.__f_Animal().legs`.
+//! - **Dispatch.** Each dispatch class has a trait `Animal__Class` (the root's supertrait is
+//!   `ClassObject`, a subclass's is its superclass's trait). The Swift type `Animal` is
+//!   `Rc<dyn Animal__Class>`. Every instance member is a *body* method `__Animal__m` (a default
+//!   method of the trait), and every member a class introduces is a *slot* `m` whose default
+//!   calls the body. A concrete class implements each ancestor trait and overrides a slot when
+//!   its nearest declaration is a subclass's: `fn m(&self) { self.__Dog__m() }`.
+//!   `super.m()` calls the body of the nearest ancestor that declares `m`.
+//! - **Initializers.** A designated `init` of a dispatch class is a *part* function in
+//!   continuation form: it runs phase 1, then calls `super.init`'s part function (or, at the
+//!   root, `alloc_`) with a closure that adds this level's fields, and runs phase 2 on the
+//!   finished object. The constructor (`Animal(name:)`) passes a closure that allocates the
+//!   concrete storage. A leaf's designated `init` is its constructor alone.
+//!
+//! The trait impls of the concrete classes need every class of the hierarchy, so they are
+//! emitted after all items ([`Lcx::hier_impls`]).
+
+use std::collections::HashSet;
+
+use rustc_ast as r;
+use thin_vec::{ThinVec, thin_vec};
+use tswift_syntax::ast::*;
+
+use super::item::FnKind;
+use super::ty::TyPos;
+use super::{ClassSelf, FnCtx, InitCtx, Lcx};
+use crate::index::{ClassInfo, PropKind, type_head_name};
+use crate::inherit::ClassKind;
+use crate::rb::PExpr;
+
+/// What the end-of-crate impls need to know about a class of a hierarchy.
+pub struct HierClass {
+    kind: ClassKind,
+    /// the slots this (dispatch) class introduces: trait methods whose default calls the body
+    slots: Vec<Box<r::Fn>>,
+    /// the members this class declares a body for (`__C__m`), by Rust name
+    bodies: HashSet<String>,
+    has_deinit: bool,
+    sp: rustc_span::Span,
+}
+
+const IN_PROGRESS: &str = "(class inheritance is in progress: docs/design/proposals/class-inheritance.md)";
+
+/// `self.<name>(args…)` forwarding to another method with the signature of `f`.
+fn forward_body(rb: &crate::rb::Rb, f: &r::Fn, target: &str, sp: rustc_span::Span) -> Box<r::Block> {
+    let mut args = ThinVec::new();
+    for p in f.sig.decl.inputs.iter().skip(1) {
+        if let r::PatKind::Ident(_, id, _) = &p.pat.kind {
+            args.push(rb.expr_ident(id.name.as_str(), sp));
+        }
+    }
+    let call = rb.method(rb.expr_ident("self", sp), target, sp, args, sp);
+    rb.block_of_expr(call)
+}
+
+/// Does a lowered method use `impl Trait` (a closure parameter, an opaque result) or generic
+/// parameters? Then it cannot be a method of a dyn-compatible trait.
+fn not_dyn_compatible(f: &r::Fn) -> bool {
+    let impl_ty = |t: &r::Ty| matches!(t.kind, r::TyKind::ImplTrait(..)) || matches!(&t.kind, r::TyKind::Ref(_, m, _) if matches!(m.kind, r::TyKind::ImplTrait(..)));
+    !f.generics.params.is_empty()
+        || f.sig.decl.inputs.iter().any(|p| impl_ty(&p.ty))
+        || matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if impl_ty(t))
+        || f.sig.header.coroutine_marker.is_some()
+}
+
+impl<'a> Lcx<'a> {
+    // ───────────────────────────────────────────── queries
+
+    /// Does class `c` have subclasses (its type is a trait object)?
+    pub fn is_dispatch_class(&self, c: &str) -> bool {
+        self.is_class(c) && self.ix.hierarchy.kind(c) == ClassKind::Dispatch
+    }
+
+    /// Is class `c` part of a hierarchy (a superclass or a subclass)?
+    pub fn in_hierarchy(&self, c: &str) -> bool {
+        self.is_class(c) && self.ix.hierarchy.kind(c) != ClassKind::Plain
+    }
+
+    /// The class whose members are being lowered, when it has subclasses and `self` is the
+    /// receiver of one of its trait's default methods.
+    pub fn self_dispatch_class(&self) -> Option<String> {
+        let c = self.self_types.last()?;
+        (self.is_dispatch_class(c) && self.fns.last().is_some_and(|f| f.self_ref)).then(|| c.clone())
+    }
+
+    /// `Rc<dyn C__Class>`
+    pub fn dispatch_ty(&self, c: &str, sp: rustc_span::Span) -> Box<r::Ty> {
+        let b = self.rb.trait_bound(self.rb.path(&[&format!("{c}__Class")], sp), false);
+        let d = self.rb.ty_dyn(thin_vec![b], sp);
+        self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![d], sp)
+    }
+
+    /// The field of stored property `prop` declared by `class`, on a receiver: `recv.prop`, or
+    /// `recv.__f_C().prop` when `class` has subclasses.
+    pub fn class_field(&mut self, recv: PExpr, class: &str, prop: &str, nsp: rustc_span::Span, sp: rustc_span::Span) -> PExpr {
+        if !class.is_empty() && self.is_dispatch_class(class) {
+            let f = self.rb.method(recv, &format!("__f_{class}"), nsp, ThinVec::new(), sp);
+            return self.rb.field(f, prop, nsp, sp);
+        }
+        self.rb.field(recv, prop, nsp, sp)
+    }
+
+    /// The nearest common superclass of the classes of `es`, when they are different classes of
+    /// one hierarchy (Swift's join: `[Dog(), Cat()]` is `[Animal]`).
+    pub fn class_join_of(&self, es: &[&Expr]) -> Option<String> {
+        if self.ix.hierarchy.superclass.is_empty() || es.len() < 2 || es.iter().any(|e| matches!(e.kind, ExprKind::Nil)) {
+            return None;
+        }
+        let mut classes = vec![];
+        for e in es {
+            let c = self.class_of_expr(e)?;
+            if !self.in_hierarchy(&c) {
+                return None;
+            }
+            classes.push(c);
+        }
+        if classes.iter().all(|c| *c == classes[0]) {
+            return None;
+        }
+        let up = |c: &String| -> Vec<String> { std::iter::once(c.clone()).chain(self.ix.hierarchy.ancestors(c)).collect() };
+        up(&classes[0]).into_iter().find(|j| classes.iter().all(|c| up(c).contains(j)))
+    }
+
+    /// Several classes of hierarchies with no common superclass in an array literal without a
+    /// type: Swift's error.
+    pub fn check_class_join(&mut self, es: &[Expr], span: tswift_syntax::Span) -> bool {
+        if self.ix.hierarchy.superclass.is_empty() {
+            return true;
+        }
+        let refs: Vec<&Expr> = es.iter().collect();
+        if refs.len() < 2 || self.class_join_of(&refs).is_some() {
+            return true;
+        }
+        let classes: Option<Vec<String>> = refs.iter().map(|e| self.class_of_expr(e)).collect();
+        let Some(classes) = classes else { return true };
+        if classes.iter().all(|c| *c == classes[0]) || !classes.iter().any(|c| self.in_hierarchy(c)) {
+            return true;
+        }
+        self.err_with_note(
+            span,
+            "heterogeneous collection literal could only be inferred to '[AnyObject]'; add explicit type annotation if this is intentional",
+            "the classes have no common superclass",
+        );
+        false
+    }
+
+    /// The superclasses of `c`, root first.
+    fn root_first(&self, c: &str) -> Vec<String> {
+        let mut v = self.ix.hierarchy.ancestors(c);
+        v.reverse();
+        v
+    }
+
+    /// `self` as a value in the part function of a designated init: the object upcast to the
+    /// class (`__self_obj` is an `Rc<__S>`).
+    pub fn hier_part_self(&mut self, sp: rustc_span::Span) -> Option<PExpr> {
+        let c = self.fns.last()?.hier_part.clone()?;
+        let r_ = self.rb.addr_of(false, self.rb.expr_ident("__self_obj", sp), sp);
+        let v = self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r_], sp);
+        let t = self.dispatch_ty(&c, sp);
+        let c = self.rb.cast(v, t, sp);
+        Some(self.rb.paren(c, sp))
+    }
+
+    // ───────────────────────────────────────────── upcasts
+
+    /// A class reference flowing into a superclass type (an annotated `let`, an argument, an
+    /// element of `[Animal]`): `(v) as Rc<dyn Animal__Class>`, Rust's unsizing coercion or trait
+    /// upcasting; into `Animal?`, the same inside the optional.
+    pub fn hier_upcast(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if matches!(e.kind, ExprKind::Nil) {
+            return None;
+        }
+        let (target_ty, opt) = match self.norm_ty(expected).kind {
+            TypeKind::Optional(i) => (*i, true),
+            _ => (expected.clone(), false),
+        };
+        let target = self.class_of_type(&target_ty)?;
+        if !self.is_dispatch_class(&target) {
+            return None;
+        }
+        let et = self.type_of(e)?;
+        let (src_ty, src_opt) = match self.norm_ty(&et).kind {
+            TypeKind::Optional(i) => (*i, true),
+            t => (Type { kind: t, span: et.span }, false),
+        };
+        let src = self.class_of_type(&src_ty)?;
+        if src == target || !self.ix.hierarchy.ancestors(&src).contains(&target) {
+            return None;
+        }
+        let t = self.dispatch_ty(&target, sp);
+        match (opt, src_opt) {
+            (false, false) => {
+                let v = self.expr_with(e, None);
+                let p = self.rb.paren(v, sp);
+                Some(self.rb.cast(p, t, sp))
+            }
+            (true, false) => {
+                let v = self.expr_with(e, None);
+                let p = self.rb.paren(v, sp);
+                let c = self.rb.cast(p, t, sp);
+                Some(self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![c], sp))
+            }
+            (true, true) => {
+                let v = self.expr_with(e, None);
+                let o = self.gensym("o");
+                let param = self.rb.param(self.rb.pat_ident(&o, false, sp), self.rb.ty_infer(sp), sp);
+                let body = self.rb.block_expr(self.rb.block_of_expr(self.rb.expr_ident(&o, sp)), None);
+                let clo = self.rb.closure(thin_vec![param], Some(t), body, false, sp);
+                Some(self.rb.method(v, "map", sp, thin_vec![clo], sp))
+            }
+            (false, true) => None,
+        }
+    }
+
+    // ───────────────────────────────────────────── super
+
+    /// `super.m(…)` / `super.p` in a member of a subclass: the call (or read) on `self`, of the
+    /// body of the nearest superclass that declares the member (`self.__Animal__m(…)`).
+    pub fn super_member(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
+        if let ExprKind::Assign(_, l, _) = &e.kind
+            && matches!(&l.kind, ExprKind::Member(b, _) if matches!(b.kind, ExprKind::Super))
+        {
+            self.err(l.span, format!("assigning to a property through 'super' is not supported in tswift yet {IN_PROGRESS}"));
+            return Some(self.rb.err_expr(self.sp(e.span)));
+        }
+        let (member, rewritten) = match &e.kind {
+            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::Super) => (n.clone(), Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: b.span }), n.clone()), span: e.span }),
+            ExprKind::Call(c, args) if let ExprKind::Member(b, n) = &c.kind && matches!(b.kind, ExprKind::Super) => {
+                let callee = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: b.span }), n.clone()), span: c.span };
+                (n.clone(), Expr { kind: ExprKind::Call(Box::new(callee), args.clone()), span: e.span })
+            }
+            _ => return None,
+        };
+        let sp = self.sp(e.span);
+        let Some(cls) = self.self_type_name().filter(|c| self.is_class(c)) else {
+            self.err(e.span, "'super' cannot be used outside of class members");
+            return Some(self.rb.err_expr(sp));
+        };
+        if member.name == "init" {
+            self.err(e.span, "'super.init' can only be called as a statement of a designated initializer, before `self` is used");
+            return Some(self.rb.err_expr(sp));
+        }
+        let Some(sup) = self.ix.hierarchy.superclass.get(&cls).cloned() else {
+            self.err(e.span, format!("'super' members cannot be referenced in a root class ('{cls}' has no superclass)"));
+            return Some(self.rb.err_expr(sp));
+        };
+        // the nearest class (from the superclass up) that declares the member
+        let mut owner = None;
+        let mut at = Some(sup.clone());
+        while let Some(c) = at {
+            if let Some(k) = self.ix.type_members.get(&c).and_then(|m| m.get(&member.name)) {
+                owner = Some((c.clone(), *k));
+                break;
+            }
+            at = self.ix.hierarchy.superclass.get(&c).cloned();
+        }
+        let Some((owner, kind)) = owner else {
+            self.err(member.span, format!("value of type '{sup}' has no member '{}'", member.name));
+            return Some(self.rb.err_expr(sp));
+        };
+        if kind == crate::index::MemberKind::Method && !matches!(rewritten.kind, ExprKind::Call(..)) {
+            self.err(e.span, format!("a reference to a superclass method (`super.{}`) is not supported in tswift yet; call it", member.name));
+            return Some(self.rb.err_expr(sp));
+        }
+        let mut v = self.expr_with(&rewritten, expected);
+        if matches!(kind, crate::index::MemberKind::Method | crate::index::MemberKind::Computed) {
+            let mut r = SuperRename { owner, done: false };
+            r.expr(&mut v);
+            if !r.done {
+                self.err(e.span, format!("`super.{}` is not supported here in tswift yet {IN_PROGRESS}", member.name));
+            }
+        }
+        Some(v)
+    }
+
+    // ───────────────────────────────────────────── declarations
+
+    /// A class of a hierarchy (`class.rs` has run the checks shared with plain classes, and
+    /// pushed the class's `Self` and generics).
+    pub fn hier_class_item(&mut self, it: &Item, s: &StructDecl, all_members: &[&Item], conformances: &[&Type], has_conditional: bool) -> ThinVec<Box<r::Item>> {
+        let sp = self.sp(it.span);
+        let name = &s.name;
+        let cname = name.name.clone();
+        let nsp = self.sp(name.span);
+        let public = it.vis == Visibility::Public;
+        let info: ClassInfo = self.ix.classes.get(&cname).cloned().unwrap_or_default();
+        let kind = self.ix.hierarchy.kind(&cname);
+        let dispatch = kind == ClassKind::Dispatch;
+        let sup = self.ix.hierarchy.superclass.get(&cname).cloned();
+        let mut out = ThinVec::new();
+
+        // not yet: generic hierarchies (step 7), conformances (step 5), subscripts (step 4)
+        let sup_ty = sup.as_ref().and_then(|n| s.inherits.iter().find(|t| type_head_name(t).as_deref() == Some(n.as_str())));
+        let generic_sup = sup_ty.is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.iter().any(|g| !g.generic_args.is_empty())));
+        if !s.generics.params.is_empty() || generic_sup {
+            self.err(name.span, format!("generic classes in a class hierarchy are not supported in tswift yet {IN_PROGRESS}"));
+            return out;
+        }
+        for c in conformances {
+            if sup_ty.is_some_and(|t| std::ptr::eq(t, *c)) {
+                continue;
+            }
+            self.err(c.span, format!("protocol conformances of a class in a hierarchy are not supported in tswift yet {IN_PROGRESS}"));
+        }
+        if has_conditional {
+            self.err(name.span, format!("conditional extensions of a class in a hierarchy are not supported in tswift yet {IN_PROGRESS}"));
+        }
+
+        // the fields: `C__Fields` for a dispatch class, plain fields for a leaf
+        let mut own = ThinVec::new();
+        for p in &info.props {
+            let psp = self.sp(p.span);
+            let ty = self.prop_storage_ty(p);
+            own.push(self.rb.field_def(Some(self.rb.ident(&p.name, psp)), ty, public, psp));
+        }
+        let mut fields = ThinVec::new();
+        let self_ty = self.rb.ty_name(&cname, nsp);
+        let selfref = self.rb.ty_global_generic(&["tswift_rt", "SelfRef"], thin_vec![self_ty.clone()], nsp);
+        fields.push(self.rb.field_def(Some(self.rb.ident("__tswift_self", nsp)), selfref, false, nsp));
+        for a in self.root_first(&cname) {
+            let t = self.rb.ty_name(&format!("{a}__Fields"), nsp);
+            fields.push(self.rb.field_def(Some(self.rb.ident(&format!("__f_{a}"), nsp)), t, false, nsp));
+        }
+        let g = self.rb.generics(ThinVec::new(), ThinVec::new(), nsp);
+        if dispatch {
+            let fs = r::ItemKind::Struct(self.rb.ident(&format!("{cname}__Fields"), nsp), g.clone(), r::VariantData::Struct { fields: own, recovered: r::Recovered::No });
+            out.push(self.rb.item(fs, r::AttrVec::new(), public, sp));
+            let t = self.rb.ty_name(&format!("{cname}__Fields"), nsp);
+            fields.push(self.rb.field_def(Some(self.rb.ident(&format!("__f_{cname}"), nsp)), t, false, nsp));
+        } else {
+            fields.extend(own);
+        }
+        let st = r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No });
+        out.push(self.rb.item(st, r::AttrVec::new(), public, sp));
+
+        // `impl ::tswift_rt::Class for C`: the printed name
+        let qual = format!("{}.{}", self.module_name(), crate::nested::qualified_name(crate::file_private::source_name(&cname)));
+        let src = format!("impl ::tswift_rt::Class for {cname} {{ const NAME: &'static str = {qual:?}; }}");
+        out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
+        out.push(self.class_debug_impl(&g, &self_ty, sp));
+
+        // members
+        let mut trait_items: ThinVec<Box<r::AssocItem>> = ThinVec::new();
+        let mut inherent: ThinVec<Box<r::AssocItem>> = ThinVec::new();
+        let mut slots = vec![];
+        let mut bodies = HashSet::new();
+        let mut has_deinit = false;
+        if dispatch {
+            let src = format!(
+                "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class>; }}"
+            );
+            if let Some(r::ItemKind::Trait(t)) = crate::tokens::parse_items(&self.sess.psess, &src, nsp).pop().map(|i| i.kind) {
+                trait_items.extend(t.items);
+            }
+        }
+        let has_init = all_members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
+        for m in all_members {
+            let msp = self.sp(m.span);
+            let is_override = m.mods.subclassing_mod("override").is_some();
+            match &m.kind {
+                ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => continue, // stored: a field
+                ItemKind::Init(init) => {
+                    if m.mods.is_convenience {
+                        if let Some(f) = self.class_init(m, init) {
+                            inherent.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, msp));
+                        }
+                    } else {
+                        for f in self.hier_designated_init(m, init) {
+                            inherent.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, msp));
+                        }
+                    }
+                }
+                ItemKind::Deinit(b) => {
+                    has_deinit = true;
+                    self.fns.push(FnCtx { self_ref: true, class_self: Some(ClassSelf::Strong("self".into())), ..Default::default() });
+                    let body = self.fn_body(b, None, false);
+                    self.fns.pop();
+                    let f = self.rb.fn_(
+                        self.rb.ident(&format!("__{cname}__deinit"), msp),
+                        self.rb.generics(ThinVec::new(), ThinVec::new(), msp),
+                        thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), msp)],
+                        None,
+                        Some(body),
+                        false,
+                        msp,
+                    );
+                    let a = self.rb.assoc(r::AssocItemKind::Fn(f), false, msp);
+                    if dispatch { trait_items.push(a) } else { inherent.push(a) }
+                }
+                ItemKind::Subscript(_) => {
+                    self.err(m.span, format!("subscripts of a class in a hierarchy are not supported in tswift yet {IN_PROGRESS}"));
+                }
+                _ if m.mods.is_static => self.member_into(m, &mut inherent, FnKind::Method, false),
+                ItemKind::Func(_) | ItemKind::Var(_) => {
+                    let mut tmp = ThinVec::new();
+                    self.member_into(m, &mut tmp, FnKind::Method, false);
+                    for a in tmp {
+                        let r::AssocItemKind::Fn(f) = &a.kind else {
+                            inherent.push(a);
+                            continue;
+                        };
+                        if (dispatch || is_override) && not_dyn_compatible(f) {
+                            self.err(
+                                m.span,
+                                format!("a member of a class in a hierarchy cannot be generic, `async`, take a closure or return `some` type in tswift yet {IN_PROGRESS}"),
+                            );
+                            continue;
+                        }
+                        let n = f.ident.name.to_string();
+                        let body_name = format!("__{cname}__{n}");
+                        if dispatch || is_override {
+                            let mut body = f.clone();
+                            body.ident = self.rb.ident(&body_name, f.ident.span);
+                            let mut b = self.rb.assoc(r::AssocItemKind::Fn(body), false, msp);
+                            b.attrs = a.attrs.clone();
+                            if dispatch { trait_items.push(b) } else { inherent.push(b) }
+                            bodies.insert(n.clone());
+                        }
+                        if !is_override {
+                            if dispatch {
+                                let mut slot = f.clone();
+                                slot.body = Some(forward_body(&self.rb, f, &body_name, f.sig.span));
+                                trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
+                                slots.push(slot);
+                            } else {
+                                inherent.push(a);
+                            }
+                        }
+                    }
+                }
+                _ => self.member_into(m, &mut inherent, FnKind::Method, false),
+            }
+        }
+        if info.default_init && sup.is_none() {
+            let decl = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: Some(Block { stmts: vec![], span: name.span }), kw_span: name.span, rust_base: None };
+            let m = Item { attrs: vec![], vis: it.vis, mods: Modifiers::default(), kind: ItemKind::Init(decl.clone()), span: name.span };
+            for f in self.hier_designated_init(&m, &decl) {
+                inherent.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, nsp));
+            }
+        } else if !has_init {
+            match &sup {
+                Some(sup) => self.err_with_note(
+                    name.span,
+                    format!("class '{cname}' has no initializers; inheriting the initializers of '{sup}' is not supported in tswift yet {IN_PROGRESS}"),
+                    "add a designated `init` that calls `super.init(…)`",
+                ),
+                None => {
+                    let missing: Vec<&str> = info.props.iter().filter(|p| p.default.is_none()).map(|p| p.name.as_str()).collect();
+                    self.err_with_note(
+                        name.span,
+                        format!("class '{cname}' has no initializers"),
+                        format!("stored property '{}' has no initial value; add an `init` that assigns it", missing.first().copied().unwrap_or("?")),
+                    );
+                }
+            }
+        }
+
+        if dispatch {
+            let parent = match &sup {
+                Some(p) => self.rb.path(&[&format!("{p}__Class")], nsp),
+                None => self.rb.global_path(&["tswift_rt", "ClassObject"], nsp),
+            };
+            let mut bounds = thin_vec![self.rb.trait_bound(parent, false)];
+            if sup.is_none() {
+                bounds.push(self.rb.trait_bound(self.rb.global_path(&["std", "fmt", "Debug"], nsp), false));
+            }
+            let id = self.rb.ident(&format!("{cname}__Class"), nsp);
+            out.push(self.rb.trait_(id, g.clone(), bounds, trait_items, public, sp));
+            // `x === y` on a `borrowing` parameter (`&dyn C__Class`)
+            let src = format!(
+                "impl ::tswift_rt::ObjectRef for dyn {cname}__Class {{ fn ts_object_id(&self) -> ::std::option::Option<::tswift_rt::ObjectIdentifier> {{ ::tswift_rt::ts_object_addr(self) }} }}"
+            );
+            out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
+        }
+        if !inherent.is_empty() {
+            out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
+        }
+        self.hier.push((cname, HierClass { kind, slots, bodies, has_deinit, sp }));
+        out
+    }
+
+    /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
+    pub fn hier_impls(&mut self, _sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let mut out = ThinVec::new();
+        let names: Vec<String> = self.hier.iter().map(|(n, _)| n.clone()).collect();
+        for x in &names {
+            let (kind, sp) = {
+                let h = self.hier_class(x).expect("hier");
+                (h.kind, h.sp)
+            };
+            let mut chain = self.root_first(x);
+            if kind == ClassKind::Dispatch {
+                chain.push(x.clone());
+            }
+            // nearest first: `x`, its superclass, …
+            let up: Vec<String> = std::iter::once(x.clone()).chain(self.ix.hierarchy.ancestors(x)).collect();
+            for d in &chain {
+                let src = format!(
+                    "impl {d}__Class for {x} {{ fn __f_{d}(&self) -> &{d}__Fields {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class> {{ self.__tswift_self.get() }} }}"
+                );
+                let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { continue };
+                let slots = self.hier_class(d).map(|h| h.slots.clone()).unwrap_or_default();
+                let mut extra = ThinVec::new();
+                for slot in slots {
+                    let n = slot.ident.name.to_string();
+                    let over = up.iter().take_while(|y| *y != d).find(|y| self.hier_class(y).is_some_and(|h| h.bodies.contains(&n)));
+                    if let Some(y) = over {
+                        let mut f = slot.clone();
+                        f.body = Some(forward_body(&self.rb, &slot, &format!("__{y}__{n}"), slot.sig.span));
+                        extra.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, slot.sig.span));
+                    }
+                }
+                if let r::ItemKind::Impl(i) = &mut imp.kind {
+                    i.items.extend(extra);
+                }
+                out.push(imp);
+            }
+            // `deinit`: the class's own body, then each superclass's (Swift's order)
+            let deinits: Vec<String> = up.iter().filter(|y| self.hier_class(y).is_some_and(|h| h.has_deinit)).map(|y| format!("self.__{y}__deinit();")).collect();
+            if !deinits.is_empty() {
+                let src = format!("impl ::std::ops::Drop for {x} {{ fn drop(&mut self) {{ {} }} }}", deinits.join(" "));
+                out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
+            }
+        }
+        out
+    }
+
+    fn hier_class(&self, c: &str) -> Option<&HierClass> {
+        self.hier.iter().find(|(n, _)| n == c).map(|(_, h)| h)
+    }
+
+    // ───────────────────────────────────────────── initializers
+
+    /// A designated `init` of a class in a hierarchy: for a dispatch class, the part function
+    /// `__part_<init>` and the constructor; for a leaf, the constructor.
+    fn hier_designated_init(&mut self, m: &Item, init: &InitDecl) -> Vec<Box<r::Fn>> {
+        let sp = self.sp(m.span);
+        let Some(cname) = self.self_type_name() else { return vec![] };
+        let info = self.ix.classes.get(&cname).cloned().unwrap_or_default();
+        let dispatch = self.is_dispatch_class(&cname);
+        let sup = self.ix.hierarchy.superclass.get(&cname).cloned();
+        let name = crate::index::init_mangled(init);
+        let Some(body) = init.body.as_ref() else { return vec![] };
+        let bsp = self.sp(body.span);
+        let throws = init.effects.throws.is_some();
+
+        let super_at = body.stmts.iter().position(|s| super_init_call(s).is_some());
+        match (&sup, super_at) {
+            (Some(_), None) => {
+                self.err_with_note(
+                    init.kw_span,
+                    "'super.init' isn't called on all paths before returning from initializer",
+                    format!("call `super.init(…)` after this class's stored properties are set; an implicit `super.init()` is not supported in tswift yet {IN_PROGRESS}"),
+                );
+                return vec![];
+            }
+            (None, Some(j)) => {
+                self.err(body.stmts[j].span, format!("'super' members cannot be referenced in a root class ('{cname}' has no superclass)"));
+                return vec![];
+            }
+            _ => {}
+        }
+        if let Some(j) = body.stmts.iter().position(|s| super::class::delegating_init(s).is_some()) {
+            self.err_with_note(
+                body.stmts[j].span,
+                "initializer delegation ('self.init') is only allowed in a 'convenience' initializer",
+                "mark this initializer `convenience`",
+            );
+        }
+
+        self.push_generics(&init.generics);
+        let generics = self.generics(&init.generics, vec![]);
+        let mut params = ThinVec::new();
+        let deref_names = self.lower_params(&init.params, &mut params);
+        let fields: Vec<String> = info.props.iter().map(|p| p.name.clone()).collect();
+        self.fns.push(FnCtx {
+            throws,
+            deref_names,
+            locals: init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+            vars: self.param_env(&init.params),
+            init: Some(InitCtx { fields, failable: init.failable, throws }),
+            class_init: Some((init.failable, throws)),
+            fn_params: self.fn_param_names(&init.params),
+            is_async: init.effects.is_async,
+            ..Default::default()
+        });
+        let mut stmts = ThinVec::new();
+        // phase 1: a local per stored property of this class
+        for p in &info.props {
+            let lsp = bsp.shrink_to_lo();
+            let ty = p.ty.as_ref().map(|t| self.ty(t, TyPos::Other));
+            let optional = p.ty.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_)));
+            let def = match &p.default {
+                Some(e) => Some(self.expr_expect(e, p.ty.as_ref())),
+                None if optional && p.kind != PropKind::Let => Some(self.rb.expr_global(&["std", "option", "Option", "None"], lsp)),
+                None => None,
+            };
+            let pat = self.rb.pat_ident(&format!("__self_{}", p.name), true, lsp);
+            stmts.push(self.rb.local(pat, ty, def, None, lsp));
+        }
+        let k = super_at.unwrap_or_else(|| self.alloc_point(&body.stmts, &info));
+        self.fcx().defers.push(super::DeferScope::default());
+        for st in &body.stmts[..k] {
+            self.stmt_into(st, &mut stmts);
+            self.note_moved_param(st);
+        }
+        if self.fcx().defers.pop().is_some_and(|d| !d.blocks.is_empty()) {
+            self.err(body.span, "`defer` in an initializer before all stored properties are set is not supported yet");
+        }
+        let asp = body.stmts.get(k).map_or(bsp.shrink_to_hi(), |s| self.sp(s.span).shrink_to_lo());
+
+        // this level's fields, and the allocation
+        let own_lit = |this: &mut Self| -> Vec<(rustc_span::Ident, PExpr)> { info.props.iter().map(|p| (this.rb.ident(&p.name, asp), this.field_init_value(p, asp))).collect() };
+        let ancestors = self.root_first(&cname);
+        let fparams = |this: &mut Self, n: usize| -> ThinVec<r::Param> {
+            (0..n).map(|i| this.rb.param(this.rb.pat_ident(&format!("__f{i}"), false, asp), this.rb.ty_infer(asp), asp)).collect()
+        };
+        let fargs = |this: &mut Self, n: usize| -> ThinVec<PExpr> { (0..n).map(|i| this.rb.expr_ident(&format!("__f{i}"), asp)).collect() };
+        // what the object's allocation is given: this level's fields after the ancestors'
+        let level = if dispatch {
+            let lit = own_lit(self);
+            let fl = self.rb.struct_lit(self.rb.path(&[&format!("{cname}__Fields")], asp), lit, asp);
+            let mut args = fargs(self, ancestors.len());
+            args.push(fl);
+            self.rb.call(self.rb.expr_ident("alloc_", asp), args, asp)
+        } else {
+            // a leaf allocates its storage
+            let mut fs = vec![(self.rb.ident("__tswift_self", asp), self.rb.expr_ident("__this", asp))];
+            for (i, a) in ancestors.iter().enumerate() {
+                fs.push((self.rb.ident(&format!("__f_{a}"), asp), self.rb.expr_ident(&format!("__f{i}"), asp)));
+            }
+            fs.extend(own_lit(self));
+            let lit = self.rb.struct_lit(self.rb.path(&[&cname], asp), fs, asp);
+            let param = self.rb.param(self.rb.pat_ident("__this", false, asp), self.rb.ty_infer(asp), asp);
+            let clo = self.rb.closure(thin_vec![param], None, lit, true, asp);
+            self.rb.call_global(&["tswift_rt", "alloc"], thin_vec![clo], asp)
+        };
+        let alloc = match (&sup, super_at) {
+            (Some(sup), Some(j)) => {
+                // `super.init(…)`: the superclass's part function, given a closure that adds this
+                // level's fields
+                let n = ancestors.len();
+                let ps = fparams(self, n);
+                let clo = self.rb.closure(ps, None, level, true, asp);
+                let (call, try_kind) = super_init_call(&body.stmts[j]).expect("super.init");
+                let csp = self.sp(call.span);
+                let failable_target = match &call.kind {
+                    ExprKind::Call(_, args) => self.ix.inits.get(sup).is_some_and(|v| v.iter().any(|f| f.failable && f.labels == args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
+                    _ => false,
+                };
+                let mut call = call;
+                if let ExprKind::Call(c, _) = &mut call.kind {
+                    **c = Expr { kind: ExprKind::Ident(Ident { name: sup.clone(), span: c.span }, vec![]), span: c.span };
+                }
+                let call = match try_kind {
+                    Some(k) => Expr { kind: ExprKind::Try(k, Box::new(call.clone())), span: call.span },
+                    None => call.clone(),
+                };
+                let mut v = self.expr(&call);
+                let mut p = PartCall { sup: sup.clone(), clo: Some(clo) };
+                p.expr(&mut v);
+                if p.clo.is_some() {
+                    self.err(body.stmts[j].span, format!("this 'super.init' call is not supported in tswift yet {IN_PROGRESS}"));
+                }
+                if failable_target {
+                    let pat = self.rb.pat_some(self.rb.pat_ident("__self_obj", false, csp), csp);
+                    let none = self.rb.expr_global(&["std", "option", "Option", "None"], csp);
+                    let none = if throws { self.ok(none) } else { none };
+                    let ret_ = self.rb.ret(Some(none), csp);
+                    let els = self.rb.block(thin_vec![self.rb.semi(ret_)], csp);
+                    stmts.push(self.rb.local(pat, None, Some(v), Some(els), csp));
+                } else {
+                    stmts.push(self.rb.local(self.rb.pat_ident("__self_obj", false, csp), None, Some(v), None, csp));
+                }
+                k + 1
+            }
+            _ => {
+                stmts.push(self.rb.local(self.rb.pat_ident("__self_obj", false, asp), None, Some(level), None, asp));
+                k
+            }
+        };
+        self.fcx().init = None;
+        self.fcx().class_self = Some(ClassSelf::Strong("__self_obj".into()));
+        if dispatch {
+            self.fcx().hier_part = Some(cname.clone());
+        }
+        self.stmts_into(&body.stmts[alloc..], &mut stmts);
+        let end = self.class_init_value(bsp.shrink_to_hi());
+        stmts.push(self.rb.tail(end));
+        self.fns.pop();
+        self.generic_names.pop();
+        let block = self.rb.block(stmts, bsp);
+        let ksp = self.sp(init.kw_span);
+        let wrap = |this: &mut Self, t: Box<r::Ty>| -> Box<r::Ty> {
+            let t = if init.failable { this.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![t], sp) } else { t };
+            if throws { this.result_ty(t, &init.effects, sp) } else { t }
+        };
+        if !dispatch {
+            let rc = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self.rb.ty_name("Self", sp)], sp);
+            let ret = wrap(self, rc);
+            let id = self.rb.ident(&name, ksp);
+            return vec![self.rb.fn_(id, generics, params, Some(ret), Some(block), init.effects.is_async, sp)];
+        }
+
+        // the part function: `fn __part_init…<__S: C__Class, __F: FnOnce(A__Fields, …, C__Fields) -> Rc<__S>>(…, alloc_: __F)`
+        let mut levels: Vec<String> = ancestors.iter().map(|a| format!("{a}__Fields")).collect();
+        levels.push(format!("{cname}__Fields"));
+        let src = format!(
+            "fn __g<__S: {cname}__Class, __F: ::std::ops::FnOnce({}) -> ::std::rc::Rc<__S>>() {{}}",
+            levels.join(", ")
+        );
+        let mut pg = generics.clone();
+        if let Some(r::ItemKind::Fn(f)) = crate::tokens::parse_items(&self.sess.psess, &src, ksp).pop().map(|i| i.kind) {
+            pg.params.extend(f.generics.params.iter().cloned());
+        }
+        let mut pparams = params.clone();
+        pparams.push(self.rb.param(self.rb.pat_ident("alloc_", false, ksp), self.rb.ty_name("__F", ksp), ksp));
+        let s_rc = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self.rb.ty_name("__S", sp)], sp);
+        let pret = wrap(self, s_rc);
+        let part_name = format!("__part_{name}");
+        let part = self.rb.fn_(self.rb.ident(&part_name, ksp), pg, pparams, Some(pret), Some(block), init.effects.is_async, sp);
+
+        // the constructor: `Self::__part_init…::<C, _>(…, |__f0, …| alloc(|__this| C { … }))`, upcast
+        let n = ancestors.len() + 1;
+        let mut fs = vec![(self.rb.ident("__tswift_self", ksp), self.rb.expr_ident("__this", ksp))];
+        for (i, a) in ancestors.iter().chain(std::iter::once(&cname)).enumerate() {
+            fs.push((self.rb.ident(&format!("__f_{a}"), ksp), self.rb.expr_ident(&format!("__f{i}"), ksp)));
+        }
+        let lit = self.rb.struct_lit(self.rb.path(&[&cname], ksp), fs, ksp);
+        let this_p = self.rb.param(self.rb.pat_ident("__this", false, ksp), self.rb.ty_infer(ksp), ksp);
+        let inner = self.rb.closure(thin_vec![this_p], None, lit, true, ksp);
+        let alloc = self.rb.call_global(&["tswift_rt", "alloc"], thin_vec![inner], ksp);
+        let ps: ThinVec<r::Param> = (0..n).map(|i| self.rb.param(self.rb.pat_ident(&format!("__f{i}"), false, ksp), self.rb.ty_infer(ksp), ksp)).collect();
+        let clo = self.rb.closure(ps, None, alloc, true, ksp);
+        let mut args: ThinVec<PExpr> = ThinVec::new();
+        for p in &params {
+            if let r::PatKind::Ident(_, id, _) = &p.pat.kind {
+                args.push(self.rb.expr_ident(id.name.as_str(), ksp));
+            }
+        }
+        args.push(clo);
+        let mut path = self.rb.path(&["Self", &part_name], ksp);
+        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+            span: ksp,
+            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_name(&cname, ksp))), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp)))],
+        })));
+        let mut v = self.rb.call(self.rb.expr_path(path), args, ksp);
+        if init.effects.is_async {
+            v = self.rb.await_(v, ksp);
+        }
+        // `Rc<C>` → `Rc<dyn C__Class>`, inside `Option` / `Result`
+        let dt = self.dispatch_ty(&cname, ksp);
+        let up = |this: &mut Self, v: PExpr| -> PExpr {
+            let o = this.rb.param(this.rb.pat_ident("__o", false, ksp), this.rb.ty_infer(ksp), ksp);
+            let body = this.rb.block_expr(this.rb.block_of_expr(this.rb.expr_ident("__o", ksp)), None);
+            let clo = this.rb.closure(thin_vec![o], Some(dt.clone()), body, false, ksp);
+            this.rb.method(v, "map", ksp, thin_vec![clo], ksp)
+        };
+        let v = match (init.failable, throws) {
+            (false, false) => v,
+            (true, false) | (false, true) => up(self, v),
+            (true, true) => {
+                let o = self.rb.param(self.rb.pat_ident("__r", false, ksp), self.rb.ty_infer(ksp), ksp);
+                let inner = up(self, self.rb.expr_ident("__r", ksp));
+                let clo = self.rb.closure(thin_vec![o], None, inner, false, ksp);
+                self.rb.method(v, "map", ksp, thin_vec![clo], ksp)
+            }
+        };
+        let ret = wrap(self, self.dispatch_ty(&cname, sp));
+        let mut cparams = params;
+        for p in cparams.iter_mut() {
+            // the constructor only passes its parameters on
+            if let r::PatKind::Ident(r::BindingMode(_, m), _, _) = &mut p.pat.kind {
+                *m = r::Mutability::Not;
+            }
+        }
+        let ctor = self.rb.fn_(self.rb.ident(&name, ksp), generics, cparams, Some(ret), Some(self.rb.block_of_expr(v)), init.effects.is_async, sp);
+        vec![part, ctor]
+    }
+
+    /// The value a stored property's field starts with: `Field::new(__self_p)`, ….
+    fn field_init_value(&mut self, p: &crate::index::ClassProp, sp: rustc_span::Span) -> PExpr {
+        let local = self.rb.expr_ident(&format!("__self_{}", p.name), sp);
+        let field = |this: &mut Self, v: PExpr| this.rb.call_global(&["tswift_rt", "Field", "new"], thin_vec![v], sp);
+        match p.kind {
+            PropKind::Let => local,
+            PropKind::Var => field(self, local),
+            PropKind::Weak => {
+                let w = self.rb.call_global(&["tswift_rt", "WeakRef", "from_optional"], thin_vec![local], sp);
+                field(self, w)
+            }
+            PropKind::UnownedLet => self.rb.call_global(&["tswift_rt", "Unowned", "from"], thin_vec![local], sp),
+            PropKind::UnownedVar => {
+                let u = self.rb.call_global(&["tswift_rt", "Unowned", "from"], thin_vec![local], sp);
+                field(self, u)
+            }
+        }
+    }
+}
+
+/// `super.init(…)` (or `try super.init(…)`) as a statement: the call (whose callee the caller
+/// replaces with the superclass's name) and its `try`.
+fn super_init_call(s: &Stmt) -> Option<(Expr, Option<TryKind>)> {
+    let StmtKind::Expr(e) = &s.kind else { return None };
+    let (inner, k) = match &e.kind {
+        ExprKind::Try(k, inner) => (&**inner, Some(*k)),
+        _ => (e, None),
+    };
+    let ExprKind::Call(c, args) = &inner.kind else { return None };
+    let ExprKind::Member(b, n) = &c.kind else { return None };
+    if !matches!(b.kind, ExprKind::Super) || n.name != "init" {
+        return None;
+    }
+    Some((Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span: c.span }), args.clone()), span: inner.span }, k))
+}
+
+/// Renames the outermost method call of a lowered `self.m(…)` to the body `__Owner__m`.
+struct SuperRename {
+    owner: String,
+    done: bool,
+}
+
+impl SuperRename {
+    fn expr(&mut self, e: &mut r::Expr) {
+        match &mut e.kind {
+            r::ExprKind::MethodCall(mc) => {
+                mc.seg.ident = rustc_span::Ident::from_str_and_span(&format!("__{}__{}", self.owner, mc.seg.ident.name), mc.seg.ident.span);
+                self.done = true;
+            }
+            r::ExprKind::Paren(i) | r::ExprKind::Try(i) | r::ExprKind::Await(i, _) => self.expr(i),
+            _ => {}
+        }
+    }
+}
+
+/// Turns the lowered constructor call `Sup::init…(args)` of a `super.init(args)` into the part
+/// function call `Sup::__part_init…(args, closure)`.
+struct PartCall {
+    sup: String,
+    clo: Option<PExpr>,
+}
+
+impl PartCall {
+    fn expr(&mut self, e: &mut r::Expr) {
+        if self.clo.is_none() {
+            return;
+        }
+        match &mut e.kind {
+            r::ExprKind::Call(f, args) => {
+                if let r::ExprKind::Path(None, p) = &mut f.kind
+                    && p.segments.len() >= 2
+                    && p.segments[p.segments.len() - 2].ident.name.as_str() == self.sup
+                    && p.segments.last().is_some_and(|s| s.ident.name.as_str().starts_with("init"))
+                {
+                    let last = p.segments.last_mut().expect("seg");
+                    last.ident = rustc_span::Ident::from_str_and_span(&format!("__part_{}", last.ident.name), last.ident.span);
+                    args.push(self.clo.take().expect("closure"));
+                    return;
+                }
+                for a in args.iter_mut() {
+                    self.expr(a);
+                }
+            }
+            r::ExprKind::Paren(i) | r::ExprKind::Try(i) | r::ExprKind::Await(i, _) => self.expr(i),
+            r::ExprKind::MethodCall(mc) => self.expr(&mut mc.receiver),
+            r::ExprKind::Match(s, _, _) => self.expr(s),
+            r::ExprKind::Block(b, _) => {
+                for st in b.stmts.iter_mut() {
+                    match &mut st.kind {
+                        r::StmtKind::Expr(x) | r::StmtKind::Semi(x) => self.expr(x),
+                        r::StmtKind::Let(l) => {
+                            if let r::LocalKind::Init(x) | r::LocalKind::InitElse(x, _) = &mut l.kind {
+                                self.expr(x);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

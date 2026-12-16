@@ -720,8 +720,11 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Keyword(Keyword::Super) => {
                 self.bump();
-                self.error(lo, "`super` is not supported in tswift yet (class inheritance is in progress)");
-                mk(ExprKind::Error, lo)
+                if !matches!(self.tok().kind, TokenKind::Period | TokenKind::LBracket) {
+                    self.error(lo, "expected '.' or '[' after 'super'");
+                    return mk(ExprKind::Error, lo);
+                }
+                mk(ExprKind::Super, lo)
             }
             _ => {
                 self.expect_thing("expression");

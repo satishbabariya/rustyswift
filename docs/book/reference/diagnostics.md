@@ -250,15 +250,21 @@ A construct tswift does not support is reported by name, with the alternative wh
 
 ```swift,fail
 class Animal {
-    init() {}
+    let name: String
+    init(name: String) { self.name = name }
 }
 
-final class Dog: Animal {}
+final class Dog: Animal {
+    let tricks: Int
+    init(tricks: Int) {
+        self.tricks = tricks
+    }
+}
 ```
 
 ```error
-class inheritance is not supported in tswift
-Use a protocol (with an extension for shared behavior) and composition.
+'super.init' isn't called on all paths before returning from initializer
+an implicit `super.init()` is not supported in tswift yet
 ```
 
 ## Warnings

@@ -207,16 +207,20 @@ and conversion traps use Swift's messages.
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
 
-### Classes cannot be subclassed, and references move
+### Class references move, and inheritance is partly supported
 
-Every class is `final`: a superclass, `override` and `super` are errors. A class reference held in
-a variable moves like any other non-`Copyable` value (`let b = a`, or passing `a` to a parameter
-that is not `borrowing`); `copy a` is a second reference to the same object. Class objects are
-not `Sendable`.
+A class reference held in a variable moves like any other non-`Copyable` value (`let b = a`, or
+passing `a` to a parameter that is not `borrowing`); `copy a` is a second reference to the same
+object. Class objects are not `Sendable`.
 
-**Why:** a class is an `Rc` to its storage. Inheritance would need vtables and layouts that Rust
-does not have; a move is what Rust does with an `Rc`, and `copy` is `Rc::clone`. See
-[Classes](reference/classes.md) and [docs/design/classes.md](../design/classes.md), section 14.
+Single inheritance works for the common cases: a superclass, `override`, `super`, upcasts and
+dynamic dispatch. Inherited initializers, conformances and subscripts in a hierarchy, casts to a
+class with subclasses, generic hierarchies and `open` are errors until the remaining steps land.
+
+**Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
+is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the
+remaining parts of inheritance are being built on it. See [Classes](reference/classes.md) and
+[the proposal](../design/proposals/class-inheritance.md).
 
 ### An `ArraySlice` is a copy
 

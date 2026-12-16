@@ -342,6 +342,7 @@ pub fn expr(e: &Expr) -> String {
             }
         }
         ExprKind::SelfValue => "self".into(),
+        ExprKind::Super => "super".into(),
         ExprKind::SelfType => "Self".into(),
         ExprKind::Dollar(n, _) => format!("${n}"),
         ExprKind::Discard => "_".into(),

@@ -472,6 +472,10 @@ Casts from a `Box<dyn P>` existential (a protocol that is not class-constrained)
 
 ## 14. Inheritance: not in v1
 
+*Superseded:* inheritance is being implemented in steps by
+[proposals/class-inheritance.md](proposals/class-inheritance.md) (steps 1 and 2 have landed).
+This section records the v1 decision until step 8 replaces it.
+
 **Decision.** Single inheritance (`class Dog: Animal`, `override`, `super`, `open`, `required`) is
 rejected in v1. Every class is final. Errors:
 - `class D: B` where `B` is a crate class: "class inheritance is not supported in tswift; `B` is a class. Use a protocol (with an extension for shared behavior) and composition."
