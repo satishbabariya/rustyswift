@@ -136,8 +136,13 @@ impl Callbacks for TswiftCallbacks {
             }
         }
         let mut ix = build(&file);
-        // stored properties without an annotation get their initializer's type (#124)
-        if lower::Lcx::new(rb, sess, &ix).infer_stored_types(&mut file) {
+        // stored properties without an annotation get their initializer's type (#124); a type
+        // learned in one round (`static let zero = Money(…)`) can type another property in the
+        // next (`var balance = Money.zero`, #267), so this runs until nothing changes
+        for _ in 0..8 {
+            if !lower::Lcx::new(rb, sess, &ix).infer_stored_types(&mut file) {
+                break;
+            }
             ix = build(&file);
         }
         // 3. lower
