@@ -325,6 +325,12 @@ pub trait SwiftString {
     fn utf8(&self) -> Vec<u8>;
     /// Swift `utf16` (as an Array of code units).
     fn utf16(&self) -> Vec<u16>;
+    /// `s.utf8.count`, without building the bytes
+    fn ts_utf8_count(&self) -> i64;
+    /// `s.utf16.count`, without building the code units
+    fn ts_utf16_count(&self) -> i64;
+    /// `s.unicodeScalars.count`, without building the scalars
+    fn ts_unicodeScalars_count(&self) -> i64;
     /// Foundation `precomposedStringWithCanonicalMapping` (NFC).
     fn precomposedStringWithCanonicalMapping(&self) -> String;
     /// Foundation `decomposedStringWithCanonicalMapping` (NFD).
@@ -505,6 +511,15 @@ impl SwiftString for str {
     }
     fn utf16(&self) -> Vec<u16> {
         self.encode_utf16().collect()
+    }
+    fn ts_utf8_count(&self) -> i64 {
+        self.len() as i64
+    }
+    fn ts_utf16_count(&self) -> i64 {
+        self.chars().map(char::len_utf16).sum::<usize>() as i64
+    }
+    fn ts_unicodeScalars_count(&self) -> i64 {
+        self.chars().count() as i64
     }
     fn precomposedStringWithCanonicalMapping(&self) -> String {
         unicode::nfc(self).into_owned()
