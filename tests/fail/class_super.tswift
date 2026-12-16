@@ -1,4 +1,4 @@
-// error: classes cannot be subclassed in tswift
+// error: `super` is not supported in tswift yet
 final class Shape {
     var size = 1
     init() {}

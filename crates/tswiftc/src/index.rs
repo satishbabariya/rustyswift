@@ -226,6 +226,8 @@ pub struct Index {
     pub generic_aliases: HashMap<String, (Vec<String>, Type)>,
     /// generic enum name → its generic parameters (`enum E<T>` → `[T]`)
     pub enum_generics: HashMap<String, Vec<String>>,
+    /// superclasses, subclasses and class kinds (`inherit.rs`)
+    pub hierarchy: crate::inherit::Hierarchy,
     /// type name → its `subscript` declarations
     pub subscripts: HashMap<String, Vec<SubscriptInfo>>,
     /// type name → properties assigned through `ts_set_<name>` (computed setters, observed stored properties)
@@ -266,6 +268,7 @@ impl Index {
         for item in &file.items {
             ix.item(item, None);
         }
+        ix.hierarchy = crate::inherit::Hierarchy::build(&file.items);
         // a static needs lazy initialization unless its initializer is a Rust `const` (this
         // needs every type's initializers, so it runs after indexing, #174)
         for (owner, name, init) in std::mem::take(&mut ix.static_inits) {
