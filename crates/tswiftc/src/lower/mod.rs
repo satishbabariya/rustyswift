@@ -12,6 +12,7 @@ mod class;
 mod describe;
 mod dispatch;
 mod expr;
+mod foundation;
 mod globals;
 pub use globals::type_source;
 mod infer;

@@ -262,6 +262,14 @@ index printable and comparable without a separate type. Text inside a tuple (`(n
 m)`) and in generic code (`T: Comparable` with `T = String`) is compared byte for byte, not
 canonically.
 
+### Foundation is a small built-in subset
+
+`import Foundation` is ignored. The runtime provides only the string APIs that are listed in
+[Foundation-style string APIs](reference/foundation.md): `CharacterSet`, `trimmingCharacters(in:)`,
+`String(format:)` and a few more. Their lengths and offsets count `Character`s, not UTF-16 code
+units. **Why:** tswift compiles to Rust without Apple's frameworks, and `Character` counts match
+the rest of tswift's `String`.
+
 ### Statics and inferred types
 
 A `static let` whose value is not a constant expression is evaluated each time it is used, not
@@ -331,7 +339,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 |---|---|---|
 | `Sendable` classes; operators and observers declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | `lazy` properties | not decided | |
-| same-type constraints on type parameters (`where T == U`, `where T == Int`); on an associated type (`where S.Element == Int`) they work | planned | |
+| same-type constraints on the type parameters of a type or an extension (`extension Box where T == String`, `extension Array where Element == Int`); on a function's parameters and on associated types they work | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, `any P` for a protocol with `async` requirements, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |

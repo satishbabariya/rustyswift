@@ -213,8 +213,12 @@ Every type parameter is implicitly `Clone` (it can be `copy`'d), mirroring Swift
 `Copyable`. This lets generic code copy values out of a collection.
 
 A same-type constraint on an associated type works (`where S.Element == Int`,
-`where C.Item == String`). A constraint between type parameters or on a type parameter itself
-(`where T == U`, `where T == Int`) is not supported yet.
+`where C.Item == String`), also between two associated types or written the other way round
+(`where A.Element == B.Element`, `where T == S.Element`). On a function's own type parameter,
+`where T == U` and `where T == Int` make the two the same type, so one is enough: the function
+is compiled as if it had only `T`, and `U` means `T`. Same-type constraints on the type
+parameters of a type or an extension (`extension Pair where First == Second`,
+`extension Box where T == String`) are not supported yet.
 
 ```swift
 func sum<S: Sequence>(_ s: S) -> Int where S.Element == Int {
@@ -230,6 +234,41 @@ print(sum([1, 2, 3]))
 
 ```output
 6
+```
+
+```swift
+protocol Container {
+    associatedtype Item
+    var count: Int { get }
+    func item(at i: Int) -> Item
+}
+
+struct Stack<Element>: Container {
+    var items: [Element]
+    var count: Int { return items.count }
+    func item(at i: Int) -> Element { return items[i] }
+}
+
+func allItemsMatch<C1: Container, C2: Container>(_ a: C1, _ b: C2) -> Bool
+    where C1.Item == C2.Item, C1.Item: Equatable {
+    if a.count != b.count { return false }
+    for i in 0..<a.count where a.item(at: i) != b.item(at: i) {
+        return false
+    }
+    return true
+}
+
+func larger<T: Comparable, U>(_ a: T, _ b: U) -> T where T == U {
+    return a < b ? b : a
+}
+
+print(allItemsMatch(Stack(items: [1, 2]), Stack(items: [1, 2])))
+print(larger(3, 7))
+```
+
+```output
+true
+7
 ```
 
 ## Generic types

@@ -194,7 +194,7 @@ fn find_all(hay: &str, needle: &str, first_only: bool) -> Vec<(usize, usize)> {
 }
 
 /// The pieces of `hay` between the matches of `sep`.
-fn split_pieces(hay: &str, sep: &str) -> Vec<String> {
+pub(crate) fn split_pieces(hay: &str, sep: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut last = 0;
     for (a, b) in find_all(hay, sep, false) {
@@ -283,7 +283,7 @@ pub trait SwiftString {
     /// Swift `drop(while:)`.
     fn drop__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Foundation `components(separatedBy:)`: keeps empty pieces.
-    fn components__separatedBy<P: StrPiece>(&self, sep: P) -> Vec<String>;
+    fn components__separatedBy<P: crate::foundation::Separator>(&self, sep: P) -> Vec<String>;
     /// Foundation `replacingOccurrences(of:with:)`.
     fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
     /// Swift `replacing(_:with:)`: every match replaced (whole clusters, canonical
@@ -415,8 +415,8 @@ impl SwiftString for str {
         let n = self.prefix__while(f).len();
         self[n..].to_string()
     }
-    fn components__separatedBy<P: StrPiece>(&self, sep: P) -> Vec<String> {
-        sep.with_str(|sep| split_pieces(self, sep))
+    fn components__separatedBy<P: crate::foundation::Separator>(&self, sep: P) -> Vec<String> {
+        sep.split_text(self)
     }
     fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String {
         replace_matches(self, of, with, usize::MAX)

@@ -158,6 +158,14 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
     r.stripped
 }
 
+/// Rename identifiers by `map` throughout one item: its signature, `where` clause and body
+/// (`same_type.rs`, #296).
+pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
+    let (members, strip) = (HashMap::new(), HashSet::new());
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new() };
+    r.item(it, true);
+}
+
 impl Renamer<'_> {
     fn id(&self, i: &mut Ident) {
         if !self.skip.contains(&i.name)

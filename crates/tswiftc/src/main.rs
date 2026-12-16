@@ -28,6 +28,7 @@ mod lower;
 mod module;
 mod local_types;
 mod nested;
+mod same_type;
 mod overloads;
 mod rb;
 mod tokens;
@@ -119,6 +120,9 @@ impl Callbacks for TswiftCallbacks {
                 }
             }
         }
+        // `where T == U`: one parameter replaces the other (#296)
+        same_type::rewrite(&mut units);
+        same_type::rewrite(&mut externals);
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
         let file = module::combine(&units);
