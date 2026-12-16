@@ -30,6 +30,8 @@ pub const METHOD_RENAMES: &[(&str, &str)] = &[
     ("values", "ts_values"),
     ("capacity", "ts_capacity"),
     ("remove", "ts_remove"),
+    ("union", "ts_union"),
+    ("intersection", "ts_intersection"),
 ];
 
 /// Swift default arguments in the runtime become overloads by arity: (method, argc) → name.
@@ -41,6 +43,7 @@ pub const ARITY_RENAMES: &[(&str, usize, &str)] = &[
     ("rounded", 1, "ts_rounded_1"),
     ("round", 0, "ts_round"),
     ("round", 1, "ts_round_1"),
+    ("insert", 1, "ts_insert"),
 ];
 pub const FREE_ARITY_RENAMES: &[(&str, usize, &str)] =
     &[
@@ -217,6 +220,19 @@ impl<'a> Lcx<'a> {
                 }
             }
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(op @ (AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul), l, rhs) => {
+                // `a &+= b` → `::tswift_rt::ts_wrapping_add_assign(&mut a, b)`
+                let lt = self.type_of(l);
+                let v = self.expr_with(rhs, lt.as_ref());
+                let lhs = self.place(l, true);
+                let lm = self.rb.addr_of(true, lhs, sp);
+                let f = match op {
+                    AssignOp::WrapAdd => "ts_wrapping_add_assign",
+                    AssignOp::WrapSub => "ts_wrapping_sub_assign",
+                    _ => "ts_wrapping_mul_assign",
+                };
+                self.rb.call_global(&["tswift_rt", f], thin_vec![lm, v], sp)
+            }
             ExprKind::Assign(AssignOp::Assign, l, rhs) if matches!(l.kind, ExprKind::Subscript(..)) => {
                 let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
                 if let Some(d) = default_arg(args) {
@@ -876,6 +892,13 @@ impl<'a> Lcx<'a> {
                 let clo = self.rb.closure(ThinVec::new(), None, b, false, bsp);
                 self.rb.method(a, "unwrap_or_else", op_sp, thin_vec![clo], sp)
             }
+            BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => {
+                // overflow operators: `::tswift_rt::ts_wrapping_add(a, b)`, `ts_masking_shl`, …
+                let ctx = self.operand_ctx(&[l, r_], expected);
+                let a = self.expr_with(l, ctx.as_ref());
+                let b = self.expr_with(r_, ctx.as_ref());
+                self.rb.call_global(&["tswift_rt", overflow_fn(op)], thin_vec![a, b], sp)
+            }
             BinOp::RangeHalfOpen | BinOp::RangeClosed => {
                 let ctx = self.operand_ctx(&[l, r_], None);
                 let a = self.expr_with(l, ctx.as_ref());
@@ -1246,6 +1269,9 @@ impl<'a> Lcx<'a> {
                 let mname = match &info {
                     Some(f) => rename_method(&f.mangled).to_string(),
                     None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
+                        // `insert(x)` is the runtime's only on a known `Set` (a foreign Rust type
+                        // such as `BTreeSet` keeps its own `insert`)
+                        Some(("insert", _, _)) if recv != Recv::Builtin("Set".into()) => mname.clone(),
                         // a crate method of the same name only shadows the runtime's for unknown receivers
                         Some((_, _, r)) if recv != Recv::Unknown || !self.ix.methods.contains_key(&mname) => r.to_string(),
                         _ => rename_method(&mname).to_string(),
@@ -1482,11 +1508,43 @@ impl<'a> Lcx<'a> {
             // `reduce(into: acc) { $0 += $1 }`: the accumulator is `&mut U`
             self.closure_inout_first = base == "reduce" && i == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "into") && matches!(a.value.kind, ExprKind::Closure(_));
             self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(a.value.kind, ExprKind::Closure(_));
-            out.push(self.expr_with(&a.value, ctx.as_ref()));
+            let v = self.expr_with(&a.value, ctx.as_ref());
+            let v = self.foreign_copy(&a.value, v);
+            out.push(v);
             self.closure_inout_first = false;
             self.closure_tuple_param = false;
         }
         out
+    }
+
+    /// The standard library never consumes its arguments: a named non-`Copy` value passed to a
+    /// runtime or std function or method is copied (`seen.insert(w)`, `a.union(b)`), as in Swift.
+    /// Crate functions keep tswift's move semantics.
+    fn foreign_copy(&mut self, e: &Expr, v: PExpr) -> PExpr {
+        let named = match &e.kind {
+            ExprKind::Ident(..) => true,
+            ExprKind::Member(b, _) => is_place_like(b) && !matches!(b.kind, ExprKind::Subscript(..)),
+            _ => false,
+        };
+        if named && self.type_of(e).is_some_and(|t| self.non_copy(&t)) {
+            let sp = v.span;
+            return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
+        }
+        v
+    }
+
+    /// Is `t` a value type that Rust moves (a `String`, a collection, a crate type)?
+    fn non_copy(&self, t: &Type) -> bool {
+        match &self.norm_ty(t).kind {
+            TypeKind::Array(_) | TypeKind::Dictionary(..) => true,
+            TypeKind::Optional(i) => self.non_copy(i),
+            TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.non_copy(t)),
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let n = segs[0].name.name.as_str();
+                matches!(n, "String" | "Set") || self.ix.types.contains(n)
+            }
+            _ => false,
+        }
     }
 
     fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
@@ -2563,7 +2621,19 @@ pub fn bin_op(op: BinOp) -> r::BinOpKind {
         BinOp::Ge => K::Ge,
         BinOp::And => K::And,
         BinOp::Or => K::Or,
-        BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed => unreachable!("handled separately"),
+        BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul
+        | BinOp::MaskShl | BinOp::MaskShr => unreachable!("handled separately"),
+    }
+}
+
+/// The runtime function of an overflow operator (`&+` → `ts_wrapping_add`).
+fn overflow_fn(op: BinOp) -> &'static str {
+    match op {
+        BinOp::WrapAdd => "ts_wrapping_add",
+        BinOp::WrapSub => "ts_wrapping_sub",
+        BinOp::WrapMul => "ts_wrapping_mul",
+        BinOp::MaskShl => "ts_masking_shl",
+        _ => "ts_masking_shr",
     }
 }
 
@@ -2580,7 +2650,7 @@ fn assign_op(op: AssignOp) -> r::AssignOpKind {
         AssignOp::BitXor => K::BitXorAssign,
         AssignOp::Shl => K::ShlAssign,
         AssignOp::Shr => K::ShrAssign,
-        AssignOp::Assign => unreachable!(),
+        AssignOp::Assign | AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul => unreachable!("handled separately"),
     }
 }
 
@@ -2608,5 +2678,10 @@ pub fn binop_text(op: BinOp) -> &'static str {
         BinOp::NilCoalesce => "??",
         BinOp::RangeHalfOpen => "..<",
         BinOp::RangeClosed => "...",
+        BinOp::WrapAdd => "&+",
+        BinOp::WrapSub => "&-",
+        BinOp::WrapMul => "&*",
+        BinOp::MaskShl => "&<<",
+        BinOp::MaskShr => "&>>",
     }
 }

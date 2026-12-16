@@ -1,16 +1,13 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-003_wrapping_ops                     #50                    overflow operators
 008_characters                       #30                    String/Character API
-012_sets                             #46                    Set API
 014_optional_chaining                #45                    optional chaining
 021_closures                         #40                    Fn/FnMut choice
 023_protocols                        #51,#52                stored property witness; [any P] literals
 024_extensions                       #53,#43                extension init; implicit self in std extensions
 025_errors                           #37,#48                catch on untyped throws; top-level try
 027_rethrows                         #47                    rethrows/throwing closures
-036_higher_order                     #69                    std-library call moves a named argument
 038_bank_ledger                      #37                    catch on untyped throws
 041_tokenizer                        #37,#49                catch on untyped throws; try! scope
 053_caesar_cipher                    #30                    String/Character API

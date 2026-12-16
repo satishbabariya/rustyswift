@@ -218,6 +218,22 @@ impl<'a> Lcx<'a> {
                 let ty = annot.map(|t| self.ty(t, TyPos::Other));
                 // the initializer is lowered before the new name is in scope (`let x = x + 1`)
                 let var_ty = annot.cloned().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)));
+                // `let s: Set = [1, 2]`: the element type comes from the literal
+                let var_ty = match (&var_ty, v.init.as_ref()) {
+                    (Some(Type { kind: TypeKind::Path(segs), span }), Some(init))
+                        if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.is_empty() =>
+                    {
+                        match self.type_of(init).map(|t| t.kind) {
+                            Some(TypeKind::Array(el)) => {
+                                let mut segs = segs.clone();
+                                segs[0].generic_args = vec![*el];
+                                Some(Type { kind: TypeKind::Path(segs), span: *span })
+                            }
+                            _ => var_ty,
+                        }
+                    }
+                    _ => var_ty,
+                };
                 let init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
                 let pat = self.pat_irrefutable(&v.pattern, !v.is_let);
                 self.unshadow(&v.pattern);

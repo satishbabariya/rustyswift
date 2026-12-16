@@ -1,5 +1,5 @@
 //! Every `*.tswift` file under `examples/` and `tests/` (except `tests/fail/`, and
-//! `tests/conformance/`, `tests/pending/` and `tests/robustness/`, which hold programs with known or deliberate failures) must parse
+//! `tests/conformance/`, `tests/pending/`, `tests/robustness/` and `tests/docs/` (book samples, some deliberately invalid), which hold programs with known or deliberate failures) must parse
 //! without diagnostics.
 
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
-            if p.file_name().is_some_and(|n| matches!(n.to_str(), Some("fail" | "conformance" | "pending" | "robustness"))) {
+            if p.file_name().is_some_and(|n| matches!(n.to_str(), Some("fail" | "conformance" | "pending" | "robustness" | "docs"))) {
                 continue;
             }
             collect(&p, out);

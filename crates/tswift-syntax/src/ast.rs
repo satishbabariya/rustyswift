@@ -378,12 +378,16 @@ pub enum BinOp {
     RangeHalfOpen,
     /// `...`
     RangeClosed,
+    /// overflow operators `&+`, `&-`, `&*` (wrapping) and `&<<`, `&>>` (masking shifts)
+    WrapAdd, WrapSub, WrapMul, MaskShl, MaskShr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssignOp {
     Assign,
     Add, Sub, Mul, Div, Rem, BitAnd, BitOr, BitXor, Shl, Shr,
+    /// `&+=`, `&-=`, `&*=`
+    WrapAdd, WrapSub, WrapMul,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

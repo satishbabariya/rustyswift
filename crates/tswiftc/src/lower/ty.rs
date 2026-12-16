@@ -155,6 +155,13 @@ impl<'a> Lcx<'a> {
         if segs.len() == 1 && segs[0].name.name == "Never" {
             return self.rb.ty_never(sp);
         }
+        // a bare `Set` annotation (`let s: Set = [1, 2]`): `HashSet<_>`
+        if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.is_empty() {
+            let mut segs = segs.to_vec();
+            segs[0].generic_args = vec![Type { kind: TypeKind::Infer, span: segs[0].name.span }];
+            let path = self.type_path(&segs, sp);
+            return self.rb.ty_path(path);
+        }
         self.rb.ty_path(path)
     }
 
