@@ -494,17 +494,29 @@ impl Lcx<'_> {
                 this.cell_base.insert(field.clone(), base.clone());
                 this.global_cells.insert(field.clone(), crate::index::ClassProp { name: field, kind: crate::index::PropKind::Var, ty: Some(ty), default: None, span });
             };
-            if item.vis != Visibility::Public {
+            // the statics of a public type: in its declaration, or in an extension of it (the
+            // interface only holds extensions of public types)
+            let statics_of: Option<(&str, &Vec<Item>)> = match &item.kind {
+                ItemKind::Struct(s) | ItemKind::Class(s) if s.generics.params.is_empty() && item.vis == Visibility::Public => Some((&s.name.name, &s.members)),
+                ItemKind::Enum(e) if e.generics.params.is_empty() && item.vis == Visibility::Public => Some((&e.name.name, &e.members)),
+                ItemKind::Extension(x) => match &x.ty.kind {
+                    TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() => Some((&segs[0].name.name, &x.members)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if item.vis != Visibility::Public && statics_of.is_none() {
                 continue;
             }
-            match &item.kind {
-                ItemKind::Var(v) if v.getter.is_none() => {
+            match (&item.kind, statics_of) {
+                (ItemKind::Var(v), _) if v.getter.is_none() => {
                     if let Some(id) = simple_binding(&v.pattern) {
                         add(self, id.name.clone(), v, None);
                     }
                 }
-                ItemKind::Struct(s) | ItemKind::Class(s) if s.generics.params.is_empty() => {
-                    for m in &s.members {
+                (_, Some((tname, members))) => {
+                    let tname = tname.to_string();
+                    for m in members {
                         if let ItemKind::Var(v) = &m.kind
                             && m.mods.is_static
                             && !v.is_let
@@ -512,9 +524,9 @@ impl Lcx<'_> {
                             && m.vis == Visibility::Public
                             && let Some(id) = simple_binding(&v.pattern)
                         {
-                            let field = static_field(&s.name.name, &id.name);
-                            self.static_cells.insert((s.name.name.clone(), id.name.clone()), field.clone());
-                            add(self, field, v, Some(&s.name.name));
+                            let field = static_field(&tname, &id.name);
+                            self.static_cells.insert((tname.clone(), id.name.clone()), field.clone());
+                            add(self, field, v, Some(&tname));
                         }
                     }
                 }

@@ -127,7 +127,36 @@ pub const INTERFACE_EXT: &str = "tswiftmodule";
 
 /// The module's interface: its `public` declarations, plus extensions of its public types,
 /// sliced from the source.
-pub fn interface(units: &[Unit], crate_name: &str, globals: &[String]) -> String {
+/// The types that inference gave to stored properties written without one (`static var table =
+/// defaults()`), as `: T` to write after the name in an interface: name end → text (#252).
+pub fn inferred_annotations(file: &File) -> std::collections::HashMap<u32, String> {
+    fn walk(items: &[Item], out: &mut std::collections::HashMap<u32, String>) {
+        for it in items {
+            let members = match &it.kind {
+                ItemKind::Struct(s) | ItemKind::Class(s) => &s.members,
+                ItemKind::Enum(e) => &e.members,
+                ItemKind::Extension(x) => &x.members,
+                _ => continue,
+            };
+            for m in members {
+                if let ItemKind::Var(v) = &m.kind
+                    && let Some(t) = &v.ty
+                    // an inferred type carries the pattern's span (lower/infer.rs)
+                    && t.span == v.pattern.span
+                    && v.getter.is_none()
+                {
+                    out.insert(v.pattern.span.hi, format!(": {}", crate::lower::type_source(t)));
+                }
+            }
+            walk(members, out);
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    walk(&file.items, &mut out);
+    out
+}
+
+pub fn interface(units: &[Unit], crate_name: &str, globals: &[String], inferred: &std::collections::HashMap<u32, String>) -> String {
     let public_types: HashSet<String> = units
         .iter()
         .flat_map(|u| &u.file.items)
@@ -156,7 +185,17 @@ pub fn interface(units: &[Unit], crate_name: &str, globals: &[String]) -> String
                     out.push_str(&format!("\n// {name}\n"));
                     wrote = true;
                 }
-                out.push_str(u.text(it.span));
+                // with the inferred types of unannotated stored properties: a client cannot
+                // work them out from an initializer that calls internal code (#252)
+                let mut at = it.span.lo;
+                let mut ends: Vec<u32> = inferred.keys().copied().filter(|e| *e > it.span.lo && *e <= it.span.hi).collect();
+                ends.sort();
+                for e in ends {
+                    out.push_str(u.text(tswift_syntax::Span::new(at, e)));
+                    out.push_str(&inferred[&e]);
+                    at = e;
+                }
+                out.push_str(u.text(tswift_syntax::Span::new(at, it.span.hi)));
                 out.push('\n');
             }
         }

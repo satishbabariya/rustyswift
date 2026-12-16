@@ -191,7 +191,7 @@ impl Callbacks for TswiftCallbacks {
         }
         if types.iter().any(|t| matches!(format!("{t:?}").as_str(), "Rlib" | "Dylib")) {
             let name = sess.opts.crate_name.clone().unwrap_or_else(|| self.default_name.clone());
-            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &lcx.public_globals)));
+            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &lcx.public_globals, &module::inferred_annotations(&file))));
         }
         Compilation::Continue
     }

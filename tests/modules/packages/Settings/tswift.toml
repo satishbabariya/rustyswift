@@ -1,0 +1,5 @@
+# A library whose public statics have no written type (#252): the interface carries the types
+# that inference found, since clients cannot see the internal code their initializers call.
+[package]
+name = "Settings"
+type = "lib"

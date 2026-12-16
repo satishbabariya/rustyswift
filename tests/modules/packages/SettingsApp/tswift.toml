@@ -1,0 +1,6 @@
+[package]
+name = "SettingsApp"
+type = "bin"
+
+[dependencies]
+Settings = { path = "../Settings" }
