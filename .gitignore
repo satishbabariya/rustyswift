@@ -8,3 +8,4 @@ dist/
 /tests/modules/out/
 .build/
 /tests/apps/out/
+/tests/bench/out/
