@@ -1,0 +1,500 @@
+# Declarations
+
+A tswift file is a list of declarations and statements. The top-level statements form the
+program's `main` function, in order. Declarations (functions, types, extensions, protocols, type
+aliases) can appear anywhere at the top level, before or after the code that uses them.
+
+## Constants and variables
+
+`let` declares a constant and `var` a variable. The type annotation is optional when there is an
+initial value.
+
+```swift
+let name = "tswift"
+var count: Int = 0
+count += 1
+let pi: Double = 3.14159
+print(name, count, pi)
+```
+
+```output
+tswift 1 3.14159
+```
+
+A `let` cannot be assigned again and its value cannot be changed through a `mutating` method:
+
+```swift,fail
+let xs = [1, 2]
+xs.append(3)
+```
+
+```error
+cannot mutate `xs`: it is a `let` constant
+change `let` to `var` to make it mutable
+```
+
+**Top-level variables are local to `main`.** A top-level `let` or `var` belongs to the program's
+entry point; it is not a global. Functions cannot see it. Pass it as an argument, or use a
+`static let` on a type for a shared constant
+([issue #68](https://github.com/satishbabariya/rustyswift/issues/68)).
+
+```swift,fail
+let limit = 10
+func check(_ x: Int) -> Bool { x < limit }
+print(check(3))
+```
+
+```error
+cannot find value `limit` in this scope
+```
+
+```swift
+struct Config {
+    static let limit = 10
+}
+func check(_ x: Int) -> Bool { x < Config.limit }
+print(check(3))
+```
+
+```output
+true
+```
+
+## Functions
+
+A function has a name, parameters with optional argument labels, and an optional return type.
+A function whose body is a single expression returns it without `return`.
+
+```swift
+func add(_ a: Int, _ b: Int) -> Int {
+    return a + b
+}
+
+func greet(person name: String, from city: String = "Zurich") -> String {
+    "Hi \(name) from \(city)"
+}
+
+print(add(2, 3))
+print(greet(person: "Ada"))
+print(greet(person: "Linus", from: "Helsinki"))
+```
+
+```output
+5
+Hi Ada from Zurich
+Hi Linus from Helsinki
+```
+
+- **Argument labels** work as in Swift: the label is the first name, `_` means no label, and a
+  single name is both label and parameter name. Labels are part of the function's name (`greet(person:from:)`).
+- **Default values** for parameters are supported.
+- **Parameter conventions**: owned (default), `borrowing`, `consuming` and `inout`; see
+  [Values and ownership](ownership.md).
+- **Variadic parameters** `xs: Int...` are an `[Int]` inside the function.
+- **Nested functions** are allowed. A nested function cannot capture the enclosing function's
+  locals; use a closure for that.
+- A function that never returns has the return type `Never`.
+
+```swift
+func sum(_ xs: Int...) -> Int {
+    var total = 0
+    for x in xs { total += x }
+    return total
+}
+
+func outer() -> Int {
+    func helper(_ x: Int) -> Int { x * 10 }
+    return helper(4)
+}
+
+func fail(_ message: String) -> Never {
+    fatalError(message)
+}
+
+print(sum(), sum(1, 2, 3), outer())
+```
+
+```output
+0 6 40
+```
+
+A nested function is a plain function, not a closure, so it cannot use the enclosing function's
+locals ([issue #68](https://github.com/satishbabariya/rustyswift/issues/68)). Use a closure:
+
+```swift,fail
+func outer() -> Int {
+    let k = 3
+    func helper(_ x: Int) -> Int { x * k }
+    return helper(4)
+}
+```
+
+```error
+can't capture dynamic environment in a fn item
+```
+
+```swift
+func outer() -> Int {
+    let k = 3
+    let helper = { (x: Int) -> Int in x * k }
+    return helper(4)
+}
+print(outer())
+```
+
+```output
+12
+```
+
+**Overloading.** Two functions may share a base name when their argument labels differ
+(`move(to:)` and `move(by:)`). Overloading on parameter *types* alone is not supported, because the
+labels are what make the Rust names unique:
+
+```swift,fail
+func describe(_ x: Int) -> String { "int" }
+func describe(_ x: String) -> String { "string" }
+```
+
+```error
+the name `describe` is defined multiple times
+```
+
+## Structs
+
+A struct has stored properties, computed properties, methods, initializers, static members and
+subscripts.
+
+```swift
+struct Temperature {
+    var celsius: Double
+    static let boilingPoint = 100.0
+
+    var fahrenheit: Double { celsius * 9.0 / 5.0 + 32.0 }
+
+    init(celsius: Double) {
+        self.celsius = celsius
+    }
+
+    init(fahrenheit f: Double) {
+        celsius = (f - 32.0) * 5.0 / 9.0
+    }
+
+    static func boiling() -> Temperature {
+        Temperature(celsius: Temperature.boilingPoint)
+    }
+
+    mutating func warm(by d: Double) {
+        celsius += d
+    }
+}
+
+var t = Temperature(fahrenheit: 212.0)
+print(t.celsius, Temperature.boiling().fahrenheit)
+t.warm(by: 5.0)
+print(t.celsius)
+```
+
+```output
+100.0 212.0
+105.0
+```
+
+### Initializers
+
+A struct without an `init` gets a **memberwise initializer** with one labeled argument per
+stored property, in order. Properties with a default value can be left out. Declaring an `init`
+replaces the memberwise one, as in Swift.
+
+A **failable initializer** `init?` returns an optional and can `return nil`:
+
+```swift
+struct Counter {
+    var count: Int = 0
+    let label: String
+}
+
+struct Even {
+    let value: Int
+    init?(_ n: Int) {
+        if n % 2 != 0 { return nil }
+        value = n
+    }
+}
+
+let c = Counter(label: "clicks")
+print(c.count, c.label)
+print(Even(4)!.value, Even(3) == nil)
+```
+
+```output
+0 clicks
+4 true
+```
+
+### Computed properties, setters and observers
+
+A computed property has a getter and an optional setter. A stored property can have `willSet`
+and `didSet` observers, which see `newValue` and `oldValue`. As in Swift, observers do not run in
+initializers.
+
+```swift
+struct Account {
+    var log: [String] = []
+    var balance: Int = 0 {
+        willSet { log.append("will set \(newValue)") }
+        didSet {
+            if balance < 0 { balance = 0 }
+            log.append("was \(oldValue), now \(balance)")
+        }
+    }
+}
+
+struct Temperature {
+    var celsius: Double = 0.0
+    var fahrenheit: Double {
+        get { celsius * 9.0 / 5.0 + 32.0 }
+        set { celsius = (newValue - 32.0) * 5.0 / 9.0 }
+    }
+}
+
+var a = Account()
+a.balance = 10
+a.balance = -3
+for line in a.log { print(line) }
+
+var t = Temperature()
+t.fahrenheit = 212.0
+print(t.celsius)
+```
+
+```output
+will set 10
+was 0, now 10
+will set -3
+was 10, now 0
+100.0
+```
+
+### Static members
+
+`static func` and `static let` are supported. A `static let` must be initialized with a constant
+value (a number, a `Bool`, or an enum case); a `String` or a call is not supported yet
+([issue #44](https://github.com/satishbabariya/rustyswift/issues/44)). `static var` is rejected,
+because Rust has no mutable globals without `unsafe`.
+
+```swift,fail
+struct Stats {
+    static var calls = 0
+}
+```
+
+```error
+`static var` is not supported
+```
+
+### Subscripts
+
+```swift
+struct Grid {
+    let cols: Int
+    var cells: [Int]
+
+    subscript(row: Int, col: Int) -> Int {
+        get { cells[row * cols + col] }
+        set { cells[row * cols + col] = newValue }
+    }
+}
+
+var g = Grid(cols: 2, cells: [0, 0, 0, 0])
+g[1, 0] = 5
+g[1, 0] += 1
+print(g[1, 0], g.cells)
+```
+
+```output
+6 [0, 0, 6, 0]
+```
+
+A subscript getter returns a copy, so a `mutating` method cannot be called through a user-defined
+subscript (`g[0].append(x)`); it works through `Array` and `Dictionary` subscripts.
+
+### Operator functions
+
+A type can implement the standard operators with `static func`. `==` and `<` replace the derived
+`Equatable` and `Comparable` comparisons, and `!=`, `>`, `<=` and `>=` follow from them.
+
+```swift
+struct Vec2: Equatable {
+    var x: Double
+    var y: Double
+
+    static func + (lhs: Vec2, rhs: Vec2) -> Vec2 { Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y) }
+    static prefix func - (v: Vec2) -> Vec2 { Vec2(x: -v.x, y: -v.y) }
+    static func += (lhs: inout Vec2, rhs: Vec2) { lhs = lhs + rhs }
+}
+
+struct Version: Comparable {
+    let major: Int
+    let minor: Int
+    static func < (lhs: Version, rhs: Version) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        return lhs.minor < rhs.minor
+    }
+}
+
+var a = Vec2(x: 1, y: 2)
+let b = Vec2(x: 3, y: 4)
+a += b
+let c = -a
+print(c.x, c.y, a == b)
+print(Version(major: 1, minor: 2) < Version(major: 1, minor: 10))
+```
+
+```output
+-4.0 -6.0 false
+true
+```
+
+New operators (`infix operator <>`) and postfix operators cannot be declared.
+
+## Enums
+
+An enum has cases, optionally with associated values (labeled or not) or raw values, and can have
+methods, computed properties and static members.
+
+```swift
+enum Planet: Int, CaseIterable {
+    case mercury = 1, venus, earth
+}
+
+enum Suit: String {
+    case hearts, spades
+}
+
+enum Shape {
+    case circle(radius: Double)
+    case rect(Double, Double)
+    case dot
+
+    func area() -> Double {
+        switch self {
+        case .circle(let r): return 3.0 * r * r
+        case .rect(let w, let h): return w * h
+        case .dot: return 0.0
+        }
+    }
+}
+
+print(Planet.earth.rawValue, Planet.allCases.count, Planet(rawValue: 2)! == .venus)
+print(Suit.spades.rawValue)
+print(Shape.circle(radius: 1.0).area(), Shape.rect(2.0, 3.0).area())
+```
+
+```output
+3 3 true
+spades
+3.0 6.0
+```
+
+- An enum without associated values is `Equatable`, `Hashable` and `Copyable` automatically.
+- `CaseIterable` provides `allCases`.
+- A raw-value enum has `rawValue` and a failable `init(rawValue:)`.
+- `indirect case` (or `indirect enum`) allows recursive payloads; they are stored in a `Box`.
+
+```swift
+indirect enum Expr {
+    case num(Int)
+    case add(Expr, Expr)
+    case neg(Expr)
+}
+
+func eval(_ e: Expr) -> Int {
+    switch e {
+    case .num(let n): return n
+    case .add(let a, let b): return eval(a) + eval(b)
+    case .neg(let x): return -eval(x)
+    }
+}
+
+print(eval(.add(.num(2), .neg(.num(3)))))
+```
+
+```output
+-1
+```
+
+A `mutating` method cannot assign to `self` yet (`self = .on`;
+[issue #35](https://github.com/satishbabariya/rustyswift/issues/35)).
+
+## Protocols and extensions
+
+`protocol` declares a Rust trait, and `extension` adds methods, computed properties, conformances
+and initializers to a type, including built-in types like `Int` and `String`. See
+[Generics and protocols](generics-and-protocols.md).
+
+```swift
+extension Int {
+    func squared() -> Int { self * self }
+    var isEven: Bool { self % 2 == 0 }
+}
+
+print(7.squared(), 10.isEven)
+```
+
+```output
+49 true
+```
+
+## Type aliases
+
+```swift
+typealias AccountID = Int
+typealias Ledger = [AccountID: Int]
+
+var ledger: Ledger = [:]
+ledger[7] = 100
+print(ledger)
+```
+
+```output
+[7: 100]
+```
+
+## Attributes and modifiers
+
+- `@derive(Trait, …)` adds Rust derives to a struct or enum: `@derive(Debug, Clone, PartialOrd, Ord)`.
+- `public`, `internal`, `private`, `fileprivate` are accepted. A program is a single module, so
+  they have no effect yet; `private(set)` is accepted and ignored.
+- `final`, `lazy`, `weak`, `unowned`, `open`, `override` and `class` are not supported (there are
+  no classes yet).
+- `import` declarations are accepted and ignored. `import Foundation` is harmless; nothing is
+  imported.
+
+```swift,fail
+struct Cache {
+    lazy var value = 42
+}
+```
+
+```error
+`lazy` is not supported in tswift
+```
+
+## Classes
+
+Classes are designed ([docs/design/classes.md](../../design/classes.md), [issue #59](https://github.com/satishbabariya/rustyswift/issues/59))
+but not implemented:
+
+```swift,fail
+class Counter {
+    var count = 0
+}
+```
+
+```error
+classes are not supported in tswift
+```
+
+The planned model: a class is an `Rc` to its storage, each `var` property has its own dynamic
+exclusivity check, `deinit` is `Drop`, `weak` and `unowned` are supported, and there is no
+inheritance in the first version (every class is `final`). Until then, use structs and enums.

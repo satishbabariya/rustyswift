@@ -1,0 +1,581 @@
+# Tutorial
+
+This chapter has two guided tours of the same language. Read the one that matches the language
+you already know:
+
+- [Part 1: tswift for Swift developers](#part-1-tswift-for-swift-developers). The syntax will look
+  familiar. The tour concentrates on where the behaviour is different: values move, and borrowing
+  is explicit.
+- [Part 2: tswift for Rust developers](#part-2-tswift-for-rust-developers). The semantics will be
+  familiar. The tour shows the Swift spelling of things you already know, and the few places where
+  tswift adds behaviour of its own.
+
+Every program on this page is compiled and run by the doc tests (`tests/docs/run.sh`), and the
+output shown under it is what it prints.
+
+To follow along, build the compiler from a checkout and run a file:
+
+```console
+$ cargo build -p tswiftc -p tswift
+$ target/debug/tswift run hello.tswift
+```
+
+---
+
+## Part 1: tswift for Swift developers
+
+### Hello, world
+
+A tswift program is one `.tswift` file. As in a Swift script, the top-level statements are the
+program's entry point.
+
+```swift
+let name = "world"
+print("Hello, \(name)!")
+```
+
+```output
+Hello, world!
+```
+
+`let`, `var`, string interpolation, `print`, type inference, and functions with argument labels
+all work the way you expect:
+
+```swift
+func greet(_ person: String, from city: String = "Zurich") -> String {
+    "Hi \(person) from \(city)"
+}
+
+var visits = 0
+visits += 1
+print(greet("Ada"), visits)
+print(greet("Linus", from: "Helsinki"))
+```
+
+```output
+Hi Ada from Zurich 1
+Hi Linus from Helsinki
+```
+
+### Structs and methods
+
+Structs, stored and computed properties, `mutating` methods, and memberwise initializers are all
+here:
+
+```swift
+struct Point {
+    var x: Int
+    var y: Int
+
+    var isOrigin: Bool { x == 0 && y == 0 }
+
+    mutating func move(dx: Int, dy: Int) {
+        x += dx
+        y += dy
+    }
+}
+
+var p = Point(x: 3, y: 4)
+p.move(dx: -3, dy: -4)
+print(p.x, p.y, p.isOrigin)
+```
+
+```output
+0 0 true
+```
+
+### The big difference: values move
+
+In Swift, `let b = a` copies `a` (lazily, with copy-on-write for arrays and strings). In tswift,
+it **moves** `a`, exactly like Rust. After the move, `a` can no longer be used, and the compiler
+tells you so:
+
+```swift,fail
+let a = ["x", "y"]
+let b = a
+print(a.count)
+```
+
+```error
+error[E0382]: borrow of moved value: `a`
+move occurs because `a` has type `[String]`, which is not `Copyable`
+let b = copy a
+```
+
+The last line is the fix the compiler suggests. `copy a` is an explicit copy (a deep clone): after
+it, `a` and `b` are two independent arrays.
+
+```swift
+let a = ["x", "y"]
+var b = copy a
+b.append("z")
+print(a, b)
+```
+
+```output
+["x", "y"] ["x", "y", "z"]
+```
+
+Why? tswift has no garbage collector, no reference counting, and no copy-on-write. Each value has
+exactly one owner. That is the whole point of the language: the program you write is checked by
+Rust's borrow checker and compiled to the same code as the equivalent Rust program. Copies cost
+something, so they are written down.
+
+Small values are still copied implicitly. `Int`, `Double`, `Bool`, `Character`, and any struct
+or enum that conforms to `Copyable` (and contains only `Copyable` values) are copied on
+assignment, as in Swift:
+
+```swift
+struct Size: Copyable {
+    var width: Int
+    var height: Int
+}
+
+let s = Size(width: 2, height: 3)
+var t = s
+t.width = 10
+print(s.width, t.width)
+```
+
+```output
+2 10
+```
+
+Enums without associated values are `Copyable` automatically.
+
+### Passing values to functions
+
+Moving also happens when you pass a value to a function. A parameter is **owned** by default: the
+function takes the value, and the caller cannot use it afterwards. When a function only needs to
+read its argument, declare the parameter `borrowing`. When it needs to change the caller's value,
+use `inout`, as in Swift.
+
+```swift
+struct Item {
+    var name: String
+    var price: Int
+}
+
+// Reads the array: the caller keeps it.
+func total(_ items: borrowing [Item]) -> Int {
+    var sum = 0
+    for item in items.iter() {
+        sum += item.price
+    }
+    return sum
+}
+
+// Changes the caller's array in place.
+func addTax(_ items: inout [Item], percent: Int) {
+    for i in 0..<items.count {
+        items[i].price += items[i].price * percent / 100
+    }
+}
+
+var cart = [Item(name: "tea", price: 300), Item(name: "cake", price: 450)]
+print(total(cart))
+addTax(&cart, percent: 10)
+print(total(cart))
+```
+
+```output
+750
+825
+```
+
+The three parameter conventions are:
+
+| parameter | meaning | call site |
+|---|---|---|
+| `x: T` or `x: consuming T` | the function takes ownership | `f(x)` (moves `x`), or `f(copy x)` |
+| `x: borrowing T` | the function reads `x`; the caller keeps it | `f(x)` or `f(borrow x)` |
+| `x: inout T` | the function may change the caller's `x` | `f(&x)` |
+
+### Loops borrow or consume
+
+`for x in xs` takes the array apart, so `xs` is gone after the loop. To loop over an array and keep
+it, write `for x in borrow xs` (or `xs.iter()`):
+
+```swift
+let names = ["ann", "bob"]
+for n in borrow names {
+    print("hello \(n)")
+}
+print(names.count)
+```
+
+```output
+hello ann
+hello bob
+2
+```
+
+### Enums, switch and optionals
+
+Enums with associated values, raw values, `switch` with patterns, and optionals (`if let`,
+`guard let`, `??`, `!`) work as in Swift:
+
+```swift
+enum Shape {
+    case circle(radius: Double)
+    case rect(width: Double, height: Double)
+    case dot
+
+    var area: Double {
+        switch self {
+        case .circle(let r): return 3.0 * r * r
+        case .rect(let w, let h): return w * h
+        case .dot: return 0.0
+        }
+    }
+}
+
+enum Direction: Int {
+    case north = 1, east, south, west
+}
+
+let shapes: [Shape] = [.circle(radius: 2.0), .rect(width: 3.0, height: 4.0), .dot]
+for s in shapes {
+    print(s.area)
+}
+
+let d = Direction(rawValue: 3)
+if let d {
+    print(d.rawValue)
+}
+print(Direction(rawValue: 9) == nil)
+
+func describe(_ n: Int?) -> String {
+    guard let n else { return "nothing" }
+    return n > 9 ? "big" : "small"
+}
+print(describe(nil), describe(4), describe(40))
+```
+
+```output
+12.0
+12.0
+0.0
+3
+true
+nothing small big
+```
+
+### Errors
+
+`throws`, `try`, `do`/`catch`, typed throws and `try?` look like Swift. Underneath, a throwing
+function returns a Rust `Result`, so errors are ordinary values and there is no unwinding.
+
+```swift
+enum BankError: Error {
+    case insufficientFunds(needed: Int)
+}
+
+func withdraw(_ amount: Int, from balance: inout Int) throws(BankError) {
+    if amount > balance {
+        throw .insufficientFunds(needed: amount - balance)
+    }
+    balance -= amount
+}
+
+var balance = 100
+do {
+    try withdraw(30, from: &balance)
+    try withdraw(500, from: &balance)
+} catch .insufficientFunds(let needed) {
+    print("need \(needed) more")
+}
+print(balance)
+```
+
+```output
+need 430 more
+70
+```
+
+### Closures
+
+Closures, trailing closures, `$0` shorthand and the usual collection methods are available:
+
+```swift
+let numbers = [1, 2, 3, 4, 5, 6]
+let evens = numbers.filter { $0 % 2 == 0 }
+let squares = evens.map { $0 * $0 }
+let sum = squares.reduce(0, +)
+print(evens, squares, sum)
+
+func makeCounter() -> () -> Int {
+    var count = 0
+    return {
+        count += 1
+        return count
+    }
+}
+var next = makeCounter()
+print(next(), next(), next())
+```
+
+```output
+[2, 4, 6] [4, 16, 36] 56
+1 2 3
+```
+
+Note `var next`: a closure that changes the variables it captured must be stored in a `var`. A
+returned closure owns what it captured; there are no shared capture boxes. See
+[Closures](reference/closures.md).
+
+### Protocols and generics
+
+Protocols become Rust traits, and generics are monomorphized as in Rust:
+
+```swift
+protocol Shape {
+    var name: String { get }
+    func area() -> Double
+}
+
+extension Shape {
+    func summary() -> String { "\(name): \(area())" }
+}
+
+struct Square: Shape {
+    var side: Double
+    var name: String { "square" }
+    func area() -> Double { side * side }
+}
+
+func largest<T: Comparable>(_ a: T, _ b: T) -> T {
+    a > b ? a : b
+}
+
+print(Square(side: 3.0).summary())
+print(largest(3, 9), largest("apple", "pear"))
+```
+
+```output
+square: 9.0
+9 pear
+```
+
+### What is not there (yet)
+
+tswift is a research prototype. Some Swift features are missing, and some never will be the same.
+The ones you are most likely to hit:
+
+- **Classes** are designed but not implemented. Use structs and enums.
+- **Optional chaining** (`a?.b`) is not supported yet. Use `if let`.
+- **`any P` values** cannot be created yet; use generics or `some P`.
+- **Iterating a `String`** (`for c in s`) does not compile yet; use `s.enumerated()`, `s.map`,
+  or `s.forEach`.
+- **Printing a struct** shows Rust's debug format (`Point { x: 1, y: 2 }`) instead of Swift's; conform
+  to `CustomStringConvertible` to control it.
+
+[Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.
+
+---
+
+## Part 2: tswift for Rust developers
+
+tswift is Rust with Swift syntax. `tswiftc` is a rustc driver: it parses `.tswift` source and
+builds rustc's AST directly, with spans into your file. Type checking, the borrow checker, MIR and
+codegen are rustc's. If you know what Rust does with a program, you know what tswift does with the
+same program written in Swift syntax.
+
+### The mapping
+
+| Rust | tswift |
+|---|---|
+| `i64`, `f64`, `bool`, `String` | `Int`, `Double`, `Bool`, `String` |
+| `i8` … `u64`, `f32` | `Int8` … `UInt64`, `Float` (`UInt` is `u64`) |
+| `Vec<T>`, `HashMap<K, V>`, `HashSet<T>` | `[T]`, `[K: V]`, `Set<T>` |
+| `Option<T>`, `None`, `Some(x)` | `T?`, `nil`, `x` (wrapped automatically) or `.some(x)` |
+| `Result<T, E>` | `throws(E) -> T`, or `Result<T, E>` |
+| `(A, B)`, `()`, `!` | `(A, B)`, `Void`, `Never` |
+| `struct` + `impl` | `struct` with methods inside, or `extension` |
+| `trait`, `impl Trait for T` | `protocol`, `extension T: P` (or `struct T: P`) |
+| `&T`, `&mut T` parameters | `borrowing T`, `inout T` |
+| `&x`, `&mut x` arguments | `borrow x` (often implicit), `&x` |
+| `x.clone()` | `copy x` |
+| `&self`, `&mut self`, `self` | a method, a `mutating` method, a `consuming` method |
+| `#[derive(Clone, Copy)]` | `: Copyable` |
+| `#[derive(PartialEq)]`, `Eq + Hash` | `: Equatable`, `: Hashable` |
+| `impl Display` | `: CustomStringConvertible` with `var description: String` |
+| `match` | `switch` |
+| `impl Trait`, `Box<dyn Trait>` | `some P`, `any P` |
+| `|x| x + 1` | `{ x in x + 1 }` or `{ $0 + 1 }` |
+| `println!("{} {}", a, b)` | `print(a, b)` |
+| `format!("x = {x}")` | `"x = \(x)"` |
+| `panic!` | `fatalError("…")` |
+
+### Ownership is Rust's
+
+Assignment and argument passing move. A `Copyable` type is copied. The borrow checker's error is
+reported in Swift terms, but it is rustc's error:
+
+```swift,fail
+func consumeAll(_ v: [Int]) -> Int { v.count }
+
+let v = [1, 2, 3]
+let n = consumeAll(v)
+print(n, v.count)
+```
+
+```error
+error[E0382]: borrow of moved value: `v`
+let n = consumeAll(copy v)
+```
+
+`borrowing` is `&T`, `inout` is `&mut T`, and a method is `&self` unless it is `mutating`
+(`&mut self`) or `consuming` (`self`):
+
+```swift
+struct Stack {
+    var items: [Int] = []
+
+    mutating func push(_ x: Int) { items.append(x) }   // &mut self
+    var top: Int? { items.last }                        // &self
+    consuming func finish() -> [Int] { items }          // self
+}
+
+var s = Stack()
+s.push(1)
+s.push(2)
+print(s.top!)
+let items = s.finish()
+print(items)
+```
+
+```output
+2
+[1, 2]
+```
+
+### Integers are `i64`, and overflow traps
+
+An integer literal is an `Int` (`i64`) unless its context says otherwise; it never falls back to
+`i32`. Arithmetic overflow traps in every build mode (debug and `--release`), as in Swift, and
+numeric conversions check their range instead of truncating like `as`:
+
+```swift
+let big = 1 << 40
+let small: UInt8 = 200
+print(big, small + 50)
+print(Int8(exactly: 300) == nil, Int8(clamping: 300), Int8(truncatingIfNeeded: 300))
+```
+
+```output
+1099511627776 250
+true 127 44
+```
+
+```swift,trap
+let n = 300
+let byte = UInt8(n)
+print(byte)
+```
+
+```trap
+Not enough bits to represent the passed value
+```
+
+### Errors are `Result`
+
+`throws(E)` is `Result<T, E>`, `throw e` is `return Err(e.into())`, and `try f()` is `f()?`.
+Untyped `throws` uses `Box<dyn Error>`. `try?` is `.ok()`, and `try!` is `.unwrap()`.
+
+```swift
+struct ParseError: Error {}
+
+func parse(_ s: String) throws(ParseError) -> Int {
+    guard let n = Int(s) else { throw ParseError() }
+    return n
+}
+
+func sum(_ a: String, _ b: String) throws(ParseError) -> Int {
+    try parse(a) + parse(b)
+}
+
+print(try? sum("1", "2"), try? sum("1", "x"))
+```
+
+```output
+Optional(3) nil
+```
+
+### Closures
+
+A closure parameter `(A) -> B` is `impl Fn(A) -> B`. A closure stored in a variable, a field or a
+collection is an `Rc<dyn Fn(A) -> B>`, so copying it is cheap and shares it. A returned closure is
+`impl FnMut` and captures by `move`.
+
+```swift
+struct Op {
+    let name: String
+    let apply: (Int) -> Int
+}
+
+let ops = [Op(name: "double", apply: { $0 * 2 }), Op(name: "inc", apply: { $0 + 1 })]
+for op in borrow ops {
+    print(op.name, op.apply(10))
+}
+```
+
+```output
+double 20
+inc 11
+```
+
+### Using Rust's standard library
+
+Any method of the underlying Rust type can be called by its Rust name, and a `typealias` can name
+any type in `std`:
+
+```swift
+typealias SortedMap = std.collections.BTreeMap<String, Int>
+
+var stock = SortedMap()
+stock.insert("pear", 3)
+stock.insert("apple", 5)
+for (fruit, n) in stock.iter() {
+    print(fruit, n)
+}
+
+let s = "Hello"
+print(s.len(), s.to_lowercase())
+```
+
+```output
+apple 5
+pear 3
+5 hello
+```
+
+See [Rust interop](reference/rust-interop.md) for what works today and what does not.
+
+### What tswift adds on top of Rust
+
+The runtime (`tswift-rt`) gives Rust's types Swift's API and some of Swift's semantics:
+
+- `String.count` counts grapheme clusters (what a reader sees as characters), not bytes;
+- `xs[i]` takes an `Int` index and traps when it is out of range, with Swift's message;
+- `print` formats values the way Swift does (`Optional(3)`, `["a": 1]`, `1.0`);
+- `copy x` works on every type without a function-typed field (it derives `Clone`).
+
+```swift
+let flag = "🇨🇭"
+print(flag.count, flag.utf8.count)
+let d: Double = 1
+print(d, [1.5, 2])
+```
+
+```output
+1 8
+1.0 [1.5, 2.0]
+```
+
+### Diagnostics
+
+rustc's errors are rewritten into Swift terms (`Vec<i64>` becomes `[Int]`, `.clone()` becomes
+`copy`, `let mut` becomes `var`). When you are debugging the compiler itself, set
+`TSWIFT_RUST_DIAGNOSTICS=1` to see rustc's untranslated output. The
+[diagnostics guide](reference/diagnostics.md) explains the common errors.

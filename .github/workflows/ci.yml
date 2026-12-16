@@ -24,6 +24,8 @@ jobs:
         run: cargo test -p tswift-syntax -p tswift-rt -p tswiftc
       - name: End-to-end tests
         run: ./tests/run.sh
+      - name: Doc tests (every sample in docs/book)
+        run: ./tests/docs/run.sh
       - name: Conformance corpus
         if: hashFiles('tests/conformance/run.sh') != ''
         run: ./tests/conformance/run.sh

@@ -1,0 +1,258 @@
+# Errors
+
+tswift has Swift's error-handling syntax (`throws`, `throw`, `try`, `do`/`catch`) on top of Rust's
+error model: a throwing function returns a `Result`, and `try` is Rust's `?`. Errors are ordinary
+return values. There is no unwinding, and the cost of a `throw` is the cost of a `return`.
+
+## Declaring errors
+
+Any struct or enum that conforms to `Error` can be thrown. Conforming derives `Debug`, `Display`
+and `std::error::Error` for it.
+
+```swift
+enum ParseError: Error {
+    case empty
+    case invalid(String)
+}
+
+struct Timeout: Error {}
+```
+
+## Throwing functions
+
+There are two kinds of throwing function:
+
+| declaration | Rust return type | what can be thrown |
+|---|---|---|
+| `func f() throws(E) -> T` (typed throws) | `Result<T, E>` | only `E` |
+| `func f() throws -> T` (untyped) | `Result<T, Box<dyn Error>>` | any `Error` |
+
+`throw e` returns the error. Inside a throwing function, `return v` returns `Ok(v)`.
+
+```swift
+enum ParseError: Error {
+    case empty
+    case invalid(String)
+}
+
+func parseDigit(_ s: String) throws(ParseError) -> Int {
+    if s.isEmpty { throw .empty }
+    guard let n = Int(s) else { throw ParseError.invalid(s) }
+    return n
+}
+
+func sumDigits(_ a: String, _ b: String) throws(ParseError) -> Int {
+    let x = try parseDigit(a)
+    let y = try parseDigit(b)
+    return x + y
+}
+
+do {
+    print(try sumDigits("4", "5"))
+    print(try sumDigits("4", "x"))
+} catch .invalid(let s) {
+    print("invalid input: \(s)")
+} catch .empty {
+    print("empty input")
+}
+```
+
+```output
+9
+invalid input: x
+```
+
+With typed throws, `throw .empty` can use the implicit member syntax, and `catch` clauses can
+match the error's cases directly.
+
+## `try`
+
+`try expr` propagates the error of every throwing call in `expr` to the caller (or to the
+enclosing `do`). A call to a throwing function without `try` is a type error, and the compiler
+says so:
+
+```swift,fail
+enum E: Error { case bad }
+func f() throws(E) -> Int { 1 }
+
+func g() -> Int {
+    let x: Int = f()
+    return x
+}
+```
+
+```error
+calls to a `throws` function must be marked with `try`
+```
+
+`try` needs somewhere to send the error: a throwing function, or a `do` with a catch-all.
+Top-level code is not a throwing context, so a bare `try` at the top level is rejected
+([issue #48](https://github.com/satishbabariya/rustyswift/issues/48)); wrap it in `do`/`catch`, or
+use `try?` or `try!`.
+
+```swift,fail
+enum E: Error { case bad }
+func f() throws(E) -> Int { 1 }
+let x = try f()
+```
+
+```error
+errors thrown here are not handled
+mark the enclosing function `throws`, or wrap the call in `do { … } catch { … }`
+```
+
+## `try?` and `try!`
+
+`try? expr` turns an error into `nil` (Rust's `.ok()`); the result is an optional. `try! expr`
+traps on an error (`.unwrap()`).
+
+```swift
+struct Oops: Error {}
+func risky(_ n: Int) throws -> Int {
+    if n < 0 { throw Oops() }
+    return n * 2
+}
+
+print(try? risky(3), try? risky(-3), try! risky(4))
+let value = (try? risky(-1)) ?? 0
+print(value)
+```
+
+```output
+Optional(6) nil 8
+0
+```
+
+## `do`/`catch`
+
+Each `catch` clause has a pattern; the first one that matches runs. A `catch` without a pattern
+catches everything and binds the error as `error`.
+
+```swift
+enum ParseError: Error {
+    case empty
+    case invalid(String)
+}
+struct Other: Error {}
+
+func parse(_ s: String) throws -> Int {
+    if s.isEmpty { throw ParseError.empty }
+    if s == "?" { throw Other() }
+    guard let n = Int(s) else { throw ParseError.invalid(s) }
+    return n
+}
+
+for s in ["12", "", "x", "?"] {
+    do {
+        print("parsed", try parse(s))
+    } catch let e as ParseError {
+        print("parse error:", e)
+    } catch is Other {
+        print("other error")
+    } catch {
+        print("unknown:", error)
+    }
+}
+```
+
+```output
+parsed 12
+parse error: empty
+parse error: invalid("x")
+other error
+```
+
+The patterns a `catch` can use:
+
+- with typed throws: enum case patterns, `catch .a, .b`, and a catch-all;
+- with untyped `throws`: `catch let e as T`, `catch is T`, and a catch-all. Matching a case
+  directly (`catch ParseError.empty`) does not work for untyped errors yet
+  ([issue #37](https://github.com/satishbabariya/rustyswift/issues/37)); catch `as ParseError` and
+  `switch` on it.
+
+A `do`/`catch` in which every branch returns cannot yet be the last statement of a function that
+returns a value ([issue #64](https://github.com/satishbabariya/rustyswift/issues/64)). Add a
+`return` after it, or use `try?`:
+
+```swift,fail
+enum E: Error { case bad }
+func f(_ x: Int) throws(E) -> Int {
+    if x < 0 { throw .bad }
+    return x
+}
+
+func g(_ x: Int) -> Int {
+    do {
+        return try f(x)
+    } catch {
+        return -1
+    }
+}
+```
+
+```error
+implicitly returns `Void` as its body has no tail or `return` expression
+```
+
+```swift
+enum E: Error { case bad }
+func f(_ x: Int) throws(E) -> Int {
+    if x < 0 { throw .bad }
+    return x
+}
+
+func g(_ x: Int) -> Int {
+    (try? f(x)) ?? -1
+}
+print(g(1), g(-1))
+```
+
+```output
+1 -1
+```
+
+## `Result`
+
+`Result<T, E>` is Rust's `Result`. Build one with `.success(v)` and `.failure(e)`, and take it apart
+with `switch` or `if case`. `get()` turns it back into a throwing call.
+
+```swift
+enum MathError: Error { case odd }
+
+func half(_ n: Int) -> Result<Int, MathError> {
+    if n % 2 != 0 { return .failure(.odd) }
+    return .success(n / 2)
+}
+
+switch half(8) {
+case .success(let v): print("ok", v)
+case .failure(let e): print("error", e)
+}
+if case .failure(let e) = half(3) {
+    print("error", e)
+}
+print(try? half(6).get())
+```
+
+```output
+ok 4
+error odd
+Optional(3)
+```
+
+## Not supported
+
+- `rethrows` is rejected; declare the function `throws` instead
+  ([issue #47](https://github.com/satishbabariya/rustyswift/issues/47)).
+- A trap (`fatalError`, an overflow, `x!` on `nil`, an index out of range) is not an error: it
+  cannot be caught, and it stops the program, as in Swift.
+
+```swift,fail
+func apply(_ f: (Int) throws -> Int) rethrows -> Int {
+    try f(1)
+}
+```
+
+```error
+`rethrows` is not supported in tswift
+```

@@ -1,0 +1,188 @@
+# Numerics
+
+## Integer types
+
+| type | Rust | range |
+|---|---|---|
+| `Int` | `i64` | −2⁶³ … 2⁶³−1 |
+| `Int8`, `Int16`, `Int32`, `Int64` | `i8` … `i64` | |
+| `UInt` | `u64` | 0 … 2⁶⁴−1 |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | `u8` … `u64` | |
+
+**`Int` is 64 bits on every platform.** That is what Swift's `Int` is on every platform it ships
+on, and it is never Rust's default `i32`.
+
+```swift
+print(Int.max, Int.min)
+print(Int8.max, UInt8.max, Int32.min, UInt64.max)
+```
+
+```output
+9223372036854775807 -9223372036854775808
+127 255 -2147483648 18446744073709551615
+```
+
+## Floating-point types
+
+`Double` is `f64` and `Float` is `f32`. They follow IEEE 754: division by zero gives infinity, and
+invalid operations give NaN. They print the way Swift prints them, always with a fraction or an
+exponent:
+
+```swift
+print(1.0, 0.5, 1.0 / 3.0, 1e16, 2.5e-5)
+print(Float(0.1), Double(Float(0.1)))
+print(1e300 * 1e300, Double.pi)
+print(2.0.squareRoot(), sqrt(16.0), pow(2.0, 10.0), (2.5).rounded())
+print(7.0.truncatingRemainder(dividingBy: 2.0))
+```
+
+```output
+1.0 0.5 0.3333333333333333 1e+16 2.5e-05
+0.1 0.10000000149011612
+inf 3.141592653589793
+1.4142135623730951 4.0 1024.0 3.0
+1.0
+```
+
+## Literals and inference
+
+An integer literal takes its type from the context: an annotation, a parameter or field type, the
+other operand of an operator, a return type, or the element type of a collection. With no context
+it is an `Int`. A literal used as a `Double` or `Float` becomes a floating-point literal.
+
+```swift
+let a = 1 << 40                // Int, never i32
+let b: UInt8 = 255
+let c: Double = 2              // 2.0
+func scale(_ x: Double) -> Double { x * 3 }
+print(a, b, c, scale(1.5), [4, 8, 15].reduce(0, +) * 1_000_000_000)
+```
+
+```output
+1099511627776 255 2.0 4.5 27000000000
+```
+
+## Arithmetic
+
+`+`, `-`, `*`, `/` and `%` work on two values of the **same** type; there are no implicit
+conversions between numeric types, as in Swift. Integer division truncates toward zero, and `%`
+takes the sign of the left operand.
+
+```swift
+print(7 / 2, -7 / 2, 7 % 3, -7 % 3)
+print(5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 3, 16 >> 2)
+print(abs(-3), min(2, 5), max(2, 9), 10.isMultiple(of: 5))
+```
+
+```output
+3 -3 1 -1
+1 7 6 -6 8 4
+3 2 9 true
+```
+
+```swift,fail
+let i: Int = 3
+let d: Double = 1.5
+print(i * d)
+```
+
+```error
+cannot multiply `Int` by `Double`
+```
+
+### Overflow traps
+
+Integer overflow **traps** at run time, in debug and in release builds (tswift compiles every
+program with Rust's overflow checks on). That is Swift's behaviour, and it differs from Rust's
+release builds, which wrap silently.
+
+```swift,trap
+var x = Int.max
+print("about to overflow")
+x += 1
+print(x)
+```
+
+```output
+about to overflow
+```
+
+```trap
+attempt to add with overflow
+```
+
+Division by zero traps too. When rustc can see it at compile time, it is a compile-time error:
+
+```swift,fail
+let a = 10
+let b = a - 10
+print(a / b)
+```
+
+```error
+this operation will panic at runtime
+```
+
+The trap message is Rust's (`attempt to add with overflow`), not Swift's (`Arithmetic overflow`).
+
+To get wrapping or checked arithmetic, use the reporting methods. The overflow operators `&+`, `&-`,
+`&*` are not supported yet ([issue #50](https://github.com/satishbabariya/rustyswift/issues/50)).
+
+```swift
+let r = UInt8(200).addingReportingOverflow(100)
+print(r.0, r.1)
+```
+
+```output
+44 true
+```
+
+## Conversions
+
+Converting between numeric types is explicit: `Int(x)`, `Double(x)`, `UInt8(x)`, and so on.
+**Integer conversions check the range and trap** if the value does not fit, as in Swift. They never
+truncate silently like Rust's `as`.
+
+```swift
+let big = 300
+print(Int8(exactly: big) == nil, Int8(clamping: big), Int8(truncatingIfNeeded: big))
+print(Double(7), Int(3.9), Int(-3.9), Float(2) / 3)
+print(Int("42")!, Int("ff", radix: 16)!, String(255, radix: 2), Int("4x") == nil)
+```
+
+```output
+true 127 44
+7.0 3 -3 0.6666667
+42 255 11111111 true
+```
+
+| conversion | on a value that does not fit |
+|---|---|
+| `Int8(x)` | traps |
+| `Int8(exactly: x)` | `nil` |
+| `Int8(clamping: x)` | the nearest representable value |
+| `Int8(truncatingIfNeeded: x)` | keeps the low bits (two's complement) |
+| `Int(d)` for a `Double` | truncates toward zero; traps on NaN, infinity or out of range |
+| `Int(s)` for a `String` | `nil` if `s` is not a number |
+
+```swift,trap
+let n = 300
+let byte = UInt8(n)
+print(byte)
+```
+
+```trap
+Not enough bits to represent the passed value
+```
+
+`x as T` is reserved for literals and types that are already the same (`3 as Double`); it does not
+convert values.
+
+## Not supported yet
+
+- `Double.random(in:)`, `Int.random(in:)` and other random number APIs.
+- `min` and `max` with more than two arguments.
+- `rounded(.down)` and the other `FloatingPointRoundingRule` arguments.
+- Hexadecimal floating-point literals.
+- The overflow operators `&+`, `&-`, `&*`, `&<<`, `&>>`
+  ([issue #50](https://github.com/satishbabariya/rustyswift/issues/50)).

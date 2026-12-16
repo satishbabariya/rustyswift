@@ -1,0 +1,281 @@
+# Diagnostics guide
+
+tswift's errors come from two places:
+
+- **The tswift frontend** reports syntax errors and constructs it does not support (for example
+  `classes are not supported in tswift`). These have no error code.
+- **rustc** reports type errors, borrow-checker errors and everything else, with an error code
+  such as `E0382`. tswift rewrites them into Swift terms before they are printed: `Vec<i64>` is
+  shown as `[Int]`, `Option<T>` as `T?`, `&T` as `borrowing T`, `.clone()` as `copy`, `let mut`
+  as `var`, `Copy` as `Copyable`, `PartialEq` as `Equatable`, and so on. Notes that point into
+  Rust's standard library or the tswift runtime are removed.
+
+Every error points at your `.tswift` file. This chapter shows the common errors, what they mean,
+and how to fix them. Each example is compiled by the doc tests, so the messages are current.
+
+## Ownership errors
+
+### `use of moved value` / `borrow of moved value` (E0382)
+
+The value was moved (assigned, passed to an owned parameter, captured by an escaping closure,
+consumed by a `for` loop) and then used again.
+
+```swift,fail
+func total(_ v: [Int]) -> Int { v.count }
+
+let xs = [1, 2]
+let n = total(xs)
+print(n, xs.count)
+```
+
+```error
+error[E0382]: borrow of moved value: `xs`
+has type `[Int]`, which is not `Copyable`
+declaring this parameter `borrowing`
+let n = total(copy xs)
+```
+
+**Fixes**, best first:
+
+1. If the function only reads the value, declare the parameter `borrowing`.
+2. If the code after the move needs its own value, pass `copy xs`.
+3. For a loop, iterate `borrow xs` instead of `xs`.
+4. For your own small types, conform to `Copyable`.
+
+### `cannot move out of … which is behind a shared reference` (E0507)
+
+You tried to take ownership of something you only borrowed: returning a `borrowing` parameter,
+or moving a field out of a borrowed value. Copy it.
+
+```swift,fail
+struct Person {
+    var name: String
+}
+
+func nameOf(_ p: borrowing Person) -> String {
+    p.name
+}
+```
+
+```error
+cannot move out of
+copy
+```
+
+### `cannot borrow … as mutable because it is also borrowed as immutable` (E0502, E0499)
+
+A value was changed while a borrow of it was still in use, or two `inout` borrows of the same
+variable overlap. This is Swift's law of exclusivity, checked at compile time. Finish using the
+borrow first, or copy what you need out of it.
+
+```swift,fail
+var xs = [1, 2, 3]
+let view = borrow xs
+xs.append(4)
+print(view)
+```
+
+```error
+cannot borrow `xs` as mutable because it is also borrowed as immutable
+```
+
+## Mutability errors
+
+### `cannot assign to value: … is a let constant` / `cannot mutate` (E0384, E0596)
+
+```swift,fail
+let count = 5
+count = 6
+```
+
+```error
+cannot assign to value: `count` is a `let` constant
+change `let` to `var` to make it mutable
+var count = 5
+```
+
+The same error appears when a closure that changes its captures is stored in a `let`: such a
+closure must be a `var` (see [Closures](closures.md)).
+
+### `self is immutable` (E0594)
+
+A method that changes a property must be `mutating`:
+
+```swift,fail
+struct Counter {
+    var n: Int
+    func bump() { n += 1 }
+}
+```
+
+```error
+cannot assign to `self.n`: `self` is immutable
+mark the method `mutating`
+```
+
+## Type errors
+
+### `mismatched types` (E0308)
+
+Types are printed with their Swift names. Common cases come with a Swift-shaped fix:
+
+```swift,fail
+let a: Int? = 5
+let b: Int = a
+let u: UInt8 = 3
+let v: Int32 = u
+```
+
+```error
+expected `Int`, found `Int?`
+force-unwrap it with `!`
+let b: Int = a!
+expected `Int32`, found `UInt8`
+convert it with `Int32(…)`
+let v: Int32 = Int32(u)
+```
+
+A call to a throwing function without `try` is also a type mismatch, because a throwing function
+returns a `Result`:
+
+```swift,fail
+enum E: Error { case bad }
+func load() throws(E) -> Int { 1 }
+func use() -> Int {
+    let x: Int = load()
+    return x
+}
+```
+
+```error
+calls to a `throws` function must be marked with `try`
+```
+
+### `type … does not conform to protocol …` (E0277)
+
+```swift,fail
+protocol Shape { func area() -> Double }
+struct Square { var side: Double }
+func total(_ s: some Shape) -> Double { s.area() }
+print(total(Square(side: 1.0)))
+```
+
+```error
+type `Square` does not conform to protocol `Shape`
+```
+
+Declare the conformance (`struct Square: Shape`) and implement the requirements.
+
+### `cannot print or interpolate a value of type T`
+
+A generic value needs a `CustomStringConvertible` constraint to be printed:
+
+```swift,fail
+func show<T>(_ x: T) { print("\(x)") }
+show(1)
+```
+
+```error
+cannot print or interpolate a value of type `T`
+```
+
+## Pattern and `switch` errors
+
+### `non-exhaustive patterns` (E0004)
+
+A `switch` must handle every value. Add the missing cases, or `default`.
+
+```swift,fail
+enum Color { case red, green, blue }
+func name(_ c: Color) -> String {
+    switch c {
+    case .red: return "red"
+    case .green: return "green"
+    }
+}
+```
+
+```error
+non-exhaustive patterns: `Color.blue` not covered
+```
+
+### `bare identifier in a pattern`
+
+A plain name in a pattern would bind a new variable that matches everything. Write `let x` to bind,
+or `.x` for an enum case. See [Patterns](patterns.md).
+
+```swift,fail
+let target = 3
+switch 5 {
+case target: print("hit")
+default: print("miss")
+}
+```
+
+```error
+bare identifier `target` in a pattern
+```
+
+### `cannot find enum case`
+
+```swift,fail
+enum Color { case red, green }
+let c: Color = .purple
+```
+
+```error
+cannot find enum case `.purple`
+```
+
+## Syntax errors
+
+Whitespace around operators matters, as in Swift:
+
+```swift,fail
+let a = 1
+let b = a+ 2
+```
+
+```error
+`+` is used as a binary operator but has whitespace on one side only
+```
+
+A construct tswift does not support is reported by name, with the alternative when there is one:
+
+```swift,fail
+class Account {
+    var balance = 0
+}
+```
+
+```error
+classes are not supported in tswift
+use a `struct`
+```
+
+## Seeing rustc's original message
+
+Set `TSWIFT_RUST_DIAGNOSTICS=1` to turn the rewriting off and see exactly what rustc reported about
+the lowered program. This is meant for debugging the compiler: the output mentions Rust types and
+the names tswift generates (`ts_count`, `init__x_y`, `__dollar0`).
+
+```console
+$ TSWIFT_RUST_DIAGNOSTICS=1 tswift build file.tswift
+```
+
+## When a message is still in Rust terms
+
+The rewriting is done on rustc's text and covers the common errors; rarer messages can still show
+Rust spellings. Some known ones:
+
+| you may see | it means |
+|---|---|
+| `moved due to this implicit call to .into_iter()` | `for x in xs` consumed `xs`; loop over `borrow xs` |
+| `` `*xs` `` in "cannot move out of" | the borrowed value `xs` |
+| `help: … let ref w` | switch over `borrow x` instead of `x` |
+| `i64.MIN..=0_i64` in a non-exhaustive `switch` | the integers below 1 (add a `default`) |
+| `can't capture dynamic environment in a fn item` | a nested function used a local; use a closure |
+| `{closure@…}` | a closure literal |
+
+These are tracked in [issue #73](https://github.com/satishbabariya/rustyswift/issues/73). If you find
+another one, please report it with the program that produced it.

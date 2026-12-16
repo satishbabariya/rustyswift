@@ -1,0 +1,168 @@
+# Printing
+
+## `print`
+
+`print(items…, separator: " ", terminator: "\n")` writes its arguments to standard output,
+separated by `separator` and followed by `terminator`, as in Swift.
+
+```swift
+print("a", 1, 2.5, true)
+print("a", "b", "c", separator: "-")
+print("no newline", terminator: "")
+print("!")
+print()
+print("done")
+```
+
+```output
+a 1 2.5 true
+a-b-c
+no newline!
+
+done
+```
+
+## How values are formatted
+
+`print` and string interpolation (`"\(x)"`) format values the way Swift does:
+
+| value | prints |
+|---|---|
+| `Int`, `Bool` | `42`, `true` |
+| `Double`, `Float` | always with a fraction or an exponent: `1.0`, `0.1`, `1e+16` |
+| `String`, `Character` | the text itself |
+| an `Optional` | `Optional(42)`, `nil` |
+| an array | `[1, 2]`, with strings quoted: `["a", "b"]` |
+| a dictionary | `["k": 1]` (in unspecified order) |
+| a tuple | `(1, "one")` |
+
+Inside a container, strings and characters are quoted, as Swift's `debugDescription` does.
+
+```swift
+let name: String? = "Ada"
+let missing: Int? = nil
+let c: Character = "x"
+print(42, 1.0, 0.1, "text", c)
+print(name, missing, [1, 2], ["a", "b"], [c])
+print(["k": 1], (1, "one"), [[1.5], [2]])
+print("interpolated: \(name) \([1, 2]) \(3.0)")
+```
+
+```output
+42 1.0 0.1 text x
+Optional("Ada") nil [1, 2] ["a", "b"] ["x"]
+["k": 1] (1, "one") [[1.5], [2.0]]
+interpolated: Optional("Ada") [1, 2] 3.0
+```
+
+## Your own types: `CustomStringConvertible`
+
+A type that conforms to `CustomStringConvertible` prints its `description`, in `print`, in
+interpolation, and with `String(describing:)`:
+
+```swift
+struct Money: CustomStringConvertible {
+    var cents: Int
+    var description: String {
+        let c = cents % 100
+        return "$\(cents / 100).\(c < 10 ? "0" : "")\(c)"
+    }
+}
+
+let price = Money(cents: 1205)
+print(price)
+print("total: \(price)")
+print(String(describing: price))
+```
+
+```output
+$12.05
+total: $12.05
+$12.05
+```
+
+`CustomStringConvertible` becomes Rust's `Display` trait, so a conforming type can also be used
+wherever Rust expects `Display`.
+
+## Your own types without a `description` (planned)
+
+Swift prints a struct or enum without a `description` by reflection: `Point(x: 1, y: 2)`,
+`circle(radius: 2.0)`, and inside a container `[main.Point(x: 1, y: 2)]`. tswift will generate the
+same output ([issue #17](https://github.com/satishbabariya/rustyswift/issues/17); the design is in
+[DESIGN.md](../../DESIGN.md#printing-user-types)). Today these values print in Rust's `Debug`
+format instead (`Point { x: 1, y: 2 }`), and a user type inside an array or an optional also
+prints in `Debug` format even when it has a `description`. The planned output:
+
+```swift,ignore
+struct Point {
+    var x: Int
+    var y: Int
+}
+enum Shape {
+    case circle(radius: Double)
+    case dot
+}
+print(Point(x: 1, y: 2))
+print(Shape.circle(radius: 2.0), Shape.dot)
+print([Point(x: 1, y: 2)])
+```
+
+```output
+Point(x: 1, y: 2)
+circle(radius: 2.0) dot
+[main.Point(x: 1, y: 2)]
+```
+
+Until then, give types a `description` when their printed form matters, and print them on their
+own rather than inside a container.
+
+Error enums print their case, as Swift does:
+
+```swift
+enum ParseError: Error {
+    case empty
+    case invalid(String)
+}
+print(ParseError.empty, ParseError.invalid("x"))
+```
+
+```output
+empty invalid("x")
+```
+
+## Printing generic values
+
+Inside a generic function, a value of type `T` can be printed only if `T` is known to be printable:
+
+```swift,fail
+func show<T>(_ x: T) {
+    print("\(x)")
+}
+show(1)
+```
+
+```error
+cannot print or interpolate a value of type `T`
+`T: CustomStringConvertible`
+```
+
+```swift
+func show<T: CustomStringConvertible>(_ x: T) {
+    print("value: \(x)")
+}
+show(1)
+show("one")
+```
+
+```output
+value: 1
+value: one
+```
+
+## Not supported yet
+
+- `debugPrint` and `dump`.
+- `print(…, to: &stream)`.
+- Ranges and `Result` print in Rust's format (`1..<3` prints as `1..3`, `.success(2)` as `Ok(2)`;
+  [issue #74](https://github.com/satishbabariya/rustyswift/issues/74)).
+- Formatting numbers (`String(format:)`); use interpolation and arithmetic.
