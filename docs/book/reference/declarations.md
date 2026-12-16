@@ -34,12 +34,28 @@ change `let` to `var` to make it mutable
 ```
 
 **Top-level variables are local to `main`.** A top-level `let` or `var` belongs to the program's
-entry point; it is not a global. Functions cannot see it. Pass it as an argument, or use a
-`static let` on a type for a shared constant
-([issue #68](https://github.com/satishbabariya/rustyswift/issues/68)).
+entry point; it is not a global. There is one exception: a function can use a top-level `let`
+whose value is built only from literals, operators, structs' memberwise initializers, enum cases
+and other such `let`s. Such a constant is evaluated where it is used, like a `static let`.
+
+```swift
+let limit = 10
+let names = ["ann", "bob"]
+func check(_ x: Int) -> Bool { x < limit }
+func first() -> String { copy names[0] }
+print(check(3), first(), names.count)
+```
+
+```output
+true ann 2
+```
+
+Other top-level values (a `var`, or a `let` initialized by a function call such as `readLine()`)
+are not visible in functions. Pass them as arguments, or use a `static let` on a type for a shared
+constant.
 
 ```swift,fail
-let limit = 10
+var limit = 10
 func check(_ x: Int) -> Bool { x < limit }
 print(check(3))
 ```
@@ -118,33 +134,30 @@ print(sum(), sum(1, 2, 3), outer())
 0 6 40
 ```
 
-A nested function is a plain function, not a closure, so it cannot use the enclosing function's
-locals ([issue #68](https://github.com/satishbabariya/rustyswift/issues/68)). Use a closure:
-
-```swift,fail
-func outer() -> Int {
-    let k = 3
-    func helper(_ x: Int) -> Int { x * k }
-    return helper(4)
-}
-```
-
-```error
-can't capture dynamic environment in a fn item
-```
+A nested function that uses the enclosing function's locals is lowered to a closure, so it
+captures them as a closure does (see [Closures](closures.md)), and may change a `var` it uses:
 
 ```swift
 func outer() -> Int {
     let k = 3
-    let helper = { (x: Int) -> Int in x * k }
-    return helper(4)
+    var calls = 0
+    func helper(_ x: Int) -> Int {
+        calls += 1
+        return x * k
+    }
+    let r = helper(4) + helper(1)
+    return r + calls
 }
 print(outer())
 ```
 
 ```output
-12
+17
 ```
+
+A nested function that is generic, calls itself, has an `inout` or variadic parameter, or has a
+default argument stays a plain Rust function, which cannot capture: give it the values it needs
+as parameters.
 
 **Overloading.** Two functions may share a base name when their argument labels differ
 (`move(to:)` and `move(by:)`). Overloading on parameter *types* alone is not supported, because the

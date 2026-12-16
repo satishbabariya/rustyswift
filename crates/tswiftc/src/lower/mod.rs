@@ -9,6 +9,7 @@
 mod class;
 mod describe;
 mod expr;
+mod globals;
 mod item;
 mod pat;
 mod stmt;
@@ -97,6 +98,8 @@ pub struct FnCtx {
     /// inside a class `init`: parameters moved into a stored property (`self.name = name`) →
     /// the property; later reads of the parameter read the property
     pub init_moved: HashMap<String, String>,
+    /// `borrowing` parameters (`&T`): a `switch` over one matches through the reference (#65)
+    pub borrow_params: HashSet<String>,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).
@@ -171,6 +174,8 @@ pub struct Lcx<'a> {
     /// class properties being modified in place (`obj.p.modify(N, |__p| …)`): the property's
     /// name span → the closure parameter that stands for it (see `class.rs`)
     pub class_subst: Vec<(tswift_syntax::Span, String)>,
+    /// top-level `let`s lowered to functions `__g_name()` because functions use them (#68)
+    pub globals: HashMap<String, Type>,
 }
 
 impl<'a> Lcx<'a> {
@@ -197,6 +202,7 @@ impl<'a> Lcx<'a> {
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),
+            globals: HashMap::new(),
         }
     }
 
@@ -252,6 +258,8 @@ impl<'a> Lcx<'a> {
         // Top-level `let`/`var` become locals of the synthesized `main`.
         // (Swift's main.swift globals; v0 does not support referencing them from functions.)
         let top_stmts: Vec<&Stmt> = top_owned.iter().collect();
+        let mut globals = self.top_level_globals(file);
+        items.append(&mut globals);
         let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_))).collect());
         items.append(&mut items_out);
 

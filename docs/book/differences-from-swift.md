@@ -109,11 +109,12 @@ dynamic casts (`as?`, `as!`, `is`) are not supported
 
 ### No mutable globals; top-level code is `main`
 
-Top-level statements form the `main` function, so top-level `let` and `var` are locals of `main`
-and functions cannot see them. `static var` is rejected; use `static let` for shared constants.
+Top-level statements form the `main` function, so top-level `let` and `var` are locals of `main`.
+Functions can only use a top-level `let` whose value is a constant expression (literals,
+operators, memberwise initializers); it is then evaluated at each use. `static var` is rejected;
+use `static let` for shared constants.
 
-**Why:** Rust has no safe mutable globals. Top-level constants that functions can read are
-planned ([issue #68](https://github.com/satishbabariya/rustyswift/issues/68)).
+**Why:** Rust has no safe mutable globals.
 
 ### Overloading only by argument labels
 
@@ -177,9 +178,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `lazy` properties | not decided | |
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
-| `switch` over a `borrowing` parameter | bug (workaround: `switch borrow x`) | [#65](https://github.com/satishbabariya/rustyswift/issues/65) |
-| `W<Int>?` (a generic type followed by `?`) | bug (write `Optional<W<Int>>`) | [#67](https://github.com/satishbabariya/rustyswift/issues/67) |
-| top-level constants visible in functions; nested functions capturing locals | planned | [#68](https://github.com/satishbabariya/rustyswift/issues/68) |
 | overflow operators `&+`, `&-`, `&*` | planned | [#50](https://github.com/satishbabariya/rustyswift/issues/50) |
 | custom operators (`infix operator`) | not planned for v1 | |
 | `async`/`await` | `async func` lowers to a Rust `async fn`; no executor or top-level `await` yet | |

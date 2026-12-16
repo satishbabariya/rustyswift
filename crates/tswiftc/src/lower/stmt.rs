@@ -211,6 +211,13 @@ impl<'a> Lcx<'a> {
                     self.err(item.span, "local computed variables are not supported; use a function");
                     return;
                 }
+                // a top-level `let` that functions use is a function `__g_name()` (#68)
+                if self.fns.last().is_some_and(|f| f.top_level)
+                    && v.is_let
+                    && super::globals::simple_binding(&v.pattern).is_some_and(|id| self.globals.contains_key(&id.name))
+                {
+                    return;
+                }
                 let annot = v.ty.as_ref().or(match &v.pattern.kind {
                     PatternKind::Typed(_, t) => Some(t),
                     _ => None,
@@ -252,6 +259,11 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.local(pat, ty, init, None, sp));
             }
             ItemKind::Func(f) => {
+                // a nested function that uses the enclosing function's locals is a closure (#68)
+                if let Some(c) = self.capturing_nested_func(f, item.span) {
+                    self.local_item(&c, out);
+                    return;
+                }
                 if let Some(func) = self.func(item, f, FnKind::Free) {
                     let it = self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp);
                     out.push(self.rb.item_stmt(it));

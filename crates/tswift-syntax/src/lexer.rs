@@ -775,6 +775,33 @@ impl<'a> Lexer<'a> {
             return;
         }
 
+        // `W<Int>?`, `Array<W<Int>>!`: `>`s closing generic argument lists, then postfix `?`/`!`.
+        let gts = text.bytes().take_while(|&b| b == b'>').count();
+        if gts > 0 && text.len() > gts && text.bytes().skip(gts).all(|b| b == b'?' || b == b'!') {
+            for i in lo..hi {
+                let (op, fixity) = match self.bytes[i] {
+                    b'>' => (Op::Gt, None),
+                    b'?' => (Op::Question, Some(Fixity::Postfix)),
+                    _ => (Op::Bang, Some(Fixity::Postfix)),
+                };
+                let mut tok = match fixity {
+                    None => self.classify_quiet(op, i, i + 1, at_line_start && i == lo),
+                    Some(f) => Token {
+                        kind: TokenKind::Op(op, f),
+                        span: sp(i, i + 1),
+                        at_line_start: false,
+                        left_bound: true,
+                        right_bound: self.is_right_bound(i + 1, true),
+                    },
+                };
+                if i > lo {
+                    tok.left_bound = true;
+                }
+                toks.push(tok);
+            }
+            return;
+        }
+
         // Unknown operator: report, then split greedily into known operators for recovery.
         let text = text.to_string();
         let d = Diagnostic::error(sp(lo, hi), format!("`{text}` is not a valid operator"))

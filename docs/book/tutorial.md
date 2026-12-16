@@ -363,7 +363,8 @@ tswift is a research prototype. Some Swift features are missing, and some never 
 The ones you are most likely to hit:
 
 - **Classes** have no inheritance; use protocols and composition. See [Classes](reference/classes.md).
-- **Top-level variables are not globals**: functions cannot see them. Pass them as arguments.
+- **Top-level variables are not globals**: functions see only top-level `let` constants. Pass other
+  values as arguments.
 - **Nested types** (a struct inside a struct) are not supported yet.
 
 [Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.
