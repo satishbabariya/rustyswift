@@ -1,0 +1,63 @@
+{
+  "name": "tswift",
+  "displayName": "tswift",
+  "description": "tswift language support: syntax highlighting, and diagnostics, outline, go to definition and hover through `tswift lsp`.",
+  "version": "0.1.0",
+  "publisher": "tswift",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/satishbabariya/rustyswift",
+    "directory": "editors/vscode"
+  },
+  "private": true,
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:tswift"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tswift",
+        "aliases": [
+          "tswift",
+          "TSwift"
+        ],
+        "extensions": [
+          ".tswift"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tswift",
+        "scopeName": "source.tswift",
+        "path": "./syntaxes/tswift.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "tswift",
+      "properties": {
+        "tswift.path": {
+          "type": "string",
+          "default": "tswift",
+          "markdownDescription": "Path to the `tswift` binary that runs `tswift lsp`. The default finds `tswift` on `PATH`."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
+  }
+}

@@ -140,7 +140,9 @@ removed however it ends (`lsp/check.rs`). The same run writes `--ide-facts` (`ts
 `ide.rs`, the one rustc-API file outside the driver, lowering and diagnostics): rustc's
 resolution and types, spelled the Swift way, for definition and hover; a syntactic fallback
 covers edited buffers and modules with errors (`lsp/nav.rs`). JSON-RPC is handled with std only (`lsp/json.rs`,
-`lsp/rpc.rs`). Scripted sessions in `tests/lsp` test it over stdin and stdout.
+`lsp/rpc.rs`). Scripted sessions in `tests/lsp` test it over stdin and stdout. The VS Code
+extension in `editors/vscode` is a TextMate grammar plus a 30-line client; `editors/vscode/test.sh`
+keeps the grammar's keyword lists equal to the lexer's and the parser's.
 
 ## Settled decisions (v0)
 
