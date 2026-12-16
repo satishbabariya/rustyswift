@@ -270,3 +270,31 @@ func evens<C: RangeReplaceableCollection>(_ c: C) -> C where C.Element == Int {
 print(evens([1, 2, 3, 4]))
 ---
 [2, 4]
+
+=== Sequence | extension Sequence member on ranges and Sets
+extension Sequence where Element == Int {
+    func total() -> Int { reduce(0, +) }
+}
+let s: Set<Int> = [3]
+print((1...10).total(), (0..<4).total(), s.total())
+---
+55 6 3
+
+=== Collection | String extension member beside an extension Collection member
+extension Collection {
+    func describe() -> String { "collection of \(count)" }
+}
+extension String {
+    func describe() -> String { "string \(self)" }
+}
+func generic<C: Collection>(_ c: C) -> String { c.describe() }
+print("hi".describe(), (1...3).describe(), generic("hi"))
+---
+string hi collection of 3 collection of 2
+
+=== Substring | Substring as a type name
+func words(_ s: String) -> [Substring] { s.split(separator: " ") }
+let w: Substring = "abc".dropFirst()
+print(words("a bc").count, w, String(w))
+---
+2 bc bc

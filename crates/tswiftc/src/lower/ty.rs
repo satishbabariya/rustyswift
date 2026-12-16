@@ -33,6 +33,8 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Float" | "Float32" => &["f32"],
         "Bool" => &["bool"],
         "String" => &["{{root}}", "std", "string", "String"],
+        // a `Substring` is a `String` holding a copy of the slice (#356)
+        "Substring" => &["{{root}}", "std", "string", "String"],
         "Character" => &["{{root}}", "tswift_rt", "Character"],
         // Swift `Unicode.Scalar`
         "UnicodeScalar" => &["char"],

@@ -240,6 +240,9 @@ pub struct Lcx<'a> {
     /// `self_types.len()` while the members of an extension of a type or protocol declared
     /// outside the program (`extension Array`, `extension Sequence`) are lowered (#347)
     pub foreign_ext_depth: Option<usize>,
+    /// the extended type or protocol as written (`String`, `Collection`) while
+    /// `foreign_ext_depth` is set
+    pub foreign_ext_head: String,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -364,6 +367,7 @@ impl<'a> Lcx<'a> {
             async_sequence_bound: false,
             collection_self: false,
             foreign_ext_depth: None,
+            foreign_ext_head: String::new(),
             closure_annotate: false,
             generic_call_expected: None,
             init_pick: None,
@@ -730,4 +734,18 @@ pub const STD_METHOD_NAMES: &[&str] = &[
 pub fn std_collision_name(ix: &crate::index::Index, owner: &str, mangled: &str) -> Option<String> {
     let foreign = !owner.is_empty() && !ix.types.contains(owner) && !ix.external.contains(owner);
     (foreign && STD_METHOD_NAMES.contains(&mangled)).then(|| format!("ts_{mangled}"))
+}
+
+/// The lowered name of a method `mangled` (base name `base`) that the program declares in an
+/// extension of the standard type `owner` (`extension String`) when its `extension Collection`
+/// or `extension Sequence` declares one with the same name: `ts_String_describe`. Both extension
+/// traits apply to a String, and Rust would call the pair ambiguous; Swift picks the more
+/// specific type's member (#358).
+pub fn shadowing_ext_name(ix: &crate::index::Index, owner: &str, base: &str, mangled: &str) -> Option<String> {
+    let proto = |o: &str| (o == "Sequence" || is_collection_protocol(o)) && !ix.protocols.contains_key(o);
+    if owner.is_empty() || ix.types.contains(owner) || ix.external.contains(owner) || proto(owner) {
+        return None;
+    }
+    let shadowed = ix.methods_by_base.get(base).is_some_and(|v| v.iter().any(|(o, f)| f.mangled == mangled && proto(o)));
+    shadowed.then(|| format!("ts_{owner}_{mangled}"))
 }

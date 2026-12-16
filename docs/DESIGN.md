@@ -1188,9 +1188,16 @@ type's member of the same name. A primary associated type (`protocol P<Element>`
 (`trait Sequence: IntoIterator<Item = <Self as Sequence>::Element>`, with a blanket impl for every
 `IntoIterator`), so `S.Element` is `S::Element` and `for x in s` works. `extension Sequence { … }`
 is lowered as an `extension Array { … }` (an extension trait generic over `Element`, implemented
-for `Vec<Element>`), plus a `String` impl whose methods delegate to the Array impl on the String's
-Characters, where `Character` satisfies the extension's constraints. `for x in self` in a method
-that borrows `self` iterates a copy.
+for `Vec<Element>`), plus impls for `String`, `Range`, `RangeInclusive`, `HashSet` and `HashMap`
+whose methods delegate to the Array impl on `ts_array(self)` (`seq_ext_delegate`, #359), where the
+elements satisfy the extension's constraints. `for x in self` in a method that borrows `self`
+iterates a copy.
+
+A member of an extension of a standard type (`extension String { func describe() }`) whose name
+an `extension Collection`/`Sequence` member also has is declared and called as
+`ts_String_describe` (`shadowing_ext_name`): both extension traits apply to a String, and Swift
+picks the more specific type's member, while generic code over `C: Collection` keeps the
+protocol's (#358).
 
 **The collection protocols (#330).** `Collection`, `BidirectionalCollection`,
 `RandomAccessCollection`, `MutableCollection` and `RangeReplaceableCollection` lower to runtime
@@ -1325,9 +1332,11 @@ condition.
   - In a protocol extension, `where Item == Int` is `Self: P<Item = i64>` on each default method.
   - Not supported: a member's own `where` on its type's parameters
     (`func both() where First == Second`).
-- `Sequence` extension members reach Arrays and Strings only, not Sets, Dictionaries or ranges
-  (`extension Collection` reaches them all, #330). The String impl is omitted when a member is
-  `mutating`, returns `Self`, or has a non-identifier parameter pattern.
+- `Sequence` extension members reach Arrays, Strings, ranges, Sets and Dictionaries, not the
+  program's own sequences (`extension Collection` reaches its own collections, #330). The
+  delegating impls are omitted when a member is `mutating`, returns `Self`, or has a
+  non-identifier parameter pattern, and a String gets none for one element type
+  (`where Element == Int`).
 - Every conformer of a protocol used as `any P` must be `Clone`; one holding an `any Error` or
   a composition `any P & Q` cannot conform (#201). Swift accepts it, since those are copyable there.
 - A shadowing extension member called on a receiver that tswift's type environment does not type
@@ -1649,6 +1658,9 @@ Associated-type inference also matches a conformer's subscript; `Box<dyn P>` get
   impls for two would overlap. Call sites call the accessors (`s.ts_subscript_get0(k)`,
   `s.ts_subscript_set0(k, v)` for an assignment or compound assignment). An index whose parameter
   type mentions the subscript's own parameters is lowered without context.
+- A subscript whose index types an earlier subscript of the type already has
+  (`subscript(row r: Int)` beside `subscript(i: Int)`) is reached the same way, through its
+  accessors, since a second `SubscriptGet<i64>` impl would conflict (`SubscriptInfo::direct`, #357).
 - In a class, the accessors and computed-property setters take `&self`, because the fields are
   cells. The runtime traits are implemented for `C`, and `SubscriptSet` also for `&C`; an object
   receiver is reached as `Deref::deref(&obj)` (`&mut Deref::deref(&obj)` for a set), so
@@ -1715,7 +1727,8 @@ or owned parameter is copied.
 **`String.Index` is an `Int` character offset**, the value `firstIndex(of:)` returns. The runtime
 (`SwiftStringIndex` on `str`) gives `startIndex`, `endIndex`, `index(after:)`, `index(before:)`,
 `index(_:offsetBy:)`, `index(_:offsetBy:limitedBy:)` and `distance(from:to:)`, trapping like Swift
-outside the string. `s[i]` is a `Character` and `s[range]` a `String` (there is no `Substring`).
+outside the string. `s[i]` is a `Character` and `s[range]` a `String` (there is no separate `Substring`: the type name `Substring` is
+`String`, #356).
 Each operation walks the grapheme clusters from the start, O(n); an opaque byte-offset index would
 be O(1) but would not print or compare like Swift's either. `firstRange(of:)` and `ranges(of:)`
 return `Range<Int>`s of character offsets; `replacing`, `replace`, `replaceSubrange` and

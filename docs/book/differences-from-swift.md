@@ -251,8 +251,9 @@ A conditional `Equatable`/`Hashable` conformance (`extension Box: Equatable wher
 requires every type parameter to conform, not only the ones the `where` clause names. A protocol
 extension with a `where` clause cannot give a default for a requirement of the protocol; it can add
 new members. **Why:** Rust derives bound every type parameter, and Rust has no specialization.
-`extension Sequence` members are available on Arrays and Strings, not on Sets, Dictionaries or
-ranges; `extension Collection` members are available on all of them and on your own collections.
+`extension Sequence` members are available on Arrays, Strings, ranges, Sets and Dictionaries, but
+not on your own sequences; `extension Collection` members are available on all of them and on your
+own collections.
 
 ### Conformers of a protocol must be copyable
 
