@@ -165,9 +165,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
 | nested type declarations | planned | |
 | `lazy` properties | not decided | |
-| implicit `self` in extensions of built-in types | planned | [#43](https://github.com/satishbabariya/rustyswift/issues/43) |
-| protocol inheritance without listing the parent | planned | [#70](https://github.com/satishbabariya/rustyswift/issues/70) |
-| stored properties satisfying protocol requirements | planned | [#51](https://github.com/satishbabariya/rustyswift/issues/51) |
 | inferring associated types from witnesses | planned | [#54](https://github.com/satishbabariya/rustyswift/issues/54) |
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |

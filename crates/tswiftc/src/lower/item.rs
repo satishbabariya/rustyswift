@@ -266,6 +266,24 @@ impl<'a> Lcx<'a> {
             }
         }
 
+        // conforming to `P: Q` conforms to `Q` too (#70): add the crate protocols `P` inherits
+        let named: Vec<String> = conformances.iter().filter_map(|c| type_head_name(c)).collect();
+        let mut parents: Vec<String> = vec![];
+        for n in &named {
+            if self.ix.protocols.contains_key(n) {
+                for p in self.ix.owners_for(n) {
+                    if self.ix.protocols.contains_key(&p) && !named.contains(&p) && !parents.contains(&p) {
+                        parents.push(p);
+                    }
+                }
+            }
+        }
+        let parent_tys: Vec<Type> = parents
+            .into_iter()
+            .map(|p| Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: p, span: it.span }, generic_args: vec![] }]), span: it.span })
+            .collect();
+        conformances.extend(parent_tys.iter());
+
         // operator functions become std operator trait impls (lowered after the type)
         let op_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name))).collect();
         all_members.retain(|m| !matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name)));
@@ -428,15 +446,42 @@ impl<'a> Lcx<'a> {
         out.push(self.rb.item(type_item, attrs, public, sp));
 
         // route members: crate-protocol conformances get their requirements
+        let route = |this: &Self, m: &Item| {
+            member_key(m).and_then(|k| {
+                trait_impls.iter().position(|(_, pname)| this.ix.protocols.get(pname).is_some_and(|p| p.methods.contains(&k) || p.properties.contains(&k)))
+            })
+        };
+        // a stored property that satisfies a property requirement (`var name: String` for
+        // `var name: String { get }`) stays a field; the impl gets a getter `{ copy self.name }` (#51)
+        let witnesses: Vec<(usize, Item)> = all_members
+            .iter()
+            .filter_map(|m| {
+                let ItemKind::Var(v) = &m.kind else { return None };
+                if v.getter.is_some() || m.mods.is_static {
+                    return None;
+                }
+                let i = route(self, m)?;
+                let (id, ty) = match (&v.pattern.kind, &v.ty) {
+                    (PatternKind::Ident(id), Some(t)) => (id.clone(), t.clone()),
+                    (PatternKind::Typed(p, t), _) if let PatternKind::Ident(id) = &p.kind => (id.clone(), t.clone()),
+                    _ => return None,
+                };
+                let sp = m.span;
+                let self_field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
+                let body = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp };
+                let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span: sp }], span: sp };
+                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+                Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
+            })
+            .collect();
         let mut routed: HashMap<usize, Vec<&Item>> = HashMap::new();
+        for (i, w) in &witnesses {
+            routed.entry(*i).or_default().push(w);
+        }
         let mut inherent: Vec<&Item> = vec![];
         for m in &all_members {
-            let key = member_key(m);
-            let target = key.as_ref().and_then(|k| {
-                trait_impls.iter().position(|(_, pname)| {
-                    self.ix.protocols.get(pname).is_some_and(|p| p.methods.contains(k) || p.properties.contains(k))
-                })
-            });
+            let stored = matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static);
+            let target = if stored && witnesses.iter().any(|(_, w)| member_key(w) == member_key(m)) { None } else { route(self, m) };
             match target {
                 Some(i) => routed.entry(i).or_default().push(m),
                 None => inherent.push(m),

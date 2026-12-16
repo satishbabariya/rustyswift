@@ -606,8 +606,20 @@ impl<'a> Lcx<'a> {
             return None;
         }
         let ty = self.self_types.last()?;
-        let kind = *self.ix.type_members.get(ty)?.get(name)?;
         use crate::index::MemberKind as K;
+        // members of the type, or of a protocol it (or the extended protocol) inherits (#70)
+        let found = self.ix.owners_for(ty).iter().find_map(|o| self.ix.type_members.get(o).and_then(|m| m.get(name)).copied());
+        let Some(kind) = found else {
+            // in an extension of a standard type (`extension String { … uppercased() … }`), a
+            // name that is nothing else is one of the type's own members (#43)
+            let foreign = !self.ix.types.contains(ty) && !self.ix.protocols.contains_key(ty);
+            let unresolved = !self.ix.funcs_by_base.contains_key(name)
+                && !self.ix.types.contains(name)
+                && !self.is_generic_name(name)
+                && !name.starts_with(|c: char| c.is_uppercase())
+                && !SWIFT_FREE_FUNCTIONS.contains(&name);
+            return (foreign && unresolved && !f.is_static).then_some(K::Computed);
+        };
         match kind {
             K::Field | K::Computed | K::Method if f.is_static => None,
             k => Some(k),
@@ -761,6 +773,15 @@ impl<'a> Lcx<'a> {
     fn is_field_access(&self, base: &Expr, name: &str) -> bool {
         if name.chars().all(|c| c.is_ascii_digit()) {
             return true;
+        }
+        // a generic parameter, a protocol (`Self` in a protocol extension) or an existential has
+        // no stored fields: a property there is a requirement, reached through its getter
+        if let Some(t) = self.type_of(base) {
+            match &self.norm_ty(&t).kind {
+                TypeKind::Path(segs) if segs.len() == 1 && (self.is_generic_name(&segs[0].name.name) || self.ix.protocols.contains_key(&segs[0].name.name)) => return false,
+                TypeKind::Any(_) | TypeKind::Some(_) => return false,
+                _ => {}
+            }
         }
         match self.type_of(base).map(|t| self.recv_of(&t)) {
             Some(Recv::Crate(n)) => self.ix.structs.get(&n).is_some_and(|s| s.fields.iter().any(|(f, _)| f == name)),
@@ -1685,7 +1706,10 @@ impl<'a> Lcx<'a> {
         }
         // crate struct
         if let Some(info) = self.ix.structs.get(&tname).cloned() {
-            if info.inits.is_empty() {
+            // inits declared only in extensions keep the memberwise initializer (#53)
+            let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+            let explicit = info.inits.contains(&crate::index::mangle("init", &labels));
+            if info.inits.is_empty() || (!info.body_init && !explicit) {
                 return self.memberwise(t, &tname, &info, args, csp, sp);
             }
             let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(tname.clone()));
@@ -2912,3 +2936,10 @@ impl<'a> Lcx<'a> {
         }
     }
 }
+
+/// Free functions of Swift's standard library (never members reached through implicit `self`).
+const SWIFT_FREE_FUNCTIONS: &[&str] = &[
+    "print", "debugPrint", "min", "max", "abs", "sqrt", "pow", "floor", "ceil", "round", "zip", "stride", "fatalError",
+    "precondition", "preconditionFailure", "assert", "assertionFailure", "readLine", "swap", "type", "repeatElement",
+    "sequence", "numericCast", "withUnsafePointer", "dump",
+];
