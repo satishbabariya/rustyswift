@@ -453,29 +453,54 @@ impl<'a> Lcx<'a> {
         self.stmts_into(&body.stmts, &mut stmts);
         self.fcx().do_labels.pop();
         let bsp = self.sp(body.span);
-        let unit = self.rb.unit(bsp.shrink_to_hi());
-        let okv = self.ok(unit);
-        stmts.push(self.rb.tail(okv));
+        // a body that always leaves (`return`/`throw` last) never reaches `Ok`: its `Ok` type is
+        // `Infallible`, so the whole `do` diverges when every catch clause does too (#64)
+        let diverges = matches!(body.stmts.last().map(|s| &s.kind), Some(StmtKind::Return(_) | StmtKind::Throw(_)));
+        if !diverges {
+            let unit = self.rb.unit(bsp.shrink_to_hi());
+            let okv = self.ok(unit);
+            stmts.push(self.rb.tail(okv));
+        }
         let inner = self.rb.block_expr(self.rb.block(stmts, bsp), Some(&dl));
         let r_name = self.gensym("r");
+        let ok_ty = if diverges { self.rb.ty_path(self.rb.global_path(&["std", "convert", "Infallible"], sp)) } else { self.rb.ty_tuple(ThinVec::new(), sp) };
         let ty = if typed {
-            None
+            if diverges {
+                let inf = self.rb.ty_infer(sp);
+                Some(self.rb.ty_global_generic(&["std", "result", "Result"], thin_vec![ok_ty, inf], sp))
+            } else {
+                None
+            }
         } else {
-            let unit_ty = self.rb.ty_tuple(ThinVec::new(), sp);
-            let ok = unit_ty;
-            Some(self.result_ty(ok, &Effects { is_async: false, throws: Some(None) }, sp))
+            Some(self.result_ty(ok_ty, &Effects { is_async: false, throws: Some(None) }, sp))
         };
         let let_r = self.rb.local(self.rb.pat_ident(&r_name, false, sp), ty, Some(inner), None, sp);
 
         let ok_path = self.rb.global_path(&["std", "result", "Result", "Ok"], sp);
         let rb = self.rb;
         let err_path = || rb.global_path(&["std", "result", "Result", "Err"], sp);
-        let mut arms = thin_vec![self.rb.arm(
-            self.rb.pat_tuple_struct(ok_path, thin_vec![*self.rb.pat(r::PatKind::Tuple(ThinVec::new()), sp)], sp),
-            None,
-            self.rb.block_expr(self.rb.block(ThinVec::new(), sp), None),
-            sp
-        )];
+        let ok_arm = if diverges {
+            let n = self.gensym("never");
+            let m = self.rb.match_(self.rb.expr_ident(&n, sp), ThinVec::new(), sp);
+            self.rb.arm(self.rb.pat_tuple_struct(ok_path, thin_vec![*self.rb.pat_ident(&n, false, sp)], sp), None, m, sp)
+        } else {
+            self.rb.arm(
+                self.rb.pat_tuple_struct(ok_path, thin_vec![*self.rb.pat(r::PatKind::Tuple(ThinVec::new()), sp)], sp),
+                None,
+                self.rb.block_expr(self.rb.block(ThinVec::new(), sp), None),
+                sp,
+            )
+        };
+        let mut arms = thin_vec![ok_arm];
+        // `catch E.bad(let n)`: match the error as an `E`, typed or untyped (#37)
+        if typed && let Some(groups) = self.catch_error_types(catches) {
+            let e = self.gensym("err");
+            let chain = self.catch_chain(&e, catches, &groups, 0, sp);
+            arms.push(self.rb.arm(self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident(&e, false, sp)], sp), None, chain, sp));
+            let m = self.rb.match_(self.rb.expr_ident(&r_name, sp), arms, sp);
+            let b = self.rb.block(thin_vec![let_r, self.rb.semi(m)], sp);
+            return self.rb.block_expr(b, label.as_deref());
+        }
         let mut has_catch_all = false;
         for c in catches {
             let csp = self.sp(c.span);
@@ -575,6 +600,158 @@ impl<'a> Lcx<'a> {
         let m = self.rb.match_(self.rb.expr_ident(&r_name, sp), arms, sp);
         let b = self.rb.block(thin_vec![let_r, self.rb.semi(m)], sp);
         self.rb.block_expr(b, label.as_deref())
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// The error type each catch clause matches: `None` for a catch-all clause, `Some(E)` for
+    /// `catch E.case(…)` / `catch .case(…)`. `None` overall when a pattern's type is unknown.
+    fn catch_error_types(&self, catches: &[CatchClause]) -> Option<Vec<Option<String>>> {
+        let mut out = vec![];
+        for c in catches {
+            if c.patterns.is_empty() || c.patterns.iter().all(is_catch_all) {
+                out.push(None);
+                continue;
+            }
+            let mut ty: Option<String> = None;
+            for p in &c.patterns {
+                let t = self.pattern_error_type(p)?;
+                if ty.as_ref().is_some_and(|x| *x != t) {
+                    return None;
+                }
+                ty = Some(t);
+            }
+            out.push(ty);
+        }
+        Some(out)
+    }
+
+    fn pattern_error_type(&self, p: &Pattern) -> Option<String> {
+        match &p.kind {
+            PatternKind::Binding { inner, .. } => self.pattern_error_type(inner),
+            PatternKind::EnumCase { ty: Some(segs), case, .. } => {
+                let t = segs.last()?.name.name.clone();
+                let t = if t == "Self" { self.self_type_name()? } else { t };
+                self.ix.case_in(&t, &case.name).map(|(e, _)| e.to_string())
+            }
+            PatternKind::EnumCase { ty: None, case, .. } => self.ix.resolve_case(&case.name).map(|(e, _)| e.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The catch clauses from `from` on, matching the error in the local `err`:
+    /// `match (&Catch::<_, E>::new(err)).ts_catch() { Ok(P) if c => {…}, __o => <rest> }` for a run
+    /// of clauses of type `E`; `match err { error if c => {…}, __o => <rest> }` for catch-alls;
+    /// and at the end, the error is rethrown (or the program stops).
+    fn catch_chain(&mut self, err: &str, catches: &[CatchClause], groups: &[Option<String>], from: usize, sp: rustc_span::Span) -> Box<r::Expr> {
+        let Some(c) = catches.get(from) else {
+            return self.rethrow_caught(err, sp);
+        };
+        let csp = self.sp(c.span);
+        let rest_name = self.gensym("err");
+        let rb = self.rb;
+        let ok_path = || rb.global_path(&["std", "result", "Result", "Ok"], sp);
+        match &groups[from] {
+            None => {
+                // catch-all clause (`catch`, `catch let e`, `catch _`), maybe with `where`
+                let scope = self.scope_save();
+                let pat = match c.patterns.first() {
+                    None => {
+                        self.fcx().locals.insert("error".into());
+                        self.rb.pat_ident("error", false, csp)
+                    }
+                    Some(p) => self.pat_refutable(p, None, None),
+                };
+                let guard = c.where_clause.as_ref().map(|w| self.expr(w));
+                let mut b = self.block(&c.body);
+                if c.patterns.is_empty() {
+                    let e = self.rb.expr_ident("error", csp);
+                    let r = self.rb.addr_of(false, e, csp);
+                    b.stmts.insert(0, self.rb.local(self.rb.pat_wild(csp), None, Some(r), None, csp));
+                }
+                self.scope_restore(scope);
+                let mut arms = thin_vec![self.rb.arm(pat, guard.clone(), self.rb.block_expr(b, None), csp)];
+                if guard.is_some() {
+                    let rest = self.catch_chain(&rest_name, catches, groups, from + 1, sp);
+                    arms.push(self.rb.arm(self.rb.pat_ident(&rest_name, false, sp), None, rest, sp));
+                }
+                self.rb.match_(self.rb.expr_ident(err, sp), arms, sp)
+            }
+            Some(ety) => {
+                let ety = ety.clone();
+                let mut arms = ThinVec::new();
+                let mut i = from;
+                while i < catches.len() && groups[i].as_deref() == Some(ety.as_str()) {
+                    let c = &catches[i];
+                    let csp = self.sp(c.span);
+                    for p in &c.patterns {
+                        let scope = self.scope_save();
+                        let rp = self.pat_refutable(p, None, None);
+                        let pg = self.take_pat_guard(csp);
+                        let pre: ThinVec<r::Stmt> = self.rebind_stmts(p, false).into_iter().collect();
+                        let guard = match c.where_clause.as_ref() {
+                            None => pg,
+                            Some(w) => Some(self.guard_expr(p, w)),
+                        };
+                        let mut b = self.block(&c.body);
+                        let mut st = pre;
+                        st.append(&mut b.stmts);
+                        b.stmts = st;
+                        self.scope_restore(scope);
+                        arms.push(self.rb.arm(self.rb.pat_tuple_struct(ok_path(), thin_vec![*rp], csp), guard, self.rb.block_expr(b, None), csp));
+                    }
+                    i += 1;
+                }
+                // the rest: back to the `do`'s error type, then the following clauses
+                let other = self.gensym("other");
+                let unc = self.rb.call_global(&["tswift_rt", "ts_uncatch"], thin_vec![self.rb.expr_ident(&other, sp)], sp);
+                let rest = self.catch_chain(&rest_name, catches, groups, i, sp);
+                let b = self.rb.block(thin_vec![self.rb.local(self.rb.pat_ident(&rest_name, false, sp), None, Some(unc), None, sp), self.rb.tail(rest)], sp);
+                arms.push(self.rb.arm(self.rb.pat_ident(&other, false, sp), None, self.rb.block_expr(b, None), sp));
+                // `(&::tswift_rt::Catch::<_, E>::new(err)).ts_catch()`
+                let mut catch_seg = r::PathSegment::from_ident(self.rb.ident("Catch", sp));
+                let infer = self.rb.ty_infer(sp);
+                let et = self.rb.ty_path(self.rb.path(&[&ety], sp));
+                catch_seg.args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                    span: sp,
+                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(infer)), r::AngleBracketedArg::Arg(r::GenericArg::Type(et))],
+                })));
+                let mut path = self.rb.global_path(&["tswift_rt"], sp);
+                path.segments.push(catch_seg);
+                path.segments.push(r::PathSegment::from_ident(self.rb.ident("new", sp)));
+                let newc = self.rb.call(self.rb.expr_path(path), thin_vec![self.rb.expr_ident(err, sp)], sp);
+                let rf = self.rb.addr_of(false, newc, sp);
+                let subject = self.rb.method(self.rb.paren(rf, sp), "ts_catch", sp, ThinVec::new(), sp);
+                self.rb.match_(subject, arms, sp)
+            }
+        }
+    }
+
+    /// An error no catch clause matched: to the enclosing `do`, out of a throwing function, or
+    /// (nowhere to go) a trap.
+    fn rethrow_caught(&mut self, err: &str, sp: rustc_span::Span) -> Box<r::Expr> {
+        let outer = self.fns.last().and_then(|f| f.do_labels.last().cloned());
+        let throws = self.fns.last().is_some_and(|f| f.throws);
+        let v = self.rb.expr_ident(err, sp);
+        match outer {
+            Some((l, otyped)) => {
+                let v = if otyped { v } else { self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![v], sp) };
+                let errv = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![v], sp);
+                let j = self.fcx().do_labels.len() - 1;
+                let pre = self.defer_stmts(|s| s.dos > j);
+                let brk = self.rb.break_(Some(&l), Some(errv), sp);
+                self.with_defers(pre, brk, sp)
+            }
+            None if throws => {
+                let conv = self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![v], sp);
+                let errv = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![conv], sp);
+                self.ret_with_defers(Some(errv), sp)
+            }
+            None => {
+                // a typed `do` whose clauses cover every case never gets here
+                self.rb.call_global(&["tswift_rt", "ts_unhandled"], thin_vec![v], sp)
+            }
+        }
     }
 }
 

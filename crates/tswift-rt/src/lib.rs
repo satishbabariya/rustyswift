@@ -88,6 +88,7 @@ pub mod compare;
 pub mod concat;
 pub mod describe;
 pub mod dictionary;
+pub mod errors;
 pub mod functions;
 pub mod labeled;
 pub mod numeric;
@@ -108,6 +109,7 @@ pub use class::{
     AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
     alloc, alloc_sendable, swift_type_name, ts_downcast, ts_identical, ts_strong,
 };
+pub use errors::{Catch, CatchDyn, CatchSame, ts_try_top, ts_uncatch, ts_unhandled};
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters};
 pub use describe::{
@@ -140,6 +142,7 @@ pub mod prelude {
         Describe, DescribeDebug, DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
         StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
     };
+    pub use crate::errors::{CatchDyn as _, CatchSame as _};
     pub use crate::dictionary::{
         SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,
         SwiftDictionarySequence as _,
