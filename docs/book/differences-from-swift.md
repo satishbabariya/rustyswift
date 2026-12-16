@@ -326,7 +326,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `Sendable` classes; operators and observers declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | types declared inside a function body (local types) | planned | |
 | `lazy` properties | not decided | |
-| same-type constraints on type parameters (`where T == U`, `where T == Int`); on an associated type (`where S.Element == Int`) they work | planned | |
+| same-type constraints on the type parameters of a type or an extension (`extension Box where T == String`, `extension Array where Element == Int`); on a function's parameters and on associated types they work | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, `any P` for a protocol with `async` requirements, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |

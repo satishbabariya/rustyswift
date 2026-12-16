@@ -433,11 +433,17 @@ impl<'a> Lcx<'a> {
             Requirement::SameType(a, b) => {
                 // `S.Element == Int` with `S: AsyncSequence` (or a crate protocol with that
                 // associated type): `S: ::tswift_rt::AsyncSequence<Element = i64>`
-                if let Some(pred) = self.assoc_same_type(a, b) {
+                // `T == S.Element` is the same requirement written the other way round (#296);
+                // `A.Element == B.Element` binds A's to B's: `A: Sequence<Element = B::Element>`
+                if let Some(pred) = self.assoc_same_type(a, b).or_else(|| self.assoc_same_type(b, a)) {
                     preds.push(pred);
                     return;
                 }
-                self.err(a.span, "same-type requirements (`==`) are not supported yet; constrain the protocol directly");
+                // a function's own parameters were replaced before lowering (`same_type.rs`)
+                self.err(
+                    a.span,
+                    "this same-type requirement is not supported yet: write it on a function's own generic parameter (`where T == U`) or on an associated type (`where S.Element == T`)",
+                );
             }
         }
     }
