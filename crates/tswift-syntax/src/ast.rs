@@ -22,11 +22,54 @@ pub struct File {
 
 #[derive(Clone, Debug)]
 pub struct Attribute {
-    /// `derive` in `@derive(Debug, Clone)`
+    /// `derive` in `@derive(Debug, Clone)`; `tokio` in `@tokio.main`
     pub name: Ident,
-    /// the comma separated identifiers in the parentheses, if any
+    /// the whole dotted name: `[tokio, main]` for `@tokio.main` (`[name]` when not dotted)
+    pub path: Vec<Ident>,
+    /// the arguments that are plain identifiers (`Debug`, `Clone` in `@derive(Debug, Clone)`)
     pub args: Vec<Ident>,
+    /// every argument, if the attribute has parentheses (see [`AttrArg`])
+    pub meta: Option<Vec<AttrArg>>,
     pub span: Span,
+}
+
+/// An argument of an attribute, as Rust attribute syntax spells it after lowering:
+/// `@serde(rename: "id", default)` is `#[serde(rename = "id", default)]`.
+#[derive(Clone, Debug)]
+pub enum AttrArg {
+    /// `Debug`, `serde.Serialize` (a path, `::`-separated in Rust)
+    Path(Vec<Ident>),
+    /// `"text"`, `1`, `2.5`, `true` (with the literal's source spelling)
+    Lit(AttrLit),
+    /// `rename: "id"` → `rename = "id"`
+    Labeled(Ident, Box<AttrArg>),
+    /// `rename(serialize: "a")` → `rename(serialize = "a")`
+    Call(Vec<Ident>, Vec<AttrArg>, Span),
+}
+
+#[derive(Clone, Debug)]
+pub enum AttrLitKind {
+    Str(String),
+    Int(String),
+    Float(String),
+    Bool(bool),
+}
+
+#[derive(Clone, Debug)]
+pub struct AttrLit {
+    pub kind: AttrLitKind,
+    pub span: Span,
+}
+
+impl AttrArg {
+    pub fn span(&self) -> Span {
+        match self {
+            AttrArg::Path(p) => p.first().map_or(Span::DUMMY, |f| f.span.to(p.last().unwrap().span)),
+            AttrArg::Lit(l) => l.span,
+            AttrArg::Labeled(id, v) => id.span.to(v.span()),
+            AttrArg::Call(_, _, sp) => *sp,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +282,8 @@ pub struct EnumCase {
     pub payload: Option<Vec<CaseParam>>,
     /// raw value `= 1`
     pub raw_value: Option<Expr>,
+    /// `@serde(rename: "x") case a` (each case of `case a, b` gets them)
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 

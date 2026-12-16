@@ -974,3 +974,32 @@ spelled that way.
   the dependencies' Cargo crates). A step is skipped when its output is newer than its sources,
   its manifest, its dependencies' outputs and `tswiftc`. The CLI has no dependencies, so it reads
   a small TOML subset by hand.
+
+## Rust attributes, crate paths in expressions, borrows for Rust functions (issue #87)
+
+- **Attributes.** The parser keeps an attribute's full argument list as `AttrArg`s (paths, literals,
+  `label: value`, nested `name(…)`); dotted names (`@tokio.main`) are paths. `lower/attr.rs` drops
+  Swift's own attributes that have no Rust meaning (`@discardableResult`, `@available`, `@objc`,
+  …), maps `@inlinable`/`@inline(__always)` to `#[inline]`/`#[inline(always)]`, and passes every
+  other attribute through as a Rust attribute: `label: value` becomes `label = value`, `a.b` becomes
+  `a::b`. Passing unknown attributes through (instead of an allowlist) is what makes helper
+  attributes and attribute macros of any crate work; a typo is rustc's "cannot find attribute"
+  error, which points at the tswift source. Attributes attach to functions, methods, inits,
+  structs, enums, enum cases and struct stored properties. Classes, class properties, extensions,
+  protocols, type aliases and top-level variables lower to several Rust items (or none), so a Rust
+  attribute on them is a lowering error rather than a guess about which item gets it.
+- **Attribute-macro tokens.** An attribute macro needs the token stream of the item it decorates.
+  `tokens.rs` fills tokens for every item and associated item carrying a non-`allow` attribute, as
+  it already did for derives on ADTs.
+- **Imports in the lowering.** `ItemKind::Import` lowers to the `use` item in place (`lower/item.rs`),
+  replacing the separate injection pass; the index records items imported by name.
+- **Crate paths in expressions.** A dotted expression whose root is `std`, `core`, `alloc` or an
+  extern crate, and is not shadowed by a local, type, function or global, lowers to the absolute
+  path `::a::b`. A call through it takes no labels.
+- **Borrows.** The lowering does not know a Rust function's parameter types, so it does not insert
+  `&`. A string literal passed to a crate function (by path, or imported by name) is a `&str`
+  literal, since that is what Rust APIs take and a `String` would never be wanted. Otherwise the
+  E0308 "consider borrowing" suggestion becomes "this function takes a borrow: pass `borrow x`",
+  and `expected &str, found String` renders as "expected `borrowing String`, found `String`" (it
+  used to render as "expected `String`, found `String`"). serde's "add `#[derive(X)]`" hint is
+  rewritten to `@derive(X)`.

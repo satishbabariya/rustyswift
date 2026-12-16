@@ -9,6 +9,18 @@
 /// Rewrite a whole diagnostic message: code spans (`` `…` ``) get [`rewrite_code`],
 /// then Rust-specific prose is rephrased.
 pub fn rewrite_message(msg: &str) -> String {
+    // `&str` reads as `String` (a string literal's type), which makes "expected `&str`, found
+    // `String`" say "expected `String`, found `String`": there, a `&str` is a borrowed string
+    let fixed;
+    let msg = if let Some((a, b)) = expected_found(msg)
+        && a != b
+        && rewrite_code(a) == rewrite_code(b)
+    {
+        fixed = msg.replace("`&'static str`", "`&String`").replace("`&str`", "`&String`");
+        fixed.as_str()
+    } else {
+        msg
+    };
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
     while let Some(open) = rest.find('`') {
@@ -29,6 +41,15 @@ pub fn rewrite_message(msg: &str) -> String {
     }
     out.push_str(rest);
     rewrite_prose(&out)
+}
+
+/// The two types of "expected `A`, found `B`".
+fn expected_found(msg: &str) -> Option<(&str, &str)> {
+    let rest = &msg[msg.find("expected `")? + "expected `".len()..];
+    let (a, rest) = rest.split_once('`')?;
+    let rest = &rest[rest.find("found `")? + "found `".len()..];
+    let (b, _) = rest.split_once('`')?;
+    Some((a, b))
 }
 
 /// Rephrase Rust-only wording. Runs after code spans were rewritten.
@@ -118,6 +139,20 @@ fn rewrite_prose(s: &str) -> String {
         {
             return format!("`{name}` exists but is inaccessible due to its protection level");
         }
+    }
+    // serde's hint for a missing conformance: "for local types consider adding
+    // `#[derive(serde.Serialize)]` to your `Secret` type"
+    if let Some(rest) = s.strip_prefix("for local types consider adding `#[derive(")
+        && let Some((derive, rest)) = rest.split_once(")]` to your `")
+        && let Some(ty) = rest.strip_suffix("` type")
+    {
+        return format!("consider adding `@derive({derive})` to `{ty}`");
+    }
+    // "this error originates in the derive macro `Serialize` (in Nightly builds, run with
+    // -Z macro-backtrace for more info)"
+    if let Some(i) = s.find(" (in Nightly builds, run with -Z macro-backtrace for more info)") {
+        s.truncate(i);
+        s = s.replace("this error originates in the", "this error comes from the");
     }
     // "the trait bound `T: P` is not satisfied"
     if let Some(rest) = s.strip_prefix("the trait bound `")
@@ -880,6 +915,16 @@ mod tests {
         code("&Vec<i64>", "borrowing [Int]");
         code("&mut i64", "inout Int");
         code("&'static str", "String");
+        assert_eq!(
+            rewrite_message("for local types consider adding `#[derive(serde::Serialize)]` to your `Secret` type"),
+            "consider adding `@derive(serde.Serialize)` to `Secret`"
+        );
+        assert_eq!(
+            rewrite_message("this error originates in the derive macro `Serialize` (in Nightly builds, run with -Z macro-backtrace for more info)"),
+            "this error comes from the derive macro `Serialize`"
+        );
+        assert_eq!(rewrite_message("expected `&str`, found `String`"), "expected `borrowing String`, found `String`");
+        assert_eq!(rewrite_message("expected `&str`, found `i64`"), "expected `String`, found `Int`");
         code("Copy", "Copyable");
         code("std::fmt::Display", "CustomStringConvertible");
         code("T: PartialEq", "T: Equatable");

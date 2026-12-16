@@ -1,0 +1,4 @@
+{"userName":"ann","id":7,"nickname":""}
+bob 3 true true
+{"kind":"login","user":"ann"}
+out bob

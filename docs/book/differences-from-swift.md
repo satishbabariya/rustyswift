@@ -148,7 +148,9 @@ and conversion traps use Swift's messages.
 ### Additions that Swift does not have
 
 - Single-quoted character literals: `'x'`.
-- `@derive(…)` for Rust derives.
+- `@derive(…)` for Rust derives, and Rust attributes such as `@serde(rename: "id")` or
+  `@tokio.main`.
+- Rust paths in expressions: `std.cmp.max(1, 2)`, `serde_json.to_string(borrow p)`.
 - Rust methods and Rust types (`s.len()`, `std.collections.BTreeMap<K, V>`); see
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
@@ -183,7 +185,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `async`/`await` | `async func` lowers to a Rust `async fn`; no executor or top-level `await` yet | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| procedural-macro derives (serde) | planned | [#9](https://github.com/satishbabariya/rustyswift/issues/9) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `Int.random(in:)`, `String(format:)` | planned | |

@@ -189,6 +189,8 @@ pub struct Index {
     pub class_protocols: HashSet<String>,
     /// types declared by imported tswift libraries (indexed from their interfaces, not lowered)
     pub external: HashSet<String>,
+    /// names imported one by one from crates (`import serde_json.from_str` → `from_str`)
+    pub imported_items: HashSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -519,6 +521,9 @@ impl Index {
                     let v = self.subscripts.entry(o.to_string()).or_default();
                     v.push(SubscriptInfo { params: s.params.clone(), ret: s.ret.clone(), settable: s.setter.is_some(), index: v.len(), kw_span: s.kw_span });
                 }
+            }
+            ItemKind::Import(path) if owner.is_none() && path.len() >= 2 => {
+                self.imported_items.insert(path.last().map(|i| i.name.clone()).unwrap_or_default());
             }
             ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) | ItemKind::Deinit(_) => {}
         }

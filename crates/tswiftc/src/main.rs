@@ -20,7 +20,6 @@ extern crate rustc_span;
 extern crate thin_vec;
 
 mod diagnostics;
-mod imports;
 mod index;
 mod lower;
 mod module;
@@ -122,8 +121,8 @@ impl Callbacks for TswiftCallbacks {
         *krate = k;
         attrs.append(&mut krate.attrs);
         krate.attrs = attrs;
-        // 4. `import` of `--extern` crates; one Rust module per file; token streams for derives
-        imports::inject(sess, &rb, &file, krate);
+        // 4. one Rust module per file (the `import` uses are lowered in place); token streams
+        //    for procedural macros (derives and attribute macros)
         if units.len() > 1 {
             let mut private = std::collections::HashSet::new();
             module::private_spans(&rb, &file.items, &mut private);

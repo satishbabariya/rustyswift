@@ -6,6 +6,7 @@
 //! - `expr.rs` – expressions (calls, literals, closures, operators)
 //! - `stmt.rs` – statements and control flow
 
+mod attr;
 mod class;
 mod describe;
 mod expr;
