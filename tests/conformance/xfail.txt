@@ -2,7 +2,6 @@
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 008_characters                       #30                    String/Character API
-014_optional_chaining                #45                    optional chaining
 023_protocols                        #51,#52                stored property witness; [any P] literals
 024_extensions                       #53,#43                extension init; implicit self in std extensions
 053_caesar_cipher                    #30                    String/Character API

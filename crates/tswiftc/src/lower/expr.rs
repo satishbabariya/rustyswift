@@ -128,6 +128,15 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
         let expected = norm.as_ref();
+        if !matches!(e.kind, ExprKind::OptionalChain(_)) && chain_spine_has_optional(e) && !self.chain_tops.contains(&(e.span.lo, e.span.hi)) {
+            return self.optional_chain(e, sp);
+        }
+        if let ExprKind::Assign(_, l, _) = &e.kind
+            && chain_spine_has_optional(l)
+            && !self.chain_tops.contains(&(e.span.lo, e.span.hi))
+        {
+            return self.optional_chain(e, sp);
+        }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
             return self.expr_with(&w, expected);
@@ -206,13 +215,24 @@ impl<'a> Lcx<'a> {
                 let i = self.expr(inner);
                 self.rb.method(i, "unwrap", sp.shrink_to_hi(), ThinVec::new(), sp)
             }
-            ExprKind::OptionalChain(_) => {
-                self.err_with_note(
-                    e.span,
-                    "optional chaining (`?.`) is not supported yet",
-                    "use `if let x = value { … }` or `.map { … }`",
-                );
-                self.rb.err_expr(sp)
+            ExprKind::OptionalChain(inner) => {
+                // `a?` inside a chain: the unwrapped value, or leave the chain with `nil`
+                let Some((label, mutable)) = self.chain_labels.last().cloned() else {
+                    self.err(e.span, "`?` must be followed by a member access, call or subscript");
+                    return self.rb.err_expr(sp);
+                };
+                let v = self.gensym("v");
+                // an inner chain (`a?.b?.c`) leaves through the same label
+                self.chain_tops.push((inner.span.lo, inner.span.hi));
+                let subject = if mutable { self.place(inner, true) } else { self.expr(inner) };
+                self.chain_tops.pop();
+                let subject = self.rb.addr_of(mutable, subject, sp);
+                let some = self.rb.pat_some(self.rb.pat_ident(&v, false, sp), sp);
+                let none = self.rb.pat_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
+                let nonev = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
+                let brk = self.rb.break_(Some(&label), Some(nonev), sp);
+                let arms = thin_vec![self.rb.arm(some, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(none, None, brk, sp)];
+                self.rb.match_(subject, arms, sp)
             }
             ExprKind::Unary(op, inner) => {
                 let i = self.expr_with(inner, expected);
@@ -309,8 +329,8 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Assign(op, l, rhs) => {
                 // the target's type (when known) is the value's expected type: literal typing,
-                // Optional promotion (`best = 5` into an `Int?`)
-                let lt = self.type_of(l);
+                // Optional promotion (`best = 5` into an `Int?`); `a?.b = v` stores into `b` itself
+                let lt = if chain_spine_has_optional(l) { self.type_of_plain(l) } else { self.type_of(l) };
                 if *op == AssignOp::Add && (lt.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Array(_))) || self.is_array_operand(rhs)) {
                     // `xs += ys` → `::tswift_rt::ts_concat_assign(&mut xs, ys)`
                     let lhs = self.place(l, true);
@@ -2806,4 +2826,89 @@ fn call_wrapper(e: &Expr, params: usize) -> Expr {
     let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
     Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body })), span: sp }
+}
+
+/// Is there an `a?` on the postfix spine of `e` (`a?.b`, `a?.f().c`, `a?[0]`)?
+pub fn chain_spine_has_optional(e: &Expr) -> bool {
+    let mut cur = e;
+    loop {
+        match &cur.kind {
+            ExprKind::OptionalChain(_) => return true,
+            ExprKind::Member(b, _) | ExprKind::ForceUnwrap(b) => cur = b,
+            ExprKind::Call(c, _) => cur = c,
+            ExprKind::Subscript(b, _) => cur = b,
+            _ => return false,
+        }
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// `a?.b.c` → `'oc: { Some(match &a { Some(v) => v, None => break 'oc None }.b.c.clone()) }`.
+    /// The last step's value is copied out of the borrowed optional (a field), and a chain
+    /// that ends in an optional is not wrapped again.
+    fn optional_chain(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let label = self.gensym("oc").trim_start_matches('_').to_string();
+        // `a?.b = v`, `a?.b += 1`, `xs?.append(1)`: the optional is borrowed mutably
+        let (assign, top) = match &e.kind {
+            ExprKind::Assign(_, l, _) => (true, &**l),
+            _ => (false, e),
+        };
+        let mutable = assign
+            || matches!(&e.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(_, n)
+                if MUTATING_BUILTINS.contains(&n.name.as_str())
+                    || self.ix.methods_by_base.get(&n.name).is_some_and(|v| v.iter().any(|(_, f)| f.mutating))));
+        self.chain_labels.push((label.clone(), mutable));
+        // every step of the spine belongs to this chain (`a?.b.f()`: `a?.b` is not a chain of its own)
+        let mark = self.chain_tops.len();
+        if assign {
+            self.chain_tops.push((e.span.lo, e.span.hi));
+        }
+        let mut cur = top;
+        loop {
+            self.chain_tops.push((cur.span.lo, cur.span.hi));
+            match &cur.kind {
+                ExprKind::OptionalChain(b) | ExprKind::Member(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::Call(b, _) | ExprKind::Subscript(b, _) => cur = b,
+                _ => break,
+            }
+        }
+        let v = self.expr(e);
+        self.chain_tops.truncate(mark);
+        self.chain_labels.pop();
+        if assign {
+            // `Void?`: `Some(())` when the assignment happened
+            let unit = self.rb.unit(sp);
+            let some = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![unit], sp);
+            let b = self.rb.block(thin_vec![self.rb.semi(v), self.rb.tail(some)], sp);
+            return self.rb.block_expr(b, Some(&label));
+        }
+        // a stored field is reached through a reference: copy it out
+        let v = if matches!(e.kind, ExprKind::Member(..)) { self.rb.method(v, "clone", sp, ThinVec::new(), sp) } else { v };
+        let inner = self.type_of_unwrapped_chain(e);
+        let v = match inner.map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Optional(_)) => v,
+            Some(_) => self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp),
+            None => {
+                let w = self.rb.call_global(&["tswift_rt", "Promote", "new"], thin_vec![v], sp);
+                self.rb.method(w, "ts_promote", sp, ThinVec::new(), sp)
+            }
+        };
+        let b = self.rb.block(thin_vec![self.rb.tail(v)], sp);
+        self.rb.block_expr(b, Some(&label))
+    }
+
+    /// The type of the chain's last step, before the chain makes it optional.
+    fn type_of_unwrapped_chain(&self, e: &Expr) -> Option<Type> {
+        match self.norm_ty(&self.type_of(e)?).kind {
+            // `type_of` made it optional; whether the step itself was optional is not known
+            // from that, so look at the step again with its base unwrapped
+            TypeKind::Optional(inner) => {
+                let plain = match &e.kind {
+                    ExprKind::Member(..) | ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::ForceUnwrap(_) => self.type_of_plain(e),
+                    _ => None,
+                };
+                Some(plain.unwrap_or(*inner))
+            }
+            t => Some(Type { kind: t, span: e.span }),
+        }
+    }
 }

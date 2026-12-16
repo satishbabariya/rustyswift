@@ -96,30 +96,32 @@ print(a ?? 7, b!, a == nil, b.map { $0 * 2 })
 - `x!` traps on `nil`.
 - `x == nil` and `x != nil` test for a value.
 - A value is promoted to an optional automatically where one is expected.
-- Optional chaining (`x?.count`, `x?.method()`) is not supported yet
-  ([issue #45](https://github.com/satishbabariya/rustyswift/issues/45)). Use `if let`, `map`, or `??`:
-
-```swift,fail
-struct Box2 { var items: [Int] }
-let b: Box2? = Box2(items: [1])
-print(b?.items.count)
-```
-
-```error
-optional chaining (`?.`) is not supported yet
-```
+- Optional chaining: `x?.member`, `x?.method()` and `x?[i]` give `nil` when `x` is `nil`, and the
+  rest of the chain is skipped. The result is optional, and is not made doubly optional when the
+  last member is already optional. A chain can also be assigned through (`x?.field = v`) or call a
+  mutating method (`xs?.append(1)`); nothing happens when it reaches `nil`.
 
 ```swift
-struct Box2 { var items: [Int] }
-let b: Box2? = Box2(items: [1])
-if let b {
-    print(b.items.count)
-}
+struct Address { var city: String; var zip: String? }
+struct Person { var address: Address? }
+
+var p = Person(address: Address(city: "Bern", zip: nil))
+let q = Person(address: nil)
+print(p.address?.city, q.address?.city ?? "unknown", p.address?.zip?.count)
+p.address?.city = "Zurich"
+print(p.address?.city.uppercased())
+var xs: [Int]? = [1]
+xs?.append(2)
+print(xs?.count, xs?[1])
 ```
 
 ```output
-1
+Optional("Bern") unknown nil
+Optional("ZURICH")
+Optional(2) Optional(2)
 ```
+
+A value read through a chain is a copy of the stored value, as in Swift.
 
 ## The conditional operator and `if`/`switch` expressions
 

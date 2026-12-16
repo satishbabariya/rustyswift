@@ -150,7 +150,7 @@ Errors
 - `do { } catch { }` → labeled-block `Result` plus a `match` on it (see "Errors: catch patterns, top-level `try`" below).
 
 Not in v0
-- classes/ARC, optional chaining `a?.b`, custom operators (new operator declarations), macros, key paths, `async` runtime.
+- classes/ARC, custom operators (new operator declarations), macros, key paths, `async` runtime.
 
 Program shape
 - Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.
@@ -782,3 +782,26 @@ throwing function type (`applyAll(xs, double)`), is wrapped as `{ double($0) }`,
 lowering turns into `Ok(double(…))`.
 
 Standard-library methods do not rethrow: `xs.map { try f($0) }` is not supported.
+
+## Optional chaining (issue #45)
+
+The parser produces `Member(OptionalChain(a), b)` for `a?.b`. The outermost postfix expression
+whose spine (members, calls, subscripts, `!`) contains an `OptionalChain` is the *chain*. It lowers
+to a labeled block, and each `a?` on its spine to a `match` that leaves it:
+
+```
+p.address?.zip?.count  →  'oc: { Some(match &(match &p.address { Some(v) => v, None => break 'oc None }.zip)
+                                        { Some(v) => v, None => break 'oc None }.ts_count()) }
+```
+
+- The optional is matched by reference, so nothing is moved out of `p`; when the chain ends in a
+  stored field, the value is `.clone()`d out (Swift copies).
+- The result is wrapped in `Some` unless the last step is already optional (Swift flattens
+  `a?.b` with `b: T?` to `T?`); with an unknown type it goes through `Promote`.
+- The type environment types `a?` as the unwrapped type inside the chain, and the chain as
+  optional (`type_of` vs `type_of_plain`).
+- Every spine node of a chain is recorded (`Lcx::chain_tops`) so lowering a sub-expression of
+  the spine (the receiver of `a?.b.f()`) does not start a new chain.
+- `a?.b = v` and `a?.b += v` lower the assignment inside `'oc: { …; Some(()) }`, with the
+  optionals matched as `&mut` places; so does a chain ending in a mutating method call
+  (`xs?.append(1)`: a standard-library mutating method or a crate `mutating func`).

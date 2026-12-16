@@ -160,7 +160,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | classes (`class`, `deinit`, `weak`, `unowned`, `===`) | designed in [docs/design/classes.md](../design/classes.md); no inheritance in the first version | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| optional chaining `a?.b` | planned | [#45](https://github.com/satishbabariya/rustyswift/issues/45) |
 | creating `any P` values | planned | [#63](https://github.com/satishbabariya/rustyswift/issues/63), [#52](https://github.com/satishbabariya/rustyswift/issues/52) |
 | `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
 | printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
