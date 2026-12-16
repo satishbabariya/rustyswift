@@ -172,9 +172,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | inferring associated types from witnesses | planned | [#54](https://github.com/satishbabariya/rustyswift/issues/54) |
 | same-type constraints `where T == U` | planned | |
 | `rethrows`, throwing closure literals | planned | [#47](https://github.com/satishbabariya/rustyswift/issues/47) |
-| `try` at the top level | planned | [#48](https://github.com/satishbabariya/rustyswift/issues/48) |
-| `catch` patterns for untyped errors | planned | [#37](https://github.com/satishbabariya/rustyswift/issues/37) |
-| `do`/`catch` as a function's last statement | bug | [#64](https://github.com/satishbabariya/rustyswift/issues/64) |
 | `switch` over a `borrowing` parameter | bug (workaround: `switch borrow x`) | [#65](https://github.com/satishbabariya/rustyswift/issues/65) |
 | passing a stored closure to a function parameter | bug | [#66](https://github.com/satishbabariya/rustyswift/issues/66) |
 | `W<Int>?` (a generic type followed by `?`) | bug (write `Optional<W<Int>>`) | [#67](https://github.com/satishbabariya/rustyswift/issues/67) |

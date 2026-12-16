@@ -147,7 +147,7 @@ Errors
 - `throws(E)` → `Result<R, E>`. Untyped `throws` → `Result<R, Box<dyn std::error::Error>>`.
 - `throw e` → `return Err(From::from(e))`. Inside a throwing function, `return v` → `return Ok(v)`, and falling off the end yields `Ok(())`.
 - `try e` → `?` applied to each call inside `e` whose callee the index marks as throwing. An unknown callee applies `?` to the outermost call. `try?` → `.ok()`, `try!` → `.unwrap()`.
-- `do { } catch { }` → labeled-block `Result` plus `if let Err(error) = …`.
+- `do { } catch { }` → labeled-block `Result` plus a `match` on it (see "Errors: catch patterns, top-level `try`" below).
 
 Not in v0
 - classes/ARC, optional chaining `a?.b`, custom operators (new operator declarations), macros, key paths, `async` runtime.
@@ -715,3 +715,32 @@ with `.clone()` when its known type is one Rust moves: `String`, an Array, a Dic
 `Set`, a crate type, or an Optional or tuple containing one. `seen.insert(w); unique.append(w)`
 and `primes.union(odds)` then work as in Swift. Calls of crate functions keep tswift's move
 semantics, so the user writes `copy x` there. A `for x in xs` loop also still consumes `xs`.
+
+## Errors: catch patterns, top-level `try` (issues #37, #48, #49, #64)
+
+**Case patterns on any error.** A `do` whose clauses match error cases (`catch E.bad(let n)`,
+`catch .bad`) passes the errors of its `try`s through unchanged, so its `Result`'s error type is
+the callee's: `E` for `throws(E)`, `Box<dyn Error>` for untyped `throws`. Each run of clauses of
+one enum type `E` (the pattern's type, or the enum that owns a `.case`) lowers to
+`match (&::tswift_rt::Catch::<_, E>::new(err)).ts_catch() { Ok(P) if where => …, __o => rest }`.
+The runtime picks the method by autoref specialization: for an `E` it is `Ok(e)` (`CatchSame`),
+for a `Box<dyn Error>` it is a `downcast` (`CatchDyn`). `rest` turns the error back into the
+`do`'s error type (`ts_uncatch`) and continues with the next clauses: another type, a catch-all
+(`match err { error if c => …, __o => rest }`), and finally a rethrow to the enclosing `do` or
+function. With nowhere to rethrow, the end of the chain is `ts_unhandled(err)`, a trap; a typed
+`do` with exhaustive clauses never reaches it (Swift rejects a non-exhaustive one at compile time).
+`catch let e as T` / `catch is T` keep the downcast lowering of "Language gaps".
+
+**Top-level `try`.** Top-level code is the synthesized `main` (`FnCtx::top_level`). A `try` there
+outside a `do` is `::tswift_rt::ts_try_top(call)`, which traps with Swift's
+`Fatal error: Error raised at top level: …`.
+
+**`try` covers the whole expression.** `try! f() == x` and `try? a() + b()` apply the effect to each
+known throwing call inside, not to the whole expression: under `try!` each call is `.unwrap()`ed;
+under `try?` the operand is a labeled block `'try: { Some(…) }` and each call is
+`match call { Ok(v) => v, Err(_) => break 'try None }`. A `try!`/`try?` whose operand is a single
+call keeps `.unwrap()` / `.ok()`.
+
+**A `do` that always returns.** When the `do` body ends in `return` or `throw`, its block's `Ok`
+type is `std::convert::Infallible` and its arm is `Ok(n) => match n {}`. The `match` then diverges
+when every catch clause returns, so a `do`/`catch` can be a function's last statement.

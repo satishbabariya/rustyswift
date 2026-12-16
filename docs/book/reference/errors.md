@@ -85,20 +85,55 @@ func g() -> Int {
 calls to a `throws` function must be marked with `try`
 ```
 
-`try` needs somewhere to send the error: a throwing function, or a `do` with a catch-all.
-Top-level code is not a throwing context, so a bare `try` at the top level is rejected
-([issue #48](https://github.com/satishbabariya/rustyswift/issues/48)); wrap it in `do`/`catch`, or
-use `try?` or `try!`.
+`try` needs somewhere to send the error: a throwing function, or a `do` with a catch-all. In
+top-level code, an error that nothing catches stops the program, as in Swift:
+
+```swift,trap
+enum E: Error { case bad }
+func f(_ x: Int) throws(E) -> Int {
+    if x < 0 { throw .bad }
+    return x
+}
+print(try f(1))
+print(try f(-1))
+```
+
+```output
+1
+```
+
+```trap
+Fatal error: Error raised at top level: bad
+```
+
+Inside a function that does not throw, a `try` outside `do`/`catch` is an error:
 
 ```swift,fail
 enum E: Error { case bad }
 func f() throws(E) -> Int { 1 }
-let x = try f()
+func g() -> Int {
+    try f()
+}
 ```
 
 ```error
 errors thrown here are not handled
 mark the enclosing function `throws`, or wrap the call in `do { … } catch { … }`
+```
+
+`try` covers everything to its right, so `try! a() == b` and `try? a() + b()` apply to both calls:
+
+```swift
+enum E: Error { case bad }
+func f(_ x: Int) throws(E) -> Int {
+    if x < 0 { throw .bad }
+    return x
+}
+print(try! f(2) == 2, try? f(1) + f(-1))
+```
+
+```output
+true nil
 ```
 
 ## `try?` and `try!`
@@ -164,17 +199,46 @@ other error
 
 The patterns a `catch` can use:
 
-- with typed throws: enum case patterns, `catch .a, .b`, and a catch-all;
-- with untyped `throws`: `catch let e as T`, `catch is T`, and a catch-all. Matching a case
-  directly (`catch ParseError.empty`) does not work for untyped errors yet
-  ([issue #37](https://github.com/satishbabariya/rustyswift/issues/37)); catch `as ParseError` and
-  `switch` on it.
+- enum case patterns (`catch ParseError.invalid(let s)`, `catch .empty`), with typed or untyped
+  `throws`: an untyped error is matched when it is that enum;
+- `catch .a, .b`, and `where` clauses;
+- `catch let e as T` and `catch is T` (which cannot be mixed with case patterns in one `do`);
+- a catch-all.
 
-A `do`/`catch` in which every branch returns cannot yet be the last statement of a function that
-returns a value ([issue #64](https://github.com/satishbabariya/rustyswift/issues/64)). Add a
-`return` after it, or use `try?`:
+```swift
+enum ParseError: Error {
+    case empty
+    case invalid(String)
+}
 
-```swift,fail
+func parse(_ s: String) throws -> Int {
+    if s.isEmpty { throw ParseError.empty }
+    guard let n = Int(s) else { throw ParseError.invalid(s) }
+    return n
+}
+
+for s in ["12", "", "x"] {
+    do {
+        print("parsed", try parse(s))
+    } catch ParseError.invalid(let text) {
+        print("not a number:", text)
+    } catch {
+        print("error:", error)
+    }
+}
+```
+
+```output
+parsed 12
+error: empty
+not a number: x
+```
+
+An error that no clause matches goes on to the enclosing `do` or out of the throwing function.
+
+A `do`/`catch` in which every branch returns can be the last statement of a function:
+
+```swift
 enum E: Error { case bad }
 func f(_ x: Int) throws(E) -> Int {
     if x < 0 { throw .bad }
@@ -187,22 +251,6 @@ func g(_ x: Int) -> Int {
     } catch {
         return -1
     }
-}
-```
-
-```error
-implicitly returns `Void` as its body has no tail or `return` expression
-```
-
-```swift
-enum E: Error { case bad }
-func f(_ x: Int) throws(E) -> Int {
-    if x < 0 { throw .bad }
-    return x
-}
-
-func g(_ x: Int) -> Int {
-    (try? f(x)) ?? -1
 }
 print(g(1), g(-1))
 ```

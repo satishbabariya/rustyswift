@@ -1807,6 +1807,24 @@ impl<'a> Lcx<'a> {
             self.fcx().known_try -= 1;
             return v;
         }
+        // `try! f() == x`, `try? a() + b()`: `try` covers the whole expression, so each throwing
+        // call inside unwraps (`try!`) or leaves a labeled block with `nil` (`try?`)
+        if known && !matches!(inner.kind, ExprKind::Call(..)) {
+            let label = (kind == TryKind::Optional).then(|| self.gensym("try").trim_start_matches('_').to_string());
+            self.fcx().known_try += 1;
+            self.fcx().try_wrap.push(label.clone());
+            let v = self.expr_with(inner, None);
+            self.fcx().try_wrap.pop();
+            self.fcx().known_try -= 1;
+            return match label {
+                None => v,
+                Some(l) => {
+                    let some = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
+                    let b = self.rb.block(thin_vec![self.rb.tail(some)], sp);
+                    self.rb.block_expr(b, Some(&l))
+                }
+            };
+        }
         let v = self.expr_with(inner, expected);
         match kind {
             TryKind::Plain => self.apply_try_inner(v, sp),
@@ -1817,9 +1835,28 @@ impl<'a> Lcx<'a> {
 
     /// `e?` – or, inside `do`, `match e { Ok(v) => v, Err(e) => break 'do Err(e) }`
     pub fn apply_try_inner(&mut self, e: PExpr, sp: rustc_span::Span) -> PExpr {
+        if let Some(wrap) = self.fns.last().and_then(|f| f.try_wrap.last().cloned()) {
+            return match wrap {
+                None => self.rb.method(e, "unwrap", sp, ThinVec::new(), sp),
+                Some(label) => {
+                    let v = self.gensym("v");
+                    let ok_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "result", "Result", "Ok"], sp), thin_vec![*self.rb.pat_ident(&v, false, sp)], sp);
+                    let err_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "result", "Result", "Err"], sp), thin_vec![*self.rb.pat_wild(sp)], sp);
+                    let none = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
+                    let brk = self.rb.break_(Some(&label), Some(none), sp);
+                    let arms = thin_vec![self.rb.arm(ok_pat, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(err_pat, None, brk, sp)];
+                    self.rb.match_(e, arms, sp)
+                }
+            };
+        }
         let do_target = self.fns.last().and_then(|f| f.do_labels.last().cloned());
         match do_target {
             None => {
+                let f = self.fns.last();
+                if f.is_some_and(|f| f.top_level && !f.throws) {
+                    // top-level code: an error ends the program
+                    return self.rb.call_global(&["tswift_rt", "ts_try_top"], thin_vec![e], sp);
+                }
                 if !self.fns.last().is_some_and(|f| f.throws) {
                     self.diags.push(
                         tswift_syntax::Diagnostic::error(self.tsp(sp), "errors thrown here are not handled")

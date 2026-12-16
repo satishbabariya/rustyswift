@@ -74,6 +74,11 @@ pub struct FnCtx {
     /// inside an instance method with a `&self` / `&mut self` receiver (and closures in it):
     /// `self` as a value is `(*self)`
     pub self_ref: bool,
+    /// the synthesized `main` of top-level code: an unhandled `try` ends the program
+    pub top_level: bool,
+    /// innermost `try!` (`None`) / `try?` (`Some(label)`) whose operand is more than one call
+    /// (`try! f() == x`): each throwing call inside unwraps, or breaks out with `None`
+    pub try_wrap: Vec<Option<String>>,
 }
 
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
@@ -217,7 +222,7 @@ impl<'a> Lcx<'a> {
             let first = top_stmts[0].span;
             let last = top_stmts[top_stmts.len() - 1].span;
             let body_sp = self.sp(first.to(last));
-            self.fns.push(FnCtx::default());
+            self.fns.push(FnCtx { top_level: true, ..FnCtx::default() });
             let mut stmts = ThinVec::new();
             self.stmts_into(&top_owned, &mut stmts);
             self.fns.pop();
