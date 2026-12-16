@@ -312,6 +312,40 @@ print(q.pop() ?? -1)
 
 An associated type is implicitly `Copyable` (a `Clone` bound in Rust), like a generic parameter.
 
+A protocol can require a subscript, read-only (`{ get }`) or settable (`{ get set }`). A
+conforming type's own subscript is the witness, and it can also fix an associated type:
+
+```swift
+protocol Indexed {
+    associatedtype Element
+    var count: Int { get }
+    subscript(i: Int) -> Element { get set }
+}
+
+struct Bag: Indexed {
+    var items: [String]
+    var count: Int { items.count }
+    subscript(i: Int) -> String {
+        get { items[i] }
+        set { items[i] = newValue }
+    }
+}
+
+func swapEnds<C: Indexed>(_ c: inout C) {
+    let first = c[0]
+    c[0] = c[c.count - 1]
+    c[c.count - 1] = first
+}
+
+var b = Bag(items: ["a", "b", "c"])
+swapEnds(&b)
+print(b.items)
+```
+
+```output
+["c", "b", "a"]
+```
+
 ## `some P`: opaque types
 
 `some P` in a parameter means "any one type that conforms to `P`" (it is a generic parameter in

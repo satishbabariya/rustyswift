@@ -152,6 +152,8 @@ pub struct SubscriptDecl {
     pub ret: Type,
     pub getter: Option<Block>,
     pub setter: Option<Accessor>,
+    /// a protocol requirement written `{ get set }`
+    pub settable_requirement: bool,
     pub kw_span: Span,
 }
 

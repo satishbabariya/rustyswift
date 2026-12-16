@@ -1733,6 +1733,8 @@ impl<'a> Lcx<'a> {
             }
         }
         let mut items = ThinVec::new();
+        let mut subscript_bounds = ThinVec::new();
+        let mut existential_subs = vec![];
         for m in &p.members {
             let msp = self.sp(m.span);
             match &m.kind {
@@ -1803,6 +1805,41 @@ impl<'a> Lcx<'a> {
                     let f = self.rb.fn_(id, g, params, Some(ret), None, false, msp);
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, msp));
                 }
+                // `subscript(i: Int) -> Cell { get set }` → supertraits
+                // `SubscriptGet<i64, Value = Self::Cell>` (+ `SubscriptSet<i64, Self::Cell>`), which
+                // every conformer's own subscript implements (#206)
+                ItemKind::Subscript(s) if s.getter.is_none() && s.setter.is_none() => {
+                    if !s.generics.params.is_empty() {
+                        self.err(s.kw_span, "generic subscripts are not supported");
+                        continue;
+                    }
+                    forwardable = false;
+                    let tys: ThinVec<Box<r::Ty>> = s.params.iter().map(|p| self.ty(&p.ty, TyPos::Other)).collect();
+                    let idx = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys, msp) };
+                    let ret = self.ty(&s.ret, TyPos::Other);
+                    let mut get = self.rb.global_path(&["tswift_rt", "SubscriptGet"], msp);
+                    let last = get.segments.len() - 1;
+                    let value = r::AngleBracketedArg::Constraint(r::AssocItemConstraint {
+                        id: r::DUMMY_NODE_ID,
+                        ident: self.rb.ident("Value", msp),
+                        gen_args: None,
+                        kind: r::AssocItemConstraintKind::Equality { term: r::Term::Ty(ret.clone()) },
+                        span: msp,
+                    });
+                    get.segments[last].args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                        span: msp,
+                        args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(idx.clone())), value],
+                    })));
+                    subscript_bounds.push(self.rb.trait_bound(get, false));
+                    existential_subs.push((idx.clone(), ret.clone(), s.settable_requirement, msp));
+                    if s.settable_requirement {
+                        let mut set = self.rb.global_path(&["tswift_rt", "SubscriptSet"], msp);
+                        let last = set.segments.len() - 1;
+                        set.segments[last] = self.rb.segment("SubscriptSet", msp, Some(thin_vec![idx, ret]));
+                        subscript_bounds.push(self.rb.trait_bound(set, false));
+                    }
+                }
+                ItemKind::Subscript(_) => self.err(m.span, "a subscript requirement cannot have a body; write `{ get }` or `{ get set }`"),
                 _ => self.err(m.span, "this declaration is not allowed in a protocol"),
             }
         }
@@ -1845,6 +1882,7 @@ impl<'a> Lcx<'a> {
         // through a hidden supertrait every conformer gets from a blanket impl (#123, #201)
         let clone_glue = !class_proto && forwardable && self.clone_protos.contains(&p.name.name);
         let mut bounds = bounds;
+        bounds.extend(subscript_bounds);
         let pub_ = if it.vis == Visibility::Public { "pub " } else { "" };
         let glue_name = format!("__TsClone_{}", p.name.name);
         if clone_glue {
@@ -1864,6 +1902,58 @@ impl<'a> Lcx<'a> {
                 self.err(p.name.span, "internal error: could not build the copy support for `any` values of this protocol");
             }
             out.extend(glue);
+        }
+        // `any P` (`Box<dyn P>`) is subscripted through its object (#206)
+        let has_assoc = self.ix.protocols.get(&p.name.name).is_some_and(|i| !i.assoc_types.is_empty());
+        if !class_proto && !has_assoc {
+            for (idx, ret, settable, msp) in existential_subs {
+                let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&p.name.name], msp), false)], msp);
+                let boxed = self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec![dynp], msp);
+                let inner = |this: &mut Self, m: bool| {
+                    let me = this.rb.expr_ident("self", msp);
+                    let d = this.rb.deref(this.rb.deref(me, msp), msp);
+                    this.rb.addr_of(m, d, msp)
+                };
+                let obj = inner(self, false);
+                let call = self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![obj, self.rb.expr_ident("__i", msp)], msp);
+                let f = self.rb.fn_(
+                    self.rb.ident("ts_get", msp),
+                    self.rb.generics(ThinVec::new(), ThinVec::new(), msp),
+                    thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), msp), self.rb.param(self.rb.pat_ident("__i", false, msp), idx.clone(), msp)],
+                    Some(ret.clone()),
+                    Some(self.rb.block_of_expr(call)),
+                    false,
+                    msp,
+                );
+                let value = self.rb.assoc_type(self.rb.ident("Value", msp), ThinVec::new(), Some(ret.clone()), msp);
+                let mut tp = self.rb.global_path(&["tswift_rt", "SubscriptGet"], msp);
+                let last = tp.segments.len() - 1;
+                tp.segments[last] = self.rb.segment("SubscriptGet", msp, Some(thin_vec![idx.clone()]));
+                let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
+                out.push(self.rb.impl_(g, Some(tp), boxed.clone(), thin_vec![value, self.rb.assoc(r::AssocItemKind::Fn(f), false, msp)], msp));
+                if settable {
+                    let obj = inner(self, true);
+                    let call = self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![obj, self.rb.expr_ident("__i", msp), self.rb.expr_ident("__v", msp)], msp);
+                    let f = self.rb.fn_(
+                        self.rb.ident("ts_set", msp),
+                        self.rb.generics(ThinVec::new(), ThinVec::new(), msp),
+                        thin_vec![
+                            self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Mut), msp),
+                            self.rb.param(self.rb.pat_ident("__i", false, msp), idx.clone(), msp),
+                            self.rb.param(self.rb.pat_ident("__v", false, msp), ret.clone(), msp)
+                        ],
+                        None,
+                        Some(self.rb.block_of_expr(call)),
+                        false,
+                        msp,
+                    );
+                    let mut tp = self.rb.global_path(&["tswift_rt", "SubscriptSet"], msp);
+                    let last = tp.segments.len() - 1;
+                    tp.segments[last] = self.rb.segment("SubscriptSet", msp, Some(thin_vec![idx, ret]));
+                    let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
+                    out.push(self.rb.impl_(g, Some(tp), boxed, thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, msp)], msp));
+                }
+            }
         }
         let class_conforms = self.ix.classes.keys().any(|c| self.ix.owners_for(c).contains(&p.name.name));
         if !class_proto && (class_conforms || it.vis == Visibility::Public) && forwardable {
@@ -2336,6 +2426,17 @@ impl<'a> Lcx<'a> {
                         && let Some(t) = bind_assoc(rt, wt, assoc)
                     {
                         return Some(t);
+                    }
+                }
+                // a subscript witnessing a protocol's subscript requirement (#206)
+                ItemKind::Subscript(w) => {
+                    for req in self.ix.subscripts.get(proto).into_iter().flatten().filter(|r| r.params.len() == w.params.len()) {
+                        let pairs = req.params.iter().map(|p| &p.ty).zip(w.params.iter().map(|p| &p.ty));
+                        for (r, wt) in pairs.chain(std::iter::once((&req.ret, &w.ret))) {
+                            if let Some(t) = bind_assoc(r, wt, assoc) {
+                                return Some(t);
+                            }
+                        }
                     }
                 }
                 _ => {}
