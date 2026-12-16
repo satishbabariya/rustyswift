@@ -199,20 +199,20 @@ new members. **Why:** Rust derives bound every type parameter, and Rust has no s
 `extension Sequence` and `extension Collection` members are available on Arrays and Strings, not on
 Sets, Dictionaries or ranges.
 
-### `any P` values can be copied only in some cases
+### Conformers of a protocol must be copyable
 
-An `any P` is a box with one owner. It can be copied (so `map`, `forEach`, `xs[i]` and dictionary
-lookups work on `[any P]`) only when every type conforming to `P` is a non-generic struct or enum
-of the same module whose stored values can be copied, and `P` inherits no protocol and has no
-`Self` requirements. A struct holding an `any P` gets no automatic `Clone`, and a nested stored
-closure cannot capture one. **Why:** Swift copies an existential through runtime type metadata;
-tswift needs a `Clone` it can see for every type the box may hold. See [Generics and protocols](reference/generics-and-protocols.md).
+`any P` values are copied like other values, and so every type conforming to `P` must be
+copyable: a struct or enum whose stored values can be copied, or a class. A struct holding an
+`any Error` or an `any P & Q` cannot be copied, so it cannot conform to a protocol used as
+`any P`. **Why:** an `any P` is a box; copying it calls the copy of the value inside, which every
+conforming type provides. Swift has the same `Copyable` requirement, but there `any Error` and
+compositions are copyable too.
 
 ### Closure edge cases
 
 Calling a stored closure from inside its own body (recursion through a stored closure) traps with
-an exclusivity message. A value that cannot be copied cannot be captured by a closure that is
-created inside another closure and stored. **Why:** a stored closure is shared, and it is called
+an exclusivity message. A value that cannot be copied (one holding an `any Error`) cannot be
+captured by a closure that is created inside another closure and stored. **Why:** a stored closure is shared, and it is called
 through a `RefCell`; its captures are copied each time the inner closure is created.
 
 ### `String.Index` is an `Int`

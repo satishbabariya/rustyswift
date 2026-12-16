@@ -15,3 +15,10 @@ final class Shelter {
 }
 
 func describeLegs() -> String { "\(legs) legs" }
+
+// A class conforming to a protocol of another file: `[any Animal]` holding it can be copied.
+final class Parrot: Animal {
+    var name: String
+    init(name: String) { self.name = name }
+    func sound() -> String { "squawk" }
+}

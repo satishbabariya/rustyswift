@@ -8,3 +8,7 @@ let shelter = Shelter()
 shelter.admit(dog.name)
 shelter.admit(cat.name)
 print(shelter.animals)
+
+let zoo: [any Animal] = [Dog(name: "Rex"), Cat(name: "Tom"), Parrot(name: "Polly")]
+let copied = copy zoo
+print(copied.map { $0.sound() }, zoo[2].name)
