@@ -168,7 +168,7 @@ impl<'a> Lcx<'a> {
                     p
                 };
                 self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
-                stmts.extend(self.rebind_stmts(pattern, false));
+                stmts.extend(self.rebind_in(pattern, false, where_clause));
                 if let Some(w) = where_clause {
                     let c = self.expr(w);
                     let csp = c.span;
@@ -462,7 +462,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── guard / do-catch
 
     fn guard(&mut self, conds: &[Condition], else_block: &Block, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
-        for c in conds {
+        for (ci, c) in conds.iter().enumerate() {
+            // a binding read by a later condition counts as used
+            let others: Vec<&Condition> = conds.iter().enumerate().filter(|(j, _)| *j != ci).map(|(_, c)| c).collect();
             match c {
                 Condition::Expr(e) => {
                     let v = self.expr(e);
@@ -494,7 +496,7 @@ impl<'a> Lcx<'a> {
                     self.unshadow(pattern);
                     self.bind_pattern(pattern, bound_ty.as_ref());
                     out.push(self.rb.local(p, None, Some(init), Some(els), csp));
-                    out.extend(self.rebind_stmts(pattern, !*is_let));
+                    out.extend(self.rebind_in(pattern, !*is_let, &others));
                 }
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
@@ -512,7 +514,7 @@ impl<'a> Lcx<'a> {
                         let e = self.rb.if_(not, els, None, csp);
                         out.push(self.rb.semi(e));
                     }
-                    out.extend(self.rebind_stmts(pattern, false));
+                    out.extend(self.rebind_in(pattern, false, &others));
                 }
             }
         }
@@ -651,7 +653,7 @@ impl<'a> Lcx<'a> {
                             self.bind_pattern(p, Some(t));
                         }
                         let pg = self.take_pat_guard(csp);
-                        (rp, pg, self.rebind_stmts(p, false).into_iter().collect())
+                        (rp, pg, self.rebind_in(p, false, &c.where_clause).into_iter().collect())
                     }
                 };
                 let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*inner_pat], csp);
@@ -869,7 +871,7 @@ impl<'a> Lcx<'a> {
                         };
                         let rp = self.pat_refutable(p, None, expected);
                         let pg = self.take_pat_guard(csp);
-                        let pre: ThinVec<r::Stmt> = self.rebind_stmts(p, false).into_iter().collect();
+                        let pre: ThinVec<r::Stmt> = self.rebind_in(p, false, &c.where_clause).into_iter().collect();
                         let guard = match c.where_clause.as_ref() {
                             None => pg,
                             // a whole downcast error binding is owned: the guard reads it in place

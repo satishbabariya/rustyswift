@@ -231,11 +231,6 @@ initializer whose type tswift can work out; otherwise annotate it. A `do` whose 
 are all catch-alls catches a typed error only when every `try` in its body calls a function
 declared `throws(E)` with the same `E`; a `throw` in the body makes it catch `any Error`.
 
-### Unused pattern bindings are not reported
-
-`case let .pair(a, b) where b > 0` with `a` unused compiles without a warning; Swift warns.
-Other unused values are reported with Swift's wording.
-
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
