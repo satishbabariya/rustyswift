@@ -62,6 +62,22 @@ impl<'a> Lcx<'a> {
                 ext_by_type.entry(n).or_default().push(it);
             }
         }
+        // members of a refined protocol's extension that shadow a parent protocol's member (#121)
+        for it in &items {
+            if let ItemKind::Protocol(p) = &it.kind {
+                for x in ext_by_type.get(&p.name.name).into_iter().flatten() {
+                    let ItemKind::Extension(x) = &x.kind else { continue };
+                    if !x.where_clause.is_empty() {
+                        continue;
+                    }
+                    for m in &x.members {
+                        if let Some(a) = member_key(m).and_then(|k| self.ix.shadowed_by_ext(&p.name.name, &k)) {
+                            self.shadow_exts.entry(a).or_default().push((p.name.name.clone(), m.clone()));
+                        }
+                    }
+                }
+            }
+        }
         let mut out = ThinVec::new();
         for it in items {
             match &it.kind {
@@ -653,6 +669,9 @@ impl<'a> Lcx<'a> {
             let mut assoc = ThinVec::new();
             for m in routed.remove(&i).unwrap_or_default() {
                 self.member_into(m, &mut assoc, FnKind::Method, false);
+            }
+            for m in self.shadowing_members(pname, &name.name, &all_members) {
+                self.member_into(&m, &mut assoc, FnKind::Method, false);
             }
             // an associated type without a `typealias` is inferred from the witnesses (#54)
             if let Some(pinfo) = self.ix.protocols.get(pname).cloned() {
@@ -1608,6 +1627,8 @@ impl<'a> Lcx<'a> {
                             }
                             defaults.insert(k, m);
                         }
+                        // delivered through the parent protocol's impls instead (#121)
+                        Some(k) if x.where_clause.is_empty() && self.ix.shadowed_by_ext(&p.name.name, &k).is_some() => {}
                         _ => extra.push((m, &x.where_clause)),
                     }
                 }
@@ -1687,6 +1708,15 @@ impl<'a> Lcx<'a> {
                 _ => self.err(m.span, "this declaration is not allowed in a protocol"),
             }
         }
+        // extension methods a refining protocol's extension replaces in some impls (#121) are
+        // forwarded by `Rc<C>` too
+        let shadowed: HashSet<String> = self
+            .shadow_exts
+            .get(&p.name.name)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, m)| if let ItemKind::Func(f) = &m.kind { Some(mangle(&f.name.name, &param_labels(&f.params))) } else { None })
+            .collect();
         for (m, wc) in extra {
             // `extension Container where Item: Comparable { func smallest() … }`: a default
             // method whose own where-clause carries the extension's predicates
@@ -1701,6 +1731,17 @@ impl<'a> Lcx<'a> {
                     if let r::AssocItemKind::Fn(f) = &mut a.kind {
                         f.generics.where_clause.predicates.extend(preds.iter().cloned());
                         f.generics.where_clause.has_where_token = true;
+                    }
+                }
+            } else if let ItemKind::Func(f) = &m.kind
+                && shadowed.contains(&mangle(&f.name.name, &param_labels(&f.params)))
+            {
+                for a in &lowered {
+                    if let r::AssocItemKind::Fn(func) = &a.kind {
+                        if m.mods.is_static || !f.generics.params.is_empty() {
+                            forwardable = false;
+                        }
+                        forward.push(func.clone());
                     }
                 }
             }
@@ -1865,6 +1906,31 @@ enum Nominal<'x> {
 }
 
 /// Key used to match a member against protocol requirements: mangled func name or property name.
+impl<'a> Lcx<'a> {
+    /// The members of a refined protocol's extension that replace protocol `proto`'s member of
+    /// the same name in `ty`'s impl of `proto` (#121): Swift picks the most specific extension.
+    /// A member `ty` declares itself wins over both.
+    pub(super) fn shadowing_members(&self, proto: &str, ty: &str, own: &[&Item]) -> Vec<Item> {
+        let Some(cands) = self.shadow_exts.get(proto) else { return vec![] };
+        let owners = self.ix.owners_for(ty);
+        let own_keys: HashSet<String> = own.iter().filter_map(|m| member_key(m)).collect();
+        let mut out: Vec<(String, Item)> = vec![];
+        for (p, m) in cands {
+            let Some(k) = member_key(m) else { continue };
+            if !owners.contains(p) || own_keys.contains(&k) {
+                continue;
+            }
+            match out.iter().position(|(_, o)| member_key(o).as_deref() == Some(&k)) {
+                // the more refined of two candidates (one refines the other)
+                Some(i) if self.ix.owners_for(p).contains(&out[i].0) => out[i] = (p.clone(), m.clone()),
+                Some(_) => {}
+                None => out.push((p.clone(), m.clone())),
+            }
+        }
+        out.into_iter().map(|(_, m)| m).collect()
+    }
+}
+
 pub fn member_key(m: &Item) -> Option<String> {
     match &m.kind {
         ItemKind::Func(f) => Some(mangle(&f.name.name, &param_labels(&f.params))),

@@ -206,6 +206,10 @@ pub struct Lcx<'a> {
     pub globals: HashMap<String, Type>,
     /// recursion depth of `expr_with` / `type_of` (see `tyenv::DepthGuard`)
     pub depth_guard: tyenv::DepthGuard,
+    /// protocol-extension members that shadow a member of a protocol they refine (#121), by
+    /// that ancestor protocol: (refining protocol, member). They go into the ancestor's impl
+    /// for each type conforming to the refining protocol.
+    pub shadow_exts: HashMap<String, Vec<(String, Item)>>,
 }
 
 impl<'a> Lcx<'a> {
@@ -238,6 +242,7 @@ impl<'a> Lcx<'a> {
             class_subst: Vec::new(),
             globals: HashMap::new(),
             depth_guard: Default::default(),
+            shadow_exts: HashMap::new(),
         }
     }
 

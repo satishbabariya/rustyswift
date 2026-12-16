@@ -578,6 +578,19 @@ impl<'a> Lcx<'a> {
 
     /// `a === b` → `::tswift_rt::ts_identical(&a, &b)`; `!==` negates it.
     pub fn class_identity(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span) -> PExpr {
+        // `x === nil` / `nil === x`: `x` holds no object.
+        let nil_side = match (&strip_parens(l).kind, &strip_parens(r_).kind) {
+            (ExprKind::Nil, ExprKind::Nil) => None,
+            (_, ExprKind::Nil) => Some(l),
+            (ExprKind::Nil, _) => Some(r_),
+            _ => None,
+        };
+        if let Some(x) = nil_side {
+            let v = self.identity_operand(x);
+            let id = self.rb.call_global(&["tswift_rt", "ObjectRef", "ts_object_id"], thin_vec![v], sp);
+            let m = if op == BinOp::NotIdentical { "is_some" } else { "is_none" };
+            return self.rb.method(id, m, sp, ThinVec::new(), sp);
+        }
         let a = self.identity_operand(l);
         let b = self.identity_operand(r_);
         let c = self.rb.call_global(&["tswift_rt", "ts_identical"], thin_vec![a, b], sp);
@@ -1047,9 +1060,27 @@ impl<'a> Lcx<'a> {
         out.push(self.rb.impl_(g.clone(), Some(class_path), self_ty.clone(), class_items, sp));
 
         // route members: crate-protocol requirements into `impl P for C`
+        // conforming to `P: Q` conforms to `Q` too, as for structs
+        let named: Vec<String> = conformances.iter().filter_map(|c| type_head_name(c)).collect();
+        let mut parents: Vec<String> = vec![];
+        for n in &named {
+            if self.ix.protocols.contains_key(n) {
+                for p in self.ix.owners_for(n) {
+                    if self.ix.protocols.contains_key(&p) && !named.contains(&p) && !parents.contains(&p) {
+                        parents.push(p);
+                    }
+                }
+            }
+        }
+        let parent_tys: Vec<Type> = parents
+            .into_iter()
+            .map(|p| Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: p, span: it.span }, generic_args: vec![] }]), span: it.span })
+            .collect();
         let trait_impls: Vec<(&Type, String)> = conformances
             .iter()
-            .filter_map(|c| type_head_name(c).map(|n| (*c, n)))
+            .copied()
+            .chain(parent_tys.iter())
+            .filter_map(|c| type_head_name(c).map(|n| (c, n)))
             .filter(|(_, n)| self.ix.protocols.contains_key(n) && !self.is_class(n))
             .collect();
         // a stored property that satisfies a property requirement (`let name: String` for
@@ -1159,10 +1190,13 @@ impl<'a> Lcx<'a> {
             }
         }
         // protocol impls (on the storage: `impl P for C`)
-        for (i, (pty, _)) in trait_impls.iter().enumerate() {
+        for (i, (pty, pname)) in trait_impls.iter().enumerate() {
             let mut a = ThinVec::new();
             for m in &routed[i] {
                 self.member_into(m, &mut a, FnKind::Method, false);
+            }
+            for m in self.shadowing_members(pname, &name.name, &all_members) {
+                self.member_into(&m, &mut a, FnKind::Method, false);
             }
             let psp = self.sp(pty.span);
             let TypeKind::Path(segs) = &pty.kind else { continue };
