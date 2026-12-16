@@ -160,12 +160,10 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | classes (`class`, `deinit`, `weak`, `unowned`, `===`) | designed in [docs/design/classes.md](../design/classes.md); no inheritance in the first version | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| creating `any P` values | planned | [#63](https://github.com/satishbabariya/rustyswift/issues/63), [#52](https://github.com/satishbabariya/rustyswift/issues/52) |
 | `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
 | printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
 | nested type declarations | planned | |
 | `lazy` properties | not decided | |
-| inferring associated types from witnesses | planned | [#54](https://github.com/satishbabariya/rustyswift/issues/54) |
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | `switch` over a `borrowing` parameter | bug (workaround: `switch borrow x`) | [#65](https://github.com/satishbabariya/rustyswift/issues/65) |

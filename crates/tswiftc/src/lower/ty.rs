@@ -150,6 +150,16 @@ impl<'a> Lcx<'a> {
     }
 
     fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
+        // inside a protocol or its extension, a bare associated type is `Self::Element` (#54)
+        if segs.len() == 1
+            && segs[0].generic_args.is_empty()
+            && !self.is_generic_name(&segs[0].name.name)
+            && let Some(owner) = self.self_type_name()
+            && self.ix.protocols.contains_key(&owner)
+            && self.ix.owners_for(&owner).iter().any(|p| self.ix.protocols.get(p).is_some_and(|i| i.assoc_types.contains(&segs[0].name.name)))
+        {
+            return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
+        }
         let path = self.type_path(segs, sp);
         if segs.len() == 1 && segs[0].name.name == "Void" && segs[0].generic_args.is_empty() {
             return self.rb.ty_tuple(ThinVec::new(), sp);

@@ -237,9 +237,35 @@ print(total(Bag(xs: [1, 2, 3])))
 ```
 
 `protocol Container<Item>` declares `Item` as a primary associated type, so `some Container<Int>`
-constrains it. Inside the protocol, refer to the associated type as `Self.Item`, and declare it in
-the conforming type with a `typealias`; inference of associated types from the witnesses is not
-implemented yet ([issue #54](https://github.com/satishbabariya/rustyswift/issues/54)).
+constrains it. Inside the protocol (and its extensions), write the associated type as `Item` or
+`Self.Item`. The conforming type can name it with a `typealias`, or leave it out: tswift then
+infers it from the witnesses, matching the requirement's parameter, return and property types
+against the conforming type's members.
+
+```swift
+protocol Queue {
+    associatedtype Element
+    mutating func push(_ x: Element)
+    mutating func pop() -> Element?
+}
+
+struct IntQueue: Queue {
+    var items: [Int] = []
+    mutating func push(_ x: Int) { items.append(x) }
+    mutating func pop() -> Int? { items.isEmpty ? nil : items.removeFirst() }
+}
+
+var q = IntQueue()
+q.push(1)
+q.push(2)
+print(q.pop() ?? -1)
+```
+
+```output
+1
+```
+
+An associated type is implicitly `Copyable` (a `Clone` bound in Rust), like a generic parameter.
 
 ## `some P`: opaque types
 
@@ -266,14 +292,13 @@ print(doubled(unitSquare()))
 2.0
 ```
 
-## `any P`: existentials (planned)
+## `any P`: existentials
 
-`any P` is a value of any type conforming to `P`, with dynamic dispatch (`Box<dyn P>`). The type
-exists, but converting a value to it is not implemented, so the classic heterogeneous array does
-not compile yet ([issue #63](https://github.com/satishbabariya/rustyswift/issues/63),
-[issue #52](https://github.com/satishbabariya/rustyswift/issues/52)). This is the planned form:
+`any P` is a value of any type conforming to `P`, with dynamic dispatch (`Box<dyn P>`). A concrete
+value converts to `any P` wherever that type is expected: an annotated `let`, an array literal,
+a parameter, a `return`, a stored property or an `append`.
 
-```swift,ignore
+```swift
 protocol Shape { func area() -> Double }
 struct Square: Shape { var side: Double; func area() -> Double { side * side } }
 struct Circle: Shape { var radius: Double; func area() -> Double { 3.0 * radius * radius } }
@@ -284,7 +309,16 @@ for s in borrow shapes {
 }
 ```
 
-Until then, use an enum with one case per type, or generics when all values have the same type.
+```output
+4.0
+3.0
+```
+
+A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value is not copyable
+and cannot be printed or compared, so a struct holding one gets no automatic `Clone`, `Debug` or
+`Equatable`.
+
+When the set of types is closed, an enum with one case per type is the alternative without boxing:
 
 ```swift
 struct Square { var side: Double }

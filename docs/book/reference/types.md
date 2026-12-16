@@ -164,9 +164,8 @@ print(square(4), ops[1](4))
 (`impl P` in Rust). It works in parameters and return types.
 
 `any P` is an existential, a box that can hold a value of any conforming type (`Box<dyn P>`).
-The type can be written, but converting a concrete value to `any P` is not implemented yet, so in
-practice you cannot create one ([issue #63](https://github.com/satishbabariya/rustyswift/issues/63)).
-Use generics or `some P` instead. See [Generics and protocols](generics-and-protocols.md).
+A concrete value converts to `any P` wherever that type is expected (an annotated `let`, an array
+literal, an argument, a `return`). See [Generics and protocols](generics-and-protocols.md).
 
 ## `Self`
 

@@ -137,6 +137,17 @@ impl<'a> Lcx<'a> {
         {
             return self.optional_chain(e, sp);
         }
+        // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
+        if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
+            && self.type_of(e).is_some_and(|vt| !matches!(self.norm_ty(&vt).kind, TypeKind::Any(_) | TypeKind::Infer))
+        {
+            let t = t.clone();
+            let v = self.expr_with(e, None);
+            let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
+            let ty = self.ty(&t, TyPos::Other);
+            let c = self.rb.cast(b, ty, sp);
+            return self.rb.paren(c, sp);
+        }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
             return self.expr_with(&w, expected);

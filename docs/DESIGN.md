@@ -833,3 +833,20 @@ calls the getter.
 **Extension `init`s keep the memberwise initializer.** `StructInfo::body_init` records whether an
 `init` is declared in the struct's body. If not, a call whose labels do not match a declared `init`
 uses the memberwise initializer, as in Swift.
+
+## Existentials; inferred associated types (issues #52, #54, #63)
+
+**Creating `any P` values.** Wherever the expected type is `any P` (an annotated `let`, an array
+literal element, an argument, a `return`, an assignment, a tuple element) and the value's type is
+known and is not itself an existential, the value is boxed: `(Box::new(v) as Box<dyn P>)`. A
+`borrowing any P` parameter lowers to `&dyn P`, so passing a value needs no box. A struct whose
+fields contain an `any P` or a function type (`underivable_ty`) derives none of `Clone`, `Debug`,
+`PartialEq`.
+
+**Associated types.** Inside a protocol and its extensions, a bare associated type name `Item`
+means `Self::Item`. A conformance without a `typealias` for an associated type infers it from the
+witnesses (`infer_assoc_type`): each requirement's parameter, return and property types are
+matched structurally against the conforming type's member of the same name, and the type found at
+the associated type's position is emitted as `type Item = T;`. An associated type gets an implicit
+`Clone` bound, like a generic parameter (Swift types are `Copyable`), so `items.first` and other
+copying runtime methods apply to `[Item]`.

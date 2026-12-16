@@ -177,7 +177,14 @@ impl<'a> Lcx<'a> {
         let mut deref = HashSet::new();
         for p in ps {
             let psp = self.sp(p.span);
-            let ty = self.ty(&p.ty, TyPos::Param);
+            let ty = match (&p.ty.kind, p.mode) {
+                // `borrowing any P` is `&dyn P`: both `&value` and `&boxed` coerce to it
+                (TypeKind::Any(ps), ParamMode::Borrowing) => {
+                    let b = self.bounds(ps);
+                    self.rb.ty_dyn(b, psp)
+                }
+                _ => self.ty(&p.ty, TyPos::Param),
+            };
             let ty = match p.mode {
                 ParamMode::Borrowing => self.rb.ty_ref(false, ty, psp),
                 ParamMode::Inout => self.rb.ty_ref(true, ty, psp),
@@ -345,9 +352,10 @@ impl<'a> Lcx<'a> {
                 _ => trait_impls.push((c, cname)),
             }
         }
+        // a closure or an `any P` (`Box<dyn P>`) cannot derive `Debug`/`Clone`
         let has_fn_field = members.iter().any(|m| {
-            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. })))
-        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| matches!(p.ty.kind, TypeKind::Function{..}))));
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(underivable_ty))
+        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| underivable_ty(&p.ty))));
         if !has_fn_field {
             // every value type can be printed and explicitly copied (`copy x`); moves stay the default
             add("Debug", &mut derives);
@@ -521,6 +529,31 @@ impl<'a> Lcx<'a> {
             let mut assoc = ThinVec::new();
             for m in routed.remove(&i).unwrap_or_default() {
                 self.member_into(m, &mut assoc, FnKind::Method, false);
+            }
+            // an associated type without a `typealias` is inferred from the witnesses (#54)
+            if let Some(pinfo) = self.ix.protocols.get(pname).cloned() {
+                let aliased: HashSet<String> = all_members.iter().filter_map(|m| if let ItemKind::TypeAlias(t) = &m.kind { Some(t.name.name.clone()) } else { None }).collect();
+                let mut assocs: Vec<&String> = pinfo.assoc_types.iter().filter(|a| !aliased.contains(*a)).collect();
+                assocs.sort();
+                for a in assocs {
+                    if let Some(t) = self.infer_assoc_type(pname, a, &all_members) {
+                        let tsp = self.sp(t.span);
+                        let ty = self.ty(&t, TyPos::Other);
+                        let item = self.rb.assoc(
+                            r::AssocItemKind::Type(Box::new(r::TyAlias {
+                                defaultness: r::Defaultness::Implicit,
+                                ident: self.rb.ident(a, tsp),
+                                generics: self.rb.generics(ThinVec::new(), ThinVec::new(), tsp),
+                                after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: tsp },
+                                bounds: ThinVec::new(),
+                                ty: Some(ty),
+                            })),
+                            false,
+                            tsp,
+                        );
+                        assoc.push(item);
+                    }
+                }
             }
             // `typealias Element = Int` inside the type satisfies an associatedtype
             if let Some(pinfo) = self.ix.protocols.get(pname) {
@@ -1368,7 +1401,10 @@ impl<'a> Lcx<'a> {
             let msp = self.sp(m.span);
             match &m.kind {
                 ItemKind::AssociatedType(a) => {
-                    let b = self.bounds(&a.bounds);
+                    let mut b = self.bounds(&a.bounds);
+                    // implicitly `Copyable`, like a generic parameter: `Clone`
+                    let clone = self.rb.global_path(&["std", "clone", "Clone"], msp);
+                    b.push(self.rb.trait_bound(clone, false));
                     let d = a.default.as_ref().map(|t| self.ty(t, TyPos::Other));
                     let id = self.ident(&a.name);
                     items.push(self.rb.assoc_type(id, b, d, msp));
@@ -1688,5 +1724,74 @@ fn strip_param_mut(params: &mut ThinVec<r::Param>) {
         if let r::PatKind::Ident(mode, ..) = &mut p.pat.kind {
             mode.1 = r::Mutability::Not;
         }
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// The type a conforming type's witnesses give an associated type: `enqueue(_ e: Element)`
+    /// witnessed by `enqueue(_ e: T)` gives `Element = T` (methods first, then properties).
+    fn infer_assoc_type(&self, proto: &str, assoc: &str, members: &[&Item]) -> Option<Type> {
+        for m in members {
+            match &m.kind {
+                ItemKind::Func(f) => {
+                    let mangled = mangle(&f.name.name, &param_labels(&f.params));
+                    for req in self.ix.methods_on(proto, &f.name.name) {
+                        if req.mangled != mangled || req.param_types.len() != f.params.len() {
+                            continue;
+                        }
+                        let pairs = req.param_types.iter().zip(f.params.iter().map(|p| &p.ty));
+                        let rets = req.ret.iter().zip(f.ret.iter());
+                        for (r, w) in pairs.chain(rets) {
+                            if let Some(t) = bind_assoc(r, w, assoc) {
+                                return Some(t);
+                            }
+                        }
+                    }
+                }
+                ItemKind::Var(v) => {
+                    let (PatternKind::Ident(id), Some(wt)) = (&v.pattern.kind, v.ty.as_ref()) else { continue };
+                    if let Some(rt) = self.ix.member_types.get(proto).and_then(|m| m.get(&id.name))
+                        && let Some(t) = bind_assoc(rt, wt, assoc)
+                    {
+                        return Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// Match a requirement's type against a witness's: the part of `wit` where `req` names `assoc`.
+fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
+    match (&req.kind, &wit.kind) {
+        (TypeKind::Path(rs), _) if rs.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>() == ["Self", assoc] || (rs.len() == 1 && rs[0].name.name == assoc && rs[0].generic_args.is_empty()) => {
+            Some(wit.clone())
+        }
+        (TypeKind::Optional(a), TypeKind::Optional(b)) | (TypeKind::Array(a), TypeKind::Array(b)) => bind_assoc(a, b, assoc),
+        (TypeKind::Dictionary(k1, v1), TypeKind::Dictionary(k2, v2)) => bind_assoc(k1, k2, assoc).or_else(|| bind_assoc(v1, v2, assoc)),
+        (TypeKind::Tuple(a, _), TypeKind::Tuple(b, _)) if a.len() == b.len() => a.iter().zip(b).find_map(|(x, y)| bind_assoc(x, y, assoc)),
+        (TypeKind::Function { params: p1, ret: r1, .. }, TypeKind::Function { params: p2, ret: r2, .. }) if p1.len() == p2.len() => {
+            p1.iter().zip(p2).find_map(|(x, y)| bind_assoc(x, y, assoc)).or_else(|| bind_assoc(r1, r2, assoc))
+        }
+        (TypeKind::Path(a), TypeKind::Path(b)) if a.len() == b.len() => a.iter().zip(b).find_map(|(x, y)| {
+            if x.generic_args.len() != y.generic_args.len() {
+                return None;
+            }
+            x.generic_args.iter().zip(&y.generic_args).find_map(|(p, q)| bind_assoc(p, q, assoc))
+        }),
+        _ => None,
+    }
+}
+
+/// A function type or an existential, possibly inside a collection, optional or tuple.
+fn underivable_ty(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Function { .. } | TypeKind::Any(_) => true,
+        TypeKind::Array(e) | TypeKind::Optional(e) => underivable_ty(e),
+        TypeKind::Dictionary(k, v) => underivable_ty(k) || underivable_ty(v),
+        TypeKind::Tuple(ts, _) => ts.iter().any(underivable_ty),
+        _ => false,
     }
 }
