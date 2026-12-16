@@ -44,6 +44,7 @@ const KNOWN_PROTOCOLS: &[&str] = &[
     "Encodable",
     "Decodable",
     "Identifiable",
+    "OptionSet",
 ];
 
 use crate::index::RAW_TYPES;
@@ -389,6 +390,7 @@ impl<'a> Lcx<'a> {
         let mut display_from_description = false;
         let mut is_error = false;
         let mut case_iterable = false;
+        let mut option_set = false;
         let mut trait_impls: Vec<(&Type, String)> = vec![]; // crate or foreign traits to impl
         for c in &conformances {
             if raw_type.is_some_and(|r| std::ptr::eq(r, *c)) {
@@ -413,6 +415,13 @@ impl<'a> Lcx<'a> {
                 "CustomStringConvertible" => display_from_description = true,
                 "Error" => is_error = true,
                 "CaseIterable" => case_iterable = true,
+                // a bit mask: plain data, compared and hashed by its raw value (#153)
+                "OptionSet" => {
+                    option_set = true;
+                    for d in ["PartialEq", "Eq", "Hash", "Clone", "Copy"] {
+                        add(d, &mut derives);
+                    }
+                }
                 "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" => {}
                 _ => trait_impls.push((c, cname)),
             }
@@ -683,6 +692,12 @@ impl<'a> Lcx<'a> {
         if let Some(i) = self.description_impl(name, generics, &g, &self_ty, &conformances, body, sp) {
             out.push(i);
         }
+        if option_set {
+            match self.option_set_impl(&n, &members.iter().collect::<Vec<_>>(), &g, &self_ty, sp) {
+                Some(i) => out.push(i),
+                None => self.err(it.span, "an `OptionSet` needs a stored `rawValue` property with an integer type"),
+            }
+        }
         if is_error {
             if !display_from_description {
                 out.push(self.display_impl(&g, &self_ty, false, sp));
@@ -762,6 +777,49 @@ impl<'a> Lcx<'a> {
         );
         let path = self.rb.global_path(&["std", "fmt", "Display"], sp);
         self.rb.impl_(g.clone(), Some(path), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp)
+    }
+
+    /// `impl SwiftOptionSet for T`: the raw value accessors the runtime's set algebra is built on (#153).
+    fn option_set_impl(&mut self, n: &Nominal, members: &[&Item], g: &r::Generics, self_ty: &Box<r::Ty>, sp: rustc_span::Span) -> Option<Box<r::Item>> {
+        let Nominal::Struct(_) = n else { return None };
+        let raw_ty = members.iter().find_map(|m| match &m.kind {
+            ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
+                crate::index::stored_names(&v.pattern, v.ty.as_ref()).into_iter().find(|(f, _)| f == "rawValue").and_then(|(_, t)| t)
+            }
+            _ => None,
+        })?;
+        let raw = self.ty(&raw_ty, TyPos::Other);
+        let ty_assoc = self.rb.assoc_type(self.rb.ident("RawValue", sp), ThinVec::new(), Some(raw.clone()), sp);
+        // fn ts_raw(&self) -> RawValue { self.rawValue }
+        let get = self.rb.field(self.rb.expr_ident("self", sp), "rawValue", sp, sp);
+        let f_raw = self.rb.fn_(
+            self.rb.ident("ts_raw", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp)],
+            Some(raw.clone()),
+            Some(self.rb.block_of_expr(get)),
+            false,
+            sp,
+        );
+        // fn ts_from_raw(raw: RawValue) -> Self { Self { rawValue: raw, ..} } — through `init(rawValue:)`
+        let has_init = members.iter().any(|m| matches!(&m.kind, ItemKind::Init(_)));
+        let body = if has_init {
+            self.rb.call(self.rb.expr_path(self.rb.path(&["Self", "init__rawValue"], sp)), thin_vec![self.rb.expr_ident("__raw", sp)], sp)
+        } else {
+            self.rb.struct_lit(self.rb.path(&["Self"], sp), vec![(self.rb.ident("rawValue", sp), self.rb.expr_ident("__raw", sp))], sp)
+        };
+        let f_from = self.rb.fn_(
+            self.rb.ident("ts_from_raw", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.param(self.rb.pat_ident("__raw", false, sp), raw, sp)],
+            Some(self.rb.ty_path(self.rb.path(&["Self"], sp))),
+            Some(self.rb.block_of_expr(body)),
+            false,
+            sp,
+        );
+        let path = self.rb.global_path(&["tswift_rt", "SwiftOptionSet"], sp);
+        let items = thin_vec![ty_assoc, self.rb.assoc(r::AssocItemKind::Fn(f_raw), false, sp), self.rb.assoc(r::AssocItemKind::Fn(f_from), false, sp)];
+        Some(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), items, sp))
     }
 
     /// Lower one member (method, computed/static property, init, nested type alias…) into an impl.

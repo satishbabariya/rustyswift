@@ -111,7 +111,7 @@ pub use class::{
     AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
     alloc, alloc_sendable, swift_type_name, ts_downcast, ts_identical, ts_strong,
 };
-pub use errors::{Catch, CatchDyn, CatchSame, ts_try_top, ts_uncatch, ts_unhandled};
+pub use errors::{Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_top, ts_uncatch, ts_unhandled};
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters};
 pub use describe::{
@@ -129,6 +129,7 @@ pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
+pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 
 /// Everything a tswift crate needs in scope: every extension trait (imported
@@ -169,7 +170,7 @@ pub mod prelude {
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
         SwiftRangeUpper as _, SwiftSequence as _,
     };
-    pub use crate::set::{SwiftSet as _, SwiftSetSequence as _};
+    pub use crate::set::{SwiftOptionSet as _, SwiftSet as _, SwiftSetSequence as _};
     pub use crate::string::{
         ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,
         SwiftStringIndex as _, SwiftStringMut as _, UTF16, UTF32, UTF8,

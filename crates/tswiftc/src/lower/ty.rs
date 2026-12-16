@@ -181,6 +181,15 @@ impl<'a> Lcx<'a> {
         {
             return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
         }
+        // `Error` as a type (`Result<Int, Error>`) is the existential `any Error`, as in Swift 5 (#130)
+        if let [seg] = segs
+            && seg.name.name == "Error"
+            && seg.generic_args.is_empty()
+            && !self.ix.types.contains("Error")
+        {
+            let t = Type { kind: TypeKind::Path(segs.to_vec()), span: seg.name.span };
+            return self.ty(&Type { kind: TypeKind::Any(vec![t]), span: seg.name.span }, TyPos::Other);
+        }
         // nested standard types: `String.Index` is a character offset (`Int`), `Unicode.Scalar`
         // is `UnicodeScalar` (`char`)
         if let [a, b] = segs

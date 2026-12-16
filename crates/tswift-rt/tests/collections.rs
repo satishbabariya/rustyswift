@@ -285,3 +285,71 @@ fn plus_hook_traps_on_overflow() {
     let n = i64::MAX;
     let _ = (&&::tswift_rt::Plus::new(n, 1)).ts_plus();
 }
+
+// ───────────────────────────────────────────── OptionSet (#153)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Perm {
+    rawValue: u8,
+}
+
+impl tswift_rt::SwiftOptionSet for Perm {
+    type RawValue = u8;
+    fn ts_raw(&self) -> u8 {
+        self.rawValue
+    }
+    fn ts_from_raw(raw: u8) -> Self {
+        Perm { rawValue: raw }
+    }
+}
+
+const R: Perm = Perm { rawValue: 1 };
+const W: Perm = Perm { rawValue: 2 };
+const X: Perm = Perm { rawValue: 4 };
+
+#[test]
+fn option_set_algebra() {
+    let mut p: Perm = tswift_rt::SwiftOptionSet::ts_from_elems([R]);
+    assert_eq!(p.insert(W), (true, W));
+    assert_eq!(p.insert(W).0, false);
+    assert_eq!(p.rawValue, 3);
+    assert!(p.ts_contains(R) && !p.ts_contains(X));
+    assert!(p.ts_contains(Perm { rawValue: 3 }));
+    assert_eq!(p.ts_remove(X), None);
+    assert_eq!(p.ts_remove(Perm { rawValue: 5 }), Some(R));
+    assert_eq!(p, W);
+    assert_eq!(p.update__with(W), Some(W));
+    assert_eq!(p.update__with(X), None);
+    assert_eq!(p.rawValue, 6);
+    assert_eq!(p.ts_union(R).rawValue, 7);
+    assert_eq!(p.ts_intersection(Perm { rawValue: 3 }), W);
+    assert_eq!(p.symmetricDifference(Perm { rawValue: 3 }).rawValue, 5);
+    assert_eq!(p.subtracting(W), X);
+    assert!(W.isSubset__of(p) && p.isSuperset__of(X) && p.isDisjoint__with(R));
+    let empty: Perm = tswift_rt::SwiftOptionSet::ts_from_elems([]);
+    assert!(empty.isEmpty() && !p.isEmpty());
+    p.formIntersection(X);
+    assert_eq!(p, X);
+    p.formSymmetricDifference(Perm { rawValue: 5 });
+    assert_eq!(p, R);
+    p.formUnion(W);
+    p.subtract(R);
+    assert_eq!(p, W);
+}
+
+#[test]
+fn result_catching() {
+    #[derive(Debug)]
+    struct Boom;
+    impl std::fmt::Display for Boom {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("boom")
+        }
+    }
+    impl std::error::Error for Boom {}
+    let ok = tswift_rt::ts_result_catching(|| Ok(1));
+    assert_eq!(ok.as_ref().ok(), Some(&1));
+    let err: Result<i64, _> = tswift_rt::ts_result_catching(|| Err(Box::new(Boom) as Box<dyn std::error::Error>));
+    let e = err.unwrap_err();
+    assert_eq!(tswift_rt::SwiftDescription::description(&*e), "boom");
+}

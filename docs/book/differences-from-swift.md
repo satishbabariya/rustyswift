@@ -80,7 +80,8 @@ A throwing function returns `Result<T, E>`; `try` is `?`. Untyped `throws` is
 `Result<T, Box<dyn Error>>`. **Why:** it is Rust's error model, so tswift functions and Rust
 functions can call each other with no translation. The behaviour is the same as Swift's (Swift's
 errors are not exceptions either), but the representation is visible in error messages: a call
-without `try` is reported as a type mismatch involving a `Result`.
+without `try` is reported as a type mismatch involving a `Result`. An error held as `any Error`
+prints its own description: `failure(timeout)`, where Swift prints `failure(main.NetError.timeout)`.
 
 ### `Int` is always 64 bits
 

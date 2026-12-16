@@ -64,3 +64,9 @@ pub fn ts_try_top<T, E: Debug>(r: Result<T, E>) -> T {
 pub fn ts_unhandled<E: Debug>(e: E) -> ! {
     crate::functions::fatalError(format!("Error raised at top level: {e:?}"))
 }
+
+/// Swift `Result(catching:)` / `Result { try … }`: runs the throwing closure and keeps its
+/// outcome. The error type is untyped (`any Error`), as in Swift for an untyped `throws` body.
+pub fn ts_result_catching<T>(body: impl FnOnce() -> Result<T, Box<dyn Error>>) -> Result<T, Box<dyn Error>> {
+    body()
+}

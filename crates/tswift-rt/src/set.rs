@@ -260,3 +260,99 @@ impl<T: Clone> SwiftSetSequence for HashSet<T> {
         self.iter().cloned()
     }
 }
+
+// ───────────────────────────────────────────── OptionSet
+
+/// Swift `OptionSet`: a struct with a `rawValue` bit mask and `static let` options. The compiler
+/// implements [`SwiftOptionSet::ts_raw`] / [`SwiftOptionSet::ts_from_raw`] for a struct that
+/// conforms to `OptionSet`; the set algebra comes from here. Names follow the compiler's renames
+/// (`contains` → `ts_contains`, `union` → `ts_union`, `remove` → `ts_remove`, …).
+pub trait SwiftOptionSet: Copy {
+    /// The type of `rawValue` (an integer).
+    type RawValue: Copy
+        + PartialEq
+        + Default
+        + std::ops::BitAnd<Output = Self::RawValue>
+        + std::ops::BitOr<Output = Self::RawValue>
+        + std::ops::BitXor<Output = Self::RawValue>
+        + std::ops::Not<Output = Self::RawValue>;
+    /// The `rawValue` property.
+    fn ts_raw(&self) -> Self::RawValue;
+    /// `init(rawValue:)`.
+    fn ts_from_raw(raw: Self::RawValue) -> Self;
+
+    /// An array literal of options (`[.read, .write]`): their union.
+    fn ts_from_elems<I: IntoIterator<Item = Self>>(elems: I) -> Self {
+        Self::ts_from_raw(elems.into_iter().fold(Self::RawValue::default(), |a, e| a | e.ts_raw()))
+    }
+    /// Swift `isEmpty`.
+    fn isEmpty(&self) -> bool {
+        self.ts_raw() == Self::RawValue::default()
+    }
+    /// Swift `contains(_:)`: every bit of `m` is set.
+    fn ts_contains(&self, m: Self) -> bool {
+        self.ts_raw() & m.ts_raw() == m.ts_raw()
+    }
+    /// Swift `union(_:)`.
+    fn ts_union(&self, o: Self) -> Self {
+        Self::ts_from_raw(self.ts_raw() | o.ts_raw())
+    }
+    /// Swift `intersection(_:)`.
+    fn ts_intersection(&self, o: Self) -> Self {
+        Self::ts_from_raw(self.ts_raw() & o.ts_raw())
+    }
+    /// Swift `symmetricDifference(_:)`.
+    fn symmetricDifference(&self, o: Self) -> Self {
+        Self::ts_from_raw(self.ts_raw() ^ o.ts_raw())
+    }
+    /// Swift `subtracting(_:)`.
+    fn subtracting(&self, o: Self) -> Self {
+        Self::ts_from_raw(self.ts_raw() & !o.ts_raw())
+    }
+    /// Swift `isSubset(of:)`.
+    fn isSubset__of(&self, o: Self) -> bool {
+        o.ts_contains(*self)
+    }
+    /// Swift `isSuperset(of:)`.
+    fn isSuperset__of(&self, o: Self) -> bool {
+        self.ts_contains(o)
+    }
+    /// Swift `isDisjoint(with:)`.
+    fn isDisjoint__with(&self, o: Self) -> bool {
+        self.ts_raw() & o.ts_raw() == Self::RawValue::default()
+    }
+    /// Swift `insert(_:)`: `(inserted, memberAfterInsert)`.
+    fn insert(&mut self, m: Self) -> (bool, Self) {
+        let had = self.ts_contains(m);
+        *self = self.ts_union(m);
+        (!had, m)
+    }
+    /// Swift `remove(_:)`: the removed options, or `nil` if none of them were set.
+    fn ts_remove(&mut self, m: Self) -> Option<Self> {
+        let common = self.ts_intersection(m);
+        *self = self.subtracting(m);
+        if common.isEmpty() { None } else { Some(common) }
+    }
+    /// Swift `update(with:)`: the options of `m` already present, or `nil`.
+    fn update__with(&mut self, m: Self) -> Option<Self> {
+        let common = self.ts_intersection(m);
+        *self = self.ts_union(m);
+        if common.isEmpty() { None } else { Some(common) }
+    }
+    /// Swift `formUnion(_:)`.
+    fn formUnion(&mut self, o: Self) {
+        *self = self.ts_union(o);
+    }
+    /// Swift `formIntersection(_:)`.
+    fn formIntersection(&mut self, o: Self) {
+        *self = self.ts_intersection(o);
+    }
+    /// Swift `formSymmetricDifference(_:)`.
+    fn formSymmetricDifference(&mut self, o: Self) {
+        *self = self.symmetricDifference(o);
+    }
+    /// Swift `subtract(_:)`.
+    fn subtract(&mut self, o: Self) {
+        *self = self.subtracting(o);
+    }
+}

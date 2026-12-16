@@ -58,6 +58,11 @@ pub const FREE_ARITY_RENAMES: &[(&str, usize, &str)] =
 
 /// Swift's `FloatingPointRoundingRule` cases (`x.rounded(.down)`).
 const ROUNDING_RULES: &[&str] = &["up", "down", "toNearestOrEven", "toNearestOrAwayFromZero", "towardZero", "awayFromZero"];
+/// `OptionSet` methods whose arguments are options of the receiver's type (#153).
+const OPTION_SET_METHODS: &[&str] = &[
+    "contains", "insert", "remove", "update", "union", "intersection", "symmetricDifference", "subtracting", "isSubset",
+    "isSuperset", "isDisjoint", "formUnion", "formIntersection", "formSymmetricDifference", "subtract",
+];
 
 /// Standard-library methods whose closure receives one element at a time.
 const ELEMENT_CLOSURE_METHODS: &[&str] = &[
@@ -329,6 +334,9 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Discard => self.rb.expr(r::ExprKind::Underscore, sp),
             ExprKind::ImplicitMember(name) => {
+                if let Some(v) = self.implicit_static(expected, name, None, e.span) {
+                    return v;
+                }
                 let ee = self.expect_enum(expected, &name.name);
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
@@ -620,6 +628,12 @@ impl<'a> Lcx<'a> {
                 self.rb.paren(i, sp)
             }
             ExprKind::Array(elems) => {
+                // `[.read, .write]` as an `OptionSet`: the union of its elements (#153)
+                if self.option_set_type(expected).is_some() {
+                    let es: ThinVec<_> = elems.iter().map(|x| self.expr_with(x, expected)).collect();
+                    let arr = self.rb.array(es, sp);
+                    return self.rb.call_global(&["tswift_rt", "SwiftOptionSet", "ts_from_elems"], thin_vec![arr], sp);
+                }
                 let et = match expected.map(|t| &t.kind) {
                     Some(TypeKind::Array(t)) => Some(&**t),
                     Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(&segs[0].generic_args[0]),
@@ -786,6 +800,42 @@ impl<'a> Lcx<'a> {
 
     /// The enum a `.case` is resolved against, from the expected type. `.none`/`.some` against
     /// an Optional are always `Optional`'s, even when a crate enum has a case of that name.
+    /// The `OptionSet` struct `expected` names, if any (#153).
+    pub fn option_set_type(&self, expected: Option<&Type>) -> Option<String> {
+        let t = self.norm_ty(expected?);
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let name = if seg.name.name == "Self" { self.self_type_name()? } else { seg.name.name.clone() };
+        self.ix.conformances.get(&name).is_some_and(|c| c.iter().any(|p| p == "OptionSet")).then_some(name)
+    }
+
+    /// `.read` / `.make(…)` against a struct or class type: its static property or method, as
+    /// Swift resolves implicit members on any type, not only on enums (#153).
+    fn implicit_static(&mut self, expected: Option<&Type>, name: &Ident, args: Option<&[Arg]>, span: tswift_syntax::Span) -> Option<Box<r::Expr>> {
+        let owner = self.expect_enum(expected, &name.name)?;
+        let owner = if owner == "Self" { self.self_type_name()? } else { owner };
+        if self.ix.enums.contains_key(&owner) {
+            return None;
+        }
+        let kind = self.ix.type_members.get(&owner)?.get(&name.name)?;
+        let ok = match args {
+            None => matches!(kind, crate::index::MemberKind::StaticVar),
+            Some(_) => matches!(kind, crate::index::MemberKind::StaticMethod),
+        };
+        if !ok {
+            return None;
+        }
+        let base = Expr { kind: ExprKind::Ident(Ident { name: owner, span: name.span }, vec![]), span: name.span };
+        let member = Expr { kind: ExprKind::Member(Box::new(base), name.clone()), span };
+        Some(match args {
+            None => self.expr(&member),
+            Some(a) => {
+                let call = Expr { kind: ExprKind::Call(Box::new(member), a.to_vec()), span };
+                self.expr_with(&call, expected)
+            }
+        })
+    }
+
     pub fn expect_enum(&self, expected: Option<&Type>, case: &str) -> Option<String> {
         let t = self.norm_ty(expected?);
         match &t.kind {
@@ -1738,6 +1788,16 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::SelfType => self.construct(&TypeRef::SelfType, args, callee.span, sp),
             ExprKind::ImplicitMember(name) => {
+                // `.failure(NetError.timeout)` against `Result<T, any Error>`: the payload is lowered
+                // against the expected type, so it is boxed (#130)
+                if let Some((ok, err)) = expected.and_then(|t| self.result_args(t))
+                    && let Some(v) = self.result_case(name, args, &ok, &err, None, sp)
+                {
+                    return v;
+                }
+                if let Some(v) = self.implicit_static(expected, name, Some(args), callee.span) {
+                    return v;
+                }
                 let ee = self.expect_enum(expected, &name.name);
                 self.enum_case_value(None, name, Some(args), ee.as_deref(), sp)
             }
@@ -1751,6 +1811,14 @@ impl<'a> Lcx<'a> {
                     }
                     if matches!(&t, TypeRef::Builtin(..)) && name.name == "init" {
                         return self.construct(&t, args, callee.span, sp);
+                    }
+                    // `Result<Int, NetError>.success(99)` → `Result::<i64, NetError>::Ok(99)` (#130)
+                    if let TypeRef::Builtin(b, g) = &t
+                        && b == "Result"
+                        && let [ok, err] = g.as_slice()
+                        && let Some(v) = self.result_case(name, args, &ok.clone(), &err.clone(), Some(&t), sp)
+                    {
+                        return v;
                     }
                     // static method
                     let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname));
@@ -2053,6 +2121,10 @@ impl<'a> Lcx<'a> {
             Callee::Method(..) if base == "reduce" && self.call_expected.is_some() => self.call_expected.take(),
             Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                 TypeKind::Array(e) => Some(*e),
+                // `seen.contains(.bold)` on a `Set<Style>`
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => {
+                    Some(segs[0].generic_args[0].clone())
+                }
                 _ => None,
             },
             _ => None,
@@ -2090,6 +2162,9 @@ impl<'a> Lcx<'a> {
             }
             let ctx = match callee {
                 Callee::Free => free_ctx.clone(),
+                // `perms.insert(.write)`, `perms.formUnion([.execute])`: an option set's set
+                // algebra takes options of the receiver's type (#153)
+                Callee::Method(_, Some(t)) if OPTION_SET_METHODS.contains(&base) && self.option_set_type(Some(t)).is_some() => Some(t.clone()),
                 Callee::Method(recv, _) if element_arg(i) && a.label.as_ref().is_none_or(|l| l.name == "of") => match (&elem, recv) {
                     (Some(e), _) => Some(e.clone()),
                     (None, Recv::Unknown) if base != "reduce" => Some(infer_ty()),
@@ -2281,6 +2356,22 @@ impl<'a> Lcx<'a> {
                 ("String", [a]) if a.label.is_none() || a.label.as_ref().is_some_and(|l| l.name == "describing") => {
                     return self.describe(&a.value);
                 }
+                // `Result { try f() }` / `Result(catching: { … })`: the closure is a throwing
+                // closure (a `Result<T, any Error>`), called at once (#130)
+                ("Result", [a])
+                    if matches!(a.value.kind, ExprKind::Closure(_)) && a.label.as_ref().is_none_or(|l| l.name == "catching") =>
+                {
+                    let ft = Type {
+                        kind: TypeKind::Function {
+                            params: vec![],
+                            effects: Effects { is_async: false, throws: Some(None), rethrows: false },
+                            ret: Box::new(Type { kind: TypeKind::Infer, span: a.value.span }),
+                        },
+                        span: a.value.span,
+                    };
+                    let c = self.expr_unboxed(&a.value, Some(&ft));
+                    return self.rb.call_global(&["tswift_rt", "ts_result_catching"], thin_vec![c], sp);
+                }
                 ("UnicodeScalar", [a]) if a.label.is_none() => {
                     // `UnicodeScalar(65 as UInt8)` is a `char`; a wider integer gives
                     // `Option<char>` (Swift's failable init) → `::tswift_rt::ts_unicode_scalar(v)`
@@ -2385,6 +2476,53 @@ impl<'a> Lcx<'a> {
         }
         let p = self.type_ref_path(t, csp);
         self.rb.struct_lit(p, fields, sp)
+    }
+
+    /// `(T, E)` of a `Result<T, E>` type.
+    fn result_args(&self, t: &Type) -> Option<(Type, Type)> {
+        match &self.norm_ty(t).kind {
+            TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Result" && !self.ix.types.contains("Result") => match segs[0].generic_args.as_slice() {
+                // `Result<T, Error>`: `Error` as a type is `any Error`
+                [a, b] => {
+                    let b = match &b.kind {
+                        TypeKind::Path(e) if e.len() == 1 && e[0].name.name == "Error" && !self.ix.types.contains("Error") => {
+                            Type { kind: TypeKind::Any(vec![b.clone()]), span: b.span }
+                        }
+                        _ => b.clone(),
+                    };
+                    Some((a.clone(), b))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `.success(v)` / `.failure(e)` of a `Result<T, E>` with known `T` and `E`: the payload is
+    /// lowered against `T` or `E` (so a concrete error is boxed into `any Error`); with `path`,
+    /// the variant is qualified by the full type (`Result::<T, E>::Ok`).
+    fn result_case(&mut self, case: &Ident, args: &[Arg], ok: &Type, err: &Type, path: Option<&TypeRef>, sp: rustc_span::Span) -> Option<PExpr> {
+        let (variant, payload_ty) = match case.name.as_str() {
+            "success" => ("Ok", ok),
+            "failure" => ("Err", err),
+            _ => return None,
+        };
+        let [a] = args else { return None };
+        if a.label.is_some() {
+            return None;
+        }
+        let payload_ty = payload_ty.clone();
+        let v = self.expr_expect(&a.value, Some(&payload_ty));
+        let csp = self.sp(case.span);
+        let p = match path {
+            Some(t) => {
+                let mut p = self.type_ref_path(t, csp);
+                p.segments.push(r::PathSegment::from_ident(self.rb.ident(variant, csp)));
+                p
+            }
+            None => self.rb.global_path(&["std", "result", "Result", variant], csp),
+        };
+        Some(self.rb.call(self.rb.expr_path(p), thin_vec![v], sp))
     }
 
     /// `.case`, `.case(x)`, `Enum.case(x)` as values.
