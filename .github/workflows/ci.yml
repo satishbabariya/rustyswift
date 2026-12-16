@@ -37,6 +37,8 @@ jobs:
         run: ./tests/apps/run.sh
       - name: VS Code extension (JSON, keyword lists; no npm)
         run: ./editors/vscode/test.sh
+      - name: Standard-library coverage probes
+        run: ./tests/stdlib/run.sh
       - name: Conformance corpus
         if: hashFiles('tests/conformance/run.sh') != ''
         run: ./tests/conformance/run.sh

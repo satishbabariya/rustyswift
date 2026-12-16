@@ -1,0 +1,417 @@
+# Array, ArraySlice, ContiguousArray
+
+=== Array | init(repeating:count:)
+let a = Array(repeating: 0, count: 3)
+print(a)
+---
+[0, 0, 0]
+
+=== Array | init(_:) from a range
+print(Array(1...4))
+---
+[1, 2, 3, 4]
+
+=== Array | count, isEmpty
+let a = [1, 2, 3]
+let e: [Int] = []
+print(a.count, a.isEmpty, e.isEmpty)
+---
+3 false true
+
+=== Array | append(_:)
+var a = [1]
+a.append(2)
+print(a)
+---
+[1, 2]
+
+=== Array | append(contentsOf:)
+var a = [1]
+a.append(contentsOf: [2, 3])
+print(a)
+---
+[1, 2, 3]
+
+=== Array | insert(_:at:)
+var a = [1, 3]
+a.insert(2, at: 1)
+print(a)
+---
+[1, 2, 3]
+
+=== Array | remove(at:)
+var a = [1, 2, 3]
+let x = a.remove(at: 1)
+print(x, a)
+---
+2 [1, 3]
+
+=== Array | removeFirst(), removeLast()
+var a = [1, 2, 3, 4]
+let f = a.removeFirst()
+let l = a.removeLast()
+print(f, l, a)
+---
+1 4 [2, 3]
+
+=== Array | removeAll()
+var a = [1, 2, 3]
+a.removeAll()
+print(a, a.isEmpty)
+---
+[] true
+
+=== Array | removeAll(where:)
+var a = [1, 2, 3, 4, 5]
+a.removeAll(where: { $0 % 2 == 0 })
+print(a)
+---
+[1, 3, 5]
+
+=== Array | popLast()
+var a = [1, 2]
+print(a.popLast()!, a.popLast()!, a.popLast() == nil)
+---
+2 1 true
+
+=== Array | first, last
+let a = [4, 5, 6]
+print(a.first!, a.last!)
+---
+4 6
+
+=== Array | subscript get and set
+var a = [1, 2, 3]
+a[1] = 20
+print(a[1], a)
+---
+20 [1, 20, 3]
+
+=== Array | subscript with a range
+let a = [1, 2, 3, 4]
+print(a[1..<3], a[1...2])
+---
+[2, 3] [2, 3]
+
+=== Array | contains(_:)
+let a = [1, 2, 3]
+print(a.contains(2), a.contains(5))
+---
+true false
+
+=== Array | firstIndex(of:), lastIndex(of:)
+let a = [1, 2, 1, 3]
+print(a.firstIndex(of: 1)!, a.lastIndex(of: 1)!, a.firstIndex(of: 9) == nil)
+---
+0 2 true
+
+=== Array | firstIndex(where:), lastIndex(where:)
+let a = [1, 4, 2, 6]
+print(a.firstIndex(where: { $0 > 3 })!, a.lastIndex(where: { $0 > 3 })!)
+---
+1 3
+
+=== Array | indices
+let a = [7, 8, 9]
+for i in a.indices {
+    print(i, a[i])
+}
+---
+0 7
+1 8
+2 9
+
+=== Array | startIndex, endIndex
+let a = [7, 8, 9]
+print(a.startIndex, a.endIndex)
+---
+0 3
+
+=== Array | sort(), sorted()
+var a = [3, 1, 2]
+let b = a.sorted()
+a.sort()
+print(a, b)
+---
+[1, 2, 3] [1, 2, 3]
+
+=== Array | sort(by:), sorted(by:)
+var a = [3, 1, 2]
+let b = a.sorted(by: { $0 > $1 })
+a.sort(by: { $0 > $1 })
+print(a, b)
+---
+[3, 2, 1] [3, 2, 1]
+
+=== Array | sorted(by: >)
+print([3, 1, 2].sorted(by: >))
+---
+[3, 2, 1]
+
+=== Array | reverse(), reversed()
+var a = [1, 2, 3]
+a.reverse()
+print(a, Array([1, 2, 3].reversed()))
+---
+[3, 2, 1] [3, 2, 1]
+
+=== Array | map
+print([1, 2, 3].map { $0 * 10 })
+---
+[10, 20, 30]
+
+=== Array | filter
+print([1, 2, 3, 4].filter { $0 % 2 == 0 })
+---
+[2, 4]
+
+=== Array | reduce(_:_:)
+print([1, 2, 3].reduce(0, { $0 + $1 }))
+---
+6
+
+=== Array | reduce(_:_:) with an operator
+print([1, 2, 3].reduce(0, +))
+---
+6
+
+=== Array | reduce(into:_:)
+let counts = ["a", "b", "a"].reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+print(counts["a"]!, counts["b"]!)
+---
+2 1
+
+=== Array | compactMap
+print(["1", "x", "3"].compactMap { Int($0) })
+---
+[1, 3]
+
+=== Array | flatMap
+print([[1, 2], [3]].flatMap { $0 })
+---
+[1, 2, 3]
+
+=== Array | forEach
+[1, 2].forEach { print($0) }
+---
+1
+2
+
+=== Array | enumerated()
+for (i, x) in ["a", "b"].enumerated() {
+    print(i, x)
+}
+---
+0 a
+1 b
+
+=== Array | joined(separator:)
+print(["a", "b", "c"].joined(separator: "-"))
+---
+a-b-c
+
+=== Array | joined() of arrays
+print(Array([[1, 2], [3]].joined()))
+---
+[1, 2, 3]
+
+=== Array | min(), max()
+let a = [3, 1, 2]
+print(a.min()!, a.max()!)
+---
+1 3
+
+=== Array | min(by:), max(by:)
+let a = ["bb", "a", "ccc"]
+print(a.min(by: { $0.count < $1.count })!, a.max(by: { $0.count < $1.count })!)
+---
+a ccc
+
+=== Array | allSatisfy
+print([2, 4].allSatisfy { $0 % 2 == 0 }, [2, 3].allSatisfy { $0 % 2 == 0 })
+---
+true false
+
+=== Array | contains(where:)
+print([1, 2, 3].contains(where: { $0 > 2 }))
+---
+true
+
+=== Array | first(where:), last(where:)
+let a = [1, 2, 3, 4]
+print(a.first(where: { $0 > 1 })!, a.last(where: { $0 < 4 })!)
+---
+2 3
+
+=== Array | prefix(_:), suffix(_:)
+let a = [1, 2, 3, 4]
+print(a.prefix(2), a.suffix(2))
+---
+[1, 2] [3, 4]
+
+=== Array | dropFirst(_:), dropLast(_:)
+let a = [1, 2, 3, 4]
+print(a.dropFirst(), a.dropLast(2))
+---
+[2, 3, 4] [1, 2]
+
+=== Array | prefix(while:), drop(while:)
+let a = [1, 2, 5, 1]
+print(a.prefix(while: { $0 < 3 }), a.drop(while: { $0 < 3 }))
+---
+[1, 2] [5, 1]
+
+=== Array | split(separator:)
+print([1, 0, 2, 3, 0, 4].split(separator: 0))
+---
+[[1], [2, 3], [4]]
+
+=== Array | swapAt(_:_:)
+var a = [1, 2, 3]
+a.swapAt(0, 2)
+print(a)
+---
+[3, 2, 1]
+
+=== Array | ==, +, +=
+var a = [1, 2]
+a += [3]
+print(a == [1, 2, 3], a + [4])
+---
+true [1, 2, 3, 4]
+
+=== Array | description
+print([1, 2].description, ["a"].description)
+---
+[1, 2] ["a"]
+
+=== Array | replaceSubrange(_:with:)
+var a = [1, 2, 3, 4]
+a.replaceSubrange(1...2, with: [9])
+print(a)
+---
+[1, 9, 4]
+
+=== Array | insert(contentsOf:at:)
+var a = [1, 4]
+a.insert(contentsOf: [2, 3], at: 1)
+print(a)
+---
+[1, 2, 3, 4]
+
+=== Array | removeSubrange(_:)
+var a = [1, 2, 3, 4]
+a.removeSubrange(1..<3)
+print(a)
+---
+[1, 4]
+
+=== Array | removeFirst(_:), removeLast(_:)
+var a = [1, 2, 3, 4, 5]
+a.removeFirst(2)
+a.removeLast(1)
+print(a)
+---
+[3, 4]
+
+=== Array | reserveCapacity(_:)
+var a: [Int] = []
+a.reserveCapacity(10)
+a.append(1)
+print(a, a.capacity >= 10)
+---
+[1] true
+
+=== Array | randomElement()
+let a = [1, 2, 3]
+print(a.contains(a.randomElement()!))
+---
+true
+
+=== Array | shuffled()
+print([3, 1, 2].shuffled().sorted())
+---
+[1, 2, 3]
+
+=== Array | lazy.map
+print(Array([1, 2, 3].lazy.map { $0 * 2 }))
+---
+[2, 4, 6]
+
+=== Array | elementsEqual(_:)
+print([1, 2].elementsEqual([1, 2]), [1, 2].elementsEqual([2, 1]))
+---
+true false
+
+=== Array | starts(with:)
+print([1, 2, 3].starts(with: [1, 2]), [1, 2, 3].starts(with: [2]))
+---
+true false
+
+=== Array | count(where:)
+print([1, 2, 3, 4].count(where: { $0 > 2 }))
+---
+2
+
+=== Array | partition(by:)
+var a = [1, 2, 3, 4, 5, 6]
+let p = a.partition(by: { $0 % 2 == 0 })
+print(p, a[..<p].allSatisfy { $0 % 2 == 1 }, a[p...].allSatisfy { $0 % 2 == 0 })
+---
+3 true true
+
+=== Array | 2D array
+var grid = Array(repeating: Array(repeating: 0, count: 2), count: 2)
+grid[1][0] = 5
+print(grid)
+---
+[[0, 0], [5, 0]]
+
+=== Array | Equatable arrays of strings
+print(["a", "b"] == ["a", "b"], ["a"] != ["b"])
+---
+true true
+
+=== Array | sorted() of strings
+print(["pear", "apple", "fig"].sorted())
+---
+["apple", "fig", "pear"]
+
+=== Array | max() of strings
+print(["pear", "apple"].max()!)
+---
+pear
+
+=== ArraySlice | slice of an array
+let a = [1, 2, 3, 4]
+let s = a[1...2]
+print(s, s.count, s.first!)
+---
+[2, 3] 2 2
+
+=== ArraySlice | indices keep the base's
+let a = [1, 2, 3, 4]
+let s = a[2...]
+print(s.startIndex, s[2])
+---
+2 3
+
+=== ArraySlice | Array(_:) of a slice
+let a = [1, 2, 3, 4]
+let b = Array(a[..<2])
+print(b)
+---
+[1, 2]
+
+=== ArraySlice | reduce on a slice
+let a = [1, 2, 3, 4]
+print(a[1...].reduce(0, +))
+---
+9
+
+=== ContiguousArray | init, append, count
+var a = ContiguousArray([1, 2])
+a.append(3)
+print(a.count, a)
+---
+3 [1, 2, 3]
