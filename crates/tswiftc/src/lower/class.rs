@@ -1169,7 +1169,7 @@ impl<'a> Lcx<'a> {
     fn prop_storage_ty(&mut self, p: &ClassProp) -> Box<r::Ty> {
         let psp = self.sp(p.span);
         let Some(t) = p.ty.clone() else {
-            self.err(p.span, format!("stored property `{}` needs a type annotation", p.name));
+            self.err_with_note(p.span, format!("cannot infer the type of stored property `{}` from its initializer", p.name), format!("add a type annotation: `var {}: <Type> = …`", p.name));
             return self.rb.ty_infer(psp);
         };
         let field = |this: &mut Self, inner: Box<r::Ty>| this.rb.ty_global_generic(&["tswift_rt", "Field"], thin_vec![inner], psp);
