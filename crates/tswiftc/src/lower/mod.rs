@@ -156,6 +156,11 @@ pub struct Lcx<'a> {
     pub self_types: Vec<String>,
     /// generic parameter names in scope (never treated as constructors)
     pub generic_names: Vec<HashSet<String>>,
+    /// per function being lowered: its own generic parameter names (with the protocols they
+    /// are constrained to), and the types rooted in
+    /// them (`T`, `C.Item`) that are printed or interpolated in its body; each gets an
+    /// implied `: ::tswift_rt::SwiftDescription` bound (#216)
+    pub describe_needs: Vec<(HashMap<String, Vec<String>>, Vec<Type>)>,
     /// swift label waiting for the next loop/switch (from `label: for …`)
     pub pending_label: Option<String>,
     /// set right before lowering a value for an `impl Fn` slot (a parameter or a return
@@ -189,6 +194,9 @@ pub struct Lcx<'a> {
     pub generic_call_expected: Option<Type>,
     /// crate structs/enums that get a reflecting `SwiftDescription` impl (`describe.rs`)
     pub printable: HashSet<String>,
+    /// free generic functions → their type parameters that are printed, directly or by
+    /// passing a parameter on to another such function (#216)
+    pub describe_params: HashMap<String, HashSet<String>>,
     /// the expected type of the method call whose arguments are being lowered (types
     /// `reduce`'s initial value: `items.reduce(0) { … }` returning `Double`)
     pub call_expected: Option<Type>,
@@ -230,6 +238,7 @@ impl<'a> Lcx<'a> {
             fns: vec![FnCtx::default()],
             self_types: vec![],
             generic_names: vec![],
+            describe_needs: vec![],
             pending_label: None,
             unboxed_fn: false,
             observing: None,
@@ -242,6 +251,7 @@ impl<'a> Lcx<'a> {
             closure_annotate: false,
             generic_call_expected: None,
             printable: HashSet::new(),
+            describe_params: HashMap::new(),
             call_expected: None,
             closure_inout_first: false,
             op_fn_names: HashMap::new(),
@@ -328,6 +338,7 @@ impl<'a> Lcx<'a> {
         items.push(prelude);
 
         self.compute_printable(file);
+        self.compute_describe_params(file);
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
         for item in &file.items {

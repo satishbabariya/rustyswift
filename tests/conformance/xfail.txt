@@ -12,6 +12,5 @@
 180_inplace_algorithms #213 inout argument plus read of same array in another argument
 181_bits_and_flags #214 nonzeroBitCount/trailingZeroBitCount missing
 182_generic_cache #215 stored closure in generic class: borrowing (Key) -> Value mismatch
-200_assoc_stack_algorithms #216 interpolating unconstrained associated-type value
 206_tic_tac_toe #217 contains { $0 == nil } over optionals
 207_pricing_strategies #218 function-type return with different closures per branch

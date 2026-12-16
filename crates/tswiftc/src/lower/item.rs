@@ -235,6 +235,35 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // own generic parameters without a `CustomStringConvertible` constraint: printing one
+        // in the body adds a `SwiftDescription` bound (#216)
+        let track = kind != FnKind::TraitItem && !f.generics.params.is_empty();
+        if track {
+            let mut own: HashMap<String, Vec<String>> = HashMap::new();
+            for p in &f.generics.params {
+                if !p.bounds.iter().any(|b| super::expr::path_key(b) == "CustomStringConvertible") {
+                    own.insert(p.name.name.clone(), p.bounds.iter().map(super::expr::path_key).collect());
+                }
+            }
+            for r in &f.generics.where_clause {
+                if let Requirement::Conforms(t, ps) = r
+                    && let Some(v) = own.get_mut(&super::expr::path_key(t))
+                {
+                    v.extend(ps.iter().map(super::expr::path_key));
+                }
+            }
+            let mut pre = vec![];
+            if kind == FnKind::Free
+                && let Some(gs) = self.describe_params.get(&f.name.name)
+            {
+                for g in &f.generics.params {
+                    if gs.contains(&g.name.name) && own.contains_key(&g.name.name) {
+                        pre.push(Type { kind: TypeKind::Path(vec![PathSegment { name: g.name.clone(), generic_args: vec![] }]), span: g.name.span });
+                    }
+                }
+            }
+            self.describe_needs.push((own, pre));
+        }
         let body = f.body.as_ref().map(|b| {
             self.fns.push(FnCtx {
                 throws: f.effects.throws.is_some(),
@@ -263,6 +292,25 @@ impl<'a> Lcx<'a> {
             }
             body
         });
+        if track && let Some((_, needs)) = self.describe_needs.pop() {
+            let printable: Vec<String> = f
+                .generics
+                .where_clause
+                .iter()
+                .filter_map(|r| match r {
+                    Requirement::Conforms(t, ps) if ps.iter().any(|p| super::expr::path_key(p) == "CustomStringConvertible") => Some(super::expr::path_key(t)),
+                    _ => None,
+                })
+                .collect();
+            for t in needs.into_iter().filter(|t| !printable.contains(&super::expr::path_key(t))) {
+                let tsp = self.sp(t.span);
+                let ty = self.ty(&t, TyPos::Other);
+                let path = self.rb.global_path(&["tswift_rt", "SwiftDescription"], tsp);
+                let b = self.rb.trait_bound(path, false);
+                generics.where_clause.predicates.push(self.rb.where_bound(ty, thin_vec![b], tsp));
+                generics.where_clause.has_where_token = true;
+            }
+        }
         self.generic_names.pop();
         if body.is_none() && kind != FnKind::TraitItem {
             self.err(f.name.span, format!("function `{}` needs a body", f.name.name));
