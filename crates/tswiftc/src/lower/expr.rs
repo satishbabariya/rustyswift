@@ -65,6 +65,17 @@ const ELEMENT_CLOSURE_METHODS: &[&str] = &[
     "removeAll", "count", "drop", "prefix", "mapValues", "compactMapValues", "partition",
 ];
 
+/// The parameter types of a closure passed to the standard-library method `base` of an Array
+/// whose element type is `e` (used for class elements only; see `Lcx::closure_param_hint`).
+fn class_elem_closure_params(base: &str, e: &Type) -> Vec<Option<Type>> {
+    match base {
+        "sorted" | "sort" | "min" | "max" => vec![Some(e.clone()), Some(e.clone())],
+        "reduce" => vec![None, Some(e.clone())],
+        _ if ELEMENT_CLOSURE_METHODS.contains(&base) => vec![Some(e.clone())],
+        _ => Vec::new(),
+    }
+}
+
 /// How a type is referenced in expression position (`Point(...)`, `Int.max`, `Shape.circle`).
 #[derive(Clone, Debug)]
 pub enum TypeRef {
@@ -1863,6 +1874,14 @@ impl<'a> Lcx<'a> {
             },
             _ => None,
         };
+        // `books.map { $0.title }`: the closure's parameters are class references
+        let class_elem = match callee {
+            Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
+                TypeKind::Array(e) if self.class_of_type(&e).is_some() => Some(*e),
+                _ => None,
+            },
+            _ => None,
+        };
         let element_arg = |i: usize| match base {
             "append" | "contains" | "reduce" => i == 0,
             "insert" | "firstIndex" | "lastIndex" => i == 0 && args.len() <= 2,
@@ -1909,7 +1928,12 @@ impl<'a> Lcx<'a> {
             let wrapped = if matches!(callee, Callee::Method(..)) { self.fn_value_wrapper(&a.value, None) } else { None };
             let value = wrapped.as_ref().unwrap_or(&a.value);
             self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(value.kind, ExprKind::Closure(_));
+            self.closure_param_hint = match (&class_elem, &value.kind) {
+                (Some(e), ExprKind::Closure(_)) => class_elem_closure_params(base, e),
+                _ => Vec::new(),
+            };
             let v = self.expr_with(value, ctx.as_ref());
+            self.closure_param_hint = Vec::new();
             let v = self.foreign_copy(&a.value, v);
             out.push(v);
             self.closure_inout_first = false;
@@ -2330,6 +2354,7 @@ impl<'a> Lcx<'a> {
         let closure_throws = c.effects.throws.is_some()
             || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
         let tuple_param = std::mem::take(&mut self.closure_tuple_param);
+        let param_hint = std::mem::take(&mut self.closure_param_hint);
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
             && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(r.kind, TypeKind::Function { .. }));
@@ -2350,7 +2375,8 @@ impl<'a> Lcx<'a> {
                 for (i, p) in ps.iter().enumerate() {
                     if let Some(n) = &p.name {
                         locals.insert(n.name.clone());
-                        match p.ty.as_ref().or(expected_params.get(i).filter(|_| expected_params.len() == ps.len())) {
+                        let hint = param_hint.get(i).and_then(|t| t.as_ref()).filter(|_| param_hint.len() == ps.len());
+                        match p.ty.as_ref().or(expected_params.get(i).filter(|_| expected_params.len() == ps.len())).or(hint) {
                             Some(t) => vars.insert(n.name.clone(), self.norm_ty(t)),
                             None => vars.remove(&n.name),
                         };
@@ -2360,6 +2386,13 @@ impl<'a> Lcx<'a> {
             None => {
                 for (i, t) in expected_params.iter().enumerate() {
                     vars.insert(format!("__dollar{i}"), self.norm_ty(t));
+                }
+                if expected_params.is_empty() {
+                    for (i, t) in param_hint.iter().enumerate() {
+                        if let Some(t) = t {
+                            vars.insert(format!("__dollar{i}"), self.norm_ty(t));
+                        }
+                    }
                 }
             }
         }

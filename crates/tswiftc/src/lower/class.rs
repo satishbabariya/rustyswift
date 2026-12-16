@@ -37,6 +37,28 @@ pub struct ClassRoot {
 }
 
 impl<'a> Lcx<'a> {
+    /// `impl Debug for C`: a struct or enum holding a class reference derives `Debug`, and
+    /// `Rc<C>: Debug` needs `C: Debug`. It writes what `print` shows (`main.C` or `description`).
+    fn class_debug_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, sp: rustc_span::Span) -> Box<r::Item> {
+        let fmt_ty = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Formatter"], sp));
+        let f_param = self.rb.param(self.rb.pat_ident("__f", false, sp), self.rb.ty_ref(true, fmt_ty, sp), sp);
+        let desc = self.rb.call_global(&["tswift_rt", "Class", "ts_description"], thin_vec![self.rb.expr_ident("self", sp)], sp);
+        let r_ = self.rb.addr_of(false, desc, sp);
+        let body = self.rb.call_global(&["std", "fmt", "Formatter", "write_str"], thin_vec![self.rb.expr_ident("__f", sp), r_], sp);
+        let ret = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Result"], sp));
+        let f = self.rb.fn_(
+            self.rb.ident("fmt", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp), f_param],
+            Some(ret),
+            Some(self.rb.block_of_expr(body)),
+            false,
+            sp,
+        );
+        let path = self.rb.global_path(&["std", "fmt", "Debug"], sp);
+        self.rb.impl_(g.clone(), Some(path), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp)
+    }
+
     // ───────────────────────────────────────────── queries
 
     pub fn is_class(&self, n: &str) -> bool {
@@ -1120,6 +1142,7 @@ impl<'a> Lcx<'a> {
         if custom {
             out.push(self.display_impl(&g, &self_ty, true, sp));
         }
+        out.push(self.class_debug_impl(&g, &self_ty, sp));
         // deinit → Drop
         if let Some(b) = deinit {
             self.fns.push(FnCtx { self_ref: true, class_self: Some(ClassSelf::Strong("self".into())), ..Default::default() });

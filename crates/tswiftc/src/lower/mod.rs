@@ -159,6 +159,10 @@ pub struct Lcx<'a> {
     /// one element (`map`, `filter`, …): a closure with several parameters takes the element
     /// apart as a tuple (`zip(a, b).map { $1 - $0 }`). Consumed by the next closure.
     pub closure_tuple_param: bool,
+    /// set with `closure_tuple_param`: the types of the closure's parameters when the receiver
+    /// is an Array of class references (`books.map { $0.title }`), so members of `$0` resolve as
+    /// class properties. Consumed by the next closure.
+    pub closure_param_hint: Vec<Option<Type>>,
     /// crate structs/enums that get a reflecting `SwiftDescription` impl (`describe.rs`)
     pub printable: HashSet<String>,
     /// the expected type of the method call whose arguments are being lowered (types
@@ -199,6 +203,7 @@ impl<'a> Lcx<'a> {
             pat_depth: 0,
             ty_overlay: Default::default(),
             closure_tuple_param: false,
+            closure_param_hint: Vec::new(),
             printable: HashSet::new(),
             call_expected: None,
             closure_inout_first: false,
