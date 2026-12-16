@@ -274,7 +274,14 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── property access
 
+    /// A global `let` (#220): stored in a cell like a `var`, but not assignable.
+    fn is_global_let(&self, root: &ClassRoot) -> bool {
+        root.class.is_empty() && self.global_lets.contains(&root.prop.name)
+    }
+
     fn prop_label(class: &str, prop: &str) -> String {
+        // a file-private name renamed per file is shown as written (#240)
+        let (class, prop) = (crate::file_private::source_name(class), crate::file_private::source_name(prop));
         if class.is_empty() {
             // a global (#220)
             return prop.to_string();
@@ -432,9 +439,13 @@ impl<'a> Lcx<'a> {
         let nsp = self.sp(root.name.span);
         let label = self.rb.str_lit(&Self::prop_label(&root.class, &root.prop.name), nsp);
         match root.prop.kind {
-            PropKind::Let | PropKind::UnownedLet => {
+            _ if self.is_global_let(&root) => {
                 // a global `let` (#220) is a value, not a property
-                let what = if root.class.is_empty() { "value" } else { "property" };
+                self.err(root.name.span, format!("cannot assign to value: '{}' is a 'let' constant", root.name.name));
+                return Some(self.rb.err_expr(sp));
+            }
+            PropKind::Let | PropKind::UnownedLet => {
+                let what = "property";
                 self.err(root.name.span, format!("cannot assign to {what}: '{}' is a 'let' constant", root.name.name));
                 return Some(self.rb.err_expr(sp));
             }
@@ -497,7 +508,7 @@ impl<'a> Lcx<'a> {
         if !mutating {
             return None;
         }
-        if root.prop.kind != PropKind::Var {
+        if root.prop.kind != PropKind::Var || self.is_global_let(&root) {
             self.err(name.span, format!("cannot use mutating member on immutable value: '{}' is a 'let' constant", root.name.name));
             return Some(self.rb.err_expr(sp));
         }
@@ -533,7 +544,7 @@ impl<'a> Lcx<'a> {
             ExprKind::InOut(x) => self.class_place_root(x).map(|r| (i, r)),
             _ => None,
         })?;
-        if root.prop.kind != PropKind::Var {
+        if root.prop.kind != PropKind::Var || self.is_global_let(&root) {
             self.err(args[i].value.span, format!("cannot pass immutable value as inout argument: '{}' is a 'let' constant", root.name.name));
             return Some(self.rb.err_expr(sp));
         }
@@ -1032,7 +1043,7 @@ impl<'a> Lcx<'a> {
         // `impl ::tswift_rt::Class for C`: the printed name
         let custom = conformances.iter().filter_map(|c| type_head_name(c)).any(|n| n == "CustomStringConvertible");
         let mut class_items = ThinVec::new();
-        let qual = format!("{}.{}", self.module_name(), name.name);
+        let qual = format!("{}.{}", self.module_name(), crate::file_private::source_name(&name.name));
         let c = r::ConstItem {
             defaultness: r::Defaultness::Implicit,
             ident: self.rb.ident("NAME", nsp),

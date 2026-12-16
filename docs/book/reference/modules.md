@@ -96,8 +96,9 @@ tswift has Swift's four access levels, and each one is a Rust visibility:
 
 In a module of several files, each file is lowered to its own (private) Rust module, and each one
 imports the names the other files declare without `private` or `fileprivate`. Two files may
-therefore each have a `private func helper()`, but two internal declarations with the same name
-are an "invalid redeclaration". A one-file program is a single Rust module, so `private` has no
+therefore each have a `private` constant, global variable, function or type with the same name,
+and each file uses its own; two internal declarations with the same name are an "invalid
+redeclaration". A one-file program is a single Rust module, so `private` has no
 effect there.
 
 As in Swift, `private` on a member is file-wide, not limited to the type's declaration (Swift's
@@ -240,7 +241,6 @@ files change.
 - A `private` member declared in an extension in another file than its type is lowered into the
   type's `impl`, so it is visible in both files (looser than Swift).
 - A library's public global variables are not exported: its clients cannot use them.
-- Two files of a module cannot declare global variables with the same name, even `private` ones.
 - Public extensions of types from other crates (`extension Int { public func … }`) are not
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary
