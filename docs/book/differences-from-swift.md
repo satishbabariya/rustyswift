@@ -108,7 +108,7 @@ dynamic casts (`as?`, `as!`, `is`) are not supported
 ### No mutable globals; top-level code is `main`
 
 Top-level statements form the `main` function, so top-level `let` and `var` are locals of `main`
-and functions cannot see them. `static var` is rejected; `static let` must be a constant.
+and functions cannot see them. `static var` is rejected; use `static let` for shared constants.
 
 **Why:** Rust has no safe mutable globals. Top-level constants that functions can read are
 planned ([issue #68](https://github.com/satishbabariya/rustyswift/issues/68)).
@@ -165,7 +165,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
 | printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
 | nested type declarations | planned | |
-| `static let` with a non-constant value | planned | [#44](https://github.com/satishbabariya/rustyswift/issues/44) |
 | `lazy` properties | not decided | |
 | implicit `self` in extensions of built-in types | planned | [#43](https://github.com/satishbabariya/rustyswift/issues/43) |
 | protocol inheritance without listing the parent | planned | [#70](https://github.com/satishbabariya/rustyswift/issues/70) |
@@ -180,7 +179,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | passing a stored closure to a function parameter | bug | [#66](https://github.com/satishbabariya/rustyswift/issues/66) |
 | `W<Int>?` (a generic type followed by `?`) | bug (write `Optional<W<Int>>`) | [#67](https://github.com/satishbabariya/rustyswift/issues/67) |
 | top-level constants visible in functions; nested functions capturing locals | planned | [#68](https://github.com/satishbabariya/rustyswift/issues/68) |
-| one-sided ranges outside patterns (`xs[1...]`) | planned | [#38](https://github.com/satishbabariya/rustyswift/issues/38) |
 | returned closures that do not mutate, in a `let` | planned | [#40](https://github.com/satishbabariya/rustyswift/issues/40) |
 | overflow operators `&+`, `&-`, `&*` | planned | [#50](https://github.com/satishbabariya/rustyswift/issues/50) |
 | custom operators (`infix operator`) | not planned for v1 | |

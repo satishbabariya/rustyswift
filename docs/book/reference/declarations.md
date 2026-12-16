@@ -277,10 +277,26 @@ was 10, now 0
 
 ### Static members
 
-`static func` and `static let` are supported. A `static let` must be initialized with a constant
-value (a number, a `Bool`, or an enum case); a `String` or a call is not supported yet
-([issue #44](https://github.com/satishbabariya/rustyswift/issues/44)). `static var` is rejected,
-because Rust has no mutable globals without `unsafe`.
+`static func` and `static let` are supported. A `static let` can hold any value; one that needs a
+call or an allocation (a `String`, a struct) is initialized lazily, the first time it is read, as in
+Swift. `static var` is rejected, because Rust has no mutable globals without `unsafe`.
+
+```swift
+struct Point {
+    var x: Int
+    var y: Int
+}
+struct Config {
+    static let name = "app"
+    static let origin = Point(x: 0, y: 0)
+    static let retries = 3
+}
+print(Config.name, Config.origin.x, Config.retries)
+```
+
+```output
+app 0 3
+```
 
 ```swift,fail
 struct Stats {

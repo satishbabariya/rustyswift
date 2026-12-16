@@ -155,8 +155,19 @@ canonically equal
 vowel digit other negative zero small large
 ```
 
-Range patterns need literal bounds; `case Int.min..<0` is not supported yet
-([issue #38](https://github.com/satishbabariya/rustyswift/issues/38)).
+A range bound can also be a constant path such as `Int.min`:
+
+```swift
+let n = -3
+switch n {
+case Int.min..<0: print("negative")
+default: print("not negative")
+}
+```
+
+```output
+negative
+```
 
 ## `where` clauses
 

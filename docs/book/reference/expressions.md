@@ -145,9 +145,16 @@ pass high B
 ## Ranges
 
 `a..<b` is a half-open range and `a...b` a closed one (Rust's `a..b` and `a..=b`). One-sided ranges
-work in `switch` patterns with literal bounds (`case 90...:`, `case ..<0:`) and as `xs[..<n]`;
-other uses, such as `xs[1...]`, are not supported yet
-([issue #38](https://github.com/satishbabariya/rustyswift/issues/38)).
+(`a...`, `..<b`, `...b`) work in subscripts, in `switch` patterns, and as sequences:
+
+```swift
+let xs = [1, 2, 3, 4]
+print(xs[1...], xs[..<2], xs[...1])
+```
+
+```output
+[2, 3, 4] [1, 2] [1, 2]
+```
 
 ```swift
 let r = 1..<4
