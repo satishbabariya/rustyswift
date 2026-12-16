@@ -1,0 +1,11 @@
+struct P { var x: Int }
+let p = P(x: 1)
+print(p.y)
+p.nothing()
+print(P.zzz)
+let q = P(x: 1, y: 2)
+let r = P()
+let s = Q(1)
+print([1, 2].noSuchMethodstruct)
+print("s".frobnicate(3))
+print(Int.nope)

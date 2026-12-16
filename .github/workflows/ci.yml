@@ -32,3 +32,19 @@ jobs:
       - name: Conformance corpus
         if: hashFiles('tests/conformance/run.sh') != ''
         run: ./tests/conformance/run.sh
+      - name: Robustness (parser fuzz smoke run, no-ICE corpus)
+        # Known, filed issues are allow-listed in tests/robustness/known.txt.
+        run: |
+          cargo build -q -p tswift-fuzz --profile fuzz
+          target/fuzz/tswift-fuzz parse --seed 1 --execs 20000 --time 180 --corpus tests --corpus examples \
+            --known tests/robustness/known.txt --out tests/out/fuzz
+          ICE_TIMEOUT=30 ICE_FUZZ_SECS=60 tests/robustness/ice.sh
+      - name: Upload robustness findings
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: robustness-findings
+          path: |
+            tests/out/fuzz
+            tests/out/robustness
+          if-no-files-found: ignore

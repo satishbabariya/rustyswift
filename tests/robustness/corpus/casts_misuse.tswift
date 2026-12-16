@@ -1,0 +1,9 @@
+let a = 1 as String
+let b = "1" as? Int
+let c = 1 is Int
+let d = [1] as! [String]
+let e = Int("12")
+let f = Int8(300)
+let g = Double("x")
+let h = String(nil)
+let i = Character(65)

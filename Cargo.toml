@@ -1,8 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/tswift-syntax", "crates/tswiftc", "crates/tswift-rt", "crates/tswift"]
+members = ["crates/tswift-syntax", "crates/tswiftc", "crates/tswift-rt", "crates/tswift", "crates/tswift-fuzz"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+# Optimized, but with debug assertions and overflow checks: for long fuzzing runs.
+[profile.fuzz]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
