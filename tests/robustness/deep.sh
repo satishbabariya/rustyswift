@@ -2,6 +2,8 @@
 #   deep NAME COUNT PREFIX BEFORE MIDDLE AFTER
 # writes PREFIX + BEFORE x COUNT + MIDDLE + AFTER x COUNT to deep:NAME.
 # Allow-list a failing one in known.txt as `file: deep:NAME`.
+#   limit NAME SECS
+# fails deep:NAME if it takes longer than SECS (instead of $ICE_TIMEOUT): compile-time tests.
 deep paren_200           200   'let v = '  '('        '1'  ')'
 deep closure_200         200   'let v = '  '{ '       '1'  ' }'
 deep binary_chain_300    300   'let v = 1' ' + 1'     ''   ''
@@ -24,3 +26,16 @@ deep else_if_20000       20000 ''          'if x {} else ' '{}' ''
 deep nested_struct_20000 20000 ''          'struct A { ' ''  '}'
 deep interpolation_20000 20000 'let v = '  '"\('      '1'  ')"'
 deep fn_type_12          12    'let t: '   '('        'Int' ') -> Int'
+
+# #85: `type_of` is memoized; these were exponential (`[0]` x 26 took > 2 min) or cubic
+# (500 string `+` took 21 s). Each takes well under a second in a debug build.
+deep subscript_chain_60   60   $'let x = [1]\nlet v = x' '' '' '[0]'
+deep string_concat_600    600  'let v = "a"' ' + "a"' ''   ''
+deep binary_chain_1000    1000 'let v = 1' ' + 1'     ''   ''
+deep member_subscript_200 200  $'struct S { var a: [S] = []; var n = 0 }\nlet s = S()\nlet v = s' '' '' '.a[0]'
+limit subscript_chain_60   20
+limit string_concat_600    20
+limit binary_chain_1000    20
+limit member_subscript_200 20
+deep user_subscript_200   200  $'struct M { subscript(i: Int) -> M { M() } }\nlet m = M()\nlet v = m' '' '' '[0]'
+limit user_subscript_200  20

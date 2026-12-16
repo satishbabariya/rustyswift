@@ -9,7 +9,7 @@
 # has no location, so this hides new overflows in CI: rerun without --known after a fix.
 sig: stack overflow   # #81 parser depth guard, #82 lexer interpolation, #84 lowering chains
 sig: slow             # #83 quadratic invalid-operator recovery in the lexer
-sig: hang             # #85 exponential type_of on subscript/+ chains, #86 nested function types (rustc)
+sig: hang             # #86 nested function types (rustc)
 
 # --- #81 parser: recursive paths that skip the MAX_DEPTH guard -------------------------
 file: deep:ternary_20000         # #81
@@ -27,12 +27,10 @@ file: deep:nested_struct_20000   # #81
 # --- #82 lexer: nested string interpolation --------------------------------------------
 file: deep:interpolation_20000   # #82
 
-# --- #84 lowering: stack overflow on long chains; #85 super-linear type_of --------------
-file: deep:binary_chain_5000     # #84 #85
-file: deep:string_concat_3000    # #84 #85
+# --- #84 lowering: stack overflow on long chains ---------------------------------------
+file: deep:binary_chain_5000     # #84
+file: deep:string_concat_3000    # #84
 file: deep:postfix_bang_5000     # #84
 file: deep:member_chain_5000     # #84
-file: deep:subscript_chain_5000  # #84 #85
+file: deep:subscript_chain_5000  # #84
 file: deep:call_chain_5000       # #84
-file: tests/robustness/corpus/mutated/gen_4242_00173.tswift   # #85 100-deep [0] chain hangs
-file: tests/robustness/corpus/mutated/gen_4242_00227.tswift   # #85 100-deep [0] chain hangs

@@ -83,6 +83,8 @@ pub struct FnCtx {
     pub fn_params: HashSet<String>,
     /// >0 inside any `try`/`try?`/`try!` operand: a `rethrows` call there is not unwrapped
     pub any_try: u32,
+    /// `type_of` results for this function's expressions (see `tyenv::TyCache`)
+    pub ty_cache: tyenv::TyCache,
 }
 
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and

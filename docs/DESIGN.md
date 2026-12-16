@@ -326,6 +326,14 @@ literals, operators, members, calls, subscripts and constructors (including `Wra
 `Wrapper<Double>`). It is not inference: when it does not know, it says so, and the old rule applies.
 Scopes follow blocks, so an inner `let n: UInt8` does not leak out.
 
+`type_of` is memoized per function context (`FnCtx::ty_cache`, issue #85): the lowering asks for
+the type of a node at every level of a chain and `type_of` recurses into operands, so without the
+cache `x[0][0]…` was exponential and `"a" + "a" + …` cubic. An entry is keyed by the node's
+address, span and kind plus the sizes of the scopes it can depend on (bound names, tuple labels,
+enclosing type and generic scopes); `bind_var` and `scope_restore` clear the cache, synthesized
+nodes (empty span) are never cached, and neither is anything computed while looking into a
+closure body under assumed parameter types.
+
 **Integer literals.** Every literal is lowered against an expected type:
 - a numeric type (annotation, parameter, field, return, the other operand, the array element or dictionary key) → that type's suffix; `Double`/`Float` turn `2` into `2.0`;
 - no context at all → `i64` (`print(1 << 31)`, `[4, 8, 15]`, `{ _ in 0 }`);
