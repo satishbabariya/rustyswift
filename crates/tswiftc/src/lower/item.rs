@@ -1880,9 +1880,11 @@ impl<'a> Lcx<'a> {
                 ItemKind::AssociatedType(a) => {
                     forwardable = false;
                     let mut b = self.bounds(&a.bounds);
-                    // implicitly `Copyable`, like a generic parameter: `Clone`
+                    // implicitly `Copyable` and never borrowing, like a generic parameter:
+                    // `Clone + 'static` (#305)
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], msp);
                     b.push(self.rb.trait_bound(clone, false));
+                    b.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, msp) }));
                     let d = a.default.as_ref().map(|t| self.ty(t, TyPos::Other));
                     let id = self.ident(&a.name);
                     items.push(self.rb.assoc_type(id, b, d, msp));

@@ -2824,6 +2824,18 @@ impl<'a> Lcx<'a> {
                     let v = self.expr(&a.value);
                     return self.rb.call_global(&["tswift_rt", "ts_unicode_scalar"], thin_vec![v], sp);
                 }
+                // `Array(s)` with `S: Sequence`: `::tswift_rt::ts_sequence_array(&s)` (#305)
+                ("Array", [a])
+                    if a.label.is_none()
+                        && self.type_of(&a.value).is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
+                            && self.is_generic_name(&segs[0].name.name)
+                            && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence" || p == "Collection"))) =>
+                {
+                    let v = self.place(&a.value, false);
+                    let vsp = v.span;
+                    let r = self.rb.addr_of(false, v, vsp);
+                    return self.rb.call_global(&["tswift_rt", "ts_sequence_array"], thin_vec![r], sp);
+                }
                 ("Array" | "Set", [a]) if a.label.is_none() => {
                     // `Array(seq)` / `Set(seq)` copy the elements: `::tswift_rt::ts_array(&seq)`
                     // (a String gives its `Character`s)

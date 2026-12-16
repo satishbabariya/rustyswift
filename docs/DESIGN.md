@@ -743,7 +743,11 @@ means a crate `mutating func`, or one of the standard library's mutating methods
 
 **Generic values.** `some P` lowers to `impl P + Clone` in parameters and results, matching
 generic parameters (implicitly `Copyable`); a `~Copyable` in the bounds suppresses the `Clone`.
-Associated types get the implicit `Clone` bound too.
+Associated types get the implicit `Clone + 'static` bounds too (#305), so that an element of
+`[C.Item]` can be copied out by index. This covers a crate protocol's `associatedtype`s and the
+runtime `Sequence`/`AsyncSequence` `Element`. The runtime's blanket `Sequence` impl therefore
+covers only `IntoIterator`s whose items are `Clone + 'static`; Swift values always are.
+`Array(s)` for a generic `S: Sequence` is `ts_sequence_array(&s)`, which collects a copy of `s`.
 
 ## Evaluation order
 
