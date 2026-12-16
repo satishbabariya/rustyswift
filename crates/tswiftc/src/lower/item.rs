@@ -325,6 +325,15 @@ impl<'a> Lcx<'a> {
         Some(self.rb.fn_(name_id, generics, params, ret, body, f.effects.is_async, sp))
     }
 
+    /// Function-typed parameters (`impl FnMut`): a use stores them through `ts_shared_fn`
+    /// rather than copying them (#215: also an initializer's `self.f = f`).
+    pub(super) fn fn_param_names(&self, ps: &[Param]) -> HashSet<String> {
+        ps.iter()
+            .filter(|p| p.mode == ParamMode::Owned && matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. }))
+            .filter_map(|p| p.name.as_ref().map(|n| n.name.clone()))
+            .collect()
+    }
+
     fn receiver(&mut self, it: &Item, sp: rustc_span::Span) -> r::Param {
         let kind = if it.mods.is_mutating {
             r::SelfKind::Region(None, r::Mutability::Mut)
@@ -1496,6 +1505,7 @@ impl<'a> Lcx<'a> {
             vars: self.param_env(&init.params),
             init: Some(InitCtx { fields: fields.clone(), failable: init.failable, throws }),
             borrow_params: borrow_param_names(&init.params),
+            fn_params: self.fn_param_names(&init.params),
             init_value: value_style.then(|| "__self_value".to_string()),
             ..Default::default()
         });

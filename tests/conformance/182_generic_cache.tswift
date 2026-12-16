@@ -1,6 +1,7 @@
 // A generic memoizing cache class: Key constrained to Hashable, values produced by a stored
 // loader closure, private(set) statistics, and instances with different type arguments.
-// Ownership: the key is copied into the loader call (valid Swift 5.9+).
+// Ownership: the key is copied into the loader call and the value into the store
+// (valid Swift 5.9+).
 final class Cache<Key: Hashable, Value> {
     private var store: [Key: Value] = [:]
     private let loader: (Key) -> Value
@@ -14,7 +15,7 @@ final class Cache<Key: Hashable, Value> {
         }
         loads += 1
         let v = loader(copy key)
-        store[key] = v
+        store[key] = copy v
         return v
     }
     var count: Int { store.count }
