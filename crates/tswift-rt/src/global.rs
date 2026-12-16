@@ -86,9 +86,23 @@ impl<T> Global<T> {
         }
     }
 
-    /// Runs a lazy initializer if the value is not there yet; traps for an eager one.
+    /// Runs a lazy initializer if the value is not there yet; traps for an eager one. The
+    /// common case (the value is there, or an access is in progress) is inlined at each use.
     #[track_caller]
+    #[inline]
     fn ensure(&self, at: &'static str) {
+        if let Ok(s) = self.cell.try_borrow() {
+            if !matches!(*s, State::Init(_)) {
+                drop(s);
+                self.ensure_slow(at);
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn ensure_slow(&self, at: &'static str) {
         let state = match self.cell.try_borrow() {
             Ok(s) => match *s {
                 State::Init(_) => return,
@@ -121,6 +135,7 @@ impl<T> Global<T> {
     }
 
     #[track_caller]
+    #[inline]
     fn shared(&self, at: &'static str) -> Ref<'_, T> {
         self.ensure(at);
         match self.cell.try_borrow() {
@@ -133,6 +148,7 @@ impl<T> Global<T> {
     }
 
     #[track_caller]
+    #[inline]
     fn exclusive(&self, at: &'static str) -> RefMut<'_, State<T>> {
         match self.cell.try_borrow_mut() {
             Ok(r) => r,
@@ -141,6 +157,7 @@ impl<T> Global<T> {
     }
 
     #[track_caller]
+    #[inline]
     fn value_mut(&self, at: &'static str) -> RefMut<'_, T> {
         self.ensure(at);
         RefMut::map(self.exclusive(at), |s| match s {
