@@ -2,7 +2,7 @@
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 071_class_shared_mutation #111,#112 struct holding a class reference; $0.prop over [Class]
-073_class_closure_self #113,#108 storing @escaping/returned closures; f!() moves the optional closure
+073_class_closure_self #113 storing @escaping/returned closures
 074_class_deinit_order #114 swap(_:_:) missing
 076_generic_class #115,#116,#117 conditional extension of a generic class; String += on generic property
 078_class_identity #118,#119,#112 Set.insert tuple result; === nil; $0.prop over [Class]

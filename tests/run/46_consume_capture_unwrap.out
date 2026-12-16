@@ -1,0 +1,16 @@
+deinit a
+after consume
+deinit b
+after let _ = consume
+leaving scope
+42
+before reset
+deinit c
+after reset
+42
+43
+before reset
+deinit d
+after reset
+8
+10

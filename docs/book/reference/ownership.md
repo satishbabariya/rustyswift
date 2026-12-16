@@ -135,6 +135,8 @@ The better fix is usually the other one it mentions: make the parameter `borrowi
 
 `consume x` moves `x` explicitly. It changes nothing (a non-`Copyable` value moves anyway), but it
 documents the intent, and on a `Copyable` value it ends the variable's lifetime instead of copying.
+`_ = consume x` ends the lifetime at once: the value is destroyed there (a class object's `deinit`
+runs), not at the end of the scope.
 
 ```swift
 let a = "text"

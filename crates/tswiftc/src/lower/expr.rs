@@ -459,6 +459,13 @@ impl<'a> Lcx<'a> {
                 self.rb.await_(i, sp)
             }
             ExprKind::Ownership(op, inner) => match op {
+                // `consume x` ends `x`'s lifetime: `{ x }` moves out of the place even where
+                // Rust would only read it (`_ = consume x`, `let _ = consume x`, #110)
+                OwnershipOp::Consume if is_place_like(inner) => {
+                    let v = self.expr_with(inner, expected);
+                    let b = self.rb.block(thin_vec![self.rb.tail(v)], sp);
+                    self.rb.block_expr(b, None)
+                }
                 OwnershipOp::Consume => self.expr_with(inner, expected),
                 OwnershipOp::Copy => {
                     let i = self.expr(inner);
@@ -985,6 +992,15 @@ impl<'a> Lcx<'a> {
                     && self.key_type(b).is_some() =>
             {
                 self.place(inner, mutable)
+            }
+            // `opt!` of a stored optional as a place: `(*opt.as_ref().unwrap())`, borrowed (or
+            // `as_mut` for a mutation) instead of moved out of the optional (#108)
+            ExprKind::ForceUnwrap(inner) if is_place_like(inner) => {
+                let p = self.place(inner, mutable);
+                let r = self.rb.method(p, if mutable { "as_mut" } else { "as_ref" }, sp, ThinVec::new(), sp);
+                let u = self.rb.method(r, "unwrap", sp.shrink_to_hi(), ThinVec::new(), sp);
+                let d = self.rb.deref(u, sp);
+                self.rb.paren(d, sp)
             }
             _ => self.expr(e),
         }
@@ -1574,8 +1590,11 @@ impl<'a> Lcx<'a> {
                 self.construct(&TypeRef::Builtin("Dictionary".into(), vec![k, v]), args, callee.span, sp)
             }
             _ => {
-                // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out)
-                let f = if matches!(callee.kind, ExprKind::Subscript(..)) { self.place(callee, false) } else { self.expr(callee) };
+                // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out);
+                // `f!(x)` borrows the optional closure instead of moving it out (#108)
+                let in_place = matches!(callee.kind, ExprKind::Subscript(..))
+                    || matches!(&callee.kind, ExprKind::ForceUnwrap(i) if is_place_like(i));
+                let f = if in_place { self.place(callee, false) } else { self.expr(callee) };
                 let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
                 self.rb.call(f, a, sp)
             }
@@ -2284,6 +2303,26 @@ impl<'a> Lcx<'a> {
         };
         let dollar = self.fns.last().and_then(|f| f.dollar_max);
         self.fns.pop();
+        // a capture-list entry is captured even when the body never names it (`{ [r] in 42 }`
+        // keeps `r` alive as long as the closure, #109): `let _ = &r;` makes the `move` closure own it
+        let body = if capture_pre.is_empty() {
+            body
+        } else {
+            let mut st = ThinVec::new();
+            for cap in &c.captures {
+                let name = match (cap.name.name.as_str(), cap.ownership) {
+                    ("self", Some(RefOwnership::Weak)) => "__weak_self",
+                    ("self", Some(_)) => "__unowned_self",
+                    ("self", None) => "__self",
+                    (n, _) => n,
+                };
+                let csp = self.sp(cap.name.span);
+                let r = self.rb.addr_of(false, self.rb.expr_ident(name, csp), csp);
+                st.push(self.rb.local(self.rb.pat_wild(csp), None, Some(r), None, csp));
+            }
+            st.push(self.rb.tail(body));
+            self.rb.block_expr(self.rb.block(st, sp), None)
+        };
         let mut params = ThinVec::new();
         match &c.params {
             Some(ps) => {
