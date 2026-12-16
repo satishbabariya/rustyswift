@@ -177,9 +177,17 @@ impl Callbacks for TswiftCallbacks {
             return Compilation::Stop;
         }
         // their initializer rules: inherited and implicit initializers, `required`
+        // subscripts in hierarchies: methods that dispatch, plus forwarding subscripts
+        inherit::subscripts_to_methods(&mut file);
+        // stored properties that subclasses override: virtual (storage + computed property)
+        if emit(sess, &rb, &inherit::virtualize_overridden_stored(&mut file)) {
+            return Compilation::Stop;
+        }
         if emit(sess, &rb, &inherit::synthesize_inits(&mut file)) {
             return Compilation::Stop;
         }
+        // inherited static members: `Sub.make()` → `Base.make()`
+        inherit::redirect_statics(&mut file);
         // functions that differ only in parameter types get one Rust name each (#266)
         let mut overload_diags = vec![];
         let mut overloads = overloads::rename_with(&mut file, &mut overload_diags, &extern_files);

@@ -499,6 +499,336 @@ fn props_have_defaults(members: &[Item]) -> bool {
     })
 }
 
+/// The prefix of the storage of a stored property that a subclass overrides
+/// (`virtualize_overridden_stored`); the diagnostics show the property's name.
+pub const STORED_PREFIX: &str = "__stored_";
+
+/// A stored property that a subclass overrides (with observers, or with a computed getter and
+/// setter) becomes virtual in its declaring class `A`:
+/// - `var p: T = v` → the storage `var __stored_p: T = v` plus `var p: T { get { self.__stored_p }
+///   set { self.__stored_p = newValue } }`, an overridable computed property;
+/// - in `A`'s designated initializers, `p` / `self.p` name the storage (Swift sets a property
+///   directly in its own class's initializers, without dispatch or observers);
+/// - an override with observers becomes a computed override:
+///   `get { super.p } set { let oldValue = super.p; willSet; super.p = newValue; didSet }`.
+pub fn virtualize_overridden_stored(file: &mut File) -> Vec<Diagnostic> {
+    let h = Hierarchy::build(&file.items);
+    let mut diags = vec![];
+    if h.superclass.is_empty() {
+        return diags;
+    }
+    let class_idx = |items: &[Item], c: &str| items.iter().position(|it| matches!(&it.kind, ItemKind::Class(s) if s.name.name == c));
+    let var_name = |m: &Item| match &m.kind {
+        ItemKind::Var(v) => match &v.pattern.kind {
+            PatternKind::Ident(id) => Some(id.name.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let is_stored = |m: &Item| matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.setter.is_none() && v.will_set.is_none() && v.did_set.is_none()) && !m.mods.is_static && m.mods.subclassing_mod("override").is_none();
+    // (declaring class, property) of the stored properties that are overridden
+    let mut virt: Vec<(String, String)> = vec![];
+    let mut classes: Vec<&String> = h.superclass.keys().collect();
+    classes.sort();
+    for c in classes {
+        let Some(ci) = class_idx(&file.items, c) else { continue };
+        let ItemKind::Class(s) = &file.items[ci].kind else { continue };
+        for m in &s.members {
+            if m.mods.subclassing_mod("override").is_none() || m.mods.is_static {
+                continue;
+            }
+            let Some(p) = var_name(m) else { continue };
+            for a in h.ancestors(c) {
+                let Some(ai) = class_idx(&file.items, &a) else { break };
+                let ItemKind::Class(sa) = &file.items[ai].kind else { break };
+                let Some(d) = sa.members.iter().find(|x| var_name(x).as_deref() == Some(p.as_str()) && !x.mods.is_static) else { continue };
+                if is_stored(d) && !virt.contains(&(a.clone(), p.clone())) {
+                    virt.push((a.clone(), p.clone()));
+                }
+                break;
+            }
+        }
+    }
+    // the declaring classes: storage + virtual property, and their designated inits
+    for (a, p) in &virt {
+        let Some(ai) = class_idx(&file.items, a) else { continue };
+        let ItemKind::Class(s) = &mut file.items[ai].kind else { continue };
+        let Some(mi) = s.members.iter().position(|x| var_name(x).as_deref() == Some(p.as_str()) && is_stored(x)) else { continue };
+        let m = s.members[mi].clone();
+        let ItemKind::Var(v) = &m.kind else { continue };
+        let PatternKind::Ident(id) = &v.pattern.kind else { continue };
+        let sp = id.span;
+        if v.is_let || m.mods.ownership.is_some() {
+            // Swift's own errors (`let`) come from the checks; `weak`/`unowned` are not virtual yet
+            if m.mods.ownership.is_some() {
+                diags.push(Diagnostic::error(sp, format!("overriding a `weak` or `unowned` property ('{p}') is not supported in tswift yet")));
+            }
+            continue;
+        }
+        let ty = v.ty.clone().or_else(|| v.init.as_ref().and_then(|e| crate::index::swift_literal_type(e).or_else(|| crate::index::constructed_type(e))));
+        let Some(ty) = ty else {
+            diags.push(Diagnostic::error(sp, format!("write the type of '{p}' (`var {p}: T = …`): a subclass overrides it, and tswift needs its type")));
+            continue;
+        };
+        let store = format!("{STORED_PREFIX}{p}");
+        let self_store = || Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), Ident { name: store.clone(), span: sp }), span: sp };
+        let mut storage = m.clone();
+        if let ItemKind::Var(sv) = &mut storage.kind {
+            sv.pattern = Pattern { kind: PatternKind::Ident(Ident { name: store.clone(), span: sp }), span: sp };
+            sv.ty = Some(ty.clone());
+        }
+        storage.vis = m.vis;
+        let new_value = Expr { kind: ExprKind::Ident(Ident { name: "newValue".into(), span: sp }, vec![]), span: sp };
+        let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(self_store()), span: sp }], span: sp };
+        let setter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(self_store()), Box::new(new_value)), span: sp }), span: sp }], span: sp };
+        let prop = Item {
+            attrs: vec![],
+            vis: m.vis,
+            mods: m.mods.clone(),
+            kind: ItemKind::Var(VarDecl { is_let: false, pattern: v.pattern.clone(), ty: Some(ty), init: None, getter: Some(getter), setter: Some(Accessor { param: None, body: setter, span: sp }), will_set: None, did_set: None }),
+            span: m.span,
+        };
+        s.members[mi] = storage;
+        s.members.insert(mi + 1, prop);
+        let map: HashMap<String, String> = [(p.clone(), store.clone())].into_iter().collect();
+        for x in s.members.iter_mut() {
+            if let ItemKind::Init(i) = &mut x.kind
+                && !x.mods.is_convenience
+            {
+                crate::file_private::rename_stored_in_init(i, &map);
+            }
+        }
+    }
+    // the overrides with observers: computed overrides
+    for it in file.items.iter_mut() {
+        let ItemKind::Class(s) = &mut it.kind else { continue };
+        if !h.superclass.contains_key(&s.name.name) {
+            continue;
+        }
+        for m in s.members.iter_mut() {
+            if m.mods.subclassing_mod("override").is_none() {
+                continue;
+            }
+            let ItemKind::Var(v) = &mut m.kind else { continue };
+            if v.will_set.is_none() && v.did_set.is_none() {
+                continue;
+            }
+            let PatternKind::Ident(id) = &v.pattern.kind else { continue };
+            let sp = id.span;
+            let name = id.clone();
+            let ident = |n: &str| Expr { kind: ExprKind::Ident(Ident { name: n.into(), span: sp }, vec![]), span: sp };
+            let sup = || Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::Super, span: sp }), name.clone()), span: sp };
+            let let_stmt = |n: &str, init: Expr| Stmt {
+                kind: StmtKind::Item(Box::new(Item {
+                    attrs: vec![],
+                    vis: Visibility::Internal,
+                    mods: Modifiers::default(),
+                    kind: ItemKind::Var(VarDecl { is_let: true, pattern: Pattern { kind: PatternKind::Ident(Ident { name: n.into(), span: sp }), span: sp }, ty: v.ty.clone(), init: Some(init), getter: None, setter: None, will_set: None, did_set: None }),
+                    span: sp,
+                })),
+                span: sp,
+            };
+            let mut stmts = vec![];
+            if let Some(d) = &v.did_set {
+                let old = d.param.as_ref().map_or("oldValue".to_string(), |p| p.name.clone());
+                // bound only when the body names it (an unread `oldValue` is no warning in Swift)
+                if format!("{:?}", d.body).contains(&format!("name: {old:?}")) {
+                    stmts.push(let_stmt(&old, sup()));
+                }
+            }
+            if let Some(w) = v.will_set.take() {
+                let mut body = vec![];
+                if let Some(pn) = &w.param {
+                    body.push(let_stmt(&pn.name, ident("newValue")));
+                }
+                body.extend(w.body.stmts);
+                stmts.push(Stmt { kind: StmtKind::Do { body: Block { stmts: body, span: w.body.span }, catches: vec![] }, span: sp });
+            }
+            stmts.push(Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(sup()), Box::new(ident("newValue"))), span: sp }), span: sp });
+            if let Some(d) = v.did_set.take() {
+                stmts.push(Stmt { kind: StmtKind::Do { body: d.body, catches: vec![] }, span: sp });
+            }
+            v.getter = Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(sup()), span: sp }], span: sp });
+            v.setter = Some(Accessor { param: None, body: Block { stmts, span: sp }, span: sp });
+        }
+    }
+    diags
+}
+
+/// The prefix of the methods a subscript of a class hierarchy becomes
+/// (`subscripts_to_methods`); the diagnostics show `subscript`.
+pub const SUBSCRIPT_PREFIX: &str = "__subscript_";
+
+/// A subscript of a class in a hierarchy dispatches like a method: each one becomes a getter
+/// method `__subscript_get_A0(i) -> R` (and a setter `__subscript_set_A0(i, newValue)`), named
+/// after the class `A` that declares it; an `override subscript` overrides those methods. Every
+/// class from `A` down keeps a forwarding subscript (`get { self.__subscript_get_A0(i) }`), which
+/// the lowering turns into the `SubscriptGet` / `SubscriptSet` impls of that class's type.
+pub fn subscripts_to_methods(file: &mut File) {
+    let h = Hierarchy::build(&file.items);
+    if h.superclass.is_empty() {
+        return;
+    }
+    let mut classes: Vec<String> = h.superclass.keys().chain(h.subclasses.keys()).cloned().collect::<HashSet<_>>().into_iter().collect();
+    classes.sort_by_key(|c| (h.ancestors(c).len(), c.clone()));
+    let sig = |s: &SubscriptDecl| {
+        let ps: Vec<String> = s.params.iter().map(|p| format!("{}:{}", p.label.as_ref().map_or("_", |l| l.name.as_str()), type_text(&p.ty))).collect();
+        format!("({})->{}", ps.join(","), type_text(&s.ret))
+    };
+    // class → its subscripts, own and inherited: (signature, method stem, the declaration)
+    let mut subs: HashMap<String, Vec<(String, String, SubscriptDecl)>> = HashMap::new();
+    for c in &classes {
+        let mut have: Vec<(String, String, SubscriptDecl)> = h.superclass.get(c).and_then(|p| subs.get(p)).cloned().unwrap_or_default();
+        let Some(idx) = file.items.iter().position(|it| matches!(&it.kind, ItemKind::Class(s) if s.name.name == *c)) else { continue };
+        let ItemKind::Class(cd) = &mut file.items[idx].kind else { continue };
+        let mut members = vec![];
+        let mut own = 0;
+        for m in std::mem::take(&mut cd.members) {
+            let ItemKind::Subscript(sd) = &m.kind else {
+                members.push(m);
+                continue;
+            };
+            if m.mods.is_static || !sd.generics.params.is_empty() {
+                // not yet: the lowering reports it
+                members.push(m);
+                continue;
+            }
+            let key = sig(sd);
+            let is_override = m.mods.subclassing_mod("override").is_some();
+            let stem = match have.iter().position(|(k, ..)| *k == key) {
+                Some(i) if is_override => {
+                    let stem = have[i].1.clone();
+                    have[i].2 = sd.clone();
+                    stem
+                }
+                // the checks report a missing or extraneous `override`
+                Some(_) | None if is_override => continue,
+                _ => {
+                    let stem = format!("{c}{own}");
+                    own += 1;
+                    have.push((key, stem.clone(), sd.clone()));
+                    stem
+                }
+            };
+            let sp = sd.kw_span;
+            let params: Vec<Param> = sd
+                .params
+                .iter()
+                .enumerate()
+                .map(|(j, p)| Param { label: None, name: Some(p.name.clone().unwrap_or(Ident { name: format!("__i{j}"), span: p.span })), ..p.clone() })
+                .collect();
+            let mut mods = m.mods.clone();
+            mods.subclassing.retain(|(k, _)| k != "required");
+            if let Some(g) = &sd.getter {
+                let f = FuncDecl { name: Ident { name: format!("{SUBSCRIPT_PREFIX}get_{stem}"), span: sp }, generics: Generics::default(), params: params.clone(), effects: Effects::default(), ret: Some(sd.ret.clone()), body: Some(g.clone()) };
+                members.push(Item { attrs: m.attrs.clone(), vis: m.vis, mods: mods.clone(), kind: ItemKind::Func(f), span: m.span });
+            }
+            if let Some(set) = &sd.setter {
+                let mut ps = params.clone();
+                let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
+                ps.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: sd.ret.clone(), default: None, variadic: false, escaping: false, span: set.span });
+                let f = FuncDecl { name: Ident { name: format!("{SUBSCRIPT_PREFIX}set_{stem}"), span: sp }, generics: Generics::default(), params: ps, effects: Effects::default(), ret: None, body: Some(set.body.clone()) };
+                members.push(Item { attrs: vec![], vis: m.vis, mods, kind: ItemKind::Func(f), span: m.span });
+            }
+        }
+        // the forwarding subscripts: every subscript the class has
+        for (_, stem, sd) in &have {
+            let sp = sd.kw_span;
+            let args: Vec<Arg> = sd
+                .params
+                .iter()
+                .enumerate()
+                .map(|(j, p)| {
+                    let n = p.name.clone().map_or(format!("__i{j}"), |n| n.name);
+                    Arg { label: None, value: Expr { kind: ExprKind::Ident(Ident { name: n, span: sp }, vec![]), span: sp }, span: sp }
+                })
+                .collect();
+            let call = |name: String, args: Vec<Arg>| {
+                let callee = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), Ident { name, span: sp }), span: sp };
+                Block { stmts: vec![Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Call(Box::new(callee), args), span: sp }), span: sp }], span: sp }
+            };
+            let params: Vec<Param> = sd
+                .params
+                .iter()
+                .enumerate()
+                .map(|(j, p)| Param { name: Some(p.name.clone().unwrap_or(Ident { name: format!("__i{j}"), span: p.span })), ..p.clone() })
+                .collect();
+            let getter = Some(call(format!("{SUBSCRIPT_PREFIX}get_{stem}"), args.clone()));
+            let setter = sd.setter.as_ref().map(|_| {
+                let mut a = args.clone();
+                a.push(Arg { label: None, value: Expr { kind: ExprKind::Ident(Ident { name: "newValue".into(), span: sp }, vec![]), span: sp }, span: sp });
+                Accessor { param: None, body: call(format!("{SUBSCRIPT_PREFIX}set_{stem}"), a), span: sp }
+            });
+            let shell = SubscriptDecl { generics: Generics::default(), params, ret: sd.ret.clone(), getter, setter, settable_requirement: false, kw_span: sp };
+            members.push(Item { attrs: vec![], vis: file.items[idx].vis, mods: Modifiers::default(), kind: ItemKind::Subscript(shell), span: sp });
+        }
+        let ItemKind::Class(cd) = &mut file.items[idx].kind else { continue };
+        cd.members = members;
+        subs.insert(c.clone(), have);
+    }
+    // `super[i]` in a subclass: the superclass's subscript methods
+    let mut supers: crate::file_private::SuperSubscripts = HashMap::new();
+    for (c, p) in &h.superclass {
+        let Some(list) = subs.get(p).filter(|l| !l.is_empty()) else { continue };
+        let entry = list
+            .iter()
+            .map(|(_, stem, sd)| {
+                let labels = sd.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
+                (labels, format!("{SUBSCRIPT_PREFIX}get_{stem}"), sd.setter.as_ref().map(|_| format!("{SUBSCRIPT_PREFIX}set_{stem}")))
+            })
+            .collect();
+        supers.insert(c.clone(), entry);
+    }
+    if !supers.is_empty() {
+        crate::file_private::super_subscripts_in(&mut file.items, &supers);
+    }
+}
+
+/// Static members are inherited: `Sub.make()` and `Self.make()` in `Sub` name the nearest
+/// superclass that declares `make` (`Base.make()`). Static dispatch on the named type, as Swift
+/// does for a `static` member (a `class` member overridden in a subclass is that subclass's).
+pub fn redirect_statics(file: &mut File) {
+    let h = Hierarchy::build(&file.items);
+    if h.superclass.is_empty() {
+        return;
+    }
+    // class → its own static member names (the class body and its extensions)
+    let mut own: HashMap<String, HashSet<String>> = HashMap::new();
+    for it in &file.items {
+        let (name, members) = match &it.kind {
+            ItemKind::Class(s) => (s.name.name.clone(), &s.members),
+            ItemKind::Extension(x) => match type_head_name(&x.ty) {
+                Some(n) => (n, &x.members),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let set = own.entry(name).or_default();
+        for m in members_of(members, false) {
+            if m.is_static && m.kind != MemberKind::Init {
+                set.insert(m.name);
+            }
+        }
+    }
+    let mut map: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for c in h.superclass.keys() {
+        let mut found: HashMap<String, String> = HashMap::new();
+        for a in h.ancestors(c) {
+            for m in own.get(&a).into_iter().flatten() {
+                if !own.get(c).is_some_and(|o| o.contains(m)) {
+                    found.entry(m.clone()).or_insert_with(|| a.clone());
+                }
+            }
+        }
+        if !found.is_empty() {
+            map.insert(c.clone(), found);
+        }
+    }
+    if !map.is_empty() {
+        crate::file_private::redirect_statics_in(&mut file.items, &map);
+    }
+}
+
 /// Swift's initializer rules for class hierarchies (proposal section 4, step 3), applied to
 /// the AST before it is indexed, so the initializers they produce are ordinary members:
 ///

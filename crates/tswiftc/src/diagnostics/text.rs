@@ -843,6 +843,16 @@ pub fn demangle(id: &str) -> String {
             return demangle(c);
         }
     }
+    // the storage of a stored property that a subclass overrides (`inherit.rs`) is the property
+    if let Some(p) = id.strip_prefix(crate::inherit::STORED_PREFIX)
+        && !p.is_empty()
+    {
+        return demangle(p);
+    }
+    // a subscript of a class hierarchy is a pair of methods (`inherit.rs`)
+    if id.starts_with(crate::inherit::SUBSCRIPT_PREFIX) {
+        return "subscript".into();
+    }
     if let Some(rest) = id.strip_prefix("__part_")
         && rest.starts_with("init")
     {
@@ -921,6 +931,9 @@ mod tests {
         code("Animal__Fields", "Animal");
         assert_eq!(demangle("__Animal__speak"), "Animal.speak");
         assert_eq!(demangle("__part_init__name"), "init(name:)");
+        assert_eq!(demangle("__stored_legs"), "legs");
+        assert_eq!(demangle("__subscript_get_Grid0"), "subscript");
+        assert_eq!(demangle("__Grid____subscript_set_Grid0"), "Grid.subscript");
     }
 
     #[test]

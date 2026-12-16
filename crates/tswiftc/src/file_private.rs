@@ -100,7 +100,7 @@ pub fn mangle(units: &mut [Unit]) {
         if map.is_empty() {
             continue;
         }
-        let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &HashSet::new(), stripped: HashSet::new(), types: None };
+        let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &HashSet::new(), stripped: HashSet::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
         for it in &mut u.file.items {
             r.item(it, false);
         }
@@ -111,7 +111,7 @@ pub fn mangle(units: &mut [Unit]) {
 pub(crate) fn rename_scoped(stmts: &mut [Stmt], items: &mut [Item], map: &HashMap<String, String>) {
     let members = HashMap::new();
     let strip = HashSet::new();
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None };
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
     for s in stmts {
         r.stmt(s);
     }
@@ -131,7 +131,18 @@ struct Renamer<'a> {
     stripped: HashSet<u32>,
     /// type names replaced by a whole type (`Element` → `[Int]`, #304)
     types: Option<&'a HashMap<String, Type>>,
+    /// class → inherited static member → the superclass declaring it (`inherit.rs`)
+    statics: Option<&'a HashMap<String, HashMap<String, String>>>,
+    /// the types whose bodies are being walked, innermost last
+    self_ty: Vec<Option<String>>,
+    /// `self.<name>` renames (`rename_stored_in_init`)
+    self_members: Option<&'a HashMap<String, String>>,
+    /// class → its superclass's subscripts: (index labels, getter, setter) (`super[i]`)
+    super_subs: Option<&'a SuperSubscripts>,
 }
+
+/// class → the subscripts of its superclass: (index labels, getter method, setter method)
+pub type SuperSubscripts = HashMap<String, Vec<(Vec<Option<String>>, String, Option<String>)>>;
 
 /// Drops module qualification: `Swift.min(a, b)` is `min(a, b)`, `Swift.Int` is `Int`, and
 /// `JSONKit.parse(s)` in a client of the library `JSONKit` is `parse(s)` (#265). A name that the
@@ -153,7 +164,7 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
     }
     let modules = &modules;
     let (map, members) = (HashMap::new(), HashMap::new());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: modules, stripped: HashSet::new(), types: None };
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: modules, stripped: HashSet::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
     for it in &mut file.items {
         r.item(it, false);
     }
@@ -164,8 +175,40 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
 /// (`same_type.rs`, #296).
 pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
     let (members, strip) = (HashMap::new(), HashSet::new());
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None };
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
     r.item(it, true);
+}
+
+/// In a designated initializer of the class declaring stored property `p` that a subclass
+/// overrides: `p` / `self.p` → its storage (`inherit::virtualize_overridden_stored`). The
+/// initializer's parameters shadow bare names.
+pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>) {
+    let (members, strip) = (HashMap::new(), HashSet::new());
+    let skip: HashSet<String> = init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashSet::new(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
+    if let Some(b) = &mut init.body {
+        r.block(b);
+    }
+}
+
+/// `super[i]` → `super.__subscript_get_A0(i)` and `super[i] = v` → `super.__subscript_set_A0(i, v)`
+/// in the classes of `subs` (`inherit::subscripts_to_methods`).
+pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
+    let (map, members, strip) = (HashMap::new(), HashMap::new(), HashSet::new());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: Some(subs) };
+    for it in items {
+        r.item(it, false);
+    }
+}
+
+/// `Sub.make()` / `Self.make()` (in `Sub`) → `Base.make()` for the static members a class
+/// inherits (`inherit::redirect_statics`).
+pub fn redirect_statics_in(items: &mut [Item], statics: &HashMap<String, HashMap<String, String>>) {
+    let (map, members, strip) = (HashMap::new(), HashMap::new(), HashSet::new());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: None, statics: Some(statics), self_ty: vec![], self_members: None, super_subs: None };
+    for it in items {
+        r.item(it, false);
+    }
 }
 
 /// Replace the type names in `types` by their types, and rename identifiers by `map` (the
@@ -173,7 +216,7 @@ pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
 /// some items and requirements (`same_type.rs`, #304).
 pub fn substitute_in(items: &mut [Item], reqs: &mut [Requirement], map: &HashMap<String, String>, types: &HashMap<String, Type>) {
     let (members, strip) = (HashMap::new(), HashSet::new());
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: Some(types) };
+    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashSet::new(), types: Some(types), statics: None, self_ty: vec![], self_members: None, super_subs: None };
     for it in items {
         r.item(it, true);
     }
@@ -195,9 +238,11 @@ impl Renamer<'_> {
         if let Some(ms) = ty.and_then(|t| self.members.get(t)) {
             self.skip.extend(ms.iter().filter(|m| self.map.contains_key(*m)).cloned());
         }
+        self.self_ty.push(ty.map(str::to_string));
         for m in members {
             self.item(m, true);
         }
+        self.self_ty.pop();
         self.skip = saved;
     }
 
@@ -506,6 +551,55 @@ impl Renamer<'_> {
         {
             self.stripped.insert(n.span.lo);
             e.kind = ExprKind::Ident(n.clone(), vec![]);
+        }
+        if let Some(subs) = self.super_subs
+            && let Some(list) = self.self_ty.last().cloned().flatten().and_then(|c| subs.get(&c))
+        {
+            let find = |args: &[Arg]| {
+                let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                list.iter().find(|(l, ..)| *l == labels).cloned()
+            };
+            let call = |name: String, sup: &Expr, mut args: Vec<Arg>, span| {
+                for a in &mut args {
+                    a.label = None;
+                }
+                let callee = Expr { kind: ExprKind::Member(Box::new(sup.clone()), Ident { name, span: sup.span }), span: sup.span };
+                ExprKind::Call(Box::new(Expr { kind: callee.kind, span }), args)
+            };
+            match &e.kind {
+                ExprKind::Assign(AssignOp::Assign, l, rhs)
+                    if let ExprKind::Subscript(b, args) = &l.kind
+                        && matches!(b.kind, ExprKind::Super)
+                        && let Some((_, _, Some(set))) = find(args) =>
+                {
+                    let mut a = args.clone();
+                    a.push(Arg { label: None, value: (**rhs).clone(), span: rhs.span });
+                    e.kind = call(set, b, a, l.span);
+                }
+                ExprKind::Subscript(b, args) if matches!(b.kind, ExprKind::Super) && let Some((_, get, _)) = find(args) => {
+                    e.kind = call(get, b, args.clone(), e.span);
+                }
+                _ => {}
+            }
+        }
+        if let Some(m) = self.self_members
+            && let ExprKind::Member(b, n) = &mut e.kind
+            && matches!(b.kind, ExprKind::SelfValue)
+            && let Some(to) = m.get(&n.name)
+        {
+            n.name = to.clone();
+        }
+        if let Some(statics) = self.statics
+            && let ExprKind::Member(b, n) = &mut e.kind
+        {
+            let owner = match &b.kind {
+                ExprKind::Ident(q, g) if g.is_empty() => Some(q.name.clone()),
+                ExprKind::SelfType => self.self_ty.last().cloned().flatten(),
+                _ => None,
+            };
+            if let Some(a) = owner.and_then(|o| statics.get(&o)).and_then(|m| m.get(&n.name)) {
+                b.kind = ExprKind::Ident(Ident { name: a.clone(), span: b.span }, vec![]);
+            }
         }
         match &mut e.kind {
             ExprKind::Int(_)

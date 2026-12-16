@@ -213,9 +213,10 @@ A class reference held in a variable moves like any other non-`Copyable` value (
 passing `a` to a parameter that is not `borrowing`); `copy a` is a second reference to the same
 object. Class objects are not `Sendable`.
 
-Single inheritance works for the common cases: a superclass, `override`, `super`, upcasts and
-dynamic dispatch, with Swift's initializer rules. Conformances and subscripts in a hierarchy, casts to a
-class with subclasses, generic hierarchies and `open` are errors until the remaining steps land.
+Single inheritance works for the common cases: a superclass, `override` of methods, properties
+and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules.
+Conformances in a hierarchy, casts to a class with subclasses, generic hierarchies and `open` are
+errors until the remaining steps land.
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the

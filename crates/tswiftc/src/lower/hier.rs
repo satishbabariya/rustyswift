@@ -227,11 +227,11 @@ impl<'a> Lcx<'a> {
     /// `super.m(…)` / `super.p` in a member of a subclass: the call (or read) on `self`, of the
     /// body of the nearest superclass that declares the member (`self.__Animal__m(…)`).
     pub fn super_member(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
-        if let ExprKind::Assign(_, l, _) = &e.kind
-            && matches!(&l.kind, ExprKind::Member(b, _) if matches!(b.kind, ExprKind::Super))
+        if let ExprKind::Assign(op, l, rhs) = &e.kind
+            && let ExprKind::Member(b, n) = &l.kind
+            && matches!(b.kind, ExprKind::Super)
         {
-            self.err(l.span, format!("assigning to a property through 'super' is not supported in tswift yet {IN_PROGRESS}"));
-            return Some(self.rb.err_expr(self.sp(e.span)));
+            return Some(self.super_assign(e, *op, b, n, rhs));
         }
         let (member, rewritten) = match &e.kind {
             ExprKind::Member(b, n) if matches!(b.kind, ExprKind::Super) => (n.clone(), Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: b.span }), n.clone()), span: e.span }),
@@ -242,30 +242,15 @@ impl<'a> Lcx<'a> {
             _ => return None,
         };
         let sp = self.sp(e.span);
-        let Some(cls) = self.self_type_name().filter(|c| self.is_class(c)) else {
-            self.err(e.span, "'super' cannot be used outside of class members");
-            return Some(self.rb.err_expr(sp));
-        };
         if member.name == "init" {
-            self.err(e.span, "'super.init' can only be called as a statement of a designated initializer, before `self` is used");
-            return Some(self.rb.err_expr(sp));
-        }
-        let Some(sup) = self.ix.hierarchy.superclass.get(&cls).cloned() else {
-            self.err(e.span, format!("'super' members cannot be referenced in a root class ('{cls}' has no superclass)"));
-            return Some(self.rb.err_expr(sp));
-        };
-        // the nearest class (from the superclass up) that declares the member
-        let mut owner = None;
-        let mut at = Some(sup.clone());
-        while let Some(c) = at {
-            if let Some(k) = self.ix.type_members.get(&c).and_then(|m| m.get(&member.name)) {
-                owner = Some((c.clone(), *k));
-                break;
+            if self.self_type_name().filter(|c| self.is_class(c)).is_none() {
+                self.err(e.span, "'super' cannot be used outside of class members");
+            } else {
+                self.err(e.span, "'super.init' can only be called as a statement of a designated initializer, before `self` is used");
             }
-            at = self.ix.hierarchy.superclass.get(&c).cloned();
+            return Some(self.rb.err_expr(sp));
         }
-        let Some((owner, kind)) = owner else {
-            self.err(member.span, format!("value of type '{sup}' has no member '{}'", member.name));
+        let Some((owner, kind)) = self.super_owner(e, &member) else {
             return Some(self.rb.err_expr(sp));
         };
         if kind == crate::index::MemberKind::Method && !matches!(rewritten.kind, ExprKind::Call(..)) {
@@ -281,6 +266,70 @@ impl<'a> Lcx<'a> {
             }
         }
         Some(v)
+    }
+
+    /// The nearest class (from `cls`'s superclass up) that declares `member`, with the
+    /// member's kind; `None` (with the error) when there is none.
+    fn super_owner(&mut self, e: &Expr, member: &Ident) -> Option<(String, crate::index::MemberKind)> {
+        let Some(cls) = self.self_type_name().filter(|c| self.is_class(c)) else {
+            self.err(e.span, "'super' cannot be used outside of class members");
+            return None;
+        };
+        let Some(sup) = self.ix.hierarchy.superclass.get(&cls).cloned() else {
+            self.err(e.span, format!("'super' members cannot be referenced in a root class ('{cls}' has no superclass)"));
+            return None;
+        };
+        let mut at = Some(sup.clone());
+        while let Some(c) = at {
+            if let Some(k) = self.ix.type_members.get(&c).and_then(|m| m.get(&member.name)) {
+                return Some((c.clone(), *k));
+            }
+            at = self.ix.hierarchy.superclass.get(&c).cloned();
+        }
+        self.err(member.span, format!("value of type '{sup}' has no member '{}'", member.name));
+        None
+    }
+
+    /// `super.p = v` / `super.p op= v`: the assignment to `self.p`, with the superclass's
+    /// accessors (`__Owner__p`, `__Owner__ts_set_p`) in place of the dynamically dispatched
+    /// ones. The right side is evaluated first, into a local, so that its own `self.p` reads
+    /// stay dynamically dispatched.
+    fn super_assign(&mut self, e: &Expr, op: AssignOp, sup: &Expr, member: &Ident, rhs: &Expr) -> PExpr {
+        let sp = self.sp(e.span);
+        let Some((owner, kind)) = self.super_owner(e, member) else {
+            return self.rb.err_expr(sp);
+        };
+        if kind == crate::index::MemberKind::Method {
+            self.err(member.span, format!("cannot assign to value: '{}' is a method", member.name));
+            return self.rb.err_expr(sp);
+        }
+        let lhs = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sup.span }), member.clone()), span: e.span };
+        if kind != crate::index::MemberKind::Computed {
+            // a stored property: the storage is the same, `self.p`
+            let assign = Expr { kind: ExprKind::Assign(op, Box::new(lhs), Box::new(rhs.clone())), span: e.span };
+            return self.expr(&assign);
+        }
+        let mut st = ThinVec::new();
+        let lt = self.type_of(&lhs);
+        let ctx = match op {
+            AssignOp::Shl | AssignOp::Shr => None,
+            _ => Some(lt.clone().unwrap_or_else(super::tyenv::infer_ty)),
+        };
+        let v = self.expr_expect(rhs, ctx.as_ref());
+        let vt = if op == AssignOp::Assign { lt.or_else(|| self.type_of(rhs)) } else { self.type_of(rhs).or(ctx) };
+        let h = self.hoist_value(v, vt, &mut st, rhs.span);
+        let assign = Expr { kind: ExprKind::Assign(op, Box::new(lhs), Box::new(h)), span: e.span };
+        // in the override's own accessors, `self.p` is still the property (not its storage)
+        let observing = self.observing.take();
+        let mut v = self.expr(&assign);
+        self.observing = observing;
+        let mut r = AccessorRename { owner, names: [member.name.clone(), format!("ts_set_{}", member.name)], done: false };
+        r::mut_visit::MutVisitor::visit_expr(&mut r, &mut v);
+        if !r.done {
+            self.err(e.span, format!("`super.{}` is not supported here in tswift yet {IN_PROGRESS}", member.name));
+        }
+        st.push(self.rb.tail(v));
+        self.rb.block_expr(self.rb.block(st, sp), None)
     }
 
     // ───────────────────────────────────────────── declarations
@@ -397,9 +446,7 @@ impl<'a> Lcx<'a> {
                     let a = self.rb.assoc(r::AssocItemKind::Fn(f), false, msp);
                     if dispatch { trait_items.push(a) } else { inherent.push(a) }
                 }
-                ItemKind::Subscript(_) => {
-                    self.err(m.span, format!("subscripts of a class in a hierarchy are not supported in tswift yet {IN_PROGRESS}"));
-                }
+                ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd)),
                 _ if m.mods.is_static => self.member_into(m, &mut inherent, FnKind::Method, false),
                 ItemKind::Func(_) | ItemKind::Var(_) => {
                     let mut tmp = ThinVec::new();
@@ -490,6 +537,42 @@ impl<'a> Lcx<'a> {
         }
         self.hier.push((cname, HierClass { kind, slots, bodies, has_deinit, sp }));
         out
+    }
+
+    /// The `SubscriptGet` / `SubscriptSet` impls of a forwarding subscript (`inherit.rs`,
+    /// `subscripts_to_methods`) on `dyn C__Class` (a dispatch class) or `C` (a leaf), which call
+    /// the subscript's dispatched methods.
+    fn hier_subscript_impls(&mut self, cname: &str, dispatch: bool, sd: &SubscriptDecl) -> ThinVec<Box<r::Item>> {
+        let sp = self.sp(sd.kw_span);
+        let fwd = |b: Option<&Block>| match b.and_then(|b| b.stmts.first()).map(|s| &s.kind) {
+            Some(StmtKind::Expr(Expr { kind: ExprKind::Call(c, _), .. })) => match &c.kind {
+                ExprKind::Member(_, n) => Some(n.name.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(get) = fwd(sd.getter.as_ref()) else {
+            self.err(sd.kw_span, format!("a generic or static subscript of a class in a hierarchy is not supported in tswift yet {IN_PROGRESS}"));
+            return ThinVec::new();
+        };
+        let set = fwd(sd.setter.as_ref().map(|a| &a.body));
+        let tys: Vec<String> = sd.params.iter().map(|p| rustc_ast_pretty::pprust::ty_to_string(&self.ty(&p.ty, TyPos::Other))).collect();
+        let ret = rustc_ast_pretty::pprust::ty_to_string(&self.ty(&sd.ret, TyPos::Other));
+        let names: Vec<String> = (0..tys.len()).map(|i| format!("__i{i}")).collect();
+        let (idx, pat) = if tys.len() == 1 { (tys[0].clone(), names[0].clone()) } else { (format!("({})", tys.join(", ")), format!("({})", names.join(", "))) };
+        let args = names.join(", ");
+        let target = if dispatch { format!("dyn {cname}__Class") } else { cname.to_string() };
+        let mut src = format!(
+            "impl ::tswift_rt::SubscriptGet<{idx}> for {target} {{ type Value = {ret}; fn ts_get(&self, {pat}: {idx}) -> {ret} {{ self.{get}({args}) }} }}"
+        );
+        if let Some(set) = set {
+            for t in [target.clone(), format!("&{target}")] {
+                src.push_str(&format!(
+                    " impl ::tswift_rt::SubscriptSet<{idx}, {ret}> for {t} {{ fn ts_set(&mut self, {pat}: {idx}, __v: {ret}) {{ self.{set}({args}, __v) }} }}"
+                ));
+            }
+        }
+        crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -843,6 +926,26 @@ impl SuperRename {
             r::ExprKind::Paren(i) | r::ExprKind::Try(i) | r::ExprKind::Await(i, _) => self.expr(i),
             _ => {}
         }
+    }
+}
+
+/// Renames every call of a property's accessors (`p()`, `ts_set_p(v)`) to the superclass's
+/// bodies (`__Owner__p`, `__Owner__ts_set_p`), for `super.p = v`.
+struct AccessorRename {
+    owner: String,
+    names: [String; 2],
+    done: bool,
+}
+
+impl r::mut_visit::MutVisitor for AccessorRename {
+    fn visit_expr(&mut self, e: &mut r::Expr) {
+        if let r::ExprKind::MethodCall(mc) = &mut e.kind
+            && self.names.iter().any(|n| mc.seg.ident.name.as_str() == n)
+        {
+            mc.seg.ident = rustc_span::Ident::from_str_and_span(&format!("__{}__{}", self.owner, mc.seg.ident.name), mc.seg.ident.span);
+            self.done = true;
+        }
+        r::mut_visit::walk_expr(self, e);
     }
 }
 

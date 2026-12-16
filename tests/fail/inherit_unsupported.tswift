@@ -1,5 +1,5 @@
 // error: protocol conformances of a class in a hierarchy are not supported in tswift yet
-// error: subscripts of a class in a hierarchy are not supported in tswift yet
+// error: a generic or static subscript of a class in a hierarchy is not supported in tswift yet
 // error: a cast to 'Animal', a class with subclasses, is not supported in tswift yet
 // error: a member of a class in a hierarchy cannot be generic
 // not-error: __Class
@@ -10,7 +10,7 @@ protocol Named {
 class Animal: Named {
     let name: String
     init(name: String) { self.name = name }
-    subscript(i: Int) -> Int { i }
+    subscript<T>(i: T) -> Int { 0 }
     func each(_ f: (Int) -> Void) { f(1) }
 }
 
