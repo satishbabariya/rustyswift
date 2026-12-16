@@ -19,6 +19,7 @@
   - [Collections](reference/collections.md)
   - [Numerics](reference/numerics.md)
   - [Printing](reference/printing.md)
+  - [Modules, access control and packages](reference/modules.md)
   - [Rust interop](reference/rust-interop.md)
   - [Diagnostics guide](reference/diagnostics.md)
 - [Differences from Swift](differences-from-swift.md)

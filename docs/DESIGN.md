@@ -926,3 +926,51 @@ spelled that way.
 - `*xs` in a code span is `xs`: the lowering reads `borrowing`/`inout` parameters through `(*xs)`.
 - E0434 ("can't capture dynamic environment in a fn item") is reworded for nested functions that
   stay `fn` items, and rustc's "use the `|| { ... }` closure form" help is dropped.
+
+## Modules, access control, libraries and packages (issue #10)
+
+`tswiftc/src/module.rs`; user documentation in `docs/book/reference/modules.md`.
+
+- **Several files, one crate.** `tswiftc a.tswift b.tswift` (or a directory) loads every file into
+  rustc's `SourceMap`. The tswift AST holds byte offsets, so each file is parsed at its offset
+  from the first file's start (the parser gets the text with that many newlines in front, since it
+  reads token text back by span); one `Rb` then maps every span of every file. The items of all
+  files are concatenated into one `File`, so the index, the lowering and every cross-item analysis
+  (extensions, conformances, hoisted top-level `let`s, printable types) see the whole module with
+  no change. rustc itself is given the first file as its input and an empty stub as the crate root.
+- **Top-level code** only in `main.tswift`, or in the only file; never in a library
+  (`expressions are not allowed at the top level`). Top-level `let`s of other files come first in
+  the synthesized `main`.
+- **One Rust module per file** (only when there are several files): after lowering (and after the
+  `import` uses are added), each top-level item goes into the `mod __file<N>_<stem>` of the file
+  its span points into (the synthesized `main` into `main.tswift`'s). Visibility: `public` → `pub`,
+  `private`/`fileprivate` → inherited (private to the file module), everything else → `pub(crate)`
+  (Swift's `internal`): items, struct fields and inherent-impl items, found by comparing spans
+  with the spans of the source declarations that are private. Trait-impl items never carry a
+  visibility (`Rb::impl_` clears it, so `public func` in a conformance is fine). Each file module
+  gets the runtime prelude glob and a named `use crate::__fileN_x::name` for every non-private
+  name of the other files (named imports shadow the prelude's globs, so a user `max` wins as it
+  does in one file); a name declared by two files is reported as "invalid redeclaration". The
+  crate root has the modules, `use crate::__fileN_main::main` (an imported `main` is the entry
+  point), and `pub use` re-exports of the public names. Diagnostics drop the `__fileN_x::`
+  module paths.
+- **Members of a public type are internal** unless marked `public` (struct fields included), as in
+  Swift; the memberwise initializer is a struct literal, so clients of a library need a
+  `public init`.
+- **Libraries.** With `--crate-type lib`, `tswiftc` writes `lib<name>.tswiftmodule` next to the
+  `.rlib` (after analysis succeeds): the `public` top-level declarations and the extensions of
+  public types, sliced from the source. `import Name` of an `--extern` crate looks for that file
+  next to the crate (or in the `-L` directories), loads it into the `SourceMap` and parses it at
+  its own offset, and indexes its items together with the module's. They are not lowered:
+  `Index::external` names their types, so an extension of one is a foreign extension, not an
+  inherent `impl`. The index gives calls their mangled names, `throws` and field knowledge; the
+  items themselves come from the crate through the `use ::Name::*` that `import` already emits.
+  rustc's metadata keeps the library's spans, so notes can point into the library's source.
+- **Packages** (`crates/tswift/src/package.rs`): `tswift.toml` with `[package] name/type`,
+  `[dependencies] X = { path = "…" }` (tswift library packages) and `[rust] deps = "…"` (a Cargo
+  package, as `--deps`). The module is `src/`; tests are `tests/`. Dependencies build first, into
+  the root package's `.build/<profile>/` as `lib<X>.rlib` + interface; each step gets
+  `--extern` for its direct dependencies and `-L dependency=.build/<profile>` (plus the `-L` of
+  the dependencies' Cargo crates). A step is skipped when its output is newer than its sources,
+  its manifest, its dependencies' outputs and `tswiftc`. The CLI has no dependencies, so it reads
+  a small TOML subset by hand.

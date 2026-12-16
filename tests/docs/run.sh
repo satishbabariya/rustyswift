@@ -6,6 +6,9 @@
 #   ```swift,trap      must compile, then stop with a runtime trap (non-zero exit)
 #   ```swift,ignore    skipped (only for planned, not-yet-implemented features; say so in the text)
 #
+# A sample whose first line is `// file: <name>.tswift` is a multi-file module: each such line
+# starts a new file, and the files are compiled together (`tswiftc <dir>`).
+#
 # The fenced blocks that directly follow a sample (prose in between is fine, another code block
 # is not) say what to expect:
 #
@@ -62,6 +65,14 @@ for dirpath, _, files in sorted(os.walk(root)):
             d = os.path.join(out, f'{n:04d}')
             os.makedirs(d)
             open(os.path.join(d, 'prog.tswift'), 'w').write(body)
+            if body.startswith('// file: '):
+                os.makedirs(os.path.join(d, 'module'))
+                cur = None
+                for ln in body.split('\n'):
+                    m2 = re.match(r'^// file: (\S+\.tswift)\s*$', ln)
+                    if m2:
+                        cur = open(os.path.join(d, 'module', m2.group(1)), 'w')
+                    cur.write(ln + '\n')
             open(os.path.join(d, 'kind'), 'w').write(kind)
             open(os.path.join(d, 'origin'), 'w').write(f'{rel}:{line}')
             for info2, _, body2 in blocks[k+1:]:
@@ -80,6 +91,7 @@ for d in "$OUT"/*/; do
   # Name the source after its origin, so diagnostics read `tutorial.md-12.tswift:3:5`.
   src="$d/$(echo "$origin" | tr '/:' '_-').tswift"
   cp "$d/prog.tswift" "$src"
+  [[ -d "$d/module" ]] && src="$d/module"
   bad() { echo "FAIL $origin ($1)"; [[ -n "${2:-}" ]] && sed 's/^/    /' "$2" | head -40; fail=$((fail+1)); failed+=("$origin"); }
   if [[ $kind == fail ]]; then
     if "$TSWIFTC" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compiled, expected an error"; continue; fi

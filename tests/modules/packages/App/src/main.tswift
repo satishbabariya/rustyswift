@@ -1,0 +1,13 @@
+import Geometry
+
+let p = Point(x: 3, y: 4)
+print(p.distance(to: origin()), p.x, p.text)
+print(p == origin(), p.measure())
+let shapes: [Shape] = [.circle(radius: 1), .rectangle(width: 2, height: 5)]
+print(totalArea(shapes))
+do {
+    print(try scaled(4))
+    print(try scaled(-1))
+} catch .negative(let n) {
+    print("negative:", n)
+}

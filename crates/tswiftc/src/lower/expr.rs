@@ -1841,11 +1841,12 @@ impl<'a> Lcx<'a> {
             }
             let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(tname.clone()));
             if !info.inits.contains(&mname) {
-                let labels: Vec<String> = args.iter().map(|a| a.label.as_ref().map_or("_".into(), |l| l.name.clone())).collect();
+                let labels: String = args.iter().map(|a| format!("{}:", a.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
+                let available: Vec<String> = info.inits.iter().map(|i| crate::diagnostics::text::demangle(i)).collect();
                 self.err_with_note(
                     callee_span,
-                    format!("no initializer `{tname}(init:{})` matches this call", labels.join(":")),
-                    format!("available: {}", info.inits.join(", ")),
+                    format!("no initializer `{tname}({labels})` matches this call"),
+                    format!("available: {}", available.join(", ")),
                 );
             }
             let throws = finfo.is_some_and(|f| f.throws) && self.in_known_try();

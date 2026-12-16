@@ -5,3 +5,5 @@ target/
 dist/
 /tests/docs/out/
 /tests/interop/out/
+/tests/modules/out/
+.build/

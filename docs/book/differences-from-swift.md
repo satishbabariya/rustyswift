@@ -181,8 +181,8 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | overflow operators `&+`, `&-`, `&*` | planned | [#50](https://github.com/satishbabariya/rustyswift/issues/50) |
 | custom operators (`infix operator`) | not planned for v1 | |
 | `async`/`await` | `async func` lowers to a Rust `async fn`; no executor or top-level `await` yet | |
-| access control (`public`, `private`) | accepted, no effect: one file is one module | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| multi-file modules, importing Rust crates | planned | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
+| `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
+| binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | procedural-macro derives (serde) | planned | [#9](https://github.com/satishbabariya/rustyswift/issues/9) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |

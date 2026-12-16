@@ -3,8 +3,9 @@
 tswift compiles to the same rustc AST that Rust source would produce, so tswift code and Rust code
 meet at the level of types and traits, not through a foreign-function interface. This chapter is
 about what works **today**. Crates from crates.io work through an interim, Cargo-based setup
-([Using Rust crates](#using-rust-crates)); a real package manager, multi-file modules and a stable
-library ABI are planned ([issue #10](https://github.com/satishbabariya/rustyswift/issues/10)).
+([Using Rust crates](#using-rust-crates)), also from a package's `tswift.toml`; tswift libraries
+are covered in [Modules, access control and packages](modules.md). A stable library ABI is not
+planned (Rust has none).
 
 ## Every tswift type is a Rust type
 
@@ -230,13 +231,15 @@ $ tswiftc mylib.tswift --crate-type lib --crate-name mylib -o libmylib.rlib
 A Rust crate can then link it with `--extern mylib=libmylib.rlib` (plus `-L` for the directory of
 `libtswift_rt.rlib`) and call its items. Function names include the argument labels, so
 `public func greet(person name: String)` is `mylib::greet__person` in Rust. This mangling is an
-implementation detail, not a stable interface yet.
+implementation detail, not a stable interface yet. Only `public` declarations, and the `public`
+members of public types, are visible outside the crate (see
+[access control](modules.md#access-control)); another tswift module imports the library with
+`import mylib` (see [Libraries](modules.md#libraries)).
 
 ## What is not there yet
 
-- A package manager: crates come from a Cargo package passed with `--deps`
-  ([issue #10](https://github.com/satishbabariya/rustyswift/issues/10)).
-- Multi-file programs: one `.tswift` file is one crate.
+- A package registry: crates come from a Cargo package passed with `--deps` (or named in a
+  package's `tswift.toml`).
 - Expression paths into Rust modules (`std.mem.swap`), Rust macros (`vec!`, `format!`), lifetimes,
   `unsafe`, and raw pointers.
 - Attribute macros, and arguments for a derive's helper attributes

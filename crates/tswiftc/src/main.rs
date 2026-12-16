@@ -13,6 +13,7 @@ extern crate rustc_driver;
 extern crate rustc_errors;
 extern crate rustc_interface;
 extern crate rustc_lint_defs;
+extern crate rustc_middle;
 extern crate rustc_parse;
 extern crate rustc_session;
 extern crate rustc_span;
@@ -22,21 +23,27 @@ mod diagnostics;
 mod imports;
 mod index;
 mod lower;
+mod module;
 mod rb;
 mod tokens;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface;
 use rustc_session::config::Input;
-use rustc_span::{FileName, Span, SyntaxContext};
+use rustc_span::FileName;
 use tswift_syntax::diag::Level;
 
 struct TswiftCallbacks {
-    path: PathBuf,
+    /// the module's source files (one, or several compiled together)
+    inputs: Vec<PathBuf>,
+    /// the crate name to use when none is given (`--crate-name`)
+    default_name: String,
     dump_ast: bool,
+    /// the interface of a library, written once analysis succeeds
+    interface: Option<(PathBuf, String)>,
 }
 
 impl Callbacks for TswiftCallbacks {
@@ -45,8 +52,7 @@ impl Callbacks for TswiftCallbacks {
         config.input = Input::Str { name: FileName::Custom("tswift-stub".into()), input: String::new() };
         config.opts.edition = rustc_span::edition::Edition::Edition2024;
         if config.opts.crate_name.is_none() {
-            let stem = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
-            let name: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+            let name: String = self.default_name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
             config.opts.crate_name = Some(name);
         }
         // Render rustc's diagnostics in Swift terms (see `diagnostics/mod.rs`).
@@ -62,23 +68,51 @@ impl Callbacks for TswiftCallbacks {
 
     fn after_crate_root_parsing(&mut self, compiler: &interface::Compiler, krate: &mut rustc_ast::Crate) -> Compilation {
         let sess = &compiler.sess;
-        let sf = match sess.source_map().load_file(&self.path) {
-            Ok(sf) => sf,
-            Err(e) => sess.dcx().fatal(format!("couldn't read {}: {e}", self.path.display())),
-        };
-        let Some(src) = sf.src.clone() else {
-            sess.dcx().fatal(format!("couldn't read {}", self.path.display()));
-        };
-        let rb = rb::Rb { base: sf.start_pos };
-        let whole = Span::new(sf.start_pos, sf.start_pos + rustc_span::BytePos(src.len() as u32), SyntaxContext::root(), None);
-
-        // 1. lex + parse
-        let (file, diags) = tswift_syntax::parse_file(&src);
-        if emit(sess, &rb, &diags) {
+        // 1. load every file into the source map, then lex + parse each at its offset
+        let mut units = vec![];
+        let mut base = None;
+        let mut errors = false;
+        let mut parse_diags = vec![];
+        for path in &self.inputs {
+            match module::load(sess, path, base) {
+                Ok((mut u, b, diags)) => {
+                    base = Some(b);
+                    u.is_main = self.inputs.len() == 1 || path.file_name().is_some_and(|n| n == "main.tswift");
+                    parse_diags.extend(diags);
+                    units.push(u);
+                }
+                Err(e) => sess.dcx().fatal(e),
+            }
+        }
+        let Some(base) = base else { sess.dcx().fatal("no input files") };
+        let rb = rb::Rb { base };
+        errors |= emit(sess, &rb, &parse_diags);
+        let types = &sess.opts.crate_types;
+        let lib_only = !types.is_empty() && !types.iter().any(|t| format!("{t:?}") == "Executable");
+        let mut diags = vec![];
+        if units.len() > 1 || lib_only {
+            module::check_top_level(&units, lib_only, &mut diags);
+        }
+        let file = module::combine(&units);
+        // 2. the interfaces of imported tswift libraries, then one index over everything
+        let externals = module::load_interfaces(sess, base, &file, &mut diags);
+        errors |= emit(sess, &rb, &diags);
+        if errors {
             return Compilation::Stop;
         }
-        // 2. index + lower
-        let ix = index::Index::build(&file);
+        let mut ix = if externals.is_empty() {
+            index::Index::build(&file)
+        } else {
+            let mut all = file.clone();
+            for u in &externals {
+                all.items.extend(u.file.items.iter().cloned());
+            }
+            index::Index::build(&all)
+        };
+        ix.external = module::declared_types(&externals);
+        // 3. lower
+        let main = units.iter().find(|u| u.is_main).unwrap_or(&units[0]);
+        let whole = rb.sp(tswift_syntax::Span::new(main.lo, main.hi()));
         let mut lcx = lower::Lcx::new(rb, sess, &ix);
         let k = lcx.lower_file(&file, whole);
         if emit(sess, &rb, &lcx.diags) {
@@ -88,11 +122,29 @@ impl Callbacks for TswiftCallbacks {
         *krate = k;
         attrs.append(&mut krate.attrs);
         krate.attrs = attrs;
-        // 3. `import` of `--extern` crates, then token streams for proc-macro derives
+        // 4. `import` of `--extern` crates; one Rust module per file; token streams for derives
         imports::inject(sess, &rb, &file, krate);
+        if units.len() > 1 {
+            let mut private = std::collections::HashSet::new();
+            module::private_spans(&rb, &file.items, &mut private);
+            module::modularize(sess, &rb, &units, &private, krate);
+        }
         tokens::fill(&sess.psess, krate);
         if self.dump_ast {
             eprintln!("{}", rustc_ast_pretty::pprust::crate_to_string_for_macros(krate));
+        }
+        if types.iter().any(|t| matches!(format!("{t:?}").as_str(), "Rlib" | "Dylib")) {
+            let name = sess.opts.crate_name.clone().unwrap_or_else(|| self.default_name.clone());
+            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name)));
+        }
+        Compilation::Continue
+    }
+
+    fn after_analysis<'tcx>(&mut self, compiler: &interface::Compiler, _tcx: rustc_middle::ty::TyCtxt<'tcx>) -> Compilation {
+        if let Some((path, text)) = self.interface.take()
+            && let Err(e) = std::fs::write(&path, text)
+        {
+            compiler.sess.dcx().err(format!("couldn't write the module interface {}: {e}", path.display()));
         }
         Compilation::Continue
     }
@@ -142,8 +194,72 @@ fn runtime_dir() -> Option<PathBuf> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: tswiftc <file.tswift> [-o <out>] [--emit-ast-debug] [rustc options…]");
+    eprintln!("usage: tswiftc <file.tswift | dir>... [-o <out>] [--emit-ast-debug] [rustc options…]");
+    eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
+}
+
+/// rustc options that take their value as the next argument.
+const VALUE_FLAGS: &[&str] = &[
+    "-o", "-L", "-l", "-C", "-Z", "-W", "-A", "-D", "-F", "--out-dir", "--crate-type", "--crate-name", "--edition", "--emit",
+    "--extern", "--cfg", "--check-cfg", "--target", "--cap-lints", "--sysroot", "--error-format", "--json", "--print",
+    "--explain", "--remap-path-prefix", "--color", "--diagnostic-width", "--codegen", "--warn", "--allow", "--deny",
+    "--forbid", "--force-warn", "--env-set",
+];
+
+/// Split the command line into the module's source files and rustc's arguments. Positional
+/// arguments are `.tswift` files or directories of them; rustc sees the first file as its input.
+fn split_args(args: &[String]) -> Result<(Vec<PathBuf>, String, Vec<String>), String> {
+    let mut sources = vec![];
+    let mut dir_name = None;
+    let mut rustc = vec![args[0].clone()];
+    let mut i = 1;
+    while i < args.len() {
+        let a = &args[i];
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            rustc.push(a.clone());
+            if let Some(v) = args.get(i + 1) {
+                rustc.push(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') && a.len() > 1 {
+            rustc.push(a.clone());
+        } else if a.ends_with(".tswift") {
+            sources.push(PathBuf::from(a));
+        } else if Path::new(a).is_dir() {
+            let mut found = vec![];
+            module::sources_in(Path::new(a), &mut found).map_err(|e| format!("cannot read {a}: {e}"))?;
+            if found.is_empty() {
+                return Err(format!("no `.tswift` files in {a}"));
+            }
+            let canon = Path::new(a).canonicalize().unwrap_or_else(|_| PathBuf::from(a));
+            dir_name = dir_name.or_else(|| canon.file_name().map(|n| n.to_string_lossy().into_owned()));
+            sources.extend(found);
+        } else {
+            rustc.push(a.clone());
+        }
+        i += 1;
+    }
+    // the same file twice is one file
+    let mut seen = std::collections::HashSet::new();
+    sources.retain(|p| seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())));
+    if sources.is_empty() {
+        return Err("no `.tswift` input file given".into());
+    }
+    let mains: Vec<&PathBuf> = sources.iter().filter(|p| p.file_name().is_some_and(|n| n == "main.tswift")).collect();
+    if mains.len() > 1 {
+        return Err(format!("a module can have only one `main.tswift`: {} and {}", mains[0].display(), mains[1].display()));
+    }
+    let stem = |p: &Path| p.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
+    let default_name = match (&dir_name, sources.len()) {
+        (_, 1) if dir_name.is_none() => stem(&sources[0]),
+        (Some(d), _) => d.clone(),
+        (None, _) => stem(mains.first().copied().unwrap_or(&sources[0])),
+    };
+    rustc.push(sources[0].display().to_string());
+    Ok((sources, default_name, rustc))
 }
 
 fn main() -> ExitCode {
@@ -157,9 +273,12 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a == "--help" || a == "-h") || args.len() < 2 {
         return usage();
     }
-    let Some(path) = args.iter().skip(1).find(|a| a.ends_with(".tswift")).cloned() else {
-        eprintln!("error: no `.tswift` input file given");
-        return usage();
+    let (inputs, default_name, args) = match split_args(&args) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return usage();
+        }
     };
     let mut rustc_args = args.clone();
     rustc_args.extend(["--edition".into(), "2024".into(), "-C".into(), "overflow-checks=on".into()]);
@@ -177,7 +296,7 @@ fn main() -> ExitCode {
     let early = rustc_session::EarlyDiagCtxt::new(rustc_session::output::ErrorOutputType::default());
     rustc_driver::init_rustc_env_logger(&early);
     rustc_driver::install_ice_hook("https://github.com/tswift-lang/tswift/issues", |_| ());
-    let mut cb = TswiftCallbacks { path: PathBuf::from(path), dump_ast };
+    let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, interface: None };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
 }

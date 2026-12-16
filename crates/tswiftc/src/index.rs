@@ -187,6 +187,8 @@ pub struct Index {
     pub classes: HashMap<String, ClassInfo>,
     /// class-constrained protocols (`protocol P: AnyObject`, or inheriting one)
     pub class_protocols: HashSet<String>,
+    /// types declared by imported tswift libraries (indexed from their interfaces, not lowered)
+    pub external: HashSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -200,6 +202,11 @@ pub struct SubscriptInfo {
 }
 
 impl Index {
+    /// Is `name` a struct, enum or protocol declared in this crate (not an imported module's)?
+    pub fn is_local_type(&self, name: &str) -> bool {
+        !self.external.contains(name) && (self.structs.contains_key(name) || self.enums.contains_key(name) || self.protocols.contains_key(name))
+    }
+
     pub fn build(file: &File) -> Index {
         let mut ix = Index::default();
         for item in &file.items {

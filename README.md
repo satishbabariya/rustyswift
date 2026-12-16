@@ -127,13 +127,15 @@ An install looks like this:
 
 | command | what it does |
 |---|---|
-| `tswift run [--release] file.tswift [args...]` | Compile into a cache directory (`~/.cache/tswift`) and run. Arguments after the file go to the program. It recompiles only when the source or the compiler is newer than the cached binary. `tswift file.tswift` does the same. |
-| `tswift build [--release] [-o out] file.tswift [-- rustc flags...]` | Compile an executable (default name: the file's stem, in the current directory). Debug builds use `-g`, `--release` uses `-O`. Anything after `--` goes to rustc. |
+| `tswift run [--release] file.tswift [args...]` | Compile into a cache directory (`~/.cache/tswift`) and run. Arguments after the file go to the program. It recompiles only when the source or the compiler is newer than the cached binary. `tswift file.tswift` does the same. A directory instead of a file is a multi-file module. |
+| `tswift build [--release] [-o out] file.tswift... [-- rustc flags...]` | Compile an executable (default name: the file's stem, in the current directory). Several files, or a directory, are compiled together as one module. Debug builds use `-g`, `--release` uses `-O`. Anything after `--` goes to rustc. |
 | `tswift test [--release] [file-or-dir...]` | Compile and run every `.tswift` file under the given paths (default `./tests`). A test passes when it exits with status 0 and, if `name.out` exists next to `name.tswift`, its stdout matches that file exactly. There are no `@test` functions yet. |
+| `tswift build`, `tswift run [args...]`, `tswift test` in a package | A directory with a `tswift.toml` is a package: its module is `src/`, it can depend on other tswift packages (libraries) and on Cargo crates, and it builds into `.build/`. See [Modules, access control and packages](docs/book/reference/modules.md). |
 | `tswift setup [--bundle path-or-url] [--force]` | Install the pinned toolchain and the compiler (see above). |
 | `tswift --version` | Print the version, the pinned toolchain and the `tswiftc` in use. |
 
-`tswiftc` is the compiler underneath: `tswiftc file.tswift -o out [rustc flags...]`. You can run
+`tswiftc` is the compiler underneath: `tswiftc file.tswift... -o out [rustc flags...]` (with
+`--crate-type lib`, a library and its `.tswiftmodule` interface). You can run
 it directly, but `tswift` is the supported interface. Environment variables: `TSWIFT_HOME`
 (install root, default `~/.tswift`), `TSWIFTC` (use this compiler), `TSWIFT_SYSROOT` (use this
 Rust sysroot), `TSWIFT_CACHE_DIR`, and `TSWIFT_RUST_DIAGNOSTICS=1` (show rustc's untranslated
@@ -164,9 +166,12 @@ code. The main differences (the full list, with reasons, is in
   `T?` is `Option<T>`, `String` is Rust's `String`. The runtime gives strings Swift's semantics
   (grapheme-cluster `count`, canonical `==`), but the compiler still lowers `Character` to a
   Rust `char` (one Unicode scalar) in some places.
-- **Not supported yet:** class inheritance, `defer`, `fallthrough`, custom
-  operators, macros, key paths, `async`/`await`, access control and multi-file modules.
-  One `.tswift` file is one crate.
+- **Modules are crates.** Several `.tswift` files compile together into one crate; `public`,
+  `internal`, `fileprivate`/`private` are `pub`, `pub(crate)` and file-private; a library is an
+  `.rlib` that another module `import`s; a `tswift.toml` package builds a module and its
+  dependencies.
+- **Not supported yet:** class inheritance, custom operators, macros, key paths and
+  `async`/`await`.
 
 ## Project status
 
