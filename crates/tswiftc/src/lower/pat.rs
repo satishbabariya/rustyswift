@@ -85,7 +85,7 @@ impl<'a> Lcx<'a> {
             PatternKind::Binding { is_let, inner } => self.pat_refutable(inner, Some(!*is_let), expected),
             PatternKind::Tuple(ps) => {
                 let tys: Vec<Option<Type>> = match expected.map(|t| self.norm_ty(t).kind) {
-                    Some(TypeKind::Tuple(ts)) if ts.len() == ps.len() => ts.into_iter().map(Some).collect(),
+                    Some(TypeKind::Tuple(ts, _)) if ts.len() == ps.len() => ts.into_iter().map(Some).collect(),
                     _ => vec![None; ps.len()],
                 };
                 let ps: ThinVec<_> = ps.iter().zip(tys).map(|(p, t)| *self.pat_refutable(p, binding, t.as_ref())).collect();

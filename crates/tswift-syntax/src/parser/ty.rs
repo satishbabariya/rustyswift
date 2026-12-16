@@ -187,14 +187,18 @@ impl<'a> Parser<'a> {
         let mut elems = Vec::new();
         let mut trailing_comma = false;
         let mut had_label = false;
+        let mut labels: Vec<Option<String>> = Vec::new();
         loop {
             if self.eat(TokenKind::RParen) {
                 break;
             }
             let mark = self.progress_marker();
-            // element labels `(x: Int, y: Int)` (dropped), also `_ x: Int`
+            // element labels `(x: Int, y: Int)`, also `_ x: Int` (parameter names in function types)
+            let mut label = None;
             if matches!(self.tok().kind, TokenKind::Ident { .. } | TokenKind::Underscore) && self.nth(1).kind == TokenKind::Colon {
-                self.bump();
+                if let TokenKind::Ident { name, .. } = self.bump().kind {
+                    label = Some(name.to_string());
+                }
                 self.bump();
                 had_label = true;
             } else if matches!(self.tok().kind, TokenKind::Ident { .. } | TokenKind::Underscore)
@@ -206,6 +210,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 had_label = true;
             }
+            labels.push(label);
             let mode_tok = self.tok().clone();
             let mode = self.parse_param_mode();
             if mode != ParamMode::Owned {
@@ -241,7 +246,7 @@ impl<'a> Parser<'a> {
                 self.parse_type()
             } else {
                 self.error_expected();
-                Type { kind: TypeKind::Tuple(vec![]), span: self.span().shrink_to_lo() }
+                Type { kind: TypeKind::Tuple(vec![], vec![]), span: self.span().shrink_to_lo() }
             };
             let span = open.to(self.prev_span);
             return Type { kind: TypeKind::Function { params: elems, effects, ret: Box::new(ret) }, span };
@@ -251,6 +256,9 @@ impl<'a> Parser<'a> {
                 t.span = paren_span;
                 return t;
             }
-        Type { kind: TypeKind::Tuple(elems), span: paren_span }
+        if labels.iter().all(Option::is_none) {
+            labels.clear();
+        }
+        Type { kind: TypeKind::Tuple(elems, labels), span: paren_span }
     }
 }

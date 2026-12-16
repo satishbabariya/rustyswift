@@ -85,7 +85,7 @@ impl<'a> Lcx<'a> {
                 let i = self.ty(inner, pos);
                 self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec::thin_vec![i], sp)
             }
-            TypeKind::Tuple(ts) => {
+            TypeKind::Tuple(ts, _) => {
                 let ts: ThinVec<_> = ts.iter().map(|t| self.ty(t, TyPos::Other)).collect();
                 self.rb.ty_tuple(ts, sp)
             }

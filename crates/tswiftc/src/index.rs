@@ -473,7 +473,7 @@ pub fn stored_names(p: &Pattern, ty: Option<&Type>) -> Vec<(String, Option<Type>
         PatternKind::Binding { inner, .. } => stored_names(inner, ty),
         PatternKind::Tuple(ps) => {
             let tys: Vec<Option<Type>> = match ty.map(|t| &t.kind) {
-                Some(TypeKind::Tuple(ts)) if ts.len() == ps.len() => ts.iter().cloned().map(Some).collect(),
+                Some(TypeKind::Tuple(ts, _)) if ts.len() == ps.len() => ts.iter().cloned().map(Some).collect(),
                 _ => vec![None; ps.len()],
             };
             ps.iter().zip(tys).flat_map(|(p, t)| stored_names(p, t.as_ref())).collect()
@@ -488,7 +488,7 @@ pub fn mentions_any(t: &Type, names: &[String]) -> bool {
         TypeKind::Path(segs) => segs.iter().any(|s| names.contains(&s.name.name) || s.generic_args.iter().any(|a| mentions_any(a, names))),
         TypeKind::Array(e) | TypeKind::Optional(e) => mentions_any(e, names),
         TypeKind::Dictionary(k, v) => mentions_any(k, names) || mentions_any(v, names),
-        TypeKind::Tuple(ts) => ts.iter().any(|t| mentions_any(t, names)),
+        TypeKind::Tuple(ts, _) => ts.iter().any(|t| mentions_any(t, names)),
         TypeKind::Function { params, ret, .. } => params.iter().any(|t| mentions_any(t, names)) || mentions_any(ret, names),
         _ => false,
     }

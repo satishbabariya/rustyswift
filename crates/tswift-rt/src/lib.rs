@@ -89,6 +89,7 @@ pub mod concat;
 pub mod describe;
 pub mod dictionary;
 pub mod functions;
+pub mod labeled;
 pub mod numeric;
 pub mod optional;
 pub mod convert;
