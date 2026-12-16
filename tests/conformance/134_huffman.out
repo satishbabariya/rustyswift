@@ -1,0 +1,14 @@
+"abracadabra" freqs: a=5 b=2 r=2 c=1 d=1
+  codes: a:0 b:110 c:100 d:101 r:111
+  bits: 23 vs 88 depth 3 weight 11
+  roundtrip: true true
+  01101110100010101101110
+"mississippi river" freqs: i=5 s=4 p=2 r=2  =1 e=1 m=1 v=1
+  codes: i:11 s:00 p:010 r:011  :1000 e:1001 m:1010 v:1011
+  bits: 46 vs 136 depth 4 weight 17
+  roundtrip: true true
+"aaaa" freqs: a=4
+  codes: a:0
+  bits: 4 vs 32 depth 0 weight 4
+  roundtrip: true true
+  0000

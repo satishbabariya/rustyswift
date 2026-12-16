@@ -1,0 +1,10 @@
+"aaabccddddd" -> "3ab2c5d" runs=4 ok=true
+"abc" -> "abc" runs=3 ok=true
+"" -> "" runs=0 ok=true
+"zzzzzzzzzzzzq" -> "12zq" runs=2 ok=true
+"🙂🙂🙂x" -> "3🙂x" runs=2 ok=true
+"ééé" -> "3é" runs=1 ok=true
+true
+xxxyyyyyyyyyyyy
+dangling count 4
+b 5

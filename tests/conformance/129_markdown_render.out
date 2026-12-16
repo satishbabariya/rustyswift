@@ -1,0 +1,33 @@
+9
+CAFÉ MENU
+=========
+
+Welcome to the _best_ café in
+town. Our coffee is roasted
+daily and served with 'care';
+see our site
+<https://cafe.example> for
+hours.
+
+Drinks
+------
+
+  • Espresso DOUBLE
+  • Crème brûlée latte
+  • Tea
+
+  1) Order at the counter
+  2) Pay with 'card'
+  3) Enjoy
+
+  | Coffee is a language in
+  | itself. Drink it slowly and
+  | often.
+
+    let price = 3.50
+    print(price)
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Thanks!
+

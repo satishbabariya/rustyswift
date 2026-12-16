@@ -1,0 +1,5 @@
+55 1 120 17 -1 1
+runtime error: divideByZero
+error: undefined variable y
+syntax error: factor at token 10
+error: undefined variable q

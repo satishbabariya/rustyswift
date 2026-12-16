@@ -1,0 +1,37 @@
+init a
+init b
+deinit a
+replaced
+deinit b
+cleared true
+init x
+init y
+init z
+deinit y
+removed y
+deinit x
+deinit z
+emptied
+init local
+using local
+deinit local
+after scoped
+init kid
+kid
+owner o1 deinit
+deinit kid
+owner gone
+init first
+init second
+deinit first
+child replaced
+owner o2 deinit
+deinit second
+o2 gone
+init p
+init q
+q p
+deinit q
+after swapA nil
+deinit p
+done

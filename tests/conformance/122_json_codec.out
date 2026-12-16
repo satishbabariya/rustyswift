@@ -1,0 +1,24 @@
+{"meta":{"empty":[],"lines":-1200,"stable":false},"name":"tswift \"core\"","tags":["swift","rust",null],"version":2}
+{
+  "meta": {
+    "empty": [],
+    "lines": -1200,
+    "stable": false
+  },
+  "name": "tswift \"core\"",
+  "tags": [
+    "swift",
+    "rust",
+    null
+  ],
+  "version": 2
+}
+true true
+-1200 "rust" true
+ok [1,2,{"a":[true,null]}]
+ok {"k":"tab\tand\\slash"}
+unexpected '2' at 3
+unexpected '}' at 9
+error: endOfInput
+unexpected '-' at 1
+ok {}

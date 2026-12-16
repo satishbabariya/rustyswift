@@ -1,0 +1,9 @@
+6.5
+9.0
+[1, 2]
+["s", "w", "i"]
+3
+10 0 k 2.5
+Pair<String, Int>(first: "x", second: 1)
+x 1
+true false

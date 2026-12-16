@@ -1,0 +1,7 @@
+6 6 true
+9 ["alias+5", "orig+1", "a+1", "b+2"]
+h2 19 true
+[7, 10, 20] true false
+1 2 false true
+Point(x: 40, y: 1) 2
+(0,0)(1,2)

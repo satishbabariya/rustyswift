@@ -1,0 +1,8 @@
+a = 42
+b missing, using default
+c invalid: notNumber("abc")
+  clamping d
+d = 100
+e invalid: outOfRange(-5)
+f invalid: empty
+ok 7 junk long junk parse error outOfRange(101) parse error empty

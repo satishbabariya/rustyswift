@@ -1,0 +1,17 @@
+insert coins first
+credit 100
+need 25 more
+credit 150
+unknown water
+vend cola
+credit 25
+sold out
+refund 25
+credit 100
+vend chips
+ouch
+out of order
+200 0 4
+outOfOrder(reason: "kicked")
+[main.VendState.vending(item: "cola", change: 25), main.VendState.vending(item: "chips", change: 25)]
+13 true true

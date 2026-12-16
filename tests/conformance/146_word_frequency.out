@@ -1,0 +1,9 @@
+words: 27 distinct: 13
+top 5: the×6, fox×4, dog×3, quick×3, a×2
+content top 3: ["fox", "dog", "quick"]
+longest: ["doesn\'t", "sleeps", "brown"]
+repeated bigrams: ["brown fox", "quick brown", "the quick"]
+5 ["brown", "jumps", "quick"]
+6 ["sleeps"]
+7 ["doesn\'t"]
+used once: 7 of 13

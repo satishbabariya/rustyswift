@@ -1,0 +1,10 @@
+p = 2x^3 - 3x + 1 degree 3
+q = x - 1
+p + q = 2x^3 - 2x
+p - p = 0 -1
+p * q = 2x^4 - 2x^3 - 3x^2 + 4x - 1
+q * q * q = x^3 - 3x^2 + 3x - 1
+p(2) = 11 p(-1) = 2 q(1) = 0
+p' = 6x^2 - 3 p'' = 12x
+true true false
+-x 5 x^4 - x^2

@@ -1,0 +1,11 @@
+ann:
+  welcome ann
+root:
+  root is taken
+bob:
+  bad password: at least 6 characters
+cy:
+  bad password: may not contain ' '
+dee:
+  bad password: needs a digit
+may not contain '%'

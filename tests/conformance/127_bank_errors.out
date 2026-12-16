@@ -1,0 +1,15 @@
+5 none
+alice=6000 bob=-900 carol=1050
+2 carol is frozen true
+0 no account dave
+-1000 true
+alice=6090 bob=-1000 carol=1065
+deposit("carol", 700) -> ok
+transfer("alice", "bob", 4000) -> ok
+withdraw("bob", 7000) -> ok
+transfer("bob", "carol", 400) -> ok
+withdraw("carol", 50) -> ok
+withdraw("bob", 100) -> ok
+freeze("carol") -> ok
+withdraw("carol", 10) -> failed
+deposit("dave", 5) -> failed

@@ -1,0 +1,7 @@
+[0.9.9, 1.2.0, 1.2.9, 1.2.10, 1.10.0, 2.0.0]
+0.9.9 2.0.0 true
+[1.2.9, 1.2.10, 1.10.0]
+true true
+true [main.Priority.low, main.Priority.medium, main.Priority.high, main.Priority.critical] true
+["critical#1", "critical#9", "high#2", "low#1", "low#4"]
+1 low
