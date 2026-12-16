@@ -419,7 +419,9 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::SelfType => self.rb.expr_ident("Self", sp),
             ExprKind::Dollar(n, _) => {
-                let f = self.fcx();
+                // the closure the `$n` belongs to: the innermost one without written parameters
+                let at = self.fns.iter().rposition(|f| !f.named_params).unwrap_or(self.fns.len() - 1);
+                let f = &mut self.fns[at];
                 f.dollar_max = Some(f.dollar_max.map_or(*n, |m| m.max(*n)));
                 let name = format!("__dollar{n}");
                 let deref = f.deref_names.contains(&name);
@@ -842,7 +844,16 @@ impl<'a> Lcx<'a> {
                 let a = self.rb.expr_ident("__lhs", sp);
                 let b = self.rb.expr_ident("__rhs", sp);
                 let body = match op {
-                    BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed => self.rb.err_expr(sp),
+                    // operators lowered as runtime calls or special forms (`&+`, `??`, `...`, `===`)
+                    // `xs.reduce(0, &+)`: the runtime's overflow function (#317)
+                    BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => {
+                        self.rb.call_global(&["tswift_rt", overflow_fn(*op)], thin_vec![a, b], sp)
+                    }
+                    // operators lowered as special forms (`??`, `...`, `===`)
+                    BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::Identical | BinOp::NotIdentical => {
+                        self.err_with_note(e.span, "this operator cannot be used as a function value in tswift", "wrap it in a closure, e.g. `{ $0 ?? $1 }`");
+                        return self.rb.err_expr(sp);
+                    }
                     _ => self.rb.binary(bin_op(*op), sp, a, b, sp),
                 };
                 let params = thin_vec![
@@ -2751,7 +2762,10 @@ impl<'a> Lcx<'a> {
             };
             // (and a generic parameter: `xs.map { $0.description }` with `T: CustomStringConvertible`, #306)
             let crate_elem = recv_elem.as_ref().filter(|e| {
-                (!matches!(self.recv_of(e), Recv::Unknown) || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)))
+                (!matches!(self.recv_of(e), Recv::Unknown)
+                    || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name))
+                    // stored closures: `fs.map { apply($0, to: 1) }`
+                    || matches!(e.kind, TypeKind::Function { .. }))
                     && self.class_of_type(e).is_none()
             });
             self.closure_param_hint = match (class_elem.as_ref().or(crate_elem), &value.kind) {
@@ -3556,6 +3570,7 @@ impl<'a> Lcx<'a> {
             clone_caps: nested_caps.iter().filter(|n| !vars_fn.contains(*n)).cloned().collect(),
             is_async,
             shared_async_fns,
+            named_params: c.params.is_some(),
             ..Default::default()
         });
         let body = if c.body.stmts.len() == 1
@@ -4597,7 +4612,8 @@ impl<'a> Lcx<'a> {
                         // a stored closure reached through implicit `self` (`staff.filter(filter)`)
                         || self.implicit_member_of(id).is_some())
             }
-            ExprKind::Member(..) | ExprKind::Subscript(..) => true,
+            // a closure's `$0` (`fs.map { apply($0, to: 1) }` over stored closures)
+            ExprKind::Member(..) | ExprKind::Subscript(..) | ExprKind::Dollar(..) => true,
             _ => false,
         };
         if !named || !matches!(own.map(|t| t.kind), Some(TypeKind::Function { .. })) {
@@ -4705,10 +4721,20 @@ impl<'a> Lcx<'a> {
 /// `{ e($0, …) }` with `params` shorthand arguments.
 fn call_wrapper(e: &Expr, params: usize) -> Expr {
     let sp = e.span;
-    let args = (0..params).map(|i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i as u32, sp), span: sp }, span: sp }).collect();
+    // the enclosing closure's `$0` (`fs.map { apply($0, to: 1) }`) must not be the wrapper's:
+    // the wrapper names its parameters then
+    let named = matches!(e.kind, ExprKind::Dollar(..));
+    let name = |i: usize| Ident { name: format!("__fnw{i}"), span: sp };
+    let args = (0..params)
+        .map(|i| {
+            let kind = if named { ExprKind::Ident(name(i), vec![]) } else { ExprKind::Dollar(i as u32, sp) };
+            Arg { label: None, value: Expr { kind, span: sp }, span: sp }
+        })
+        .collect();
     let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
-    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body })), span: sp }
+    let ps = named.then(|| (0..params).map(|i| ClosureParam { name: Some(name(i)), mode: ParamMode::Owned, ty: None, span: sp }).collect());
+    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
 }
 
 /// Is there an `a?` on the postfix spine of `e` (`a?.b`, `a?.f().c`, `a?[0]`)?

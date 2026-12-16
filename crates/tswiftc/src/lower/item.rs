@@ -750,7 +750,9 @@ impl<'a> Lcx<'a> {
                     return None;
                 }
                 let i = route(self, m)?;
-                let (id, ty) = match (&v.pattern.kind, &v.ty) {
+                // an unannotated stored property (`var name = "rex"`) has its initializer's type (#317)
+                let inferred = if v.ty.is_none() { v.init.as_ref().and_then(|e| self.type_of(e)) } else { None };
+                let (id, ty) = match (&v.pattern.kind, v.ty.as_ref().or(inferred.as_ref())) {
                     (PatternKind::Ident(id), Some(t)) => (id.clone(), t.clone()),
                     (PatternKind::Typed(p, t), _) if let PatternKind::Ident(id) = &p.kind => (id.clone(), t.clone()),
                     _ => return None,

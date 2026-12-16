@@ -520,9 +520,19 @@ impl Lcx<'_> {
     /// Does `e` call a known `async` function (outside closures it may contain)?
     fn has_async_call(&self, e: &Expr) -> bool {
         !super::class::walk_expr(e, &mut |x| match &x.kind {
+            // an overload by parameter type: the chosen function (#317)
+            ExprKind::Call(c, args)
+                if let Some(Ok(call)) = self.resolve_overload(c, args, x.span)
+                    && let ExprKind::Call(rc, _) = &call.kind
+                    && !std::ptr::eq(&**rc, &**c) =>
+            {
+                !self.has_async_call(&Expr { kind: ExprKind::Call(rc.clone(), vec![]), span: x.span })
+            }
             ExprKind::Call(c, args) => !match &c.kind {
                 ExprKind::Ident(id, _) => self.ix.candidates(&id.name, false).iter().any(|f| f.is_async),
                 ExprKind::Member(b, n) if is_task_ident(b) => matches!(n.name.as_str(), "sleep" | "yield"),
+                // an actor's method called from outside the actor (`async let a = c.add(1)`, #317)
+                ExprKind::Member(b, n) if let Some(a) = self.outside_actor(b) => !self.actor_free.contains(&(a, n.name.clone())),
                 ExprKind::Member(_, n) => {
                     let _ = args;
                     self.ix.candidates(&n.name, true).iter().any(|f| f.is_async)

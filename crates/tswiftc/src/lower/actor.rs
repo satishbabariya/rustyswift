@@ -66,7 +66,7 @@ fn signature(name: &str, args: &[Arg]) -> String {
 
 impl Lcx<'_> {
     /// The actor type of `e` when `e` is an actor reference other than `self`.
-    fn outside_actor(&self, e: &Expr) -> Option<String> {
+    pub fn outside_actor(&self, e: &Expr) -> Option<String> {
         if matches!(e.kind, ExprKind::SelfValue) {
             return None;
         }

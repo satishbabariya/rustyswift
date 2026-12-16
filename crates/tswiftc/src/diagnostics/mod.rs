@@ -175,6 +175,12 @@ impl SwiftEmitter {
         let suggestions = std::mem::replace(&mut diag.suggestions, Suggestions::Enabled(vec![])).unwrap_tag();
         diag.span = self.rewrite_multispan(&diag.span, &fmt, true);
 
+        // a closure whose `$n` count does not fit its function type (#317)
+        let closure_arity = diag
+            .children
+            .iter()
+            .map(|c| c.messages.iter().map(|(m, _)| fmt(m)).collect::<String>())
+            .find_map(|m| m.strip_prefix("expected a closure taking ").map(str::to_string));
         let mut children = Vec::with_capacity(diag.children.len());
         for child in std::mem::take(&mut diag.children) {
             let msg = child.messages.iter().map(|(m, _)| fmt(m)).collect::<String>();
@@ -204,6 +210,52 @@ impl SwiftEmitter {
         let title: String = diag.messages.iter().map(|(m, _)| fmt(m)).collect();
         if title == "mismatched types" && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l).contains("found `Result<")) {
             children.push(help("calls to a `throws` function must be marked with `try`".into()));
+        }
+        if title.contains(" signature, found `{closure@")
+            && let Some(arity) = &closure_arity
+            && let Some((want, got)) = arity.split_once(", but one taking ")
+        {
+            let got = got.trim_end_matches(" was given");
+            diag.messages = vec![(DiagMessage::from(format!("contextual closure type expects {want}, but the closure uses {got}")), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            for sp in diag.span.primary_spans() {
+                span.push_primary_span(*sp);
+            }
+            diag.span = span;
+            children = vec![help("a closure's `$n` must match the parameters of its function type: `$1` is the second parameter".to_string())];
+            kept.clear();
+        }
+        // the runtime's helper traits, in Swift's words (#317)
+        if let Some((msg, label, note)) = runtime_trait_error(&title) {
+            diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            for sp in diag.span.primary_spans() {
+                span.push_primary_span(*sp);
+                span.push_span_label(*sp, label.clone());
+            }
+            diag.span = span;
+            children = note.into_iter().map(help).collect();
+            kept.clear();
+        }
+        // `Double(k)` with `k: Int?`: the runtime's conversion trait has no such source (#317)
+        if let Some(rest) = title.strip_prefix("type `")
+            && let Some((target, rest)) = rest.split_once('`')
+            && let Some(source) = rest.strip_prefix(" does not conform to protocol `ConvertFrom<").and_then(|r| r.strip_suffix(">`"))
+        {
+            let source = source.strip_prefix("borrowing ").unwrap_or(source);
+            diag.messages = vec![(DiagMessage::from(format!("no exact matches in call to initializer of `{target}`")), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            for sp in diag.span.primary_spans() {
+                span.push_primary_span(*sp);
+                span.push_span_label(*sp, format!("`{target}(_:)` does not take a `{source}`"));
+            }
+            diag.span = span;
+            children = vec![help(if source.ends_with('?') {
+                "unwrap the optional first (`if let`, `guard let` or `??`)".to_string()
+            } else {
+                format!("convert the value to a number or a string before passing it to `{target}(_:)`")
+            })];
+            kept.clear();
         }
         // a nested function that stayed a Rust `fn` item (generic, recursive, …) using a local
         if title == "can't capture dynamic environment in a fn item" {
@@ -497,6 +549,59 @@ enum Rewritten {
     Keep(CodeSuggestion),
     Help(String),
     Drop,
+}
+
+/// A rustc error about one of the runtime's helper traits (`SubscriptGet`, `StrPiece`, …) as
+/// (message, label, help).
+fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> {
+    // "type `X` does not conform to protocol `Trait<A>`"
+    if let Some(rest) = title.strip_prefix("type `")
+        && let Some((ty, rest)) = rest.split_once('`')
+        && let Some(proto) = rest.strip_prefix(" does not conform to protocol `").and_then(|r| r.strip_suffix('`'))
+    {
+        let (name, arg) = match proto.split_once('<') {
+            Some((n, a)) => (n, a.strip_suffix('>').unwrap_or(a)),
+            None => (proto, ""),
+        };
+        return match name {
+            "SubscriptGet" | "SubscriptSet" => Some((
+                format!("cannot subscript a value of type `{ty}` with an argument of type `{arg}`"),
+                format!("`{ty}` is not subscripted by `{arg}`"),
+                arg.ends_with('?').then(|| "unwrap the optional index first (`if let`, `guard let` or `??`)".to_string()),
+            )),
+            "StrPiece" => Some((
+                format!("`{ty}` is not a `String`"),
+                "a `String` is expected here".to_string(),
+                Some("convert it with `String(…)` or string interpolation".to_string()),
+            )),
+            "SwiftRepeating" => Some((
+                format!("no exact matches in call to initializer of `{ty}`"),
+                format!("`{ty}(repeating:count:)` does not take a `{arg}`"),
+                None,
+            )),
+            _ => None,
+        };
+    }
+    // `for v in group` over an async sequence: "the method `iter` exists for type `ForIn<X>`, but …"
+    if let Some(rest) = title.strip_prefix("the method `iter` exists for type `ForIn<")
+        && let Some((ty, _)) = rest.split_once(">`")
+    {
+        return Some((
+            format!("for-in loop requires `{ty}` to conform to `Sequence`"),
+            format!("`{ty}` is an asynchronous sequence"),
+            Some("did you mean to use `for await`?".to_string()),
+        ));
+    }
+    // `xs.joined(separator:)` over non-strings: the trait bounds of `SwiftJoined`
+    if title.starts_with("the method `joined") && title.contains("but its trait bounds were not satisfied") {
+        let ty = title.split("exists for type `").nth(1).and_then(|r| r.split('`').next()).unwrap_or("the sequence").to_string();
+        return Some((
+            format!("`joined` needs a sequence of strings; `{ty}` is not one"),
+            "the elements are not `String`s".to_string(),
+            Some("map the elements to strings first: `.map { String($0) }`".to_string()),
+        ));
+    }
+    None
 }
 
 fn help(msg: String) -> Subdiag {
