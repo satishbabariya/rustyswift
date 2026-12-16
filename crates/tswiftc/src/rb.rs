@@ -400,6 +400,11 @@ impl Rb {
     pub fn ty_ref(&self, mutbl: bool, inner: Box<Ty>, sp: Span) -> Box<Ty> {
         self.ty(TyKind::Ref(None, inner, if mutbl { Mutability::Mut } else { Mutability::Not }), sp)
     }
+    /// `&'static inner`
+    pub fn ty_static_ref(&self, inner: Box<Ty>, sp: Span) -> Box<Ty> {
+        let lt = Lifetime { id: DUMMY_NODE_ID, ident: Ident::new(kw::StaticLifetime, sp) };
+        self.ty(TyKind::Ref(Some(lt), inner, Mutability::Not), sp)
+    }
     pub fn ty_tuple(&self, tys: ThinVec<Box<Ty>>, sp: Span) -> Box<Ty> {
         self.ty(TyKind::Tup(tys), sp)
     }

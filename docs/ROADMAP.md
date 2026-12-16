@@ -32,4 +32,4 @@ tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready
 ## 4. Robust
 - [ ] CI on every PR: unit, end-to-end and conformance tests. The workflow exists (`.github/workflows/ci.yml`) but cannot run until the account's Actions billing is fixed; until then every merge is gated locally on the same suites.
 - [x] Parser fuzzing (`fuzz/`) and an ICE sweep: `tests/robustness/ice.sh` compiles a 450-program corpus with 0 internal compiler errors.
-- [ ] Toolchain bump procedure documented and tested; rustc API use kept inside `rb.rs` and `lower/`.
+- [x] Toolchain bump procedure documented and tested; rustc API use kept inside the driver, `rb.rs`, `lower/` and `diagnostics/` ([docs/maintainers/toolchain-bump.md](maintainers/toolchain-bump.md), checked by `scripts/check-rustc-api.sh`).
