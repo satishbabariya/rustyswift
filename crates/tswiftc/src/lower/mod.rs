@@ -88,6 +88,9 @@ pub struct FnCtx {
     pub try_wrap: Vec<Option<String>>,
     /// function-typed parameters (`impl FnMut`): passed on by value, not wrapped
     pub fn_params: HashSet<String>,
+    /// `@escaping` async function parameters held as a shared closure (`ts_shared_async_fn<N>`):
+    /// a task body that calls one gets its own reference, made when the task starts
+    pub shared_async_fns: HashSet<String>,
     /// unannotated locals holding a Rust closure or a returned `impl FnMut` (`let f = makeAdder(2)`,
     /// `let g = { … }`): stored as a Swift closure value through `ts_shared_fn<N>`
     pub impl_fns: HashSet<String>,

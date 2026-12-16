@@ -1,0 +1,11 @@
+accepted: 5 of 12
+apple true
+pear true
+plum true
+reservations logged: 5
+order 3: rejected
+order 7: rejected
+order 11: rejected
+plum: wanted 6, 5 left
+0
+["apple=4", "fig=2", "plum=0"]

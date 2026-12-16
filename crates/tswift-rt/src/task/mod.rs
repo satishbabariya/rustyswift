@@ -604,6 +604,14 @@ impl std::fmt::Display for CancellationError {
 
 impl std::error::Error for CancellationError {}
 
+impl CancellationError {
+    /// `CancellationError()`: an operation that notices cancellation in its own way throws one.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        CancellationError
+    }
+}
+
 impl crate::SwiftDescription for CancellationError {
     fn description(&self) -> String {
         "CancellationError()".into()

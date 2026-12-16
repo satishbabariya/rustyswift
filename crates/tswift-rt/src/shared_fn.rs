@@ -34,6 +34,32 @@ shared_fn!(ts_shared_fn4, a: A, b: B, c: C, d: D);
 shared_fn!(ts_shared_fn5, a: A, b: B, c: C, d: D, e: E);
 shared_fn!(ts_shared_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
 
+/// A shared `async` closure: what `ts_shared_fn<N>` is for an `@escaping` async function
+/// parameter that several tasks call (`group.addTask { await transform(x) }`). The parameter is
+/// an `AsyncFn` (an escaping async closure, like a `@Sendable` one, does not mutate what it
+/// captured), so the calls may overlap: each one is a boxed future that holds the closure.
+/// The parameter is `impl AsyncFn` rather than `AsyncFnMut` exactly when it is shared.
+macro_rules! shared_async_fn {
+    ($name:ident, $($a:ident : $t:ident),*) => {
+        /// Store an `AsyncFn` closure as a shared closure returning a boxed future.
+        pub fn $name<$($t: 'static,)* R: 'static, F: AsyncFn($($t),*) -> R + 'static>(f: F) -> Rc<dyn Fn($($t),*) -> std::pin::Pin<Box<dyn std::future::Future<Output = R>>>> {
+            let f = Rc::new(f);
+            Rc::new(move |$($a: $t),*| {
+                let f = Rc::clone(&f);
+                Box::pin(async move { (&*f)($($a),*).await })
+            })
+        }
+    };
+}
+
+shared_async_fn!(ts_shared_async_fn0,);
+shared_async_fn!(ts_shared_async_fn1, a: A);
+shared_async_fn!(ts_shared_async_fn2, a: A, b: B);
+shared_async_fn!(ts_shared_async_fn3, a: A, b: B, c: C);
+shared_async_fn!(ts_shared_async_fn4, a: A, b: B, c: C, d: D);
+shared_async_fn!(ts_shared_async_fn5, a: A, b: B, c: C, d: D, e: E);
+shared_async_fn!(ts_shared_async_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,7 @@
+level 0: core.o gfx.o
+level 1: net.o ui.o
+level 2: app.o
+build succeeded
+level 0: base.o
+build failed: compile failed: lib
+build failed: dependency cycle among ["a", "b", "c"]

@@ -1,0 +1,7 @@
+failed transfers: 0
+["alice: 75", "bob: 35", "carol: 40"]
+total: 150
+transfers: 10
+rejected: bob needs 1000 but has 35
+rejected: unknown account dave
+total still: 150

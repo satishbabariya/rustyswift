@@ -233,7 +233,7 @@ pub fn stmt(s: &Stmt) -> String {
         StmtKind::Guard { conds, else_block } => format!("(guard {} else {})", list(conds, cond), block(else_block)),
         StmtKind::While { label, conds, body } => format!("({}while {} {})", opt_label(label), list(conds, cond), block(body)),
         StmtKind::Repeat { label, body, cond } => format!("({}repeat {} while {})", opt_label(label), block(body), expr(cond)),
-        StmtKind::For { label, is_case, pattern, seq, where_clause, body } => format!(
+        StmtKind::For { label, is_case, pattern, seq, where_clause, body, .. } => format!(
             "({}for {}{} in {}{} {})",
             opt_label(label),
             if *is_case { "case " } else { "" },

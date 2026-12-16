@@ -3232,10 +3232,24 @@ impl<'a> Lcx<'a> {
             let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
             capture_pre.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(cl), None, sp));
         }
+        // `copy x` in a closure that owns its captures: the closure gets its own copy, made when
+        // it is created, and the enclosing scope keeps `x` (a task body does this itself)
+        if (boxed || escapes) && !escaping_async {
+            let copied = self.copied_captures(c, false);
+            let pre = self.clone_captures(&copied);
+            for (i, st) in pre.into_iter().enumerate() {
+                capture_pre.insert(i, st);
+            }
+            for id in &copied {
+                // the copy is a plain local, even when `x` is an `inout`/`borrowing` parameter
+                parent_deref.remove(&id.name);
+            }
+        }
         let mut ref_captures = self.fns.last().map(|f| f.ref_captures.clone()).unwrap_or_default();
         for (n, o) in refs {
             ref_captures.insert(n, o);
         }
+        let shared_async_fns = self.fns.last().map(|f| f.shared_async_fns.clone()).unwrap_or_default();
         let vars_fn: std::collections::HashSet<String> = nested_caps.iter().filter(|n| vars.get(*n).is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))).cloned().collect();
         self.fns.push(FnCtx {
             self_ref,
@@ -3250,6 +3264,7 @@ impl<'a> Lcx<'a> {
             boxed_ret: !is_async,
             clone_caps: nested_caps.iter().filter(|n| !vars_fn.contains(*n)).cloned().collect(),
             is_async,
+            shared_async_fns,
             ..Default::default()
         });
         let body = if c.body.stmts.len() == 1

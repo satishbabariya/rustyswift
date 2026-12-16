@@ -14,11 +14,11 @@ use tswift_syntax::ast::*;
 use super::Lcx;
 
 /// `Task<_, Never>` / `Task<_, Error>`: the Swift type the lowering gives a task handle.
-fn task_type(throws: bool) -> Type {
+fn task_type(value: Option<Type>, throws: bool) -> Type {
     let err = if throws { "Error" } else { "Never" };
     let seg = |n: &str, g: Vec<Type>| PathSegment { name: Ident { name: n.into(), span: Span::DUMMY }, generic_args: g };
     let errt = Type { kind: TypeKind::Path(vec![seg(err, vec![])]), span: Span::DUMMY };
-    Type { kind: TypeKind::Path(vec![seg("Task", vec![super::tyenv::infer_ty(), errt])]), span: Span::DUMMY }
+    Type { kind: TypeKind::Path(vec![seg("Task", vec![value.unwrap_or_else(super::tyenv::infer_ty), errt])]), span: Span::DUMMY }
 }
 
 /// Does a task body throw (a `try` or `throw` outside a `do` that catches everything)? Swift
@@ -54,6 +54,11 @@ pub fn returns_value(stmts: &[Stmt]) -> bool {
             ExprKind::Switch(s) => s.cases.iter().any(|c| returns_value(&c.body)),
             _ => false,
         }
+    }
+    // a body that ends by throwing has no `Ok(())` tail either: its type comes from the
+    // context (`group.addTask { try await Task.sleep(…); throw E.timedOut }`)
+    if matches!(stmts.last().map(|s| &s.kind), Some(StmtKind::Throw(_))) {
+        return true;
     }
     stmts.iter().any(|s| match &s.kind {
         StmtKind::Return(e) => e.is_some(),
@@ -163,7 +168,23 @@ impl Lcx<'_> {
                     Some(ExprKind::Closure(c)) => c,
                     _ => return None,
                 };
-                Some(task_type(c.effects.throws.is_some() || body_throws(&c.body)))
+                // the value's type, when the body is one expression (`Task { await work() }`) or
+                // says it (`Task { () -> Int in … }`)
+                let value = match (&c.ret, c.body.stmts.as_slice()) {
+                    (Some(t), _) => Some(self.norm_ty(t)),
+                    (None, [Stmt { kind: StmtKind::Expr(e), .. }]) => self.type_of(e),
+                    _ => None,
+                };
+                Some(task_type(value, c.effects.throws.is_some() || body_throws(&c.body)))
+            }
+            // `task.value`: the body's type, when it is known
+            ExprKind::Member(b, n) if n.name == "value" => {
+                let t = self.type_of(b)?;
+                let TypeKind::Path(segs) = &t.kind else { return None };
+                match segs.as_slice() {
+                    [seg] if seg.name.name == "Task" && !super::tyenv::is_infer(seg.generic_args.first()) => seg.generic_args.first().cloned(),
+                    _ => None,
+                }
             }
             ExprKind::Member(b, n) if n.name == "isCancelled" && (is_task_ident(b) || self.task_handle_throws(b).is_some()) => {
                 Some(crate::index::named_type("Bool"))
@@ -292,19 +313,15 @@ impl Lcx<'_> {
         }
     }
 
-    /// A task body as an `async move { … }` block. Mutating a captured variable is an error, as
-    /// in Swift 6: the task has its own copy.
-    fn task_body(&mut self, c: &Closure, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
-        if c.params.as_ref().is_some_and(|p| !p.is_empty()) {
-            self.err(c.body.span, "a task body takes no parameters");
-        }
-        self.reject_captured_mutation(c);
-        // `copy x` in the body: the task gets its own copy, made when the task starts, and the
-        // enclosing scope keeps `x` (`{ let x = x.clone(); async move { … } }`)
+    /// The outer variables a closure body names as `copy x` (and, for a task body, the shared
+    /// async closure parameters it calls): a closure that owns its captures gets its own copy of
+    /// each, made when it is created (see `clone_captures`).
+    pub(super) fn copied_captures(&self, c: &Closure, task: bool) -> Vec<Ident> {
         let outer: std::collections::HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
-        let mut own: Vec<String> = vec![];
+        let mut own: Vec<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         declared_names(&c.body, &mut own);
         let mut copied: Vec<Ident> = vec![];
+        let shared_fns = if task { self.fns.last().map(|f| f.shared_async_fns.clone()).unwrap_or_default() } else { Default::default() };
         super::class::walk_block(&c.body, &mut |e| {
             if let ExprKind::Ownership(OwnershipOp::Copy, x) = &e.kind
                 && let ExprKind::Ident(id, g) = &x.kind
@@ -315,16 +332,45 @@ impl Lcx<'_> {
             {
                 copied.push(id.clone());
             }
+            // a shared async closure parameter is a reference (Swift closures are): the task
+            // holds its own
+            if let ExprKind::Ident(id, g) = &e.kind
+                && g.is_empty()
+                && shared_fns.contains(&id.name)
+                && !own.contains(&id.name)
+                && !copied.iter().any(|c| c.name == id.name)
+            {
+                copied.push(id.clone());
+            }
             true
         });
+        copied
+    }
+
+    /// `let x = x.clone();` for each of `copied_captures`, to go before the closure.
+    pub(super) fn clone_captures(&mut self, copied: &[Ident]) -> ThinVec<r::Stmt> {
         let mut pre = ThinVec::new();
-        for id in &copied {
+        for id in copied {
             let isp = self.sp(id.span);
             let v = self.expr(&Expr { kind: ExprKind::Ident(id.clone(), vec![]), span: id.span });
             let r = self.rb.addr_of(false, v, isp);
             let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp);
             pre.push(self.rb.local(self.rb.pat_ident(&id.name, false, isp), None, Some(cl), None, isp));
         }
+        pre
+    }
+
+    /// A task body as an `async move { … }` block. Mutating a captured variable is an error, as
+    /// in Swift 6: the task has its own copy.
+    fn task_body(&mut self, c: &Closure, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
+        if c.params.as_ref().is_some_and(|p| !p.is_empty()) {
+            self.err(c.body.span, "a task body takes no parameters");
+        }
+        self.reject_captured_mutation(c);
+        // `copy x` in the body: the task gets its own copy, made when the task starts, and the
+        // enclosing scope keeps `x` (`{ let x = x.clone(); async move { … } }`)
+        let copied = self.copied_captures(c, true);
+        let mut pre = self.clone_captures(&copied);
         let saved: Vec<(String, bool)> = copied.iter().map(|id| (id.name.clone(), self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name)))).collect();
         for (n, _) in &saved {
             // the copy is a plain local, even when `x` is an `inout`/`borrowing` parameter

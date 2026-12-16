@@ -1,0 +1,8 @@
+3 values, total 60
+  retrying after enrich attempt 1
+  retrying after enrich attempt 2
+2 values, total 90
+  retrying after enrich attempt 1
+  retrying after enrich attempt 2
+pipeline failed: transient failure in enrich (attempt 2)
+pipeline failed: fatal: bad number 'x'

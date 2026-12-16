@@ -122,8 +122,9 @@ impl<'a> Lcx<'a> {
                 let l = self.rb.loop_(lb, Some(&rl), sp);
                 out.push(self.rb.semi(l));
             }
-            StmtKind::For { label, is_case, pattern, seq, where_clause, body } => {
+            StmtKind::For { label, is_case, is_await, pattern, seq, where_clause, body } => {
                 if !*is_case
+                    && *is_await
                     && let Some(w) = self.for_await(label, pattern, seq, where_clause.as_ref(), body, s.span)
                 {
                     self.stmt_into(&w, out);
