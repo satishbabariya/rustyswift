@@ -532,6 +532,7 @@ impl<'a> Lcx<'a> {
                 let t = self.norm_ty(&self.type_of(other)?);
                 if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
             }
+            ExprKind::Ternary(_, a, b) if let Some(j) = self.class_join_of(&[a, b]) => named_type(&j),
             ExprKind::Ternary(_, a, b) => {
                 let pick = |x: &Expr| if is_literalish(x) { None } else { self.type_of(x) };
                 return pick(a).or_else(|| pick(b)).or_else(|| self.type_of(a));
@@ -544,6 +545,8 @@ impl<'a> Lcx<'a> {
                 }
                 mk(TypeKind::Tuple(ts?, ls))
             }
+            // `[Dog(), Cat()]` is `[Animal]`: the nearest common superclass
+            ExprKind::Array(es) if let Some(j) = self.class_join_of(&es.iter().collect::<Vec<_>>()) => mk(TypeKind::Array(Box::new(named_type(&j)))),
             ExprKind::Array(es) => {
                 let el = es.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
                     if es.is_empty() || !es.iter().all(is_literalish) {

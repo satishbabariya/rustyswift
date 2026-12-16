@@ -39,7 +39,7 @@ pub struct ClassRoot {
 impl<'a> Lcx<'a> {
     /// `impl Debug for C`: a struct or enum holding a class reference derives `Debug`, and
     /// `Rc<C>: Debug` needs `C: Debug`. It writes what `print` shows (`main.C` or `description`).
-    fn class_debug_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, sp: rustc_span::Span) -> Box<r::Item> {
+    pub(super) fn class_debug_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, sp: rustc_span::Span) -> Box<r::Item> {
         let fmt_ty = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Formatter"], sp));
         let f_param = self.rb.param(self.rb.pat_ident("__f", false, sp), self.rb.ty_ref(true, fmt_ty, sp), sp);
         let desc = self.rb.call_global(&["tswift_rt", "Class", "ts_description"], thin_vec![self.rb.expr_ident("self", sp)], sp);
@@ -162,8 +162,11 @@ impl<'a> Lcx<'a> {
             return None; // phase 1: the `__self_<p>` locals
         }
         let c = self.class_of_expr(base)?;
-        let p = self.ix.classes.get(&c)?.prop(name)?.clone();
-        Some((c, p))
+        match self.ix.classes.get(&c)?.prop(name) {
+            Some(p) => Some((c, p.clone())),
+            // a stored property inherited from a superclass: (declaring class, property)
+            None => self.ix.hierarchy.ancestors(&c).into_iter().find_map(|a| Some((a.clone(), self.ix.classes.get(&a)?.prop(name)?.clone()))),
+        }
     }
 
     fn subst_for(&self, name: &Ident) -> Option<String> {
@@ -202,10 +205,15 @@ impl<'a> Lcx<'a> {
     /// `self` used as a value: a new strong reference (or the optional one in `[weak self]`).
     pub fn class_self_value(&mut self, sp: rustc_span::Span) -> Option<PExpr> {
         Some(match self.class_self()? {
+            // in a member of a dispatch class (a default method of its trait): `self.__self_C()`
+            ClassSelf::Strong(n) if n == "self" && let Some(c) = self.self_dispatch_class() => {
+                self.rb.method(self.rb.expr_ident("self", sp), &format!("__self_{c}"), sp, ThinVec::new(), sp)
+            }
             ClassSelf::Strong(n) if n == "self" => {
                 let s = self.rb.field(self.rb.expr_ident("self", sp), "__tswift_self", sp, sp);
                 self.rb.method(s, "get", sp, ThinVec::new(), sp)
             }
+            ClassSelf::Strong(n) if n == "__self_obj" && let Some(v) = self.hier_part_self(sp) => v,
             ClassSelf::Strong(n) => {
                 let r = self.rb.addr_of(false, self.rb.expr_ident(&n, sp), sp);
                 self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp)
@@ -216,6 +224,10 @@ impl<'a> Lcx<'a> {
 
     /// `self` as an expression (`ExprKind::SelfValue`), when it is a class object.
     pub fn class_self_expr(&mut self, span: tswift_syntax::Span, sp: rustc_span::Span) -> Option<PExpr> {
+        if self.in_class_phase1() && self.self_types.last().is_some_and(|c| self.ix.hierarchy.superclass.contains_key(c)) {
+            self.err_with_note(span, "'self' used before 'super.init' call", "set this class's stored properties, then call `super.init(…)`; `self` can be used after it");
+            return Some(self.rb.err_expr(sp));
+        }
         if self.in_class_phase1() {
             self.err_with_note(
                 span,
@@ -233,6 +245,12 @@ impl<'a> Lcx<'a> {
             ClassSelf::Weak(_) => return None,
             _ => self.class_self_recv(sp)?,
         };
+        if matches!(self.class_self(), Some(ClassSelf::Strong(n)) if n == "self") && self.self_dispatch_class().is_some() {
+            // no `__tswift_self` field behind a dispatch trait: a `SelfRef` made from `self`
+            let v = self.class_self_value(sp)?;
+            let r = self.rb.addr_of(false, v, sp);
+            return Some(self.rb.call_global(&["tswift_rt", "SelfRef", "of"], thin_vec![r], sp));
+        }
         Some(self.rb.field(recv, "__tswift_self", sp, sp))
     }
 
@@ -268,12 +286,12 @@ impl<'a> Lcx<'a> {
         }
         if let Some((base, name)) = self.as_member(e)
             && self.subst_for(&name).is_none()
-            && let Some((_, prop)) = self.class_prop_of(&base, &name.name)
+            && let Some((class, prop)) = self.class_prop_of(&base, &name.name)
             && matches!(prop.kind, PropKind::Let | PropKind::UnownedLet)
         {
             let b = self.class_recv(&base);
             let nsp = self.sp(name.span);
-            let f = self.rb.field(b, &name.name, nsp, sp);
+            let f = self.class_field(b, &class, &name.name, nsp, sp);
             return if prop.kind == PropKind::UnownedLet { self.rb.method(f, "get", nsp, ThinVec::new(), sp) } else { f };
         }
         self.expr(e)
@@ -313,7 +331,7 @@ impl<'a> Lcx<'a> {
         // `obj.items.count`: a projection through the runtime runs no user code, so it can
         // read in place instead of copying the property
         let b = self.class_recv(base);
-        let f = self.rb.field(b, &prop.name, nsp, sp);
+        let f = self.class_field(b, class, &prop.name, nsp, sp);
         match prop.kind {
             PropKind::Let => {
                 let r = self.rb.addr_of(false, f, sp);
@@ -373,7 +391,7 @@ impl<'a> Lcx<'a> {
         let body = inner(self);
         self.class_subst.pop();
         let recv = self.class_recv(base);
-        let f = self.rb.field(recv, &prop.name, nsp, sp);
+        let f = self.class_field(recv, class, &prop.name, nsp, sp);
         let label = self.rb.str_lit(&Self::prop_label(class, &prop.name), nsp);
         let param = self.rb.param(self.rb.pat_ident(&p, false, sp), self.rb.ty_infer(sp), sp);
         let clo = self.rb.closure(thin_vec![param], None, body, false, sp);
@@ -469,7 +487,7 @@ impl<'a> Lcx<'a> {
             PropKind::Weak if direct && op == AssignOp::Assign => {
                 let v = self.weak_store_value(rhs, root.prop.ty.as_ref(), sp);
                 let recv = self.class_recv(&root.base);
-                let f = self.rb.field(recv, &root.prop.name, nsp, sp);
+                let f = self.class_field(recv, &root.class, &root.prop.name, nsp, sp);
                 return Some(self.rb.method(f, "set", nsp, thin_vec![label, v], sp));
             }
             PropKind::UnownedVar if direct && op == AssignOp::Assign => {
@@ -477,7 +495,7 @@ impl<'a> Lcx<'a> {
                 let r = self.rb.addr_of(false, v, sp);
                 let u = self.rb.call_global(&["tswift_rt", "Unowned", "from"], thin_vec![r], sp);
                 let recv = self.class_recv(&root.base);
-                let f = self.rb.field(recv, &root.prop.name, nsp, sp);
+                let f = self.class_field(recv, &root.class, &root.prop.name, nsp, sp);
                 return Some(self.rb.method(f, "set", nsp, thin_vec![label, u], sp));
             }
             PropKind::Weak | PropKind::UnownedVar => {
@@ -490,7 +508,7 @@ impl<'a> Lcx<'a> {
         if direct && op == AssignOp::Assign {
             let v = self.expr_expect(rhs, Some(&lt.clone().unwrap_or_else(super::tyenv::infer_ty)));
             let recv = self.class_recv(&root.base);
-            let f = self.rb.field(recv, &root.prop.name, nsp, sp);
+            let f = self.class_field(recv, &root.class, &root.prop.name, nsp, sp);
             return Some(self.rb.method(f, "set", nsp, thin_vec![label, v], sp));
         }
         // `obj.p op= v`, `obj.p.x = v`, `obj.p[i] = v`: evaluate the operands, then one
@@ -756,6 +774,9 @@ impl<'a> Lcx<'a> {
     /// A class reference flowing into a class existential (`let s: any Shape = Circle()`,
     /// an element of `[any Shape]`, an argument): `(v) as Rc<dyn P>`, Rust's unsizing coercion.
     pub fn class_upcast(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if let Some(v) = self.hier_upcast(e, expected, sp) {
+            return Some(v);
+        }
         if matches!(self.norm_ty(expected).kind, TypeKind::Optional(_)) || !self.is_class_existential(expected) {
             return None;
         }
@@ -777,6 +798,13 @@ impl<'a> Lcx<'a> {
     /// class reference `x`. `None` for any other cast.
     pub fn class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
         let target = self.class_of_type(ty)?;
+        if self.is_dispatch_class(&target) {
+            self.err(
+                ty.span,
+                format!("a cast to '{target}', a class with subclasses, is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)"),
+            );
+            return Some(self.rb.err_expr(sp));
+        }
         let it = self.type_of(inner);
         if it.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_))) {
             return None;
@@ -808,6 +836,12 @@ impl<'a> Lcx<'a> {
     pub fn class_ty(&mut self, t: &Type) -> Option<Box<r::Ty>> {
         let sp = self.sp(t.span);
         match &t.kind {
+            // a class with subclasses: `Rc<dyn C__Class>` (a `C` or any subclass of it)
+            TypeKind::Path(segs)
+                if segs.len() == 1 && self.is_dispatch_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) =>
+            {
+                Some(self.dispatch_ty(&segs[0].name.name, sp))
+            }
             TypeKind::Path(segs) if segs.len() == 1 && self.is_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) => {
                 let p = self.type_path(segs, sp);
                 let st = self.rb.ty_path(p);
@@ -1006,17 +1040,6 @@ impl<'a> Lcx<'a> {
         if let Some(msp) = it.mods.subclassing_mod("open") {
             self.err(msp, "`open` is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)");
         }
-        // a subclass (the hierarchy is checked by `inherit::check`); the inheritance lowering is
-        // not implemented yet
-        if self.ix.hierarchy.superclass.contains_key(&name.name) {
-            let sup = &self.ix.hierarchy.superclass[&name.name];
-            let at = s.inherits.iter().find(|t| type_head_name(t).as_deref() == Some(sup.as_str())).map_or(name.span, |t| t.span);
-            self.err_with_note(
-                at,
-                format!("class inheritance is not supported in tswift; `{sup}` is a class. Use a protocol (with an extension for shared behavior) and composition."),
-                "see `docs/book/reference/classes.md`",
-            );
-        }
         for m in &all_members {
             if let Some(msp) = m.mods.subclassing_mod("open") {
                 self.err(msp, "`open` is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)");
@@ -1033,6 +1056,14 @@ impl<'a> Lcx<'a> {
                 }
                 _ => {}
             }
+        }
+
+        // a class with a superclass or subclasses (`hier.rs`)
+        if self.in_hierarchy(&name.name) {
+            let out = self.hier_class_item(it, s, &all_members, &conformances, !conditional.is_empty());
+            self.generic_names.pop();
+            self.self_types.pop();
+            return out;
         }
 
         // generics: `C<T: Clone + 'static>` (a class object is `'static`)
@@ -1314,7 +1345,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// The field type of a stored property.
-    fn prop_storage_ty(&mut self, p: &ClassProp) -> Box<r::Ty> {
+    pub(super) fn prop_storage_ty(&mut self, p: &ClassProp) -> Box<r::Ty> {
         let psp = self.sp(p.span);
         let Some(t) = p.ty.clone() else {
             self.err_with_note(p.span, format!("cannot infer the type of stored property `{}` from its initializer", p.name), format!("add a type annotation: `var {}: <Type> = …`", p.name));
@@ -1358,7 +1389,8 @@ impl<'a> Lcx<'a> {
         let deref_names = self.lower_params(&init.params, &mut params);
         let throws = init.effects.throws.is_some();
         let self_ty = self.rb.ty_name("Self", sp);
-        let rc = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self_ty], sp);
+        // a class with subclasses constructs a `Rc<dyn C__Class>` (`hier.rs`)
+        let rc = if self.is_dispatch_class(&cname) { self.dispatch_ty(&cname, sp) } else { self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self_ty], sp) };
         let ret = if init.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![rc], sp) } else { rc };
         let ret = if throws { self.result_ty(ret, &init.effects, sp) } else { ret };
         let body = init.body.as_ref()?;
@@ -1454,7 +1486,7 @@ impl<'a> Lcx<'a> {
 
     /// After `self.p = param` in phase 1 (a non-`Copy` parameter, now moved into the
     /// property's local), reads of `param` read the property instead.
-    fn note_moved_param(&mut self, s: &Stmt) {
+    pub(super) fn note_moved_param(&mut self, s: &Stmt) {
         let StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, l, rhs), .. }) = &s.kind else { return };
         let ExprKind::Ident(param, g) = &rhs.kind else { return };
         if !g.is_empty() || !self.fns.last().is_some_and(|f| f.vars.contains_key(&param.name) && f.locals.contains(&param.name)) {
@@ -1472,7 +1504,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// `__self_obj`, wrapped in `Some` / `Ok` as the init's signature requires.
-    fn class_init_value(&mut self, sp: rustc_span::Span) -> PExpr {
+    pub(super) fn class_init_value(&mut self, sp: rustc_span::Span) -> PExpr {
         let (failable, throws) = self.fns.last().and_then(|f| f.class_init).unwrap_or_default();
         let mut e = self.rb.expr_ident("__self_obj", sp);
         if failable {
@@ -1490,6 +1522,10 @@ impl<'a> Lcx<'a> {
         let (failable, throws) = f.class_init?;
         if f.init.is_some() {
             // phase 1: `return` without a value ends the init once every property is set
+            if v.is_none() && self.self_types.last().is_some_and(|c| self.in_hierarchy(c)) {
+                self.err(self.tsp(sp), "'super.init' isn't called on all paths before returning from initializer");
+                return Some((self.rb.err_expr(sp), true));
+            }
             if v.is_none() {
                 let alloc = self.class_alloc_expr(sp);
                 let mut e = alloc;
@@ -1548,7 +1584,7 @@ impl<'a> Lcx<'a> {
 
     /// Where phase 1 ends: before the first statement, after every stored property without a
     /// default has been assigned, that is not a plain `self.p = value` (with no `self` in it).
-    fn alloc_point(&self, stmts: &[Stmt], info: &crate::index::ClassInfo) -> usize {
+    pub(super) fn alloc_point(&self, stmts: &[Stmt], info: &crate::index::ClassInfo) -> usize {
         let required: HashSet<&str> = info
             .props
             .iter()
@@ -1622,7 +1658,7 @@ impl<'a> Lcx<'a> {
 }
 
 /// `self.init(…)` (or `try self.init(…)`) as a statement: the call with `Self` as the callee.
-fn delegating_init(s: &Stmt) -> Option<(Expr, tswift_syntax::Span)> {
+pub(super) fn delegating_init(s: &Stmt) -> Option<(Expr, tswift_syntax::Span)> {
     let StmtKind::Expr(e) = &s.kind else { return None };
     let rewrite = |e: &Expr| -> Option<Expr> {
         match &e.kind {

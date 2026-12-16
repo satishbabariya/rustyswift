@@ -1,0 +1,14 @@
+Node phase 2 sees root
+Node phase 2 sees node
+Node phase 2 sees leaf(b)
+root0/node1/leaf(b)2
+false true
+true false
+6
+1
+[0, 1, 2]
+deinit node 0
+deinit node 1
+deinit leaf b
+deinit node 2
+done

@@ -1,4 +1,4 @@
-// error: `super` is not supported in tswift yet
+// error: 'super' members cannot be referenced in a root class
 final class Shape {
     var size = 1
     init() {}

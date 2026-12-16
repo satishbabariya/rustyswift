@@ -828,6 +828,7 @@ impl Resolver<'_> {
             | ExprKind::Bool(_)
             | ExprKind::Nil
             | ExprKind::SelfValue
+            | ExprKind::Super
             | ExprKind::SelfType
             | ExprKind::Dollar(..)
             | ExprKind::Discard

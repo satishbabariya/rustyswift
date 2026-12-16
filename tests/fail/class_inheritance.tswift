@@ -1,5 +1,5 @@
-// error: class inheritance is not supported in tswift
-// error: Use a protocol
+// error: class 'Dog' has no initializers; inheriting the initializers of 'Animal' is not supported in tswift yet
+// error: add a designated `init` that calls `super.init(…)`
 class Animal {
     let name: String
     init(name: String) { self.name = name }

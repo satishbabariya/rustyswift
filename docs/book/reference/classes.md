@@ -3,9 +3,9 @@
 A class is a reference type. Several references can point to the same object, a change made
 through one of them is seen through all of them, and the object is freed (its `deinit` runs)
 when the last strong reference goes away. tswift classes follow Swift's model, with three
-differences that come from the Rust core: there is no inheritance, a reference held in a
-variable *moves* like any other non-`Copyable` value (`copy` makes a second reference), and a
-class object cannot cross threads.
+differences that come from the Rust core: a reference held in a variable *moves* like any other
+non-`Copyable` value (`copy` makes a second reference), a class object cannot cross threads, and
+class inheritance is still being completed (see [Inheritance](#inheritance)).
 
 The design, with the reasons for each decision, is in
 [docs/design/classes.md](../../design/classes.md).
@@ -420,10 +420,73 @@ Simultaneous accesses to Counter.value
 
 Accesses to *different* properties of one object never conflict.
 
-## No inheritance
+## Inheritance
 
-tswift classes cannot be subclassed: a superclass, `override`, `super`, `required` and `open`
-are errors. Share behavior with a protocol (and a protocol extension) and composition instead.
+Swift's guidance applies: share behavior with protocols (and protocol extensions) and
+composition first. When a design does call for a class hierarchy, or when you port Swift code
+that has one, tswift supports single inheritance: a superclass, `override`, `super`, upcasts and
+dynamic dispatch, with Swift's rules.
+
+```swift
+class Animal {
+    let name: String
+    var legs = 4
+    init(name: String) {
+        self.name = name
+    }
+    func speak() -> String { "..." }
+    func intro() -> String { "\(name) says \(speak())" }
+}
+
+class Dog: Animal {
+    var tricks = 0
+    override init(name: String) {
+        tricks = 1
+        super.init(name: name)
+    }
+    override func speak() -> String { "woof (\(tricks) tricks)" }
+}
+
+final class Puppy: Dog {
+    override func speak() -> String { "yip, then " + super.speak() }
+    init() {
+        super.init(name: "bit")
+        legs = 4
+    }
+}
+
+let pets: [Animal] = [Animal(name: "generic"), Dog(name: "rex"), Puppy()]
+for p in pets {
+    print(p.intro())
+}
+```
+
+```output
+generic says ...
+rex says woof (1 tricks)
+bit says yip, then woof (1 tricks)
+```
+
+- A method call dispatches to the override of the object's class, also from the superclass's
+  own methods (`intro` calls `speak`) and from its `init` after `super.init`.
+- A designated `init` sets the class's own stored properties, then calls `super.init(…)`; after
+  that it can use `self` and the inherited properties (Swift's two-phase initialization).
+- A subclass value converts to its superclass type where one is expected: an annotated `let`, an
+  argument, an element of `[Animal]`. Without an annotation, `[Dog(…), Cat(…)]` is an
+  `[Animal]` (the nearest common superclass).
+- `x as? Puppy`, `as!` and `is` cast to a class without subclasses.
+
+Class inheritance is being completed in steps
+([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one
+saying so:
+- inheriting initializers (a subclass without an `init`), an implicit `super.init()`, and
+  `required` initializers checked across subclasses;
+- protocol conformances, subscripts and property observers in a hierarchy, and overriding a
+  stored property;
+- casts to a class that has subclasses (`x as? Animal`);
+- generic classes in a hierarchy;
+- members of a hierarchy that are generic, `async`, take a closure or return a closure;
+- `open` (subclassing across modules).
 
 ```swift,fail
 class Animal {
@@ -435,8 +498,7 @@ final class Dog: Animal {
 ```
 
 ```error
-class inheritance is not supported in tswift; `Animal` is a class
-Use a protocol
+class 'Dog' has no initializers; inheriting the initializers of 'Animal' is not supported in tswift yet
 ```
 
 ## How classes map to Rust
@@ -458,7 +520,7 @@ body, so a method can call other methods on the same object.
 
 ## How this differs from Swift
 
-- No inheritance: every class is `final`.
+- Inheritance is partly supported; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
 - A class cannot declare `mutating` methods, operators, or property observers yet. It can declare

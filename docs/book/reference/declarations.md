@@ -768,9 +768,8 @@ print(ledger)
 - `public`, `internal` (the default), `fileprivate` and `private` control what other files and
   other modules see; see [Modules, access control and packages](modules.md#access-control).
   `private(set)` is accepted and ignored.
-- `final`, `convenience`, `weak` and `unowned` are for classes; see [Classes](classes.md).
-  `lazy` is not supported, and `open`, `override` and `required` are errors (classes cannot be
-  subclassed).
+- `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
+  [Classes](classes.md). `lazy` is not supported, and `open` is not supported yet.
 - `import` brings a Rust crate's names into scope (`import serde`, `import serde_json.to_string`);
   see [Rust interop](rust-interop.md#using-rust-crates). An `import` of anything that is not a
   crate passed to the compiler, such as `import Foundation`, is accepted and ignored.
@@ -788,5 +787,5 @@ struct Cache {
 ## Classes
 
 `class` declares a reference type with stored properties, initializers (designated,
-`convenience`, failable), methods and `deinit`. There is no inheritance. See
+`convenience`, failable), methods and `deinit`, and a superclass (`class Dog: Animal`). See
 [Classes](classes.md).

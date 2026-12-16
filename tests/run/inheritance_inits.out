@@ -1,0 +1,12 @@
+square: rect with area 4.0
+4.0
+true
+rect with area 3.0
+true
+3 ["base 3", "child 3", "closure"] 3
+["base 3", "child 3", "closure", "via base"]
+inheritance_inits.Child
+error: negative
+4.0
+true
+11.0

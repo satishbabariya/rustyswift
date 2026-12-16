@@ -734,6 +734,13 @@ fn print_ty(t: &Ty) -> String {
         Ty::Tuple(v) => format!("({})", print_list(v)),
         Ty::Paren(t) => format!("({})", print_ty(t)),
         Ty::Slice(t) => format!("[{}]", print_ty(t)),
+        // `dyn Animal__Class`: the class type `Animal` (a class with subclasses)
+        Ty::Dyn(b) if let [Ty::Path { segs, args }] = b.iter().filter(|t| !is_marker_bound(t)).collect::<Vec<_>>().as_slice()
+            && args.is_empty()
+            && segs.last().is_some_and(|l| l.len() > 7 && l.ends_with("__Class")) =>
+        {
+            demangle(segs.last().expect("seg"))
+        }
         Ty::Dyn(b) => print_bounds(b, "any"),
         Ty::Impl(b) => print_bounds(b, "some"),
         Ty::Func { params, ret } => {
@@ -827,6 +834,27 @@ pub fn demangle(id: &str) -> String {
     if id.contains("__nested__") || crate::local_types::is_local(id) {
         return crate::nested::qualified_name(id);
     }
+    // a class hierarchy (`lower/hier.rs`): `Animal__Class` and `Animal__Fields` are `Animal`,
+    // the body `__Animal__speak` is `Animal.speak`, the part function `__part_init__x` is `init(x:)`
+    for suffix in ["__Class", "__Fields"] {
+        if let Some(c) = id.strip_suffix(suffix)
+            && c.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            return demangle(c);
+        }
+    }
+    if let Some(rest) = id.strip_prefix("__part_")
+        && rest.starts_with("init")
+    {
+        return demangle(rest);
+    }
+    if let Some(rest) = id.strip_prefix("__")
+        && rest.starts_with(|c: char| c.is_ascii_uppercase())
+        && let Some((class, member)) = rest.split_once("__")
+        && !member.is_empty()
+    {
+        return format!("{}.{}", demangle(class), demangle(member));
+    }
     if let Some(n) = id.strip_prefix("__dollar")
         && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())
@@ -882,6 +910,17 @@ mod tests {
     #[track_caller]
     fn code(from: &str, to: &str) {
         assert_eq!(rewrite_code(from), to, "rewriting `{from}`");
+    }
+
+    #[test]
+    fn hierarchies() {
+        code("Rc<dyn Animal__Class>", "Animal");
+        code("::std::rc::Rc<dyn Dog__Class>", "Dog");
+        code("Vec<Rc<dyn Animal__Class>>", "[Animal]");
+        code("&dyn Animal__Class", "borrowing Animal");
+        code("Animal__Fields", "Animal");
+        assert_eq!(demangle("__Animal__speak"), "Animal.speak");
+        assert_eq!(demangle("__part_init__name"), "init(name:)");
     }
 
     #[test]

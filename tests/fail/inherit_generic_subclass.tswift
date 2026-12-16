@@ -1,0 +1,23 @@
+// error: generic classes in a class hierarchy are not supported in tswift yet
+// not-error: __Class
+// not-error: E0
+class Box<T> {
+    let value: T
+    init(value: T) { self.value = value }
+}
+
+class IntBox: Box<Int> {
+    init() { super.init(value: 1) }
+}
+
+class Base {
+    init() {}
+}
+
+class Wrapper<T>: Base {
+    let value: T
+    init(value: T) {
+        self.value = value
+        super.init()
+    }
+}

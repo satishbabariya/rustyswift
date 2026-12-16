@@ -1,8 +1,9 @@
 # Proposal: class inheritance
 
-**Status:** proposal, for review. Nothing here is implemented. It would replace section 14 of
-[classes.md](../classes.md) ("Inheritance: not in v1") and the "Classes cannot be subclassed"
-entry in [differences-from-swift.md](../../book/differences-from-swift.md).
+**Status:** approved (#346). Steps 1 and 2 are implemented; see
+[step 1](../decisions/346-inheritance-step1.md) and [step 2](../decisions/346-inheritance-step2.md),
+which also lists where the implementation differs from the text below. Step 8 replaces section 14
+of [classes.md](../classes.md) ("Inheritance: not in v1").
 
 **Prototype:** the representation, the dispatch, the two-phase `init` across levels, the casts
 and the `deinit` chain below were hand-lowered for an `Animal`/`Dog` hierarchy. The program

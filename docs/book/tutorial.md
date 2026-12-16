@@ -376,7 +376,9 @@ square: 9.0
 tswift is a research prototype. Some Swift features are missing, and some never will be the same.
 The ones you are most likely to hit:
 
-- **Classes** have no inheritance; use protocols and composition. See [Classes](reference/classes.md).
+- **Class inheritance** is partly supported: superclasses, `override` and `super` work, while
+  inherited initializers, conformances in a hierarchy and generic hierarchies are still errors.
+  See [Classes](reference/classes.md#inheritance).
 
 [Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.
 

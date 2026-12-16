@@ -416,6 +416,11 @@ impl<'a> Lcx<'a> {
                     let b = self.bounds(ps);
                     self.rb.ty_dyn(b, psp)
                 }
+                // `borrowing Animal` (a class with subclasses) is `&dyn Animal__Class` (`hier.rs`)
+                (_, ParamMode::Borrowing) if let Some(c) = self.class_of_type(&p.ty).filter(|c| self.is_dispatch_class(c)) => {
+                    let b = self.rb.trait_bound(self.rb.path(&[&format!("{c}__Class")], psp), false);
+                    self.rb.ty_dyn(thin_vec![b], psp)
+                }
                 _ => self.ty(&p.ty, TyPos::Param),
             };
             // `@escaping`: the closure may be stored (`ts_shared_fn`), so it owns its captures

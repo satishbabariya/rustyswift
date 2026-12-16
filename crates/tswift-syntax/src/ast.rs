@@ -545,6 +545,8 @@ pub enum ExprKind {
     /// identifier reference, possibly with explicit generic args `Array<Int>`
     Ident(Ident, Vec<Type>),
     SelfValue,
+    /// `super` (only as the base of a member access or subscript: `super.m()`, `super.init(…)`)
+    Super,
     /// `Self` in expression position (`Self(x: 1)`, `Self.make()`)
     SelfType,
     /// `$0`, `$1`

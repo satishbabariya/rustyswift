@@ -1,0 +1,15 @@
+generic says ...
+rex says woof x2 (super: ...)
+rex fetched
+bit says yip (1) / woof x2 (super: ...)
+bit fetched
+1
+generic (4 legs) ...
+rex (4 legs) woof x2 (super: ...)
+bit (4 legs) yip (1) / woof x2 (super: ...)
+bird tweety (2 legs) ...
+bit says yip (1) / woof x2 (super: ...)
+rex
+bit
+rex (3 legs)
+["rex fetched", "bit fetched"]
