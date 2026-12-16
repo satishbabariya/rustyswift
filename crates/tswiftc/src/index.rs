@@ -200,6 +200,8 @@ pub struct Index {
     pub alias_targets: HashMap<String, Type>,
     /// generic `typealias A<T, U> = …` → (`[T, U]`, target)
     pub generic_aliases: HashMap<String, (Vec<String>, Type)>,
+    /// generic enum name → its generic parameters (`enum E<T>` → `[T]`)
+    pub enum_generics: HashMap<String, Vec<String>>,
     /// type name → its `subscript` declarations
     pub subscripts: HashMap<String, Vec<SubscriptInfo>>,
     /// type name → properties assigned through `ts_set_<name>` (computed setters, observed stored properties)
@@ -485,6 +487,9 @@ impl Index {
                     };
                     self.cases_by_name.entry(c.name.name.clone()).or_default().push(name.clone());
                     cases.push((c.name.name.clone(), info));
+                }
+                if !generics.is_empty() {
+                    self.enum_generics.insert(name.clone(), generics.clone());
                 }
                 self.enums.insert(name.clone(), cases);
                 // `enum E: Int` (a raw-value type): the synthesized failable `init(rawValue:)`

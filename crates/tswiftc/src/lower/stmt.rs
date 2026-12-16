@@ -593,11 +593,16 @@ impl<'a> Lcx<'a> {
         // a body that always leaves (`return`/`throw` last) never reaches `Ok`: its `Ok` type is
         // `Infallible`, so the whole `do` diverges when every catch clause does too (#64)
         let diverges = matches!(body.stmts.last().map(|s| &s.kind), Some(StmtKind::Return(_) | StmtKind::Throw(_)));
+        // a body that completes leaves the whole `do` at once (`break 'done`), skipping the catch
+        // clauses: the inner block only ever yields an error, so a variable the body initializes
+        // (`let x: T; do { x = try f() } catch { return }`) is initialized after the `do` (#255)
+        let done = label.clone().unwrap_or_else(|| self.gensym("done").trim_start_matches('_').to_string());
         if !diverges {
-            let unit = self.rb.unit(bsp.shrink_to_hi());
-            let okv = self.ok(unit);
-            stmts.push(self.rb.tail(okv));
+            let brk = self.rb.break_(Some(&done), None, bsp.shrink_to_hi());
+            stmts.push(self.rb.semi(brk));
         }
+        let diverges = true;
+        let label = Some(done);
         let inner = self.rb.block_expr(self.rb.block(stmts, bsp), Some(&dl));
         let r_name = self.gensym("r");
         let ok_ty = if diverges { self.rb.ty_path(self.rb.global_path(&["std", "convert", "Infallible"], sp)) } else { self.rb.ty_tuple(ThinVec::new(), sp) };
@@ -933,7 +938,13 @@ impl<'a> Lcx<'a> {
                 // `(&::tswift_rt::Catch::<_, E>::new(err)).ts_catch()`
                 let mut catch_seg = r::PathSegment::from_ident(self.rb.ident("Catch", sp));
                 let infer = self.rb.ty_infer(sp);
-                let et = self.rb.ty_path(self.rb.path(&[&ety], sp));
+                // a generic error enum's arguments come from the error being matched (#260)
+                let mut et_path = self.rb.path(&[&ety], sp);
+                if let Some(ps) = self.ix.enum_generics.get(&ety) {
+                    let args = ps.iter().map(|_| r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(sp)))).collect();
+                    et_path.segments[0].args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args })));
+                }
+                let et = self.rb.ty_path(et_path);
                 catch_seg.args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
                     span: sp,
                     args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(infer)), r::AngleBracketedArg::Arg(r::GenericArg::Type(et))],

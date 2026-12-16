@@ -36,6 +36,34 @@ do {
 404
 ```
 
+A generic error type is an error for every type argument that can be printed (every type that
+conforms to `Debug`, which every tswift value type and class does). With typed throws, a `catch`
+clause names its cases without the type arguments:
+
+```swift
+enum GraphError<Node>: Error {
+    case missing(Node)
+    case cycle([Node])
+}
+
+func find(_ n: Int) throws(GraphError<Int>) -> Int {
+    if n < 0 { throw GraphError.cycle([n, -n]) }
+    throw GraphError.missing(n)
+}
+
+do {
+    _ = try find(7)
+} catch GraphError.missing(let n) {
+    print("missing", n)
+} catch GraphError.cycle(let path) {
+    print("cycle", path)
+}
+```
+
+```output
+missing 7
+```
+
 ## Throwing functions
 
 There are two kinds of throwing function:
