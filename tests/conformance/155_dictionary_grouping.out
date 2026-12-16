@@ -1,0 +1,12 @@
+a ["apple", "avocado", "apricot"]
+b ["banana", "blueberry", "beet"]
+c ["cherry"]
+4 ["beet"]
+5 ["apple"]
+6 ["banana", "cherry"]
+7 ["apricot", "avocado"]
+9 ["blueberry"]
+["a=3", "b=2", "c=1"]
+["a:3", "b:2", "c:11", "d:1"]
+[1, 2, 3, 11]
+["a", "b", "c"] 300 1100

@@ -1,0 +1,7 @@
+1 + 2 * 3 -> 7
+(1 + 2) * 3 -> 9
+-4 + 10 / 3 -> -1
+2 * (3 + 4) - -1 -> 15
+12 / (2 + ) -> error unexpected(")")
+(5 -> error unexpected("missing )")
+7 % 2 -> trailing input

@@ -1,0 +1,7 @@
+3 4 + 2 * = 14
+5 1 2 + 4 * + 3 - = 14
+1 + error: underflow
+4 0 / error: divideByZero
+2 x error: badToken("x")
+1 2 3 error: leftover(3)
+-7 2 / = -3

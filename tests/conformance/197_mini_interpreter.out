@@ -1,0 +1,5 @@
+line 8: unknown variable w
+line 9: cannot parse
+line 10: cannot parse
+y = 40; y = 50; z = 0; r = 92
+errors: 3, vars: r,x,y,z

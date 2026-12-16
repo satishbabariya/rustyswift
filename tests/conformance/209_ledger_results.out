@@ -1,0 +1,10 @@
+#1 ok, ann now 500
+#2 ok, bob now 120
+#3 ok, ann now 300
+#7 ok, bob now 0
+#8 ok, ann now 250
+#4 short by 80; #5 non-positive; #6 self transfer
+ann 250
+bob 0
+cat 50
+300

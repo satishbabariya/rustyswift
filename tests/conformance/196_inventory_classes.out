@@ -1,0 +1,12 @@
+north sold 4 apple
+south sold 5 apple
+north could not sell 2 apple
+south sold 3 pear
+east could not sell 1 pear
+east sold 1 pear
+true false
+apple: 1
+pear: 0
++10 apple, +3 pear, -4 apple, -5 apple, !2 apple, -3 pear
+!1 pear, +2 pear, -1 pear
+13

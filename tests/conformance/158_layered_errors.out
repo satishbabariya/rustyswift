@@ -1,0 +1,16 @@
+handle 21
+done 21
+ok 42
+handle abc
+done abc
+bad input: abc
+handle 500
+done 500
+rejected: 500
+handle 5
+done 5
+handle x
+done x
+handle 0
+done 0
+[Optional(10), nil, nil]
