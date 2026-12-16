@@ -1,0 +1,344 @@
+# Sequence algorithms, Result and synthesized conformances (batch 2).
+
+=== Sequence | zip of unequal lengths
+for (a, b) in zip([1, 2, 3], ["x", "y"]) {
+    print(a, b)
+}
+---
+1 x
+2 y
+
+=== Sequence | zip with a range
+print(zip(1..., ["a", "b"]).map { "\($0)\($1)" })
+---
+["1a", "2b"]
+
+=== Sequence | enumerated with offset and element
+for (offset, element) in ["a", "b"].enumerated() {
+    print(offset, element)
+}
+---
+0 a
+1 b
+
+=== Sequence | enumerated().map
+print(["a", "b"].enumerated().map { "\($0.offset):\($0.element)" })
+---
+["0:a", "1:b"]
+
+=== Sequence | lazy filter map prefix
+let r = (1...).lazy.filter { $0 % 3 == 0 }.map { $0 * 2 }.prefix(3)
+print(Array(r))
+---
+[6, 12, 18]
+
+=== Sequence | lazy compactMap
+let r = ["1", "x", "3"].lazy.compactMap { Int($0) }
+print(Array(r))
+---
+[1, 3]
+
+=== Sequence | stride(from:to:by:)
+print(Array(stride(from: 0, to: 10, by: 3)))
+---
+[0, 3, 6, 9]
+
+=== Sequence | stride(from:through:by:) backward
+print(Array(stride(from: 5, through: 1, by: -2)))
+---
+[5, 3, 1]
+
+=== Sequence | stride over Double
+for x in stride(from: 0.0, to: 1.0, by: 0.25) {
+    print(x)
+}
+---
+0.0
+0.25
+0.5
+0.75
+
+=== Sequence | joined() of arrays
+print([[1, 2], [3], []].joined().map { $0 })
+---
+[1, 2, 3]
+
+=== Sequence | joined(separator:) of arrays
+print(Array([[1], [2, 3]].joined(separator: [0])))
+---
+[1, 0, 2, 3]
+
+=== Sequence | flatMap over nested arrays
+print([[1, 2], [3]].flatMap { $0 })
+---
+[1, 2, 3]
+
+=== Sequence | reduce with a closure
+print([1, 2, 3, 4].reduce(1) { $0 * $1 })
+---
+24
+
+=== Sequence | reduce(into:) building an array
+print([1, 2, 3].reduce(into: [Int]()) { $0.insert($1, at: 0) })
+---
+[3, 2, 1]
+
+=== Sequence | min() and max() of strings
+print(["b", "a", "c"].min()!, ["b", "a", "c"].max()!)
+---
+a c
+
+=== Sequence | sorted(by:) descending
+print([3, 1, 2].sorted(by: >))
+---
+[3, 2, 1]
+
+=== Sequence | sorted by a key path closure
+struct P { var name: String; var age: Int }
+let ps = [P(name: "a", age: 30), P(name: "b", age: 20)]
+print(ps.sorted { $0.age < $1.age }.map { $0.name })
+---
+["b", "a"]
+
+=== Sequence | first(where:) and contains(where:)
+let xs = [1, 4, 9]
+print(xs.first(where: { $0 > 3 })!, xs.contains(where: { $0 > 10 }))
+---
+4 false
+
+=== Sequence | allSatisfy on empty
+print([Int]().allSatisfy { $0 > 0 })
+---
+true
+
+=== Sequence | count(where:)
+print([1, 2, 3, 4].count(where: { $0 % 2 == 0 }))
+---
+2
+
+=== Sequence | dropFirst and prefix(while:)
+print(Array([1, 2, 3, 4].dropFirst(2)), [1, 2, 5, 1].prefix(while: { $0 < 3 }))
+---
+[3, 4] [1, 2]
+
+=== Sequence | reversed().map
+print([1, 2, 3].reversed().map { $0 * 10 })
+---
+[30, 20, 10]
+
+=== Sequence | for-in over reversed range
+for i in (0..<3).reversed() {
+    print(i)
+}
+---
+2
+1
+0
+
+=== Sequence | map over a range
+print((1...4).map { $0 * $0 })
+---
+[1, 4, 9, 16]
+
+=== Sequence | filter over a range then reduce
+print((1...10).filter { $0 % 2 == 0 }.reduce(0, +))
+---
+30
+
+=== Sequence | Array(repeating:count:) nested
+var grid = Array(repeating: Array(repeating: 0, count: 2), count: 2)
+grid[1][0] = 5
+print(grid)
+---
+[[0, 0], [5, 0]]
+
+=== Sequence | sum of an array of Doubles
+print([0.5, 1.5, 2.0].reduce(0, +))
+---
+4.0
+
+=== Sequence | elementsEqual with a range
+print([1, 2, 3].elementsEqual(1...3))
+---
+true
+
+=== Sequence | chunks of an array by slicing
+let xs = [1, 2, 3, 4, 5]
+let chunks = stride(from: 0, to: xs.count, by: 2).map { Array(xs[$0..<min($0 + 2, xs.count)]) }
+print(chunks)
+---
+[[1, 2], [3, 4], [5]]
+
+=== Sequence | Set of a mapped array
+print(Set(["a", "bb", "cc"].map { $0.count }).sorted())
+---
+[1, 2]
+
+=== Result | map and get
+let r: Result<Int, Error> = .success(2)
+print(try! r.map { $0 * 3 }.get())
+---
+6
+
+=== Result | switch over failure
+enum E: Error { case bad }
+let r: Result<Int, E> = .failure(.bad)
+switch r {
+case .success(let v): print(v)
+case .failure(let e): print("failed", e)
+}
+---
+failed bad
+
+=== Result | mapError
+enum A: Error { case a }
+enum B: Error { case b }
+let r: Result<Int, A> = .failure(.a)
+let s = r.mapError { _ in B.b }
+if case .failure(let e) = s { print(e) }
+---
+b
+
+=== Synthesized conformances | Equatable struct
+struct P: Equatable { var x: Int; var y: Int }
+print(P(x: 1, y: 2) == P(x: 1, y: 2), P(x: 1, y: 2) != P(x: 2, y: 2))
+---
+true true
+
+=== Synthesized conformances | Hashable struct in a Set
+struct P: Hashable { var x: Int }
+let s: Set = [P(x: 1), P(x: 1), P(x: 2)]
+print(s.count)
+---
+2
+
+=== Synthesized conformances | Hashable struct as a Dictionary key
+struct K: Hashable { var a: String; var b: Int }
+var d: [K: Int] = [:]
+d[K(a: "x", b: 1)] = 5
+print(d[K(a: "x", b: 1)]!, d[K(a: "x", b: 2)] == nil)
+---
+5 true
+
+=== Synthesized conformances | Equatable enum with payloads
+enum T: Equatable { case num(Int), word(String), end }
+print(T.num(1) == .num(1), T.num(1) == .num(2), T.end == .end, T.word("a") == .end)
+---
+true false true false
+
+=== Synthesized conformances | Hashable enum in a Set
+enum C: Hashable { case red, green }
+let s: Set<C> = [.red, .red, .green]
+print(s.count, s.contains(.green))
+---
+2 true
+
+=== Synthesized conformances | Comparable enum orders by case
+enum Size: Comparable { case small, medium, large }
+print(Size.small < .large, [Size.large, .small, .medium].sorted())
+---
+true [main.Size.small, main.Size.medium, main.Size.large]
+
+=== Synthesized conformances | Comparable via custom operator
+struct V: Comparable {
+    var n: Int
+    static func < (a: V, b: V) -> Bool { a.n < b.n }
+}
+print([V(n: 3), V(n: 1)].sorted().map { $0.n }, V(n: 1) <= V(n: 1), V(n: 2) > V(n: 1))
+---
+[1, 3] true true
+
+=== Synthesized conformances | max() of Comparable structs
+struct V: Comparable {
+    var n: Int
+    static func < (a: V, b: V) -> Bool { a.n < b.n }
+}
+print([V(n: 3), V(n: 7), V(n: 1)].max()!.n)
+---
+7
+
+=== Synthesized conformances | CaseIterable allCases
+enum D: CaseIterable { case n, e, s, w }
+print(D.allCases.count, D.allCases.first!)
+---
+4 n
+
+=== Synthesized conformances | raw values
+enum Planet: Int { case mercury = 1, venus, earth }
+print(Planet.earth.rawValue, Planet(rawValue: 2)!, Planet(rawValue: 9) == nil)
+---
+3 venus true
+
+=== Synthesized conformances | String raw values default to case names
+enum Dir: String { case up, down = "DOWN" }
+print(Dir.up.rawValue, Dir.down.rawValue, Dir(rawValue: "DOWN")!)
+---
+up DOWN down
+
+=== Synthesized conformances | Equatable arrays of structs
+struct P: Equatable { var x: Int }
+print([P(x: 1)] == [P(x: 1)], [P(x: 1)].contains(P(x: 1)), [P(x: 2)].firstIndex(of: P(x: 2))!)
+---
+true true 0
+
+=== Synthesized conformances | Hashable with a custom hash(into:)
+struct Name: Hashable {
+    var first: String
+    var nick: String
+    static func == (a: Name, b: Name) -> Bool { a.first == b.first }
+    func hash(into hasher: inout Hasher) { hasher.combine(first) }
+}
+let s: Set = [Name(first: "a", nick: "x"), Name(first: "a", nick: "y")]
+print(s.count)
+---
+1
+
+=== Optional | map and flatMap
+let a: Int? = 4
+print(a.map { $0 * 2 }!, a.flatMap { $0 > 3 ? "big" : nil }!)
+---
+8 big
+
+=== Optional | nil coalescing chain
+let a: Int? = nil
+let b: Int? = nil
+print(a ?? b ?? 9)
+---
+9
+
+=== Optional | optional chaining on a method
+let s: String? = "abc"
+print(s?.uppercased() ?? "none", s?.count ?? 0)
+---
+ABC 3
+
+=== Optional | guard let in a function
+func f(_ x: Int?) -> Int {
+    guard let x else { return -1 }
+    return x * 2
+}
+print(f(3), f(nil))
+---
+6 -1
+
+=== Optional | compare with a value
+let a: Int? = 3
+print(a == 3, a != nil, a == nil)
+---
+true true false
+
+=== Sequence | map(Int.init) and map(Double.init)
+print([1.5, 2.7].map(Int.init), [1, 2].map(Double.init))
+---
+[1, 2] [1.0, 2.0]
+
+=== Synthesized conformances | Hasher combine and finalize are consistent
+var a = Hasher()
+a.combine(1)
+a.combine("x")
+var b = Hasher()
+b.combine(1)
+b.combine("x")
+print(a.finalize() == b.finalize())
+---
+true

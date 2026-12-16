@@ -639,6 +639,14 @@ impl<'a> Lcx<'a> {
         if user_op("<") {
             derives.retain(|d| *d != "PartialOrd");
         }
+        // a hand-written `func hash(into hasher: inout Hasher)` replaces the derived `Hash`
+        let user_hash = all_members.iter().any(|m| {
+            matches!(&m.kind, ItemKind::Func(f) if f.name.name == "hash" && !m.mods.is_static
+                && matches!(f.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "into")))
+        });
+        if user_hash {
+            derives.retain(|d| *d != "Hash");
+        }
 
         // generics for the type and its impls
         let g = self.generics(generics, vec![]);
@@ -875,6 +883,11 @@ impl<'a> Lcx<'a> {
         // `S: AsyncSequence` needs the runtime trait (`stream.rs`)
         let async_impls = self.async_conformance_impls(&conformances, &all_members, &g, &self_ty, sp);
         out.extend(async_impls);
+        if user_hash {
+            let src = "impl ::std::hash::Hash for __TsSelf { fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) { \
+                       ::tswift_rt::Hasher::ts_hash_with(state, |h| Self::hash__into(self, h)) } }";
+            out.extend(self.glue_impl(src, &g, &self_ty, |_, _| {}, sp));
+        }
         if display_from_description {
             out.push(self.display_impl(&g, &self_ty, true, sp));
         }

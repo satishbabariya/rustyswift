@@ -486,7 +486,7 @@ impl<'a> Lcx<'a> {
 impl<'a> Lcx<'a> {
     /// Parse a Rust `impl … for __TsSelf` and give it the type's generics and self type; `assoc`
     /// fills in each associated type (`type Element = …`) by name.
-    fn glue_impl(&mut self, src: &str, g: &r::Generics, self_ty: &r::Ty, mut assoc: impl FnMut(&str, &mut Box<r::Ty>), sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+    pub(super) fn glue_impl(&mut self, src: &str, g: &r::Generics, self_ty: &r::Ty, mut assoc: impl FnMut(&str, &mut Box<r::Ty>), sp: rustc_span::Span) -> Vec<Box<r::Item>> {
         let mut items = crate::tokens::parse_items(&self.sess.psess, src, sp);
         for item in items.iter_mut() {
             if let r::ItemKind::Impl(imp) = &mut item.kind {

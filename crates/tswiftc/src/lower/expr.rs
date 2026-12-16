@@ -1266,6 +1266,26 @@ impl<'a> Lcx<'a> {
                 let segs = vec![PathSegment { name: Ident { name: tname.clone(), span: base.span }, generic_args: ga }];
                 return self.enum_case_value(Some(&segs), name, None, None, sp);
             }
+            // `Int.init` as a function value (`strings.compactMap(Int.init)`): a closure over
+            // the conversion, failable for text as `Int(text)` is
+            if let TypeRef::Builtin(b, _) = &t
+                && name.name == "init"
+                && is_primitive_numeric(b)
+            {
+                let arg = self.rb.expr_ident("__x", sp);
+                let tp = self.type_ref_path(&t, sp);
+                let ty = self.rb.ty_path(tp);
+                let infer = self.rb.ty_infer(sp);
+                let mut path = self.rb.global_path(&["tswift_rt", "ts_convert"], sp);
+                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                    span: sp,
+                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
+                })));
+                let f = self.rb.expr_path(path);
+                let body = self.rb.call(f, thin_vec![arg], sp);
+                let param = self.rb.param(self.rb.pat_ident("__x", false, sp), self.rb.ty_infer(sp), sp);
+                return self.rb.closure(thin_vec![param], None, body, false, sp);
+            }
             if let TypeRef::Builtin(b, _) = &t
                 && let Some(c) = builtin_constant(b, &name.name)
             {

@@ -36,7 +36,7 @@ AREAS = [
     "Array", "ArraySlice", "ContiguousArray", "Dictionary", "Set", "String", "Substring",
     "Character", "Int", "Fixed-width integers", "Double", "Float", "Bool", "Optional", "Result",
     "Range", "stride", "Sequence", "Collection", "BidirectionalCollection",
-    "RangeReplaceableCollection", "MutableCollection", "Global functions",
+    "RangeReplaceableCollection", "MutableCollection", "Synthesized conformances", "Global functions",
 ]
 
 
