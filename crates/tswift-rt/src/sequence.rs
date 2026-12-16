@@ -443,6 +443,12 @@ impl<T: Clone> ToSwiftArray for Vec<T> {
         self.clone()
     }
 }
+impl<T: Clone> ToSwiftArray for crate::slice::ArraySlice<T> {
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        (**self).clone()
+    }
+}
 impl<T: Clone, const N: usize> ToSwiftArray for [T; N] {
     type Element = T;
     fn ts_to_array(&self) -> Vec<T> {

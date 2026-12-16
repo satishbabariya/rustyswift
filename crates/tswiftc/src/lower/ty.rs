@@ -37,6 +37,7 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         // Swift `Unicode.Scalar`
         "UnicodeScalar" => &["char"],
         "Array" => &["{{root}}", "std", "vec", "Vec"],
+        "ArraySlice" => &["{{root}}", "tswift_rt", "ArraySlice"],
         "Dictionary" => &["{{root}}", "std", "collections", "HashMap"],
         "Set" => &["{{root}}", "std", "collections", "HashSet"],
         "Optional" => &["{{root}}", "std", "option", "Option"],

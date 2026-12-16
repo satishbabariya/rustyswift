@@ -439,8 +439,9 @@ fn value_subscripts() {
     let xs = strs(&["a", "b", "c"]);
     let s: String = ::tswift_rt::SubscriptGet::ts_get(&xs, 1);
     assert_eq!(s, "b");
-    let sub: Vec<String> = ::tswift_rt::SubscriptGet::ts_get(&xs, 1..3);
+    let sub: ::tswift_rt::ArraySlice<String> = ::tswift_rt::SubscriptGet::ts_get(&xs, 1..3);
     assert_eq!(sub, strs(&["b", "c"]));
+    assert_eq!((sub.startIndex(), ::tswift_rt::SubscriptGet::ts_get(&sub, 2)), (1, "c".to_string()));
     let mut ys = vec![1i64, 2, 3, 4];
     ::tswift_rt::SubscriptSet::ts_set(&mut ys, 0, 100);
     ::tswift_rt::SubscriptSet::ts_set(&mut ys, 1..3, vec![7]);

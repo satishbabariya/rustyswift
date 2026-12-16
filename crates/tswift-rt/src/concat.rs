@@ -92,6 +92,26 @@ impl<L: SwiftConcatAssign<R> + ConcatLhs, R> SwiftConcat<R> for L {
 /// Marker for owned left operands of [`SwiftConcat`] (`Vec<T>`, `String`).
 pub trait ConcatLhs {}
 impl<T> ConcatLhs for Vec<T> {}
+impl<T> ConcatLhs for crate::slice::ArraySlice<T> {}
+// `slice + xs` appends to the slice (its indices are kept); `xs + slice` appends the elements
+impl<T, R> SwiftConcatAssign<R> for crate::slice::ArraySlice<T>
+where
+    Vec<T>: SwiftConcatAssign<R>,
+{
+    fn ts_concat_assign(&mut self, rhs: R) {
+        (**self).ts_concat_assign(rhs)
+    }
+}
+impl<T> SwiftConcatAssign<crate::slice::ArraySlice<T>> for Vec<T> {
+    fn ts_concat_assign(&mut self, rhs: crate::slice::ArraySlice<T>) {
+        self.extend(rhs)
+    }
+}
+impl<T: Clone> SwiftConcatAssign<&crate::slice::ArraySlice<T>> for Vec<T> {
+    fn ts_concat_assign(&mut self, rhs: &crate::slice::ArraySlice<T>) {
+        self.extend_from_slice(rhs)
+    }
+}
 impl ConcatLhs for String {}
 
 /// A borrowed Array on the left: `borrow xs + ys` copies `xs`.
@@ -101,6 +121,16 @@ where
 {
     type Output = Vec<T>;
     fn ts_concat(self, rhs: R) -> Vec<T> {
+        self.clone().ts_concat(rhs)
+    }
+}
+/// A borrowed `ArraySlice` on the left is copied.
+impl<T: Clone, R> SwiftConcat<R> for &crate::slice::ArraySlice<T>
+where
+    Vec<T>: SwiftConcatAssign<R>,
+{
+    type Output = crate::slice::ArraySlice<T>;
+    fn ts_concat(self, rhs: R) -> crate::slice::ArraySlice<T> {
         self.clone().ts_concat(rhs)
     }
 }

@@ -97,6 +97,7 @@ pub mod convert;
 pub mod promote;
 pub mod sequence;
 pub mod set;
+pub mod slice;
 pub mod string;
 pub mod subscript;
 pub mod tuple;
@@ -125,6 +126,7 @@ pub use sequence::{ToSwiftArray, ts_array, ts_set};
 pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Unref, UnrefCopy, UnrefKeep};
+pub use slice::ArraySlice;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 
 /// Everything a tswift crate needs in scope: every extension trait (imported
@@ -160,6 +162,7 @@ pub mod prelude {
     pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
     pub use crate::unref::{UnrefCopy as _, UnrefKeep as _};
+    pub use crate::slice::SwiftSliceOps as _;
     pub use crate::sequence::{
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
         SwiftRangeUpper as _, SwiftSequence as _,

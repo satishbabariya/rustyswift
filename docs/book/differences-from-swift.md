@@ -166,6 +166,13 @@ not `Sendable`.
 does not have; a move is what Rust does with an `Rc`, and `copy` is `Rc::clone`. See
 [Classes](reference/classes.md) and [docs/design/classes.md](../design/classes.md), section 14.
 
+### An `ArraySlice` is a copy
+
+`xs[2...]`, `dropFirst`, `prefix` and the other slicing operations return an `ArraySlice` that
+keeps the base Array's indices, as in Swift, but owns a copy of its elements instead of sharing the
+Array's storage. **Why:** sharing storage needs a reference count (copy-on-write); a tswift value
+has one owner. `split` and `prefix(while:)`/`drop(while:)` still return Arrays.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the

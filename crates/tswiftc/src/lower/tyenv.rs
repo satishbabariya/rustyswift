@@ -201,7 +201,8 @@ impl<'a> Lcx<'a> {
                     return t.clone();
                 }
                 match (n.as_str(), ga.len()) {
-                    ("Array", 1) => mk(TypeKind::Array(go(&ga[0]))),
+                    // a slice has the Array API (the runtime's `ArraySlice` derefs to `Vec`)
+                    ("Array" | "ArraySlice", 1) => mk(TypeKind::Array(go(&ga[0]))),
                     ("Optional", 1) => mk(TypeKind::Optional(go(&ga[0]))),
                     ("Dictionary", 2) => mk(TypeKind::Dictionary(go(&ga[0]), go(&ga[1]))),
                     _ => t.clone(),

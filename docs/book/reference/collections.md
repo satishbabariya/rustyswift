@@ -70,6 +70,23 @@ for i in 0..<xs.count where i % 2 == 0 {
 2 31
 ```
 
+A slice (`xs[2...]`, and the results of `dropFirst`, `dropLast`, `prefix` and `suffix`) is an
+`ArraySlice`. As in Swift it keeps the indices of the Array it came from: its `startIndex` is the
+index of its first element, and `firstIndex(of:)` gives an index that is valid in the base Array
+too. Unlike Swift's, a slice is a copy of the elements, not a view that shares storage. Write
+`Array(slice)` to get an Array indexed from 0.
+
+```swift
+let xs = [10, 20, 30, 40, 50]
+let tail = xs[2...]
+let i = tail.firstIndex(of: 40)!
+print(tail, tail.startIndex, i, tail[i], xs[i], xs.dropFirst(3).indices)
+```
+
+```output
+[30, 40, 50] 2 3 40 40 3..<5
+```
+
 ```swift,trap
 let xs = [1, 2, 3]
 let i = xs.count
