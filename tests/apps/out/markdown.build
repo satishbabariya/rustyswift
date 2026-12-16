@@ -1,0 +1,21 @@
+   Compiling markdown (/home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/markdown)
+error[E0382]: borrow of moved value: `base`
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/markdown/src/html.tswift:40:9
+   |
+38 |         let base = slug(text)
+   |             ---- move occurs because `base` has type `String`, which is not `Copyable`
+39 |         let n = slugCounts[base, default: 0]
+   |                            ---- value moved here
+40 |         slugCounts[base] = n + 1
+   |         ^^^^^^^^^^^----^^^^^^^^^
+   |         |          |
+   |         |          borrow occurs due to use in closure
+   |         value borrowed here after move
+   |
+help: consider passing a copy if the performance cost is acceptable
+   |
+39 |         let n = slugCounts[copy base, default: 0]
+   |                            ++++
+
+error: aborting due to 1 previous error
+

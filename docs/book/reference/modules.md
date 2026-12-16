@@ -180,7 +180,9 @@ $ tswiftc main.tswift --extern Geometry=build/libGeometry.rlib -o app
 `import Geometry` brings every public name of the library into the importing file (Swift's
 `import` is per file too) and reads its interface, so calls get their argument labels, stored
 properties are fields, and `try` knows which functions throw. The library's internal declarations
-are not visible.
+are not visible. A name can be qualified by its module, as in Swift: `Geometry.origin()`,
+`Geometry.Point`, and `Swift.min(a, b)` for the standard library. Inside a type with a `min`
+member, `Swift.min` reaches the global function.
 
 A library's `public` global variables and constants, and the `public static var`s of its public
 types, are shared with its clients: a client reads and writes the library's own variable, with

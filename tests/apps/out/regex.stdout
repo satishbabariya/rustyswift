@@ -1,0 +1,44 @@
+== membership ==
+abc            +abc +xabcx -ab -
+^abc$          +abc -xabc -abcx
+a*b            +b +aaab -aaa +cab
+^a+b?$         +a +aab -b -abb
+colou?r        +color +colour -colouur
+^(cat|dog)s?$  +cat +dogs +cats -cow
+^[a-c]+$       +abcabc -abd -
+^[^0-9]*$      +hello -h3llo +
+^\d+(\.\d+)?$  +42 +3.14 -3. -.5
+^\w+@\w+\.com$ +joe@mail.com -joe@mail.org -@x.com
+^(a|b)*abb$    +abb +aababb -abab +babb
+^((a*)*)*$     + +aaaa -aab
+x|             +x +y +
+== errors ==
+(ab            error at 3: missing `)`
+ab)            error at 2: unexpected `)`
+*a             error at 0: nothing to repeat
+[abc           error at 0: missing `]`
+a\             error at 2: trailing backslash
+[z-a]          error at 2: bad range z-a
+== find all ==
+dates: ["2024-01-05", "2024-02-17", "1999-12-31"]
+words: ["ok", "fail", "ok", "x", "bad"]
+years: 3
+a* over baab: ["", "aa", "", ""]
+== groups ==
+  key=name value="tswift" at 0..<11
+  key=version value="1" at 12..<21
+  key=empty value="" at 22..<28
+  a(b)?c on 'ac': group 1 = nil
+  greedy <(.*)> captures: a><b
+  <([^>]*)> finds: ["<a>", "<b>"]
+== replace ==
+world hello, night good
+due 09/03/2024 and 01/12/2025
+[ too many spaces ]
+== grep ==
+grep (?i): at 1: nothing to repeat
+grep ^In : lines [2, 5] (7 instructions)
+grep [Tt]h(e|y|ine) : lines [2, 4, 6] (17 instructions)
+grep \?$: lines [4, 6] (5 instructions)
+grep fire|eye: lines [3, 6] (12 instructions)
+grep ^[A-Z]\w+ \w+,: lines [1] (11 instructions)

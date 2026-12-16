@@ -1,0 +1,56 @@
+   Compiling JSONKit (/home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/jsonkit)
+   Compiling jsontool (/home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/json)
+error[E0381]: used binding `list` is possibly-uninitialized
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/json/src/report.tswift:57:17
+   |
+50 |     let list: [Item]
+   |         ---- binding declared here but left uninitialized
+51 |     do {
+52 |         list = try items(of: doc)
+   |         ---- binding initialized here in some conditions
+...
+57 |     for item in borrow list {
+   |                 ^^^^^^^^^^^ `list` used here but it is possibly-uninitialized
+
+error[E0381]: used binding `inventory` is possibly-uninitialized
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/json/src/main.tswift:16:29
+   |
+ 9 | let inventory: JSON
+   |     --------- binding declared here but left uninitialized
+10 | do {
+11 |     inventory = try parse(inventoryText)
+   |     --------- binding initialized here in some conditions
+...
+16 | print(PrettyPrinter().print(inventory))
+   |                             ^^^^^^^^^ `inventory` used here but it is possibly-uninitialized
+
+error[E0381]: used binding `config` is possibly-uninitialized
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/json/src/main.tswift:25:65
+   |
+18 | let config: JSON
+   |     ------ binding declared here but left uninitialized
+19 | do {
+20 |     config = try parse(configText)
+   |     ------ binding initialized here in some conditions
+...
+25 | print(PrettyPrinter(indent: 4, width: 40, sortKeys: true).print(config))
+   |                                                                 ^^^^^^ `config` used here but it is possibly-uninitialized
+
+error[E0382]: use of moved value: `doc`
+  --> /home/user/tswift/.claude/worktrees/agent-a8816c62b4ac938d6/tests/apps/json/src/main.tswift:34:41
+   |
+31 | for (name, doc) in [("inventory", copy inventory), ("config", copy config)] {
+   |            --- move occurs because `doc` has type `JSONKit.JSON`, which is not `Copyable`
+...
+34 |     print(name, again == doc, again2 == doc)
+   |                          ---            ^^^ value used here after move
+   |                          |
+   |                          value moved here
+   |
+help: consider passing a copy if the performance cost is acceptable
+   |
+34 |     print(name, again == copy doc, again2 == doc)
+   |                          ++++
+
+error: aborting due to 4 previous errors
+

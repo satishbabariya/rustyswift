@@ -1,0 +1,48 @@
+== arithmetic ==
+7 9 1 2.5 6
+ab n=42 true false true false
+true default false
+(3 steps)
+== functions and recursion ==
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377]
+20! = 2.43290200817664e+18
+(6431 steps)
+== closures ==
+3 1
+11 12
+[0, 1, 4, 9, 16, 25, 36, 49, 64, 81]
+[0, 4, 16, 36, 64]
+285
+(144 steps)
+== lists and strings ==
+[1, 1, 2, 3, 4, 5, 6, 9] 8
+tfiwst string list function nil 1+1
+[1, 2, 3] false true
+(80 steps)
+== primes ==
+25 primes below 100, last 97
+(693 steps)
+== runtime errors ==
+before
+error: line 3: f takes 1 argument(s), got 2
+== undefined variable ==
+error: line 2: undefined variable `b`
+== type error ==
+error: line 1: cannot apply `-` to string and number
+== index error ==
+error: line 2: index 5 out of range
+== division ==
+error: line 1: division by zero
+== deep recursion ==
+error: line 1: recursion too deep
+== infinite loop ==
+error: line 0: step limit exceeded
+== syntax error ==
+error: line 1: expected `)`, found `;`
+== bad assignment ==
+error: line 2: cannot assign to this expression
+== lex error ==
+error: line 1: unexpected character `@`
+== unterminated ==
+error: line 1: unterminated string
+16 programs, 11 failed

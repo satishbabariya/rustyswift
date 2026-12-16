@@ -116,6 +116,12 @@ impl Callbacks for TswiftCallbacks {
             ix
         };
         let mut file = file;
+        // `Swift.min`, `Lib.f`: module qualification is dropped (#265)
+        let libraries: Vec<String> = externals
+            .iter()
+            .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))
+            .collect();
+        let qualified = file_private::strip_module_qualifiers(&mut file, &libraries, &module::declared_types(&externals));
         let mut ix = build(&file);
         // stored properties without an annotation get their initializer's type (#124)
         if lower::Lcx::new(rb, sess, &ix).infer_stored_types(&mut file) {
@@ -125,6 +131,7 @@ impl Callbacks for TswiftCallbacks {
         let main = units.iter().find(|u| u.is_main).unwrap_or(&units[0]);
         let whole = rb.sp(tswift_syntax::Span::new(main.lo, main.hi()));
         let mut lcx = lower::Lcx::new(rb, sess, &ix);
+        lcx.qualified = qualified;
         if units.len() > 1 {
             lcx.main_file = Some((main.lo, main.hi()));
         }
