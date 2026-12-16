@@ -1,0 +1,8 @@
+[package]
+name = "tswift-syntax"
+description = "Lexer, parser and syntax tree for tswift (Swift-like syntax, Rust semantics)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
