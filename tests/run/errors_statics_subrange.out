@@ -1,0 +1,10 @@
+Oops(code: 1, msg: "x") | caught Oops(code: 1, msg: "x")
+bad(1) | caught bad(1)
+plain | caught plain
+described! | caught described!
+true false true true ["A", "B"]
+[1, 4, 5]
+[4, 5]
+[7, 8, 9, 5]
+[7, 0, 5] 1...2
+["a", "x", "y", "c"]

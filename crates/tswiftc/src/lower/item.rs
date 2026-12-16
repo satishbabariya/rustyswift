@@ -758,9 +758,13 @@ impl<'a> Lcx<'a> {
             ),
             Nominal::Enum(e) => super::describe::DescribeBody::Enum(&e.cases),
         };
-        if let Some(i) = self.description_impl(name, generics, &g, &self_ty, &conformances, body, sp) {
-            out.push(i);
-        }
+        let described = match self.description_impl(name, generics, &g, &self_ty, &conformances, body, sp) {
+            Some(i) => {
+                out.push(i);
+                true
+            }
+            None => false,
+        };
         if option_set {
             match self.option_set_impl(&n, &members.iter().collect::<Vec<_>>(), &g, &self_ty, sp) {
                 Some(i) => out.push(i),
@@ -769,7 +773,8 @@ impl<'a> Lcx<'a> {
         }
         if is_error {
             if !display_from_description {
-                out.push(self.display_impl(&g, &self_ty, false, sp));
+                // an error printed as `any Error` reads like Swift's `Oops(code: 1)` (#193)
+                out.push(if described { self.error_display_impl(&g, &self_ty, sp) } else { self.display_impl(&g, &self_ty, false, sp) });
             }
             let path = self.rb.global_path(&["std", "error", "Error"], sp);
             out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), ThinVec::new(), sp));
@@ -846,6 +851,23 @@ impl<'a> Lcx<'a> {
         );
         let path = self.rb.global_path(&["std", "fmt", "Display"], sp);
         self.rb.impl_(g.clone(), Some(path), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp)
+    }
+
+    /// `impl Display` for an error type without a `description`: its Swift description
+    /// (`::tswift_rt::SwiftDescription::description(self)`), so `print(error)` on an `any Error`
+    /// shows `Oops(code: 1)` (#193).
+    fn error_display_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, sp: rustc_span::Span) -> Box<r::Item> {
+        let mut item = self.display_impl(g, self_ty, false, sp);
+        let desc = self.rb.call_global(&["tswift_rt", "SwiftDescription", "description"], thin_vec![self.rb.expr_ident("self", sp)], sp);
+        let r = self.rb.addr_of(false, desc, sp);
+        let body = self.rb.call_global(&["std", "fmt", "Formatter", "write_str"], thin_vec![self.rb.expr_ident("__f", sp), r], sp);
+        if let r::ItemKind::Impl(imp) = &mut item.kind
+            && let Some(a) = imp.items.first_mut()
+            && let r::AssocItemKind::Fn(f) = &mut a.kind
+        {
+            f.body = Some(self.rb.block_of_expr(body));
+        }
+        item
     }
 
     /// `impl SwiftOptionSet for T`: the raw value accessors the runtime's set algebra is built on (#153).
