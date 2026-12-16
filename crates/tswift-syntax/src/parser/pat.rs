@@ -148,7 +148,8 @@ impl<'a> Parser<'a> {
             },
         };
         // ranges `1...5`, `0..<n`, `5...`
-        let bound_ok = matches!(pat.kind, PatternKind::Literal(_) | PatternKind::Ident(_));
+        let bound_ok = matches!(pat.kind, PatternKind::Literal(_) | PatternKind::Ident(_))
+            || matches!(&pat.kind, PatternKind::EnumCase { ty: Some(_), payload: None, .. });
         if bound_ok
             && let TokenKind::Op(op @ (Op::HalfOpen | Op::Closed), fix) = self.tok().kind {
                 let closed = op == Op::Closed;
@@ -296,6 +297,15 @@ fn pattern_to_expr(p: &Pattern) -> Expr {
     match &p.kind {
         PatternKind::Literal(e) => e.clone(),
         PatternKind::Ident(id) => mk(ExprKind::Ident(id.clone(), vec![]), p.span),
+        // `Int.min..<0`: a static member as a range bound
+        PatternKind::EnumCase { ty: Some(segs), case, payload: None } if !segs.is_empty() => {
+            let first = &segs[0];
+            let mut e = mk(ExprKind::Ident(first.name.clone(), first.generic_args.clone()), first.name.span);
+            for s in &segs[1..] {
+                e = mk(ExprKind::Member(Box::new(e), s.name.clone()), first.name.span.to(s.name.span));
+            }
+            mk(ExprKind::Member(Box::new(e), case.clone()), p.span)
+        }
         _ => mk(ExprKind::Error, p.span),
     }
 }

@@ -117,6 +117,9 @@ pub struct Index {
     pub stored_fields: HashSet<String>,
     /// computed property names (structs, enums, extensions, protocols)
     pub computed: HashSet<String>,
+    /// `(type, name)` of static stored properties whose initializer is not a Rust constant
+    /// expression (`static let names = ["a"]`): lowered to an associated function `names()`
+    pub lazy_statics: HashSet<(String, String)>,
     /// struct / enum / protocol / typealias names declared in the crate
     pub types: HashSet<String>,
     pub typealiases: HashSet<String>,
@@ -180,6 +183,21 @@ impl Index {
         }
     }
 
+    /// Can a static's initializer be a Rust associated `const`? Numeric and Boolean literals, and
+    /// calls of crate types (`Self(x: 1)`) with such arguments. Anything else (a `String`, an
+    /// Array, a function call) is lowered to an associated function instead.
+    pub fn static_is_const(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Unary(_, x) | ExprKind::Paren(x) => self.static_is_const(x),
+            ExprKind::Call(c, args) => {
+                (matches!(&c.kind, ExprKind::SelfType) || matches!(&c.kind, ExprKind::Ident(id, _) if self.types.contains(&id.name)))
+                    && args.iter().all(|a| self.static_is_const(&a.value))
+            }
+            _ => false,
+        }
+    }
+
     fn item(&mut self, item: &Item, owner: Option<&str>) {
         match &item.kind {
             ItemKind::Func(f) if owner.is_some() => {
@@ -190,6 +208,9 @@ impl Index {
                 for (n, ty) in stored_names(&v.pattern, v.ty.as_ref()) {
                     if let (Some(o), Some(t)) = (owner, ty.or_else(|| v.init.as_ref().and_then(swift_literal_type))) {
                         self.member_types.entry(o.to_string()).or_default().entry(n.clone()).or_insert(t);
+                    }
+                    if item.mods.is_static && v.getter.is_none() && v.init.as_ref().is_some_and(|e| !self.static_is_const(e)) {
+                        self.lazy_statics.insert((owner.unwrap_or("").to_string(), n.clone()));
                     }
                     let k = match (item.mods.is_static, v.getter.is_some() || v.init.is_none() && owner.is_some_and(|o| self.protocols.contains_key(o))) {
                         (true, _) => MemberKind::StaticVar,

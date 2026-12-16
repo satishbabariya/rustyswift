@@ -203,6 +203,8 @@ impl Rb {
         )
     }
     pub fn range(&self, lo: Option<PExpr>, hi: Option<PExpr>, closed: bool, sp: Span) -> PExpr {
+        // `2...` (Swift `PartialRangeFrom`) is Rust's `2..`; `..=` needs an end
+        let closed = closed && hi.is_some();
         self.expr(ExprKind::Range(lo, hi, if closed { RangeLimits::Closed } else { RangeLimits::HalfOpen }), sp)
     }
     pub fn array(&self, es: ThinVec<PExpr>, sp: Span) -> PExpr {

@@ -173,6 +173,8 @@ impl<'a> Lcx<'a> {
                 self.rb.str_lit(&s, self.sp(e.span))
             }
             ExprKind::Unary(UnOp::Neg, inner) if matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)) => self.expr_expect(e, Some(&infer)),
+            // `Int.min..<0`: a constant path (`i64::MIN`) is a valid range-pattern bound
+            ExprKind::Member(..) => self.expr(e),
             _ => {
                 self.err(e.span, "only literals can be used here in a pattern");
                 self.rb.err_expr(self.sp(e.span))
