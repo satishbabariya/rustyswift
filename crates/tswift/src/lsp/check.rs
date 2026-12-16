@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::Out;
 use super::json::Json;
+use super::nav::{FactsDb, parse_facts};
 use super::text::{Encoding, LineIndex, path_to_uri};
 use crate::package;
 
@@ -72,10 +73,10 @@ pub struct Checker {
 }
 
 impl Checker {
-    pub fn start(out: Out, enc: Encoding) -> Checker {
+    pub fn start(out: Out, enc: Encoding, facts: Arc<Mutex<FactsDb>>) -> Checker {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let q = queue.clone();
-        let worker = std::thread::spawn(move || Worker::new(out, enc).run(&q));
+        let worker = std::thread::spawn(move || Worker::new(out, enc, facts).run(&q));
         Checker { queue, worker: Some(worker) }
     }
 
@@ -120,14 +121,16 @@ impl Drop for Checker {
 
 /// How a check ended.
 enum Outcome {
-    /// the diagnostics, by file
-    Done(HashMap<PathBuf, Vec<Json>>),
+    /// the diagnostics, by file, and the facts for navigation (no facts when the module had
+    /// errors: rustc stops before the analysis is complete)
+    Done(HashMap<PathBuf, Vec<Json>>, Option<FactsDb>),
     Cancelled,
 }
 
 struct Worker {
     out: Out,
     enc: Encoding,
+    facts: Arc<Mutex<FactsDb>>,
     /// the files each module's last publish covered, to clear the ones that become clean
     published: HashMap<PathBuf, HashSet<PathBuf>>,
     /// `tswiftc` with its environment, found on the first check
@@ -137,10 +140,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(out: Out, enc: Encoding) -> Worker {
+    fn new(out: Out, enc: Encoding, facts: Arc<Mutex<FactsDb>>) -> Worker {
         let scratch = crate::cache_dir().join("lsp");
         remove_abandoned(&scratch);
-        Worker { out, enc, published: HashMap::new(), compiler: None, scratch, next: AtomicU64::new(0) }
+        Worker { out, enc, facts, published: HashMap::new(), compiler: None, scratch, next: AtomicU64::new(0) }
     }
 
     fn run(&mut self, queue: &(Mutex<Queue>, Condvar)) {
@@ -164,7 +167,11 @@ impl Worker {
             };
             let outcome = self.check(&target, &cancel);
             lock.lock().unwrap_or_else(|e| e.into_inner()).running = None;
-            if let Outcome::Done(diags) = outcome {
+            if let Outcome::Done(diags, facts) = outcome {
+                if let Some(f) = facts {
+                    let mut db = self.facts.lock().unwrap_or_else(|e| e.into_inner());
+                    db.extend(f);
+                }
                 self.publish(&target, diags);
             }
         }
@@ -260,7 +267,7 @@ impl Worker {
         let report = |msg: String| {
             let mut m = HashMap::new();
             m.insert(if first.is_dir() { first.join("main.tswift") } else { first.clone() }, vec![failure(&msg)]);
-            Outcome::Done(m)
+            Outcome::Done(m, None)
         };
         let flags = match self.package_flags(t) {
             Ok(f) => f,
@@ -278,7 +285,10 @@ impl Worker {
         }
         // the module's files as checked, for byte offset → position
         let files = module_files(t);
-        cmd.args(&t.inputs).arg("--emit=metadata").arg("--error-format=json").arg("--out-dir").arg(&dir).args(&flags);
+        // the texts as checked: facts are valid only while a document still has this text
+        let checked: HashMap<PathBuf, String> = files.iter().filter_map(|f| Some((f.clone(), std::fs::read_to_string(f).ok()?))).collect();
+        let facts_file = dir.join("facts.jsonl");
+        cmd.args(&t.inputs).arg("--emit=metadata").arg("--error-format=json").arg("--out-dir").arg(&dir).arg("--ide-facts").arg(&facts_file).args(&flags);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -344,7 +354,9 @@ impl Worker {
             let key = by_file.keys().min().cloned().unwrap_or(first);
             by_file.entry(key).or_default().insert(0, failure(&msg));
         }
-        Outcome::Done(by_file)
+        // no facts file (errors): the module's files get empty facts, so stale ones go away
+        let facts = parse_facts(&std::fs::read_to_string(&facts_file).unwrap_or_default(), &checked);
+        Outcome::Done(by_file, Some(facts))
     }
 
     /// One rustc JSON diagnostic as an LSP `Diagnostic`, with the file of its primary span.
@@ -444,7 +456,7 @@ fn failure(msg: &str) -> Json {
 }
 
 /// The `.tswift` files of a target, canonical.
-fn module_files(t: &Target) -> Vec<PathBuf> {
+pub fn module_files(t: &Target) -> Vec<PathBuf> {
     let mut out = vec![];
     for i in &t.inputs {
         if i.is_dir() {

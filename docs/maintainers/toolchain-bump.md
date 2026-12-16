@@ -19,6 +19,7 @@ fails on a new use anywhere else.
 | `crates/tswiftc/src/rb.rs` | the AST builder: every `rustc_ast` node, token and literal is built here |
 | `crates/tswiftc/src/lower/` | the lowering; it builds the AST through `rb.rs`, and names `rustc_ast` node kinds (`ExprKind`, `PatKind`, `TyKind`) and `rustc_span::Span` |
 | `crates/tswiftc/src/diagnostics/` | rustc's diagnostics rendered in Swift terms: a custom emitter, `MultiSpan`, `ErrorOutputType`, and text rewrites of rustc's messages (`text.rs`) |
+| `crates/tswiftc/src/ide.rs` | `--ide-facts` for `tswift lsp`: a HIR visitor (`intravisit::Visitor`, `nested_filter::OnlyBodies`, `hir_visit_all_item_likes_in_crate`), `TypeckResults` (`qpath_res`, `type_dependent_def_id`, `field_index`, `expr_ty_opt`, `node_type_opt`), `def_ident_span`, the source map, and type printing (`with_no_trimmed_paths!`, `with_no_visible_paths!`) |
 
 `tswift-syntax`, `tswift-rt` (the runtime, which links into user programs), `tswift` (the CLI)
 and `tswift-fuzz` must not use the rustc API. The runtime is compiled by `crates/tswiftc/build.rs`
@@ -123,6 +124,7 @@ which is what a three-month bump looks like.
 | `MultiSpan` | no method `span_context` / `push_span_context` | the secondary-span API was reworked; port `diagnostics/mod.rs` (the span relabelling) to the new accessors |
 | driver diagnostics | ``match` arms have incompatible types`` where `Diag`s are built per `Level` (`main.rs`) | `Diag` constructors changed their return types; build all the levels with the same constructor |
 | tokens | no `IdentKind` in `rustc_ast::token` (`TokenKind::Ident(sym, IdentKind::Normal)`) | the second field of `TokenKind::Ident` changed from `IdentIsRaw` to `IdentKind`; fix `Rb::tok_ident` only, since every identifier token goes through it |
+| HIR visitor | `visit_qpath`/`walk_qpath` take a different number of arguments; `hir_visit_all_item_likes_in_crate` or `typeck_body` renamed | the HIR visitor's signatures change every few months; port `ide.rs` (one visitor), then run `tests/lsp/run.sh nav` |
 | lazy tokens | no `LazyTokenStream` in `rustc_ast::tokenstream` | `LazyAttrTokenStream` was renamed `LazyTokenStream`; `tokens.rs` is the only user |
 | AST node shapes | `TyKind::Ref takes 2 arguments but 3 were supplied`; `Param` has no field `has_const_keyword` | a node gained or lost a field; fix the constructor in `rb.rs` (`ty_ref`, `ty_static_ref`, `param`) |
 

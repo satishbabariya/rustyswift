@@ -40,7 +40,6 @@ impl<'a> LineIndex<'a> {
     }
 
     /// The byte offset of (line, character); past the end of a line is its end.
-    #[allow(dead_code)] // used by the diagnostics and navigation requests (later changes)
     pub fn offset(&self, line: u32, character: u32, enc: Encoding) -> usize {
         let Some(&start) = self.starts.get(line as usize) else { return self.text.len() };
         let end = self.starts.get(line as usize + 1).map(|e| e - 1).unwrap_or(self.text.len());

@@ -1,8 +1,8 @@
 # `tswift lsp`: a language server in the CLI (design)
 
 Status: approved, being implemented in four pull requests (section 8). Done so far: PR 1
-(JSON-RPC, lifecycle, document symbols, the session runner) and PR 2 (diagnostics,
-`lsp/check.rs`).
+(JSON-RPC, lifecycle, document symbols, the session runner), PR 2 (diagnostics,
+`lsp/check.rs`) and PR 3 (definition and hover: `--ide-facts` in tswiftc, `lsp/nav.rs`).
 
 The review settled the open questions (section 10): `tswift-syntax` is the CLI's one dependency;
 `ide.rs` joins the rustc-API allow-list, with `--ide-facts` under 20% of a check's time; the VS
@@ -188,50 +188,65 @@ There are two sources of answers, and the server uses the better one available.
 
 ### 5a. Compiler facts (precise; computed with the saved check)
 
-A new tswiftc flag, `--ide-facts <file>`, makes the same check-only run also write a facts file.
-The file is written in `after_analysis`, from rustc's own results, by a new module
-`crates/tswiftc/src/ide.rs`:
-- **References.** For every path expression, method call, field access, struct literal and type
-  path in the HIR:
-  - the resolution (`qpath_res`, `type_dependent_def`, the field's `DefId`) gives the definition's
-    span, with `tcx.def_span` and the local's pattern span;
+The tswiftc flag `--ide-facts <file>` makes the check-only run also write a facts file. It is
+written in `after_analysis`, from rustc's own results, by `crates/tswiftc/src/ide.rs`, one HIR
+visitor (`nested_filter::OnlyBodies` over `hir_visit_all_item_likes_in_crate`, with each body's
+`TypeckResults`):
+- **References.** For every path (expressions and types), method call and field access:
+  - the resolution (`qpath_res` or the path's `res`, `type_dependent_def_id`, the field's
+    `DefId` from `field_index`) gives the definition: a local's binding pattern, or
+    `def_ident_span`;
   - the lowering gives generated nodes the span of the Swift construct, so both spans already
     point into `.tswift` files;
-  - a fact is kept only when the use span is exactly an identifier in the source, which drops
-    generated glue that shares a larger span;
+  - a use is kept only when its span is exactly an identifier in the source, which drops the
+    generated glue that shares a larger span; the first (outermost) definition per use wins;
+  - a stored property's field carries its whole declaration's span (`var x: Int`), so the
+    definition is narrowed to the name (in `ide.rs` for local definitions, in the server for a
+    library's, whose source rustc does not load);
   - definitions in a tswift library point into the library's source (rustc's metadata keeps those
-    spans, as diagnostics already show);
-  - std and runtime definitions have no location and are dropped.
-- **Types.** For every local binding (pattern), and every identifier-spanned expression:
-  - `typeck_results.node_type` is printed and passed through `diagnostics::text::rewrite_whole_type`,
-    the same Rust-to-Swift type spelling the diagnostics use (`Vec<i64>` → `[Int]`,
-    `Option<String>` → `String?`, class `Rc` cells → the class name);
-  - a type that the rewrite does not handle is left out, rather than shown in Rust.
-- **Declarations.** For every function, method, initializer and property, the Swift signature
-  comes from the index (`FuncInfo`: labels, parameter types, `throws`/`async`, result), not from
-  the lowered Rust signature, which has mangled names and `impl FnMut`. The index needs no rustc
-  (`index.rs`), and it is built in `after_crate_root_parsing`.
+    spans); definitions in Rust crates (`std`, `core`, `alloc`, `tswift_rt`, …) are skipped
+    without decoding their spans.
+- **Types.** For every binding pattern and every identifier-spanned path or field expression:
+  - the type is printed with `with_no_trimmed_paths!(with_no_visible_paths!(…))` and passed
+    through `diagnostics::text::rewrite_whole_type`, the Rust-to-Swift spelling the diagnostics
+    use (`alloc::vec::Vec<i64>` → `[Int]`, a library type → `Geo.Pt`). Without
+    `with_no_visible_paths!`, the first type printed computes the visible-path map over every
+    crate, a fixed 5 ms;
+  - `inout`/`borrowing` and an `indirect` payload's `Box<…>` are dropped (the binding holds the
+    plain value), and types that are the lowering's own (`Global<…>`, `RefCell<…>`, `__…`) or
+    that the rewrite does not handle are left out rather than shown in Rust.
+- **Declarations** are not in the facts. Hover shows a declaration as written, which the server
+  takes from the parser at the definition's location (the outline's `decl`: `func moved(by d:
+  Int) -> Point`, `var x: Int`, `case circle(r: Double)`), so it is exact for library sources too.
+  The index is not needed for this.
 
-The file is JSON lines, one fact per line:
+The file is JSON lines, one fact per line, offsets in bytes into the named (canonical) file:
 
-    {"use":[lo,hi],"def":{"file":"…","span":[lo,hi]}}
-    {"span":[lo,hi],"type":"[Int]"}
-    {"decl":[lo,hi],"sig":"func move(by delta: Int) -> Point"}
+    {"use":["/abs/main.tswift",lo,hi],"def":["/abs/geo.tswift",lo,hi]}
+    {"type":["/abs/main.tswift",lo,hi],"ty":"[Int]"}
 
-All offsets are bytes into the named file.
+**Errors.** rustc calls `after_analysis` only when analysis found no errors, so a module with
+errors has no facts, and the server uses the fallback (5b) until a check succeeds. Running the
+facts earlier (forcing `typeck` from `after_expansion`) would change the order of diagnostics.
 
-`ide.rs` uses the rustc API (HIR visitor, typeck results), so it must be added to the allowed set
-in `scripts/check-rustc-api.sh` and to `docs/maintainers/toolchain-bump.md`. That makes one more
-file to fix when the toolchain is bumped. The module walks the HIR with `intravisit` and reads
-`TypeckResults`. Both APIs have been stable in shape across nightlies.
+**Cost** (release `tswiftc`, medians of 15 interleaved runs, CPU time of the compiler process;
+wall time in parentheses):
 
-Cost: the facts are collected only when the flag is given. I expect a small overhead, because
-the HIR walk and the type printing are linear in the program. This is to be measured; if it is
-more than 20% of the check, facts will be limited to the saved file's spans.
+| file | lines | check | with facts | overhead | facts |
+|---|---:|---:|---:|---:|---:|
+| `tests/run/01_hello.tswift` | 5 | 25 ms (36) | 24 ms (37) | ±0% | 6 |
+| `tests/run/globals.tswift` | 135 | 82 ms (72) | 81 ms (73) | ±0% | 230 |
+| `tests/conformance/121_tiny_interpreter.tswift` | 258 | 81 ms (83) | 83 ms (84) | +2.4% | 538 |
+| `tests/conformance/122_json_codec.tswift` | 212 | 73 ms (73) | 77 ms (74) | +5.8% | 457 |
+| `tests/robustness/corpus/many_functions_2000.tswift` | 2001 | 156 ms (158) | 161 ms (161) | +3.3% | 6001 |
 
-**Validity.** Facts belong to the saved text of each file. The server uses them while a
-document's text equals the text that was checked, and drops them on the first edit until the
-next save.
+Well under the 20% limit. The first version cost +15% to +43%: the visible-path map, a
+`canonicalize` system call per fact, and decoding the spans of `std` definitions. Each was fixed
+as described above.
+
+**Validity.** Facts belong to the checked text of each file. The server uses them while a
+document's text equals the text that was checked, and ignores them from the first edit until the
+next check.
 
 ### 5b. Syntactic fallback (always available; unsaved buffers)
 
@@ -239,11 +254,11 @@ Used when there are no facts: a dirty buffer, a failed check, or a span with no 
 - **Definition.** Resolve the identifier at the cursor by scope over the parsed file:
   1. locals and parameters of the enclosing bodies, innermost first, before the use;
   2. members of the enclosing type and its extensions (implicit `self`);
-  3. top-level declarations of the module's files, parsed from disk, and of imported library
-     interfaces;
-  4. for `x.name`, members named `name` of the type when `x` has an annotated or constructor-call
-     type. Otherwise every member named `name` in the module is returned, as a list of locations.
-     LSP allows several locations, and the editor shows a picker.
+  3. top-level declarations of the module's files (open buffers, else the files on disk);
+  4. for `x.name`, every member named `name` in the module, as a list of locations (LSP allows
+     several, and the editor shows a picker).
+
+  Imported libraries are not searched by the fallback; their definitions come from facts.
 - **Hover.** The declaration's signature text, from the parser's span of its header, plus the
   annotated type if there is one. Where nothing is annotated, the hover shows no type rather than
   guessing.
@@ -251,8 +266,7 @@ Used when there are no facts: a dirty buffer, a failed check, or a span with no 
 **Why not `tyenv`.** `lower/tyenv.rs` is the best-effort type view that the lowering uses. It
 needs an `Lcx`, which holds a rustc `Session`, so it cannot run in the CLI process. Moving it out
 would mean separating the type environment from the lowering. That is a large refactor, and it
-would still give partial answers where rustc's typeck gives exact ones in the same check run. The
-index has no such coupling and is used as described above.
+would still give partial answers where rustc's typeck gives exact ones in the same check run.
 
 ## 6. VS Code extension (`editors/vscode`)
 

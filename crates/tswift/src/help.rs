@@ -116,8 +116,9 @@ USAGE:
     tswift lsp
 
 Speaks the Language Server Protocol over stdin and stdout; an editor starts it. It gives the
-outline (document symbols) of a file, and the compiler's errors and warnings when a file is
-opened or saved (a check without code generation, of the file's module or package).
+outline (document symbols) of a file, the compiler's errors and warnings when a file is opened
+or saved (a check without code generation, of the file's module or package), go to definition
+and hover (with the types the compiler inferred, after a check without errors).
 
 OPTIONS:
     -h, --help                   print this help

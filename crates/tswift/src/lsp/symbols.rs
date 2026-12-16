@@ -36,6 +36,9 @@ pub struct Symbol {
     pub span: Span,
     pub name_span: Span,
     pub children: Vec<Symbol>,
+    /// the declaration as written, up to its body or initializer (`func f(x: Int) -> Int`,
+    /// `var count: Int`, `case circle(r: Double)`): what hover shows
+    pub decl: String,
 }
 
 /// The outline of `src`.
@@ -133,7 +136,9 @@ fn item(src: &str, it: &Item, in_type: bool, out: &mut Vec<Symbol>) {
         span: it.span,
         name_span,
         children,
+        decl: String::new(),
     };
+    let first = out.len();
     match &it.kind {
         ItemKind::Func(f) => {
             let k = if is_operator(&f.name.name) {
@@ -186,6 +191,7 @@ fn item(src: &str, it: &Item, in_type: bool, out: &mut Vec<Symbol>) {
                     span: c.span,
                     name_span: c.name.span,
                     children: vec![],
+                    decl: format!("case {}", snippet(src, c.span.lo, c.span.hi)),
                 })
                 .collect();
             children.extend(members(src, &e.members));
@@ -218,6 +224,41 @@ fn item(src: &str, it: &Item, in_type: bool, out: &mut Vec<Symbol>) {
         }
         ItemKind::Import(_) | ItemKind::Stmt(_) => {}
     }
+    let decl = match &it.kind {
+        ItemKind::Var(_) => var_header(src, it.span.lo, it.span.hi),
+        _ => header(src, it.span.lo, it.span.hi),
+    };
+    for s in &mut out[first..] {
+        s.decl = decl.clone();
+    }
+}
+
+/// A variable's declaration up to its initializer or accessors.
+fn var_header(src: &str, lo: u32, hi: u32) -> String {
+    let h = header(src, lo, hi);
+    let mut depth = 0i32;
+    for (i, c) in h.char_indices() {
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => depth -= 1,
+            '=' if depth <= 0 => return h[..i].trim_end().to_string(),
+            _ => {}
+        }
+    }
+    h
+}
+
+/// The innermost symbol whose name is at `name_lo`, in `syms` or their children.
+pub fn find_by_name_span(syms: &[Symbol], name_lo: u32) -> Option<&Symbol> {
+    for s in syms {
+        if s.name_span.lo == name_lo {
+            return Some(s);
+        }
+        if let Some(c) = find_by_name_span(&s.children, name_lo) {
+            return Some(c);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -226,7 +267,7 @@ mod tests {
 
     fn flat(syms: &[Symbol], depth: usize, out: &mut Vec<String>) {
         for s in syms {
-            out.push(format!("{}{} {} [{}]", "  ".repeat(depth), s.kind, s.name, s.detail));
+            out.push(format!("{}{} {} [{}] {{{}}}", "  ".repeat(depth), s.kind, s.name, s.detail, s.decl));
             flat(&s.children, depth + 1, out);
         }
     }
@@ -260,30 +301,30 @@ print(limit)
         assert_eq!(
             got,
             [
-                "14 limit []",
-                "13 count [Int]",
-                "12 add [(_ a: Int, to b: Int) -> Int]",
-                "23 Point [Equatable]",
-                "  8 x [Int]",
-                "  7 norm [Int]",
-                "  9 init [(x: Int)]",
-                "  6 move [(by d: Int)]",
-                "  25 == [(l: Point, r: Point) -> Bool]",
-                "  6 subscript [(i: Int) -> Int]",
-                "10 Shape []",
-                "  22 circle [(r: Double)]",
-                "  22 square []",
-                "  6 area [() -> Double]",
-                "11 Named []",
-                "  26 ID []",
-                "  7 name [String]",
-                "3 extension Point [Named]",
-                "  7 name [String]",
-                "5 Box []",
-                "  8 a [(Int, Int)]",
-                "  8 b [(Int, Int)]",
-                "  6 deinit []",
-                "26 Pair [(Int, Int)]",
+                "14 limit [] {let limit}",
+                "13 count [Int] {var count: Int}",
+                "12 add [(_ a: Int, to b: Int) -> Int] {func add(_ a: Int, to b: Int) -> Int}",
+                "23 Point [Equatable] {struct Point: Equatable}",
+                "  8 x [Int] {var x: Int}",
+                "  7 norm [Int] {var norm: Int}",
+                "  9 init [(x: Int)] {init(x: Int)}",
+                "  6 move [(by d: Int)] {mutating func move(by d: Int)}",
+                "  25 == [(l: Point, r: Point) -> Bool] {static func == (l: Point, r: Point) -> Bool}",
+                "  6 subscript [(i: Int) -> Int] {subscript(i: Int) -> Int}",
+                "10 Shape [] {enum Shape}",
+                "  22 circle [(r: Double)] {case circle(r: Double)}",
+                "  22 square [] {case square}",
+                "  6 area [() -> Double] {func area() -> Double}",
+                "11 Named [] {protocol Named}",
+                "  26 ID [] {associatedtype ID}",
+                "  7 name [String] {var name: String}",
+                "3 extension Point [Named] {extension Point: Named}",
+                "  7 name [String] {var name: String}",
+                "5 Box [] {final class Box}",
+                "  8 a [(Int, Int)] {let (a, b): (Int, Int)}",
+                "  8 b [(Int, Int)] {let (a, b): (Int, Int)}",
+                "  6 deinit [] {deinit}",
+                "26 Pair [(Int, Int)] {typealias Pair = (Int, Int)}",
             ]
         );
     }
