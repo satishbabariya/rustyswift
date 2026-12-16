@@ -10,7 +10,7 @@
 082_associated_types #115 protocol extension with where clause
 083_some_opaque #122 some P lacks Clone bound
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
-085_any_plugins #124,#123 stored property inference; [any P] operations
+085_any_plugins #123 [any P] operations
 087_generic_algorithms #125,#126 labeled tuple from generic result; contains moves generic arg
 089_nested_do_catch #127,#128 catch-as mixed with pattern catches; where guard on String binding
 091_result_api #130 Result(catching:), explicit Result<..>.success, .failure into any Error
@@ -21,12 +21,11 @@
 105_tuples_sorting #125,#137 labels on [(name:...)] elements; tuple comparison of String fields
 106_dictionary_transforms #138 double-quoted literal as Character argument
 107_zip_stride_lazy #114 lazy on ranges, sequence(first:next:), repeatElement
-109_value_semantics_copy #124,#135 stored property inference; mutation through optional lvalue
+109_value_semantics_copy #135 mutation through optional lvalue
 110_inout_nested #116 String + on generic T = String
 111_expr_evaluator #139 nested patterns inside indirect payloads
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 114_optional_patterns #135 counter? += 1 / counter! += 10
-115_enum_state_machine #124 stored property inference
 116_escaping_closures #113 storing @escaping closure parameters
 117_composition_currying #113 storing @escaping closure parameters; generic values captured by nested Fn closures move
 118_comparator_builders #113 stored closure passed to sorted(by:); generic Comparator typealias
@@ -35,12 +34,11 @@
 121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)
 123_inventory_classes #149,#150 dict[k]!.prop on class values; d[p.sku] = p
 124_dijkstra_suite #125 labels lost on method result tuple
-125_text_adventure #133,#124 custom init on enum; stored property inference
+125_text_adventure #133 custom init on enum
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
 129_markdown_render #138 Character literal argument
-131_stack_vm #124,#146,#147 stored property inference; if try f() == 0; memory[i] = try pop()
-135_elevator_sim #124 var direction = Direction.idle
+131_stack_vm #146,#147 if try f() == 0; memory[i] = try pop()
 137_capture_lists #152 [weak s] + guard let s
 142_option_set #153 OptionSet unsupported
 143_generic_bst #145 ClosedRange<T> as a parameter type

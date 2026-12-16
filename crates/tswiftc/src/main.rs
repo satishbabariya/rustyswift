@@ -99,16 +99,25 @@ impl Callbacks for TswiftCallbacks {
         if errors {
             return Compilation::Stop;
         }
-        let mut ix = if externals.is_empty() {
-            index::Index::build(&file)
-        } else {
-            let mut all = file.clone();
-            for u in &externals {
-                all.items.extend(u.file.items.iter().cloned());
-            }
-            index::Index::build(&all)
+        let build = |file: &tswift_syntax::ast::File| {
+            let mut ix = if externals.is_empty() {
+                index::Index::build(file)
+            } else {
+                let mut all = file.clone();
+                for u in &externals {
+                    all.items.extend(u.file.items.iter().cloned());
+                }
+                index::Index::build(&all)
+            };
+            ix.external = module::declared_types(&externals);
+            ix
         };
-        ix.external = module::declared_types(&externals);
+        let mut file = file;
+        let mut ix = build(&file);
+        // stored properties without an annotation get their initializer's type (#124)
+        if lower::Lcx::new(rb, sess, &ix).infer_stored_types(&mut file) {
+            ix = build(&file);
+        }
         // 3. lower
         let main = units.iter().find(|u| u.is_main).unwrap_or(&units[0]);
         let whole = rb.sp(tswift_syntax::Span::new(main.lo, main.hi()));
