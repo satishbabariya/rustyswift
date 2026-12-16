@@ -125,6 +125,10 @@ impl<'a> Lcx<'a> {
                 if set.contains(n) {
                     return ga.iter().all(go);
                 }
+                // a class reference prints as `main.C` (or its `description`)
+                if self.is_class(n) {
+                    return ga.iter().all(go);
+                }
                 if self.ix.types.contains(n) {
                     return false;
                 }

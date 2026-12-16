@@ -1,11 +1,10 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-071_class_shared_mutation #111,#112 struct holding a class reference; $0.prop over [Class]
 073_class_closure_self #113 storing @escaping/returned closures
 074_class_deinit_order #114 swap(_:_:) missing
 076_generic_class #115,#116,#117 conditional extension of a generic class; String += on generic property
-078_class_identity #118,#119,#112 Set.insert tuple result; === nil; $0.prop over [Class]
+078_class_identity #119 === nil
 079_generic_where #115,#120 conditional conformance; Sequence constraint
 081_protocol_ext_constraints #120,#121 Collection constraint; refined-protocol extension ambiguity
 082_associated_types #115 protocol extension with where clause
@@ -47,8 +46,7 @@
 127_bank_errors #131 typed throws: catch error is any Error
 129_markdown_render #138,#103 Character literal argument; SILENT slice re-indexing
 131_stack_vm #124,#146,#147 stored property inference; if try f() == 0; memory[i] = try pop()
-132_library_system #111,#112 struct holding class refs; $0.prop over [Class]
-133_sudoku #118,#151 Set.insert tuple result; best!.field moves optional
+133_sudoku #151 best!.field moves optional
 135_elevator_sim #124 var direction = Direction.idle
 137_capture_lists #152 [weak s] + guard let s
 138_protocol_dispatch #104 SILENT: extension-only protocol methods dispatched dynamically
@@ -56,5 +54,4 @@
 143_generic_bst #145 ClosedRange<T> as a parameter type
 144_polynomial #154 callAsFunction
 147_date_math #133 self.init(...) delegation
-148_observer_weak_box #112 $0.value == nil over [Class]
 150_run_length #136 runs[runs.count - 1].count += 1

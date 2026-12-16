@@ -732,6 +732,8 @@ impl<'a> Lcx<'a> {
             (_, "contains" | "hasPrefix" | "hasSuffix" | "isEmpty") => named_type("Bool"),
             (TypeKind::Array(_), "firstIndex" | "lastIndex") => mk(TypeKind::Optional(Box::new(named_type("Int")))),
             (TypeKind::Array(e), "min" | "max" | "popLast" | "randomElement") if args.is_empty() => mk(TypeKind::Optional(e.clone())),
+            // `first(where:)`, `last(where:)`, `min(by:)`, `max(by:)`
+            (TypeKind::Array(e), "first" | "last" | "min" | "max") if matches!(args, [a] if matches!(a.value.kind, ExprKind::Closure(_))) => mk(TypeKind::Optional(e.clone())),
             (TypeKind::Array(e), "removeLast" | "removeFirst") if args.is_empty() => (**e).clone(),
             (TypeKind::Array(e), "remove") => (**e).clone(),
             (TypeKind::Array(_), "sorted" | "filter" | "shuffled" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "reversed") => o.clone(),
@@ -865,6 +867,10 @@ impl<'a> Lcx<'a> {
         };
         if let TypeRef::Builtin(b, _) = t {
             return match b.as_str() {
+                // an empty collection with its element types written: `Set<Int>()`, `[String: Int]()`
+                "Array" if args.is_empty() && gargs.len() == 1 => Some(mk(TypeKind::Array(Box::new(gargs[0].clone())))),
+                "Dictionary" if args.is_empty() && gargs.len() == 2 => Some(mk(TypeKind::Dictionary(Box::new(gargs[0].clone()), Box::new(gargs[1].clone())))),
+                "Set" if args.is_empty() && gargs.len() == 1 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
                 // `UnicodeScalar(v)` is failable unless `v` is a `UInt8`
                 "UnicodeScalar" => match args {
