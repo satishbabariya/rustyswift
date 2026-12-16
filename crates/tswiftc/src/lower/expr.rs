@@ -71,7 +71,7 @@ const ELEMENT_CLOSURE_METHODS: &[&str] = &[
 ];
 
 /// The parameter types of a closure passed to the standard-library method `base` of an Array
-/// whose element type is `e` (used for class elements only; see `Lcx::closure_param_hint`).
+/// whose element type is `e` (see `Lcx::closure_param_hint`).
 fn class_elem_closure_params(base: &str, e: &Type) -> Vec<Option<Type>> {
     match base {
         "sorted" | "sort" | "min" | "max" => vec![Some(e.clone()), Some(e.clone())],
@@ -2328,7 +2328,16 @@ impl<'a> Lcx<'a> {
             self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(value.kind, ExprKind::Closure(_));
             // (also for elements of a crate value type: `path.map { $0 * $0 }` finds the type's
             // operator function, #144)
-            let crate_elem = elem.as_ref().filter(|e| matches!(self.recv_of(e), Recv::Crate(_)) && self.class_of_type(e).is_none());
+            // and for any other known element type: `["q"].map { $0 + $0 }` (#197)
+            // (the receiver's element type: for `reduce`, `elem` may be the result's type)
+            let recv_elem = match callee {
+                Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
+                    TypeKind::Array(e) => Some(*e),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let crate_elem = recv_elem.as_ref().filter(|e| !matches!(self.recv_of(e), Recv::Unknown) && self.class_of_type(e).is_none());
             self.closure_param_hint = match (class_elem.as_ref().or(crate_elem), &value.kind) {
                 (Some(e), ExprKind::Closure(_)) => class_elem_closure_params(base, e),
                 _ => Vec::new(),
@@ -3620,6 +3629,11 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
                     Some(f) => f.throws,
                     None => cx.ix.candidates(&id.name, true).iter().any(|f| f.throws),
                 }
+            }
+            // a throwing initializer: `try! Name(parsing: s).text` (#192)
+            ExprKind::Ident(id, _) if cx.ix.inits.contains_key(&id.name) => {
+                let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                cx.ix.inits[&id.name].iter().any(|f| f.throws && f.labels == labels)
             }
             ExprKind::Ident(id, _) => cx.ix.candidates(&id.name, false).iter().any(|f| f.throws),
             // by the receiver's type when known
