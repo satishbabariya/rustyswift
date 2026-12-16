@@ -20,6 +20,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
 mod deps;
+mod help;
 mod package;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -43,6 +44,7 @@ USAGE:
     tswift setup [--bundle <path-or-url>] [--force]  install the pinned toolchain and the compiler
     tswift --version                                 print the version and the pinned toolchain
     tswift <file.tswift> [args...]                   same as `tswift run`
+    tswift <command> --help                          the options of one command
 
 Several files, or a directory, are compiled together as one module.
 
@@ -80,6 +82,14 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         Some("-V" | "--version" | "version") => version(),
+        // `tswift build --help`, `tswift test --version` (#236)
+        Some(cmd @ ("run" | "build" | "test" | "setup")) if let Some(m) = help::meta_flag(cmd, &args[1..]) => match m {
+            help::Meta::Help => {
+                print!("{}", help::text(cmd));
+                Ok(ExitCode::SUCCESS)
+            }
+            help::Meta::Version => version(),
+        },
         Some("run") => run(&args[1..]),
         Some("build") => build(&args[1..]),
         Some("test") => test(&args[1..]),

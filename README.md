@@ -133,6 +133,7 @@ An install looks like this:
 | `tswift build`, `tswift run [args...]`, `tswift test` in a package | A directory with a `tswift.toml` is a package: its module is `src/`, it can depend on other tswift packages (libraries) and on Cargo crates, and it builds into `.build/`. See [Modules, access control and packages](docs/book/reference/modules.md). |
 | `tswift setup [--bundle path-or-url] [--force]` | Install the pinned toolchain and the compiler (see above). |
 | `tswift --version` | Print the version, the pinned toolchain and the `tswiftc` in use. |
+| `tswift <command> --help` | Print the usage and options of `run`, `build`, `test` or `setup` (`-h` too; `--version` works on every command). For `run`, a flag after the program goes to the program. |
 
 `tswiftc` is the compiler underneath: `tswiftc file.tswift... -o out [rustc flags...]` (with
 `--crate-type lib`, a library and its `.tswiftmodule` interface). You can run
