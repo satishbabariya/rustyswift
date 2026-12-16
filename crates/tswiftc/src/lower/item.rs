@@ -336,6 +336,13 @@ impl<'a> Lcx<'a> {
                 if xd.where_clause.is_empty() {
                     all_members.extend(xd.members.iter());
                     conformances.extend(xd.inherits.iter());
+                } else if xd.members.is_empty()
+                    && !xd.inherits.is_empty()
+                    && xd.inherits.iter().all(|c| type_head_name(c).is_some_and(|n| n == "Equatable" || n == "Hashable"))
+                {
+                    // `extension Pair: Equatable where A: Equatable, B: Equatable {}`: the derive
+                    // is already conditional (`impl<A: PartialEq, B: PartialEq> PartialEq`)
+                    conformances.extend(xd.inherits.iter());
                 } else {
                     conditional.push((x, xd));
                 }
@@ -1551,18 +1558,21 @@ impl<'a> Lcx<'a> {
         let generics = self.rb.generics(ThinVec::new(), preds, sp);
         // default implementations from protocol extensions, keyed by member key
         let mut defaults: HashMap<String, &Item> = HashMap::new();
-        let mut extra: Vec<&Item> = vec![];
+        let mut extra: Vec<(&Item, &Vec<_>)> = vec![];
         for x in &exts {
             if let ItemKind::Extension(x) = &x.kind {
-                if !x.inherits.is_empty() || !x.where_clause.is_empty() {
-                    self.err(x.ty.span, "protocol extensions with conformances or `where` clauses are not supported yet");
+                if !x.inherits.is_empty() {
+                    self.err(x.ty.span, "protocol extensions with conformances are not supported yet");
                 }
                 for m in &x.members {
                     match member_key(m) {
                         Some(k) if p.members.iter().any(|pm| member_key(pm).as_deref() == Some(&k)) => {
+                            if !x.where_clause.is_empty() {
+                                self.err(m.span, "a conditional default for a protocol requirement is not supported yet");
+                            }
                             defaults.insert(k, m);
                         }
-                        _ => extra.push(m),
+                        _ => extra.push((m, &x.where_clause)),
                     }
                 }
             }
@@ -1641,8 +1651,24 @@ impl<'a> Lcx<'a> {
                 _ => self.err(m.span, "this declaration is not allowed in a protocol"),
             }
         }
-        for m in extra {
-            self.member_into(m, &mut items, FnKind::TraitItem, false);
+        for (m, wc) in extra {
+            // `extension Container where Item: Comparable { func smallest() … }`: a default
+            // method whose own where-clause carries the extension's predicates
+            let mut lowered = ThinVec::new();
+            self.member_into(m, &mut lowered, FnKind::TraitItem, false);
+            if !wc.is_empty() {
+                let mut preds = ThinVec::new();
+                for req in wc.iter() {
+                    self.requirement(req, &mut preds);
+                }
+                for a in lowered.iter_mut() {
+                    if let r::AssocItemKind::Fn(f) = &mut a.kind {
+                        f.generics.where_clause.predicates.extend(preds.iter().cloned());
+                        f.generics.where_clause.has_where_token = true;
+                    }
+                }
+            }
+            items.extend(lowered);
         }
         self.self_types.pop();
         let name = self.ident(&p.name);

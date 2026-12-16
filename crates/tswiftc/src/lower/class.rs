@@ -919,10 +919,15 @@ impl<'a> Lcx<'a> {
 
         let mut all_members: Vec<&Item> = s.members.iter().collect();
         let mut conformances: Vec<&Type> = s.inherits.iter().collect();
+        let mut conditional: Vec<(&Item, &ExtensionDecl)> = vec![];
         for x in &exts {
             if let ItemKind::Extension(xd) = &x.kind {
                 if !xd.where_clause.is_empty() {
-                    self.err(x.span, "conditional extensions of classes are not supported yet");
+                    // `extension Stack where Element: Comparable`: its own impl, with the predicates
+                    if !xd.inherits.is_empty() {
+                        self.err(x.span, "conditional conformances of classes are not supported yet");
+                    }
+                    conditional.push((*x, xd));
                     continue;
                 }
                 all_members.extend(xd.members.iter());
@@ -1134,6 +1139,19 @@ impl<'a> Lcx<'a> {
         }
         if !assoc.is_empty() {
             out.push(self.rb.impl_(g.clone(), None, self_ty.clone(), assoc, sp));
+        }
+        for (x, xd) in &conditional {
+            let xsp = self.sp(x.span);
+            let mut cg = self.generics(&s.generics, xd.where_clause.iter().collect());
+            for p in cg.params.iter_mut() {
+                let lsp = p.ident.span;
+                p.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, lsp) }));
+            }
+            let mut a = ThinVec::new();
+            for m in &xd.members {
+                self.member_into(m, &mut a, FnKind::Method, false);
+            }
+            out.push(self.rb.impl_(cg, None, self_ty.clone(), a, xsp));
         }
         for m in &all_members {
             if let ItemKind::Subscript(_) = &m.kind {

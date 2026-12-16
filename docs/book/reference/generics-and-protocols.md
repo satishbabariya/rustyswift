@@ -211,7 +211,12 @@ true 2 1 true
 ```
 
 An `extension … where` adds members only when the constraint holds (a separate Rust `impl` block
-with the bound).
+with the bound). This works for generic structs, enums and classes. On a protocol extension the
+`where` predicates become bounds on each default method, so the method exists only for conforming
+types that satisfy them. A conditional conformance to `Equatable` or `Hashable` with an empty body,
+`extension Pair: Equatable where A: Equatable, B: Equatable {}`, becomes a derive, which Rust
+already makes conditional on the type parameters. Other conditional conformances, and same-type
+requirements (`where T == U`), are not supported yet.
 
 ## Associated types
 

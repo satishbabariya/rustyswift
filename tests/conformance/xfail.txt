@@ -3,9 +3,8 @@
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 074_class_deinit_order #114 swap(_:_:) missing
 078_class_identity #119 === nil
-079_generic_where #115,#120 conditional conformance; Sequence constraint
+079_generic_where #120 Sequence constraint
 081_protocol_ext_constraints #120,#121 Collection constraint; refined-protocol extension ambiguity
-082_associated_types #115 protocol extension with where clause
 083_some_opaque #122 some P lacks Clone bound
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
@@ -25,6 +24,6 @@
 131_stack_vm #146,#147 if try f() == 0; memory[i] = try pop()
 143_generic_bst #145 ClosedRange<T> as a parameter type
 150_run_length #136 runs[runs.count - 1].count += 1
-076_generic_class #115,#117 conditional extension of a generic class
+076_generic_class #116 generic method result type unknown: `s.value += "!"` on r.map { … }
 087_generic_algorithms #126 contains moves generic arg
 110_inout_nested #116 $0 + $0 in a closure for a generic (T) -> T with T = String
