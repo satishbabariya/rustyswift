@@ -3,9 +3,6 @@
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 151_assoc_container #206 protocol subscript requirement rejected
 160_strategy_closures #207 stored [(String, closure)] array fails derived Debug
-172_flood_fill #209 ternary of string literal and Character typed as String
-173_word_frequency #209 ternary of Character and string literal typed as String
 177_matrix_operators #211 borrowing params on static operator funcs
 179_optional_model #212 if let p = xs.last, let a = p.address: partial move
 180_inplace_algorithms #213 inout argument plus read of same array in another argument
-206_tic_tac_toe #217 contains { $0 == nil } over optionals

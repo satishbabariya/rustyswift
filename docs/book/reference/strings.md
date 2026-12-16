@@ -175,19 +175,22 @@ true 7 true 120 X
 
 A literal that is not exactly one grapheme cluster is not a `Character`.
 
-The context includes an argument for an element of a `[Character]` or of one of its slices, and a
-key of a dictionary whose keys are characters:
+The context includes an argument for an element of a `[Character]` or of one of its slices, a
+key of a dictionary whose keys are characters, and the other branch of a `?:` whose first branch is
+a `Character`:
 
 ```swift
 let chars = Array("[x](y)")
 let groups = Dictionary(grouping: ["apple", "avocado", "banana"], by: { $0.first! })
 print(chars.firstIndex(of: "]")!, chars[1...].firstIndex(of: "(")!, String(chars[3...]))
 print(groups["a"]!)
+print(String("a,b".map { $0.isLetter ? $0 : " " }))
 ```
 
 ```output
 2 3 (y)
 ["apple", "avocado"]
+a b
 ```
 
 ## Iterating over characters
