@@ -331,6 +331,15 @@ impl<'a> Lcx<'a> {
         if case_iterable || raw_type.is_some() {
             add("Clone", &mut derives);
         }
+        // Swift synthesizes Equatable and Hashable for enums without associated values;
+        // such a value is also a plain bit pattern, so it is `Copy` like Swift's trivial enums
+        if let Nominal::Enum(e) = n
+            && e.cases.iter().all(|c| c.payload.is_none())
+        {
+            for d in ["PartialEq", "Eq", "Hash", "Clone", "Copy"] {
+                add(d, &mut derives);
+            }
+        }
         // a user `==` / `<` replaces the derived comparison
         if user_op("==") {
             derives.retain(|d| *d != "PartialEq");
