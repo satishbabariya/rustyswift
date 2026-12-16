@@ -288,8 +288,7 @@ canonically.
 
 A `Set` or `Dictionary` index is an `Int`, the element's position in iteration order, and a
 `ClosedRange`'s index is its element. A collection's `Index` must be copyable; a struct of copyable
-values is. Your own type can declare `Collection`, `BidirectionalCollection`,
-`RandomAccessCollection` and `MutableCollection`, but not `RangeReplaceableCollection`. Algorithms
+values is. Algorithms
 such as `map`, `filter`, `reversed()` and `prefix(_:)` on a collection return an Array, not a lazy
 view or a `SubSequence`. **Why:** the runtime's `Collection` trait gives one index type per
 collection, and Arrays are the one result type the rest of the language already handles.

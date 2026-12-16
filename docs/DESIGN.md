@@ -1230,7 +1230,14 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
   `impl ::tswift_rt::Collection` forwarding to its `startIndex`, `endIndex`, `index(after:)` and
   one-parameter subscript (`stream.rs`, `collection_conformance_impls`), plus `IntoIterator`
   (`IndexingIterator`) and `ToSwiftArray`. `index(before:)` adds `BidirectionalCollection` (and
-  `RandomAccessCollection` when declared); a settable subscript adds `MutableCollection`. A missing
+  `RandomAccessCollection` when declared); a settable subscript adds `MutableCollection`; `init()`
+  (or stored properties that all have defaults) and `mutating func replaceSubrange(_:with:)` add
+  `RangeReplaceableCollection`, whose `ts_rrc_empty()` is the type's own `Self()` lowered in place
+  and whose other members (`ts_append`, `insert___at`, `remove__at`, `removeAll__where`,
+  `removeLast`, …) are defaults built on `replaceSubrange___with` (`Vec` and `String` override them).
+  An element argument of such a call (`bag.append(1)`, `line.append("h")`) is typed by the
+  collection's subscript result. `C()` with `C: RangeReplaceableCollection` is
+  `C::ts_rrc_empty()`. A missing
   requirement is an error naming it. Calls of the protocols' algorithms on such a value (`ring.count`,
   `ring.map { … }`) are path calls, `::tswift_rt::Collection::ts_count(&ring)`, since the traits are
   not imported; `for x in borrow ring` iterates `ts_elems(&ring)`.

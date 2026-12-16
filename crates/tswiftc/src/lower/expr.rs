@@ -311,6 +311,44 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `bag.append(x)`, `bag.insert(x, at: i)`, `bag.append(contentsOf: xs)` on the program's own
+    /// collection type: a path call of the runtime trait,
+    /// `::tswift_rt::RangeReplaceableCollection::ts_append(&mut bag, x)`, with each element
+    /// argument typed by the collection's `Element` (its subscript's result).
+    fn user_collection_element_call(&mut self, base: &Expr, name: &Ident, args: &[Arg], sp: rustc_span::Span) -> Option<PExpr> {
+        let Some(Recv::Crate(owner)) = self.type_of(base).map(|t| self.recv_of(&t)) else { return None };
+        if self.ix.methods_by_base.get(&name.name).is_some_and(|v| v.iter().any(|(o, _)| o == &owner))
+            || args.iter().any(|a| matches!(a.value.kind, ExprKind::Closure(_)))
+        {
+            return None;
+        }
+        let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+        let key = rename_method(&mangle(&name.name, &labels)).to_string();
+        // the argument positions that are elements (`E`) or sequences of elements (`S`)
+        let shape: &[u8] = match key.as_str() {
+            "ts_append" | "ts_contains" | "firstIndex__of" | "lastIndex__of" => b"E",
+            "insert___at" => b"E-",
+            "append__contentsOf" => b"S",
+            "insert__contentsOf_at" => b"S-",
+            _ => return None,
+        };
+        let tr = super::user_collection_trait(self.ix, &owner, &key)?;
+        let elem = self.ix.subscripts.get(&owner)?.iter().find(|s| s.params.len() == 1 && s.generics.is_empty())?.ret.clone();
+        let seq = Type { kind: TypeKind::Array(Box::new(elem.clone())), span: elem.span };
+        let mutable = tr == "MutableCollection" || tr == "RangeReplaceableCollection";
+        let b = self.place(base, mutable);
+        let mut a = thin_vec![self.rb.addr_of(mutable, b, sp)];
+        for (arg, k) in args.iter().zip(shape) {
+            let t = match k {
+                b'E' => Some(&elem),
+                b'S' => Some(&seq),
+                _ => None,
+            };
+            a.push(self.expr_with(&arg.value, t));
+        }
+        Some(self.rb.call_global(&["tswift_rt", tr, &key], a, sp))
+    }
+
     /// `self` used as a whole value (`let c = self`, `return self`, an argument) behind a
     /// `&self` receiver is a copy, as in Swift: `(*self).clone()`.
     fn copy_self_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
@@ -2516,6 +2554,11 @@ impl<'a> Lcx<'a> {
                 if let Some(v) = self.class_mutating_call(base, name, args, expected, sp) {
                     return v;
                 }
+                // `bag.append(1)` on the program's own collection: the element arguments are
+                // typed by its `Element` (#330)
+                if let Some(v) = self.user_collection_element_call(base, name, args, sp) {
+                    return v;
+                }
                 // instance method: resolved against the receiver's type when it is known
                 let recv_ty = self.type_of(base);
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
@@ -2581,7 +2624,7 @@ impl<'a> Lcx<'a> {
                     && let Recv::Crate(owner) = &recv
                     && let Some(tr) = super::user_collection_trait(self.ix, owner, &mname)
                 {
-                    let mutable = tr == "MutableCollection";
+                    let mutable = tr == "MutableCollection" || tr == "RangeReplaceableCollection";
                     let b = self.place(base, mutable);
                     let mut a = thin_vec![self.rb.addr_of(mutable, b, sp)];
                     a.extend(lowered);
@@ -3523,11 +3566,13 @@ impl<'a> Lcx<'a> {
             let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
             return if throws { self.apply_try_inner(c, sp) } else { c };
         }
-        // generic param / unknown / enum: conventional constructors
+        // generic param / unknown / enum: conventional constructors; `C()` with
+        // `C: RangeReplaceableCollection` is the protocol's empty collection
+        let rrc = self.is_generic_name(&tname) && self.generic_protocols(&tname).iter().any(|p| p == "RangeReplaceableCollection");
         match args {
             [] => {
                 let mut p = self.type_ref_path(t, csp);
-                p.segments.push(r::PathSegment::from_ident(self.rb.ident("new", csp)));
+                p.segments.push(r::PathSegment::from_ident(self.rb.ident(if rrc { "ts_rrc_empty" } else { "new" }, csp)));
                 self.rb.call(self.rb.expr_path(p), ThinVec::new(), sp)
             }
             [a] if a.label.is_none() => {
@@ -4864,7 +4909,9 @@ fn promotable(e: &Expr, cx: &Lcx<'_>) -> bool {
 
 fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
     match &t.kind {
-        TypeKind::Path(segs) => segs.len() == 1 && cx.is_generic_name(&segs[0].name.name),
+        TypeKind::Path(segs) if segs.len() == 1 => cx.is_generic_name(&segs[0].name.name),
+        // `C.Element`: an associated type of a type parameter
+        TypeKind::Path(segs) => segs.len() == 2 && segs[0].generic_args.is_empty() && cx.is_generic_name(&segs[0].name.name),
         _ => false,
     }
 }

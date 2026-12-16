@@ -687,6 +687,13 @@ const COLLECTION_METHODS: &[(&str, &[&str])] = &[
     ),
     ("BidirectionalCollection", &["formIndex__before", "lastIndex__of", "lastIndex__where", "ts_last"]),
     ("MutableCollection", &["swapAt"]),
+    (
+        "RangeReplaceableCollection",
+        &[
+            "append__contentsOf", "insert___at", "insert__contentsOf_at", "popLast", "removeAll", "removeAll__where", "removeFirst",
+            "removeLast", "removeSubrange", "remove__at", "replaceSubrange___with", "ts_append", "ts_removeFirst_1",
+        ],
+    ),
 ];
 
 /// The runtime trait providing `method` (a lowered name) when `owner`, a type of the program,
