@@ -256,6 +256,14 @@ index printable and comparable without a separate type. Text inside a tuple (`(n
 m)`) and in generic code (`T: Comparable` with `T = String`) is compared byte for byte, not
 canonically.
 
+### Foundation is a small built-in subset
+
+`import Foundation` is ignored. The runtime provides only the string APIs that are listed in
+[Foundation-style string APIs](reference/foundation.md): `CharacterSet`, `trimmingCharacters(in:)`,
+`String(format:)` and a few more. Their lengths and offsets count `Character`s, not UTF-16 code
+units. **Why:** tswift compiles to Rust without Apple's frameworks, and `Character` counts match
+the rest of tswift's `String`.
+
 ### Statics and inferred types
 
 A `static let` whose value is not a constant expression is evaluated each time it is used, not
