@@ -397,7 +397,23 @@ impl<'a> Lcx<'a> {
                     let v = self.concat_operand(rhs, lt.as_ref());
                     return self.rb.call_global(&["tswift_rt", "ts_concat_assign"], thin_vec![lm, v], sp);
                 }
-                let lhs = self.place(l, true);
+                // `a[i()] += v()`: Swift evaluates the index before the value, but Rust evaluates a
+                // primitive compound assignment's right side first, so the index is bound first (#105)
+                let mut pre = ThinVec::new();
+                let lhs = match &l.kind {
+                    ExprKind::Subscript(base, args)
+                        if *op != AssignOp::Assign && default_arg(args).is_none() && args.len() == 1 && !is_simple_index(&args[0].value) =>
+                    {
+                        let idx = self.index_arg_of(base, args, sp);
+                        let idx = self.hoist(idx, &mut pre, sp);
+                        let b = self.place(base, true);
+                        let bm = self.rb.addr_of(true, b, sp);
+                        let call = self.rb.call_global(&["tswift_rt", "Subscript", "ts_at_mut"], thin_vec![bm, idx], sp);
+                        let d = self.rb.deref(call, sp);
+                        self.rb.paren(d, sp)
+                    }
+                    _ => self.place(l, true),
+                };
                 let rhs_v = match op {
                     AssignOp::Shl | AssignOp::Shr => self.expr(rhs),
                     AssignOp::Add if lt.as_ref().is_some_and(|t| self.is_type_named(t, "String")) => {
@@ -418,10 +434,15 @@ impl<'a> Lcx<'a> {
                     }
                 };
                 let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
-                match op {
+                let v = match op {
                     AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
                     op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
+                };
+                if pre.is_empty() {
+                    return v;
                 }
+                pre.push(self.rb.tail(v));
+                self.rb.block_expr(self.rb.block(pre, sp), None)
             }
             ExprKind::Ternary(c, t, f) => {
                 // `c ? x : nil` with no optional context: the other branch is promoted
@@ -1572,6 +1593,10 @@ impl<'a> Lcx<'a> {
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
                     return if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                 }
+                // `s.unicodeScalars.append(c)` mutates the string, not a copied view (#106)
+                if let Some(v) = self.scalar_view_append(base, name, args, sp) {
+                    return v;
+                }
                 // a function-typed stored property: `(s.op)(x)`
                 if self.is_fn_field(base, &name.name) {
                     let ptys = match self.type_of(callee).map(|t| t.kind) {
@@ -1655,6 +1680,27 @@ impl<'a> Lcx<'a> {
                 self.rb.call(f, a, sp)
             }
         }
+    }
+
+    /// `s.unicodeScalars.append(c)` → `s.push(c)`; `s.unicodeScalars.append(contentsOf: cs)` →
+    /// `s.extend(cs)`, for a `String` receiver: the runtime's `unicodeScalars` is a copy (an Array).
+    fn scalar_view_append(&mut self, base: &Expr, name: &Ident, args: &[Arg], sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Member(s, view) = &base.kind else { return None };
+        if view.name != "unicodeScalars" || name.name != "append" || args.len() != 1 {
+            return None;
+        }
+        if !self.type_of(s).is_some_and(|t| self.is_type_named(&t, "String")) {
+            return None;
+        }
+        let method = match args[0].label.as_ref().map(|l| l.name.as_str()) {
+            None => "push",
+            Some("contentsOf") => "extend",
+            Some(_) => return None,
+        };
+        let v = self.expr(&args[0].value);
+        let v = self.foreign_copy(&args[0].value, v);
+        let p = self.place(s, true);
+        Some(self.rb.method(p, method, self.sp(name.span), thin_vec![v], sp))
     }
 
     /// `let __hN = v;` into `st`; returns `__hN`.
@@ -2935,6 +2981,17 @@ fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             }
         }),
         _ => {}
+    }
+}
+
+/// An index whose evaluation has no side effects and reads nothing that the right-hand side
+/// of a compound assignment could change: a literal or a plain name.
+fn is_simple_index(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Ident(..) | ExprKind::SelfValue => true,
+        ExprKind::Paren(i) => is_simple_index(i),
+        ExprKind::Member(b, _) => is_simple_index(b),
+        _ => false,
     }
 }
 

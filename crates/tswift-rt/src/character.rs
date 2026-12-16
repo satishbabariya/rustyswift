@@ -316,7 +316,7 @@ pub trait SwiftCharacter {
     fn isHexDigit(&self) -> bool;
     /// Swift `asciiValue` (`UInt8?`).
     fn asciiValue(&self) -> Option<u8>;
-    /// Swift `wholeNumberValue` (`Int?`), for the decimal digits 0–9.
+    /// Swift `wholeNumberValue` (`Int?`): the scalar's Unicode numeric value when it is whole.
     fn wholeNumberValue(&self) -> Option<i64>;
     /// Swift `hexDigitValue` (`Int?`).
     fn hexDigitValue(&self) -> Option<i64>;
@@ -358,7 +358,7 @@ impl SwiftCharacter for char {
         self.is_ascii().then_some(*self as u8)
     }
     fn wholeNumberValue(&self) -> Option<i64> {
-        self.to_digit(10).map(i64::from)
+        crate::unicode::whole_number_value(*self)
     }
     fn hexDigitValue(&self) -> Option<i64> {
         self.to_digit(16).map(i64::from)

@@ -242,7 +242,7 @@ start (O(n)); use `Array(s)` when you need many random accesses. A substring is 
 
 `utf8`, `utf16` and `unicodeScalars` are arrays of the code units or scalars (Swift's are lazy
 views). `precomposedStringWithCanonicalMapping` and `decomposedStringWithCanonicalMapping` give
-NFC and NFD.
+NFC and NFD. `s.unicodeScalars.append(c)` (and `append(contentsOf:)`) appends to the string itself.
 
 ```swift
 print("ab".utf8, "é".unicodeScalars.count, "e\u{301}".decomposedStringWithCanonicalMapping.count)
