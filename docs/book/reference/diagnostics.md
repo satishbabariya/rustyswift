@@ -270,8 +270,24 @@ warning: value 'unused' was never used; consider replacing with '_' or removing 
 warning: variable 'written' was written to, but never read
 ```
 
-A pattern binding that only a `where` guard or a later condition uses counts as used. Unlike
-Swift, tswift does not warn about a pattern binding (`case let .pow(a, n)`) that nothing uses.
+This includes pattern bindings that nothing reads (`if let x`, `case let .pow(a, n)`, `for case`,
+`guard let`), reported at the binding. A binding that only a `where` guard or a later condition
+reads counts as used:
+
+```swift
+enum Op { case pow(Int, Int) }
+func eval(_ op: Op) -> Int {
+    switch op {
+    case let .pow(a, n) where n == 0: return 1   // warning: value 'a' was never used
+    case let .pow(a, n): return a * n
+    }
+}
+print(eval(.pow(2, 0)))
+```
+
+```output
+1
+```
 
 ## Seeing rustc's original message
 

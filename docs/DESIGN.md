@@ -86,7 +86,8 @@ More rewrites:
 - generated code gives rustc nothing to warn about. Struct-like payload patterns that bind a field's
   own name are emitted in shorthand, and the compiler's rebindings of pattern bindings
   (`Unref` rebinds in arm, `if` and `guard` bodies, the copies in `where` guards) carry
-  `#[allow(unused_variables, unused_mut)]`;
+  `#[allow(unused_mut)]`, and `#[allow(unused_variables)]` only where the binding is read outside
+  the body (see `docs/design/decisions/202-unused-pattern-bindings.md`);
 - the warnings rustc still gives about the user's own code are worded as Swift words them:
   ``unused variable: `x` `` becomes "value 'x' was never used; consider replacing with '_' or
   removing it", and ``variable `x` is assigned to, but never used`` becomes "variable 'x' was
@@ -94,8 +95,6 @@ More rewrites:
 - `tests/conformance/run.sh` fails a program that compiles with a warning unless it contains
   `// expect-warning`.
 
-Deviation: a pattern binding that nothing uses, not even a guard, gets no warning, because its
-rebinding counts as a use (#202).
 
 ## Crates
 

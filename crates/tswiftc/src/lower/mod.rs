@@ -225,6 +225,9 @@ pub struct Lcx<'a> {
     /// that ancestor protocol: (refining protocol, member). They go into the ancestor's impl
     /// for each type conforming to the refining protocol.
     pub shadow_exts: HashMap<String, Vec<(String, Item)>>,
+    /// `Debug` dump of the places outside the body where the pattern bindings being rebound may
+    /// be read (`rebind_in`); `None`: unknown (#202)
+    pub rebind_elsewhere: Option<String>,
     /// the protocols each generic parameter in scope is constrained to, by
     /// (`generic_names` depth, name) (#198)
     pub generic_bounds: HashMap<(usize, String), Vec<String>>,
@@ -269,6 +272,7 @@ impl<'a> Lcx<'a> {
             globals: HashMap::new(),
             depth_guard: Default::default(),
             shadow_exts: HashMap::new(),
+            rebind_elsewhere: None,
             generic_bounds: HashMap::new(),
             clone_protos: HashSet::new(),
             extern_items: Vec::new(),

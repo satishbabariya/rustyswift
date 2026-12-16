@@ -3238,26 +3238,44 @@ impl<'a> Lcx<'a> {
 
     /// `let x = ::tswift_rt::Unref::new(x).ts_unref();` for each binding: Swift pattern
     /// bindings are copies, Rust match ergonomics may bind `&T`.
+    ///
+    /// The rebinding is what the body reads, so rustc's unused-variable warning for a binding
+    /// that nothing reads lands on it, at the binding's name (#202). Where the Swift binding is
+    /// read outside the body instead (a `where` guard, a later condition: `rebind_elsewhere`,
+    /// set by the caller), the rebinding carries `allow(unused_variables)`: it may go unused
+    /// while the binding is used (#189). Without that context it is always allowed.
     pub fn rebind_stmts(&mut self, p: &Pattern, mutable: bool) -> Vec<r::Stmt> {
-        let sp = self.sp(p.span);
-        bound_names_mut(p, mutable)
+        let elsewhere = self.rebind_elsewhere.clone();
+        bound_idents_mut(p, mutable)
             .into_iter()
-            .map(|(n, m)| {
-                let v = self.rb.expr_ident(&n, sp);
+            .map(|(id, m)| {
+                let sp = self.sp(id.span);
+                let n = &id.name;
+                let v = self.rb.expr_ident(n, sp);
                 let w = self.rb.call_global(&["tswift_rt", "Unref", "new"], thin_vec![v], sp);
                 let u = self.rb.method(w, "ts_unref", sp, ThinVec::new(), sp);
-                let st = self.rb.local(self.rb.pat_ident(&n, m, sp), None, Some(u), None, sp);
-                self.allow_unused(st, sp)
+                let st = self.rb.local(self.rb.pat_ident(n, m, sp), None, Some(u), None, sp);
+                let used_elsewhere = elsewhere.as_deref().is_none_or(|d| dump_mentions(d, n));
+                self.allow_unused(st, used_elsewhere, sp)
             })
             .collect()
     }
 
-    /// A compiler-made rebinding (`let x = Unref::new(x).ts_unref();`) may go unused where the
-    /// Swift binding is used elsewhere (in a `where` guard, a later condition): no rustc warning
-    /// for it, as Swift gives none (#189).
-    fn allow_unused(&self, mut st: r::Stmt, sp: rustc_span::Span) -> r::Stmt {
+    /// The rebinding of a pattern binding inside the code that uses it: `parts` are the other
+    /// places of the construct where the Swift binding may be read (#202).
+    pub fn rebind_in<T: std::fmt::Debug + ?Sized>(&mut self, p: &Pattern, mutable: bool, parts: &T) -> Vec<r::Stmt> {
+        let saved = self.rebind_elsewhere.replace(format!("{parts:?}"));
+        let out = self.rebind_stmts(p, mutable);
+        self.rebind_elsewhere = saved;
+        out
+    }
+
+    /// A compiler-made rebinding (`let x = Unref::new(x).ts_unref();`) of a `var` binding never
+    /// mutated is not reported (`unused_mut`); with `unused`, neither is one never read (#189).
+    fn allow_unused(&self, mut st: r::Stmt, unused: bool, sp: rustc_span::Span) -> r::Stmt {
         if let r::StmtKind::Let(l) = &mut st.kind {
-            l.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_variables", "unused_mut"], false, sp));
+            let lints: &[&str] = if unused { &["unused_variables", "unused_mut"] } else { &["unused_mut"] };
+            l.attrs.push(self.rb.attr_list(self.sess, "allow", lints, false, sp));
         }
         st
     }
@@ -3293,7 +3311,7 @@ impl<'a> Lcx<'a> {
                 }
                 let u = self.rb.method(u, "clone", sp, ThinVec::new(), sp);
                 let st = self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(u), None, sp);
-                self.allow_unused(st, sp)
+                self.allow_unused(st, true, sp)
             })
             .collect();
         let c = self.expr(w);
@@ -3312,10 +3330,12 @@ impl<'a> Lcx<'a> {
         let mut then = self.branch_block(&i.then_block, as_value, expected);
         self.scope_restore(scope);
         let mut pre: ThinVec<r::Stmt> = ThinVec::new();
-        for c in &i.conds {
+        for (ci, c) in i.conds.iter().enumerate() {
+            // a binding read by a later condition (`if let a = f(), a > 0`) counts as used
+            let others: Vec<&Condition> = i.conds.iter().enumerate().filter(|(j, _)| *j != ci).map(|(_, c)| c).collect();
             match c {
-                Condition::OptionalBinding { is_let, pattern, .. } => pre.extend(self.rebind_stmts(pattern, !*is_let)),
-                Condition::Case { pattern, .. } => pre.extend(self.rebind_stmts(pattern, false)),
+                Condition::OptionalBinding { is_let, pattern, .. } => pre.extend(self.rebind_in(pattern, !*is_let, &others)),
+                Condition::Case { pattern, .. } => pre.extend(self.rebind_in(pattern, false, &others)),
                 Condition::Expr(_) => {}
             }
         }
@@ -3395,8 +3415,10 @@ impl<'a> Lcx<'a> {
                 }
             }
             let c_body = &case_body;
+            // a binding read only by the case's `where` guard counts as used
+            let wheres: Vec<&Option<Expr>> = c.items.iter().map(|i| &i.where_clause).collect();
             let body = |this: &mut Self, rebind: &Pattern, scope: super::tyenv::ScopeSave| -> PExpr {
-                let mut stmts: ThinVec<r::Stmt> = this.rebind_stmts(rebind, false).into_iter().collect();
+                let mut stmts: ThinVec<r::Stmt> = this.rebind_in(rebind, false, &wheres).into_iter().collect();
                 let only_break = c_body.len() == 1 && matches!(c_body[0].kind, StmtKind::Break(None));
                 if as_value
                     && c_body.len() == 1
@@ -3621,6 +3643,29 @@ pub fn bound_names_mut(p: &Pattern, mutable: bool) -> Vec<(String, bool)> {
     }
     go(p, mutable, &mut out);
     out
+}
+
+/// The identifiers a pattern binds, with whether each is mutable.
+pub fn bound_idents_mut(p: &Pattern, mutable: bool) -> Vec<(Ident, bool)> {
+    let mut out = vec![];
+    fn go(p: &Pattern, m: bool, out: &mut Vec<(Ident, bool)>) {
+        match &p.kind {
+            PatternKind::Ident(id) => out.push((id.clone(), m)),
+            PatternKind::Binding { is_let, inner } => go(inner, !*is_let, out),
+            PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => go(inner, m, out),
+            PatternKind::Tuple(ps) => ps.iter().for_each(|p| go(p, m, out)),
+            PatternKind::EnumCase { payload: Some(args), .. } => args.iter().for_each(|a| go(&a.pattern, m, out)),
+            _ => {}
+        }
+    }
+    go(p, mutable, &mut out);
+    out
+}
+
+/// Does the `Debug` dump of some AST read the name `n` (an identifier expression; also a
+/// shorthand `if let n`, which over-approximates)?
+pub fn dump_mentions(dump: &str, n: &str) -> bool {
+    dump.contains(&format!("Ident(Ident {{ name: {n:?}, span: "))
 }
 
 /// Every name a pattern binds.
