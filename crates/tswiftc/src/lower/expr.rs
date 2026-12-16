@@ -2789,7 +2789,13 @@ impl<'a> Lcx<'a> {
                 ai += 1;
                 // a field typed by the struct's own parameter (`value: T`) gives no context
                 let generic = fty.as_ref().is_some_and(|t| type_is_generic(t, self) || crate::index::mentions_any(t, &info.generic_params));
-                let v = self.expr_expect(&a.value, if generic { None } else { fty.as_ref() });
+                // a closure field over the struct's parameter (`f: (K) -> Int`) is still a stored
+                // closure: the parameters are the explicit arguments (`S<String>`) or inferred (#234)
+                let fn_ctx = match fty.as_ref().map(|t| self.norm_ty(t)) {
+                    Some(ft) if generic && matches!(ft.kind, TypeKind::Function { .. }) => Some(self.generic_field_type(t, info, &ft)),
+                    _ => None,
+                };
+                let v = self.expr_expect(&a.value, if generic { fn_ctx.as_ref() } else { fty.as_ref() });
                 fields.push((self.rb.ident(fname, self.sp(a.span)), v));
             } else if let Some(d) = info.field_defaults.get(fname) {
                 let d = d.clone();
@@ -4459,5 +4465,23 @@ fn place_root(e: &Expr) -> Option<String> {
         ExprKind::Ident(n, _) => Some(n.name.clone()),
         ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) => place_root(b),
         _ => None,
+    }
+}
+
+impl Lcx<'_> {
+    /// Field type `ft` of generic struct `info` with its parameters replaced by the explicit
+    /// arguments of `t` (`S<String>`), or by `_` (#234).
+    fn generic_field_type(&self, t: &TypeRef, info: &crate::index::StructInfo, ft: &Type) -> Type {
+        let args: Vec<Type> = match t {
+            TypeRef::Named(_, ga) => ga.clone(),
+            _ => vec![],
+        };
+        let map: std::collections::HashMap<String, Type> = info
+            .generic_params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.clone(), args.get(i).cloned().unwrap_or(Type { kind: TypeKind::Infer, span: ft.span })))
+            .collect();
+        super::tyenv::subst(ft, &map, None)
     }
 }

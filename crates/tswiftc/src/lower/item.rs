@@ -239,9 +239,16 @@ impl<'a> Lcx<'a> {
         }
         // own generic parameters without a `CustomStringConvertible` constraint: printing one
         // in the body adds a `SwiftDescription` bound (#216)
-        let track = kind != FnKind::TraitItem && !f.generics.params.is_empty();
+        // a method of a generic type in its inherent impl: the type's parameters too (#233)
+        // (not `description`: the generated `Display` impl calls it with no bound)
+        let type_params = if kind == FnKind::Method && !matches!(f.name.name.as_str(), "description" | "debugDescription") {
+            self.inherent_type_params.take()
+        } else {
+            None
+        };
+        let track = kind != FnKind::TraitItem && (!f.generics.params.is_empty() || type_params.is_some());
         if track {
-            let mut own: HashMap<String, Vec<String>> = HashMap::new();
+            let mut own: HashMap<String, Vec<String>> = type_params.as_ref().map(|t| t.0.clone()).unwrap_or_default();
             for p in &f.generics.params {
                 if !p.bounds.iter().any(|b| super::expr::path_key(b) == "CustomStringConvertible") {
                     own.insert(p.name.name.clone(), p.bounds.iter().map(super::expr::path_key).collect());
@@ -261,6 +268,16 @@ impl<'a> Lcx<'a> {
                 for g in &f.generics.params {
                     if gs.contains(&g.name.name) && own.contains_key(&g.name.name) {
                         pre.push(Type { kind: TypeKind::Path(vec![PathSegment { name: g.name.clone(), generic_args: vec![] }]), span: g.name.span });
+                    }
+                }
+            }
+            // a method calling another one that prints the type's parameter (#233)
+            if let Some((_, by_method)) = &type_params
+                && let Some(gs) = by_method.get(&f.name.name)
+            {
+                for g in gs {
+                    if own.contains_key(g) && !f.generics.params.iter().any(|p| &p.name.name == g) {
+                        pre.push(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: g.clone(), span: f.name.span }, generic_args: vec![] }]), span: f.name.span });
                     }
                 }
             }
@@ -313,6 +330,9 @@ impl<'a> Lcx<'a> {
                 generics.where_clause.predicates.push(self.rb.where_bound(ty, thin_vec![b], tsp));
                 generics.where_clause.has_where_token = true;
             }
+        }
+        if kind == FnKind::Method && type_params.is_some() {
+            self.inherent_type_params = type_params;
         }
         self.generic_names.pop();
         if body.is_none() && kind != FnKind::TraitItem {
@@ -709,9 +729,15 @@ impl<'a> Lcx<'a> {
 
         // inherent impl
         let mut assoc = ThinVec::new();
+        self.inherent_type_params = self.describe_type_params(generics).map(|own| {
+            let names: HashSet<String> = own.keys().cloned().collect();
+            let by_method = super::describe::describe_methods(&names, &inherent);
+            (own, by_method)
+        });
         for m in &inherent {
             self.member_into(m, &mut assoc, FnKind::Method, matches!(n, Nominal::Struct(_)));
         }
+        self.inherent_type_params = None;
         if let Nominal::Enum(e) = n {
             if let Some(rt) = raw_type {
                 self.raw_value_members(e, rt, &mut assoc);
@@ -2577,4 +2603,24 @@ pub fn count_returns(stmts: &[Stmt]) -> usize {
             _ => 0,
         })
         .sum()
+}
+
+impl Lcx<'_> {
+    /// The parameters of a generic type that its inherent methods may print (#233): those without
+    /// a `CustomStringConvertible` constraint, with the protocols they are constrained to.
+    fn describe_type_params(&self, g: &Generics) -> Option<HashMap<String, Vec<String>>> {
+        let mut own: HashMap<String, Vec<String>> = HashMap::new();
+        for p in &g.params {
+            own.insert(p.name.name.clone(), p.bounds.iter().map(super::expr::path_key).collect());
+        }
+        for r in &g.where_clause {
+            if let Requirement::Conforms(t, ps) = r
+                && let Some(v) = own.get_mut(&super::expr::path_key(t))
+            {
+                v.extend(ps.iter().map(super::expr::path_key));
+            }
+        }
+        own.retain(|_, ps| !ps.iter().any(|p| p == "CustomStringConvertible"));
+        (!own.is_empty()).then_some(own)
+    }
 }

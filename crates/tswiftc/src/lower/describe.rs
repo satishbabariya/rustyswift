@@ -386,3 +386,92 @@ pub enum DescribeBody<'x> {
     Struct(Vec<String>),
     Enum(&'x [EnumCase]),
 }
+
+/// The inherent methods of a generic type that print a value of one of the type's parameters
+/// `own` (#233), with the parameters they print: syntactically, a stored property (`v`,
+/// `self.v`) or a method parameter whose declared type is rooted in a parameter (`T`, `[T]`,
+/// `T?`) that is interpolated or passed to `print`; then, to a fixpoint, the methods that call
+/// such a method (`show()`, `self.show()`), so the caller gets the same bound.
+pub fn describe_methods(own: &HashSet<String>, members: &[&Item]) -> HashMap<String, HashSet<String>> {
+    let root = |t: &Type| -> Option<String> {
+        let mut t = t;
+        while let TypeKind::Array(x) | TypeKind::Optional(x) = &t.kind {
+            t = x;
+        }
+        head(t).filter(|n| own.contains(*n)).map(str::to_string)
+    };
+    let fields: HashMap<String, String> = members
+        .iter()
+        .filter_map(|m| match &m.kind {
+            ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
+                let PatternKind::Ident(n) = &v.pattern.kind else { return None };
+                Some((n.name.clone(), root(v.ty.as_ref()?)?))
+            }
+            _ => None,
+        })
+        .collect();
+    let funcs: Vec<&FuncDecl> = members
+        .iter()
+        .filter_map(|m| match &m.kind {
+            ItemKind::Func(f) if f.body.is_some() && !m.mods.is_static => Some(f),
+            _ => None,
+        })
+        .collect();
+    let mut need: HashMap<String, HashSet<String>> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for f in &funcs {
+            let mut vars = fields.clone();
+            for p in &f.params {
+                if let Some(n) = &p.name {
+                    match root(&p.ty) {
+                        Some(r) => vars.insert(n.name.clone(), r),
+                        None => vars.remove(&n.name),
+                    };
+                }
+            }
+            let rooted = |e: &Expr| match &e.kind {
+                ExprKind::Ident(n, ga) if ga.is_empty() => vars.get(&n.name).cloned(),
+                ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => fields.get(&n.name).cloned(),
+                _ => None,
+            };
+            let mut found: Vec<String> = vec![];
+            super::class::walk_block(f.body.as_ref().unwrap(), &mut |e| {
+                match &e.kind {
+                    ExprKind::Str(parts) => {
+                        for p in parts {
+                            if let StrPart::Interp(x) = p {
+                                found.extend(rooted(x));
+                            }
+                        }
+                    }
+                    ExprKind::Call(callee, args) => {
+                        let called = match &callee.kind {
+                            ExprKind::Ident(n, _) => Some(&n.name),
+                            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => Some(&n.name),
+                            _ => None,
+                        };
+                        match called {
+                            Some(n) if matches!(n.as_str(), "print" | "debugPrint") => {
+                                found.extend(args.iter().filter(|a| a.label.is_none()).filter_map(|a| rooted(&a.value)));
+                            }
+                            Some(n) => found.extend(need.get(n).into_iter().flatten().cloned()),
+                            None => {}
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            });
+            for g in found {
+                if need.entry(f.name.name.clone()).or_default().insert(g) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    need
+}

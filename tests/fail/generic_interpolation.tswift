@@ -3,7 +3,9 @@
 // not-error: Describe
 // not-error: SwiftDescription
 // not-error: Debug
-struct Box<T> {
+// (a protocol requirement's implementation cannot take the implied bound, #233)
+protocol Shows { func show() }
+struct Box<T>: Shows {
     var value: T
     func show() {
         print("\(value)")
