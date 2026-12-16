@@ -266,9 +266,13 @@ compiler generates (copies of pattern bindings, struct-like enum payload pattern
 Where Swift warns about an unused value, so does tswift, in Swift's words:
 
 ```text
-warning: value 'unused' was never used; consider replacing with '_' or removing it
+warning: immutable value 'unused' was never used; consider replacing with '_' or removing it
+warning: variable 'count' was never used; consider replacing with '_' or removing it
 warning: variable 'written' was written to, but never read
 ```
+
+A binding declared with `let` (or bound by a pattern) is an "immutable value". One declared with
+`var` is a "variable".
 
 This includes pattern bindings that nothing reads (`if let x`, `case let .pow(a, n)`, `for case`,
 `guard let`), reported at the binding. A binding that only a `where` guard or a later condition
@@ -278,7 +282,7 @@ reads counts as used:
 enum Op { case pow(Int, Int) }
 func eval(_ op: Op) -> Int {
     switch op {
-    case let .pow(a, n) where n == 0: return 1   // warning: value 'a' was never used
+    case let .pow(a, n) where n == 0: return 1   // warning: immutable value 'a' was never used
     case let .pow(a, n): return a * n
     }
 }

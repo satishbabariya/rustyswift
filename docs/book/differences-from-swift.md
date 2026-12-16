@@ -245,7 +245,12 @@ declared `throws(E)` with the same `E`; a `throw` in the body makes it catch `an
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
-[diagnostics guide](reference/diagnostics.md).
+[diagnostics guide](reference/diagnostics.md). Two examples:
+
+- An unused `let x = 1` is reported as "immutable value 'x' was never used". Swift says
+  "initialization of immutable value 'x' was never used".
+- A binding inside a `var (p, q)` tuple pattern is called an immutable value rather than a
+  variable.
 
 ## Part 2: not implemented yet
 

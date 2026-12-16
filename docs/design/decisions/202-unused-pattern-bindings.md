@@ -17,6 +17,5 @@ identifier (`dump_mentions` over the `Debug` dump). `unused_mut` stays allowed. 
 for a `where` guard (`guard_expr`) keep both allows: the arm's rebinding reports the binding once.
 
 **Deviations.** The check is syntactic: a shorthand `if let x` in another condition, or a name
-shadowed inside a later condition's closure, counts as a read. Swift words the warning
-"immutable value 'x' was never used"; tswift says "value 'x'", because rustc does not say
-whether the binding is a `let` or a `var`.
+shadowed inside a later condition's closure, counts as a read. (The wording "immutable value 'x'" /
+"variable 'x'" came with #228.)
