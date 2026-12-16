@@ -1,0 +1,9 @@
+true
+false
+some none
+F(code: 1)
+F(code: 2)
+a a 1
+last: F(code: 2)
+Optional(4) nil true
+set

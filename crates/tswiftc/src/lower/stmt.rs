@@ -281,7 +281,14 @@ impl<'a> Lcx<'a> {
                     _ => var_ty,
                 };
                 let impl_fn = annot.is_none() && v.init.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Closure(_)) || self.impl_fn_value(e));
-                let init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
+                let mut init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
+                // `var x: T?` with no initializer starts as `nil`, as in Swift (#271)
+                if init.is_none()
+                    && !v.is_let
+                    && annot.is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_)))
+                {
+                    init = Some(self.rb.expr_path(self.rb.global_path(&["std", "option", "Option", "None"], sp)));
+                }
                 // `let f = makeCounter()` / `let inc = { n += 1 }`: an unannotated function value
                 // is a Rust closure (or `impl FnMut`), which is called through `&mut` (#40)
                 let fn_value = annot.is_none()

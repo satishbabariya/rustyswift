@@ -2571,7 +2571,8 @@ impl<'a> Lcx<'a> {
     fn foreign_copy(&mut self, e: &Expr, v: PExpr) -> PExpr {
         let named = match &e.kind {
             ExprKind::Ident(..) => true,
-            ExprKind::Member(b, _) => is_place_like(b) && !matches!(b.kind, ExprKind::Subscript(..)),
+            // `E.a` is a new value (an enum case or a static), not a place to copy from (#271)
+            ExprKind::Member(b, _) => is_place_like(b) && !matches!(b.kind, ExprKind::Subscript(..)) && self.type_ref_of(b).is_none(),
             _ => false,
         };
         // a value of a generic parameter type is copied too: `T` carries an implicit `Clone`
