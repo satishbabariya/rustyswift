@@ -648,6 +648,7 @@ impl<'a> Lcx<'a> {
                         // `s += t` → `s += &t` (`String: AddAssign<&str>`)
                         match self.str_literal_text(rhs) {
                             Some(t) => self.rb.str_lit(&t, self.sp(rhs.span)),
+                            None if let Some(v) = self.appended_element(l, rhs, &mut pre, sp) => v,
                             None => {
                                 let v = self.expr(rhs);
                                 let vsp = v.span;
@@ -2494,6 +2495,33 @@ impl<'a> Lcx<'a> {
         let n = self.gensym("h");
         st.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(v), None, sp));
         self.rb.expr_ident(&n, sp)
+    }
+
+    /// `s += words[i]` with `s` and `words` distinct locals and `words` an array of strings: the
+    /// element is appended in place (`s += &*Subscript::ts_at(&words, __h)`) instead of being
+    /// copied first. The index is hoisted, so it is evaluated before the access begins; `s` is a
+    /// plain name, so evaluating it first changes nothing.
+    fn appended_element(&mut self, l: &Expr, rhs: &Expr, pre: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) -> Option<PExpr> {
+        let (ExprKind::Ident(target, _), ExprKind::Subscript(arr, args)) = (&l.kind, &rhs.kind) else { return None };
+        let ExprKind::Ident(name, g) = &arr.kind else { return None };
+        let [a] = args.as_slice() else { return None };
+        if a.label.is_some() || !g.is_empty() || name.name == target.name {
+            return None;
+        }
+        if !self.fns.last().is_some_and(|f| f.locals.contains(&name.name)) || self.is_global(&name.name) {
+            return None;
+        }
+        let TypeKind::Array(el) = self.norm_ty(&self.type_of(arr)?).kind else { return None };
+        if !self.is_type_named(&el, "String") || !self.type_of(&a.value).is_some_and(|t| self.is_type_named(&t, "Int")) {
+            return None;
+        }
+        let idx = self.expr(&a.value);
+        let idx = self.hoist(idx, pre, sp);
+        let b = self.place(arr, false);
+        let br = self.rb.addr_of(false, b, sp);
+        let at = self.rb.call_global(&["tswift_rt", "Subscript", "ts_at"], thin_vec![br, idx], sp);
+        let d = self.rb.deref(at, sp);
+        Some(self.rb.addr_of(false, d, sp))
     }
 
     /// An assignment target that goes through a setter: `(base, property)`.
