@@ -148,6 +148,8 @@ define_ops! {
     AmpPlusEq => "&+=",
     AmpMinusEq => "&-=",
     AmpStarEq => "&*=",
+    Identical => "===",
+    NotIdentical => "!==",
 }
 
 macro_rules! define_keywords {

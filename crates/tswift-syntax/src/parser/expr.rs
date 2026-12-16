@@ -62,6 +62,8 @@ fn binary_op(op: Op) -> Option<(Infix, u8, Assoc)> {
         Op::QuestionQuestion => (Bin(BinOp::NilCoalesce), PREC_NIL, Right),
         Op::EqEq => (Bin(BinOp::Eq), PREC_CMP, None),
         Op::Ne => (Bin(BinOp::Ne), PREC_CMP, None),
+        Op::Identical => (Bin(BinOp::Identical), PREC_CMP, None),
+        Op::NotIdentical => (Bin(BinOp::NotIdentical), PREC_CMP, None),
         Op::Lt => (Bin(BinOp::Lt), PREC_CMP, None),
         Op::Le => (Bin(BinOp::Le), PREC_CMP, None),
         Op::Gt => (Bin(BinOp::Gt), PREC_CMP, None),
@@ -706,7 +708,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Keyword(Keyword::Super) => {
                 self.bump();
-                self.error(lo, "`super` is not supported in tswift (there are no classes)");
+                self.error(lo, "`super` is not supported in tswift (classes cannot be subclassed in tswift)");
                 mk(ExprKind::Error, lo)
             }
             _ => {
@@ -988,14 +990,22 @@ impl<'a> Parser<'a> {
                 if self.eat(TokenKind::RBracket) {
                     break;
                 }
+                let mut ownership = None;
                 if (self.at_contextual("weak") || self.at_contextual("unowned")) && !matches!(self.nth(1).kind, TokenKind::Comma | TokenKind::RBracket) {
-                    let sp = self.span();
-                    self.error(sp, "`weak` and `unowned` captures are not supported in tswift (there is no reference counting)");
-                    self.bump();
+                    let t = self.bump();
+                    ownership = Some(if t.is_contextual("weak") { RefOwnership::Weak } else { RefOwnership::Unowned });
+                    if t.is_contextual("unowned") && self.at(&TokenKind::LParen) && self.nth(2).kind == TokenKind::RParen {
+                        self.bump();
+                        if self.tok().is_contextual("unsafe") {
+                            ownership = Some(RefOwnership::UnownedUnsafe);
+                        }
+                        self.bump();
+                        self.bump();
+                    }
                 }
                 if self.at_kw(Keyword::SelfValue) {
                     let t = self.bump();
-                    c.captures.push(Ident { name: "self".into(), span: t.span });
+                    c.captures.push(Capture { ownership, name: Ident { name: "self".into(), span: t.span } });
                 } else if let Some(id) = self.parse_ident() {
                     if self.at_op(Op::Assign) {
                         let sp = self.span();
@@ -1003,7 +1013,7 @@ impl<'a> Parser<'a> {
                         self.bump();
                         let _ = self.parse_expr();
                     }
-                    c.captures.push(id);
+                    c.captures.push(Capture { ownership, name: id });
                 }
                 if self.eat(TokenKind::Comma) {
                     continue;

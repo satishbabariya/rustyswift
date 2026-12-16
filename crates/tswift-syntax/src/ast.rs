@@ -49,6 +49,22 @@ pub struct Modifiers {
     pub is_indirect: bool,
     /// `prefix func -` (operator functions)
     pub is_prefix: bool,
+    /// `final` (classes: accepted, no effect, since tswift classes cannot be subclassed)
+    pub is_final: bool,
+    /// `convenience init`
+    pub is_convenience: bool,
+    /// `weak` / `unowned` / `unowned(unsafe)` on a stored property
+    pub ownership: Option<RefOwnership>,
+    /// `override` / `required` / `open` (rejected by the lowering: no subclassing), with its span
+    pub subclassing: Option<(String, Span)>,
+}
+
+/// The reference ownership of a class-typed stored property or capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefOwnership {
+    Weak,
+    Unowned,
+    UnownedUnsafe,
 }
 
 /// A top-level or member item. Top-level statements are allowed too (they form `main`).
@@ -79,6 +95,10 @@ pub enum ItemKind {
     Stmt(Stmt),
     /// `subscript(i: Int) -> T { get { … } set { … } }`
     Subscript(SubscriptDecl),
+    /// `[final] class C: P { … }` (a reference type; see `docs/design/classes.md`)
+    Class(StructDecl),
+    /// `deinit { … }` inside a class
+    Deinit(Block),
 }
 
 #[derive(Clone, Debug)]
@@ -382,6 +402,8 @@ pub enum BinOp {
     RangeClosed,
     /// overflow operators `&+`, `&-`, `&*` (wrapping) and `&<<`, `&>>` (masking shifts)
     WrapAdd, WrapSub, WrapMul, MaskShl, MaskShr,
+    /// identity operators `===`, `!==` (class references)
+    Identical, NotIdentical,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,12 +533,19 @@ pub struct Arg {
 
 #[derive(Clone, Debug)]
 pub struct Closure {
-    pub captures: Vec<Ident>,
+    pub captures: Vec<Capture>,
     /// `None` when the closure has no `in` signature (may use `$0`)
     pub params: Option<Vec<ClosureParam>>,
     pub effects: Effects,
     pub ret: Option<Type>,
     pub body: Block,
+}
+
+/// One entry of a closure's capture list: `[x]`, `[weak self]`, `[unowned obj]`.
+#[derive(Clone, Debug)]
+pub struct Capture {
+    pub ownership: Option<RefOwnership>,
+    pub name: Ident,
 }
 
 #[derive(Clone, Debug)]

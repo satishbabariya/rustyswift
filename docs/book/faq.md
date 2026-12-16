@@ -46,8 +46,8 @@ methods (`addingReportingOverflow`) for wrapping arithmetic.
 
 ### Is there a garbage collector or ARC?
 
-No. Memory is freed when its owner goes out of scope (Rust's `Drop`). Classes, when they arrive,
-will be reference counted with `Rc`, like Swift's ARC but without atomics.
+No. Memory is freed when its owner goes out of scope (Rust's `Drop`). Class objects are reference
+counted with `Rc`, like Swift's ARC but without atomics; see [Classes](reference/classes.md).
 
 ### Can I use Rust crates?
 

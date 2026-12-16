@@ -1,0 +1,5 @@
+// error: `override` is not supported in tswift
+final class Shape {
+    init() {}
+    override func area() -> Double { 0 }
+}

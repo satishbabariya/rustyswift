@@ -14,6 +14,7 @@
   - [Generics and protocols](reference/generics-and-protocols.md)
   - [Errors](reference/errors.md)
   - [Closures](reference/closures.md)
+  - [Classes](reference/classes.md)
   - [Strings and characters](reference/strings.md)
   - [Collections](reference/collections.md)
   - [Numerics](reference/numerics.md)

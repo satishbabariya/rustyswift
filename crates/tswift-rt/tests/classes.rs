@@ -1,5 +1,5 @@
 //! Proof of `docs/design/classes.md`: each module below is a Swift class program
-//! (`tests/pending/classes/*.tswift`, quoted above the module) hand-lowered **exactly as
+//! (`tests/run/*.tswift`, quoted above the module) hand-lowered **exactly as
 //! the design specifies**. Running it must print the program's `.out` file.
 //!
 //! Every class construct (storage structs, `Field` accessors, `init` phases, `alloc`,
@@ -81,12 +81,16 @@ fn take_output() -> String {
     OUT.with(|o| std::mem::take(&mut *o.borrow_mut()))
 }
 
-/// Runs a lowered program and compares its output with `tests/pending/classes/<name>.out`.
+/// Runs a lowered program and compares its output with `tests/<dir>/<name>.out` (`tests/run/`
+/// by default).
 macro_rules! check_program {
-    ($name:ident) => {{
+    ($name:ident) => {
+        check_program!($name, "run/")
+    };
+    ($name:ident, $dir:literal) => {{
         take_output();
         $name::main();
-        let want = include_str!(concat!("../../../tests/pending/classes/", stringify!($name), ".out"));
+        let want = include_str!(concat!("../../../tests/", $dir, stringify!($name), ".out"));
         assert_eq!(take_output(), want, "output of {}", stringify!($name));
     }};
 }
@@ -463,7 +467,7 @@ mod observer {
 
 #[test]
 fn observer() {
-    check_program!(observer);
+    check_program!(observer, "pending/classes/");
 }
 
 // ═════════════════════════════════════════════════════════════════════ counter_closures
@@ -1140,7 +1144,7 @@ mod shapes {
 
 #[test]
 fn shapes() {
-    check_program!(shapes);
+    check_program!(shapes, "pending/classes/");
 }
 
 // ═════════════════════════════════════════════════════════════════════ lifetimes
@@ -1418,7 +1422,7 @@ fn exclusivity() {
         "Simultaneous accesses to Counter.value, but modification requires exclusive access. \
          Previous access (a modification), current access (a modification). Fatal access conflict detected."
     );
-    assert_eq!(take_output(), include_str!("../../../tests/pending/classes/exclusivity.out"));
+    assert_eq!(take_output(), include_str!("../../../tests/run/exclusivity.out"));
 }
 
 // ═════════════════════════════════════════════════════════════════════ runtime details

@@ -1,0 +1,1415 @@
+//! Classes: Swift reference types on `Rc` (issue #59). See `docs/design/classes.md`.
+//!
+//! A `class C` lowers to a storage struct `C` (first field `__tswift_self`, a weak pointer to
+//! the object itself) and the Swift type `C` is `::std::rc::Rc<C>`. A `let` property is a plain
+//! field, a `var` property a `::tswift_rt::Field` (a cell with Swift's dynamic exclusivity
+//! checks). Methods take `&self` (the storage); `self` used as a value is a new strong
+//! reference. Initializers run Swift's two phases: phase 1 assigns locals, then the object is
+//! allocated, then phase 2 may use `self`.
+//!
+//! The rest of the lowering reaches this module through small hooks: property reads
+//! (`member`), assignments, mutating calls and `inout` arguments on properties (each a
+//! `Field::modify` access), `self`, capture lists, identity operators and types.
+
+use std::collections::HashSet;
+
+use rustc_ast as r;
+use thin_vec::{ThinVec, thin_vec};
+use tswift_syntax::ast::*;
+
+use super::item::{FnKind, is_operator_name};
+use super::ty::TyPos;
+use super::{ClassSelf, FnCtx, InitCtx, Lcx};
+use crate::index::{ClassProp, PropKind, mangle, param_labels, type_head_name};
+use crate::rb::PExpr;
+
+fn mk(kind: ExprKind, span: tswift_syntax::Span) -> Expr {
+    Expr { kind, span }
+}
+
+/// A place rooted at a class's stored property: `obj.p`, `obj.p.x`, `obj.p[i]`.
+pub struct ClassRoot {
+    /// the receiver of the property (`obj`; `self` for an implicit member)
+    pub base: Expr,
+    pub name: Ident,
+    pub class: String,
+    pub prop: ClassProp,
+}
+
+impl<'a> Lcx<'a> {
+    // ───────────────────────────────────────────── queries
+
+    pub fn is_class(&self, n: &str) -> bool {
+        self.ix.classes.contains_key(n)
+    }
+
+    /// The class a value of type `t` refers to (`C`, `C<Int>`).
+    pub fn class_of_type(&self, t: &Type) -> Option<String> {
+        match &self.norm_ty(t).kind {
+            TypeKind::Path(segs) if segs.len() == 1 && self.is_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) => {
+                Some(segs[0].name.name.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn class_of_expr(&self, e: &Expr) -> Option<String> {
+        self.type_of(e).and_then(|t| self.class_of_type(&t))
+    }
+
+    /// Is `t` an optional class reference (`C?`)?
+    fn optional_class(&self, t: &Type) -> bool {
+        matches!(&self.norm_ty(t).kind, TypeKind::Optional(i) if self.class_of_type(i).is_some() || self.is_class_existential(i))
+    }
+
+    /// `any P` / `P` for a class-constrained protocol `P`, or `AnyObject`.
+    pub fn is_class_existential(&self, t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Any(ps) if ps.len() == 1 => self.is_class_existential(&ps[0]),
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let n = &segs[0].name.name;
+                n == "AnyObject" && !self.ix.types.contains(n) || self.ix.class_protocols.contains(n)
+            }
+            _ => false,
+        }
+    }
+
+    /// The Swift module name classes print with (`module.Class`): the crate name.
+    pub fn module_name(&self) -> String {
+        let n = self.sess.opts.crate_name.clone().unwrap_or_default();
+        let valid = n.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && n.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if valid { n } else { "main".into() }
+    }
+
+    /// How `self` is reached here, when it is a class object.
+    pub fn class_self(&self) -> Option<ClassSelf> {
+        let f = self.fns.last()?;
+        if let Some(c) = &f.class_self {
+            return Some(c.clone());
+        }
+        if f.self_ref && f.init.is_none() && self.self_types.last().is_some_and(|n| self.is_class(n)) {
+            return Some(ClassSelf::Strong("self".into()));
+        }
+        None
+    }
+
+    /// Inside phase 1 of a class `init` (before the object exists).
+    fn in_class_phase1(&self) -> bool {
+        self.fns.last().is_some_and(|f| f.class_init.is_some() && f.init.is_some())
+    }
+
+    /// `base.name` / an implicit member, split into (base, name).
+    fn as_member(&self, e: &Expr) -> Option<(Expr, Ident)> {
+        match &e.kind {
+            ExprKind::Member(b, n) if self.type_ref_of(b).is_none() => Some(((**b).clone(), n.clone())),
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member(&id.name) == Some(crate::index::MemberKind::Field) => {
+                Some((mk(ExprKind::SelfValue, id.span.shrink_to_lo()), id.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// `base.name` is a stored property of a class: (class, property).
+    pub fn class_prop_of(&self, base: &Expr, name: &str) -> Option<(String, ClassProp)> {
+        if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some()) {
+            return None; // phase 1: the `__self_<p>` locals
+        }
+        let c = self.class_of_expr(base)?;
+        let p = self.ix.classes.get(&c)?.prop(name)?.clone();
+        Some((c, p))
+    }
+
+    fn subst_for(&self, name: &Ident) -> Option<String> {
+        self.class_subst.iter().rev().find(|(s, _)| *s == name.span).map(|(_, n)| n.clone())
+    }
+
+    /// The class property a place is rooted at (the one nearest the place).
+    pub fn class_place_root(&self, e: &Expr) -> Option<ClassRoot> {
+        match &e.kind {
+            ExprKind::Paren(i) | ExprKind::ForceUnwrap(i) => self.class_place_root(i),
+            ExprKind::Subscript(b, _) => self.class_place_root(b),
+            _ => {
+                let (base, name) = self.as_member(e)?;
+                if self.subst_for(&name).is_some() {
+                    return None;
+                }
+                match self.class_prop_of(&base, &name.name) {
+                    Some((class, prop)) => Some(ClassRoot { base, name, class, prop }),
+                    None => self.class_place_root(&base),
+                }
+            }
+        }
+    }
+
+    // ───────────────────────────────────────────── self
+
+    /// The receiver for member access on `self`: the storage (`self`, an `Rc` local).
+    pub fn class_self_recv(&mut self, sp: rustc_span::Span) -> Option<PExpr> {
+        Some(match self.class_self()? {
+            ClassSelf::Strong(n) => self.rb.expr_ident(&n, sp),
+            ClassSelf::Unowned(n) => self.rb.method(self.rb.expr_ident(&n, sp), "get", sp, ThinVec::new(), sp),
+            ClassSelf::Weak(_) => return None,
+        })
+    }
+
+    /// `self` used as a value: a new strong reference (or the optional one in `[weak self]`).
+    pub fn class_self_value(&mut self, sp: rustc_span::Span) -> Option<PExpr> {
+        Some(match self.class_self()? {
+            ClassSelf::Strong(n) if n == "self" => {
+                let s = self.rb.field(self.rb.expr_ident("self", sp), "__tswift_self", sp, sp);
+                self.rb.method(s, "get", sp, ThinVec::new(), sp)
+            }
+            ClassSelf::Strong(n) => {
+                let r = self.rb.addr_of(false, self.rb.expr_ident(&n, sp), sp);
+                self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp)
+            }
+            ClassSelf::Weak(n) | ClassSelf::Unowned(n) => self.rb.method(self.rb.expr_ident(&n, sp), "get", sp, ThinVec::new(), sp),
+        })
+    }
+
+    /// `self` as an expression (`ExprKind::SelfValue`), when it is a class object.
+    pub fn class_self_expr(&mut self, span: tswift_syntax::Span, sp: rustc_span::Span) -> Option<PExpr> {
+        if self.in_class_phase1() {
+            self.err_with_note(
+                span,
+                "'self' used before all stored properties are initialized",
+                "assign every stored property (`self.p = …`) before using `self`",
+            );
+            return Some(self.rb.err_expr(sp));
+        }
+        self.class_self_value(sp)
+    }
+
+    /// `self.__tswift_self` of the current object (for `weak()` / `unowned()` / identity).
+    fn self_ref_field(&mut self, sp: rustc_span::Span) -> Option<PExpr> {
+        let recv = match self.class_self()? {
+            ClassSelf::Weak(_) => return None,
+            _ => self.class_self_recv(sp)?,
+        };
+        Some(self.rb.field(recv, "__tswift_self", sp, sp))
+    }
+
+    /// The receiver of a member access or method call on a class object, without copying
+    /// the reference when it can be borrowed (`obj.child.name`, `opt!.m()`).
+    pub fn class_recv(&mut self, e: &Expr) -> PExpr {
+        let sp = self.sp(e.span);
+        match &e.kind {
+            ExprKind::Paren(i) => return self.class_recv(i),
+            ExprKind::SelfValue => {
+                if let Some(r) = self.class_self_recv(sp) {
+                    return r;
+                }
+            }
+            // `opt!.x`: borrow the optional instead of moving out of it
+            ExprKind::ForceUnwrap(i) if is_place(i) && self.type_of(i).is_some_and(|t| self.optional_class(&t)) => {
+                let p = self.place(i, false);
+                let r = self.rb.method(p, "as_ref", sp, ThinVec::new(), sp);
+                return self.rb.method(r, "unwrap", sp, ThinVec::new(), sp);
+            }
+            _ => {}
+        }
+        if let Some((base, name)) = self.as_member(e)
+            && self.subst_for(&name).is_none()
+            && let Some((_, prop)) = self.class_prop_of(&base, &name.name)
+            && matches!(prop.kind, PropKind::Let | PropKind::UnownedLet)
+        {
+            let b = self.class_recv(&base);
+            let nsp = self.sp(name.span);
+            let f = self.rb.field(b, &name.name, nsp, sp);
+            return if prop.kind == PropKind::UnownedLet { self.rb.method(f, "get", nsp, ThinVec::new(), sp) } else { f };
+        }
+        self.expr(e)
+    }
+
+    /// Should a receiver be lowered with [`Lcx::class_recv`]?
+    pub fn is_class_recv(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::SelfValue => self.class_self().is_some(),
+            ExprKind::Paren(i) => self.is_class_recv(i),
+            ExprKind::ForceUnwrap(i) => self.type_of(i).is_some_and(|t| self.optional_class(&t)),
+            _ => self.class_of_expr(e).is_some() && self.as_member(e).is_some(),
+        }
+    }
+
+    // ───────────────────────────────────────────── property access
+
+    fn prop_label(class: &str, prop: &str) -> String {
+        format!("{class}.{prop}")
+    }
+
+    /// A read of `base.name` (a class's stored property).
+    pub fn class_prop_read(&mut self, base: &Expr, class: &str, prop: &ClassProp, name: &Ident, sp: rustc_span::Span) -> PExpr {
+        let nsp = self.sp(name.span);
+        let label = self.rb.str_lit(&Self::prop_label(class, &prop.name), nsp);
+        // `obj.items.count`: a projection through the runtime runs no user code, so it can
+        // read in place instead of copying the property
+        let b = self.class_recv(base);
+        let f = self.rb.field(b, &prop.name, nsp, sp);
+        match prop.kind {
+            PropKind::Let => {
+                let r = self.rb.addr_of(false, f, sp);
+                self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp)
+            }
+            PropKind::Var => self.rb.method(f, "get", nsp, thin_vec![label], sp),
+            PropKind::Weak => self.rb.method(f, "load", nsp, thin_vec![label], sp),
+            PropKind::UnownedLet => self.rb.method(f, "get", nsp, ThinVec::new(), sp),
+            PropKind::UnownedVar => {
+                let u = self.rb.method(f, "get", nsp, thin_vec![label], sp);
+                self.rb.method(u, "get", nsp, ThinVec::new(), sp)
+            }
+        }
+    }
+
+    /// `x.count` / `x.isEmpty` on a `var` property of a builtin collection type:
+    /// `obj.p.read("C.p", |__p| __p.ts_count())`.
+    pub fn class_read_projection(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span) -> Option<PExpr> {
+        if !matches!(name.name.as_str(), "count" | "isEmpty" | "first" | "last") {
+            return None;
+        }
+        let (pbase, pname) = self.as_member(base)?;
+        if self.subst_for(&pname).is_some() {
+            return None;
+        }
+        let (class, prop) = self.class_prop_of(&pbase, &pname.name)?;
+        if prop.kind != PropKind::Var {
+            return None;
+        }
+        let bt = self.type_of(base)?;
+        let builtin = match &self.norm_ty(&bt).kind {
+            TypeKind::Array(_) | TypeKind::Dictionary(..) => true,
+            TypeKind::Path(segs) => segs.len() == 1 && matches!(segs[0].name.name.as_str(), "String" | "Set") && !self.ix.types.contains(&segs[0].name.name),
+            _ => false,
+        };
+        if !builtin {
+            return None;
+        }
+        let projected = mk(ExprKind::Member(Box::new(base.clone()), name.clone()), name.span);
+        Some(self.class_access(&pbase, &class, &prop, &pname, "read", sp, |this| this.expr(&projected)))
+    }
+
+    /// `recv.p.<method>("C.p", |__p| inner)`, where `inner` sees the property as `(*__p)`.
+    fn class_access(
+        &mut self,
+        base: &Expr,
+        class: &str,
+        prop: &ClassProp,
+        name: &Ident,
+        method: &str,
+        sp: rustc_span::Span,
+        inner: impl FnOnce(&mut Self) -> PExpr,
+    ) -> PExpr {
+        let nsp = self.sp(name.span);
+        let p = self.gensym("p");
+        self.class_subst.push((name.span, p.clone()));
+        let body = inner(self);
+        self.class_subst.pop();
+        let recv = self.class_recv(base);
+        let f = self.rb.field(recv, &prop.name, nsp, sp);
+        let label = self.rb.str_lit(&Self::prop_label(class, &prop.name), nsp);
+        let param = self.rb.param(self.rb.pat_ident(&p, false, sp), self.rb.ty_infer(sp), sp);
+        let clo = self.rb.closure(thin_vec![param], None, body, false, sp);
+        self.rb.method(f, method, nsp, thin_vec![label, clo], sp)
+    }
+
+    /// The property a `modify` closure stands for: `(*__p)`.
+    pub fn class_subst_place(&mut self, name: &Ident, sp: rustc_span::Span) -> Option<PExpr> {
+        let p = self.subst_for(name)?;
+        let d = self.rb.deref(self.rb.expr_ident(&p, sp), sp);
+        Some(self.rb.paren(d, sp))
+    }
+
+    /// Evaluate a value before an access begins: `let __hN = v;` (typed for later lookups).
+    fn hoist_value(&mut self, v: PExpr, ty: Option<Type>, st: &mut ThinVec<r::Stmt>, span: tswift_syntax::Span) -> Expr {
+        let sp = v.span;
+        let n = self.gensym("h");
+        st.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(v), None, sp));
+        self.fcx().locals.insert(n.clone());
+        self.bind_var(&n, ty);
+        mk(ExprKind::Ident(Ident { name: n, span }, vec![]), span)
+    }
+
+    /// Hoist the subscript indices of a place (`obj.items[i + 1] = v`): Swift evaluates them
+    /// before the access to the property begins.
+    fn hoist_indices(&mut self, e: &Expr, st: &mut ThinVec<r::Stmt>) -> Expr {
+        match &e.kind {
+            ExprKind::Subscript(b, args) => {
+                let b2 = self.hoist_indices(b, st);
+                let args2 = args
+                    .iter()
+                    .map(|a| {
+                        if self.simple_operand(&a.value) {
+                            return a.clone();
+                        }
+                        let ty = self.type_of(&a.value);
+                        let v = self.expr(&a.value);
+                        Arg { label: a.label.clone(), value: self.hoist_value(v, ty, st, a.value.span), span: a.span }
+                    })
+                    .collect();
+                mk(ExprKind::Subscript(Box::new(b2), args2), e.span)
+            }
+            ExprKind::Member(b, n) if self.subst_for(n).is_none() && self.class_prop_of(b, &n.name).is_none() => {
+                mk(ExprKind::Member(Box::new(self.hoist_indices(b, st)), n.clone()), e.span)
+            }
+            ExprKind::Paren(i) => mk(ExprKind::Paren(Box::new(self.hoist_indices(i, st))), e.span),
+            _ => e.clone(),
+        }
+    }
+
+    /// An assignment whose target is (or is inside) a class's stored property.
+    pub fn class_assign(&mut self, op: AssignOp, l: &Expr, rhs: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        // phase 1: `self.w = x` into a `weak` property's local keeps `x` (a weak store never
+        // consumes)
+        if self.in_class_phase1()
+            && op == AssignOp::Assign
+            && let Some((base, name)) = self.as_member(l)
+            && matches!(base.kind, ExprKind::SelfValue)
+            && let Some(prop) = self.self_types.last().and_then(|c| self.ix.classes.get(c)).and_then(|i| i.prop(&name.name)).cloned()
+            && prop.kind == PropKind::Weak
+        {
+            let v = self.weak_strong_value(rhs, prop.ty.as_ref(), sp);
+            let local = self.rb.expr_ident(&format!("__self_{}", name.name), self.sp(name.span));
+            return Some(self.rb.assign(local, v, sp));
+        }
+        let root = self.class_place_root(l)?;
+        let direct = strip_parens(l).span == root_span(&root, l);
+        let nsp = self.sp(root.name.span);
+        let label = self.rb.str_lit(&Self::prop_label(&root.class, &root.prop.name), nsp);
+        match root.prop.kind {
+            PropKind::Let | PropKind::UnownedLet => {
+                self.err(root.name.span, format!("cannot assign to property: '{}' is a 'let' constant", root.name.name));
+                return Some(self.rb.err_expr(sp));
+            }
+            PropKind::Weak if direct && op == AssignOp::Assign => {
+                let v = self.weak_store_value(rhs, root.prop.ty.as_ref(), sp);
+                let recv = self.class_recv(&root.base);
+                let f = self.rb.field(recv, &root.prop.name, nsp, sp);
+                return Some(self.rb.method(f, "set", nsp, thin_vec![label, v], sp));
+            }
+            PropKind::UnownedVar if direct && op == AssignOp::Assign => {
+                let v = self.place(rhs, false);
+                let r = self.rb.addr_of(false, v, sp);
+                let u = self.rb.call_global(&["tswift_rt", "Unowned", "from"], thin_vec![r], sp);
+                let recv = self.class_recv(&root.base);
+                let f = self.rb.field(recv, &root.prop.name, nsp, sp);
+                return Some(self.rb.method(f, "set", nsp, thin_vec![label, u], sp));
+            }
+            PropKind::Weak | PropKind::UnownedVar => {
+                self.err(l.span, "only plain assignment (`=`) is supported on a `weak` or `unowned` property");
+                return Some(self.rb.err_expr(sp));
+            }
+            PropKind::Var => {}
+        }
+        let lt = self.type_of(l);
+        if direct && op == AssignOp::Assign {
+            let v = self.expr_expect(rhs, Some(&lt.clone().unwrap_or_else(super::tyenv::infer_ty)));
+            let recv = self.class_recv(&root.base);
+            let f = self.rb.field(recv, &root.prop.name, nsp, sp);
+            return Some(self.rb.method(f, "set", nsp, thin_vec![label, v], sp));
+        }
+        // `obj.p op= v`, `obj.p.x = v`, `obj.p[i] = v`: evaluate the operands, then one
+        // modify access: `{ let __h = v; obj.p.modify("C.p", |__p| (*__p).x = __h) }`
+        let mut st = ThinVec::new();
+        let ctx = match op {
+            AssignOp::Shl | AssignOp::Shr => None,
+            AssignOp::Assign => Some(lt.clone().unwrap_or_else(super::tyenv::infer_ty)),
+            _ => Some(lt.clone().filter(|t| !matches!(t.kind, TypeKind::Optional(_))).unwrap_or_else(super::tyenv::infer_ty)),
+        };
+        let v = self.expr_expect(rhs, ctx.as_ref());
+        let vt = if op == AssignOp::Assign { lt.clone().or_else(|| self.type_of(rhs)) } else { self.type_of(rhs).or(ctx.clone()) };
+        let h = self.hoist_value(v, vt, &mut st, rhs.span);
+        let l2 = self.hoist_indices(l, &mut st);
+        let assign = mk(ExprKind::Assign(op, Box::new(l2), Box::new(h)), l.span);
+        let call = self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.expr(&assign));
+        st.push(self.rb.tail(call));
+        Some(self.rb.block_expr(self.rb.block(st, sp), None))
+    }
+
+    /// A call of a mutating method on (part of) a class's `var` property:
+    /// `obj.items.append(x)` → `{ let __h = x; obj.items.modify("C.items", |__p| (*__p).ts_append(__h)) }`.
+    pub fn class_mutating_call(&mut self, base: &Expr, name: &Ident, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> Option<PExpr> {
+        let root = self.class_place_root(base)?;
+        let bt = self.type_of(base);
+        let mutating = match bt.as_ref().map(|t| self.recv_of(t)) {
+            Some(super::tyenv::Recv::Crate(n)) if self.is_class(&n) => false,
+            Some(super::tyenv::Recv::Crate(n)) => self.method_on(&n, &name.name, args).is_some_and(|f| f.mutating),
+            _ => super::expr::MUTATING_BUILTINS.contains(&name.name.as_str()),
+        };
+        if !mutating {
+            return None;
+        }
+        if root.prop.kind != PropKind::Var {
+            self.err(name.span, format!("cannot use mutating member on immutable value: '{}' is a 'let' constant", root.name.name));
+            return Some(self.rb.err_expr(sp));
+        }
+        let mut st = ThinVec::new();
+        let args2: Vec<Arg> = args
+            .iter()
+            .map(|a| {
+                if self.simple_operand(&a.value) || matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::InOut(_)) {
+                    return a.clone();
+                }
+                let ty = self.type_of(&a.value);
+                let v = self.expr(&a.value);
+                let v = self.foreign_copy_value(&a.value, v);
+                Arg { label: a.label.clone(), value: self.hoist_value(v, ty, &mut st, a.value.span), span: a.span }
+            })
+            .collect();
+        let b2 = self.hoist_indices(base, &mut st);
+        let callee = mk(ExprKind::Member(Box::new(b2), name.clone()), name.span);
+        let call = mk(ExprKind::Call(Box::new(callee), args2), name.span);
+        let expected = expected.cloned();
+        let v = self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.expr_expect(&call, expected.as_ref()));
+        if st.is_empty() {
+            return Some(v);
+        }
+        st.push(self.rb.tail(v));
+        Some(self.rb.block_expr(self.rb.block(st, sp), None))
+    }
+
+    /// A call passing (part of) a class's `var` property `inout`:
+    /// `f(&obj.p)` → `obj.p.modify("C.p", |__p| f(&mut (*__p)))`.
+    pub fn class_inout_call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> Option<PExpr> {
+        let (i, root) = args.iter().enumerate().find_map(|(i, a)| match &a.value.kind {
+            ExprKind::InOut(x) => self.class_place_root(x).map(|r| (i, r)),
+            _ => None,
+        })?;
+        if root.prop.kind != PropKind::Var {
+            self.err(args[i].value.span, format!("cannot pass immutable value as inout argument: '{}' is a 'let' constant", root.name.name));
+            return Some(self.rb.err_expr(sp));
+        }
+        let mut st = ThinVec::new();
+        let args2: Vec<Arg> = args
+            .iter()
+            .enumerate()
+            .map(|(j, a)| {
+                if j == i {
+                    let ExprKind::InOut(x) = &a.value.kind else { unreachable!() };
+                    let x2 = self.hoist_indices(x, &mut st);
+                    return Arg { label: a.label.clone(), value: mk(ExprKind::InOut(Box::new(x2)), a.value.span), span: a.span };
+                }
+                if self.simple_operand(&a.value) || matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::InOut(_)) {
+                    return a.clone();
+                }
+                let ty = self.type_of(&a.value);
+                let v = self.expr(&a.value);
+                Arg { label: a.label.clone(), value: self.hoist_value(v, ty, &mut st, a.value.span), span: a.span }
+            })
+            .collect();
+        let call = mk(ExprKind::Call(Box::new(callee.clone()), args2), callee.span);
+        let expected = expected.cloned();
+        let v = self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.expr_expect(&call, expected.as_ref()));
+        if st.is_empty() {
+            return Some(v);
+        }
+        st.push(self.rb.tail(v));
+        Some(self.rb.block_expr(self.rb.block(st, sp), None))
+    }
+
+    /// `Some(strong)` for a weak store, without consuming the source:
+    /// `::tswift_rt::ts_strong(&x)` (`.map(|__o| -> Rc<dyn P> { __o })` into `any P`).
+    fn weak_strong_value(&mut self, rhs: &Expr, prop_ty: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if matches!(rhs.kind, ExprKind::Nil) {
+            return self.rb.expr_global(&["std", "option", "Option", "None"], sp);
+        }
+        let v = self.place(rhs, false);
+        let r = self.rb.addr_of(false, v, sp);
+        let s = self.rb.call_global(&["tswift_rt", "ts_strong"], thin_vec![r], sp);
+        let inner = match prop_ty.map(|t| self.norm_ty(t).kind) {
+            Some(TypeKind::Optional(i)) => Some(*i),
+            _ => None,
+        };
+        match inner {
+            Some(t) if self.is_class_existential(&t) => {
+                let target = self.ty(&t, TyPos::Other);
+                let o = self.gensym("o");
+                let param = self.rb.param(self.rb.pat_ident(&o, false, sp), self.rb.ty_infer(sp), sp);
+                let body = self.rb.block_expr(self.rb.block_of_expr(self.rb.expr_ident(&o, sp)), None);
+                let clo = self.rb.closure(thin_vec![param], Some(target), body, false, sp);
+                self.rb.method(s, "map", sp, thin_vec![clo], sp)
+            }
+            _ => s,
+        }
+    }
+
+    /// The value stored into a `weak` property: `::tswift_rt::WeakRef::from_optional(…)`.
+    fn weak_store_value(&mut self, rhs: &Expr, prop_ty: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if matches!(rhs.kind, ExprKind::Nil) {
+            return self.rb.call_global(&["tswift_rt", "WeakRef", "nil"], ThinVec::new(), sp);
+        }
+        let s = self.weak_strong_value(rhs, prop_ty, sp);
+        self.rb.call_global(&["tswift_rt", "WeakRef", "from_optional"], thin_vec![s], sp)
+    }
+
+    // ───────────────────────────────────────────── identity
+
+    /// `a === b` → `::tswift_rt::ts_identical(&a, &b)`; `!==` negates it.
+    pub fn class_identity(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span) -> PExpr {
+        let a = self.identity_operand(l);
+        let b = self.identity_operand(r_);
+        let c = self.rb.call_global(&["tswift_rt", "ts_identical"], thin_vec![a, b], sp);
+        if op == BinOp::NotIdentical { self.rb.not(c, sp) } else { c }
+    }
+
+    fn identity_operand(&mut self, e: &Expr) -> PExpr {
+        let sp = self.sp(e.span);
+        if matches!(strip_parens(e).kind, ExprKind::SelfValue)
+            && let Some(f) = self.self_ref_field(sp)
+        {
+            return self.rb.addr_of(false, f, sp);
+        }
+        let v = if matches!(e.kind, ExprKind::Nil) {
+            self.rb.expr_global(&["std", "option", "Option", "None::<::std::rc::Rc<dyn ::tswift_rt::ClassObject>>"], sp)
+        } else {
+            self.place(e, false)
+        };
+        self.rb.addr_of(false, v, sp)
+    }
+
+    /// `ObjectIdentifier(x)` → `::tswift_rt::ObjectIdentifier::new(&x)`.
+    pub fn object_identifier(&mut self, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        let [a] = args else {
+            self.err(self.tsp(sp), "`ObjectIdentifier` takes one class reference");
+            return self.rb.err_expr(sp);
+        };
+        let v = self.identity_operand(&a.value);
+        self.rb.call_global(&["tswift_rt", "ObjectIdentifier", "new"], thin_vec![v], sp)
+    }
+
+    // ───────────────────────────────────────────── types
+
+    /// The Rust type of a class reference (`Rc<C>`), a class existential (`Rc<dyn P>`) or
+    /// `AnyObject`; `None` for any other type.
+    pub fn class_ty(&mut self, t: &Type) -> Option<Box<r::Ty>> {
+        let sp = self.sp(t.span);
+        match &t.kind {
+            TypeKind::Path(segs) if segs.len() == 1 && self.is_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) => {
+                let p = self.type_path(segs, sp);
+                let st = self.rb.ty_path(p);
+                Some(self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![st], sp))
+            }
+            _ if self.is_class_existential(t) => {
+                let inner = match &t.kind {
+                    TypeKind::Any(ps) => &ps[0],
+                    _ => t,
+                };
+                let TypeKind::Path(segs) = &inner.kind else { return None };
+                let path = if segs[0].name.name == "AnyObject" && !self.ix.types.contains("AnyObject") {
+                    self.rb.global_path(&["tswift_rt", "ClassObject"], sp)
+                } else {
+                    self.type_path(segs, sp)
+                };
+                let b = self.rb.trait_bound(path, false);
+                let d = self.rb.ty_dyn(thin_vec![b], sp);
+                Some(self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![d], sp))
+            }
+            _ => None,
+        }
+    }
+
+    /// The object type a `weak` / `unowned` property points to: the storage `C`, or `dyn P`.
+    fn class_target_ty(&mut self, t: &Type, what: &str, span: tswift_syntax::Span) -> Box<r::Ty> {
+        let sp = self.sp(t.span);
+        match self.class_ty(t) {
+            Some(rc) => match rc.kind {
+                r::TyKind::Path(_, p) => match p.segments.last().and_then(|s| s.args.as_deref()) {
+                    Some(r::GenericArgs::AngleBracketed(a)) => match a.args.first() {
+                        Some(r::AngleBracketedArg::Arg(r::GenericArg::Type(t))) => t.clone(),
+                        _ => self.rb.ty_infer(sp),
+                    },
+                    _ => self.rb.ty_infer(sp),
+                },
+                _ => self.rb.ty_infer(sp),
+            },
+            None => {
+                self.err(span, format!("'{what}' may only be applied to class and class-bound protocol types"));
+                self.rb.ty_infer(sp)
+            }
+        }
+    }
+
+    /// `+ use<T, …>` for a closure returned from a class method: the opaque type does not
+    /// borrow `self`, so the object can go away while the closure lives.
+    pub fn precise_capture_bound(&mut self, sp: rustc_span::Span) -> Option<r::GenericBound> {
+        if !self.self_types.last().is_some_and(|n| self.is_class(n)) {
+            return None;
+        }
+        let mut names: Vec<String> = self.generic_names.iter().flatten().cloned().collect();
+        names.sort();
+        names.dedup();
+        let args = names.iter().map(|n| r::PreciseCapturingArg::Arg(self.rb.path(&[n], sp), r::DUMMY_NODE_ID)).collect();
+        Some(r::GenericBound::Use(args, sp))
+    }
+
+    // ───────────────────────────────────────────── closures
+
+    /// Capture-list bindings for a closure (`[weak self]`, `[x]`), and the implicit strong
+    /// capture of `self` by an escaping closure. Returns the statements to run before the
+    /// closure is created and how the closure body reaches `self`.
+    pub fn closure_captures(&mut self, c: &Closure, is_move: bool, sp: rustc_span::Span) -> (ThinVec<r::Stmt>, Option<ClassSelf>, Vec<(String, RefOwnership)>) {
+        let mut pre = ThinVec::new();
+        let outer = self.class_self();
+        let mut inner = outer.clone();
+        let mut refs = vec![];
+        let mut explicit_self = false;
+        for cap in &c.captures {
+            let csp = self.sp(cap.name.span);
+            if cap.name.name == "self" {
+                explicit_self = true;
+                if outer.is_none() {
+                    self.err(cap.name.span, "`self` can only be captured inside a class's methods and initializers");
+                    continue;
+                }
+                match cap.ownership {
+                    Some(RefOwnership::Weak) => {
+                        let v = match &outer {
+                            Some(ClassSelf::Weak(n)) => {
+                                let r = self.rb.addr_of(false, self.rb.expr_ident(n, csp), csp);
+                                self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], csp)
+                            }
+                            _ => {
+                                let f = self.self_ref_field(csp).expect("strong self");
+                                self.rb.method(f, "weak", csp, ThinVec::new(), csp)
+                            }
+                        };
+                        pre.push(self.rb.local(self.rb.pat_ident("__weak_self", false, csp), None, Some(v), None, csp));
+                        inner = Some(ClassSelf::Weak("__weak_self".into()));
+                    }
+                    Some(_) => {
+                        let Some(f) = self.self_ref_field(csp) else {
+                            self.err(cap.name.span, "`[unowned self]` needs `self` to be unwrapped first");
+                            continue;
+                        };
+                        let v = self.rb.method(f, "unowned", csp, ThinVec::new(), csp);
+                        pre.push(self.rb.local(self.rb.pat_ident("__unowned_self", false, csp), None, Some(v), None, csp));
+                        inner = Some(ClassSelf::Unowned("__unowned_self".into()));
+                    }
+                    None => {
+                        let v = self.class_self_value(csp).expect("self");
+                        pre.push(self.rb.local(self.rb.pat_ident("__self", false, csp), None, Some(v), None, csp));
+                        inner = Some(ClassSelf::Strong("__self".into()));
+                    }
+                }
+                continue;
+            }
+            let id = mk(ExprKind::Ident(cap.name.clone(), vec![]), cap.name.span);
+            let v = self.place(&id, false);
+            let r = self.rb.addr_of(false, v, csp);
+            let val = match cap.ownership {
+                None => self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], csp),
+                Some(RefOwnership::Weak) => {
+                    let s = self.rb.call_global(&["tswift_rt", "ts_strong"], thin_vec![r], csp);
+                    refs.push((cap.name.name.clone(), RefOwnership::Weak));
+                    self.rb.call_global(&["tswift_rt", "WeakRef", "from_optional"], thin_vec![s], csp)
+                }
+                Some(o) => {
+                    refs.push((cap.name.name.clone(), o));
+                    self.rb.call_global(&["tswift_rt", "Unowned", "from"], thin_vec![r], csp)
+                }
+            };
+            pre.push(self.rb.local(self.rb.pat_ident(&cap.name.name, false, csp), None, Some(val), None, csp));
+        }
+        // an escaping closure that uses `self` keeps the object alive (a strong capture, as
+        // in Swift): it owns a reference instead of borrowing the method's `&self`
+        if !explicit_self
+            && (is_move || !c.captures.is_empty())
+            && matches!(&outer, Some(ClassSelf::Strong(_)))
+            && self.block_uses_self(&c.body)
+        {
+            let v = self.class_self_value(sp).expect("self");
+            pre.push(self.rb.local(self.rb.pat_ident("__self", false, sp), None, Some(v), None, sp));
+            inner = Some(ClassSelf::Strong("__self".into()));
+        }
+        (pre, inner, refs)
+    }
+
+    /// `guard let self else { … }` in a `[weak self]` closure.
+    pub fn guard_let_self(&mut self, else_block: &Block, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) -> bool {
+        let Some(ClassSelf::Weak(n)) = self.class_self() else { return false };
+        let v = self.rb.method(self.rb.expr_ident(&n, sp), "get", sp, ThinVec::new(), sp);
+        let p = self.rb.pat_some(self.rb.pat_ident("__self", false, sp), sp);
+        let els = self.block(else_block);
+        out.push(self.rb.local(p, None, Some(v), Some(els), sp));
+        self.fcx().class_self = Some(ClassSelf::Strong("__self".into()));
+        true
+    }
+
+    /// Does a closure body use `self` (explicitly, or through an implicit member)?
+    fn block_uses_self(&self, b: &Block) -> bool {
+        let mut found = false;
+        walk_block(b, &mut |e| {
+            match &e.kind {
+                ExprKind::SelfValue => found = true,
+                ExprKind::Ident(id, _) if self.implicit_member(&id.name).is_some_and(|k| !matches!(k, crate::index::MemberKind::StaticMethod | crate::index::MemberKind::StaticVar)) => {
+                    found = true
+                }
+                _ => {}
+            }
+            !found
+        });
+        found
+    }
+
+    // ───────────────────────────────────────────── declarations
+
+    /// A `class` declaration and its extensions.
+    pub fn class_item(&mut self, it: &Item, s: &StructDecl, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
+        let sp = self.sp(it.span);
+        let name = &s.name;
+        let public = it.vis == Visibility::Public;
+        let info = self.ix.classes.get(&name.name).cloned().unwrap_or_default();
+        self.self_types.push(name.name.clone());
+        self.generic_names.push(s.generics.params.iter().map(|p| p.name.name.clone()).collect());
+
+        let mut all_members: Vec<&Item> = s.members.iter().collect();
+        let mut conformances: Vec<&Type> = s.inherits.iter().collect();
+        for x in &exts {
+            if let ItemKind::Extension(xd) = &x.kind {
+                if !xd.where_clause.is_empty() {
+                    self.err(x.span, "conditional extensions of classes are not supported yet");
+                    continue;
+                }
+                all_members.extend(xd.members.iter());
+                conformances.extend(xd.inherits.iter());
+            }
+        }
+        if it.mods.subclassing.is_some() || it.attrs.iter().any(|a| a.name.name == "derive") {
+            if let Some((m, msp)) = &it.mods.subclassing {
+                self.err(*msp, format!("`{m}` is not supported in tswift (classes cannot be subclassed in tswift)"));
+            }
+        }
+        // no subclassing: a class in the inheritance list is an error
+        for c in &conformances {
+            if let Some(n) = type_head_name(c).filter(|n| self.is_class(n)) {
+                self.err_with_note(
+                    c.span,
+                    format!("class inheritance is not supported in tswift; `{n}` is a class. Use a protocol (with an extension for shared behavior) and composition."),
+                    "see `docs/book/reference/classes.md`",
+                );
+            }
+        }
+        for m in &all_members {
+            if let Some((what, msp)) = &m.mods.subclassing {
+                self.err(*msp, format!("`{what}` is not supported in tswift (classes cannot be subclassed in tswift)"));
+            }
+            match &m.kind {
+                ItemKind::Func(_) if m.mods.is_mutating => self.err(m.span, "'mutating' is not valid on instance methods in classes"),
+                ItemKind::Func(_) if m.mods.is_consuming => self.err(m.span, "'consuming' is not valid on instance methods in classes"),
+                ItemKind::Func(f) if is_operator_name(&f.name.name) => self.err(m.span, "operator functions on classes are not supported yet"),
+                ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static && (v.will_set.is_some() || v.did_set.is_some()) => {
+                    self.err(m.span, "property observers on class properties are not supported yet")
+                }
+                ItemKind::Var(v) if m.mods.ownership.is_some() && (v.getter.is_some() || m.mods.is_static) => {
+                    self.err(m.span, "`weak` and `unowned` apply only to stored instance properties")
+                }
+                _ => {}
+            }
+        }
+
+        // generics: `C<T: Clone + 'static>` (a class object is `'static`)
+        let mut g = self.generics(&s.generics, vec![]);
+        for p in g.params.iter_mut() {
+            let lsp = p.ident.span;
+            p.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, lsp) }));
+        }
+        let nsp = self.sp(name.span);
+        let args: ThinVec<_> = s.generics.params.iter().map(|p| self.rb.ty_name(&p.name.name, self.sp(p.name.span))).collect();
+        let self_ty = self.rb.ty_path(self.rb.path_from_segments(thin_vec![self.rb.segment(&name.name, nsp, Some(args))], nsp));
+
+        // the storage struct
+        let mut fields = ThinVec::new();
+        let selfref = self.rb.ty_global_generic(&["tswift_rt", "SelfRef"], thin_vec![self_ty.clone()], nsp);
+        fields.push(self.rb.field_def(Some(self.rb.ident("__tswift_self", nsp)), selfref, false, nsp));
+        for p in &info.props {
+            let psp = self.sp(p.span);
+            let ty = self.prop_storage_ty(p);
+            fields.push(self.rb.field_def(Some(self.rb.ident(&p.name, psp)), ty, public, psp));
+        }
+        let mut out = ThinVec::new();
+        let st = r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No });
+        out.push(self.rb.item(st, r::AttrVec::new(), public, sp));
+
+        // `impl ::tswift_rt::Class for C`: the printed name
+        let custom = conformances.iter().filter_map(|c| type_head_name(c)).any(|n| n == "CustomStringConvertible");
+        let mut class_items = ThinVec::new();
+        let qual = format!("{}.{}", self.module_name(), name.name);
+        let c = r::ConstItem {
+            defaultness: r::Defaultness::Implicit,
+            ident: self.rb.ident("NAME", nsp),
+            generics: self.rb.generics(ThinVec::new(), ThinVec::new(), nsp),
+            ty: {
+                let s = self.rb.ty_name("str", nsp);
+                let lt = r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, nsp) };
+                self.rb.ty(r::TyKind::Ref(Some(lt), s, r::Mutability::Not), nsp)
+            },
+            body: Some(self.rb.str_lit(&qual, nsp)),
+            define_opaque: None,
+        };
+        class_items.push(self.rb.assoc(r::AssocItemKind::Const(Box::new(c)), false, nsp));
+        let desc_body = if custom {
+            Some(self.rb.method(self.rb.expr_ident("self", nsp), "description", nsp, ThinVec::new(), nsp))
+        } else if !s.generics.params.is_empty() {
+            // `module.Box<Swift.Int>`
+            let name_expr = self.rb.expr_path(self.rb.path(&["Self", "NAME"], nsp));
+            let mut e = self.rb.call_global(&["std", "string", "String", "from"], thin_vec![name_expr], nsp);
+            for (i, p) in s.generics.params.iter().enumerate() {
+                let sep = if i == 0 { "<" } else { ", " };
+                e = self.rb.binary(r::BinOpKind::Add, nsp, e, self.rb.str_lit(sep, nsp), nsp);
+                let mut path = self.rb.global_path(&["tswift_rt", "swift_type_name"], nsp);
+                let t = self.rb.ty_name(&p.name.name, nsp);
+                path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                    span: nsp,
+                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(t))],
+                })));
+                let call = self.rb.call(self.rb.expr_path(path), ThinVec::new(), nsp);
+                let r_ = self.rb.addr_of(false, call, nsp);
+                e = self.rb.binary(r::BinOpKind::Add, nsp, e, r_, nsp);
+            }
+            Some(self.rb.binary(r::BinOpKind::Add, nsp, e, self.rb.str_lit(">", nsp), nsp))
+        } else {
+            None
+        };
+        if let Some(body) = desc_body {
+            let ret = self.rb.ty_path(self.rb.global_path(&["std", "string", "String"], nsp));
+            let f = self.rb.fn_(
+                self.rb.ident("ts_description", nsp),
+                self.rb.generics(ThinVec::new(), ThinVec::new(), nsp),
+                thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), nsp)],
+                Some(ret),
+                Some(self.rb.block_of_expr(body)),
+                false,
+                nsp,
+            );
+            class_items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, nsp));
+        }
+        let class_path = self.rb.global_path(&["tswift_rt", "Class"], nsp);
+        out.push(self.rb.impl_(g.clone(), Some(class_path), self_ty.clone(), class_items, sp));
+
+        // route members: crate-protocol requirements into `impl P for C`
+        let trait_impls: Vec<(&Type, String)> = conformances
+            .iter()
+            .filter_map(|c| type_head_name(c).map(|n| (*c, n)))
+            .filter(|(_, n)| self.ix.protocols.contains_key(n) && !self.is_class(n))
+            .collect();
+        let mut routed: Vec<Vec<&Item>> = vec![vec![]; trait_impls.len()];
+        let mut inherent: Vec<&Item> = vec![];
+        let mut deinit: Option<&Block> = None;
+        for m in &all_members {
+            match &m.kind {
+                ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => continue, // stored: a field
+                ItemKind::Func(f) if is_operator_name(&f.name.name) => continue,
+                ItemKind::Deinit(b) => {
+                    deinit = Some(b);
+                    continue;
+                }
+                _ => {}
+            }
+            let key = super::item::member_key(m);
+            let target = key.as_ref().and_then(|k| {
+                trait_impls.iter().position(|(_, pname)| self.ix.protocols.get(pname).is_some_and(|p| p.methods.contains(k) || p.properties.contains(k)))
+            });
+            match target {
+                Some(i) => routed[i].push(m),
+                None => inherent.push(m),
+            }
+        }
+
+        // inherent impl: initializers and methods
+        let mut assoc = ThinVec::new();
+        let has_init = all_members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
+        if info.default_init {
+            let decl = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: Some(Block { stmts: vec![], span: name.span }), kw_span: name.span };
+            let m = Item { attrs: vec![], vis: it.vis, mods: Modifiers::default(), kind: ItemKind::Init(decl.clone()), span: name.span };
+            if let Some(f) = self.class_init(&m, &decl) {
+                assoc.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, nsp));
+            }
+        } else if !has_init {
+            let missing: Vec<&str> = info.props.iter().filter(|p| p.default.is_none()).map(|p| p.name.as_str()).collect();
+            self.err_with_note(
+                name.span,
+                format!("class '{}' has no initializers", name.name),
+                format!("stored property '{}' has no initial value; add an `init` that assigns it", missing.first().copied().unwrap_or("?")),
+            );
+        }
+        for m in &inherent {
+            let msp = self.sp(m.span);
+            match &m.kind {
+                ItemKind::Init(init) => {
+                    if let Some(f) = self.class_init(m, init) {
+                        assoc.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, msp));
+                    }
+                }
+                _ => self.member_into(m, &mut assoc, FnKind::Method, false),
+            }
+        }
+        if !assoc.is_empty() {
+            out.push(self.rb.impl_(g.clone(), None, self_ty.clone(), assoc, sp));
+        }
+        for m in &all_members {
+            if let ItemKind::Subscript(_) = &m.kind {
+                self.err(m.span, "subscripts on classes are not supported yet");
+            }
+        }
+        // protocol impls (on the storage: `impl P for C`)
+        for (i, (pty, _)) in trait_impls.iter().enumerate() {
+            let mut a = ThinVec::new();
+            for m in &routed[i] {
+                self.member_into(m, &mut a, FnKind::Method, false);
+            }
+            let psp = self.sp(pty.span);
+            let TypeKind::Path(segs) = &pty.kind else { continue };
+            let path = self.type_path(segs, psp);
+            out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), a, sp));
+        }
+        if custom {
+            out.push(self.display_impl(&g, &self_ty, true, sp));
+        }
+        // deinit → Drop
+        if let Some(b) = deinit {
+            self.fns.push(FnCtx { self_ref: true, class_self: Some(ClassSelf::Strong("self".into())), ..Default::default() });
+            let body = self.fn_body(b, None, false);
+            self.fns.pop();
+            let f = self.rb.fn_(
+                self.rb.ident("drop", nsp),
+                self.rb.generics(ThinVec::new(), ThinVec::new(), nsp),
+                thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Mut), nsp)],
+                None,
+                Some(body),
+                false,
+                nsp,
+            );
+            let path = self.rb.global_path(&["std", "ops", "Drop"], nsp);
+            out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, nsp)], sp));
+        }
+        self.generic_names.pop();
+        self.self_types.pop();
+        out
+    }
+
+    /// The field type of a stored property.
+    fn prop_storage_ty(&mut self, p: &ClassProp) -> Box<r::Ty> {
+        let psp = self.sp(p.span);
+        let Some(t) = p.ty.clone() else {
+            self.err(p.span, format!("stored property `{}` needs a type annotation", p.name));
+            return self.rb.ty_infer(psp);
+        };
+        let field = |this: &mut Self, inner: Box<r::Ty>| this.rb.ty_global_generic(&["tswift_rt", "Field"], thin_vec![inner], psp);
+        match p.kind {
+            PropKind::Let => self.ty(&t, TyPos::Other),
+            PropKind::Var => {
+                let i = self.ty(&t, TyPos::Other);
+                field(self, i)
+            }
+            PropKind::Weak => {
+                let TypeKind::Optional(inner) = &self.norm_ty(&t).kind else {
+                    self.err(p.span, format!("'weak' variable should have optional type '{}?'", type_head_name(&t).unwrap_or_default()));
+                    return self.rb.ty_infer(psp);
+                };
+                let target = self.class_target_ty(inner, "weak", p.span);
+                let w = self.rb.ty_global_generic(&["tswift_rt", "WeakRef"], thin_vec![target], psp);
+                field(self, w)
+            }
+            PropKind::UnownedLet | PropKind::UnownedVar => {
+                let target = self.class_target_ty(&t, "unowned", p.span);
+                let u = self.rb.ty_global_generic(&["tswift_rt", "Unowned"], thin_vec![target], psp);
+                if p.kind == PropKind::UnownedVar { field(self, u) } else { u }
+            }
+        }
+    }
+
+    /// A class `init`: Swift's two phases. Phase 1 assigns `__self_<p>` locals; then
+    /// `let __self_obj = ::tswift_rt::alloc(|__this| Self { … });` and phase 2 uses `self`.
+    /// A `convenience init` delegates: `let __self_obj = Self::init…(…);`.
+    pub fn class_init(&mut self, m: &Item, init: &InitDecl) -> Option<Box<r::Fn>> {
+        let sp = self.sp(m.span);
+        let cname = self.self_type_name()?;
+        let info = self.ix.classes.get(&cname).cloned().unwrap_or_default();
+        let name = mangle("init", &param_labels(&init.params));
+        self.generic_names.push(init.generics.params.iter().map(|p| p.name.name.clone()).collect());
+        let generics = self.generics(&init.generics, vec![]);
+        let mut params = ThinVec::new();
+        let deref_names = self.lower_params(&init.params, &mut params);
+        let throws = init.effects.throws.is_some();
+        let self_ty = self.rb.ty_name("Self", sp);
+        let rc = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self_ty], sp);
+        let ret = if init.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![rc], sp) } else { rc };
+        let ret = if throws { self.result_ty(ret, &init.effects, sp) } else { ret };
+        let body = init.body.as_ref()?;
+        let bsp = self.sp(body.span);
+        let fields: Vec<String> = info.props.iter().map(|p| p.name.clone()).collect();
+        self.fns.push(FnCtx {
+            throws,
+            deref_names,
+            locals: init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+            vars: self.param_env(&init.params),
+            init: Some(InitCtx { fields, failable: init.failable, throws }),
+            class_init: Some((init.failable, throws)),
+            ..Default::default()
+        });
+        let mut stmts = ThinVec::new();
+        let delegation = body.stmts.iter().position(|s| delegating_init(s).is_some());
+        if m.mods.is_convenience {
+            let Some(j) = delegation else {
+                self.err(init.kw_span, "a 'convenience' initializer must delegate with 'self.init(…)'");
+                self.fns.pop();
+                self.generic_names.pop();
+                return None;
+            };
+            // before the delegation there is no `self` at all
+            self.fcx().init = None;
+            self.stmts_into(&body.stmts[..j], &mut stmts);
+            let (call, call_span) = delegating_init(&body.stmts[j]).expect("delegation");
+            let csp = self.sp(call_span);
+            let failable_target = match &call.kind {
+                ExprKind::Call(_, args) => self.method_on(&cname, "init", args).is_some_and(|f| f.failable),
+                _ => false,
+            };
+            let v = self.expr(&call);
+            if failable_target {
+                let p = self.rb.pat_some(self.rb.pat_ident("__self_obj", false, csp), csp);
+                let none = self.rb.expr_global(&["std", "option", "Option", "None"], csp);
+                let none = if throws { self.ok(none) } else { none };
+                let ret_ = self.rb.ret(Some(none), csp);
+                let els = self.rb.block(thin_vec![self.rb.semi(ret_)], csp);
+                stmts.push(self.rb.local(p, None, Some(v), Some(els), csp));
+            } else {
+                stmts.push(self.rb.local(self.rb.pat_ident("__self_obj", false, csp), None, Some(v), None, csp));
+            }
+            self.fcx().class_self = Some(ClassSelf::Strong("__self_obj".into()));
+            self.stmts_into(&body.stmts[j + 1..], &mut stmts);
+        } else {
+            if let Some(j) = delegation {
+                self.err_with_note(
+                    body.stmts[j].span,
+                    "initializer delegation ('self.init') is only allowed in a 'convenience' initializer",
+                    "mark this initializer `convenience`",
+                );
+            }
+            // phase 1: a local per stored property
+            for p in &info.props {
+                let lsp = bsp.shrink_to_lo();
+                let ty = p.ty.as_ref().map(|t| self.ty(t, TyPos::Other));
+                let optional = p.ty.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_)));
+                let def = match &p.default {
+                    Some(e) => Some(self.expr_expect(e, p.ty.as_ref())),
+                    None if optional && p.kind != PropKind::Let => Some(self.rb.expr_global(&["std", "option", "Option", "None"], lsp)),
+                    None => None,
+                };
+                let pat = self.rb.pat_ident(&format!("__self_{}", p.name), true, lsp);
+                stmts.push(self.rb.local(pat, ty, def, None, lsp));
+            }
+            let k = self.alloc_point(&body.stmts, &info);
+            self.fcx().defers.push(super::DeferScope::default());
+            for st in &body.stmts[..k] {
+                self.stmt_into(st, &mut stmts);
+                self.note_moved_param(st);
+            }
+            if self.fcx().defers.pop().is_some_and(|d| !d.blocks.is_empty()) {
+                self.err(body.span, "`defer` in an initializer before all stored properties are set is not supported yet");
+            }
+            let asp = body.stmts.get(k).map_or(bsp.shrink_to_hi(), |s| self.sp(s.span).shrink_to_lo());
+            let alloc = self.class_alloc_expr(asp);
+            stmts.push(self.rb.local(self.rb.pat_ident("__self_obj", false, asp), None, Some(alloc), None, asp));
+            self.fcx().init = None;
+            self.fcx().class_self = Some(ClassSelf::Strong("__self_obj".into()));
+            self.stmts_into(&body.stmts[k..], &mut stmts);
+        }
+        let end = self.class_init_value(bsp.shrink_to_hi());
+        stmts.push(self.rb.tail(end));
+        self.fns.pop();
+        self.generic_names.pop();
+        let block = self.rb.block(stmts, bsp);
+        let id = self.rb.ident(&name, self.sp(init.kw_span));
+        Some(self.rb.fn_(id, generics, params, Some(ret), Some(block), init.effects.is_async, sp))
+    }
+
+    /// After `self.p = param` in phase 1 (a non-`Copy` parameter, now moved into the
+    /// property's local), reads of `param` read the property instead.
+    fn note_moved_param(&mut self, s: &Stmt) {
+        let StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, l, rhs), .. }) = &s.kind else { return };
+        let ExprKind::Ident(param, g) = &rhs.kind else { return };
+        if !g.is_empty() || !self.fns.last().is_some_and(|f| f.vars.contains_key(&param.name) && f.locals.contains(&param.name)) {
+            return;
+        }
+        let prop = match &l.kind {
+            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => n.name.clone(),
+            ExprKind::Ident(id, g) if g.is_empty() && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => id.name.clone(),
+            _ => return,
+        };
+        let Some(t) = self.var_type(&param.name) else { return };
+        if self.non_copy(&t) && self.fns.last().is_some_and(|f| f.init.as_ref().is_some_and(|i| i.fields.contains(&prop))) {
+            self.fcx().init_moved.insert(param.name.clone(), prop);
+        }
+    }
+
+    /// `__self_obj`, wrapped in `Some` / `Ok` as the init's signature requires.
+    fn class_init_value(&mut self, sp: rustc_span::Span) -> PExpr {
+        let (failable, throws) = self.fns.last().and_then(|f| f.class_init).unwrap_or_default();
+        let mut e = self.rb.expr_ident("__self_obj", sp);
+        if failable {
+            e = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![e], sp);
+        }
+        if throws {
+            e = self.ok(e);
+        }
+        e
+    }
+
+    /// `return` inside a class `init` after the object exists (`return nil` when failable).
+    pub fn class_init_return(&mut self, v: Option<&Expr>, sp: rustc_span::Span) -> Option<(PExpr, bool)> {
+        let f = self.fns.last()?;
+        let (failable, throws) = f.class_init?;
+        if f.init.is_some() {
+            // phase 1: `return` without a value ends the init once every property is set
+            if v.is_none() {
+                let alloc = self.class_alloc_expr(sp);
+                let mut e = alloc;
+                if failable {
+                    e = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![e], sp);
+                }
+                if throws {
+                    e = self.ok(e);
+                }
+                return Some((e, true));
+            }
+            return None;
+        }
+        let val = match v {
+            None => self.class_init_value(sp),
+            Some(Expr { kind: ExprKind::Nil, .. }) if failable => {
+                let none = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
+                if throws { self.ok(none) } else { none }
+            }
+            Some(e) => {
+                self.err(e.span, "an initializer can only `return` (or `return nil` when failable)");
+                self.rb.err_expr(sp)
+            }
+        };
+        Some((val, true))
+    }
+
+    /// `::tswift_rt::alloc(|__this| Self { __tswift_self: __this, p: Field::new(__self_p), … })`
+    pub fn class_alloc_expr(&mut self, sp: rustc_span::Span) -> PExpr {
+        let cname = self.self_type_name().unwrap_or_default();
+        let info = self.ix.classes.get(&cname).cloned().unwrap_or_default();
+        let mut fields = vec![(self.rb.ident("__tswift_self", sp), self.rb.expr_ident("__this", sp))];
+        for p in &info.props {
+            let local = self.rb.expr_ident(&format!("__self_{}", p.name), sp);
+            let field = |this: &mut Self, v: PExpr| this.rb.call_global(&["tswift_rt", "Field", "new"], thin_vec![v], sp);
+            let v = match p.kind {
+                PropKind::Let => local,
+                PropKind::Var => field(self, local),
+                PropKind::Weak => {
+                    let w = self.rb.call_global(&["tswift_rt", "WeakRef", "from_optional"], thin_vec![local], sp);
+                    field(self, w)
+                }
+                PropKind::UnownedLet => self.rb.call_global(&["tswift_rt", "Unowned", "from"], thin_vec![local], sp),
+                PropKind::UnownedVar => {
+                    let u = self.rb.call_global(&["tswift_rt", "Unowned", "from"], thin_vec![local], sp);
+                    field(self, u)
+                }
+            };
+            fields.push((self.rb.ident(&p.name, sp), v));
+        }
+        let lit = self.rb.struct_lit(self.rb.path(&["Self"], sp), fields, sp);
+        let param = self.rb.param(self.rb.pat_ident("__this", false, sp), self.rb.ty_infer(sp), sp);
+        let clo = self.rb.closure(thin_vec![param], None, lit, true, sp);
+        self.rb.call_global(&["tswift_rt", "alloc"], thin_vec![clo], sp)
+    }
+
+    /// Where phase 1 ends: before the first statement, after every stored property without a
+    /// default has been assigned, that is not a plain `self.p = value` (with no `self` in it).
+    fn alloc_point(&self, stmts: &[Stmt], info: &crate::index::ClassInfo) -> usize {
+        let required: HashSet<&str> = info
+            .props
+            .iter()
+            .filter(|p| {
+                let optional = p.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Optional(_)));
+                p.default.is_none() && !(optional && p.kind != PropKind::Let)
+            })
+            .map(|p| p.name.as_str())
+            .collect();
+        let props: HashSet<&str> = info.props.iter().map(|p| p.name.as_str()).collect();
+        let locals: HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
+        let target = |e: &Expr| -> Option<String> {
+            match &e.kind {
+                ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) && props.contains(n.name.as_str()) => Some(n.name.clone()),
+                ExprKind::Ident(id, g) if g.is_empty() && props.contains(id.name.as_str()) && !locals.contains(&id.name) => Some(id.name.clone()),
+                _ => None,
+            }
+        };
+        let mut assigned: HashSet<String> = HashSet::new();
+        for (i, s) in stmts.iter().enumerate() {
+            let all = required.iter().all(|r| assigned.contains(*r));
+            let simple = match &s.kind {
+                StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, l, rhs), .. }) => target(l).is_some() && !self.expr_uses_self(rhs),
+                _ => false,
+            };
+            if all && !simple {
+                return i;
+            }
+            walk_stmt(s, &mut |e| {
+                if let ExprKind::Assign(_, l, _) = &e.kind
+                    && let Some(n) = target(l)
+                {
+                    assigned.insert(n);
+                }
+                true
+            });
+        }
+        stmts.len()
+    }
+
+    /// An operand that can be evaluated inside an access without touching any property:
+    /// a literal or a plain local.
+    fn simple_operand(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Char(_) | ExprKind::Nil | ExprKind::Dollar(..) => true,
+            ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
+            ExprKind::Unary(_, i) | ExprKind::Paren(i) => self.simple_operand(i),
+            ExprKind::Ident(id, g) => {
+                g.is_empty()
+                    && self.implicit_member(&id.name).is_none()
+                    && self.fns.last().is_some_and(|f| (f.locals.contains(&id.name) || f.deref_names.contains(&id.name)) && !f.init_moved.contains_key(&id.name) && !f.ref_captures.contains_key(&id.name))
+            }
+            _ => false,
+        }
+    }
+
+    fn expr_uses_self(&self, e: &Expr) -> bool {
+        let b = Block { stmts: vec![Stmt { kind: StmtKind::Expr(e.clone()), span: e.span }], span: e.span };
+        self.block_uses_self(&b)
+    }
+
+    /// The std calls copy a named argument they are given (see `foreign_copy`).
+    fn foreign_copy_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
+        if matches!(e.kind, ExprKind::Ident(..)) && self.type_of(e).is_some_and(|t| self.class_of_type(&t).is_some()) {
+            let sp = v.span;
+            let r = self.rb.addr_of(false, v, sp);
+            return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+        }
+        v
+    }
+}
+
+/// `self.init(…)` (or `try self.init(…)`) as a statement: the call with `Self` as the callee.
+fn delegating_init(s: &Stmt) -> Option<(Expr, tswift_syntax::Span)> {
+    let StmtKind::Expr(e) = &s.kind else { return None };
+    let rewrite = |e: &Expr| -> Option<Expr> {
+        match &e.kind {
+            ExprKind::Call(c, args) => match &c.kind {
+                ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) && n.name == "init" => {
+                    Some(mk(ExprKind::Call(Box::new(mk(ExprKind::SelfType, c.span)), args.clone()), e.span))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    match &e.kind {
+        ExprKind::Try(k, inner) => rewrite(inner).map(|c| (mk(ExprKind::Try(*k, Box::new(c)), e.span), e.span)),
+        _ => rewrite(e).map(|c| (c, e.span)),
+    }
+}
+
+fn strip_parens(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Paren(i) => strip_parens(i),
+        _ => e,
+    }
+}
+
+fn root_span(root: &ClassRoot, l: &Expr) -> tswift_syntax::Span {
+    // the root is `l` itself when its name is `l`'s last component
+    match &strip_parens(l).kind {
+        ExprKind::Member(_, n) | ExprKind::Ident(n, _) if n.span == root.name.span => strip_parens(l).span,
+        _ => tswift_syntax::Span::DUMMY,
+    }
+}
+
+fn is_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(..) | ExprKind::SelfValue | ExprKind::Subscript(..) => true,
+        ExprKind::Member(b, _) => is_place(b),
+        ExprKind::Paren(i) => is_place(i),
+        _ => false,
+    }
+}
+
+
+// ───────────────────────────────────────────── a read-only AST walk
+
+/// Visit every expression in a block (closures and nested blocks included); `f` returns
+/// `false` to stop.
+pub fn walk_block(b: &Block, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    b.stmts.iter().all(|s| walk_stmt(s, f))
+}
+
+pub fn walk_stmt(s: &Stmt, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    match &s.kind {
+        StmtKind::Item(it) => match &it.kind {
+            ItemKind::Var(v) => v.init.as_ref().is_none_or(|e| walk_expr(e, f)),
+            ItemKind::Stmt(s) => walk_stmt(s, f),
+            _ => true,
+        },
+        StmtKind::Expr(e) | StmtKind::Throw(e) => walk_expr(e, f),
+        StmtKind::Return(e) => e.as_ref().is_none_or(|e| walk_expr(e, f)),
+        StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Fallthrough => true,
+        StmtKind::Guard { conds, else_block } => walk_conds(conds, f) && walk_block(else_block, f),
+        StmtKind::While { conds, body, .. } => walk_conds(conds, f) && walk_block(body, f),
+        StmtKind::Repeat { body, cond, .. } => walk_block(body, f) && walk_expr(cond, f),
+        StmtKind::For { seq, where_clause, body, .. } => walk_expr(seq, f) && where_clause.as_ref().is_none_or(|w| walk_expr(w, f)) && walk_block(body, f),
+        StmtKind::Do { body, catches } => walk_block(body, f) && catches.iter().all(|c| c.where_clause.as_ref().is_none_or(|w| walk_expr(w, f)) && walk_block(&c.body, f)),
+        StmtKind::Defer(b) => walk_block(b, f),
+        StmtKind::Labeled(_, s) => walk_stmt(s, f),
+    }
+}
+
+fn walk_conds(cs: &[Condition], f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    cs.iter().all(|c| match c {
+        Condition::Expr(e) => walk_expr(e, f),
+        Condition::OptionalBinding { init, pattern, .. } => match init {
+            Some(e) => walk_expr(e, f),
+            // `if let x` reads `x` (maybe an implicit member)
+            None => match &pattern.kind {
+                PatternKind::Ident(id) => walk_expr(&mk(ExprKind::Ident(id.clone(), vec![]), id.span), f),
+                _ => true,
+            },
+        },
+        Condition::Case { init, .. } => walk_expr(init, f),
+    })
+}
+
+pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    if !f(e) {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Member(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) | ExprKind::Unary(_, b) | ExprKind::Cast(b, _, _)
+        | ExprKind::InOut(b) | ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::Ownership(_, b) | ExprKind::Paren(b) => walk_expr(b, f),
+        ExprKind::Call(c, args) | ExprKind::Subscript(c, args) => walk_expr(c, f) && args.iter().all(|a| walk_expr(&a.value, f)),
+        ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => walk_expr(a, f) && walk_expr(b, f),
+        ExprKind::Ternary(a, b, c) => walk_expr(a, f) && walk_expr(b, f) && walk_expr(c, f),
+        ExprKind::Tuple(args) => args.iter().all(|a| walk_expr(&a.value, f)),
+        ExprKind::Array(es) => es.iter().all(|x| walk_expr(x, f)),
+        ExprKind::Dictionary(ps) => ps.iter().all(|(k, v)| walk_expr(k, f) && walk_expr(v, f)),
+        ExprKind::Str(parts) => parts.iter().all(|p| match p {
+            StrPart::Interp(x) => walk_expr(x, f),
+            StrPart::Lit(_) => true,
+        }),
+        ExprKind::Range(a, b, _) => a.as_deref().is_none_or(|x| walk_expr(x, f)) && b.as_deref().is_none_or(|x| walk_expr(x, f)),
+        ExprKind::Closure(c) => walk_block(&c.body, f),
+        ExprKind::If(i) => {
+            walk_conds(&i.conds, f)
+                && walk_block(&i.then_block, f)
+                && match &i.else_branch {
+                    Some(ElseBranch::If(e)) => walk_expr(e, f),
+                    Some(ElseBranch::Block(b)) => walk_block(b, f),
+                    None => true,
+                }
+        }
+        ExprKind::Switch(s) => {
+            walk_expr(&s.subject, f) && s.cases.iter().all(|c| c.items.iter().all(|i| i.where_clause.as_ref().is_none_or(|w| walk_expr(w, f))) && c.body.iter().all(|s| walk_stmt(s, f)))
+        }
+        _ => true,
+    }
+}

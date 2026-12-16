@@ -16,11 +16,14 @@ pub(crate) enum DeclCtx {
     Enum,
     Protocol,
     Extension,
+    Class,
 }
 
-const CONTEXTUAL_MODIFIERS: &[&str] = &["mutating", "consuming", "borrowing", "indirect", "prefix", "infix", "postfix"];
-const UNSUPPORTED_MODIFIERS: &[&str] =
-    &["nonmutating", "final", "override", "lazy", "open", "package", "weak", "unowned", "convenience", "required", "dynamic", "nonisolated", "optional"];
+const CONTEXTUAL_MODIFIERS: &[&str] = &[
+    "mutating", "consuming", "borrowing", "indirect", "prefix", "infix", "postfix", "final", "convenience", "weak", "unowned", "override",
+    "required", "open",
+];
+const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "lazy", "package", "dynamic", "nonisolated", "optional"];
 
 fn is_decl_keyword(t: &Token) -> bool {
     matches!(
@@ -55,6 +58,11 @@ impl<'a> Parser<'a> {
         let is_mod = CONTEXTUAL_MODIFIERS.iter().chain(UNSUPPORTED_MODIFIERS).any(|m| t.is_contextual(m));
         if !is_mod {
             return false;
+        }
+        // `unowned(unsafe)` / `unowned(safe)`
+        if t.is_contextual("unowned") && self.nth(i + 1).kind == TokenKind::LParen && self.nth(i + 3).kind == TokenKind::RParen {
+            let next = self.nth(i + 4);
+            return is_decl_keyword(next) || is_reserved_modifier(next) || self.is_contextual_modifier_at(i + 4);
         }
         let next = self.nth(i + 1);
         is_decl_keyword(next) || is_reserved_modifier(next) || next.is_kw(Keyword::Case) || self.is_contextual_modifier_at(i + 1)
@@ -162,6 +170,12 @@ impl<'a> Parser<'a> {
                 mods.is_static = true;
                 continue;
             }
+            // `class func` / `class var` inside a class: a type member, like `static`
+            if t.is_kw(Keyword::Class) && matches!(self.nth(1).kind, TokenKind::Keyword(Keyword::Func | Keyword::Var | Keyword::Let | Keyword::Subscript)) {
+                self.bump();
+                mods.is_static = true;
+                continue;
+            }
             if self.is_contextual_modifier_at(0) {
                 self.bump();
                 match t.ident_name() {
@@ -171,6 +185,23 @@ impl<'a> Parser<'a> {
                     Some("indirect") => mods.is_indirect = true,
                     Some("prefix") => mods.is_prefix = true,
                     Some("infix") => {}
+                    Some("final") => mods.is_final = true,
+                    Some("convenience") => mods.is_convenience = true,
+                    Some("weak") => mods.ownership = Some(RefOwnership::Weak),
+                    Some("unowned") => {
+                        mods.ownership = Some(RefOwnership::Unowned);
+                        if self.at(&TokenKind::LParen) && self.nth(2).kind == TokenKind::RParen {
+                            self.bump();
+                            let arg = self.bump();
+                            match arg.ident_name() {
+                                Some("unsafe") => mods.ownership = Some(RefOwnership::UnownedUnsafe),
+                                Some("safe") => {}
+                                _ => self.error(arg.span, "expected `safe` or `unsafe` in `unowned(…)`"),
+                            }
+                            self.bump();
+                        }
+                    }
+                    Some(m @ ("override" | "required" | "open")) => mods.subclassing = Some((m.to_string(), t.span)),
                     Some("postfix") => {
                         let d = Diagnostic::error(t.span, "postfix operator functions are not supported in tswift");
                         self.emit(d);
@@ -200,6 +231,10 @@ impl<'a> Parser<'a> {
         let tok = self.tok().clone();
         match tok.kind {
             TokenKind::Keyword(Keyword::Let | Keyword::Var) => {
+                if mods.ownership.is_some() && ctx != DeclCtx::Class {
+                    let kw = if mods.ownership == Some(RefOwnership::Weak) { "weak" } else { "unowned" };
+                    self.error(lo.to(tok.span), format!("`{kw}` is only supported on the stored properties of a class in tswift"));
+                }
                 let decls = self.parse_var_decls(ctx);
                 decls
                     .into_iter()
@@ -214,14 +249,22 @@ impl<'a> Parser<'a> {
                 let f = self.parse_init();
                 vec![item(self, ItemKind::Init(f), attrs, mods)]
             }
-            TokenKind::Keyword(Keyword::Struct | Keyword::Class) => {
-                if tok.is_kw(Keyword::Class) {
-                    let d = Diagnostic::error(tok.span, "classes are not supported in tswift")
-                        .with_suggestion(tok.span, "struct", "use a `struct`");
-                    self.emit(d);
-                }
+            TokenKind::Keyword(Keyword::Struct) => {
                 let s = self.parse_struct();
                 vec![item(self, ItemKind::Struct(s), attrs, mods)]
+            }
+            TokenKind::Keyword(Keyword::Class) => {
+                let (name, generics, inherits) = self.parse_type_head();
+                let members = self.parse_member_block(DeclCtx::Class);
+                vec![item(self, ItemKind::Class(StructDecl { name, generics, inherits, members }), attrs, mods)]
+            }
+            TokenKind::Keyword(Keyword::Deinit) => {
+                self.bump();
+                if ctx != DeclCtx::Class {
+                    self.error(tok.span, "deinitializers may only be declared within a class");
+                }
+                let body = self.parse_block();
+                vec![item(self, ItemKind::Deinit(body), attrs, mods)]
             }
             TokenKind::Keyword(Keyword::Enum) => {
                 let e = self.parse_enum();
@@ -273,12 +316,8 @@ impl<'a> Parser<'a> {
                 let s = self.parse_subscript(ctx);
                 vec![item(self, ItemKind::Subscript(s), attrs, mods)]
             }
-            TokenKind::Keyword(kw @ (Keyword::Deinit | Keyword::Operator)) => {
-                let what = match kw {
-                    Keyword::Deinit => "`deinit` is not supported in tswift; implement `Drop` instead",
-                    _ => "new operator declarations are not supported in tswift; define functions for the existing operators",
-                };
-                self.error(tok.span, what);
+            TokenKind::Keyword(Keyword::Operator) => {
+                self.error(tok.span, "new operator declarations are not supported in tswift; define functions for the existing operators");
                 self.skip_decl();
                 vec![]
             }

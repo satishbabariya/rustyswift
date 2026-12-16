@@ -39,6 +39,7 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Set" => &["{{root}}", "std", "collections", "HashSet"],
         "Optional" => &["{{root}}", "std", "option", "Option"],
         "Result" => &["{{root}}", "std", "result", "Result"],
+        "ObjectIdentifier" => &["{{root}}", "tswift_rt", "ObjectIdentifier"],
         _ => return None,
     })
 }
@@ -69,6 +70,10 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
 impl<'a> Lcx<'a> {
     pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
         let sp = self.sp(t.span);
+        // class references, class-constrained existentials, `AnyObject` (`class.rs`)
+        if let Some(c) = self.class_ty(t) {
+            return c;
+        }
         match &t.kind {
             TypeKind::Path(segs) => self.ty_path_segs(segs, sp),
             TypeKind::SelfType => self.rb.ty_name("Self", sp),
@@ -100,7 +105,13 @@ impl<'a> Lcx<'a> {
                 let path = self.rb.fn_trait_path(tr, inputs, Some(ret_ty), sp);
                 let bound = self.rb.trait_bound(path, false);
                 if pos == TyPos::Param || pos == TyPos::Return {
-                    self.rb.ty_impl(thin_vec::thin_vec![bound], sp)
+                    let mut bounds = thin_vec::thin_vec![bound];
+                    if pos == TyPos::Return
+                        && let Some(u) = self.precise_capture_bound(sp)
+                    {
+                        bounds.push(u);
+                    }
+                    self.rb.ty_impl(bounds, sp)
                 } else {
                     // Swift closures are reference types: a stored one is shared, not copied
                     let dynt = self.rb.ty_dyn(thin_vec::thin_vec![bound], sp);
@@ -227,6 +238,10 @@ impl<'a> Lcx<'a> {
                         let path = self.rb.global_path(&s, sp);
                         out.push(self.rb.trait_bound(path, false));
                     }
+                } else if name == "AnyObject" && !self.ix.types.contains(name) {
+                    // `T: AnyObject`: a class reference
+                    let path = self.rb.global_path(&["tswift_rt", "AnyObject"], sp);
+                    out.push(self.rb.trait_bound(path, false));
                 } else if name == "AnyObject" || name == "Any" || name == "Codable" {
                     self.err(p.span, format!("`{name}` has no tswift equivalent"));
                 } else if !segs[0].generic_args.is_empty()

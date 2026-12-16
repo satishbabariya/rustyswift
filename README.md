@@ -152,8 +152,9 @@ code. The main differences (the full list, with reasons, is in
   `borrow x`, `&x` or `consume x`.
 - **`for x in xs` consumes `xs`** (Rust's `IntoIterator`). Write `for x in xs.iter()` or
   `for x in borrow xs` to iterate without moving.
-- **No classes, no ARC, no reference types** yet. `struct`, `enum`, `protocol` (a Rust trait) and
-  `extension` (an `impl`) are the building blocks.
+- **Classes are `Rc`s, without inheritance.** `struct`, `enum`, `protocol` (a Rust trait) and
+  `extension` (an `impl`) are the main building blocks; a `class` is reference counted, with
+  `deinit`, `weak`/`unowned` and per-property exclusivity checks, and every class is `final`.
 - **Closures follow Rust.** There are no shared capture boxes. A closure that mutates its captures
   must be stored in a `var`, and escaping closures capture by move.
 - **Errors are `Result`.** `throws(E)` returns `Result<R, E>`; untyped `throws` uses a boxed error.
@@ -163,7 +164,7 @@ code. The main differences (the full list, with reasons, is in
   `T?` is `Option<T>`, `String` is Rust's `String`. The runtime gives strings Swift's semantics
   (grapheme-cluster `count`, canonical `==`), but the compiler still lowers `Character` to a
   Rust `char` (one Unicode scalar) in some places.
-- **Not supported yet:** classes, optional chaining `a?.b`, `defer`, `fallthrough`, custom
+- **Not supported yet:** class inheritance, `defer`, `fallthrough`, custom
   operators, macros, key paths, `async`/`await`, access control and multi-file modules.
   One `.tswift` file is one crate.
 
@@ -179,7 +180,7 @@ as a research prototype. What exists today:
   that must fail with specific Swift-worded errors.
 
 Known gaps include member resolution that falls back to names when a type is unknown (generics,
-protocol values), `Character` lowering, proc-macro derives (serde), classes, IDE support, and CI
+protocol values), `Character` lowering, class inheritance, IDE support, and CI
 that runs (the workflows exist). The tswift compiler depends on unstable rustc internals, so each version is tied to one
 nightly. The plan to "production ready" is in [docs/ROADMAP.md](docs/ROADMAP.md).
 

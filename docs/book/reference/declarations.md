@@ -512,8 +512,9 @@ print(ledger)
 - `@derive(Trait, …)` adds Rust derives to a struct or enum: `@derive(Debug, Clone, PartialOrd, Ord)`.
 - `public`, `internal`, `private`, `fileprivate` are accepted. A program is a single module, so
   they have no effect yet; `private(set)` is accepted and ignored.
-- `final`, `lazy`, `weak`, `unowned`, `open`, `override` and `class` are not supported (there are
-  no classes yet).
+- `final`, `convenience`, `weak` and `unowned` are for classes; see [Classes](classes.md).
+  `lazy` is not supported, and `open`, `override` and `required` are errors (classes cannot be
+  subclassed).
 - `import` declarations are accepted and ignored. `import Foundation` is harmless; nothing is
   imported.
 
@@ -529,19 +530,6 @@ struct Cache {
 
 ## Classes
 
-Classes are designed ([docs/design/classes.md](../../design/classes.md), [issue #59](https://github.com/satishbabariya/rustyswift/issues/59))
-but not implemented:
-
-```swift,fail
-class Counter {
-    var count = 0
-}
-```
-
-```error
-classes are not supported in tswift
-```
-
-The planned model: a class is an `Rc` to its storage, each `var` property has its own dynamic
-exclusivity check, `deinit` is `Drop`, `weak` and `unowned` are supported, and there is no
-inheritance in the first version (every class is `final`). Until then, use structs and enums.
+`class` declares a reference type with stored properties, initializers (designated,
+`convenience`, failable), methods and `deinit`. There is no inheritance. See
+[Classes](classes.md).

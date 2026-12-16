@@ -362,7 +362,7 @@ square: 9.0
 tswift is a research prototype. Some Swift features are missing, and some never will be the same.
 The ones you are most likely to hit:
 
-- **Classes** are designed but not implemented. Use structs and enums.
+- **Classes** have no inheritance; use protocols and composition. See [Classes](reference/classes.md).
 - **Top-level variables are not globals**: functions cannot see them. Pass them as arguments.
 - **Nested types** (a struct inside a struct) are not supported yet.
 

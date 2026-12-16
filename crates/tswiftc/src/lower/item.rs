@@ -78,6 +78,11 @@ impl<'a> Lcx<'a> {
                     let exts = ext_by_type.remove(&s.name.name).unwrap_or_default();
                     out.extend(self.nominal(it, Nominal::Struct(s), exts));
                 }
+                ItemKind::Class(s) => {
+                    let exts = ext_by_type.remove(&s.name.name).unwrap_or_default();
+                    out.extend(self.class_item(it, s, exts));
+                }
+                ItemKind::Deinit(_) => self.err(it.span, "deinitializers may only be declared within a class"),
                 ItemKind::Enum(e) => {
                     let exts = ext_by_type.remove(&e.name.name).unwrap_or_default();
                     out.extend(self.nominal(it, Nominal::Enum(e), exts));
@@ -173,7 +178,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// Lower parameters; returns names whose uses must be dereferenced (inout/borrowing).
-    fn lower_params(&mut self, ps: &[Param], out: &mut ThinVec<r::Param>) -> HashSet<String> {
+    pub(super) fn lower_params(&mut self, ps: &[Param], out: &mut ThinVec<r::Param>) -> HashSet<String> {
         let mut deref = HashSet::new();
         for p in ps {
             let psp = self.sp(p.span);
@@ -665,7 +670,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// `impl Display for T` using `description` (or Debug when `from_description` is false).
-    fn display_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, from_description: bool, sp: rustc_span::Span) -> Box<r::Item> {
+    pub(super) fn display_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, from_description: bool, sp: rustc_span::Span) -> Box<r::Item> {
         let f_param = {
             let fmt_ty = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Formatter"], sp));
             let ty = self.rb.ty_ref(true, fmt_ty, sp);

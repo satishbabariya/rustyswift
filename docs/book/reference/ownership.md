@@ -251,7 +251,9 @@ cannot borrow `xs` as mutable because it is also borrowed as immutable
 ```
 
 This is the same exclusivity rule Swift enforces (dynamically, for class properties, and
-statically, for `inout` arguments), applied to everything, at compile time. Two `inout`
+statically, for `inout` arguments), applied to everything except class properties at compile
+time. The `var` properties of a class are checked at run time, as in Swift; see
+[Classes](classes.md#exclusivity). Two `inout`
 arguments may not refer to the same variable:
 
 ```swift,fail
@@ -340,7 +342,7 @@ captured a variable by move, the variable is gone from the enclosing scope. See
 | `let b = a` copies `a` (copy-on-write for arrays, strings, dictionaries) | moves `a`; `copy a` copies |
 | parameters are borrowed; the compiler copies when needed | parameters are owned; write `borrowing` to borrow |
 | `for x in xs` iterates a copy | consumes `xs`; write `for x in borrow xs` |
-| exclusivity is checked at run time for class properties and globals | checked at compile time, everywhere |
+| exclusivity is checked at run time for class properties and globals | checked at compile time, except class `var` properties (at run time, as in Swift) |
 | `consume`, `borrowing`, `consuming` are for `~Copyable` types | they apply to every type |
 | implicit copies of structs, strings, arrays | only `Copyable` types are copied implicitly |
 

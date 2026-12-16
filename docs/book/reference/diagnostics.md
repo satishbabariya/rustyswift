@@ -3,7 +3,7 @@
 tswift's errors come from two places:
 
 - **The tswift frontend** reports syntax errors and constructs it does not support (for example
-  `classes are not supported in tswift`). These have no error code.
+  `` `lazy` is not supported in tswift ``). These have no error code.
 - **rustc** reports type errors, borrow-checker errors and everything else, with an error code
   such as `E0382`. tswift rewrites them into Swift terms before they are printed: `Vec<i64>` is
   shown as `[Int]`, `Option<T>` as `T?`, `&T` as `borrowing T`, `.clone()` as `copy`, `let mut`
@@ -243,14 +243,16 @@ let b = a+ 2
 A construct tswift does not support is reported by name, with the alternative when there is one:
 
 ```swift,fail
-class Account {
-    var balance = 0
+class Animal {
+    init() {}
 }
+
+final class Dog: Animal {}
 ```
 
 ```error
-classes are not supported in tswift
-use a `struct`
+class inheritance is not supported in tswift
+Use a protocol (with an extension for shared behavior) and composition.
 ```
 
 ## Seeing rustc's original message

@@ -54,7 +54,9 @@ fn friendly_hints() {
     assert_eq!(errors("let mut x = 1"), vec!["`let mut` is not valid tswift"]);
     assert_eq!(errors("if x = 1 { }"), vec!["assignment cannot be used as a condition"]);
     assert_eq!(errors("if let a = b && let c = d { }"), vec!["expected `,` joining parts of a multi-clause condition"]);
-    assert_eq!(errors("class C {}"), vec!["classes are not supported in tswift"]);
+    assert!(errors("final class C { weak var p: C?; unowned(unsafe) let q: C; deinit { } }").is_empty());
+    assert!(errors("let f = { [weak self, unowned x] in guard let self else { return } }").is_empty());
+    assert_eq!(errors("struct S { deinit { } }"), vec!["deinitializers may only be declared within a class"]);
     assert!(errors("xs.reduce(0, +)").is_empty());
     assert_eq!(errors("xs.f(0, ??)"), vec!["operator references like `??` are not supported"]);
     assert_eq!(errors("let x = .5"), vec!["floating-point literals must have a digit before the `.`"]);

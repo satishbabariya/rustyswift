@@ -1,0 +1,373 @@
+# Classes
+
+A class is a reference type. Several references can point to the same object, a change made
+through one of them is seen through all of them, and the object is freed (its `deinit` runs)
+when the last strong reference goes away. tswift classes follow Swift's model, with three
+differences that come from the Rust core: there is no inheritance, a reference held in a
+variable *moves* like any other non-`Copyable` value (`copy` makes a second reference), and a
+class object cannot cross threads.
+
+The design, with the reasons for each decision, is in
+[docs/design/classes.md](../../design/classes.md).
+
+## Declaring a class
+
+A class has stored properties (`let` and `var`), initializers, methods, computed properties
+and static members. `class` and `final class` mean the same thing: every class is final.
+
+```swift
+final class Counter {
+    let name: String
+    var count = 0
+
+    init(name: String) {
+        self.name = name
+    }
+
+    func increment(by amount: Int = 1) {
+        count += amount
+    }
+
+    var isZero: Bool { count == 0 }
+}
+
+let c = Counter(name: "clicks")
+c.increment()
+c.increment(by: 4)
+print(c.name, c.count, c.isZero)
+```
+
+```output
+clicks 5 false
+```
+
+Methods are never `mutating`: a method changes the object, not the reference, so `c` can be a
+`let`. A `let` property cannot be changed after initialization.
+
+## Initializers
+
+A designated initializer sets every stored property that has no default value, then may use
+`self` (Swift's two-phase initialization). A `convenience` initializer delegates to another
+initializer with `self.init(...)`. Initializers can be failable (`init?`) and can throw.
+
+```swift
+final class Account: CustomStringConvertible {
+    let owner: String
+    var balance: Int
+    var history: [Int] = []
+
+    init(owner: String, balance: Int) {
+        self.owner = owner
+        self.balance = balance
+        record(balance)
+    }
+
+    convenience init(owner: String) {
+        self.init(owner: owner, balance: 0)
+    }
+
+    init?(code: String) {
+        guard !code.isEmpty else { return nil }
+        self.owner = code
+        self.balance = 100
+    }
+
+    func record(_ amount: Int) {
+        history.append(amount)
+    }
+
+    var description: String { "\(owner): \(balance)" }
+}
+
+let a = Account(owner: "ann", balance: 10)
+let b = Account(owner: "bob")
+print(a, b, a.history)
+print(Account(code: "") == nil, Account(code: "x")!)
+```
+
+```output
+ann: 10 bob: 0 [10]
+true x: 100
+```
+
+A class whose stored properties all have default values gets an `init()`. A class with a
+stored property that has neither a default value nor an initializer is an error:
+
+```swift,fail
+final class User {
+    let name: String
+}
+```
+
+```error
+class 'User' has no initializers
+```
+
+## References, `copy` and identity
+
+Assigning a class reference, or passing it to a consuming position, moves the reference, as
+with every non-`Copyable` value in tswift. `copy` makes a second reference to the *same*
+object (it does not copy the object). `===` and `!==` compare identity.
+
+```swift
+final class Box {
+    var value = 0
+}
+
+let a = Box()
+let b = copy a
+b.value = 42
+print(a.value, a === b)
+let c = Box()
+print(a !== c, ObjectIdentifier(a) == ObjectIdentifier(b))
+```
+
+```output
+42 true
+true true
+```
+
+Using a reference after it moved is an error, with `copy` as the fix:
+
+```swift,fail
+final class Box {
+    var value = 0
+}
+
+let a = Box()
+let b = a
+b.value = 1
+print(a.value)
+```
+
+```error
+a class reference is not `Copyable`: assigning or passing it moves it
+let b = copy a
+```
+
+Passing a reference to a function parameter moves it too, unless the parameter is
+`borrowing`; pass `copy a` to keep `a`. Reading a property copies its value out.
+
+```swift
+final class Box {
+    var value = 0
+}
+
+func bump(_ b: borrowing Box) {
+    b.value += 1
+}
+
+func keep(_ b: Box) -> Box {
+    b
+}
+
+let a = Box()
+bump(a)
+bump(a)
+let k = keep(copy a)
+print(a.value, k === a)
+```
+
+```output
+2 true
+```
+
+## Printing
+
+A class prints as `module.Name`, as in Swift: in `shapes.tswift`, `print(Circle())` prints
+`shapes.Circle`, and a generic class adds its type arguments (`shapes.Box<Swift.Int>`). The
+module is the file name, or `main` when the file name is not an identifier. A class that
+conforms to `CustomStringConvertible` prints its `description`:
+
+```swift
+final class Temperature: CustomStringConvertible {
+    var celsius: Double
+    init(celsius: Double) { self.celsius = celsius }
+    var description: String { "\(celsius)°C" }
+}
+
+let t = Temperature(celsius: 21.5)
+print(t, "now \(t)")
+```
+
+```output
+21.5°C now 21.5°C
+```
+
+## `deinit`
+
+`deinit` runs when the last strong reference goes away. Its body can read the properties.
+
+```swift
+final class File {
+    let path: String
+    init(path: String) { self.path = path }
+    deinit { print("closing \(path)") }
+}
+
+func work() {
+    let f = File(path: "a.txt")
+    print("using \(f.path)")
+}
+
+work()
+print("done")
+```
+
+```output
+using a.txt
+closing a.txt
+done
+```
+
+## `weak` and `unowned`
+
+A cycle of strong references is never freed, as in Swift. Break it with a `weak` reference
+(an optional that becomes `nil` when the object is freed) or an `unowned` one (not optional;
+using it after the object is freed traps).
+
+```swift
+final class Node {
+    let id: Int
+    weak var parent: Node?
+    var children: [Node] = []
+
+    init(id: Int) { self.id = id }
+
+    func add(_ child: Node) {
+        child.parent = self
+        children.append(child)
+    }
+
+    deinit { print("free \(id)") }
+}
+
+func build() {
+    let root = Node(id: 1)
+    root.add(Node(id: 2))
+    print(root.children[0].parent?.id ?? 0)
+}
+
+build()
+```
+
+```output
+1
+free 1
+free 2
+```
+
+`unowned(unsafe)` is accepted and means `unowned`: tswift always checks.
+
+## Closures and capture lists
+
+A closure that uses `self` inside a class captures a strong reference to the object. Use a
+capture list to capture it weakly (`[weak self]`, then `guard let self`) or unowned
+(`[unowned self]`). Capture lists also work for other references: `[weak node]`, and `[x]`
+captures a copy of `x` when the closure is created.
+
+```swift
+final class Timer {
+    var ticks = 0
+    var onTick: (() -> Void)? = nil
+
+    init() {
+        onTick = { [weak self] in
+            guard let self else { return }
+            self.ticks += 1
+        }
+    }
+
+    func fire() {
+        if let f = onTick { f() }
+    }
+
+    deinit { print("timer freed") }
+}
+
+func run() {
+    let t = Timer()
+    t.fire()
+    t.fire()
+    print(t.ticks)
+}
+
+run()
+```
+
+```output
+2
+timer freed
+```
+
+With a strong capture (`onTick = { self.ticks += 1 }`) the timer and its closure would keep
+each other alive, and `deinit` would never run.
+
+## Exclusivity
+
+Each `var` property is its own exclusivity domain, checked at run time as in Swift: modifying
+a property (`+=`, a `mutating` call, an `inout` argument) while the same property is already
+being modified traps, with the property's name in the message.
+
+```swift,trap
+final class Counter {
+    var value = 0
+}
+
+func addTwice(_ n: inout Int, _ c: borrowing Counter) {
+    n += 1
+    c.value += 1
+}
+
+let c = Counter()
+addTwice(&c.value, c)
+```
+
+```trap
+Simultaneous accesses to Counter.value
+```
+
+Accesses to *different* properties of one object never conflict.
+
+## No inheritance
+
+tswift classes cannot be subclassed: a superclass, `override`, `super`, `required` and `open`
+are errors. Share behavior with a protocol (and a protocol extension) and composition instead.
+
+```swift,fail
+class Animal {
+    init() {}
+}
+
+final class Dog: Animal {
+}
+```
+
+```error
+class inheritance is not supported in tswift; `Animal` is a class
+Use a protocol
+```
+
+## How classes map to Rust
+
+| Swift | Rust |
+|---|---|
+| the type `C` | `Rc<C>`, where the struct `C` is the object's storage |
+| `let p: T` | a plain field `T` |
+| `var p: T` | `Field<T>`, a cell with its own exclusivity check |
+| `weak var p: C?` | `Field<WeakRef<C>>` |
+| `unowned let p: C` | `Unowned<C>` |
+| a method | `fn m(&self, …)` on the storage |
+| `deinit` | `impl Drop` |
+| `copy a` | `Rc::clone(&a)` |
+| `a === b` | `Rc::ptr_eq` |
+
+Every property access is one short access to its `Field`; no borrow is held across a method
+body, so a method can call other methods on the same object.
+
+## How this differs from Swift
+
+- No inheritance: every class is `final`.
+- A reference held in a variable moves; `copy` makes a second reference.
+- Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
+- A class cannot declare `mutating` methods, operators, subscripts, or property observers yet.

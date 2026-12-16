@@ -149,8 +149,10 @@ Errors
 - `try e` → `?` applied to each call inside `e` whose callee the index marks as throwing. An unknown callee applies `?` to the outermost call. `try?` → `.ok()`, `try!` → `.unwrap()`.
 - `do { } catch { }` → labeled-block `Result` plus a `match` on it (see "Errors: catch patterns, top-level `try`" below).
 
+Classes (`Rc` to the storage, a `Field` per `var` property) are specified in `docs/design/classes.md` and lowered by `lower/class.rs`.
+
 Not in v0
-- classes/ARC, custom operators (new operator declarations), macros, key paths, `async` runtime.
+- custom operators (new operator declarations), macros, key paths, `async` runtime.
 
 Program shape
 - Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.

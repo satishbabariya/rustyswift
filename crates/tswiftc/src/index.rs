@@ -62,6 +62,47 @@ pub struct StructInfo {
     pub body_init: bool,
 }
 
+/// How a class's stored property is stored (`docs/design/classes.md`, "Stored properties").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropKind {
+    /// `let p: T` → a plain field
+    Let,
+    /// `var p: T` → `::tswift_rt::Field<T>`
+    Var,
+    /// `weak var p: C?` → `::tswift_rt::Field<::tswift_rt::WeakRef<C>>`
+    Weak,
+    /// `unowned let p: C` → `::tswift_rt::Unowned<C>`
+    UnownedLet,
+    /// `unowned var p: C` → `::tswift_rt::Field<::tswift_rt::Unowned<C>>`
+    UnownedVar,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClassProp {
+    pub name: String,
+    pub kind: PropKind,
+    pub ty: Option<Type>,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ClassInfo {
+    /// stored properties, in declaration order
+    pub props: Vec<ClassProp>,
+    pub has_deinit: bool,
+    /// mangled names of `convenience init`s
+    pub convenience: HashSet<String>,
+    /// the synthesized `init()` (every stored property has a default)
+    pub default_init: bool,
+}
+
+impl ClassInfo {
+    pub fn prop(&self, name: &str) -> Option<&ClassProp> {
+        self.props.iter().find(|p| p.name == name)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CaseInfo {
     pub enum_name: String,
@@ -142,6 +183,10 @@ pub struct Index {
     pub setters: HashMap<String, HashSet<String>>,
     /// every property name in `setters`
     pub setter_names: HashSet<String>,
+    /// classes (also recorded in `structs`, for member lookup)
+    pub classes: HashMap<String, ClassInfo>,
+    /// class-constrained protocols (`protocol P: AnyObject`, or inheriting one)
+    pub class_protocols: HashSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +204,19 @@ impl Index {
         let mut ix = Index::default();
         for item in &file.items {
             ix.item(item, None);
+        }
+        // a protocol inheriting a class-constrained protocol is class-constrained too
+        loop {
+            let more: Vec<String> = ix
+                .protocols
+                .keys()
+                .filter(|p| !ix.class_protocols.contains(*p) && ix.conformances.get(*p).is_some_and(|i| i.iter().any(|q| ix.class_protocols.contains(q))))
+                .cloned()
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            ix.class_protocols.extend(more);
         }
         ix
     }
@@ -274,6 +332,55 @@ impl Index {
                     }
                 }
             }
+            ItemKind::Class(s) => {
+                let name = s.name.name.clone();
+                let mut info = ClassInfo::default();
+                for m in &s.members {
+                    match &m.kind {
+                        ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
+                            for (n, ty) in stored_names(&v.pattern, v.ty.as_ref()) {
+                                let kind = match (m.mods.ownership, v.is_let) {
+                                    (Some(RefOwnership::Weak), _) => PropKind::Weak,
+                                    (Some(_), true) => PropKind::UnownedLet,
+                                    (Some(_), false) => PropKind::UnownedVar,
+                                    (None, true) => PropKind::Let,
+                                    (None, false) => PropKind::Var,
+                                };
+                                let ty = ty.or_else(|| v.init.as_ref().and_then(|e| swift_literal_type(e).or_else(|| constructed_type(e))));
+                                info.props.push(ClassProp { name: n, kind, ty, default: v.init.clone(), span: m.span });
+                            }
+                        }
+                        ItemKind::Deinit(_) => info.has_deinit = true,
+                        ItemKind::Init(i) if m.mods.is_convenience => {
+                            info.convenience.insert(mangle("init", &param_labels(&i.params)));
+                        }
+                        _ => {}
+                    }
+                }
+                let has_init = s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
+                // `init()` is synthesized when every stored property has a default (an optional
+                // `var` defaults to `nil`)
+                info.default_init = !has_init
+                    && info.props.iter().all(|p| p.default.is_some() || p.kind == PropKind::Weak || (p.kind == PropKind::Var && p.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Optional(_)))));
+                let as_struct = StructDecl { name: s.name.clone(), generics: s.generics.clone(), inherits: s.inherits.clone(), members: s.members.clone() };
+                self.item(&Item { kind: ItemKind::Struct(as_struct), ..item.clone() }, owner);
+                for p in &info.props {
+                    if let Some(t) = &p.ty {
+                        self.member_types.entry(name.clone()).or_default().entry(p.name.clone()).or_insert_with(|| t.clone());
+                    }
+                }
+                if info.default_init {
+                    let mut f = Self::func_info("init", &[], &Effects::default(), None, true);
+                    f.mangled = "init".into();
+                    if let Some(si) = self.structs.get_mut(&name) {
+                        si.inits.push("init".into());
+                    }
+                    self.inits.entry(name.clone()).or_default().push(f.clone());
+                    self.methods_by_base.entry("init".into()).or_default().push((name.clone(), f.clone()));
+                    self.methods.entry("init".into()).or_default().push(f);
+                }
+                self.classes.insert(name, info);
+            }
             ItemKind::Struct(s) => {
                 let name = s.name.name.clone();
                 self.types.insert(name.clone());
@@ -343,6 +450,9 @@ impl Index {
             ItemKind::Protocol(p) => {
                 let name = p.name.name.clone();
                 self.types.insert(name.clone());
+                if p.inherits.iter().any(|t| matches!(type_head_name(t).as_deref(), Some("AnyObject" | "class"))) {
+                    self.class_protocols.insert(name.clone());
+                }
                 self.conforms(&name, &p.inherits);
                 let mut info = ProtocolInfo { primary: p.primary.iter().map(|i| i.name.clone()).collect(), ..Default::default() };
                 for m in &p.members {
@@ -403,7 +513,7 @@ impl Index {
                     v.push(SubscriptInfo { params: s.params.clone(), ret: s.ret.clone(), settable: s.setter.is_some(), index: v.len(), kw_span: s.kw_span });
                 }
             }
-            ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) => {}
+            ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) | ItemKind::Deinit(_) => {}
         }
     }
 
@@ -533,6 +643,17 @@ pub fn swift_literal_type(e: &Expr) -> Option<Type> {
         _ => return None,
     };
     Some(named_type(n))
+}
+
+/// The type a constructor call creates (`Point(x: 0)`, `Box<Int>()`), for an unannotated stored
+/// property of a class. Primitive conversions (`Int("1")` is failable) are not guessed.
+pub fn constructed_type(e: &Expr) -> Option<Type> {
+    let ExprKind::Call(c, _) = &e.kind else { return None };
+    let ExprKind::Ident(id, g) = &c.kind else { return None };
+    if !id.name.starts_with(|c: char| c.is_uppercase()) || RAW_TYPES.contains(&id.name.as_str()) {
+        return None;
+    }
+    Some(Type { kind: TypeKind::Path(vec![PathSegment { name: id.clone(), generic_args: g.clone() }]), span: id.span })
 }
 
 /// A one-segment type path with no span (`Int`, `String`, a crate type name).

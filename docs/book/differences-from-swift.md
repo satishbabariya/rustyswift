@@ -150,6 +150,17 @@ and conversion traps use Swift's messages.
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
 
+### Classes cannot be subclassed, and references move
+
+Every class is `final`: a superclass, `override` and `super` are errors. A class reference held in
+a variable moves like any other non-`Copyable` value (`let b = a`, or passing `a` to a parameter
+that is not `borrowing`); `copy a` is a second reference to the same object. Class objects are
+not `Sendable`.
+
+**Why:** a class is an `Rc` to its storage. Inheritance would need vtables and layouts that Rust
+does not have; a move is what Rust does with an `Rc`, and `copy` is `Rc::clone`. See
+[Classes](reference/classes.md) and [docs/design/classes.md](../design/classes.md), section 14.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
@@ -159,7 +170,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| classes (`class`, `deinit`, `weak`, `unowned`, `===`) | designed in [docs/design/classes.md](../design/classes.md); no inheritance in the first version | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| class-constrained protocols (`any P` of class objects), `as?`/`is` on classes, `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
 | printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
 | nested type declarations | planned | |
