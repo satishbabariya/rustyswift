@@ -36,6 +36,17 @@ fn chain(e: &Expr) -> Vec<&Expr> {
     out
 }
 
+/// `a.b.c` / `self.c` / `c` as text, for a place made of names only.
+fn path_text(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(id, g) if g.is_empty() => Some(id.name.clone()),
+        ExprKind::SelfValue => Some("self".into()),
+        ExprKind::Member(b, n) => Some(format!("{}.{}", path_text(b)?, n.name)),
+        ExprKind::Paren(b) => path_text(b),
+        _ => None,
+    }
+}
+
 /// `e` with its sub-expression `target` (found by address along the chain) replaced by `with`.
 fn replace_in_chain(e: &Expr, target: *const Expr, with: &Expr) -> Expr {
     if std::ptr::eq(e, target) {
@@ -86,11 +97,29 @@ impl Lcx<'_> {
             {
                 Some(self.writeback_call(e, Some(recv), args, expected))
             }
+            ExprKind::Call(_, args) if let Some(v) = self.overlapping_writebacks(e, args) => Some(v),
             ExprKind::Call(_, args) if args.iter().any(|a| matches!(&a.value.kind, ExprKind::InOut(x) if self.writeback_in(x, true).is_some())) => {
                 Some(self.writeback_call(e, None, args, expected))
             }
             _ => None,
         }
+    }
+
+    /// Two `inout` arguments inside the same property with a setter (`swap(&t.hits[0],
+    /// &t.hits[1])`): each access is the whole property, so they overlap. Swift's error.
+    fn overlapping_writebacks(&mut self, e: &Expr, args: &[Arg]) -> Option<PExpr> {
+        let mut seen: Vec<String> = vec![];
+        for a in args {
+            let ExprKind::InOut(x) = &a.value.kind else { continue };
+            let Some(p) = self.writeback_in(x, true) else { continue };
+            let Some(t) = path_text(p) else { continue };
+            if seen.contains(&t) {
+                self.err(a.value.span, format!("overlapping accesses to '{t}', but modification requires exclusive access; consider copying to a local variable"));
+                return Some(self.rb.err_expr(self.sp(e.span)));
+            }
+            seen.push(t);
+        }
+        None
     }
 
     /// Does `recv.name(args)` call a mutating method of `recv`'s value type?
