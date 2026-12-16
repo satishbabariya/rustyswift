@@ -296,7 +296,8 @@ $ tswiftc mylib.tswift --crate-type lib --crate-name mylib -o libmylib.rlib
 
 A Rust crate can then link it with `--extern mylib=libmylib.rlib` (plus `-L` for the directory of
 `libtswift_rt.rlib`) and call its items. Function names include the argument labels, so
-`public func greet(person name: String)` is `mylib::greet__person` in Rust. This mangling is an
+`public func greet(person name: String)` is `mylib::greet__person` in Rust (and an unlabeled
+`drop(_:)` is `ts_drop`, so that it does not collide with `Drop::drop`). This mangling is an
 implementation detail, not a stable interface yet. Only `public` declarations, and the `public`
 members of public types, are visible outside the crate (see
 [access control](modules.md#access-control)); another tswift module imports the library with
