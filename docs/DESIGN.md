@@ -136,7 +136,10 @@ otherwise "immutable value 'x'".
 in process, and diagnostics and navigation from a check-only `tswiftc` run per save
 (`--emit=metadata --error-format=json`, whose JSON the Swift-terms emitter already rewrites), as
 a child process. A newer save of the module kills a running check; each check's directory is
-removed however it ends (`lsp/check.rs`). JSON-RPC is handled with std only (`lsp/json.rs`,
+removed however it ends (`lsp/check.rs`). The same run writes `--ide-facts` (`tswiftc`'s
+`ide.rs`, the one rustc-API file outside the driver, lowering and diagnostics): rustc's
+resolution and types, spelled the Swift way, for definition and hover; a syntactic fallback
+covers edited buffers and modules with errors (`lsp/nav.rs`). JSON-RPC is handled with std only (`lsp/json.rs`,
 `lsp/rpc.rs`). Scripted sessions in `tests/lsp` test it over stdin and stdout.
 
 ## Settled decisions (v0)

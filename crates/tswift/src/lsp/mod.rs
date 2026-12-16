@@ -6,6 +6,7 @@
 
 mod check;
 pub mod json;
+mod nav;
 pub mod rpc;
 mod symbols;
 pub mod text;
@@ -79,12 +80,14 @@ struct Server {
     docs: HashMap<String, Doc>,
     /// diagnostics: started by `initialize`, which fixes the position encoding
     checker: Option<check::Checker>,
+    /// what the last checks found, for definition and hover
+    facts: Arc<Mutex<nav::FactsDb>>,
 }
 
 /// Run the server until `exit` or end of input. Exit status 0 after `shutdown`, 1 otherwise.
 pub fn run() -> ExitCode {
     let mut input = BufReader::new(io::stdin().lock());
-    let mut server = Server { out: Out::new(io::stdout()), phase: Phase::Uninitialized, enc: Encoding::Utf16, docs: HashMap::new(), checker: None };
+    let mut server = Server { out: Out::new(io::stdout()), phase: Phase::Uninitialized, enc: Encoding::Utf16, docs: HashMap::new(), checker: None, facts: Arc::default() };
     loop {
         let body = match rpc::read_message(&mut input) {
             Ok(Some(b)) => b,
@@ -137,7 +140,7 @@ impl Server {
             "initialize" if self.phase == Phase::Uninitialized => {
                 let result = self.initialize(params);
                 self.phase = Phase::Running;
-                self.checker = Some(check::Checker::start(self.out.clone(), self.enc));
+                self.checker = Some(check::Checker::start(self.out.clone(), self.enc, self.facts.clone()));
                 self.out.respond(id, result);
             }
             "initialize" => self.out.error(id, INVALID_REQUEST, "the server is already initialized"),
@@ -182,6 +185,15 @@ impl Server {
                     None => self.out.respond(id, Json::Null),
                 }
             }
+            "textDocument/definition" | "textDocument/hover" => {
+                let uri = params.at(&["textDocument", "uri"]).as_str();
+                let pos = params.get("position");
+                let (Some(uri), Some(line), Some(ch)) = (uri, pos.get("line").as_i64(), pos.get("character").as_i64()) else {
+                    return self.out.error(id, INVALID_PARAMS, "missing textDocument.uri or position");
+                };
+                let r = if method == "textDocument/definition" { self.definition(uri, line as u32, ch as u32) } else { self.hover(uri, line as u32, ch as u32) };
+                self.out.respond(id, r.unwrap_or(Json::Null));
+            }
             _ if is_request => self.out.error(id, METHOD_NOT_FOUND, &format!("unsupported method `{method}`")),
             // unknown notifications (`initialized`, `$/cancelRequest`, `$/setTrace`, …) are ignored
             _ => {}
@@ -200,7 +212,13 @@ impl Server {
             ("change", Json::from(1i64)), // full
             ("save", Json::obj([("includeText", Json::Bool(false))])),
         ]);
-        let caps = Json::obj([("positionEncoding", Json::str(enc)), ("textDocumentSync", sync), ("documentSymbolProvider", Json::Bool(true))]);
+        let caps = Json::obj([
+            ("positionEncoding", Json::str(enc)),
+            ("textDocumentSync", sync),
+            ("documentSymbolProvider", Json::Bool(true)),
+            ("definitionProvider", Json::Bool(true)),
+            ("hoverProvider", Json::Bool(true)),
+        ]);
         let info = Json::obj([("name", Json::str("tswift")), ("version", Json::str(crate::VERSION))]);
         Json::obj([("capabilities", caps), ("serverInfo", info)])
     }
@@ -213,6 +231,81 @@ impl Server {
         {
             c.request(&path);
         }
+    }
+
+    /// The text of a file: the editor's, if open, else the file on disk.
+    fn text_of_path(&self, p: &std::path::Path) -> Option<String> {
+        self.text_of(&text::path_to_uri(p)).or_else(|| std::fs::read_to_string(p).ok())
+    }
+
+    /// The facts of `path` when they were computed from `text`: (uses, types).
+    fn facts_for<R>(&self, path: &std::path::Path, text: &str, f: impl FnOnce(&nav::FileFacts) -> R) -> Option<R> {
+        let db = self.facts.lock().unwrap_or_else(|e| e.into_inner());
+        db.get(path).filter(|ff| ff.text == text).map(f)
+    }
+
+    /// The parsed files of `path`'s module (for the fallback).
+    fn module(&self, path: &std::path::Path) -> Vec<nav::Parsed> {
+        check::module_files(&check::target_of(path)).into_iter().filter_map(|f| Some(nav::Parsed::new(f.clone(), self.text_of_path(&f)?))).collect()
+    }
+
+    fn position(&self, uri: &str, line: u32, ch: u32) -> Option<(std::path::PathBuf, String, usize)> {
+        let path = text::uri_to_path(uri)?;
+        let path = path.canonicalize().unwrap_or(path);
+        let text = self.text_of(uri)?;
+        let off = text::LineIndex::new(&text).offset(line, ch, self.enc);
+        Some((path, text, off))
+    }
+
+    fn definition(&self, uri: &str, line: u32, ch: u32) -> Option<Json> {
+        let (path, text, off) = self.position(uri, line, ch)?;
+        let fact = self.facts_for(&path, &text, |ff| ff.uses.iter().find(|u| u.0 as usize <= off && off <= u.1 as usize).map(|u| u.2.clone())).flatten();
+        if let Some(def) = fact {
+            let def_text = self.text_of_path(&def.0)?;
+            let def = match nav::ident_at(&text, off) {
+                Some((_, _, name)) => nav::narrow(&def, &def_text, name),
+                None => def,
+            };
+            return Some(nav::location(&def, &def_text, self.enc));
+        }
+        let (_, _, found) = nav::resolve(&path, &text, off, &self.module(&path))?;
+        match found {
+            nav::Found::Local(l, _) => Some(nav::location(&l, &text, self.enc)),
+            nav::Found::Symbols(v) => {
+                let locs: Vec<Json> = v.iter().filter_map(|(l, _)| Some(nav::location(l, &self.text_of_path(&l.0)?, self.enc))).collect();
+                Some(if locs.len() == 1 { locs.into_iter().next().unwrap() } else { Json::Arr(locs) })
+            }
+        }
+    }
+
+    fn hover(&self, uri: &str, line: u32, ch: u32) -> Option<Json> {
+        let (path, text, off) = self.position(uri, line, ch)?;
+        let (lo, hi, name) = nav::ident_at(&text, off)?;
+        // compiler facts: the definition (or this identifier itself, at a declaration) and type
+        let facts = self.facts_for(&path, &text, |ff| {
+            let def = ff.uses.iter().find(|u| u.0 as usize <= off && off <= u.1 as usize).map(|u| u.2.clone());
+            let ty = ff.types.iter().find(|t| t.0 as usize <= off && off <= t.1 as usize).map(|t| t.2.clone());
+            (def, ty)
+        });
+        if let Some((def, ty)) = facts
+            && (def.is_some() || ty.is_some())
+        {
+            let def = def.unwrap_or_else(|| (path.clone(), lo as u32, hi as u32));
+            let decl = self.text_of_path(&def.0).and_then(|t| nav::decl_at(&nav::narrow(&def, &t, name), &t));
+            let value = match (decl, ty) {
+                (Some((d, false)), Some(t)) => format!("{d}: {t}"),
+                (Some((d, _)), _) => d,
+                (None, Some(t)) => format!("{name}: {t}"),
+                (None, None) => return None,
+            };
+            return Some(nav::hover_json(&text, lo, hi, &value, self.enc));
+        }
+        let (lo, hi, found) = nav::resolve(&path, &text, off, &self.module(&path))?;
+        let decl = match found {
+            nav::Found::Local(_, d) => d,
+            nav::Found::Symbols(v) => v.into_iter().map(|(_, d)| d).collect::<Vec<_>>().join("\n"),
+        };
+        Some(nav::hover_json(&text, lo, hi, &decl, self.enc))
     }
 
     /// The text of `uri`: the editor's, if open, else the file on disk.
