@@ -888,10 +888,12 @@ impl<'a> Lcx<'a> {
         if is_error {
             if !display_from_description {
                 // an error printed as `any Error` reads like Swift's `Oops(code: 1)` (#193)
-                out.push(if described { self.error_display_impl(&g, &self_ty, sp) } else { self.display_impl(&g, &self_ty, false, sp) });
+                let dg = self.error_generics(&g, &[&["tswift_rt", "SwiftDescription"], &["std", "fmt", "Debug"]], sp);
+                out.push(if described { self.error_display_impl(&dg, &self_ty, sp) } else { self.display_impl(&dg, &self_ty, false, sp) });
             }
+            let eg = self.error_generics(&g, &[&["std", "fmt", "Debug"], &["std", "fmt", "Display"]], sp);
             let path = self.rb.global_path(&["std", "error", "Error"], sp);
-            out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), ThinVec::new(), sp));
+            out.push(self.rb.impl_(eg, Some(path), self_ty.clone(), ThinVec::new(), sp));
         }
         for (x_item, xd) in conditional {
             let xsp = self.sp(x_item.span);
@@ -965,6 +967,19 @@ impl<'a> Lcx<'a> {
         );
         let path = self.rb.global_path(&["std", "fmt", "Display"], sp);
         self.rb.impl_(g.clone(), Some(path), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp)
+    }
+
+    /// The generics of a generic error type's `Display`/`Error` impls, with `where Self: …` for the
+    /// traits they need: the derived `Debug` and description only hold when the payload types
+    /// have them, which a bare `enum E<T>: Error` does not promise (#260).
+    fn error_generics(&mut self, g: &r::Generics, traits: &[&[&str]], sp: rustc_span::Span) -> r::Generics {
+        let mut g = g.clone();
+        if !g.params.is_empty() {
+            let bounds = traits.iter().map(|t| self.rb.trait_bound(self.rb.global_path(t, sp), false)).collect();
+            let me = self.rb.ty_path(self.rb.path(&["Self"], sp));
+            g.where_clause.predicates.push(self.rb.where_bound(me, bounds, sp));
+        }
+        g
     }
 
     /// `impl Display` for an error type without a `description`: its Swift description

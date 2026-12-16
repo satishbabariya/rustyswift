@@ -84,6 +84,10 @@ functions can call each other with no translation. The behaviour is the same as 
 errors are not exceptions either), but the representation is visible in error messages: a call
 without `try` is reported as a type mismatch involving a `Result`. An error held as `any Error`
 prints its own description: `failure(timeout)`, where Swift prints `failure(main.NetError.timeout)`.
+A generic error type (`enum GraphError<Node>: Error`) is an `Error` only for type arguments that
+can be printed. Swift requires them to be `Sendable` instead. A `catch GraphError.missing(let n)`
+on an untyped `throws` needs the type arguments to be known from the clause. With typed throws they
+always are.
 
 ### `Int` is always 64 bits
 
