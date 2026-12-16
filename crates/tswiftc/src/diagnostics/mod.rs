@@ -1,0 +1,471 @@
+//! Diagnostics in Swift terms.
+//!
+//! rustc's diagnostics talk about the lowered Rust program: `std::vec::Vec<i64>`,
+//! `ts_count`, `insert___at`, suggestions like `let mut x` or `xs.clone()`, and notes that
+//! point into `core`/`alloc`. [`SwiftEmitter`] wraps rustc's normal emitter and rewrites
+//! every diagnostic just before it is rendered:
+//!
+//! 1. messages, labels and notes: type names and mangled names are spelled the tswift way
+//!    (see [`text`]);
+//! 2. suggestions: mapped to tswift syntax where the mapping is obvious (`let` → `var`,
+//!    `.clone()` → `copy x`, `Some(x)` → `.some(x)`, `.expect(..)` → `!`, `x.into()` →
+//!    `Int32(x)`), turned into plain help text, or dropped when they are Rust-only;
+//! 3. notes, labels and sub-spans outside the `.tswift` file (std, core, the runtime) are hidden;
+//! 4. error codes stay, but the `rustc --explain` footer is not shown.
+//!
+//! It is installed from `Config::psess_created` with `DiagCtxtHandle::set_emitter`. That
+//! replaces the emitter rather than wrapping the existing one (which is private), so we
+//! build the same emitter rustc would have built from the session options.
+
+pub mod text;
+
+use std::sync::Arc;
+
+use rustc_errors::emitter::{DynEmitter, Emitter, HumanReadableErrorType, OutputTheme, TimingEvent, stderr_destination};
+use rustc_errors::json::JsonEmitter;
+use rustc_errors::timings::TimingRecord;
+use rustc_errors::{
+    CodeSuggestion, DiagInner, DiagMessage, MultiSpan, Style, Subdiag, Sublevel, Substitution, SubstitutionPart, Suggestions, TerminalUrl,
+    format_diag_message,
+};
+use rustc_session::config::Options;
+use rustc_session::output::ErrorOutputType;
+use rustc_span::source_map::SourceMap;
+use rustc_span::{BytePos, FileName, RemapPathScopeComponents, Span};
+
+use text::{rewrite_code, rewrite_message, rewrite_whole_type};
+
+/// Build the emitter rustc would use for `opts`, wrapped in a [`SwiftEmitter`].
+pub fn emitter(opts: &Options, sm: Arc<SourceMap>) -> Box<DynEmitter> {
+    let uo = &opts.unstable_opts;
+    let inner: Box<DynEmitter> = match opts.error_format {
+        ErrorOutputType::HumanReadable { kind: HumanReadableErrorType { no_graphics, short, unicode }, color_config } => Box::new(
+            rustc_errors::annotate_snippet_emitter_writer::AnnotateSnippetEmitter::new(stderr_destination(color_config))
+                .sm(Some(sm.clone()))
+                .short_message(short)
+                .diagnostic_width(opts.diagnostic_width)
+                .macro_backtrace(uo.macro_backtrace)
+                .track_diagnostics(uo.track_diagnostics)
+                .terminal_url(TerminalUrl::No)
+                .theme(if unicode { OutputTheme::Unicode } else { OutputTheme::Ascii })
+                .ignored_directories_in_source_blocks(uo.ignore_directory_in_diagnostics_source_blocks.clone())
+                .no_graphics(no_graphics)
+                .ui_testing(uo.ui_testing),
+        ),
+        ErrorOutputType::Json { pretty, json_rendered, color_config } => Box::new(
+            JsonEmitter::new(Box::new(std::io::BufWriter::new(std::io::stderr())), Some(sm.clone()), pretty, json_rendered, color_config)
+                .ui_testing(uo.ui_testing)
+                .ignored_directories_in_source_blocks(uo.ignore_directory_in_diagnostics_source_blocks.clone())
+                .diagnostic_width(opts.diagnostic_width)
+                .macro_backtrace(uo.macro_backtrace)
+                .track_diagnostics(uo.track_diagnostics)
+                .terminal_url(TerminalUrl::No),
+        ),
+    };
+    Box::new(SwiftEmitter { inner, sm })
+}
+
+pub struct SwiftEmitter {
+    inner: Box<DynEmitter>,
+    sm: Arc<SourceMap>,
+}
+
+impl Emitter for SwiftEmitter {
+    fn emit_diagnostic(&mut self, diag: DiagInner) {
+        if let Some(diag) = self.swiftify(diag) {
+            self.inner.emit_diagnostic(diag);
+        }
+    }
+    fn emit_artifact_notification(&mut self, path: &std::path::Path, artifact_type: &str) {
+        self.inner.emit_artifact_notification(path, artifact_type);
+    }
+    fn emit_timing_section(&mut self, record: TimingRecord, event: TimingEvent) {
+        self.inner.emit_timing_section(record, event);
+    }
+    fn emit_future_breakage_report(&mut self, diags: Vec<DiagInner>) {
+        let diags = diags.into_iter().filter_map(|d| self.swiftify(d)).collect();
+        self.inner.emit_future_breakage_report(diags);
+    }
+    fn emit_unused_externs(&mut self, lint_level: rustc_lint_defs::Level, unused_externs: &[&str]) {
+        self.inner.emit_unused_externs(lint_level, unused_externs);
+    }
+    /// Error codes stay in the header, but `rustc --explain` explains Rust, not tswift.
+    fn should_show_explain(&self) -> bool {
+        false
+    }
+    fn supports_color(&self) -> bool {
+        self.inner.supports_color()
+    }
+    fn source_map(&self) -> Option<&SourceMap> {
+        self.inner.source_map()
+    }
+}
+
+/// A span label: like a message, but rustc also labels operands with a bare type
+/// (`std::option::Option<i64>`, no backticks).
+fn rewrite_label(label: &str) -> String {
+    if !label.contains('`')
+        && let Some(t) = rewrite_whole_type(label)
+    {
+        return t;
+    }
+    rewrite_message(label)
+}
+
+/// Rust operator traits: tswift has operators, not `Add`/`Sub` protocols.
+const OPERATOR_TRAITS: &[&str] =
+    &["`Add", "`Sub", "`Mul", "`Div", "`Rem", "`Neg", "`Not", "`BitAnd", "`BitOr", "`BitXor", "`Shl", "`Shr", "`AddAssign", "`SubAssign", "`MulAssign", "`DivAssign"];
+
+/// Notes that only make sense for Rust (lint attributes, Rust book links, deref coercions,
+/// lists of std impls, operator traits).
+fn is_rust_only_note(msg: &str) -> bool {
+    (msg.starts_with("`#[") && msg.contains("on by default"))
+        || msg.contains("the following other types implement")
+        || (msg.contains("trait") || msg.contains("conform")) && OPERATOR_TRAITS.iter().any(|t| msg.contains(t))
+        || msg.contains("doc.rust-lang.org")
+        || msg.contains("deref coercion")
+        || msg.starts_with("required by a bound in")
+        || msg.starts_with("the full name for the type has been written to")
+}
+
+impl SwiftEmitter {
+    fn swiftify(&self, mut diag: DiagInner) -> Option<DiagInner> {
+        let args = std::mem::take(&mut diag.args);
+        let fmt = |m: &DiagMessage| -> String { format_diag_message(m, &args).into_owned() };
+
+        let title = diag.messages.iter().map(|(m, _)| fmt(m)).collect::<String>();
+        // The injected `use tswift_rt::prelude::*` has an empty-looking path.
+        if !diag.is_error() && title == "unused import: ``" {
+            return None;
+        }
+        diag.messages = rewrite_parts(&diag.messages, &fmt);
+        if let Some(d) = self.interpolation_error(&mut diag, &fmt) {
+            return Some(d);
+        }
+        let suggestions = std::mem::replace(&mut diag.suggestions, Suggestions::Enabled(vec![])).unwrap_tag();
+        diag.span = self.rewrite_multispan(&diag.span, &fmt, true);
+
+        let mut children = Vec::with_capacity(diag.children.len());
+        for child in std::mem::take(&mut diag.children) {
+            let msg = child.messages.iter().map(|(m, _)| fmt(m)).collect::<String>();
+            if is_rust_only_note(&msg) || is_rust_only_note(&rewrite_message(&msg)) {
+                continue;
+            }
+            // a note/help whose span lies entirely outside the .tswift file is std/runtime detail
+            if child.span.has_primary_spans() && !child.span.primary_spans().iter().any(|sp| self.local(*sp).is_some()) {
+                continue;
+            }
+            children.push(Subdiag {
+                level: child.level,
+                messages: rewrite_parts(&child.messages, &fmt),
+                span: self.rewrite_multispan(&child.span, &fmt, false),
+            });
+        }
+
+        let mut kept = vec![];
+        for s in suggestions {
+            match self.rewrite_suggestion(s, &diag, &fmt) {
+                Rewritten::Keep(s) => kept.push(s),
+                Rewritten::Help(h) => children.push(help(h)),
+                Rewritten::Drop => {}
+            }
+        }
+        // A throwing call used as a value: tswift's `throws` lowers to `Result`.
+        let title: String = diag.messages.iter().map(|(m, _)| fmt(m)).collect();
+        if title == "mismatched types" && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l).contains("found `Result<")) {
+            children.push(help("calls to a `throws` function must be marked with `try`".into()));
+        }
+        diag.children = children;
+        diag.suggestions = Suggestions::Enabled(kept);
+        diag.args = args;
+        Some(diag)
+    }
+
+    /// `"\(x)"` / `print(x)` on a generic `T` fails inside the runtime's autoref-specialised
+    /// `Describe<T>` wrapper; say what the user has to do instead.
+    fn interpolation_error(&self, diag: &mut DiagInner, fmt: &dyn Fn(&DiagMessage) -> String) -> Option<DiagInner> {
+        let title: String = diag.messages.iter().map(|(m, _)| fmt(m)).collect();
+        if !title.starts_with("the method `describe` exists for") {
+            return None;
+        }
+        let ty = title.split("Describe<").nth(1)?.split('>').next()?.to_string();
+        let mut d = diag.clone();
+        d.messages = vec![(DiagMessage::from(format!("cannot print or interpolate a value of type `{ty}`")), Style::NoStyle)];
+        let mut span = MultiSpan::new();
+        for sp in diag.span.primary_spans() {
+            if let Some(l) = self.local(*sp) {
+                span.push_primary_span(l);
+                span.push_span_label(l, format!("`{ty}` is not known to be `CustomStringConvertible`"));
+            }
+        }
+        d.span = span;
+        d.children = vec![help(format!("add a constraint to the generic parameter: `{ty}: CustomStringConvertible`"))];
+        d.suggestions = Suggestions::Enabled(vec![]);
+        Some(d)
+    }
+
+    /// The span itself if it is in a `.tswift` file, else its macro call site if that is.
+    fn local(&self, sp: Span) -> Option<Span> {
+        if sp.is_dummy() {
+            return None;
+        }
+        for cand in [sp, sp.source_callsite()] {
+            if let FileName::Real(name) = &self.sm.lookup_source_file(cand.lo()).name
+                && name.path(RemapPathScopeComponents::DIAGNOSTICS).extension().is_some_and(|e| e == "tswift")
+            {
+                return Some(cand);
+            }
+        }
+        None
+    }
+
+    fn rewrite_multispan(&self, ms: &MultiSpan, fmt: &dyn Fn(&DiagMessage) -> String, keep_foreign_primary: bool) -> MultiSpan {
+        let mut out = MultiSpan::new();
+        for sp in ms.primary_spans() {
+            match self.local(*sp) {
+                Some(l) => out.push_primary_span(l),
+                // A top-level diagnostic that only points into std still needs its message;
+                // keep the span when nothing local is left (the renderer copes with it).
+                None if keep_foreign_primary && !ms.primary_spans().iter().any(|s| self.local(*s).is_some()) => out.push_primary_span(*sp),
+                None => {}
+            }
+        }
+        for (sp, label) in ms.span_labels_raw() {
+            if let Some(l) = self.local(*sp) {
+                out.push_span_label(l, rewrite_label(&fmt(label)));
+            }
+        }
+        for sp in ms.span_context() {
+            if let Some(l) = self.local(*sp) {
+                out.push_span_context(l);
+            }
+        }
+        out
+    }
+
+    fn snippet(&self, sp: Span) -> Option<String> {
+        self.sm.span_to_snippet(sp).ok()
+    }
+
+    /// Text on the same line before `pos`.
+    fn line_before(&self, pos: BytePos) -> Option<(String, BytePos)> {
+        let sf = self.sm.lookup_source_file(pos);
+        let src = sf.src.as_deref()?;
+        let off = (pos - sf.start_pos).0 as usize;
+        let line_start = src[..off].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        Some((src[line_start..off].to_string(), sf.start_pos + BytePos(line_start as u32)))
+    }
+
+    /// The local span (from the diagnostic's labels and primary spans) that ends at `hi`,
+    /// i.e. the expression a `.method()` suggestion is appended to.
+    fn expr_ending_at(&self, diag: &DiagInner, hi: BytePos) -> Option<Span> {
+        let mut cands: Vec<Span> = diag.span.primary_spans().to_vec();
+        cands.extend(diag.span.span_labels_raw().iter().map(|(s, _)| *s));
+        for c in &diag.children {
+            cands.extend(c.span.primary_spans().iter().copied());
+            cands.extend(c.span.span_labels_raw().iter().map(|(s, _)| *s));
+        }
+        cands.into_iter().filter(|s| s.hi() == hi && s.lo() < hi).min_by_key(|s| s.hi() - s.lo())
+    }
+
+    fn rewrite_suggestion(&self, mut s: CodeSuggestion, diag: &DiagInner, fmt: &dyn Fn(&DiagMessage) -> String) -> Rewritten {
+        let msg = fmt(&s.msg);
+        let Some(subst) = s.substitutions.first() else { return Rewritten::Drop };
+        if subst.parts.iter().any(|p| self.local(p.span) != Some(p.span)) {
+            return Rewritten::Drop;
+        }
+        let parts = &subst.parts;
+        let one = |span: Span, snippet: String| Substitution { parts: vec![SubstitutionPart { span, snippet }] };
+        let joined: String = parts.iter().map(|p| p.snippet.as_str()).collect();
+
+        // `let mut x` → `var x`
+        if parts.len() == 1 && parts[0].snippet == "mut " {
+            let at = parts[0].span.lo();
+            if let Some((before, line_start)) = self.line_before(at) {
+                let trimmed = before.trim_end();
+                if trimmed.ends_with("let") && !trimmed[..trimmed.len() - 3].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    let lo = line_start + BytePos((trimmed.len() - 3) as u32);
+                    let sp = parts[0].span.with_lo(lo).with_hi(lo + BytePos(3));
+                    s.substitutions = vec![one(sp, "var".into())];
+                    s.msg = DiagMessage::from("change `let` to `var` to make it mutable".to_string());
+                    return Rewritten::Keep(s);
+                }
+            }
+            return Rewritten::Help("declare it with `var` to make it mutable".into());
+        }
+        if joined.contains("&mut self") || joined.contains("&mut Self") {
+            return Rewritten::Help("mark the method `mutating` to let it change `self`".into());
+        }
+        if joined.contains("mut ") {
+            return Rewritten::Help("declare it with `var` to make it mutable".into());
+        }
+
+        // `x.clone()` → `copy x`
+        if parts.len() == 1 && parts[0].snippet == ".clone()" && parts[0].span.lo() == parts[0].span.hi() {
+            return match self.expr_ending_at(diag, parts[0].span.hi()) {
+                Some(e) => {
+                    s.substitutions = vec![one(e.shrink_to_lo(), "copy ".into())];
+                    s.msg = DiagMessage::from(rewrite_message(&msg));
+                    Rewritten::Keep(s)
+                }
+                None => Rewritten::Drop,
+            };
+        }
+
+        // `x.to_string()` → `String(x)`; `x.into()` / `x.try_into().unwrap()` → `T(x)`
+        if parts.len() == 1 && parts[0].span.lo() == parts[0].span.hi() {
+            let target = match parts[0].snippet.as_str() {
+                ".to_string()" => Some("String".to_string()),
+                ".into()" | ".try_into().unwrap()" | ".try_into().expect(\"REASON\")" => last_code_span(&rewrite_message(&msg)),
+                _ => None,
+            };
+            if let Some(t) = target {
+                return match self.expr_ending_at(diag, parts[0].span.hi()) {
+                    Some(e) => {
+                        s.substitutions = vec![Substitution {
+                            parts: vec![
+                                SubstitutionPart { span: e.shrink_to_lo(), snippet: format!("{t}(") },
+                                SubstitutionPart { span: e.shrink_to_hi(), snippet: ")".into() },
+                            ],
+                        }];
+                        s.msg = DiagMessage::from(format!("convert it with `{t}(…)`"));
+                        Rewritten::Keep(s)
+                    }
+                    None => Rewritten::Help(format!("convert it with `{t}(…)`")),
+                };
+            }
+            // `.expect("REASON")` / `.unwrap()` on an Optional → `!`
+            if matches!(parts[0].snippet.as_str(), ".expect(\"REASON\")" | ".unwrap()") && msg.contains("Option") {
+                s.substitutions = vec![one(parts[0].span, "!".into())];
+                s.msg = DiagMessage::from("force-unwrap it with `!` if it can never be `nil`".to_string());
+                return Rewritten::Keep(s);
+            }
+        }
+
+        // `Some(x)` / `Ok(x)` / `Err(x)` wrapping → `.some(x)` / `.success(x)` / `.failure(x)`
+        if parts.iter().any(|p| ["Some(", "Ok(", "Err("].iter().any(|w| p.snippet.starts_with(w))) {
+            for sub in &mut s.substitutions {
+                for p in &mut sub.parts {
+                    for (rs, sw) in [("Some(", ".some("), ("Ok(", ".success("), ("Err(", ".failure(")] {
+                        if let Some(rest) = p.snippet.strip_prefix(rs) {
+                            p.snippet = format!("{sw}{}", rewrite_code(rest));
+                        }
+                    }
+                }
+            }
+            s.msg = DiagMessage::from(
+                rewrite_message(&msg).replace("`Some`", "`.some`").replace("`Ok`", "`.success`").replace("`Err`", "`.failure`"),
+            );
+            return if s.substitutions.iter().all(|sub| sub.parts.iter().all(|p| is_tswift_snippet(&p.snippet))) {
+                Rewritten::Keep(s)
+            } else {
+                Rewritten::Drop
+            };
+        }
+
+        // `&xs` (move into an owned parameter) → `borrowing` parameter or `copy xs`
+        if parts.len() == 1 && parts[0].snippet == "&" && parts[0].span.lo() == parts[0].span.hi() {
+            let expr = diag
+                .span
+                .span_labels_raw()
+                .iter()
+                .map(|(s, _)| *s)
+                .chain(diag.span.primary_spans().iter().copied())
+                .find(|sp| sp.lo() == parts[0].span.lo() && sp.hi() > sp.lo())
+                .and_then(|sp| self.snippet(sp));
+            return Rewritten::Help(match expr {
+                Some(e) => format!("if the callee only reads it, declare that parameter `borrowing`; otherwise pass `copy {e}`"),
+                None => "if the callee only reads it, declare that parameter `borrowing`".into(),
+            });
+        }
+
+        // trait-bound suggestions: the insertion point is computed from the Rust generics
+        // and can corrupt the tswift declaration; say it in words instead.
+        if msg.starts_with("consider restricting") || msg.starts_with("consider further restricting") {
+            let bound = rewrite_code(joined.trim().trim_start_matches(':').trim_start_matches('+').trim());
+            return Rewritten::Help(format!("{}: `{bound}`", rewrite_message(&msg)));
+        }
+
+        // anything else: keep it only if, rewritten, it is plausible tswift
+        let mut renamed = None;
+        for sub in &mut s.substitutions {
+            for p in &mut sub.parts {
+                let r = rewrite_code(&p.snippet);
+                // a mangled name (`insert___at`) demangles to `insert(_:at:)`: not a drop-in
+                // replacement for the callee, so name it in words
+                if r != p.snippet && r.contains(":)") {
+                    renamed = Some(r.clone());
+                }
+                p.snippet = r;
+            }
+        }
+        if let Some(r) = renamed {
+            return Rewritten::Help(format!("{}: `{r}`", rewrite_message(&msg)));
+        }
+        if !s.substitutions.iter().all(|sub| sub.parts.iter().all(|p| is_tswift_snippet(&p.snippet))) {
+            return Rewritten::Drop;
+        }
+        s.msg = DiagMessage::from(rewrite_message(&msg));
+        Rewritten::Keep(s)
+    }
+}
+
+enum Rewritten {
+    Keep(CodeSuggestion),
+    Help(String),
+    Drop,
+}
+
+fn help(msg: String) -> Subdiag {
+    Subdiag { level: Sublevel::Help, messages: vec![(DiagMessage::from(msg), Style::NoStyle)], span: MultiSpan::new() }
+}
+
+/// Rewrite a styled message. Parts are joined first, because rustc splits types across
+/// highlighted parts (`Vec<` + `i64` + `>`); if nothing changes the original styling is kept.
+fn rewrite_parts(parts: &[(DiagMessage, Style)], fmt: &dyn Fn(&DiagMessage) -> String) -> Vec<(DiagMessage, Style)> {
+    let joined: String = parts.iter().map(|(m, _)| fmt(m)).collect();
+    let rewritten = rewrite_message(&joined);
+    if rewritten == joined && parts.iter().all(|(m, _)| matches!(m, DiagMessage::Str(_))) {
+        return parts.to_vec();
+    }
+    vec![(DiagMessage::from(rewritten), Style::NoStyle)]
+}
+
+fn last_code_span(msg: &str) -> Option<String> {
+    let end = msg.rfind('`')?;
+    let start = msg[..end].rfind('`')?;
+    Some(msg[start + 1..end].to_string()).filter(|s| !s.is_empty())
+}
+
+/// Reject snippets that are Rust syntax with no tswift equivalent.
+pub fn is_tswift_snippet(s: &str) -> bool {
+    const RUST_ONLY: &[&str] = &[
+        "::", "&", "mut ", ".clone()", "Box", ".unwrap", ".expect(", ".into()", ".to_string()", ".to_owned()", ".iter()", ".as_", "impl ", "dyn ", "fn ",
+        "pub ", "#[", "!(", "|", "'", "match ", "where ", "Some(", "None", "Ok(", "Err(", " as ", ";", "=>", "let ", "derive", "vec!", "println!",
+        "format!", ".len()",
+    ];
+    !matches!(s.trim(), "?" | "*") && !RUST_ONLY.iter().any(|r| s.contains(r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snippet_filter() {
+        assert!(is_tswift_snippet("_x"));
+        assert!(is_tswift_snippet("(/* Int */)"));
+        assert!(is_tswift_snippet(".some(5)"));
+        assert!(!is_tswift_snippet("Box::new("));
+        assert!(!is_tswift_snippet("&xs"));
+        assert!(!is_tswift_snippet("mut "));
+        assert!(!is_tswift_snippet("x.clone()"));
+        assert!(!is_tswift_snippet("Some(5)"));
+    }
+
+    #[test]
+    fn last_code() {
+        assert_eq!(last_code_span("you can convert a `UInt8` to an `Int32`").as_deref(), Some("Int32"));
+        assert_eq!(last_code_span("nothing"), None);
+    }
+}

@@ -22,6 +22,56 @@ file.tswift
 Parse errors and lowering errors are reported through rustc's own diagnostic context
 (`sess.dcx()`), so they render exactly like rustc errors, showing the `.tswift` source.
 
+## Diagnostics in Swift terms
+
+rustc's own errors describe the lowered Rust program. `tswiftc/src/diagnostics/` installs a
+wrapping emitter that rewrites each diagnostic just before rendering, so users see tswift:
+
+| rustc says | tswift shows |
+|---|---|
+| `std::vec::Vec<i64>`, `Option<i64>`, `HashMap<String, i64>`, `HashSet<i64>` | `[Int]`, `Int?`, `[String: Int]`, `Set<Int>` |
+| `Box<dyn Fn(i64) -> i64>`, `impl FnMut(i64)`, `Box<dyn P>`, `impl P` | `(Int) -> Int`, `(Int) -> Void`, `any P`, `some P` |
+| `i64` `f64` `i32` `u8` `char` `bool` `()` `!` `{integer}` | `Int` `Double` `Int32` `UInt8` `Character` `Bool` `Void` `Never` `Int` |
+| `&T`, `&mut T`, `&str` | `borrowing T`, `inout T`, `String` |
+| `Copy`, `PartialEq`, `Hash`, `Display`, `Ord` | `Copyable`, `Equatable`, `Hashable`, `CustomStringConvertible`, `Comparable` |
+| `ts_count`, `ts_removeFirst_1`, `insert___at`, `init__x_y`, `__dollar0`, `__self_n`, `::tswift_rt::Promote` | `count`, `removeFirst`, `insert(_:at:)`, `init(x:y:)`, `$0`, `self.n`, `Promote` |
+| "cannot assign twice to immutable variable `x`" | "cannot assign to value: `x` is a `let` constant" |
+| "the trait bound `T: P` is not satisfied" | "type `T` does not conform to protocol `P`" |
+
+How it works:
+- **Hook.** `Config::psess_created` calls `DiagCtxtHandle::set_emitter`. The emitter that is already
+  installed is private and cannot be wrapped, so `diagnostics::emitter` builds the same
+  `AnnotateSnippetEmitter` (or `JsonEmitter`) that `rustc_session` would build from the options, and wraps it.
+  This toolchain has no `Translator` hook. Messages arrive as `DiagMessage::Str` or as Fluent
+  `Inline` plus args, so each message is formatted eagerly with `format_diag_message` and then rewritten.
+- **Text.** `diagnostics/text.rs` is pure and unit-tested. Code between backticks is tokenized
+  and parsed as a Rust type or path, then printed in Swift form. When the parse fails, tokens pass through with
+  identifiers demangled, so expressions such as `xs.clone()` survive unchanged. A few
+  prose phrases are rephrased afterwards. Styled message parts are joined first, because rustc splits
+  `Vec<` / `i64` / `>` into separately highlighted parts. Span labels that are a bare type
+  (operand labels) are rewritten too.
+- **Suggestions.** Each suggestion is mapped, turned into a plain `help:`, or dropped:
+  `let mut x` → replace `let` with `var`; `&mut self` → "mark the method `mutating`";
+  `x.clone()` → `copy x`; `x.to_string()` → `String(x)`; `x.into()` / `try_into` → `Int32(x)`;
+  `x.expect(..)` / `.unwrap()` on Optional → `x!`; `Some(x)` / `Ok` / `Err` → `.some(x)` / `.success` / `.failure`;
+  `&xs` → a help about `borrowing` parameters or `copy xs`; trait-bound insertions become a
+  help that states the constraint, because the insertion point comes from Rust generics.
+  A renamed callee (`insert(_:at:)`) also becomes a help. Anything else is kept only if,
+  once rewritten, it contains no Rust-only syntax (`::`, `&`, `mut`, `Box`, `.clone()`, …).
+- **Hidden.** Notes, labels and suggestions whose spans are outside the `.tswift` file
+  (std, core, alloc, the runtime) are removed. Macro spans map to their call site first.
+  Rust-only notes are removed too: lint-attribute notes, doc.rust-lang.org links,
+  deref coercions, lists of std impls and operator traits (`Add<…>`).
+- **Explain.** Error codes stay in the header (`error[E0308]`), but `should_show_explain` is
+  false, so the `rustc --explain` footer is gone.
+- **Special cases.** `"\(x)"` on an unconstrained generic fails inside the runtime's
+  `Describe<T>` autoref trick. It is reported as "cannot print or interpolate a value of type `T`"
+  with a `T: CustomStringConvertible` hint. A mismatch that found `Result<…>` gets
+  "calls to a `throws` function must be marked with `try`".
+- `TSWIFT_RUST_DIAGNOSTICS=1` disables the rewriter, for debugging the lowering.
+- `tests/fail/*.tswift` assert Swift spellings with `// error: <text>`, and assert that no Rust
+  spelling leaks with `// not-error: <text>`.
+
 ## Crates
 
 | crate | role | depends on rustc_private |
@@ -109,7 +159,7 @@ Not in v0
 ## Risks
 
 - Nightly `rustc_private` APIs drift. Mitigation: a pinned toolchain (`rust-toolchain.toml`) and all rustc AST construction kept in `tswiftc/src/lower/build.rs`, so a toolchain bump touches one file.
-- Some diagnostics will speak Rust (for example a suggestion to write `x.to_string()`). Later: a diagnostic rewriter.
+- Diagnostics are rewritten by string surgery on rustc's rendered text (see "Diagnostics in Swift terms"). New rustc wording can slip through untranslated. The `// not-error:` tests catch regressions in the common cases.
 - Proc-macro derives need token streams, and we emit `tokens: None`. Only built-in derives are supported in v0.
 
 ## Decisions made while building the lowering
@@ -142,7 +192,7 @@ The review's verdict is that this is a Rust dialect with Swift-flavoured syntax,
 **Accepted as open problems, in priority order:**
 1. **Untyped integer literals fall back to `i32`** (rustc). Plan: suffix every literal whose type the lowering cannot see as `i64`, *unless* a numeric annotation, parameter or field type is in reach. This needs a local type environment.
 2. **Name-based member resolution** (a field `count` shadowing `Array.count`, throws-by-name). Plan: route ambiguous cases through runtime traits that rustc resolves by type, and report a hard error instead of guessing.
-3. **Diagnostics speak Rust.** Plan: a wrapping emitter installed via `psess_created` / `set_emitter` that rewrites type names (`std::vec::Vec<i64>` → `[Int]`) and drops suggestions that are not tswift.
+3. **Diagnostics speak Rust.** Done for the common cases: a wrapping emitter (`tswiftc/src/diagnostics/`) rewrites type and mangled names, maps or drops suggestions, hides std/runtime notes and drops the `rustc --explain` footer. See "Diagnostics in Swift terms". It is a permanent maintenance cost: new rustc messages need new rules.
 4. **String semantics** (grapheme `count`, canonical `==`). This lives in the runtime only and is a contained change.
 5. **Distribution** (pinned nightly + rustc-dev). Plan: a Kani-style `setup` installer. A proc-macro front end is the documented fallback if we ever need stable Rust.
 6. **Proc-macro derives** (serde) need token streams on items. Plan: attach `tokens` built by pretty-printing the lowered item.
