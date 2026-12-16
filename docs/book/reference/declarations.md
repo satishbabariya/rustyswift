@@ -539,6 +539,26 @@ print(eval(.add(.num(2), .neg(.num(3)))))
 -1
 ```
 
+Patterns can look inside recursive payloads, as in Swift:
+
+```swift
+indirect enum Expr {
+    case num(Int)
+    case neg(Expr)
+}
+
+func simplify(_ e: Expr) -> Expr {
+    if case .neg(.neg(let inner)) = e { return simplify(inner) }
+    return e
+}
+
+if case .num(let n) = simplify(.neg(.neg(.num(4)))) { print(n) }
+```
+
+```output
+4
+```
+
 Inside a method, `self` is the value itself: it can be compared, copied, and, in a `mutating`
 method, replaced:
 

@@ -1,0 +1,7 @@
+-(-(4)) => 4 true
+0 + 7 => 7 false
+1 * 2 + 0 => 2 false
+0 * 9 => 0 false
+-(3) + 3 => 0 false
+-(3) + 4 => -(3) + 4 false
+triple 1
