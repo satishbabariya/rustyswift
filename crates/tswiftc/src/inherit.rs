@@ -236,7 +236,12 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
                 // a class without a designated init whose properties all have initial values has
                 // Swift's implicit `init()`
                 let mut ms = s.members.clone();
-                if !ms.iter().any(|m| matches!(m.kind, ItemKind::Init(_)) && !m.mods.is_convenience) && props_have_defaults(&ms) {
+                // (a subclass without one inherits its superclass's inits instead, which the
+                // override check finds by walking up)
+                if !h.superclass.contains_key(&s.name.name)
+                    && !ms.iter().any(|m| matches!(m.kind, ItemKind::Init(_)) && !m.mods.is_convenience)
+                    && props_have_defaults(&ms)
+                {
                     let sp = s.name.span;
                     let decl = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: None, kw_span: sp, rust_base: None };
                     ms.push(Item { attrs: vec![], vis: it.vis, mods: Modifiers::default(), kind: ItemKind::Init(decl), span: sp });
