@@ -671,6 +671,12 @@ impl<'a> Lcx<'a> {
                         }
                     }
                 }
+                // generic parameters no stored property mentions (`struct Box<T> { let n: Int }`,
+                // a nested type using its outer parameter in a method): a marker field
+                if let Some(ty) = self.phantom_ty(&name.name, sp) {
+                    let id = self.rb.ident("__phantom", sp);
+                    fields.push(self.rb.field_def(Some(id), ty, false, sp));
+                }
                 r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No })
             }
             Nominal::Enum(e) => {
@@ -1228,8 +1234,9 @@ impl<'a> Lcx<'a> {
             }
             ItemKind::Subscript(s) => self.subscript_methods(m, s, out),
             ItemKind::TypeAlias(_) => {} // handled as associated type when matching a protocol
-            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) | ItemKind::Extension(_) => {
-                self.err(m.span, "nested type declarations are not supported yet; move it to the top level")
+            ItemKind::Extension(_) => self.err(m.span, "declaration is only valid at file scope"),
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) => {
+                self.err(m.span, "nested type declarations are not supported here; move it to the top level")
             }
             _ => self.err(m.span, "this declaration is not allowed inside a type"),
         }
@@ -1632,14 +1639,46 @@ impl<'a> Lcx<'a> {
         Some(self.rb.fn_(id, generics, params, Some(ret), Some(block), init.effects.is_async, sp))
     }
 
+    /// The struct's generic parameters that no stored property mentions, as the type of its
+    /// `__phantom` field (`PhantomData<fn() -> (T, …)>`); `None` when every one is used.
+    pub fn phantom_ty(&mut self, name: &str, sp: rustc_span::Span) -> Option<Box<r::Ty>> {
+        let info = self.ix.structs.get(name)?;
+        let unused: Vec<String> = info
+            .generic_params
+            .iter()
+            .filter(|p| !info.fields.iter().any(|(_, t)| t.as_ref().is_some_and(|t| crate::index::mentions_any(t, std::slice::from_ref(p)))))
+            .cloned()
+            .collect();
+        if unused.is_empty() {
+            return None;
+        }
+        let tys: ThinVec<_> = unused.iter().map(|p| self.rb.ty_name(p, sp)).collect();
+        let tup = self.rb.ty_tuple(tys, sp);
+        let f = r::FnDecl { inputs: ThinVec::new(), output: r::FnRetTy::Ty(tup) };
+        let fnp = self.rb.ty(r::TyKind::FnPtr(Box::new(r::FnPtrTy { safety: r::Safety::Default, ext: r::Extern::None, generic_params: ThinVec::new(), decl: Box::new(f), decl_span: sp })), sp);
+        Some(self.rb.ty_global_generic(&["std", "marker", "PhantomData"], thin_vec![fnp], sp))
+    }
+
+    /// `__phantom: PhantomData` for a struct literal of a type that has the marker field.
+    pub fn phantom_field(&mut self, name: &str, sp: rustc_span::Span) -> Option<(rustc_span::Ident, Box<r::Expr>)> {
+        let info = self.ix.structs.get(name)?;
+        let any_unused = info.generic_params.iter().any(|p| !info.fields.iter().any(|(_, t)| t.as_ref().is_some_and(|t| crate::index::mentions_any(t, std::slice::from_ref(p)))));
+        any_unused.then(|| (self.rb.ident("__phantom", sp), self.rb.expr_path(self.rb.global_path(&["std", "marker", "PhantomData"], sp))))
+    }
+
     /// `Self { f: __self_f, … }` wrapped in Some/Ok as the init requires.
     pub fn init_result(&mut self, sp: rustc_span::Span) -> Box<r::Expr> {
         let ctx = self.fcx().init.clone().expect("init context");
-        let fields: Vec<_> = ctx
+        let mut fields: Vec<_> = ctx
             .fields
             .iter()
             .map(|f| (self.rb.ident(f, sp), self.rb.expr_ident(&format!("__self_{f}"), sp)))
             .collect();
+        if let Some(n) = self.self_type_name()
+            && let Some(f) = self.phantom_field(&n, sp)
+        {
+            fields.push(f);
+        }
         let mut e = match self.fcx().init_value.clone() {
             Some(v) => self.rb.expr_ident(&v, sp),
             None => self.rb.struct_lit(self.rb.path(&["Self"], sp), fields, sp),

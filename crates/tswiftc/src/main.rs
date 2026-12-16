@@ -24,6 +24,7 @@ mod file_private;
 mod index;
 mod lower;
 mod module;
+mod nested;
 mod rb;
 mod tokens;
 
@@ -93,6 +94,8 @@ impl Callbacks for TswiftCallbacks {
         if units.len() > 1 || lib_only {
             module::check_top_level(&units, lib_only, &mut diags);
         }
+        // nested types become top-level types (#280)
+        diags.extend(nested::hoist(&mut units));
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
         let file = module::combine(&units);

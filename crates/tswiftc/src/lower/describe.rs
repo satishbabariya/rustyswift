@@ -250,8 +250,11 @@ impl<'a> Lcx<'a> {
         {
             let mut st = ThinVec::new();
             // a file-private type renamed per file prints its own name (#240)
-            let lit = self.rb.str_lit(crate::file_private::source_name(&name.name), sp);
-            st.push(self.rb.semi(self.rb.method(self.rb.expr_ident("__n", sp), "name", sp, thin_vec![lit], sp)));
+            // a nested type prints `Token`, or `main.Parser.Token` when qualified (#280)
+            let plain = crate::file_private::source_name(&name.name);
+            let (lit, m) = if plain.contains("__nested__") { (crate::nested::qualified_name(plain), "nested") } else { (plain.to_string(), "name") };
+            let lit = self.rb.str_lit(&lit, sp);
+            st.push(self.rb.semi(self.rb.method(self.rb.expr_ident("__n", sp), m, sp, thin_vec![lit], sp)));
             if !(csc || cdsc) {
                 for p in &decl_generics.params {
                     let t = self.rb.ty_name(&p.name.name, sp);

@@ -35,7 +35,7 @@ pub fn static_field(ty: &str, name: &str) -> String {
 pub fn cell_label(field: &str) -> String {
     let field = crate::file_private::source_name(field);
     match field.split_once("__static__") {
-        Some((ty, name)) => format!("{}.{name}", crate::file_private::source_name(ty)),
+        Some((ty, name)) => format!("{}.{name}", crate::nested::qualified_name(crate::file_private::source_name(ty))),
         None => field.to_string(),
     }
 }

@@ -88,6 +88,16 @@ impl TypeName {
         }
         self.out.push_str(name);
     }
+    /// A nested user type (`"Parser.Token"`): `Token`, or `main.Parser.Token` when qualified.
+    pub fn nested(&mut self, path: &str) {
+        if self.qualified {
+            self.out.push_str(MODULE_NAME);
+            self.out.push('.');
+            self.out.push_str(path);
+        } else {
+            self.out.push_str(path.rsplit('.').next().unwrap_or(path));
+        }
+    }
     /// A standard library type's base name (`"Int"`): `Swift.Int` when qualified.
     pub fn std(&mut self, name: &str) {
         if self.qualified {
