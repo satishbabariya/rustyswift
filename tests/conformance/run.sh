@@ -4,6 +4,8 @@
 # Swift 5.9+ syntax too). NNN_topic.out holds the output Swift produces for it.
 #
 # For each program: compile with target/debug/tswiftc, run it, compare stdout with the .out file.
+# A program must compile without warnings unless it contains the line `// expect-warning` (Swift
+# warns about it too).
 # A program containing the line `// expect-trap` must stop with a runtime trap (non-zero exit);
 # only the stdout printed before the trap is compared. (A real Swift binary loses buffered stdout
 # when it traps into a pipe; the .out files hold what a terminal shows.)
@@ -64,6 +66,13 @@ for f in "$DIR"/[0-9]*.tswift; do
     if [[ -n "$kind" ]]; then
       info=$(head -c 110 "$OUT/$name.run.stderr" | head -1)
       detail=$( { sed 's/^/    /' "$OUT/$name.run.stderr" | head -10; [[ -s "$OUT/$name.diff" ]] && sed 's/^/    /' "$OUT/$name.diff" | head -40; } )
+    fi
+    # the program compiles without warnings, as Swift compiles it, unless it says
+    # `// expect-warning` (Swift warns too); #189
+    if [[ -z "$kind" ]] && grep -q '^warning' "$OUT/$name.stderr" && ! grep -q '^// expect-warning' "$f"; then
+      kind="warnings"
+      info=$(grep -m1 '^warning' "$OUT/$name.stderr" | cut -c1-110)
+      detail=$(sed 's/^/    /' "$OUT/$name.stderr" | head -30)
     fi
   fi
   issue="${xfail_issue[$name]:-}"

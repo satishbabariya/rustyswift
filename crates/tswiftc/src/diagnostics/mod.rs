@@ -112,6 +112,21 @@ fn rewrite_label(label: &str) -> String {
     rewrite_message(label)
 }
 
+/// Swift's wording for rustc's unused-binding lints: `unused variable: `x`` and
+/// `variable `x` is assigned to, but never used`.
+fn swift_unused_warning(title: &str) -> Option<String> {
+    let name = |s: &str| s.trim_start_matches('`').trim_end_matches('`').to_string();
+    if let Some(rest) = title.strip_prefix("unused variable: ") {
+        return Some(format!("value '{}' was never used; consider replacing with '_' or removing it", name(rest)));
+    }
+    if let Some(rest) = title.strip_prefix("variable ")
+        && let Some(n) = rest.strip_suffix(" is assigned to, but never used")
+    {
+        return Some(format!("variable '{}' was written to, but never read", name(n)));
+    }
+    None
+}
+
 /// Rust operator traits: tswift has operators, not `Add`/`Sub` protocols.
 const OPERATOR_TRAITS: &[&str] =
     &["`Add", "`Sub", "`Mul", "`Div", "`Rem", "`Neg", "`Not", "`BitAnd", "`BitOr", "`BitXor", "`Shl", "`Shr", "`AddAssign", "`SubAssign", "`MulAssign", "`DivAssign"];
@@ -138,6 +153,17 @@ impl SwiftEmitter {
         // The injected `use tswift_rt::prelude::*` has an empty-looking path.
         if !diag.is_error() && title == "unused import: ``" {
             return None;
+        }
+        // rustc's unused-value lints, in Swift's words (#189)
+        if !diag.is_error()
+            && let Some(msg) = swift_unused_warning(&title)
+        {
+            diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
+            diag.children.clear();
+            diag.suggestions = Suggestions::Enabled(vec![]);
+            diag.span = self.rewrite_multispan(&diag.span, &fmt, true);
+            diag.args = args;
+            return Some(diag);
         }
         diag.messages = rewrite_parts(&diag.messages, &fmt);
         if let Some(d) = self.interpolation_error(&mut diag, &fmt) {

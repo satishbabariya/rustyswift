@@ -3165,9 +3165,20 @@ impl<'a> Lcx<'a> {
                 let v = self.rb.expr_ident(&n, sp);
                 let w = self.rb.call_global(&["tswift_rt", "Unref", "new"], thin_vec![v], sp);
                 let u = self.rb.method(w, "ts_unref", sp, ThinVec::new(), sp);
-                self.rb.local(self.rb.pat_ident(&n, m, sp), None, Some(u), None, sp)
+                let st = self.rb.local(self.rb.pat_ident(&n, m, sp), None, Some(u), None, sp);
+                self.allow_unused(st, sp)
             })
             .collect()
+    }
+
+    /// A compiler-made rebinding (`let x = Unref::new(x).ts_unref();`) may go unused where the
+    /// Swift binding is used elsewhere (in a `where` guard, a later condition): no rustc warning
+    /// for it, as Swift gives none (#189).
+    fn allow_unused(&self, mut st: r::Stmt, sp: rustc_span::Span) -> r::Stmt {
+        if let r::StmtKind::Let(l) = &mut st.kind {
+            l.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_variables", "unused_mut"], false, sp));
+        }
+        st
     }
 
     /// Bound names shadow `inout`/`borrowing` parameters and implicit-`self` members.
@@ -3200,7 +3211,8 @@ impl<'a> Lcx<'a> {
                     u = self.rb.method(w, "ts_unref", sp, ThinVec::new(), sp);
                 }
                 let u = self.rb.method(u, "clone", sp, ThinVec::new(), sp);
-                self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(u), None, sp)
+                let st = self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(u), None, sp);
+                self.allow_unused(st, sp)
             })
             .collect();
         let c = self.expr(w);

@@ -347,10 +347,11 @@ impl Rb {
                 fields
                     .into_iter()
                     .map(|(ident, pat)| PatField {
+                        // `Case { pc }`, not `Case { pc: pc }`, which rustc flags as redundant (#189)
+                        is_shorthand: matches!(&pat.kind, PatKind::Ident(_, id, None) if id.name == ident.name),
                         ident,
                         span: pat.span,
                         pat,
-                        is_shorthand: false,
                         attrs: AttrVec::new(),
                         id: DUMMY_NODE_ID,
                         is_placeholder: false,

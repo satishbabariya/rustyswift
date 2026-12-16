@@ -255,6 +255,20 @@ class inheritance is not supported in tswift
 Use a protocol (with an extension for shared behavior) and composition.
 ```
 
+## Warnings
+
+A program compiles without warnings where Swift compiles it without warnings. The code the
+compiler generates (copies of pattern bindings, struct-like enum payload patterns) produces none.
+Where Swift warns about an unused value, so does tswift, in Swift's words:
+
+```text
+warning: value 'unused' was never used; consider replacing with '_' or removing it
+warning: variable 'written' was written to, but never read
+```
+
+A pattern binding that only a `where` guard or a later condition uses counts as used. Unlike
+Swift, tswift does not warn about a pattern binding (`case let .pow(a, n)`) that nothing uses.
+
 ## Seeing rustc's original message
 
 Set `TSWIFT_RUST_DIAGNOSTICS=1` to turn the rewriting off and see exactly what rustc reported about
