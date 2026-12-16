@@ -114,10 +114,13 @@ fn rewrite_label(label: &str) -> String {
 
 /// Swift's wording for rustc's unused-binding lints: `unused variable: `x`` and
 /// `variable `x` is assigned to, but never used`.
-fn swift_unused_warning(title: &str) -> Option<String> {
+/// `declared_var`: the binding is written `var x` (Swift says "variable"; otherwise "immutable
+/// value", #228).
+fn swift_unused_warning(title: &str, declared_var: bool) -> Option<String> {
     let name = |s: &str| s.trim_start_matches('`').trim_end_matches('`').to_string();
     if let Some(rest) = title.strip_prefix("unused variable: ") {
-        return Some(format!("value '{}' was never used; consider replacing with '_' or removing it", name(rest)));
+        let what = if declared_var { "variable" } else { "immutable value" };
+        return Some(format!("{what} '{}' was never used; consider replacing with '_' or removing it", name(rest)));
     }
     if let Some(rest) = title.strip_prefix("variable ")
         && let Some(n) = rest.strip_suffix(" is assigned to, but never used")
@@ -156,7 +159,7 @@ impl SwiftEmitter {
         }
         // rustc's unused-value lints, in Swift's words (#189)
         if !diag.is_error()
-            && let Some(msg) = swift_unused_warning(&title)
+            && let Some(msg) = swift_unused_warning(&title, self.declared_var(&diag.span))
         {
             diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
             diag.children.clear();
@@ -242,6 +245,15 @@ impl SwiftEmitter {
     }
 
     /// The span itself if it is in a `.tswift` file, else its macro call site if that is.
+    /// Is the binding at `ms`'s primary span written `var x` (the word before it is `var`)?
+    fn declared_var(&self, ms: &MultiSpan) -> bool {
+        let Some(sp) = ms.primary_span().and_then(|sp| self.local(sp)) else { return false };
+        self.sm.span_to_prev_source(sp).is_ok_and(|before| {
+            let before = before.trim_end();
+            before.strip_suffix("var").is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        })
+    }
+
     fn local(&self, sp: Span) -> Option<Span> {
         if sp.is_dummy() {
             return None;

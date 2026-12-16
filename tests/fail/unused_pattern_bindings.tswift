@@ -1,6 +1,6 @@
 // Pattern bindings that nothing reads are reported, at the binding (#202); bindings read only by
 // a `where` guard or a later condition are not.
-// error: value 'x' was never used; consider replacing with '_' or removing it
+// error: immutable value 'x' was never used; consider replacing with '_' or removing it
 // error: value 'a' was never used
 // error: value 'z' was never used
 // error: value 'w' was never used

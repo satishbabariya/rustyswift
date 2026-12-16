@@ -89,8 +89,8 @@ More rewrites:
   `#[allow(unused_mut)]`, and `#[allow(unused_variables)]` only where the binding is read outside
   the body (see `docs/design/decisions/202-unused-pattern-bindings.md`);
 - the warnings rustc still gives about the user's own code are worded as Swift words them:
-  ``unused variable: `x` `` becomes "value 'x' was never used; consider replacing with '_' or
-  removing it", and ``variable `x` is assigned to, but never used`` becomes "variable 'x' was
+  ``unused variable: `x` `` becomes "immutable value 'x' was never used; consider replacing with
+  '_' or removing it" ("variable 'x'" when it is declared with `var`, #228), and ``variable `x` is assigned to, but never used`` becomes "variable 'x' was
   written to, but never read"; rustc's "prefix it with an underscore" help is dropped;
 - `tests/conformance/run.sh` fails a program that compiles with a warning unless it contains
   `// expect-warning`.

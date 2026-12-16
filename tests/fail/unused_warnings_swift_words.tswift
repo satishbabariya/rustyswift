@@ -1,4 +1,4 @@
-// error: value 'unused' was never used; consider replacing with '_' or removing it
+// error: immutable value 'unused' was never used; consider replacing with '_' or removing it
 // error: variable 'written' was written to, but never read
 // error: cannot find value `missing` in this scope
 // not-error: unused variable
