@@ -577,6 +577,22 @@ impl Index {
         out
     }
 
+    /// For a member that an extension of protocol `proto` declares without it being a requirement
+    /// of `proto`: the protocol `proto` refines that also has a member with this key (#121).
+    pub fn shadowed_by_ext(&self, proto: &str, key: &str) -> Option<String> {
+        if !self.protocols.get(proto).is_some_and(|p| p.ext_only.contains(key)) {
+            return None;
+        }
+        self.owners_for(proto)
+            .into_iter()
+            .skip(1)
+            .find(|a| {
+                self.protocols.get(a).is_some_and(|p| p.methods.contains(key) || p.properties.contains(key))
+                    // the protocol whose trait declares the member, not another shadowing one
+                    && self.shadowed_by_ext(a, key).is_none()
+            })
+    }
+
     /// Methods named `base` declared on `name` or on a protocol it conforms to.
     pub fn methods_on(&self, name: &str, base: &str) -> Vec<&FuncInfo> {
         let owners = self.owners_for(name);

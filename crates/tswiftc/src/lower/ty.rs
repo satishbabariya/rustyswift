@@ -129,7 +129,12 @@ impl<'a> Lcx<'a> {
                 }
             }
             TypeKind::Some(ps) => {
-                let bounds = self.bounds(ps);
+                let mut bounds = self.bounds(ps);
+                // like a generic parameter, an opaque type is implicitly `Copyable` (#122)
+                if !ps.iter().any(|p| matches!(p.kind, TypeKind::Suppressed(_))) {
+                    let clone = self.rb.global_path(&["std", "clone", "Clone"], sp);
+                    bounds.push(self.rb.trait_bound(clone, false));
+                }
                 if pos == TyPos::Other {
                     self.err(t.span, "`some` types are only supported in parameter and return position");
                 }

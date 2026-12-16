@@ -2,10 +2,8 @@
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 074_class_deinit_order #114 swap(_:_:) missing
-078_class_identity #119 === nil
 079_generic_where #120 Sequence constraint
-081_protocol_ext_constraints #120,#121 Collection constraint; refined-protocol extension ambiguity
-083_some_opaque #122 some P lacks Clone bound
+081_protocol_ext_constraints #120 Collection constraint
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
 092_typed_throws #131 typed throws: catch error is any Error

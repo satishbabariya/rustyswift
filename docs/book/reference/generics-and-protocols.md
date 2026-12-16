@@ -109,6 +109,33 @@ print(Robot().greet())
 Hello, R2
 ```
 
+When an extension of the refined protocol declares a member the parent protocol (or its
+extension) also has, a type conforming to the refined protocol gets the refined protocol's
+version, as in Swift:
+
+```swift
+protocol Animal {
+    var name: String { get }
+}
+extension Animal {
+    func intro() -> String { "animal \(name)" }
+}
+protocol Pet: Animal {}
+extension Pet {
+    func intro() -> String { "pet \(name)" }
+}
+struct Dog: Pet { let name: String }
+struct Cow: Animal { let name: String }
+print(Dog(name: "rex").intro(), Cow(name: "bess").intro())
+```
+
+```output
+pet rex animal bess
+```
+
+This version also replaces the parent's for that type when it is used as the parent
+(`T: Animal`, `any Animal`), where Swift would pick the parent's extension.
+
 ### Static requirements and `Self`
 
 ```swift
@@ -300,6 +327,9 @@ print(doubled(unitSquare()))
 ```output
 2.0
 ```
+
+Like a generic parameter, an opaque type is implicitly `Copyable` (`Clone`), so a `some P` value
+can be stored in a generic type or passed to a generic function.
 
 ## `any P`: existentials
 
