@@ -736,7 +736,19 @@ impl<'a> Lcx<'a> {
             (TypeKind::Array(e), "remove") => (**e).clone(),
             (TypeKind::Array(_), "sorted" | "filter" | "shuffled" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "reversed") => o.clone(),
             // the runtime's `reversed()`/`filter` on a String return a String
-            (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased") if self.is_type_named(&o, "String") => named_type("String"),
+            (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased" | "replacing" | "replacingOccurrences")
+                if self.is_type_named(&o, "String") =>
+            {
+                named_type("String")
+            }
+            // `firstRange(of:)`: a range of `String.Index`es (`Int` offsets)
+            (TypeKind::Path(_), "firstRange") if self.is_type_named(&o, "String") => {
+                let range = Type {
+                    kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Range".into(), span: Span::DUMMY }, generic_args: vec![named_type("Int")] }]),
+                    span: Span::DUMMY,
+                };
+                mk(TypeKind::Optional(Box::new(range)))
+            }
             (TypeKind::Path(_), "sorted") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("Character")))),
             (TypeKind::Array(_), "joined") => named_type("String"),
             (TypeKind::Array(e), "reduce") => match first {
@@ -797,6 +809,8 @@ impl<'a> Lcx<'a> {
                 None
             }
             ExprKind::SelfType => self.construct_type(&TypeRef::SelfType, args),
+            // `Unicode.Scalar(v)`
+            ExprKind::Member(..) if let Some(t) = self.type_ref_of(callee) => self.construct_type(&t, args),
             ExprKind::Member(base, name) => {
                 if let Some(t) = self.type_ref_of(base) {
                     let tname = match &t {
@@ -852,6 +866,15 @@ impl<'a> Lcx<'a> {
         if let TypeRef::Builtin(b, _) = t {
             return match b.as_str() {
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
+                // `UnicodeScalar(v)` is failable unless `v` is a `UInt8`
+                "UnicodeScalar" => match args {
+                    [a] if a.label.is_none() => match self.type_of(&a.value).as_ref().and_then(|t| self.numeric_of(t)) {
+                        Some("u8") => Some(named_type(b)),
+                        Some(_) => Some(mk(TypeKind::Optional(Box::new(named_type(b))))),
+                        None => None,
+                    },
+                    _ => None,
+                },
                 // `Int("12")` is failable
                 _ if super::ty::is_primitive_numeric(b) && matches!(args, [a] if a.label.is_none() && (matches!(a.value.kind, ExprKind::Str(_)) || self.type_of(&a.value).is_some_and(|t| self.is_type_named(&t, "String")))) => {
                     Some(mk(TypeKind::Optional(Box::new(named_type(b)))))

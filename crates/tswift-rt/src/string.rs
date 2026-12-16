@@ -205,6 +205,29 @@ fn split_pieces(hay: &str, sep: &str) -> Vec<String> {
     out
 }
 
+/// `hay` with the first `max` matches of `of` replaced by `with`.
+fn replace_matches<P: StrPiece, Q: StrPiece>(hay: &str, of: P, with: Q, max: usize) -> String {
+    of.with_str(|of| {
+        with.with_str(|with| {
+            let mut out = String::with_capacity(hay.len());
+            let mut last = 0;
+            for (a, b) in find_all(hay, of, false).into_iter().take(max) {
+                out.push_str(&hay[last..a]);
+                out.push_str(with);
+                last = b;
+            }
+            out.push_str(&hay[last..]);
+            out
+        })
+    })
+}
+
+/// A byte range of `s` (on cluster boundaries) as a range of character offsets.
+fn char_range(s: &str, (a, b): (usize, usize)) -> std::ops::Range<i64> {
+    let lo = util::int(unicode::grapheme_count(&s[..a]));
+    lo..lo + util::int(unicode::grapheme_count(&s[a..b]))
+}
+
 /// Splits `s` at the clusters `is_sep` accepts (Swift `split` on a String).
 #[track_caller]
 fn split_clusters(s: &str, mut is_sep: impl FnMut(Character) -> bool, max_splits: i64, omit_empty: bool) -> Vec<String> {
@@ -261,6 +284,16 @@ pub trait SwiftString {
     fn components__separatedBy<P: StrPiece>(&self, sep: P) -> Vec<String>;
     /// Foundation `replacingOccurrences(of:with:)`.
     fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
+    /// Swift `replacing(_:with:)`: every match replaced (whole clusters, canonical
+    /// equivalence), like `replacingOccurrences(of:with:)`.
+    fn replacing___with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
+    /// Swift `replacing(_:with:maxReplacements:)`: at most the first `n` matches replaced.
+    fn replacing___with_maxReplacements<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q, n: i64) -> String;
+    /// Swift `firstRange(of:)`: the character offsets (`String.Index`es) of the first match.
+    /// An empty needle matches at `startIndex`, as in Swift.
+    fn firstRange__of<P: StrPiece>(&self, p: P) -> Option<std::ops::Range<i64>>;
+    /// Swift `ranges(of:)`: the character offsets of every non-overlapping match.
+    fn ranges__of<P: StrPiece>(&self, p: P) -> Vec<std::ops::Range<i64>>;
     /// Swift `filter(_:)` on a String, returning a String.
     fn ts_filter<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Swift `reversed()` (the characters in reverse order). Returns a String,
@@ -377,19 +410,25 @@ impl SwiftString for str {
         sep.with_str(|sep| split_pieces(self, sep))
     }
     fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String {
-        of.with_str(|of| {
-            with.with_str(|with| {
-                let mut out = String::with_capacity(self.len());
-                let mut last = 0;
-                for (a, b) in find_all(self, of, false) {
-                    out.push_str(&self[last..a]);
-                    out.push_str(with);
-                    last = b;
-                }
-                out.push_str(&self[last..]);
-                out
-            })
+        replace_matches(self, of, with, usize::MAX)
+    }
+    fn replacing___with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String {
+        replace_matches(self, of, with, usize::MAX)
+    }
+    #[track_caller]
+    fn replacing___with_maxReplacements<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q, n: i64) -> String {
+        replace_matches(self, of, with, util::count(n, "replace"))
+    }
+    fn firstRange__of<P: StrPiece>(&self, p: P) -> Option<std::ops::Range<i64>> {
+        p.with_str(|p| {
+            if p.is_empty() {
+                return Some(0..0);
+            }
+            find_all(self, p, true).first().map(|&m| char_range(self, m))
         })
+    }
+    fn ranges__of<P: StrPiece>(&self, p: P) -> Vec<std::ops::Range<i64>> {
+        p.with_str(|p| find_all(self, p, false).into_iter().map(|m| char_range(self, m)).collect())
     }
     fn ts_filter<F: FnMut(Character) -> bool>(&self, mut f: F) -> String {
         let mut out = String::with_capacity(self.len());
@@ -490,6 +529,11 @@ pub trait SwiftStringMut {
     fn insert__contentsOf_at<P: StrPiece>(&mut self, c: P, i: i64);
     /// Swift `remove(at:)`: removes and returns the `Character` at a `String.Index`.
     fn remove__at(&mut self, i: i64) -> Character;
+    /// Swift `replaceSubrange(_:with:)`: replaces the characters in a range of
+    /// `String.Index`es (any range kind) with a string or `Character`.
+    fn replaceSubrange___with<R: crate::subscript::SliceRange, P: StrPiece>(&mut self, r: R, with: P);
+    /// Swift `replace(_:with:)`: replaces every match in place.
+    fn replace___with<P: StrPiece, Q: StrPiece>(&mut self, of: P, with: Q);
 }
 
 impl SwiftStringMut for String {
@@ -560,6 +604,16 @@ impl SwiftStringMut for String {
         let c = Character::from_cluster(&self[start..end]);
         self.drain(start..end);
         c
+    }
+    #[track_caller]
+    fn replaceSubrange___with<R: crate::subscript::SliceRange, P: StrPiece>(&mut self, r: R, with: P) {
+        let b = r.ts_bounds(unicode::grapheme_count(self));
+        let lo = skip_clusters(self, b.start);
+        let hi = lo + skip_clusters(&self[lo..], b.end - b.start);
+        with.with_str(|w| self.replace_range(lo..hi, w))
+    }
+    fn replace___with<P: StrPiece, Q: StrPiece>(&mut self, of: P, with: Q) {
+        *self = replace_matches(self, of, with, usize::MAX);
     }
 }
 
@@ -773,5 +827,57 @@ pub trait ForInSeq<T: IntoIterator> {
 impl<T: IntoIterator> ForInSeq<T> for ForIn<T> {
     fn ts_iter(&self) -> T::IntoIter {
         self.0.take().expect("ForIn used twice").into_iter()
+    }
+}
+
+// ───────────────────────────── `String(decoding:as:)`
+
+/// A Unicode encoding named as a value: `UTF8.self`, `UTF16.self`, `Unicode.Scalar…`.
+pub trait SwiftUnicodeCodec {
+    /// The code unit (`UInt8` for UTF-8, `UInt16` for UTF-16, `UInt32` for UTF-32).
+    type CodeUnit;
+    /// Decodes the units, replacing ill-formed sequences with U+FFFD as Swift does.
+    fn ts_decode(units: Vec<Self::CodeUnit>) -> String;
+}
+/// Swift `UTF8` (`Unicode.UTF8`); `UTF8.self` lowers to this unit value.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UTF8;
+/// Swift `UTF16` (`Unicode.UTF16`); `UTF16.self` lowers to this unit value.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UTF16;
+/// Swift `UTF32` (`Unicode.UTF32`); `UTF32.self` lowers to this unit value.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UTF32;
+impl SwiftUnicodeCodec for UTF8 {
+    type CodeUnit = u8;
+    fn ts_decode(units: Vec<u8>) -> String {
+        match String::from_utf8(units) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        }
+    }
+}
+impl SwiftUnicodeCodec for UTF16 {
+    type CodeUnit = u16;
+    fn ts_decode(units: Vec<u16>) -> String {
+        String::from_utf16_lossy(&units)
+    }
+}
+impl SwiftUnicodeCodec for UTF32 {
+    type CodeUnit = u32;
+    fn ts_decode(units: Vec<u32>) -> String {
+        units.into_iter().map(|u| char::from_u32(u).unwrap_or('\u{FFFD}')).collect()
+    }
+}
+
+/// Swift `String(decoding:as:)` → `String::init__decoding_as(units, UTF8)`. The units are
+/// any sequence of the codec's code unit (`[UInt8]` for `UTF8.self`).
+pub trait SwiftStringDecoding {
+    /// Swift `String(decoding:as:)`.
+    fn init__decoding_as<C: SwiftUnicodeCodec, S: IntoIterator<Item = C::CodeUnit>>(units: S, codec: C) -> String;
+}
+impl SwiftStringDecoding for String {
+    fn init__decoding_as<C: SwiftUnicodeCodec, S: IntoIterator<Item = C::CodeUnit>>(units: S, _codec: C) -> String {
+        C::ts_decode(units.into_iter().collect())
     }
 }

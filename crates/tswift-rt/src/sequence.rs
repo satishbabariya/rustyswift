@@ -637,3 +637,50 @@ impl<I: Iterator + Clone> SwiftIteratorSequence for I {
         self.clone()
     }
 }
+
+/// Swift `Range`/`ClosedRange` bounds: `r.lowerBound`, `r.upperBound` (properties are
+/// zero-argument methods). The partial ranges have only the bound they store.
+pub trait SwiftRangeLower<T> {
+    /// Swift `lowerBound`.
+    fn lowerBound(&self) -> T;
+}
+/// See [`SwiftRangeLower`].
+pub trait SwiftRangeUpper<T> {
+    /// Swift `upperBound`.
+    fn upperBound(&self) -> T;
+}
+impl<T: Clone> SwiftRangeLower<T> for std::ops::Range<T> {
+    fn lowerBound(&self) -> T {
+        self.start.clone()
+    }
+}
+impl<T: Clone> SwiftRangeUpper<T> for std::ops::Range<T> {
+    fn upperBound(&self) -> T {
+        self.end.clone()
+    }
+}
+impl<T: Clone> SwiftRangeLower<T> for std::ops::RangeInclusive<T> {
+    fn lowerBound(&self) -> T {
+        self.start().clone()
+    }
+}
+impl<T: Clone> SwiftRangeUpper<T> for std::ops::RangeInclusive<T> {
+    fn upperBound(&self) -> T {
+        self.end().clone()
+    }
+}
+impl<T: Clone> SwiftRangeLower<T> for std::ops::RangeFrom<T> {
+    fn lowerBound(&self) -> T {
+        self.start.clone()
+    }
+}
+impl<T: Clone> SwiftRangeUpper<T> for std::ops::RangeTo<T> {
+    fn upperBound(&self) -> T {
+        self.end.clone()
+    }
+}
+impl<T: Clone> SwiftRangeUpper<T> for std::ops::RangeToInclusive<T> {
+    fn upperBound(&self) -> T {
+        self.end.clone()
+    }
+}

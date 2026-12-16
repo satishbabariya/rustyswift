@@ -19,11 +19,9 @@
 092_typed_throws #131 typed throws: catch error is any Error
 093_defer_throws #132 defer mutating a returned variable
 094_throwing_init #133 self = value in struct init
-096_string_index_api #134 firstRange(of:), replaceSubrange
 098_character_properties #107 SILENT: wholeNumberValue nil for non-ASCII digits
 099_text_transforms #116 String + on unresolved method results
-100_unicode_scalars_utf8 #134,#106 Unicode.Scalar name, String(decoding:as:); SILENT unicodeScalars.append lost
-103_string_utilities #134 replacing(_:with:) and other String APIs
+100_unicode_scalars_utf8 #106 SILENT unicodeScalars.append lost
 104_nested_mutation #135,#136 mutation through d[k]?[i]; index reading same collection
 105_tuples_sorting #125,#137 labels on [(name:...)] elements; tuple comparison of String fields
 106_dictionary_transforms #138 double-quoted literal as Character argument
@@ -32,7 +30,7 @@
 110_inout_nested #116 String + on generic T = String
 111_expr_evaluator #139 nested patterns inside indirect payloads
 112_enum_labels_caseiterable #140 implicit rawValue in enum member
-113_nested_patterns #139,#128,#134 nested indirect patterns; where guard; Unicode.Scalar
+113_nested_patterns #139,#128 nested indirect patterns; where guard
 114_optional_patterns #135 counter? += 1 / counter! += 10
 115_enum_state_machine #124,#141 stored property inference; switch over (state, input)
 116_escaping_closures #113 storing @escaping closure parameters

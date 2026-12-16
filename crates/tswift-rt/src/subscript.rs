@@ -73,7 +73,9 @@ impl<T> Subscript<i64> for [T] {
 }
 
 /// Converts the Swift range kinds (with `i64` bounds) to a checked `usize` range.
-pub(crate) trait SliceRange {
+/// Public so runtime methods can take "any range of indices" (`replaceSubrange`).
+pub trait SliceRange {
+    /// The range clamped-checked against a collection of `len` elements (traps when out of bounds).
     fn ts_bounds(&self, len: usize) -> Range<usize>;
 }
 impl SliceRange for Range<i64> {
