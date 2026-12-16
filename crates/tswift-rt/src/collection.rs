@@ -407,25 +407,52 @@ pub trait MutableCollection: Collection {
     }
 }
 
-/// Swift `RangeReplaceableCollection`: elements can be added and removed.
+/// Swift `RangeReplaceableCollection`: an empty value and `replaceSubrange(_:with:)`; every
+/// other member is built on those two, and the std collections override the ones they do faster.
 pub trait RangeReplaceableCollection: Collection + Sized {
     /// Swift `init()`.
     fn ts_rrc_empty() -> Self;
+    /// Swift `replaceSubrange(_:with:)`: the elements in `r` become `xs`.
+    fn replaceSubrange___with(&mut self, r: std::ops::Range<Self::Index>, xs: Vec<Self::Element>);
     /// Swift `append(_:)`.
-    fn ts_append(&mut self, x: Self::Element);
+    fn ts_append(&mut self, x: Self::Element) {
+        let e = self.endIndex();
+        self.replaceSubrange___with(e..e, vec![x]);
+    }
     /// Swift `insert(_:at:)`.
-    fn insert___at(&mut self, x: Self::Element, i: Self::Index);
+    fn insert___at(&mut self, x: Self::Element, i: Self::Index) {
+        self.replaceSubrange___with(i..i, vec![x]);
+    }
+    /// Swift `insert(contentsOf:at:)`.
+    fn insert__contentsOf_at<S: IntoIterator<Item = Self::Element>>(&mut self, xs: S, i: Self::Index) {
+        self.replaceSubrange___with(i..i, xs.into_iter().collect());
+    }
     /// Swift `remove(at:)`.
-    fn remove__at(&mut self, i: Self::Index) -> Self::Element;
+    #[track_caller]
+    fn remove__at(&mut self, i: Self::Index) -> Self::Element {
+        let x = self.ts_subscript(i);
+        let next = self.index__after(i);
+        self.replaceSubrange___with(i..next, Vec::new());
+        x
+    }
+    /// Swift `removeSubrange(_:)`.
+    fn removeSubrange(&mut self, r: std::ops::Range<Self::Index>) {
+        self.replaceSubrange___with(r, Vec::new());
+    }
     /// Swift `removeAll()`.
     fn removeAll(&mut self) {
         *self = Self::ts_rrc_empty();
     }
+    /// Swift `removeAll(where:)`.
+    fn removeAll__where(&mut self, mut f: impl FnMut(Self::Element) -> bool) {
+        let keep: Vec<Self::Element> = self.ts_elems().filter(|x| !f(x.clone())).collect();
+        let (s, e) = (self.startIndex(), self.endIndex());
+        self.replaceSubrange___with(s..e, keep);
+    }
     /// Swift `append(contentsOf:)`.
     fn append__contentsOf<S: IntoIterator<Item = Self::Element>>(&mut self, xs: S) {
-        for x in xs {
-            self.ts_append(x);
-        }
+        let e = self.endIndex();
+        self.replaceSubrange___with(e..e, xs.into_iter().collect());
     }
     /// Swift `removeFirst()`.
     #[track_caller]
@@ -434,6 +461,34 @@ pub trait RangeReplaceableCollection: Collection + Sized {
             panic!("Fatal error: Can't remove first element from an empty collection");
         }
         self.remove__at(self.startIndex())
+    }
+    /// Swift `removeFirst(_:)`.
+    #[track_caller]
+    fn ts_removeFirst_1(&mut self, n: i64) {
+        if n < 0 || n > self.ts_count() {
+            panic!("Fatal error: Can't remove more items from a collection than it contains");
+        }
+        let s = self.startIndex();
+        let e = self.index___offsetBy(s, n);
+        self.replaceSubrange___with(s..e, Vec::new());
+    }
+    /// Swift `removeLast()` (of a `BidirectionalCollection`).
+    #[track_caller]
+    fn removeLast(&mut self) -> Self::Element
+    where
+        Self: BidirectionalCollection,
+    {
+        if self.isEmpty() {
+            panic!("Fatal error: Can't remove last element from an empty collection");
+        }
+        self.remove__at(self.index__before(self.endIndex()))
+    }
+    /// Swift `popLast()` (of a `BidirectionalCollection`).
+    fn popLast(&mut self) -> Option<Self::Element>
+    where
+        Self: BidirectionalCollection,
+    {
+        if self.isEmpty() { None } else { Some(self.removeLast()) }
     }
 }
 
@@ -594,6 +649,13 @@ impl<T: Clone + 'static> RangeReplaceableCollection for Vec<T> {
     fn ts_rrc_empty() -> Self {
         Vec::new()
     }
+    #[track_caller]
+    fn replaceSubrange___with(&mut self, r: std::ops::Range<i64>, xs: Vec<T>) {
+        if r.start < 0 || r.start > r.end || r.end > self.len() as i64 {
+            panic!("Fatal error: Range out of bounds");
+        }
+        self.splice(r.start as usize..r.end as usize, xs);
+    }
     fn ts_append(&mut self, x: T) {
         self.push(x)
     }
@@ -650,6 +712,11 @@ impl BidirectionalCollection for String {
 impl RangeReplaceableCollection for String {
     fn ts_rrc_empty() -> Self {
         String::new()
+    }
+    #[track_caller]
+    fn replaceSubrange___with(&mut self, r: std::ops::Range<i64>, xs: Vec<Character>) {
+        let text: String = xs.iter().map(|c| c.as_str()).collect();
+        crate::string::SwiftStringMut::replaceSubrange___with(self, r, text)
     }
     fn ts_append(&mut self, x: Character) {
         self.push_str(x.as_str())

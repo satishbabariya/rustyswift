@@ -578,6 +578,26 @@ impl<'a> Lcx<'a> {
             self.err_with_note(sp_, format!("type '{shown}' does not conform to protocol 'MutableCollection'"), "give the subscript a `set`");
             return out;
         }
+        // `RangeReplaceableCollection`: `init()` and `mutating func replaceSubrange(_:with:)`
+        let rrc = has("RangeReplaceableCollection");
+        if rrc {
+            let has_init = members.iter().any(|m| matches!(&m.kind, ItemKind::Init(i) if i.params.is_empty()))
+                || (!members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)))
+                    && members.iter().all(|m| match &m.kind {
+                        ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => v.init.is_some(),
+                        _ => true,
+                    }));
+            let replace = members.iter().any(|m| {
+                matches!(&m.kind, ItemKind::Func(f) if f.name.name == "replaceSubrange" && m.mods.is_mutating && f.params.len() == 2
+                    && f.params[0].label.is_none() && f.params[1].label.as_ref().is_some_and(|l| l.name == "with"))
+            });
+            if !has_init || !replace {
+                let sp_ = named.iter().find(|(n, _)| n == "RangeReplaceableCollection").map_or(cspan, |(_, s)| *s);
+                let need = if has_init { "add `mutating func replaceSubrange(_:with:)`" } else { "add `init()`" };
+                self.err_with_note(sp_, format!("type '{shown}' does not conform to protocol 'RangeReplaceableCollection'"), need);
+                return out;
+            }
+        }
         let get = |name: &str, computed: bool| {
             if computed { format!("Self::{name}(self)") } else { format!("::std::clone::Clone::clone(&self.{name})") }
         };
@@ -618,6 +638,27 @@ impl<'a> Lcx<'a> {
             ));
         }
         out.extend(self.glue_impl(&more, g, self_ty, |_, _| {}, sp));
+        if rrc {
+            let src = "impl ::tswift_rt::RangeReplaceableCollection for __TsSelf { fn ts_rrc_empty() -> Self { ::std::unreachable!() } \
+                       fn replaceSubrange___with(&mut self, r: ::std::ops::Range<Self::Index>, xs: ::std::vec::Vec<Self::Element>) { Self::replaceSubrange___with(self, r, xs) } }";
+            let mut items = self.glue_impl(src, g, self_ty, |_, _| {}, sp);
+            // `init()`: the type's own `Self()`, lowered as any other construction
+            let span = conformances[0].span;
+            let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span }), vec![]), span };
+            let empty = self.expr(&call);
+            for item in items.iter_mut() {
+                if let r::ItemKind::Impl(imp) = &mut item.kind {
+                    for a in imp.items.iter_mut() {
+                        if let r::AssocItemKind::Fn(f) = &mut a.kind
+                            && f.ident.name.as_str() == "ts_rrc_empty"
+                        {
+                            f.body = Some(self.rb.block(thin_vec![self.rb.tail(empty.clone())], sp));
+                        }
+                    }
+                }
+            }
+            out.extend(items);
+        }
         out
     }
 }

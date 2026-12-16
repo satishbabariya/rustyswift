@@ -55,6 +55,7 @@ const KNOWN_PROTOCOLS: &[&str] = &[
     "BidirectionalCollection",
     "RandomAccessCollection",
     "MutableCollection",
+    "RangeReplaceableCollection",
 ];
 
 use crate::index::RAW_TYPES;

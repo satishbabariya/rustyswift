@@ -217,7 +217,11 @@ Your own type conforms by providing `startIndex`, `endIndex`, `index(after:)` an
 taking an index; it then has the protocol's members (`count`, `first`, `map`, `contains`,
 `sorted()`, `firstIndex(of:)`, …), works with `for … in` and `Array(_:)`, and passes where a
 `Collection` is required. `index(before:)` makes it a `BidirectionalCollection` (with `last`), and
-a settable subscript a `MutableCollection` (with `swapAt`).
+a settable subscript a `MutableCollection` (with `swapAt`). `init()` and
+`mutating func replaceSubrange(_:with:)` make it a `RangeReplaceableCollection`, with `append`,
+`append(contentsOf:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst()`, `removeAll(where:)` and,
+when it is also bidirectional, `removeLast()` and `popLast()`. In generic code, `C()` with
+`C: RangeReplaceableCollection` is an empty collection.
 
 ```swift
 struct Countdown: Collection {

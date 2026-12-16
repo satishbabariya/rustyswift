@@ -7,7 +7,7 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**483 of 483 probes pass.**
+**486 of 486 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -32,7 +32,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Collection | 23 | 23 |
 | BidirectionalCollection | 6 | 6 |
 | RandomAccessCollection | 1 | 1 |
-| RangeReplaceableCollection | 4 | 4 |
+| RangeReplaceableCollection | 7 | 7 |
 | MutableCollection | 6 | 6 |
 | Synthesized conformances | 14 | 14 |
 | Global functions | 8 | 8 |
@@ -601,6 +601,9 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `removeAll(keepingCapacity:)` | yes |
 | `append(contentsOf:) a range` | yes |
 | `+ with a range` | yes |
+| `user type conforming` | yes |
+| `removeLast on a bidirectional user type` | yes |
+| `generic init() and append` | yes |
 
 ## MutableCollection
 
