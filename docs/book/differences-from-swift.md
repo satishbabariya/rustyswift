@@ -58,6 +58,8 @@ variable) is a compile-time error. Swift checks some of these statically and the
 **Why:** it is the borrow checker. Arguments are evaluated before a mutable borrow starts, so
 `a[i] = a[j]` and `a.swapAt(0, a.count - 1)` work; a borrow that is kept in a variable
 (`let view = borrow a`) and used after `a` changes does not.
+Class `var` properties and global variables are the exception: they are checked at run time, as
+in Swift.
 
 ### Closures do not share captured variables
 
@@ -108,14 +110,23 @@ if x is Int { print("int") }
 dynamic casts (`as?`, `as!`, `is`) are not supported
 ```
 
-### No mutable globals; top-level code is `main`
+### Globals belong to the main thread and are checked when used
 
-Top-level statements form the `main` function, so top-level `let` and `var` are locals of `main`.
-Functions can only use a top-level `let` whose value is a constant expression (literals,
-operators, memberwise initializers); it is then evaluated at each use. `static var` is rejected;
-use `static let` for shared constants.
+Top-level variables are globals, as in a Swift script (see
+[Declarations](reference/declarations.md)). They differ from Swift's in four ways:
 
-**Why:** Rust has no safe mutable globals.
+- Using a global of `main.tswift` before its declaration has run traps ("used before its
+  declaration ran"). Swift reads zeroed memory.
+- Using a global from a thread other than the main thread traps. Swift 6 rejects it at compile
+  time, because top-level variables are `@MainActor`.
+- Every access is checked for exclusivity at run time, as for class properties, and costs a
+  borrow flag; a hot loop over a global is slower than over a local.
+- A top-level variable that no function uses is a local of `main`, so a class object it holds is
+  destroyed when `main` returns. Swift never destroys globals; neither does tswift for the ones
+  functions use.
+
+**Why:** a global is a thread-local cell, so the runtime needs no `unsafe` and no `Sync` bound
+(globals often hold class objects, which are not thread-safe).
 
 ### Overloading only by argument labels
 
@@ -248,6 +259,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | custom operators (`infix operator`) | not planned for v1 | |
 | `async`/`await` | `async func` lowers to a Rust `async fn`; no executor or top-level `await` yet | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
+| public global variables of a library (clients cannot use them); `static var` | planned | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |

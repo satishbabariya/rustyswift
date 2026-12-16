@@ -291,6 +291,8 @@ the enclosing scope.
   made by the closure are visible outside it, and the other way round. tswift closures own or
   borrow their captures as Rust closures do, and there is no shared box.
 - A closure that mutates its captures borrows them mutably while it is alive.
+- A global variable is not captured: a closure that names one reads and writes the global itself,
+  as in Swift.
 - An escaping closure moves the non-`Copyable` values it uses.
 - Capture lists (`[weak self]`, `[unowned self]`, `[x]`) are supported; see
   [Classes](classes.md#closures-and-capture-lists).

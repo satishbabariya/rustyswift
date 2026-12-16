@@ -232,6 +232,13 @@ impl<'a> Lcx<'a> {
                     self.err(item.span, "local computed variables are not supported; use a function");
                     return;
                 }
+                // a top-level variable that functions use is a global cell (#220)
+                if self.fns.last().is_some_and(|f| f.top_level)
+                    && let Some(e) = self.global_cell_decl(v)
+                {
+                    out.push(self.rb.semi(e));
+                    return;
+                }
                 // a top-level `let` that functions use is a function `__g_name()` (#68)
                 if self.fns.last().is_some_and(|f| f.top_level)
                     && v.is_let

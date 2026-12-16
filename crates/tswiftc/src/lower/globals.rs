@@ -16,6 +16,14 @@ use tswift_syntax::ast::*;
 use super::ty::TyPos;
 use super::{FnCtx, Lcx};
 
+/// The thread-local static that holds the global cells (#220).
+pub const CELLS: &str = "__tsG";
+
+/// Is `e` the marker base of a global cell (`__tsG` in `__tsG.x`)?
+pub fn is_cell_marker(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name == CELLS)
+}
+
 /// The Rust name of the function a hoisted top-level `let` lowers to.
 pub fn global_fn_name(name: &str) -> String {
     format!("__g_{name}")
@@ -50,7 +58,6 @@ impl Lcx<'_> {
         let mut cands: Vec<(&Ident, &VarDecl)> = vec![];
         for item in &file.items {
             if let ItemKind::Var(v) = &item.kind
-                && v.is_let
                 && v.getter.is_none()
                 && v.init.is_some()
                 && let Some(id) = simple_binding(&v.pattern)
@@ -64,10 +71,31 @@ impl Lcx<'_> {
         // names a declaration (function, type, extension) uses without binding them itself
         // (a parameter, a local, a pattern) and that are no type's members: found in a debug
         // dump of its AST
-        let dumps: Vec<String> =
-            file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_))).map(|i| format!("{i:?}")).collect();
-        let is_member = |n: &str| self.ix.type_members.values().any(|m| m.contains_key(n));
-        let used = |n: &str| !is_member(n) && dumps.iter().any(|d| uses_free(d, n));
+        // (a type's own member of that name shadows the global in the type's declaration and
+        // extensions, #220)
+        let dumps: Vec<(Option<&str>, String)> = file
+            .items
+            .iter()
+            .filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_)))
+            .map(|i| {
+                let ty = match &i.kind {
+                    ItemKind::Struct(d) | ItemKind::Class(d) => Some(d.name.name.as_str()),
+                    ItemKind::Enum(d) => Some(d.name.name.as_str()),
+                    ItemKind::Protocol(d) => Some(d.name.name.as_str()),
+                    ItemKind::Extension(d) => match &d.ty.kind {
+                        TypeKind::Path(segs) => segs.last().map(|s| s.name.name.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                (ty, format!("{i:?}"))
+            })
+            .collect();
+        let shadows = |ty: Option<&str>, n: &str| match ty {
+            Some(t) => self.ix.owners_for(t).iter().any(|o| self.ix.type_members.get(o).is_some_and(|m| m.contains_key(n))),
+            None => false,
+        };
+        let used = |n: &str| dumps.iter().any(|(ty, d)| !shadows(*ty, n) && uses_free(d, n));
         let cand_names: HashSet<&str> = cands.iter().map(|(id, _)| id.name.as_str()).collect();
         // the wanted set: used by a declaration, plus what their initializers need
         let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name)).map(|(id, _)| id.name.clone()).collect();
@@ -78,7 +106,7 @@ impl Lcx<'_> {
         let mut pure: HashSet<String> = HashSet::new();
         for (id, v) in &cands {
             let mut names = vec![];
-            if self.pure_init(v.init.as_ref().expect("init"), &mut names) && names.iter().all(|n| cand_names.contains(n.as_str())) {
+            if v.is_let && self.pure_init(v.init.as_ref().expect("init"), &mut names) && names.iter().all(|n| cand_names.contains(n.as_str())) {
                 pure.insert(id.name.clone());
             }
             deps.insert(id.name.clone(), names);
@@ -91,6 +119,7 @@ impl Lcx<'_> {
                 break;
             }
         }
+        let used_by_decls = wanted.clone();
         // keep only pure ones whose dependencies are kept
         loop {
             let drop: Vec<String> =
@@ -127,7 +156,130 @@ impl Lcx<'_> {
             self.globals.insert(id.name.clone(), ty);
         }
         self.fns.pop();
+        // every other top-level variable a declaration uses is a global cell (#220)
+        let cells: Vec<(&Ident, &VarDecl)> =
+            cands.iter().filter(|(id, _)| used_by_decls.contains(&id.name) && !self.globals.contains_key(&id.name)).copied().collect();
+        out.extend(self.global_cells_items(&cells, file));
         out
+    }
+
+    /// The thread-local globals of a module (#220): `struct __TsGlobals { x: Global<T>, … }`
+    /// and `#[thread_local] static __tsG: __TsGlobals`, with an initializer function
+    /// `__gi_x()` for each lazy one (declared outside `main.tswift`).
+    fn global_cells_items(&mut self, cells: &[(&Ident, &VarDecl)], file: &File) -> ThinVec<Box<r::Item>> {
+        let mut out = ThinVec::new();
+        if cells.is_empty() {
+            return out;
+        }
+        let types = &self.sess.opts.crate_types;
+        let wants_bin = types.is_empty() || types.iter().any(|t| format!("{t:?}") == "Executable");
+        let has_top_code = file.items.iter().any(|i| matches!(i.kind, ItemKind::Stmt(_)));
+        let mut fields = String::new();
+        let mut inits = String::new();
+        let mut sp0 = None;
+        // first the cells (their types are needed by the lazy initializers' bodies)
+        let mut typed = vec![];
+        let mut seen: HashMap<&str, tswift_syntax::Span> = HashMap::new();
+        for (id, v) in cells {
+            // two files' `private var x`: one module-wide storage struct has one field per name
+            if let Some(prev) = seen.insert(id.name.as_str(), id.span) {
+                self.diags.push(
+                    tswift_syntax::Diagnostic::error(id.span, format!("global variable `{}` is declared twice in this module", id.name))
+                        .with_label(prev, "also declared here")
+                        .with_note("a module's global variables share one namespace, `private` ones too; rename one of them"),
+                );
+                continue;
+            }
+            let annot = v.ty.as_ref().or(match &v.pattern.kind {
+                PatternKind::Typed(_, t) => Some(t),
+                _ => None,
+            });
+            self.fns.push(FnCtx { top_level: true, ..FnCtx::default() });
+            let ty = annot.cloned().or_else(|| self.type_of(v.init.as_ref().expect("init")));
+            self.fns.pop();
+            let Some(ty) = ty.filter(|t| !matches!(t.kind, TypeKind::Infer)) else {
+                self.err_with_note(
+                    id.span,
+                    format!("cannot infer the type of global variable `{}`, which functions use", id.name),
+                    format!("add a type annotation: `{} {}: <Type> = …`", if v.is_let { "let" } else { "var" }, id.name),
+                );
+                continue;
+            };
+            let in_main = match self.main_file {
+                Some((lo, hi)) => id.span.lo >= lo && id.span.hi <= hi,
+                None => true,
+            };
+            let eager = wants_bin && has_top_code && in_main;
+            let kind = if v.is_let { crate::index::PropKind::Let } else { crate::index::PropKind::Var };
+            self.global_cells.insert(
+                id.name.clone(),
+                crate::index::ClassProp { name: id.name.clone(), kind, ty: Some(ty.clone()), default: if eager { None } else { v.init.clone() }, span: id.span },
+            );
+            typed.push((*id, *v, ty, eager));
+        }
+        for (id, v, ty, eager) in typed {
+            let sp = self.sp(id.span);
+            sp0.get_or_insert(sp);
+            let rty = self.ty(&ty, TyPos::Other);
+            let tys = rustc_ast_pretty::pprust::ty_to_string(&rty);
+            fields.push_str(&format!("{}: ::tswift_rt::Global<{tys}>, ", id.name));
+            if eager {
+                inits.push_str(&format!("{}: ::tswift_rt::Global::new(), ", id.name));
+            } else {
+                let f = format!("__gi_{}", id.name);
+                inits.push_str(&format!("{}: ::tswift_rt::Global::lazy({f}), ", id.name));
+                self.fns.push(FnCtx { top_level: true, ..FnCtx::default() });
+                let body = self.expr_expect(v.init.as_ref().expect("init"), Some(&ty));
+                self.fns.pop();
+                let block = self.rb.block(thin_vec![self.rb.tail(body)], sp);
+                let rty = self.ty(&ty, TyPos::Return);
+                let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), sp);
+                let func = self.rb.fn_(self.rb.ident(&f, sp), generics, ThinVec::new(), Some(rty), Some(block), false, sp);
+                out.push(self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp));
+            }
+        }
+        let Some(sp) = sp0 else { return out };
+        let src = format!(
+            "#[doc(hidden)] pub(crate) struct __TsGlobals {{ {fields} }}\n\
+             #[doc(hidden)] #[thread_local] pub(crate) static {CELLS}: __TsGlobals = __TsGlobals {{ {inits} }};\n"
+        );
+        let items = crate::tokens::parse_items(&self.sess.psess, &src, sp);
+        if items.len() != 2 {
+            self.err(cells[0].0.span, "internal error: could not build the storage of the global variables");
+        }
+        out.extend(items);
+        out
+    }
+
+    /// Is `name`, here, a global cell (not shadowed by a local or parameter)?
+    pub fn global_cell(&self, name: &str) -> Option<&crate::index::ClassProp> {
+        let p = self.global_cells.get(name)?;
+        // a member of the enclosing type (`self.name`) shadows a global too
+        (self.fns.iter().all(|f| !f.locals.contains(name) && !f.deref_names.contains(name)) && self.implicit_member(name).is_none()).then_some(p)
+    }
+
+    /// A global cell named as the marker member `__tsG.name`, so the class-property lowering
+    /// (reads, `modify`, `inout`, mutating calls) applies unchanged.
+    pub fn cell_member(&self, id: &Ident) -> Expr {
+        let base = Expr { kind: ExprKind::Ident(Ident { name: CELLS.into(), span: id.span.shrink_to_lo() }, vec![]), span: id.span.shrink_to_lo() };
+        Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: id.span }
+    }
+
+    /// The declaration of a global cell in top-level code: `__tsG.x.init("x", v)`; `None` when
+    /// `v` declares no eager cell.
+    pub fn global_cell_decl(&mut self, v: &VarDecl) -> Option<Box<r::Expr>> {
+        let id = simple_binding(&v.pattern)?;
+        let p = self.global_cells.get(&id.name)?.clone();
+        if p.default.is_some() {
+            // a lazy global: its initializer function runs on first use
+            return Some(self.rb.unit(self.sp(id.span)));
+        }
+        let sp = self.sp(id.span);
+        let val = self.expr_expect(v.init.as_ref()?, p.ty.as_ref());
+        let recv = self.rb.expr_ident(CELLS, sp);
+        let f = self.rb.field(recv, &id.name, sp, sp);
+        let label = self.rb.str_lit(&id.name, sp);
+        Some(self.rb.method(f, "init", sp, thin_vec![label, val], sp))
     }
 
     /// Is `e` a value built from literals, operators, value-type initializers and names (pushed

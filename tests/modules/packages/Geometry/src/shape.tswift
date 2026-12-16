@@ -14,7 +14,13 @@ public enum GeometryError: Error {
     case negative(Int)
 }
 
+// A global variable of the library (#220): initialized on first use.
+var scaleCalls = 0
+
+public func scaleCallCount() -> Int { scaleCalls }
+
 public func scaled(_ n: Int) throws(GeometryError) -> Int {
+    scaleCalls += 1
     if n < 0 { throw .negative(n) }
     return n * scale()
 }

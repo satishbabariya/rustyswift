@@ -123,6 +123,11 @@ impl<'a> Lcx<'a> {
     /// `base.name` / an implicit member, split into (base, name).
     fn as_member(&self, e: &Expr) -> Option<(Expr, Ident)> {
         match &e.kind {
+            // a global cell is a property of the globals (#220)
+            ExprKind::Ident(id, g) if g.is_empty() && self.global_cell(&id.name).is_some() => {
+                let ExprKind::Member(b, n) = self.cell_member(id).kind else { unreachable!() };
+                Some((*b, n))
+            }
             ExprKind::Member(b, n) if self.type_ref_of(b).is_none() => Some(((**b).clone(), n.clone())),
             ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member(&id.name) == Some(crate::index::MemberKind::Field) => {
                 Some((mk(ExprKind::SelfValue, id.span.shrink_to_lo()), id.clone()))
@@ -133,6 +138,9 @@ impl<'a> Lcx<'a> {
 
     /// `base.name` is a stored property of a class: (class, property).
     pub fn class_prop_of(&self, base: &Expr, name: &str) -> Option<(String, ClassProp)> {
+        if super::globals::is_cell_marker(base) {
+            return self.global_cells.get(name).map(|p| (String::new(), p.clone()));
+        }
         if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some()) {
             return None; // phase 1: the `__self_<p>` locals
         }
@@ -267,6 +275,10 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── property access
 
     fn prop_label(class: &str, prop: &str) -> String {
+        if class.is_empty() {
+            // a global (#220)
+            return prop.to_string();
+        }
         format!("{class}.{prop}")
     }
 
@@ -390,6 +402,18 @@ impl<'a> Lcx<'a> {
 
     /// An assignment whose target is (or is inside) a class's stored property.
     pub fn class_assign(&mut self, op: AssignOp, l: &Expr, rhs: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        // a hoisted top-level constant (#68), or a part of it, is a `let` value (#220)
+        let mut root = l;
+        while let ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::Paren(b) = &root.kind {
+            root = b;
+        }
+        if let ExprKind::Ident(id, g) = &root.kind
+            && g.is_empty()
+            && self.is_global(&id.name)
+        {
+            self.err(id.span, format!("cannot assign to value: '{}' is a 'let' constant", id.name));
+            return Some(self.rb.err_expr(sp));
+        }
         // phase 1: `self.w = x` into a `weak` property's local keeps `x` (a weak store never
         // consumes)
         if self.in_class_phase1()
@@ -409,7 +433,9 @@ impl<'a> Lcx<'a> {
         let label = self.rb.str_lit(&Self::prop_label(&root.class, &root.prop.name), nsp);
         match root.prop.kind {
             PropKind::Let | PropKind::UnownedLet => {
-                self.err(root.name.span, format!("cannot assign to property: '{}' is a 'let' constant", root.name.name));
+                // a global `let` (#220) is a value, not a property
+                let what = if root.class.is_empty() { "value" } else { "property" };
+                self.err(root.name.span, format!("cannot assign to {what}: '{}' is a 'let' constant", root.name.name));
                 return Some(self.rb.err_expr(sp));
             }
             PropKind::Weak if direct && op == AssignOp::Assign => {

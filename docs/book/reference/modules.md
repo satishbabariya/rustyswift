@@ -23,9 +23,10 @@ a second and made to conform to a protocol from a third. Diagnostics point at th
 the problem is in.
 
 Top-level code (statements outside any declaration) is allowed only in a file named
-`main.tswift`, or in the only file of a one-file program, as in Swift. Top-level `let`s are
-allowed in every file: like the ones in `main.tswift`, a constant that functions use is visible
-everywhere.
+`main.tswift`, or in the only file of a one-file program, as in Swift. Top-level `let`s and
+`var`s are allowed in every file, and are globals visible in every file of the module. One in
+`main.tswift` is initialized when its declaration runs; one in another file (or in a library) the
+first time it is used, as in Swift.
 
 ```swift
 // file: main.tswift
@@ -238,8 +239,8 @@ files change.
 
 - A `private` member declared in an extension in another file than its type is lowered into the
   type's `impl`, so it is visible in both files (looser than Swift).
-- Top-level `var`s, and `let`s whose initializer is not a constant, are locals of the program's
-  `main`: functions cannot use them, in any file.
+- A library's public global variables are not exported: its clients cannot use them.
+- Two files of a module cannot declare global variables with the same name, even `private` ones.
 - Public extensions of types from other crates (`extension Int { public func … }`) are not
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary

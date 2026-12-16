@@ -278,6 +278,11 @@ impl<'a> Lcx<'a> {
         if self.is_global(name) && self.implicit_member(name).is_none() {
             return self.globals.get(name).cloned();
         }
+        if self.implicit_member(name).is_none()
+            && let Some(p) = self.global_cell(name)
+        {
+            return p.ty.clone();
+        }
         match self.implicit_member(name)? {
             MemberKind::Field | MemberKind::Computed | MemberKind::StaticVar => {
                 let owner = named_type(&self.self_type_name()?);
@@ -378,6 +383,12 @@ impl<'a> Lcx<'a> {
     /// same node at every level of a chain, and `type_of` itself recurses into operands, so
     /// without the cache `x[0][0]…` is exponential and `a + b + …` cubic (issue #85).
     pub fn type_of(&self, e: &Expr) -> Option<Type> {
+        // a global cell as the marker member `__tsG.x` (#220)
+        if let ExprKind::Member(b, n) = &e.kind
+            && super::globals::is_cell_marker(b)
+        {
+            return self.global_cells.get(&n.name).and_then(|p| p.ty.clone());
+        }
         let Some(key) = self.ty_cache_key(e) else {
             return self.type_of_uncached(e);
         };
