@@ -3244,6 +3244,8 @@ impl<'a> Lcx<'a> {
 
     pub fn conditions(&mut self, conds: &[Condition], sp: rustc_span::Span) -> PExpr {
         let mut acc: Option<PExpr> = None;
+        // names bound by earlier conditions of this chain (`if let p = …, let a = p.address`)
+        let mut chain_bound: Vec<String> = vec![];
         for c in conds {
             let e = match c {
                 Condition::Expr(e) => self.expr(e),
@@ -3251,6 +3253,16 @@ impl<'a> Lcx<'a> {
                     let csp = self.sp(*span);
                     let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
                     let init = match init {
+                        // a part of an earlier binding is copied, as Swift's binding is a copy: moving it
+                        // out would leave the earlier binding partly moved for the body (#212)
+                        Some(i) if matches!(i.kind, ExprKind::Member(..) | ExprKind::Subscript(..))
+                            && is_place_like(i)
+                            && place_root(i).is_some_and(|r| chain_bound.contains(&r)) =>
+                        {
+                            let v = self.expr(i);
+                            let vsp = v.span;
+                            self.rb.method(v, "clone", vsp, ThinVec::new(), vsp)
+                        }
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
                             PatternKind::Ident(id) => self.ident_expr(id, &[], self.sp(id.span)),
@@ -3261,6 +3273,7 @@ impl<'a> Lcx<'a> {
                         },
                     };
                     let inner = self.pat_irrefutable(pattern, !*is_let);
+                    chain_bound.extend(bound_idents_mut(pattern, false).into_iter().map(|(id, _)| id.name.clone()));
                     self.unshadow(pattern);
                     self.bind_pattern(pattern, bound_ty.as_ref());
                     let p = self.rb.pat_some(inner, csp);
