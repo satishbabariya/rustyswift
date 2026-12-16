@@ -117,6 +117,7 @@ impl<'a> Lcx<'a> {
     pub fn func(&mut self, it: &Item, f: &FuncDecl, kind: FnKind) -> Option<Box<r::Fn>> {
         let sp = self.sp(it.span);
         let name = mangle(&f.name.name, &param_labels(&f.params));
+        let name = if kind == FnKind::Free { name } else { super::expr::rename_method(&name).to_string() };
         let name_id = self.rb.ident(&name, self.sp(f.name.span));
         self.generic_names.push(f.generics.params.iter().map(|p| p.name.name.clone()).collect());
         let generics = self.generics(&f.generics, vec![]);

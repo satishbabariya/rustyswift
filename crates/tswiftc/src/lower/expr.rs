@@ -13,7 +13,32 @@ use crate::rb::PExpr;
 
 /// Swift method names that collide with inherent Rust std methods of a different shape.
 /// Filled from the runtime crate's rename table.
-pub const METHOD_RENAMES: &[(&str, &str)] = &[];
+pub const METHOD_RENAMES: &[(&str, &str)] = &[
+    ("append", "ts_append"),
+    ("count", "ts_count"),
+    ("contains", "ts_contains"),
+    ("first", "ts_first"),
+    ("last", "ts_last"),
+    ("map", "ts_map"),
+    ("filter", "ts_filter"),
+    ("reduce", "ts_reduce"),
+    ("min", "ts_min"),
+    ("max", "ts_max"),
+    ("sort", "ts_sort"),
+    ("keys", "ts_keys"),
+    ("values", "ts_values"),
+    ("capacity", "ts_capacity"),
+];
+
+/// Swift default arguments in the runtime become overloads by arity: (method, argc) → name.
+pub const ARITY_RENAMES: &[(&str, usize, &str)] = &[
+    ("dropFirst", 1, "ts_dropFirst_1"),
+    ("dropLast", 1, "ts_dropLast_1"),
+    ("removeFirst", 1, "ts_removeFirst_1"),
+    ("removeLast", 1, "ts_removeLast_1"),
+];
+pub const FREE_ARITY_RENAMES: &[(&str, usize, &str)] =
+    &[("fatalError", 0, "ts_fatalError_0"), ("assert", 1, "ts_assert_1"), ("precondition", 1, "ts_precondition_1")];
 
 /// How a type is referenced in expression position (`Point(...)`, `Int.max`, `Shape.circle`).
 #[derive(Clone, Debug)]
@@ -68,7 +93,7 @@ impl<'a> Lcx<'a> {
             ExprKind::ImplicitMember(name) => self.enum_case_value(None, name, None, expect_enum.as_deref(), sp),
             ExprKind::Member(base, name) => self.member(base, name, sp),
             ExprKind::Call(callee, args) => self.call(callee, args, expect_enum.as_deref(), sp),
-            ExprKind::Subscript(..) => self.place(e, false),
+            ExprKind::Subscript(base, args) => self.subscript_get(base, args, sp),
             ExprKind::ForceUnwrap(inner) => {
                 let i = self.expr(inner);
                 self.rb.method(i, "unwrap", sp.shrink_to_hi(), ThinVec::new(), sp)
@@ -90,6 +115,20 @@ impl<'a> Lcx<'a> {
                 }
             }
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(AssignOp::Assign, l, rhs) if matches!(l.kind, ExprKind::Subscript(..)) => {
+                let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
+                if let Some(d) = default_arg(args) {
+                    // `d[k, default: v] = x`
+                    let p = self.subscript_default_place(base, &args[0].value, d, sp);
+                    let v = self.expr(rhs);
+                    return self.rb.assign(p, v, sp);
+                }
+                let b = self.place(base, true);
+                let bm = self.rb.addr_of(true, b, sp);
+                let idx = self.index_arg(args, sp);
+                let v = self.expr(rhs);
+                self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp)
+            }
             ExprKind::Assign(op, l, rhs) => {
                 let lhs = self.place(l, true);
                 let rhs = self.expr(rhs);
@@ -277,10 +316,13 @@ impl<'a> Lcx<'a> {
             {
                 return self.rb.expr_global(c, sp);
             }
+            let is_call = name.name == "allCases" || self.ix.computed.contains(&name.name) || matches!(t, TypeRef::Builtin(..));
+            let mname = if is_call { rename_method(&name.name) } else { name.name.as_str() };
             let mut p = self.type_ref_path(&t, sp);
-            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&name.name, nsp)));
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(mname, nsp)));
             p.span = sp;
-            return self.rb.expr_path(p);
+            let path = self.rb.expr_path(p);
+            return if is_call { self.rb.call(path, ThinVec::new(), sp) } else { path };
         }
         // `self.x` inside an init → field local
         if let ExprKind::SelfValue = base.kind
@@ -289,7 +331,7 @@ impl<'a> Lcx<'a> {
         {
             return self.rb.expr_ident(&format!("__self_{}", name.name), sp);
         }
-        let b = self.expr(base);
+        let b = self.index_value(base);
         if name.name.chars().all(|c| c.is_ascii_digit()) || self.ix.is_stored_field(&name.name) {
             self.rb.field(b, &name.name, nsp, sp)
         } else {
@@ -304,12 +346,11 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(e.span);
         match &e.kind {
             ExprKind::Subscript(base, args) => {
-                let b = self.place(base, mutable);
-                if args.len() != 1 || args[0].label.is_some() {
-                    self.err(e.span, "subscripts take exactly one unlabeled index in tswift v0");
-                    return self.rb.err_expr(sp);
+                if let Some(d) = default_arg(args) {
+                    return self.subscript_default_place(base, &args[0].value, d, sp);
                 }
-                let idx = self.expr(&args[0].value);
+                let b = self.place(base, mutable);
+                let idx = self.index_arg(args, sp);
                 let rb = self.rb.addr_of(mutable, b, sp);
                 let f = if mutable { "ts_at_mut" } else { "ts_at" };
                 let call = self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, idx], sp);
@@ -336,6 +377,49 @@ impl<'a> Lcx<'a> {
             }
             _ => self.expr(e),
         }
+    }
+
+    fn index_arg(&mut self, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        if args.len() != 1 || args[0].label.is_some() {
+            let s = args.first().map_or(self.tsp(sp), |a| a.span);
+            self.err(s, "subscripts take exactly one unlabeled index (or `key, default: value`)");
+            return self.rb.err_expr(sp);
+        }
+        self.index_value(&args[0].value)
+    }
+
+    /// Integer literal indexes are `Int` (i64), never Rust's i32 fallback.
+    fn index_value(&mut self, e: &Expr) -> PExpr {
+        match &e.kind {
+            ExprKind::Int(t) => self.rb.int(t, Some("i64"), self.sp(e.span)),
+            _ => self.expr(e),
+        }
+    }
+
+    /// rvalue `a[i]` → `::tswift_rt::SubscriptGet::ts_get(&a, i)` (a copy, like Swift)
+    fn subscript_get(&mut self, base: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        if let Some(d) = default_arg(args) {
+            let b = self.place(base, false);
+            let br = self.rb.addr_of(false, b, sp);
+            let k = self.expr(&args[0].value);
+            let dv = self.expr(d);
+            return self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_get_default"], thin_vec![br, k, dv], sp);
+        }
+        let b = self.place(base, false);
+        let br = self.rb.addr_of(false, b, sp);
+        let idx = self.index_arg(args, sp);
+        self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, idx], sp)
+    }
+
+    /// `d[k, default: v]` as a place → `(*::tswift_rt::SubscriptDefault::ts_at_default(&mut d, k, v))`
+    fn subscript_default_place(&mut self, base: &Expr, key: &Expr, default: &Expr, sp: rustc_span::Span) -> PExpr {
+        let b = self.place(base, true);
+        let bm = self.rb.addr_of(true, b, sp);
+        let k = self.expr(key);
+        let dv = self.expr(default);
+        let c = self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_at_default"], thin_vec![bm, k, dv], sp);
+        let d = self.rb.deref(c, sp);
+        self.rb.paren(d, sp)
     }
 
     // ───────────────────────────────────────────── operators
@@ -510,6 +594,11 @@ impl<'a> Lcx<'a> {
                     return self.rb.call(f, a, sp);
                 }
                 let (name, lowered) = self.resolve_args(&id.name, args, false, None);
+                let name = if self.ix.funcs.contains_key(&name) {
+                    name
+                } else {
+                    FREE_ARITY_RENAMES.iter().find(|(n, a, _)| *n == name && *a == args.len()).map_or(name, |(_, _, r)| r.to_string())
+                };
                 let throws = self.ix.throws(&name, false) && self.in_known_try();
                 let targs: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
                 let seg = self.rb.segment(&name, self.sp(id.span), Some(targs));
@@ -532,6 +621,7 @@ impl<'a> Lcx<'a> {
                     // static method
                     let (mname, lowered) = self.resolve_args(&name.name, args, true, Some(&tname));
                     let throws = self.ix.throws(&mname, true) && self.in_known_try();
+                    let mname = rename_method(&mname).to_string();
                     let mut p = self.type_ref_path(&t, self.sp(base.span));
                     p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, self.sp(name.span))));
                     p.span = self.sp(callee.span);
@@ -539,10 +629,17 @@ impl<'a> Lcx<'a> {
                     return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
                 // instance method
-                let recv = self.expr(base);
+                let recv = self.index_value(base);
                 let (mname, lowered) = self.resolve_args(&name.name, args, true, None);
                 let throws = self.ix.throws(&mname, true) && self.in_known_try();
-                let mname = if self.ix.methods.contains_key(&mname) { mname } else { rename_method(&mname).to_string() };
+                let mname = if self.ix.methods.contains_key(&mname) {
+                    rename_method(&mname).to_string()
+                } else {
+                    match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
+                        Some((_, _, r)) => r.to_string(),
+                        None => rename_method(&mname).to_string(),
+                    }
+                };
                 let c = self.rb.method(recv, &mname, self.sp(name.span), lowered, sp);
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
@@ -612,6 +709,7 @@ impl<'a> Lcx<'a> {
                     self.rb.addr_of(false, v, sp)
                 }
             },
+            ParamMode::Owned | ParamMode::Consuming if generic => self.index_value(&a.value),
             ParamMode::Owned | ParamMode::Consuming => self.expr_expect(&a.value, expect),
         }
     }
@@ -1186,6 +1284,14 @@ fn builtin_constant(ty: &str, member: &str) -> Option<&'static [&'static str]> {
         ("Float", "pi") => &["std", "f32", "consts", "PI"],
         _ => return None,
     })
+}
+
+/// `[k, default: v]` → `Some(v)`
+fn default_arg(args: &[Arg]) -> Option<&Expr> {
+    match args {
+        [k, d] if k.label.is_none() && d.label.as_ref().is_some_and(|l| l.name == "default") => Some(&d.value),
+        _ => None,
+    }
 }
 
 fn csp_to_tswift(args: &[Arg], _csp: rustc_span::Span) -> tswift_syntax::Span {
