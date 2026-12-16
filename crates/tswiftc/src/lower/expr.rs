@@ -1412,7 +1412,8 @@ impl<'a> Lcx<'a> {
             if matches {
                 let a = &args[ai];
                 ai += 1;
-                let generic = fty.as_ref().is_some_and(|t| type_is_generic(t, self));
+                // a field typed by the struct's own parameter (`value: T`) gives no context
+                let generic = fty.as_ref().is_some_and(|t| type_is_generic(t, self) || crate::index::mentions_any(t, &info.generic_params));
                 let v = self.expr_expect(&a.value, if generic { None } else { fty.as_ref() });
                 fields.push((self.rb.ident(fname, self.sp(a.span)), v));
             } else if let Some(d) = info.field_defaults.get(fname) {

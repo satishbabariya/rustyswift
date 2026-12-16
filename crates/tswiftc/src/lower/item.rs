@@ -508,6 +508,24 @@ impl<'a> Lcx<'a> {
         if display_from_description {
             out.push(self.display_impl(&g, &self_ty, true, sp));
         }
+        // Swift-format printing (`Point(x: 1, y: 2)`, `circle(radius: 2.0)`)
+        let body = match n {
+            Nominal::Struct(_) => super::describe::DescribeBody::Struct(
+                members
+                    .iter()
+                    .filter_map(|m| match &m.kind {
+                        ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => Some(crate::index::stored_names(&v.pattern, v.ty.as_ref())),
+                        _ => None,
+                    })
+                    .flatten()
+                    .map(|(f, _)| f)
+                    .collect(),
+            ),
+            Nominal::Enum(e) => super::describe::DescribeBody::Enum(&e.cases),
+        };
+        if let Some(i) = self.description_impl(name, generics, &g, &self_ty, &conformances, body, sp) {
+            out.push(i);
+        }
         if is_error {
             if !display_from_description {
                 out.push(self.display_impl(&g, &self_ty, false, sp));
