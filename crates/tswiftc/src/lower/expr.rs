@@ -7,6 +7,7 @@ use tswift_syntax::ast::*;
 
 use super::item::is_void;
 use super::ty::{TyPos, builtin_type, is_primitive_numeric};
+use super::tyenv::{Recv, has_float_literal, infer_ty, is_arith, is_comparison, is_infer, is_literalish, is_shift};
 use super::{BreakKind, Breakable, FnCtx, Lcx};
 use crate::index::{FuncInfo, mangle};
 use crate::rb::PExpr;
@@ -50,6 +51,17 @@ pub enum TypeRef {
     SelfType,
 }
 
+/// What a call's name is looked up against.
+#[derive(Clone, Debug)]
+pub enum Callee {
+    /// `f(…)`
+    Free,
+    /// `T.f(…)` / `T(…)` (static methods and initializers of `T`)
+    Static(String),
+    /// `x.f(…)`: the receiver's kind and, when known, its type
+    Method(Recv, Option<Type>),
+}
+
 impl<'a> Lcx<'a> {
     pub fn expr(&mut self, e: &Expr) -> PExpr {
         self.expr_with(e, None)
@@ -62,25 +74,41 @@ impl<'a> Lcx<'a> {
 
     fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
         let sp = self.sp(e.span);
+        let norm = expected.map(|t| self.norm_ty(t));
+        let expected = norm.as_ref();
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
-            && promotable(e, self)
+            && (promotable(e, self) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
         {
+            // a literal, constructor, or a value the type environment knows is not optional
             let v = self.expr_with(e, Some(inner));
             return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
         }
         if let Some(Type { kind: TypeKind::Optional(_), .. }) = expected
             && needs_promote(e)
+            && self.type_of(e).is_none()
         {
             // value of unknown optionality flowing into `T?`: let rustc's method resolution decide
             let v = self.expr_with(e, None);
             let w = self.rb.call_global(&["tswift_rt", "Promote", "new"], thin_vec![v], sp);
             return self.rb.method(w, "ts_promote", sp, ThinVec::new(), sp);
         }
-        let expect_enum = expected.and_then(enum_name_of);
         match &e.kind {
-            ExprKind::Int(t) => self.rb.int(t, None, sp),
-            ExprKind::Float(t) => self.rb.float(t, None, sp),
-            ExprKind::Str(parts) => self.string(parts, sp),
+            ExprKind::Int(t) => self.int_lit(t, expected, sp),
+            ExprKind::Float(t) => {
+                let suffix = expected.and_then(|t| self.numeric_of(t)).filter(|s| s.starts_with('f'));
+                self.rb.float(t, suffix, sp)
+            }
+            ExprKind::Str(parts) => {
+                // `let c: Character = "a"`
+                if let Some(t) = expected.filter(|t| self.is_type_named(t, "Character"))
+                    && let Some(text) = self.str_literal_text(e)
+                    && let (Some(ch), None) = { let mut cs = text.chars(); (cs.next(), cs.next()) }
+                {
+                    let _ = t;
+                    return self.rb.char_lit(ch, sp);
+                }
+                self.string(parts, sp)
+            }
             ExprKind::Char(c) => self.rb.char_lit(*c, sp),
             ExprKind::Bool(b) => self.rb.bool_lit(*b, sp),
             ExprKind::Nil => self.rb.expr_global(&["std", "option", "Option", "None"], sp),
@@ -98,9 +126,12 @@ impl<'a> Lcx<'a> {
                 self.rb.expr_ident(&format!("__dollar{n}"), sp)
             }
             ExprKind::Discard => self.rb.expr(r::ExprKind::Underscore, sp),
-            ExprKind::ImplicitMember(name) => self.enum_case_value(None, name, None, expect_enum.as_deref(), sp),
+            ExprKind::ImplicitMember(name) => {
+                let ee = self.expect_enum(expected, &name.name);
+                self.enum_case_value(None, name, None, ee.as_deref(), sp)
+            }
             ExprKind::Member(base, name) => self.member(base, name, sp),
-            ExprKind::Call(callee, args) => self.call(callee, args, expect_enum.as_deref(), sp),
+            ExprKind::Call(callee, args) => self.call(callee, args, expected, sp),
             ExprKind::Subscript(base, args) => self.subscript_get(base, args, sp),
             ExprKind::ForceUnwrap(inner) => {
                 let i = self.expr(inner);
@@ -131,18 +162,40 @@ impl<'a> Lcx<'a> {
                     let v = self.expr(rhs);
                     return self.rb.assign(p, v, sp);
                 }
+                let et = self.type_of(l).unwrap_or_else(infer_ty);
                 let b = self.place(base, true);
                 let bm = self.rb.addr_of(true, b, sp);
-                let idx = self.index_arg(args, sp);
-                let v = self.expr(rhs);
+                let idx = self.index_arg_of(base, args, sp);
+                let v = self.expr_with(rhs, Some(&et));
                 self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp)
             }
             ExprKind::Assign(op, l, rhs) => {
+                // the target's type (when known) is the value's expected type: literal typing,
+                // Optional promotion (`best = 5` into an `Int?`)
+                let lt = self.type_of(l);
                 let lhs = self.place(l, true);
-                let rhs = self.expr(rhs);
+                let rhs_v = match op {
+                    AssignOp::Shl | AssignOp::Shr => self.expr(rhs),
+                    AssignOp::Add if lt.as_ref().is_some_and(|t| self.is_type_named(t, "String")) => {
+                        // `s += t` → `s += &t` (`String: AddAssign<&str>`)
+                        match self.str_literal_text(rhs) {
+                            Some(t) => self.rb.str_lit(&t, self.sp(rhs.span)),
+                            None => {
+                                let v = self.expr(rhs);
+                                let vsp = v.span;
+                                self.rb.addr_of(false, v, vsp)
+                            }
+                        }
+                    }
+                    AssignOp::Assign => self.expr_with(rhs, Some(&lt.unwrap_or_else(infer_ty))),
+                    _ => {
+                        let ctx = lt.filter(|t| !matches!(t.kind, TypeKind::Optional(_))).unwrap_or_else(infer_ty);
+                        self.expr_with(rhs, Some(&ctx))
+                    }
+                };
                 match op {
-                    AssignOp::Assign => self.rb.assign(lhs, rhs, sp),
-                    op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs, sp),
+                    AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
+                    op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
                 }
             }
             ExprKind::Ternary(c, t, f) => {
@@ -156,7 +209,8 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Cast(inner, kind, ty) => match kind {
                 CastKind::As => {
-                    let i = self.expr(inner);
+                    // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
+                    let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
                     let t = self.ty(ty, TyPos::Other);
                     let p = self.rb.paren(i, sp);
                     self.rb.cast(p, t, sp)
@@ -189,6 +243,7 @@ impl<'a> Lcx<'a> {
             ExprKind::Tuple(args) => {
                 let tys = match expected.map(|t| &t.kind) {
                     Some(TypeKind::Tuple(ts)) if ts.len() == args.len() => ts.iter().map(Some).collect(),
+                    Some(TypeKind::Infer) => vec![expected; args.len()],
                     _ => vec![None; args.len()],
                 };
                 let es: ThinVec<_> = args.iter().zip(tys).map(|(a, t)| self.expr_with(&a.value, t)).collect();
@@ -201,7 +256,16 @@ impl<'a> Lcx<'a> {
             ExprKind::Array(elems) => {
                 let et = match expected.map(|t| &t.kind) {
                     Some(TypeKind::Array(t)) => Some(&**t),
+                    Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(&segs[0].generic_args[0]),
+                    Some(TypeKind::Infer) => expected,
                     _ => None,
+                };
+                // without context, an array literal's elements share one type: `[1, x]` with
+                // `x: UInt8` is `[UInt8]`, `[1, 2.5]` is `[Double]`
+                let inferred = if et.is_none() { self.type_of(e) } else { None };
+                let et = match (et, inferred.as_ref().map(|t| &t.kind)) {
+                    (None, Some(TypeKind::Array(t))) => Some(&**t),
+                    (et, _) => et,
                 };
                 if elems.is_empty() {
                     return self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), sp);
@@ -213,6 +277,7 @@ impl<'a> Lcx<'a> {
             ExprKind::Dictionary(pairs) => {
                 let (kt, vt) = match expected.map(|t| &t.kind) {
                     Some(TypeKind::Dictionary(k, v)) => (Some(&**k), Some(&**v)),
+                    Some(TypeKind::Infer) => (expected, expected),
                     _ => (None, None),
                 };
                 if pairs.is_empty() {
@@ -234,11 +299,63 @@ impl<'a> Lcx<'a> {
             ExprKind::If(i) => self.if_expr(i, true, expected, sp),
             ExprKind::Switch(s) => self.switch(s, true, expected, None, sp),
             ExprKind::Range(lo, hi, closed) => {
-                let lo = lo.as_ref().map(|x| self.expr(x));
-                let hi = hi.as_ref().map(|x| self.expr(x));
+                let ends: Vec<&Expr> = lo.iter().chain(hi.iter()).map(|b| &**b).collect();
+                let ctx = self.operand_ctx(&ends, None);
+                let lo = lo.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
+                let hi = hi.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
                 self.rb.range(lo, hi, *closed, sp)
             }
             ExprKind::Error => self.rb.err_expr(sp),
+        }
+    }
+
+    // ───────────────────────────────────────────── literal typing
+
+    /// An integer literal against its expected type:
+    /// - a numeric type → that type's suffix (`Double`/`Float` → a float literal);
+    /// - `Infer` (rustc knows the context, we don't) or a non-numeric type → unsuffixed;
+    /// - no context → `i64` (Swift's `Int`; rustc would fall back to `i32`).
+    fn int_lit(&mut self, text: &str, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let Some(t) = expected else {
+            return self.rb.int(text, Some("i64"), sp);
+        };
+        match self.numeric_of(t) {
+            Some(f @ ("f64" | "f32")) => {
+                let v = parse_int_literal(text).map_or_else(|| text.to_string(), |v| v.to_string());
+                self.rb.float(&format!("{v}.0"), Some(f), sp)
+            }
+            Some(i) => self.rb.int(text, Some(i), sp),
+            None => self.rb.int(text, None, sp),
+        }
+    }
+
+    /// The expected type shared by sibling operands (binary operators, range bounds, `min`/`max`
+    /// arguments): the first non-literal operand whose type is known, else `outer` when it
+    /// is numeric. A literal-only group is `Int` (`Double` with a float literal in it, so
+    /// `2.5 * 2` works). If some operand's type is unknown to us, `Infer`: rustc unifies the
+    /// literal with it.
+    pub fn operand_ctx(&self, ops: &[&Expr], outer: Option<&Type>) -> Option<Type> {
+        if let Some(t) = ops.iter().filter(|e| !is_literalish(e)).find_map(|e| self.type_of(e)) {
+            return Some(t);
+        }
+        if let Some(t) = outer.filter(|t| is_infer(Some(t)) || self.numeric_of(t).is_some()) {
+            return Some(t.clone());
+        }
+        if ops.iter().all(|e| is_literalish(e)) {
+            return ops.iter().any(|e| has_float_literal(e)).then(|| crate::index::named_type("Double"));
+        }
+        Some(infer_ty())
+    }
+
+    /// The enum a `.case` is resolved against, from the expected type. `.none`/`.some` against
+    /// an Optional are always `Optional`'s, even when a crate enum has a case of that name.
+    pub fn expect_enum(&self, expected: Option<&Type>, case: &str) -> Option<String> {
+        let t = self.norm_ty(expected?);
+        match &t.kind {
+            TypeKind::Optional(_) if matches!(case, "none" | "some") => Some("Optional".into()),
+            TypeKind::Optional(inner) => self.expect_enum(Some(inner), case),
+            TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
+            _ => None,
         }
     }
 
@@ -377,13 +494,28 @@ impl<'a> Lcx<'a> {
         {
             return self.rb.expr_ident(&format!("__self_{}", name.name), sp);
         }
+        let is_field = self.is_field_access(base, &name.name);
         let b = self.index_value(base);
-        if name.name.chars().all(|c| c.is_ascii_digit()) || self.ix.is_stored_field(&name.name) {
+        if is_field {
             self.rb.field(b, &name.name, nsp, sp)
         } else {
             // computed property / zero-argument accessor
             let mname = rename_method(&name.name);
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
+        }
+    }
+
+    /// `x.name` (no call): a stored-field access, or a computed property / zero-argument
+    /// accessor call? Decided by the receiver's type when the type environment knows it;
+    /// otherwise by the crate-wide field-name table.
+    fn is_field_access(&self, base: &Expr, name: &str) -> bool {
+        if name.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+        match self.type_of(base).map(|t| self.recv_of(&t)) {
+            Some(Recv::Crate(n)) => self.ix.structs.get(&n).is_some_and(|s| s.fields.iter().any(|(f, _)| f == name)),
+            Some(Recv::Builtin(_)) => false,
+            _ => self.ix.is_stored_field(name) && !self.builtin_looking(base),
         }
     }
 
@@ -395,8 +527,8 @@ impl<'a> Lcx<'a> {
                 if let Some(d) = default_arg(args) {
                     return self.subscript_default_place(base, &args[0].value, d, sp);
                 }
+                let idx = self.index_arg_of(base, args, sp);
                 let b = self.place(base, mutable);
-                let idx = self.index_arg(args, sp);
                 let rb = self.rb.addr_of(mutable, b, sp);
                 let f = if mutable { "ts_at_mut" } else { "ts_at" };
                 let call = self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, idx], sp);
@@ -410,7 +542,7 @@ impl<'a> Lcx<'a> {
                 {
                     return self.rb.expr_ident(&format!("__self_{}", name.name), sp);
                 }
-                if name.name.chars().all(|c| c.is_ascii_digit()) || self.ix.is_stored_field(&name.name) {
+                if self.is_field_access(base, &name.name) {
                     let b = self.place(base, mutable);
                     self.rb.field(b, &name.name, self.sp(name.span), sp)
                 } else {
@@ -425,43 +557,51 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn index_arg(&mut self, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+    /// The index of `base[i]`: an Array index is `Int`; a Dictionary key has the key type.
+    fn index_arg_of(&mut self, base: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
         if args.len() != 1 || args[0].label.is_some() {
             let s = args.first().map_or(self.tsp(sp), |a| a.span);
             self.err(s, "subscripts take exactly one unlabeled index (or `key, default: value`)");
             return self.rb.err_expr(sp);
         }
-        self.index_value(&args[0].value)
+        let kt = self.key_type(base);
+        self.expr_with(&args[0].value, kt.as_ref())
     }
 
-    /// Integer literal indexes are `Int` (i64), never Rust's i32 fallback.
-    fn index_value(&mut self, e: &Expr) -> PExpr {
-        match &e.kind {
-            ExprKind::Int(t) => self.rb.int(t, Some("i64"), self.sp(e.span)),
-            _ => self.expr(e),
+    fn key_type(&self, base: &Expr) -> Option<Type> {
+        match self.type_of(base).map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Dictionary(k, _)) => Some(*k),
+            _ => None,
         }
+    }
+
+    /// A value with no context: integer literals are `Int` (i64).
+    fn index_value(&mut self, e: &Expr) -> PExpr {
+        self.expr(e)
     }
 
     /// rvalue `a[i]` → `::tswift_rt::SubscriptGet::ts_get(&a, i)` (a copy, like Swift)
     fn subscript_get(&mut self, base: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
         if let Some(d) = default_arg(args) {
+            let kt = self.key_type(base);
             let b = self.place(base, false);
             let br = self.rb.addr_of(false, b, sp);
-            let k = self.expr(&args[0].value);
+            let k = self.expr_with(&args[0].value, kt.as_ref());
             let dv = self.expr(d);
             return self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_get_default"], thin_vec![br, k, dv], sp);
         }
+        let idx = self.index_arg_of(base, args, sp);
         let b = self.place(base, false);
         let br = self.rb.addr_of(false, b, sp);
-        let idx = self.index_arg(args, sp);
         self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, idx], sp)
     }
 
     /// `d[k, default: v]` as a place → `(*::tswift_rt::SubscriptDefault::ts_at_default(&mut d, k, v))`
     fn subscript_default_place(&mut self, base: &Expr, key: &Expr, default: &Expr, sp: rustc_span::Span) -> PExpr {
+        let kt = self.key_type(base);
         let b = self.place(base, true);
         let bm = self.rb.addr_of(true, b, sp);
-        let k = self.expr(key);
+        let k = self.expr_with(key, kt.as_ref());
         let dv = self.expr(default);
         let c = self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_at_default"], thin_vec![bm, k, dv], sp);
         let d = self.rb.deref(c, sp);
@@ -487,37 +627,67 @@ impl<'a> Lcx<'a> {
         }
         match op {
             BinOp::NilCoalesce => {
+                let inner = expected.filter(|t| !is_infer(Some(t))).cloned().or_else(|| match self.type_of(l).map(|t| t.kind) {
+                    Some(TypeKind::Optional(i)) => Some(*i),
+                    _ => None,
+                });
                 let a = self.expr(l);
-                let inner = expected.cloned();
                 let b = self.expr_with(r_, inner.as_ref());
                 let bsp = b.span;
                 let clo = self.rb.closure(ThinVec::new(), None, b, false, bsp);
                 self.rb.method(a, "unwrap_or_else", op_sp, thin_vec![clo], sp)
             }
             BinOp::RangeHalfOpen | BinOp::RangeClosed => {
-                let a = self.expr(l);
-                let b = self.expr(r_);
+                let ctx = self.operand_ctx(&[l, r_], None);
+                let a = self.expr_with(l, ctx.as_ref());
+                let b = self.expr_with(r_, ctx.as_ref());
                 self.rb.range(Some(a), Some(b), op == BinOp::RangeClosed, sp)
             }
-            _ => {
-                let a = self.expr_with(l, None);
-                // `s + "lit"`: keep the literal as `&str` so `String + &str` works
-                let b = match (&op, &r_.kind) {
-                    (BinOp::Add, ExprKind::Str(_)) if self.str_literal_text(r_).is_some() => {
-                        let t = self.str_literal_text(r_).unwrap_or_default();
-                        self.rb.str_lit(&t, self.sp(r_.span))
-                    }
-                    (BinOp::Add, _) if matches!(l.kind, ExprKind::Str(_)) => {
-                        // `"lit" + s` → `String::from("lit") + &s`
+            BinOp::Add if self.is_string_operand(l) || self.is_string_operand(r_) => {
+                // String concatenation: `String + &str`. Like Swift's, it does not consume its
+                // operands: a left operand that names a value is copied first.
+                let a = if is_place_like(l) {
+                    let p = self.place(l, false);
+                    let psp = p.span;
+                    self.rb.method(p, "clone", psp, ThinVec::new(), psp)
+                } else {
+                    self.expr(l)
+                };
+                let b = match self.str_literal_text(r_) {
+                    Some(t) => self.rb.str_lit(&t, self.sp(r_.span)),
+                    None => {
                         let v = self.expr(r_);
                         let vsp = v.span;
                         self.rb.addr_of(false, v, vsp)
                     }
-                    _ => self.expr_with(r_, None),
                 };
                 self.rb.binary(bin_op(op), op_sp, a, b, sp)
             }
+            _ => {
+                // operands share one numeric type (Swift has no mixed arithmetic); a shift's
+                // amount is independent of the shifted value
+                let (lc, rc) = if is_shift(op) {
+                    let lc = self.operand_ctx(&[l], expected);
+                    (lc, if is_literalish(r_) { None } else { Some(infer_ty()) })
+                } else if is_arith(op) {
+                    let c = self.operand_ctx(&[l, r_], expected);
+                    (c.clone(), c)
+                } else if is_comparison(op) {
+                    let c = self.operand_ctx(&[l, r_], None);
+                    (c.clone(), c)
+                } else {
+                    (None, None)
+                };
+                let a = self.expr_with(l, lc.as_ref());
+                let b = self.expr_with(r_, rc.as_ref());
+                self.rb.binary(bin_op(op), op_sp, a, b, sp)
+            }
         }
+    }
+
+    /// A `String` operand of `+`: a string literal, or a value the type environment knows is a `String`.
+    fn is_string_operand(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Str(_)) || self.type_of(e).is_some_and(|t| self.is_type_named(&t, "String"))
     }
 
     // ───────────────────────────────────────────── strings & print
@@ -625,7 +795,7 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── calls
 
-    fn call(&mut self, callee: &Expr, args: &[Arg], expect_enum: Option<&str>, sp: rustc_span::Span) -> PExpr {
+    fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         match &callee.kind {
             ExprKind::Ident(id, gargs) if id.name == "print" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("print") => {
                 self.print(args, sp)
@@ -636,23 +806,28 @@ impl<'a> Lcx<'a> {
                 {
                     let base = self.implicit_base(k, id.span);
                     let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
-                    return self.call(&callee2, args, expect_enum, sp);
+                    return self.call(&callee2, args, expected, sp);
                 }
                 if let Some(t) = self.type_ref_of_ident(id, gargs) {
                     return self.construct(&t, args, callee.span, sp);
                 }
-                if self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name)) {
+                if self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name) || f.locals.contains(&id.name)) {
+                    // a function-typed local or parameter
+                    let ptys = match self.var_type(&id.name).map(|t| t.kind) {
+                        Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
+                        _ => vec![Some(infer_ty()); args.len()],
+                    };
                     let f = self.expr(callee);
-                    let a = self.plain_args(args);
+                    let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
                     return self.rb.call(f, a, sp);
                 }
-                let (name, lowered) = self.resolve_args(&id.name, args, false, None);
+                let (name, lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
                 let name = if self.ix.funcs.contains_key(&name) {
                     name
                 } else {
                     FREE_ARITY_RENAMES.iter().find(|(n, a, _)| *n == name && *a == args.len()).map_or(name, |(_, _, r)| r.to_string())
                 };
-                let throws = self.ix.throws(&name, false) && self.in_known_try();
+                let throws = info.is_some_and(|f| f.throws) && self.in_known_try();
                 let targs: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
                 let seg = self.rb.segment(&name, self.sp(id.span), Some(targs));
                 let f = self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], self.sp(id.span)));
@@ -660,7 +835,10 @@ impl<'a> Lcx<'a> {
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
             ExprKind::SelfType => self.construct(&TypeRef::SelfType, args, callee.span, sp),
-            ExprKind::ImplicitMember(name) => self.enum_case_value(None, name, Some(args), expect_enum, sp),
+            ExprKind::ImplicitMember(name) => {
+                let ee = self.expect_enum(expected, &name.name);
+                self.enum_case_value(None, name, Some(args), ee.as_deref(), sp)
+            }
             ExprKind::Member(base, name) => {
                 if let Some(t) = self.type_ref_of(base) {
                     let tname = self.type_ref_name(&t);
@@ -672,8 +850,8 @@ impl<'a> Lcx<'a> {
                         return self.construct(&t, args, callee.span, sp);
                     }
                     // static method
-                    let (mname, lowered) = self.resolve_args(&name.name, args, true, Some(&tname));
-                    let throws = self.ix.throws(&mname, true) && self.in_known_try();
+                    let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname));
+                    let throws = info.is_some_and(|f| f.throws) && self.in_known_try();
                     let mname = rename_method(&mname).to_string();
                     let mut p = self.type_ref_path(&t, self.sp(base.span));
                     p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, self.sp(name.span))));
@@ -681,24 +859,30 @@ impl<'a> Lcx<'a> {
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
                     return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
-                // instance method
-                let recv = self.index_value(base);
-                let (mname, lowered) = self.resolve_args(&name.name, args, true, None);
-                let throws = self.ix.throws(&mname, true) && self.in_known_try();
-                let mname = if self.ix.methods.contains_key(&mname) {
-                    rename_method(&mname).to_string()
-                } else {
-                    match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
-                        Some((_, _, r)) => r.to_string(),
-                        None => rename_method(&mname).to_string(),
-                    }
+                // instance method: resolved against the receiver's type when it is known
+                let recv_ty = self.type_of(base);
+                let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
+                let r = self.index_value(base);
+                let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty));
+                let throws = match (&info, &recv) {
+                    (Some(f), _) => f.throws,
+                    (None, Recv::Unknown) => self.ix.throws(&mname, true),
+                    (None, _) => false,
+                } && self.in_known_try();
+                let mname = match &info {
+                    Some(f) => rename_method(&f.mangled).to_string(),
+                    None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
+                        // a crate method of the same name only shadows the runtime's for unknown receivers
+                        Some((_, _, r)) if recv != Recv::Unknown || !self.ix.methods.contains_key(&mname) => r.to_string(),
+                        _ => rename_method(&mname).to_string(),
+                    },
                 };
-                let c = self.rb.method(recv, &mname, self.sp(name.span), lowered, sp);
+                let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
             _ => {
                 let f = self.expr(callee);
-                let a = self.plain_args(args);
+                let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
                 self.rb.call(f, a, sp)
             }
         }
@@ -709,17 +893,26 @@ impl<'a> Lcx<'a> {
     }
 
     /// Resolve a call against the index: label matching, trailing closures, default
-    /// arguments, parameter conventions. Returns the mangled name and lowered args.
-    fn resolve_args(&mut self, base: &str, args: &[Arg], method: bool, owner: Option<&str>) -> (String, ThinVec<PExpr>) {
+    /// arguments, parameter conventions. Returns the mangled name, the lowered args and the
+    /// declaration it resolved to (`None`: not a crate function; a runtime or foreign one).
+    ///
+    /// Methods are looked up on the receiver's type when it is known (its own methods and
+    /// those of protocols it conforms to). A builtin receiver only sees crate extensions of
+    /// that builtin. An unknown receiver (generic, protocol-typed, not in the environment)
+    /// sees every crate method with that name, as before.
+    fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
         let call_labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
-        let mut cands: Vec<FuncInfo> = if method {
-            self.ix
-                .methods_by_base
-                .get(base)
-                .map(|v| v.iter().filter(|(o, _)| owner.is_none_or(|ow| o == ow || ow == "Self")).map(|(_, f)| f.clone()).collect())
-                .unwrap_or_default()
-        } else {
-            self.ix.candidates(base, false).into_iter().cloned().collect()
+        let all = |this: &Self| -> Vec<FuncInfo> { this.ix.methods_by_base.get(base).map(|v| v.iter().map(|(_, f)| f.clone()).collect()).unwrap_or_default() };
+        let mut cands: Vec<FuncInfo> = match &callee {
+            Callee::Free => self.ix.candidates(base, false).into_iter().cloned().collect(),
+            Callee::Static(owner) if owner == "Self" => all(self),
+            Callee::Static(owner) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
+            Callee::Method(Recv::Crate(owner), _) => {
+                let own: Vec<FuncInfo> = self.ix.methods_on(owner, base).into_iter().cloned().collect();
+                if own.is_empty() { all(self) } else { own }
+            }
+            Callee::Method(Recv::Builtin(owner), _) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
+            Callee::Method(Recv::Unknown, _) => all(self),
         };
         // exact label match first
         cands.sort_by_key(|f| f.labels != call_labels);
@@ -736,11 +929,53 @@ impl<'a> Lcx<'a> {
                     };
                     out.push(v);
                 }
-                return (f.mangled.clone(), out);
+                return (f.mangled.clone(), out, Some(f.clone()));
             }
         }
         let name = mangle(base, &call_labels);
-        (name, self.plain_args(args))
+        let lowered = self.foreign_args(base, args, &callee);
+        (name, lowered, None)
+    }
+
+    /// Arguments of a call that is not a crate function (runtime, std or foreign crate).
+    /// Integer literals take the element type where the runtime method is generic over it
+    /// (`append`, `contains`, `reduce`'s initial value …); free generic helpers (`max(1, 2)`)
+    /// default to `Int`; anything else is left for rustc to infer from the callee's signature.
+    fn foreign_args(&mut self, base: &str, args: &[Arg], callee: &Callee) -> ThinVec<PExpr> {
+        let elem = match callee {
+            Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
+                TypeKind::Array(e) => Some(*e),
+                _ => None,
+            },
+            _ => None,
+        };
+        let element_arg = |i: usize| match base {
+            "append" | "contains" | "reduce" => i == 0,
+            "insert" | "firstIndex" | "lastIndex" => i == 0 && args.len() <= 2,
+            _ => false,
+        };
+        let free_ctx = match callee {
+            Callee::Free if matches!(base, "sqrt" | "pow" | "floor" | "ceil") => Some(crate::index::named_type("Double")),
+            Callee::Free => {
+                let vals: Vec<&Expr> = args.iter().map(|a| &a.value).filter(|v| !matches!(v.kind, ExprKind::Closure(_))).collect();
+                self.operand_ctx(&vals, None)
+            }
+            _ => None,
+        };
+        let mut out = ThinVec::new();
+        for (i, a) in args.iter().enumerate() {
+            let ctx = match callee {
+                Callee::Free => free_ctx.clone(),
+                Callee::Method(recv, _) if element_arg(i) && a.label.as_ref().is_none_or(|l| l.name == "of") => match (&elem, recv) {
+                    (Some(e), _) => Some(e.clone()),
+                    (None, Recv::Unknown) if base != "reduce" => Some(infer_ty()),
+                    (None, _) => None,
+                },
+                _ => Some(infer_ty()),
+            };
+            out.push(self.expr_with(&a.value, ctx.as_ref()));
+        }
+        out
     }
 
     fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
@@ -816,7 +1051,7 @@ impl<'a> Lcx<'a> {
             if info.inits.is_empty() {
                 return self.memberwise(t, &tname, &info, args, csp, sp);
             }
-            let (mname, lowered) = self.resolve_args("init", args, true, Some(&tname));
+            let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(tname.clone()));
             if !info.inits.contains(&mname) {
                 let labels: Vec<String> = args.iter().map(|a| a.label.as_ref().map_or("_".into(), |l| l.name.clone())).collect();
                 self.err_with_note(
@@ -825,7 +1060,7 @@ impl<'a> Lcx<'a> {
                     format!("available: {}", info.inits.join(", ")),
                 );
             }
-            let throws = self.ix.throws(&mname, true) && self.in_known_try();
+            let throws = finfo.is_some_and(|f| f.throws) && self.in_known_try();
             let mut p = self.type_ref_path(t, csp);
             p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
             let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
@@ -839,13 +1074,13 @@ impl<'a> Lcx<'a> {
                 self.rb.call(self.rb.expr_path(p), ThinVec::new(), sp)
             }
             [a] if a.label.is_none() => {
-                let v = self.expr(&a.value);
+                let v = self.expr_with(&a.value, Some(&infer_ty()));
                 let mut p = self.type_ref_path(t, csp);
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident("from", csp)));
                 self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
             }
             _ => {
-                let (mname, lowered) = self.resolve_args("init", args, true, Some(&tname));
+                let (mname, lowered, _) = self.resolve_args("init", args, Callee::Static(tname.clone()));
                 let mut p = self.type_ref_path(t, csp);
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
                 self.rb.call(self.rb.expr_path(p), lowered, sp)
@@ -932,7 +1167,8 @@ impl<'a> Lcx<'a> {
                                 let want = l.as_deref().map_or("no label".to_string(), |l| format!("label `{l}:`"));
                                 self.err(a.span, format!("expected {want} for this associated value of `.{}`", case.name));
                             }
-                            let mut v = self.expr(&a.value);
+                            let pt = info.payload_types.get(vals.len()).cloned().flatten();
+                            let mut v = self.expr_expect(&a.value, pt.as_ref());
                             if info.indirect {
                                 let vsp = v.span;
                                 v = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], vsp);
@@ -1023,11 +1259,29 @@ impl<'a> Lcx<'a> {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
             _ => None,
         });
-        let (parent_locals, parent_static) = self.fns.last().map(|f| (f.locals.clone(), f.is_static)).unwrap_or_default();
+        let (parent_locals, parent_static, mut vars) = self.fns.last().map(|f| (f.locals.clone(), f.is_static, f.vars.clone())).unwrap_or_default();
         let mut locals = parent_locals;
-        for p in c.params.iter().flatten() {
-            if let Some(n) = &p.name {
-                locals.insert(n.name.clone());
+        // parameter types: written on the closure, or from the expected function type
+        let expected_params: Vec<Type> = match expected.map(|t| &t.kind) {
+            Some(TypeKind::Function { params, .. }) => params.clone(),
+            _ => vec![],
+        };
+        match &c.params {
+            Some(ps) => {
+                for (i, p) in ps.iter().enumerate() {
+                    if let Some(n) = &p.name {
+                        locals.insert(n.name.clone());
+                        match p.ty.as_ref().or(expected_params.get(i).filter(|_| expected_params.len() == ps.len())) {
+                            Some(t) => vars.insert(n.name.clone(), self.norm_ty(t)),
+                            None => vars.remove(&n.name),
+                        };
+                    }
+                }
+            }
+            None => {
+                for (i, t) in expected_params.iter().enumerate() {
+                    vars.insert(format!("__dollar{i}"), self.norm_ty(t));
+                }
             }
         }
         self.fns.push(FnCtx {
@@ -1035,6 +1289,7 @@ impl<'a> Lcx<'a> {
             ret: ret_swift.clone(),
             deref_names: parent_deref,
             locals,
+            vars,
             is_static: parent_static,
             ..Default::default()
         });
@@ -1097,6 +1352,7 @@ impl<'a> Lcx<'a> {
                 Condition::Expr(e) => self.expr(e),
                 Condition::OptionalBinding { is_let, pattern, ty, init, span } => {
                     let csp = self.sp(*span);
+                    let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
                     let init = match init {
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
@@ -1107,16 +1363,17 @@ impl<'a> Lcx<'a> {
                             }
                         },
                     };
-                    let _ = ty;
                     let inner = self.pat_irrefutable(pattern, !*is_let);
                     self.unshadow(pattern);
+                    self.bind_pattern(pattern, bound_ty.as_ref());
                     let p = self.rb.pat_some(inner, csp);
                     self.rb.let_expr(p, init, csp)
                 }
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
+                    let st = self.type_of(init);
                     let init = self.expr(init);
-                    let p = self.pat_refutable(pattern, None, None);
+                    let p = self.pat_refutable(pattern, None, st.as_ref());
                     self.rb.let_expr(p, init, csp)
                 }
             };
@@ -1126,6 +1383,24 @@ impl<'a> Lcx<'a> {
             });
         }
         acc.unwrap_or_else(|| self.rb.bool_lit(true, sp))
+    }
+
+    /// Type bound by `if let x = e` / `guard let x: T = e`: `T`, or the payload of `e: T?`.
+    pub fn optional_binding_type(&self, pattern: &Pattern, ty: Option<&Type>, init: Option<&Expr>) -> Option<Type> {
+        if let Some(t) = ty {
+            return Some(t.clone());
+        }
+        let t = match init {
+            Some(e) => self.type_of(e)?,
+            None => match &pattern.kind {
+                PatternKind::Ident(id) => self.var_type(&id.name)?,
+                _ => return None,
+            },
+        };
+        match self.norm_ty(&t).kind {
+            TypeKind::Optional(i) => Some(*i),
+            _ => None,
+        }
     }
 
     /// `let x = ::tswift_rt::Unref::new(x).ts_unref();` for each binding: Swift pattern
@@ -1167,8 +1442,10 @@ impl<'a> Lcx<'a> {
 
     pub fn if_expr(&mut self, i: &IfExpr, as_value: bool, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let label = self.pending_label.take();
+        let scope = self.scope_save();
         let cond = self.conditions(&i.conds, sp);
         let mut then = self.branch_block(&i.then_block, as_value, expected);
+        self.scope_restore(scope);
         let mut pre: ThinVec<r::Stmt> = ThinVec::new();
         for c in &i.conds {
             match c {
@@ -1204,6 +1481,7 @@ impl<'a> Lcx<'a> {
     /// A branch body; as a value, a single expression statement is the result.
     pub fn branch_block(&mut self, b: &Block, as_value: bool, expected: Option<&Type>) -> Box<r::Block> {
         let sp = self.sp(b.span);
+        let scope = self.scope_save();
         let mut stmts = ThinVec::new();
         if as_value
             && b.stmts.len() == 1
@@ -1216,6 +1494,7 @@ impl<'a> Lcx<'a> {
                 self.stmt_into(s, &mut stmts);
             }
         }
+        self.scope_restore(scope);
         self.rb.block(stmts, sp)
     }
 
@@ -1228,12 +1507,14 @@ impl<'a> Lcx<'a> {
     pub fn switch(&mut self, s: &SwitchExpr, as_value: bool, expected: Option<&Type>, label: Option<String>, sp: rustc_span::Span) -> PExpr {
         let label = label.or_else(|| self.pending_label.take());
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
+        let subject_ty = self.type_of(&s.subject);
+        let subject_ty = subject_ty.as_ref();
         let subject = self.expr(&s.subject);
         self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rust_label.clone(), kind: BreakKind::Switch });
         let mut arms = ThinVec::new();
         for c in &s.cases {
             let csp = self.sp(c.span);
-            let body = |this: &mut Self, rebind: &Pattern| -> PExpr {
+            let body = |this: &mut Self, rebind: &Pattern, scope: std::collections::HashMap<String, Type>| -> PExpr {
                 let mut stmts: ThinVec<r::Stmt> = this.rebind_stmts(rebind, false).into_iter().collect();
                 let only_break = c.body.len() == 1 && matches!(c.body[0].kind, StmtKind::Break(None));
                 if as_value
@@ -1247,27 +1528,30 @@ impl<'a> Lcx<'a> {
                         this.stmt_into(st, &mut stmts);
                     }
                 }
+                this.scope_restore(scope);
                 let b = this.rb.block(stmts, csp);
                 this.rb.block_expr(b, None)
             };
             let wild = Pattern { kind: PatternKind::Wildcard, span: c.span };
+            let scope = self.scope_save();
             if c.items.is_empty() {
-                let b = body(self, &wild);
+                let b = body(self, &wild, scope);
                 arms.push(self.rb.arm(self.rb.pat_wild(csp), None, b, csp));
                 continue;
             }
             let any_where = c.items.iter().any(|i| i.where_clause.is_some());
             if !any_where || c.items.len() == 1 {
-                let pats: ThinVec<r::Pat> = c.items.iter().map(|i| *self.pat_refutable(&i.pattern, None, None)).collect();
+                let pats: ThinVec<r::Pat> = c.items.iter().map(|i| *self.pat_refutable(&i.pattern, None, subject_ty)).collect();
                 let pat = if pats.len() == 1 { Box::new(pats.into_iter().next().expect("one")) } else { self.rb.pat(r::PatKind::Or(pats), csp) };
                 let guard = c.items[0].where_clause.as_ref().map(|w| self.guard_expr(&c.items[0].pattern, w));
-                let b = body(self, &c.items[0].pattern);
+                let b = body(self, &c.items[0].pattern, scope);
                 arms.push(self.rb.arm(pat, guard, b, csp));
             } else {
                 for it in &c.items {
-                    let pat = self.pat_refutable(&it.pattern, None, None);
+                    let scope = self.scope_save();
+                    let pat = self.pat_refutable(&it.pattern, None, subject_ty);
                     let guard = it.where_clause.as_ref().map(|w| self.guard_expr(&it.pattern, w));
-                    let b = body(self, &it.pattern);
+                    let b = body(self, &it.pattern, scope);
                     arms.push(self.rb.arm(pat, guard, b, csp));
                 }
             }
@@ -1314,7 +1598,7 @@ pub fn bound_names(p: &Pattern) -> Vec<String> {
 
 /// Map call arguments to parameters. Returns for each parameter the argument index, or
 /// `None` when the parameter's default is used.
-fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> {
+pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> {
     let mut out = vec![];
     let mut ai = 0;
     for p in params {
@@ -1338,8 +1622,16 @@ fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> {
 /// Does `e` (outside closures) call a function the index knows throws?
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
     let here = match &e.kind {
-        ExprKind::Call(callee, _) => match &callee.kind {
+        ExprKind::Call(callee, args) => match &callee.kind {
             ExprKind::Ident(id, _) => cx.ix.candidates(&id.name, false).iter().any(|f| f.throws),
+            // by the receiver's type when known
+            ExprKind::Member(b, n) if cx.type_ref_of(b).is_none() => match cx.type_of(b).map(|t| cx.recv_of(&t)) {
+                Some(Recv::Crate(o) | Recv::Builtin(o)) => match cx.method_on(&o, &n.name, args) {
+                    Some(f) => f.throws,
+                    None => false,
+                },
+                _ => cx.ix.candidates(&n.name, true).iter().any(|f| f.throws),
+            },
             ExprKind::Member(_, n) => cx.ix.candidates(&n.name, true).iter().any(|f| f.throws),
             _ => false,
         },
@@ -1384,6 +1676,52 @@ fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// An expression naming existing storage (a variable, property or element), as opposed
+/// to a temporary value.
+fn is_place_like(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(..) | ExprKind::SelfValue | ExprKind::Subscript(..) => true,
+        ExprKind::Member(b, _) => is_place_like(b),
+        ExprKind::Paren(i) => is_place_like(i),
+        _ => false,
+    }
+}
+
+impl Lcx<'_> {
+    /// A receiver of unknown type that is still certainly a builtin value: a literal
+    /// (`[1, 2].count`, `"ab".count`), or what a runtime method returned for a builtin
+    /// receiver (`xs.dropFirst(1).count`).
+    fn builtin_looking(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Array(_) | ExprKind::Dictionary(_) | ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Paren(i) => self.builtin_looking(i),
+            ExprKind::Call(callee, args) => match &callee.kind {
+                ExprKind::Member(b, n) if self.type_ref_of(b).is_none() => {
+                    let recv = match self.type_of(b) {
+                        Some(t) => self.recv_of(&t),
+                        None if self.builtin_looking(b) => Recv::Builtin(String::new()),
+                        None => Recv::Unknown,
+                    };
+                    matches!(&recv, Recv::Builtin(o) if self.method_on(o, &n.name, args).is_none())
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Value of a Swift integer literal (`0x1F`, `0b101`, `0o17`, `42`).
+fn parse_int_literal(text: &str) -> Option<u128> {
+    let (radix, digits) = match text.get(..2) {
+        Some("0x") => (16, &text[2..]),
+        Some("0b") => (2, &text[2..]),
+        Some("0o") => (8, &text[2..]),
+        _ => (10, text),
+    };
+    u128::from_str_radix(digits, radix).ok()
+}
+
 /// Expressions whose optionality is unknown syntactically (variables, calls, members…).
 fn needs_promote(e: &Expr) -> bool {
     match &e.kind {
@@ -1414,14 +1752,6 @@ fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
     match &t.kind {
         TypeKind::Path(segs) => segs.len() == 1 && cx.is_generic_name(&segs[0].name.name),
         _ => false,
-    }
-}
-
-fn enum_name_of(t: &Type) -> Option<String> {
-    match &t.kind {
-        TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
-        TypeKind::Optional(i) => enum_name_of(i),
-        _ => None,
     }
 }
 

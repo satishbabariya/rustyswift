@@ -10,10 +10,12 @@ use super::{BreakKind, Breakable, Lcx};
 
 impl<'a> Lcx<'a> {
     pub fn block(&mut self, b: &Block) -> Box<r::Block> {
+        let scope = self.scope_save();
         let mut stmts = ThinVec::new();
         for s in &b.stmts {
             self.stmt_into(s, &mut stmts);
         }
+        self.scope_restore(scope);
         self.rb.block(stmts, self.sp(b.span))
     }
 
@@ -79,9 +81,12 @@ impl<'a> Lcx<'a> {
             StmtKind::For { label, pattern, seq, where_clause, body } => {
                 let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
                 let rl = self.loop_label(label.as_deref());
+                let elem = self.elem_type(seq);
                 let iter = self.expr(seq);
+                let scope = self.scope_save();
                 let pat = self.pat_irrefutable(pattern, false);
                 self.unshadow(pattern);
+                self.bind_pattern(pattern, elem.as_ref());
                 self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
                 let mut stmts: ThinVec<r::Stmt> = self.rebind_stmts(pattern, false).into_iter().collect();
                 if let Some(w) = where_clause {
@@ -96,6 +101,7 @@ impl<'a> Lcx<'a> {
                     self.stmt_into(st, &mut stmts);
                 }
                 self.fcx().breakables.pop();
+                self.scope_restore(scope);
                 let b = self.rb.block(stmts, self.sp(body.span));
                 let f = self.rb.for_(pat, iter, b, Some(&rl), sp);
                 out.push(self.rb.semi(f));
@@ -146,20 +152,17 @@ impl<'a> Lcx<'a> {
                     self.err(item.span, "local computed variables are not supported; use a function");
                     return;
                 }
-                let pat = self.pat_irrefutable(&v.pattern, !v.is_let);
                 let annot = v.ty.as_ref().or(match &v.pattern.kind {
                     PatternKind::Typed(_, t) => Some(t),
                     _ => None,
                 });
                 let ty = annot.map(|t| self.ty(t, TyPos::Other));
-                let init = v.init.as_ref().map(|e| {
-                    if annot.is_none() && is_int_literal(e) {
-                        self.int_literal_i64(e)
-                    } else {
-                        self.expr_expect(e, annot)
-                    }
-                });
+                // the initializer is lowered before the new name is in scope (`let x = x + 1`)
+                let var_ty = annot.cloned().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)));
+                let init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
+                let pat = self.pat_irrefutable(&v.pattern, !v.is_let);
                 self.unshadow(&v.pattern);
+                self.bind_pattern(&v.pattern, var_ty.as_ref());
                 if let (PatternKind::Ident(n), Some(Expr { kind: ExprKind::Tuple(args), .. })) = (&v.pattern.kind, v.init.as_ref()) {
                     let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
                     let f = self.fcx();
@@ -179,19 +182,6 @@ impl<'a> Lcx<'a> {
                     out.push(self.rb.item_stmt(it));
                 }
             }
-        }
-    }
-
-    /// `5` / `-5` → `5i64` (Swift `Int`; Rust would fall back to `i32`)
-    fn int_literal_i64(&mut self, e: &Expr) -> Box<r::Expr> {
-        let sp = self.sp(e.span);
-        match &e.kind {
-            ExprKind::Int(t) => self.rb.int(t, Some("i64"), sp),
-            ExprKind::Unary(UnOp::Neg, i) => {
-                let v = self.int_literal_i64(i);
-                self.rb.unary(r::UnOp::Neg, v, sp)
-            }
-            _ => self.expr(e),
         }
     }
 
@@ -291,6 +281,7 @@ impl<'a> Lcx<'a> {
                 }
                 Condition::OptionalBinding { is_let, pattern, ty, init, span } => {
                     let csp = self.sp(*span);
+                    let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
                     let init = match init {
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
@@ -301,18 +292,19 @@ impl<'a> Lcx<'a> {
                             }
                         },
                     };
-                    let _ = ty;
                     let inner = self.pat_irrefutable(pattern, !*is_let);
                     let p = self.rb.pat_some(inner, csp);
                     let els = self.block(else_block);
                     self.unshadow(pattern);
+                    self.bind_pattern(pattern, bound_ty.as_ref());
                     out.push(self.rb.local(p, None, Some(init), Some(els), csp));
                     out.extend(self.rebind_stmts(pattern, !*is_let));
                 }
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
+                    let st = self.type_of(init);
                     let init = self.expr(init);
-                    let p = self.pat_refutable(pattern, None, None);
+                    let p = self.pat_refutable(pattern, None, st.as_ref());
                     let els = self.block(else_block);
                     out.push(self.rb.local(p, None, Some(init), Some(els), csp));
                     out.extend(self.rebind_stmts(pattern, false));
@@ -423,10 +415,4 @@ fn is_catch_all(p: &Pattern) -> bool {
     }
 }
 
-fn is_int_literal(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Int(_) => true,
-        ExprKind::Unary(UnOp::Neg, i) => is_int_literal(i),
-        _ => false,
-    }
-}
+

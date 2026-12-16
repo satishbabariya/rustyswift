@@ -128,12 +128,14 @@ impl<'a> Lcx<'a> {
         let deref_names = self.lower_params(&f.params, &mut params);
         let ret = self.ret_type(f.ret.as_ref(), &f.effects, sp);
         let locals = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+        let vars = self.param_env(&f.params);
         let body = f.body.as_ref().map(|b| {
             self.fns.push(FnCtx {
                 throws: f.effects.throws.is_some(),
                 ret: f.ret.clone(),
                 deref_names,
                 locals,
+                vars,
                 is_static: it.mods.is_static,
                 ..Default::default()
             });
@@ -670,6 +672,7 @@ impl<'a> Lcx<'a> {
             throws,
             deref_names,
             locals: init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+            vars: self.param_env(&init.params),
             init: Some(InitCtx { fields: fields.clone(), failable: init.failable, throws }),
             ..Default::default()
         });

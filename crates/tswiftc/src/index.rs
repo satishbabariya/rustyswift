@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use tswift_syntax::Span;
 use tswift_syntax::ast::*;
 
 /// `f(a:b:)` → `f__a_b`; unlabeled params contribute "" (`insert(_:at:)` → `insert___at`);
@@ -35,6 +36,10 @@ pub struct FuncInfo {
     pub ret: Option<Type>,
     /// labels of parameters that have default values, with their position
     pub defaults: Vec<bool>,
+    /// `init?`
+    pub failable: bool,
+    /// the function's own generic parameter names
+    pub generics: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,6 +57,9 @@ pub struct CaseInfo {
     pub enum_name: String,
     /// `None` → no payload; `Some(labels)` per payload element
     pub payload: Option<Vec<Option<String>>>,
+    /// declared payload types, parallel to `payload` (`None` where it mentions the enum's
+    /// generic parameters)
+    pub payload_types: Vec<Option<Type>>,
     pub indirect: bool,
 }
 
@@ -107,6 +115,12 @@ pub struct Index {
     pub typealiases: HashSet<String>,
     /// explicit initializers per type
     pub inits: HashMap<String, Vec<FuncInfo>>,
+    /// type (or protocol) name → property name → declared type (stored, computed, static)
+    pub member_types: HashMap<String, HashMap<String, Type>>,
+    /// type name → protocols it conforms to (declaration and extensions); protocol → inherited protocols
+    pub conformances: HashMap<String, Vec<String>>,
+    /// non-generic `typealias A = T` → T
+    pub alias_targets: HashMap<String, Type>,
 }
 
 impl Index {
@@ -131,6 +145,8 @@ impl Index {
             param_types: f_params.iter().map(|p| p.ty.clone()).collect(),
             ret: ret.cloned(),
             defaults: f_params.iter().map(|p| p.default.is_some()).collect(),
+            failable: false,
+            generics: vec![],
         }
     }
 
@@ -147,7 +163,10 @@ impl Index {
                 self.member(owner, &f.name.name, k);
             }
             ItemKind::Var(v) if owner.is_some() => {
-                for (n, _) in stored_names(&v.pattern, v.ty.as_ref()) {
+                for (n, ty) in stored_names(&v.pattern, v.ty.as_ref()) {
+                    if let (Some(o), Some(t)) = (owner, ty.or_else(|| v.init.as_ref().and_then(swift_literal_type))) {
+                        self.member_types.entry(o.to_string()).or_default().entry(n.clone()).or_insert(t);
+                    }
                     let k = match (item.mods.is_static, v.getter.is_some() || v.init.is_none() && owner.is_some_and(|o| self.protocols.contains_key(o))) {
                         (true, _) => MemberKind::StaticVar,
                         (false, true) => MemberKind::Computed,
@@ -160,7 +179,8 @@ impl Index {
         }
         match &item.kind {
             ItemKind::Func(f) => {
-                let info = Self::func_info(&f.name.name, &f.params, &f.effects, f.ret.as_ref(), item.mods.is_static);
+                let mut info = Self::func_info(&f.name.name, &f.params, &f.effects, f.ret.as_ref(), item.mods.is_static);
+                info.generics = f.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 let name = info.mangled.clone();
                 match owner {
                     None => {
@@ -174,7 +194,9 @@ impl Index {
                 }
             }
             ItemKind::Init(init) => {
-                let info = Self::func_info("init", &init.params, &init.effects, None, true);
+                let mut info = Self::func_info("init", &init.params, &init.effects, None, true);
+                info.failable = init.failable;
+                info.generics = init.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 let name = info.mangled.clone();
                 if let Some(owner) = owner {
                     if let Some(s) = self.structs.get_mut(owner) {
@@ -197,6 +219,7 @@ impl Index {
             ItemKind::Struct(s) => {
                 let name = s.name.name.clone();
                 self.types.insert(name.clone());
+                self.conforms(&name, &s.inherits);
                 let mut info = StructInfo {
                     generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
                     ..Default::default()
@@ -223,11 +246,18 @@ impl Index {
             ItemKind::Enum(e) => {
                 let name = e.name.name.clone();
                 self.types.insert(name.clone());
+                self.conforms(&name, &e.inherits);
+                let generics: Vec<String> = e.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 let mut cases = vec![];
                 for c in &e.cases {
                     let info = CaseInfo {
                         enum_name: name.clone(),
                         payload: c.payload.as_ref().map(|ps| ps.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect()),
+                        payload_types: c
+                            .payload
+                            .as_ref()
+                            .map(|ps| ps.iter().map(|p| (!mentions_any(&p.ty, &generics)).then(|| p.ty.clone())).collect())
+                            .unwrap_or_default(),
                         indirect: c.indirect || item.mods.is_indirect,
                     };
                     self.cases_by_name.entry(c.name.name.clone()).or_default().push(name.clone());
@@ -241,6 +271,7 @@ impl Index {
             ItemKind::Protocol(p) => {
                 let name = p.name.name.clone();
                 self.types.insert(name.clone());
+                self.conforms(&name, &p.inherits);
                 let mut info = ProtocolInfo::default();
                 for m in &p.members {
                     match &m.kind {
@@ -269,6 +300,7 @@ impl Index {
             }
             ItemKind::Extension(x) => {
                 let owner_name = type_head_name(&x.ty).unwrap_or_default();
+                self.conforms(&owner_name, &x.inherits);
                 for m in &x.members {
                     self.item(m, Some(&owner_name));
                 }
@@ -289,9 +321,45 @@ impl Index {
             ItemKind::TypeAlias(t) => {
                 self.types.insert(t.name.name.clone());
                 self.typealiases.insert(t.name.name.clone());
+                if t.generics.params.is_empty() {
+                    self.alias_targets.insert(t.name.name.clone(), t.ty.clone());
+                }
             }
             ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) => {}
         }
+    }
+
+    fn conforms(&mut self, name: &str, inherits: &[Type]) {
+        let v = self.conformances.entry(name.to_string()).or_default();
+        v.extend(inherits.iter().filter_map(type_head_name));
+    }
+
+    /// `name` and every protocol it conforms to, transitively (for member lookup).
+    pub fn owners_for(&self, name: &str) -> Vec<String> {
+        let mut out = vec![name.to_string()];
+        let mut i = 0;
+        while i < out.len() {
+            if let Some(ps) = self.conformances.get(&out[i]) {
+                for p in ps {
+                    if !out.contains(p) {
+                        out.push(p.clone());
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Methods named `base` declared on `name` or on a protocol it conforms to.
+    pub fn methods_on(&self, name: &str, base: &str) -> Vec<&FuncInfo> {
+        let owners = self.owners_for(name);
+        self.methods_by_base.get(base).map(|v| v.iter().filter(|(o, _)| owners.contains(o)).map(|(_, f)| f).collect()).unwrap_or_default()
+    }
+
+    /// Declared type of a property of `name` (own or from a conformed protocol).
+    pub fn property_type(&self, name: &str, prop: &str) -> Option<&Type> {
+        self.owners_for(name).iter().find_map(|o| self.member_types.get(o)?.get(prop))
     }
 
     /// Is a call with this mangled name (free function or method) known to throw?
@@ -357,6 +425,36 @@ pub fn stored_names(p: &Pattern, ty: Option<&Type>) -> Vec<(String, Option<Type>
         }
         _ => vec![],
     }
+}
+
+/// Does `t` mention any of `names`?
+pub fn mentions_any(t: &Type, names: &[String]) -> bool {
+    match &t.kind {
+        TypeKind::Path(segs) => segs.iter().any(|s| names.contains(&s.name.name) || s.generic_args.iter().any(|a| mentions_any(a, names))),
+        TypeKind::Array(e) | TypeKind::Optional(e) => mentions_any(e, names),
+        TypeKind::Dictionary(k, v) => mentions_any(k, names) || mentions_any(v, names),
+        TypeKind::Tuple(ts) => ts.iter().any(|t| mentions_any(t, names)),
+        TypeKind::Function { params, ret, .. } => params.iter().any(|t| mentions_any(t, names)) || mentions_any(ret, names),
+        _ => false,
+    }
+}
+
+/// Swift type of a literal initializer (`static let x = 5`).
+pub fn swift_literal_type(e: &Expr) -> Option<Type> {
+    let n = match &e.kind {
+        ExprKind::Int(_) => "Int",
+        ExprKind::Float(_) => "Double",
+        ExprKind::Str(_) => "String",
+        ExprKind::Bool(_) => "Bool",
+        ExprKind::Unary(UnOp::Neg, i) => return swift_literal_type(i),
+        _ => return None,
+    };
+    Some(named_type(n))
+}
+
+/// A one-segment type path with no span (`Int`, `String`, a crate type name).
+pub fn named_type(n: &str) -> Type {
+    Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: Span::DUMMY }, generic_args: vec![] }]), span: Span::DUMMY }
 }
 
 /// `Foo<Int>` / `Foo` → "Foo"; `[Int]` → "Array"; `Int?` → "Optional"
