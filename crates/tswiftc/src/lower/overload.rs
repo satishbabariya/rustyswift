@@ -1,5 +1,7 @@
 //! Choosing a function of an overload set by argument types (#266; see `crate::overloads`).
 
+use std::collections::HashMap;
+
 use tswift_syntax::Diagnostic;
 use tswift_syntax::ast::*;
 
@@ -45,7 +47,8 @@ impl Lcx<'_> {
             None
         };
         match &callee.kind {
-            ExprKind::Ident(id, g) if g.is_empty() => {
+            // a local (or parameter) of the name shadows the functions (#317)
+            ExprKind::Ident(id, g) if g.is_empty() && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) && self.var_type(&id.name).is_none() => {
                 let mut scopes = vec![];
                 // a method of the enclosing type (implicit `self`), then a top-level function
                 if let Some(t) = self.self_type_name() {
@@ -123,6 +126,59 @@ impl Lcx<'_> {
         }
     }
 
+    /// A one-expression closure body typed under the parameter's function type: `Some(None)`
+    /// when it contradicts it (`{ $0 * 10 }` for `(String) -> String`: `*` needs numbers),
+    /// `Some(Some(EXACT))` when its type is the result type, `None` when it cannot be told.
+    fn closure_body_fit(&self, c: &Closure, p: &Type) -> Option<Option<u32>> {
+        let TypeKind::Function { params, ret, .. } = &p.kind else { return None };
+        let [stmt] = c.body.stmts.as_slice() else { return None };
+        let e = match &stmt.kind {
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => e,
+            _ => return None,
+        };
+        let ps: Vec<Type> = params.iter().map(|t| self.norm_ty(t)).collect();
+        let ret = self.norm_ty(ret);
+        // operands of an arithmetic operator must be numbers (or crate types, which may
+        // overload it); `+` also takes strings and arrays
+        if let ExprKind::Binary(op, l, r) = &e.kind
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+        {
+            let mut m = HashMap::new();
+            match &c.params {
+                Some(cps) => {
+                    for (cp, t) in cps.iter().zip(&ps) {
+                        if let Some(n) = &cp.name {
+                            m.insert(n.name.clone(), cp.ty.as_ref().map_or_else(|| t.clone(), |t| self.norm_ty(t)));
+                        }
+                    }
+                }
+                None => {
+                    for (i, t) in ps.iter().enumerate() {
+                        m.insert(format!("__dollar{i}"), t.clone());
+                    }
+                }
+            }
+            self.ty_overlay.borrow_mut().push(m);
+            let operand_ok = |x: &Expr| match self.type_of(x).map(|t| self.norm_ty(&t)) {
+                Some(t) if matches!(t.kind, TypeKind::Infer) => true,
+                Some(t) if self.numeric_of(&t).is_some() => true,
+                Some(t) if matches!(op, BinOp::Add) => self.is_type_named(&t, "String") || matches!(t.kind, TypeKind::Array(_)),
+                Some(t) => matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && self.ix.types.contains(&segs[0].name.name)),
+                None => true,
+            };
+            let ok = operand_ok(l) && operand_ok(r);
+            self.ty_overlay.borrow_mut().pop();
+            if !ok {
+                return Some(None);
+            }
+        }
+        let got = self.closure_result_type(c, &ps)?;
+        if matches!(got.kind, TypeKind::Infer) || type_text(&got).contains('_') {
+            return None;
+        }
+        (type_text(&got) == type_text(&ret)).then_some(Some(EXACT))
+    }
+
     fn arg_fit(&self, param: &Type, arg: &Expr) -> Option<u32> {
         let p = self.norm_ty(param);
         let numeric = self.numeric_of(&p);
@@ -154,7 +210,44 @@ impl Lcx<'_> {
             ExprKind::Nil => return matches!(p.kind, TypeKind::Optional(_)).then_some(EXACT),
             ExprKind::ImplicitMember(n) => return self.implicit_member_fit(&p, &n.name),
             ExprKind::Call(c, _) if let ExprKind::ImplicitMember(n) = &c.kind => return self.implicit_member_fit(&p, &n.name),
-            ExprKind::Closure(_) => return matches!(p.kind, TypeKind::Function { .. }).then_some(EXACT),
+            ExprKind::Closure(c) => {
+                let TypeKind::Function { params, .. } = &p.kind else { return None };
+                // a written signature picks among function types (#317)
+                let Some(cps) = &c.params else {
+                    // `{ $0 + $1 }` takes as many parameters as the highest `$n` it uses
+                    let mut max: Option<u32> = None;
+                    super::class::walk_block(&c.body, &mut |e| {
+                        if let ExprKind::Dollar(n, _) = &e.kind {
+                            max = Some(max.map_or(*n, |m| m.max(*n)));
+                        }
+                        true
+                    });
+                    let used = max.map_or(0, |m| m as usize + 1);
+                    // Swift: a closure cannot implicitly ignore parameters
+                    if used != params.len() {
+                        return None;
+                    }
+                    return match self.closure_body_fit(c, &p) {
+                        Some(fit) => fit,
+                        None => Some(CONVERTS),
+                    };
+                };
+                if cps.len() != params.len() {
+                    return None;
+                }
+                let mut fit = EXACT;
+                for (cp, pt) in cps.iter().zip(params) {
+                    match &cp.ty {
+                        Some(t) if type_text(&self.norm_ty(t)) != type_text(&self.norm_ty(pt)) => return None,
+                        Some(_) => {}
+                        None => fit = CONVERTS,
+                    }
+                }
+                return match self.closure_body_fit(c, &p) {
+                    Some(None) => None,
+                    _ => Some(fit),
+                };
+            }
             ExprKind::Array(_) if !matches!(p.kind, TypeKind::Array(_)) && !self.is_type_named(&p, "Set") => return None,
             ExprKind::Dictionary(_) if !matches!(p.kind, TypeKind::Dictionary(..)) => return None,
             _ => {}

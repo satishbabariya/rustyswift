@@ -561,6 +561,16 @@ impl<'a> Lcx<'a> {
                 mk(TypeKind::Dictionary(Box::new(self.type_of(k)?), Box::new(self.type_of(v)?)))
             }
             ExprKind::Member(base, name) => return self.member_expr_type(base, name),
+            // `{ (a: Int) -> String in … }`: its function type, as far as it is written (#317)
+            ExprKind::Closure(c) => {
+                let ret = match &c.ret {
+                    Some(t) => t.clone(),
+                    None if c.params.as_ref().is_some_and(|ps| ps.iter().all(|p| p.ty.is_some())) => self.body_result_type(c)?,
+                    None => return None,
+                };
+                let params = c.params.as_ref()?.iter().map(|p| p.ty.clone().unwrap_or_else(infer_ty)).collect();
+                mk(TypeKind::Function { params, effects: c.effects.clone(), ret: Box::new(ret) })
+            }
             ExprKind::Call(callee, args) => {
                 if let Some(r) = self.resolve_overload(callee, args, e.span) {
                     let ExprKind::Call(callee, args) = r.ok()?.kind else { return None };
@@ -1050,7 +1060,11 @@ impl<'a> Lcx<'a> {
                     };
                 }
                 if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
-                    return None;
+                    // `c(1)` with `let c = { (a: Int) -> String in … }` (#317)
+                    return match self.norm_ty(&self.type_of(callee)?).kind {
+                        TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
+                        _ => None,
+                    };
                 }
                 let cands = self.ix.candidates(&id.name, false);
                 if let Some(f) = cands.iter().find(|f| match_args(&f.params, args).is_some()) {
@@ -1088,8 +1102,8 @@ impl<'a> Lcx<'a> {
                 };
                 self.method_ret(&bt, &name.name, args).or_else(|| text_method.then(|| named_type("String")))
             }
-            // `curry(add)(1)`: calling a returned closure (#163)
-            ExprKind::Call(..) => match self.norm_ty(&self.type_of(callee)?).kind {
+            // `curry(add)(1)`: calling a returned closure (#163); `fns[0](2)`, `(f)(1)` (#317)
+            ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::Paren(..) => match self.norm_ty(&self.type_of(callee)?).kind {
                 TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
                 _ => None,
             },

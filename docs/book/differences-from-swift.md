@@ -143,9 +143,11 @@ defaulted arguments out is preferred. The differences:
 
 - A referenced but uncalled overloaded name (`let f = describe`) is an error.
 - Methods named like a protocol requirement must differ in labels: a witness is found by name.
-- There is no constraint solver: an argument whose type the compiler cannot see (a closure's
-  result, a literal passed on to a generic) fits every overload, so such a call can be
-  ambiguous where Swift picks one.
+- There is no constraint solver. Arguments are typed from what is written locally: literals,
+  annotated and inferred locals, the results of resolved calls and of closures held in locals,
+  and a closure argument's written signature, `$n` count and one-expression body. An argument
+  whose type is still unknown fits every overload, so such a call can be ambiguous where Swift
+  picks one.
 - A generic parameter's constraints are checked against the conformances tswift knows (the
   crate's declarations and the standard numeric, string and collection types).
 

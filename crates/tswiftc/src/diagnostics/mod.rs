@@ -416,6 +416,15 @@ impl SwiftEmitter {
                     for (rs, sw) in [("Some(", ".some("), ("Ok(", ".success("), ("Err(", ".failure(")] {
                         if let Some(rest) = p.snippet.strip_prefix(rs) {
                             p.snippet = format!("{sw}{}", rewrite_code(rest));
+                            // `.minus` (the Rust path's span is the case name): the wrapper goes
+                            // before the dot, `.some(.minus)` (#317)
+                            if p.span.lo() == p.span.hi()
+                                && p.span.lo() > BytePos(0)
+                                && let dot = p.span.with_lo(p.span.lo() - BytePos(1))
+                                && self.snippet(dot).as_deref() == Some(".")
+                            {
+                                p.span = dot.shrink_to_lo();
+                            }
                         }
                     }
                 }
