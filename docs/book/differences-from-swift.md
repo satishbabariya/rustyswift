@@ -295,6 +295,10 @@ is part of the tswift runtime:
   that is not `@Sendable`). Each task that calls it holds its own reference.
 - `copy x` inside an escaping closure (not only a task body) gives the closure its own copy when
   the closure is created, so `x` stays usable afterwards.
+- `AsyncSequence` conformances are checked by shape: `for await` calls `makeAsyncIterator()`
+  and `next()` directly, so `AsyncSequence` cannot be used as a generic constraint yet. An
+  `AsyncStream` buffers every element (no buffering policies or `onTermination`). A
+  continuation that is never resumed ends in the deadlock trap rather than a leak warning.
 
 ### Exhaustiveness and other errors come from rustc
 
@@ -319,7 +323,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
-| `@MainActor` isolation checks, other global actors, `AsyncSequence`/`AsyncStream` (`for await` over anything but a task group), continuations, task-local values, stored or returned async closures, `any P` for a protocol with `async` requirements, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
+| `@MainActor` isolation checks, other global actors, `AsyncSequence` as a generic constraint, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, `any P` for a protocol with `async` requirements, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |

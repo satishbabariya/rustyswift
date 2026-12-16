@@ -31,6 +31,8 @@ jobs:
         run: ./tests/interop/run.sh
       - name: Multi-file modules, libraries and packages
         run: ./tests/modules/run.sh
+      - name: Language server sessions (tswift lsp)
+        run: ./tests/lsp/run.sh
       - name: Larger apps (multi-file packages, 300-800 lines each)
         run: ./tests/apps/run.sh
       - name: Conformance corpus

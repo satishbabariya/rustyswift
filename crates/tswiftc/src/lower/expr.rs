@@ -610,7 +610,14 @@ impl<'a> Lcx<'a> {
                     (None, _, ExprKind::Str(_)) => self.character_branch(t),
                     _ => None,
                 };
-                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(expected);
+                // `c ? 0 : x / 2.0`: a literal branch takes the other branch's numeric type (#263)
+                let num_ty = match (expected, is_literalish(t), is_literalish(f)) {
+                    (None, true, false) => self.type_of(f),
+                    (None, false, true) => self.type_of(t),
+                    _ => None,
+                }
+                .filter(|o| self.numeric_of(o).is_some());
+                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(expected);
                 let c = self.expr(c);
                 let t = self.expr_with(t, expected);
                 let f = self.expr_with(f, expected);
@@ -1250,7 +1257,18 @@ impl<'a> Lcx<'a> {
                 let b = self.place(base, mutable);
                 let rb = self.rb.addr_of(mutable, b, sp);
                 let f = if mutable { "ts_at_mut" } else { "ts_at" };
-                let call = self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, idx], sp);
+                // `rows[rows.count - 1].append(x)`: the index is computed before `&mut rows` is
+                // taken, as in Swift: `(*{ let __i = …; ts_at_mut(&mut rows, __i) })` (#264)
+                let computed = mutable && args.len() == 1 && !matches!(args[0].value.kind, ExprKind::Int(_) | ExprKind::Ident(..));
+                let call = if computed {
+                    let mut st = ThinVec::new();
+                    let i = self.hoist(idx, &mut st, sp);
+                    let c = self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, i], sp);
+                    st.push(self.rb.tail(c));
+                    self.rb.block_expr(self.rb.block(st, sp), None)
+                } else {
+                    self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, idx], sp)
+                };
                 let d = self.rb.deref(call, sp);
                 self.rb.paren(d, sp)
             }
@@ -1414,6 +1432,8 @@ impl<'a> Lcx<'a> {
             let b = self.place(base, false);
             let br = self.rb.addr_of(false, b, sp);
             let k = self.expr_with(&args[0].value, kt.as_ref());
+            // reading `d[k, default: v]` does not consume `k`, like `d[k]` (#259)
+            let k = self.foreign_copy(&args[0].value, k);
             let dv = self.expr(d);
             return self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_get_default"], thin_vec![br, k, dv], sp);
         }
@@ -1529,6 +1549,22 @@ impl<'a> Lcx<'a> {
                     // promoted to the optional type (Swift compares `T?` with `T` that way)
                     let opt = |t: Option<Type>| t.map(|t| self.norm_ty(&t)).filter(|t| matches!(t.kind, TypeKind::Optional(_)));
                     match (opt(self.type_of(l)), opt(self.type_of(r_))) {
+                        // `opt == name`: the named side is promoted from a copy; the comparison
+                        // does not consume it (#256)
+                        (Some(_), None) if is_place_like(r_) => {
+                            let a = self.expr(l);
+                            let b = self.expr(r_);
+                            let b = self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp);
+                            let b = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![b], sp);
+                            return self.compare(op, a, b, op_sp, sp);
+                        }
+                        (None, Some(_)) if is_place_like(l) => {
+                            let a = self.expr(l);
+                            let a = self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp);
+                            let a = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![a], sp);
+                            let b = self.expr(r_);
+                            return self.compare(op, a, b, op_sp, sp);
+                        }
                         (Some(o), None) | (None, Some(o)) => (Some(o.clone()), Some(o)),
                         _ => {
                             let c = self.operand_ctx(&[l, r_], None);
@@ -1870,6 +1906,9 @@ impl<'a> Lcx<'a> {
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         if let Some(v) = self.task_call(callee, args, sp) {
+            return v;
+        }
+        if let Some(v) = self.stream_call(callee, args, sp) {
             return v;
         }
         if let Some(v) = self.main_actor_run(callee, args, sp) {
@@ -2532,7 +2571,8 @@ impl<'a> Lcx<'a> {
     fn foreign_copy(&mut self, e: &Expr, v: PExpr) -> PExpr {
         let named = match &e.kind {
             ExprKind::Ident(..) => true,
-            ExprKind::Member(b, _) => is_place_like(b) && !matches!(b.kind, ExprKind::Subscript(..)),
+            // `E.a` is a new value (an enum case or a static), not a place to copy from (#271)
+            ExprKind::Member(b, _) => is_place_like(b) && !matches!(b.kind, ExprKind::Subscript(..)) && self.type_ref_of(b).is_none(),
             _ => false,
         };
         // a value of a generic parameter type is copied too: `T` carries an implicit `Clone`
@@ -3950,6 +3990,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(n.name.as_str(), "next" | "waitForAll") && cx.group_handle_throws(b) == Some(true)) => true,
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == "withThrowingTaskGroup" && !cx.ix.funcs.contains_key("withThrowingTaskGroup")) => true,
         ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.async_lets.get(&id.name) == Some(&true)) => true,
+        // a throwing stream's `next()`, `withCheckedThrowingContinuation`
+        ExprKind::Call(..) if cx.stream_call_throws(e) => true,
         ExprKind::Call(callee, args) => match &callee.kind {
             // a local of a throwing function type (`f: (Int) throws -> Int`)
             ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {

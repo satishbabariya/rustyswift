@@ -21,6 +21,20 @@ print(name, count, pi)
 tswift 1 3.14159
 ```
 
+An optional `var` with no initial value starts as `nil`, as in Swift:
+
+```swift
+var lastError: String?
+for attempt in 1...3 where attempt < 3 {
+    lastError = "attempt \(attempt) failed"
+}
+print(lastError ?? "no error")
+```
+
+```output
+attempt 2 failed
+```
+
 A `let` cannot be assigned again and its value cannot be changed through a `mutating` method:
 
 ```swift,fail

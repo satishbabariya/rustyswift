@@ -212,6 +212,9 @@ impl<'a> Lcx<'a> {
                     ("Array" | "ArraySlice", 1) => mk(TypeKind::Array(go(&ga[0]))),
                     ("Optional", 1) => mk(TypeKind::Optional(go(&ga[0]))),
                     ("Dictionary", 2) => mk(TypeKind::Dictionary(go(&ga[0]), go(&ga[1]))),
+                    // `Error` as a type is the existential `any Error`, so a concrete error is
+                    // boxed where one is expected (`let e: Error? = E.a`, `[Error]`) (#271)
+                    ("Error", 0) => Type { kind: TypeKind::Any(vec![t.clone()]), span: t.span },
                     _ => t.clone(),
                 }
             }
@@ -465,6 +468,11 @@ impl<'a> Lcx<'a> {
         {
             return Some(t);
         }
+        if matches!(e.kind, ExprKind::Call(..))
+            && let Some(t) = self.stream_expr_type(e)
+        {
+            return Some(t);
+        }
         let t = match &e.kind {
             ExprKind::Int(_) => named_type("Int"),
             ExprKind::Float(_) => named_type("Double"),
@@ -651,9 +659,13 @@ impl<'a> Lcx<'a> {
                 "first" | "last" => mk(TypeKind::Optional(e.clone())),
                 _ => self.ix.property_type("Array", name)?.clone(),
             },
-            TypeKind::Dictionary(..) => match name {
+            TypeKind::Dictionary(k, v) => match name {
                 "count" => named_type("Int"),
                 "isEmpty" => named_type("Bool"),
+                // the runtime's `ts_keys`/`ts_values` return Arrays: `rooms.values.filter { $0.visits > 0 }`
+                // gets its closure parameter's type (#258)
+                "keys" => mk(TypeKind::Array(k.clone())),
+                "values" => mk(TypeKind::Array(v.clone())),
                 _ => self.ix.property_type("Dictionary", name)?.clone(),
             },
             TypeKind::Path(segs) if segs.len() == 1 => {
@@ -893,6 +905,8 @@ impl<'a> Lcx<'a> {
                 mk(TypeKind::Optional(Box::new(range)))
             }
             (TypeKind::Path(_), "sorted") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("Character")))),
+            // the runtime's `split`/`components(separatedBy:)` on a String return `[String]` (#262)
+            (TypeKind::Path(_), "split" | "components") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("String")))),
             (TypeKind::Array(_), "joined") => named_type("String"),
             // `(offset: Int, element: T)`
             (TypeKind::Array(e), "enumerated") if args.is_empty() => mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(

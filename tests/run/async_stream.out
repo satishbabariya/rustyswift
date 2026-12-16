@@ -1,0 +1,8 @@
+total 100
+a
+b
+xyz
+got 1
+got 2
+stream failed: boom
+consumed before cancel: 2

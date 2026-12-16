@@ -13,6 +13,10 @@ use tswift_syntax::ast::*;
 /// all-unlabeled (or no params) keeps the base name.
 pub fn mangle(base: &str, labels: &[Option<String>]) -> String {
     if labels.iter().all(|l| l.is_none()) {
+        // `func drop(_:)` would be shadowed by `Drop::drop` on a class reference (`Rc<C>`) (#257)
+        if base == "drop" {
+            return "ts_drop".to_string();
+        }
         return base.to_string();
     }
     let parts: Vec<&str> = labels.iter().map(|l| l.as_deref().unwrap_or("")).collect();
