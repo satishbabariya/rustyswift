@@ -217,6 +217,11 @@ pub struct Lcx<'a> {
     /// the protocols each generic parameter in scope is constrained to, by
     /// (`generic_names` depth, name) (#198)
     pub generic_bounds: HashMap<(usize, String), Vec<String>>,
+    /// protocols whose existential (`any P`, `Box<dyn P>`) is `Clone` through the hidden
+    /// `__TsClone_P` supertrait (#123, #201)
+    pub clone_protos: HashSet<String>,
+    /// the items of imported tswift interfaces (indexed, not lowered)
+    pub extern_items: Vec<Item>,
 }
 
 impl<'a> Lcx<'a> {
@@ -252,6 +257,8 @@ impl<'a> Lcx<'a> {
             depth_guard: Default::default(),
             shadow_exts: HashMap::new(),
             generic_bounds: HashMap::new(),
+            clone_protos: HashSet::new(),
+            extern_items: Vec::new(),
         }
     }
 
@@ -328,6 +335,7 @@ impl<'a> Lcx<'a> {
         items.push(prelude);
 
         self.compute_printable(file);
+        self.compute_clone_protocols(file);
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
         for item in &file.items {

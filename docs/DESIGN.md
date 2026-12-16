@@ -961,12 +961,8 @@ impl Clone for Box<dyn P> { fn clone(&self) -> Self { (**self).__ts_clone_P() } 
 ```
 
 These items are parsed from source text (`tokens::parse_items`), since they hold nothing from the
-program but the protocol's name. `P` qualifies (`existential_clone_ok`) when it is not
-class-constrained (a class existential is an `Rc`, already `Clone`), inherits no protocol, has no
-requirement that mentions `Self` (no `dyn` type then), and has at least one conformer, every one a
-non-generic struct or enum in the module whose fields or payloads can derive `Clone`. Because the
-supertrait is part of `P`, a type in another module that is not `Clone` cannot conform to a
-qualifying protocol.
+program but the protocol's name. Which protocols qualify, and how classes and other modules take
+part, is in `docs/design/decisions/201-any-p-copies.md` (to be folded here).
 
 **Deviations.**
 - A refined protocol's extension member is dispatched as described above: a `Dog: Pet` used as
@@ -978,8 +974,8 @@ qualifying protocol.
 - `Sequence`/`Collection` extension members reach Arrays and Strings only, not Sets,
   Dictionaries or ranges. The String impl is omitted when a member is `mutating`, returns `Self`,
   or has a non-identifier parameter pattern.
-- `any P` is copyable only when every conformer is known and copyable; otherwise the copying
-  operations on `[any P]` do not compile and `for x in borrow xs` reads it (#201).
+- Every conformer of a protocol used as `any P` must be `Clone`; one holding an `any Error` or
+  a composition cannot conform (#201).
 
 ## Initializers and stored properties
 

@@ -122,6 +122,7 @@ impl Callbacks for TswiftCallbacks {
         let main = units.iter().find(|u| u.is_main).unwrap_or(&units[0]);
         let whole = rb.sp(tswift_syntax::Span::new(main.lo, main.hi()));
         let mut lcx = lower::Lcx::new(rb, sess, &ix);
+        lcx.extern_items = externals.iter().flat_map(|u| u.file.items.iter().cloned()).collect();
         let k = lcx.lower_file(&file, whole);
         if emit(sess, &rb, &lcx.diags) {
             return Compilation::Stop;

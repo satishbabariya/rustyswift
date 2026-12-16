@@ -1202,6 +1202,21 @@ impl<'a> Lcx<'a> {
             let TypeKind::Path(segs) = &pty.kind else { continue };
             let path = self.type_path(segs, psp);
             out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), a, sp));
+            // `any P` is copyable (#201): the object implements `P`, so it needs the hidden copy
+            // method too. An `any P` holds the shared reference (`Rc<C>`, `Clone`), never the
+            // object, so this one is never called.
+            if self.clone_protos.contains(pname) {
+                let src = format!(
+                    "impl __TsClone_{pname} for __TsSelf {{ fn __ts_clone_{pname}(&self) -> ::std::boxed::Box<dyn {pname}> where Self: 'static {{ ::std::unreachable!() }} }}"
+                );
+                for mut glue in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                    if let r::ItemKind::Impl(imp) = &mut glue.kind {
+                        imp.generics = g.clone();
+                        imp.self_ty = self_ty.clone();
+                    }
+                    out.push(glue);
+                }
+            }
         }
         if custom {
             out.push(self.display_impl(&g, &self_ty, true, sp));

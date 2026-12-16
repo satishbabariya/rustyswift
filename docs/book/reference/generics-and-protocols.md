@@ -365,14 +365,15 @@ for s in borrow shapes {
 ```
 
 A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value cannot be printed
-or compared, so a struct holding one gets no automatic `Clone`, `Debug` or `Equatable`.
+or compared, so a struct holding one gets no automatic `Debug` or `Equatable`.
 
-An `any P` value can be copied when every type conforming to `P` is a non-generic struct or enum
-in the same module whose stored values can be copied, and `P` inherits no protocol and has no
-`Self` requirements. Then `[any P]` supports the operations that copy elements: `map`,
-`forEach`, `filter`, `reduce`, `removeAll(where:)`, reading `xs[i]`, and dictionary lookups on
-`[K: any P]`. Otherwise those operations do not compile, and `for x in borrow xs` is the way to
-read the elements.
+An `any P` value can be copied, like any other value. Every type that conforms to `P` must be
+copyable, as Swift requires: a struct, an enum (generic or not), or a class (copying an `any P`
+that holds a class object copies the reference). So `[any P]` supports the operations that copy
+elements (`map`, `forEach`, `filter`, `reduce`, `removeAll(where:)`, reading `xs[i]`, and
+dictionary lookups on `[K: any P]`), and a struct holding an `any P` can be copied with `copy`.
+This holds for every protocol that `any P` can be formed from: one whose requirements do not
+mention `Self` and have no associated types, and that refines only such protocols.
 
 ```swift
 protocol Shape { func area() -> Int }
