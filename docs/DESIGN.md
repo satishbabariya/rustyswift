@@ -72,6 +72,31 @@ How it works:
 - `tests/fail/*.tswift` assert Swift spellings with `// error: <text>`, and assert that no Rust
   spelling leaks with `// not-error: <text>`.
 
+More rewrites:
+- A `.clone()` suggestion on the sequence of a `for … in xs` loop becomes `for … in borrow xs`
+  ("loop over a borrow to keep the collection"); on the operand of `consume` it becomes the help
+  "use `copy` instead of `consume`".
+- rustc's `let ref w` pattern suggestion becomes a help to switch over `borrow x`.
+- Integer range patterns in code spans (`i64::MIN..=0_i64`, `2_i64..`) print as Swift ranges
+  (`Int.min...0`, `2...`), and a suffixed literal loses its suffix. `*xs` in a code span is `xs`.
+- E0434 ("can't capture dynamic environment in a fn item") is reworded for nested functions that
+  stay `fn` items.
+
+**Warnings.** A program that Swift compiles without warnings compiles without warnings here:
+- generated code gives rustc nothing to warn about. Struct-like payload patterns that bind a field's
+  own name are emitted in shorthand, and the compiler's rebindings of pattern bindings
+  (`Unref` rebinds in arm, `if` and `guard` bodies, the copies in `where` guards) carry
+  `#[allow(unused_variables, unused_mut)]`;
+- the warnings rustc still gives about the user's own code are worded as Swift words them:
+  ``unused variable: `x` `` becomes "value 'x' was never used; consider replacing with '_' or
+  removing it", and ``variable `x` is assigned to, but never used`` becomes "variable 'x' was
+  written to, but never read"; rustc's "prefix it with an underscore" help is dropped;
+- `tests/conformance/run.sh` fails a program that compiles with a warning unless it contains
+  `// expect-warning`.
+
+Deviation: a pattern binding that nothing uses, not even a guard, gets no warning, because its
+rebinding counts as a use (#202).
+
 ## Crates
 
 | crate | role | depends on rustc_private |
@@ -89,7 +114,7 @@ Types
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
 - `(A) -> B` in a parameter → `impl FnMut(A) -> B` (bound `mut`); elsewhere → `Rc<dyn Fn(A) -> B>` (Swift closures are reference types: copying one shares it, so arrays of closures can be copied and mapped). A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)`.
 - `Set<T>` → `std::collections::HashSet<T>`. An array literal (or `[]`) whose expected type is a `Set` builds a `HashSet`; `[]` against a Dictionary builds a `HashMap`.
-- `some P` → `impl P`; `any P` → `Box<dyn P>`
+- `some P` → `impl P + Clone`; `any P` → `Box<dyn P>` (`Rc<dyn P>` for a class-constrained `P`)
 - Generic `T.Assoc` → `T::Assoc`
 
 Ownership (Rust core)
@@ -147,7 +172,7 @@ Errors
 - `throws(E)` → `Result<R, E>`. Untyped `throws` → `Result<R, Box<dyn std::error::Error>>`.
 - `throw e` → `return Err(From::from(e))`. Inside a throwing function, `return v` → `return Ok(v)`, and falling off the end yields `Ok(())`.
 - `try e` → `?` applied to each call inside `e` whose callee the index marks as throwing. An unknown callee applies `?` to the outermost call. `try?` → `.ok()`, `try!` → `.unwrap()`.
-- `do { } catch { }` → labeled-block `Result` plus a `match` on it (see "Errors: catch patterns, top-level `try`" below).
+- `do { } catch { }` → labeled-block `Result` plus a `match` on it (see "Errors" below).
 
 Classes (`Rc` to the storage, a `Field` per `var` property) are specified in `docs/design/classes.md` and lowered by `lower/class.rs`.
 
@@ -157,119 +182,6 @@ Not in v0
 Program shape
 - Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.
 - A file with only declarations gets an empty `fn main() {}`, unless rustc was asked only for library crate types (`--crate-type lib`), in which case none is synthesized.
-
-## Language gaps (issue #6)
-
-**`defer` is duplicated at every exit, not a `Drop` guard.** A guard holding a closure would
-borrow the locals the deferred block uses for the rest of the scope, so the common
-`defer { count += 1 }` next to code that also uses `count` would not borrow-check. Instead each
-statement list is a *defer scope* (`FnCtx::defers`). A `defer { B }` registers `B` with the
-innermost scope; from then on, `B` is lowered again (a fresh copy) at:
-- the end of the list (unless its last statement already left it);
-- `return v`: `{ let __ret = v; B…; return __ret }`, so the value is computed first, as in Swift;
-- `break`/`continue`: the scopes inside the targeted loop or `switch`;
-- `throw` and `try` (`?`): the scopes inside the targeted `do`, or all of them when the error
-  leaves the function. A `?` with pending defers becomes `match e { Ok(v) => v, Err(e) => { B…; return Err(From::from(e)) } }`.
-Blocks run innermost first and, within a scope, in reverse order of registration. Limits: the
-deferred code is re-lowered at each exit, so a name shadowed between the `defer` and the exit
-refers to the new binding; a panic (trap) does not run deferred blocks; code size grows with the
-number of exits.
-
-**`fallthrough`** must be the last statement of a case. The case's arm gets its own body followed
-by a copy of the next case's body (and so on while that one falls through too). The next case may
-not bind names, as in Swift.
-
-**`for case P in seq [where c]`** → `for __el in seq { let P = __el else { continue }; … }`, so
-non-matching elements are skipped (`for case let x? in xs`, `for case .circle(let r) in shapes`).
-
-**`catch`**
-- `catch .a, .b` lowers to one `Err(…)` arm per pattern, each with a copy of the body.
-- `catch let e as T` and `catch is T` make the `do` untyped (`Box<dyn Error>`) and become
-  `Err(__e) if __e.is::<T>() => { let e = *__e.downcast::<T>().unwrap(); … }`. In such a `do`,
-  the other clauses can only be catch-alls (match the cases inside the `as` clause instead).
-
-**Trailing closures to standard-library methods** keep the label of the closure parameter
-(`trailing_closure_label` in `lower/expr.rs`): `sorted`/`sort`/`min`/`max`/`partition` → `by:`,
-`first`/`last`/`firstIndex`/`lastIndex`/`contains`/`removeAll`/`count` → `where:`, `prefix`/`drop`
-→ `while:`, `split` → `whereSeparator:`, `merge(_:)`/`merging(_:)`/`Dictionary(_:)` →
-`uniquingKeysWith:`, `Dictionary(grouping:)` → `by:`. Crate methods resolve by their own labels
-first, so a user `sorted(_:)` still wins.
-
-**Optional promotion in ternaries and comparisons.** `c ? x : nil` is `T?` (the type environment
-says so, and the non-`nil` branch is lowered against `T?`); comparing a `T?` with a `T` lowers the
-`T` side against `T?`. A `$0` of unknown type in an optional slot goes through `Promote`.
-`reduce`'s initial value takes the call's expected numeric type when there is one
-(`var total: Double { items.reduce(0) { … } }`). A numeric conversion `Int(x)` of a named value
-borrows it (`ts_convert::<i64, _>(&x)`), so `Int(text)` does not move `text`.
-
-**Failable numeric parsing:** `Int(s)` with a `String` argument is `s.parse::<i64>().ok()` (an `Int?`).
-
-**Operator functions** (`static func + (lhs: V, rhs: V) -> V`, in a type, an extension or at top
-level) keep their body in a static function `ts_op_add` (parameters unlabeled), and implement the
-std operator trait by calling it:
-- `+ - * / % & | ^ << >>` → `Add<R> for L` … `Shr<R>` (`type Output` = the return type);
-- `+=` … `>>=` (left operand `inout`) → `AddAssign<R>` … with `&mut self`;
-- `prefix -` / `prefix !` → `Neg` / `Not`;
-- `==` → `PartialEq` (`eq` clones both sides into the static function), replacing the derived one;
-- `<` → `PartialOrd::partial_cmp` (Less if `a < b`, Greater if `b < a`, else Equal), replacing the
-  derived one; `>`, `<=`, `>=` follow from it. Defining `!=`, `>`, `<=`, `>=` directly is an error.
-The impl is for the left operand's type (`static func * (lhs: Double, rhs: V)` → `impl Mul<V> for f64`,
-allowed by the orphan rule because `V` is local). Like Swift's, an operator does not consume its
-operands: where an operand has a crate type that declares operators, a named operand (variable,
-field, element) is cloned first. A value whose type the environment does not know still moves.
-New operator declarations (`infix operator <>`) and postfix operators are not supported.
-
-**Operator references** (`reduce(0, +)`, `sorted(by: <)`) → `|__lhs, __rhs| __lhs + __rhs`; the
-callee's signature types the closure (comparators receive `&T`, which compare as `T`).
-
-**Variadic parameters** `xs: Int...` are `[Int]` (`Vec<i64>`) inside the function. A call collects
-the labeled first value and every following unlabeled argument into `Vec::from([…])` (`Vec::new()`
-for none); the label stays part of the mangled name.
-
-**Enums.** An enum without associated values derives `PartialEq, Eq, Hash, Clone, Copy`
-(Swift synthesizes `Equatable` and `Hashable` for it; it is a trivial value, so it is `Copy`).
-An `indirect` payload is stored as `Box<T>`, and is constructed with `Box::new`; a pattern
-binding of it is rebound like every binding (`Unref::new(x).ts_unref()`), and the runtime's
-impls in `unbox.rs` turn `Box<T>` into `*x` and `&Box<T>` into a copy of the payload (as more `UnrefCopy` impls, so an
-uninferred binding still sees one by-value candidate), so `case
-.add(let a, let b)` binds two `Expr`s, as in Swift.
-
-**Primary associated types.** `protocol P<Element>` names the trait's associated type
-`Element`; `P<Int>` in a constraint (`some P<Int>`, `any P<Int>`, `T: P<Int>`) is
-`P<Element = i64>`. The declaration itself needs nothing extra: Swift requires the primary name to
-be an `associatedtype` of the protocol, which already becomes `type Element;`.
-
-**Accepted and ignored:** `@escaping` / `@Sendable` on a parameter type (every stored closure is
-already an owning `move` closure), and `private(set)` / `fileprivate(set)` (Rust has no
-per-accessor visibility; a v0 program is one module).
-
-**Operator operand types.** When a binary operator resolves to exactly one user operator
-function, its parameter types type the operands, so `v * 3` with `static func * (V, Double)`
-makes `3` a `Double`.
-
-**Subscript declarations** `subscript(i: Int) -> T { get set }` become inherent methods
-`ts_subscript_get{n}(&self, i)` / `ts_subscript_set{n}(&mut self, i, newValue)` (`n` numbers the
-type's subscripts), and the type implements `::tswift_rt::SubscriptGet<I>` (`type Value = T`) and,
-with a setter, `SubscriptSet<I, T>` by calling them. Several indices are one tuple index
-(`m[r, c]` → `m.ts_get((r, c))`); argument labels follow function rules (`subscript(row r: Int)`
-requires `x[row: 1]`). Reads are `ts_get` (the value is returned, not borrowed), writes `ts_set`,
-and `x[i] op= v` is `{ let mut __v = x.ts_get(i); __v op= v; x.ts_set(i, __v) }`. Calling a
-mutating method through a user subscript is not supported (the getter returns a copy).
-
-**Mutating calls through a subscript** (`a[i].append(x)`, `d[k, default: []].append(x)`,
-`d[k]!.sort()`, `a[i].field.mutate()`): the receiver is lowered as a mutable place
-(`(*::tswift_rt::Subscript::ts_at_mut(&mut a, i))`, `ts_at_default`, and for `d[k]!` the
-dictionary's trapping `ts_at_mut`) instead of a `ts_get` copy, when the method is mutating: a
-crate `mutating func`, or one of the standard library's mutating methods (`append`, `insert`,
-`remove…`, `sort`, `reverse`, `formUnion`, `merge`, `toggle`, …).
-
-**Computed setters and observers** become a `&mut self` method `ts_set_<prop>(newValue)`. For
-`set(name) { … }` the body is the setter's; for `willSet`/`didSet` on a stored property it is
-`{ willSet…; let oldValue = self.p.clone() (only if didSet uses it); self.p = newValue; didSet… }`.
-Every assignment to the property (`x.p = v`, `p = v` in a method, `x.p += v`) calls the method,
-except inside the property's own accessors (so `didSet { p = 0 }` does not recurse, as in Swift)
-and in initializers (Swift does not run observers there either). Compound assignment reads the
-property first: `{ let mut __v = x.p; __v += v; x.ts_set_p(__v) }`.
 
 ## Rejected alternatives
 
@@ -296,7 +208,7 @@ property first: `{ let mut __v = x.p; __v += v; x.ts_set_p(__v) }`.
   - Every generic parameter gets an implicit `Clone` bound. This mirrors Swift's implicit `Copyable`, and it is what lets runtime algorithms hand elements out by value.
   - A plain assignment still **moves** (Rust core).
 - **Conditional extensions** (`extension T where …`) become separate `impl` blocks that carry the predicates.
-- **Escaping closures:** a returned function type becomes `impl FnMut(..)`, and the returned closure becomes `move`. Swift's shared capture boxes do not exist, which is deliberate. See "Closure traits" below for `let` bindings.
+- **Escaping closures:** a returned function type becomes `impl FnMut(..)`, and the returned closure becomes `move`. Swift's shared capture boxes do not exist, which is deliberate. See "Closures and captures" below.
 - **Numeric conversions trap** (`ts_convert`, `#[track_caller]`) and never use `as`. `as` is reserved for the explicit `x as T`.
 - **Labeled tuples:** `t.label` resolves to `t.N` for locals initialised from a labeled tuple literal.
 
@@ -350,6 +262,25 @@ closure body under assumed parameter types.
 - `String + String` lowers to `a.clone() + &b` (`+` does not consume either operand, as in Swift), and `s += t` to `s += &t`.
 
 When the receiver's type is unknown (generic parameters, protocol-typed values, results of unknown calls), the previous name-based fallback stays, with one change: a receiver that is certainly a builtin value (a literal, or a runtime method's result on a builtin receiver, like `xs.dropFirst(1)`) never takes a crate field or a crate method of the same name.
+
+
+**What it types beyond declarations.** Generic calls: a call of a generic crate function or
+method (`recv.m(args)` with `m<U>`) has a known type when the receiver's type arguments and the
+arguments bind every type parameter its result mentions, including through a closure argument's
+result type. The name of a crate function used as a value is its function type, and a call of a
+call (`curry(add)(1)`) is typed by the callee's function type; a `callAsFunction` call by the
+method's return type. Collections: `first(where:)`, `last(where:)`, `min(by:)`, `max(by:)` are
+`Element?`; `enumerated()` is `[(offset: Int, element: T)]`; empty collections with written types,
+`[T](repeating:count:)` and `Dictionary<K, V>(…)` are typed; a range expression is
+`ClosedRange<T>`/`Range<T>`. Stored properties written without a type get one before lowering
+(see Initializers).
+
+**Optional promotion in ternaries and comparisons.** `c ? x : nil` is `T?`, and the non-`nil`
+branch is lowered against `T?`; comparing a `T?` with a `T` lowers the `T` side against `T?`. A
+`$0` of unknown type in an optional slot goes through `Promote`. `reduce`'s initial value takes the
+call's expected type when there is one (`var total: Double { items.reduce(0) { … } }`). A numeric
+conversion `Int(x)` of a named value borrows it (`ts_convert::<i64, _>(&x)`), and `Int(s)` with a
+`String` argument is an `Int?`.
 
 ## Unicode strings
 
@@ -637,311 +568,685 @@ required emission is listed here and in a comment on the issue.
 | `String(chars)` | `(&&&::tswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
 | `print(p)` for user types | the generated impl above (`lower/describe.rs`) | works |
 
-## `self` as a value; tuple closure parameters (issues #35, #41)
+## Values, copies and places
 
 **`self` is a reference.** Inside a non-static, non-`consuming` method `self` is `&self` or
 `&mut self`, so a `self` expression lowers to `(*self)`. Member access, comparisons and calls then
 work as on a value: `self == .red`, `0..<self`, `self.x`. Where Swift copies `self` as a whole
 (a `let`/`var` initialiser, a return value, an argument, an assignment's right side), the
 lowering emits `(*self).clone()`. A value type is `Clone`, so this is the Swift copy.
-`self = …` in a `mutating` method assigns through the reference.
+`self = …` in a `mutating` method assigns through the reference. Closures inherit this rule from
+the enclosing method, since they capture the same reference.
 
-The subject of `switch self`, `if case … = self` and `guard case … = self` is kept as `self`, the
-reference. Rust's match ergonomics then bind the payloads by reference, as they would for any
-other borrowed subject. Matching `(*self)` would move out of the payload.
-
-Closures inherit this rule from the enclosing method, since they capture the same reference.
-
-**Tuple parameters.** Swift lets a closure over a sequence of tuples name the components
-separately: `zip(a, b).map { $1 - $0 }`, `pairs.filter { x, y in … }`, `dict.forEach { (k, v) in … }`.
-The Rust closure receives a single tuple. A closure argument of a standard-library method that
-passes one element at a time (`ELEMENT_CLOSURE_METHODS`: `map`, `filter`, `forEach`, `contains`,
-`first`, `allSatisfy`, …) with two or more parameters therefore lowers to one tuple pattern:
-`|(x, y)| …`, and for `$0`/`$1` it lowers to `|(__dollar0, __dollar1)| …`. Methods whose closure
-really takes two arguments (`sorted(by:)`, `reduce`, `merge(uniquingKeysWith:)`) are not on the
-list, and closures passed to user functions are left alone.
-
-## Tuple labels; arguments that read the mutated value (issues #33, #34)
-
-**Labels live in the type.** `TypeKind::Tuple` carries the element labels of `(min: Int, max: Int)`
-(an empty list when no element is labeled), and the type environment types a labeled tuple
-literal the same way. `t.min` lowers to `t.0` whenever `type_of(t)` is a labeled tuple: a
-function's return value, an element of `[(key: K, value: V)]`, a loop variable. Rust tuples have
-no labels, so the labels exist only in the lowering.
-
-**Printing.** `print(t)` and `"\(t)"` for a labeled tuple of 2 to 6 elements emit
-`{ use ::tswift_rt::labeled::*; (&Labeled(&["min", "max"], &t)).ts_labeled() }` and print
-`(min: 1, max: 3)`. `Labeled` is a small runtime hook in `tswift-rt/src/labeled.rs`. It uses the
-elements' `SwiftDescription`, and falls back to the unlabeled `Debug` form by autoref
-specialization. Labels inside a collection (`[(key: 1, value: "a")]`) are not printed yet.
-
-**Evaluation order.** Swift evaluates a call's arguments, and an assignment's index and value,
-before the `inout` access to the receiver begins. Rust's two-phase borrows cover only some
-autoref method calls, and not calls through `DerefMut` (`Vec` → `[T]`) or the explicit
-`&mut a` of `SubscriptSet::ts_set`. So when a mutating method's argument, or a subscript
-assignment's index or value, reads the receiver's root (`a.swapAt(0, a.count - 1)`,
-`a[1] = a[0]`, `items.swapAt(0, items.count - 1)` inside a method), the lowering binds those
-operands to `let __hN = …;` temporaries first. The check (`expr_mentions`) is syntactic and
-conservative: any mention of the root name, a member name on the path, or `self` counts.
-Closure arguments are never hoisted, because their parameter types come from the call.
-
-## One-sided ranges; statics that allocate (issues #38, #44)
-
-**Ranges.** Swift's `2...` (`PartialRangeFrom`) has no Rust `2..=` form, so a closed range with no
-upper bound lowers to `2..`. `xs[2...]` and `case 1...:` then work. In a pattern a range bound may
-also be a static member path (`case Int.min..<0:` → `i64::MIN..0`). The parser turns that bound
-into a member expression, and the pattern lowering emits it as a constant path. The
-`non_contiguous_range_endpoints` lint is allowed, because `..<0` followed by `1...` is ordinary
-Swift.
-
-**Statics.** A `static let` stays an associated `const` when its initializer is a constant
-expression: a numeric or Boolean literal, or a crate type's initializer with such arguments.
-Any other initializer (a `String`, an Array, a function call) cannot be a Rust `const`, so the
-static lowers to an associated function `fn names() -> T { init }`. The index records these
-statics in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. The type is the
-annotation if there is one, otherwise the initializer's `type_of`. Swift evaluates a static once,
-lazily. Here it is evaluated on each access, which is the same for a pure initializer.
-`static var` is still rejected.
-
-## Overflow operators; arguments to the standard library (issues #50, #46, #69)
-
-**Overflow operators.** The lexer knows `&+`, `&-`, `&*`, `&<<`, `&>>` and `&+=`, `&-=`, `&*=`
-(`BinOp::WrapAdd` … `MaskShr`, `AssignOp::WrapAdd` … `WrapMul`). They have the precedence of
-`+`, `*` and `<<`. The lowering emits the runtime functions:
-`::tswift_rt::ts_wrapping_add(a, b)`, `ts_masking_shl(a, b)`,
-`ts_wrapping_add_assign(&mut a, b)`. A compound overflow assignment goes through the plain
-place, also when the target is a subscript (`a[0] &+= 1`).
-
-**Sets.** `insert` with one argument, `union` and `intersection` are renamed to the runtime's
-`ts_insert`, `ts_union` and `ts_intersection`, because the inherent `HashSet` methods would
-otherwise win. The `insert` rename fires only when the receiver is known to be a `Set`, so a
-Rust type such as `std.collections.BTreeSet` keeps its own `insert`. A bare `Set` annotation is `HashSet<_>`, and the type environment takes its
-element type from the literal.
+**`consume x` always moves.** `consume` of a place (a variable, property or element) lowers to
+the block `{ x }`, not to `x`. Rust's `_ = x` and `let _ = x` only read a place, so
+`_ = consume r` used to leave `r` alive until the end of the scope. The block forces the move,
+and the value is dropped at the end of the statement, as in Swift.
 
 **The standard library does not consume.** Swift's standard library never consumes its
 arguments, but a Rust call by value moves them. So a named argument (`w`, `self.items`) to a call
 that is not a crate function (a runtime or std method, free function or initializer) is copied
-with `.clone()` when its known type is one Rust moves: `String`, an Array, a Dictionary, a
-`Set`, a crate type, or an Optional or tuple containing one. `seen.insert(w); unique.append(w)`
-and `primes.union(odds)` then work as in Swift. Calls of crate functions keep tswift's move
-semantics, so the user writes `copy x` there. A `for x in xs` loop also still consumes `xs`.
+with `.clone()` (`foreign_copy`) when its known type is one Rust moves: `String`, an Array, a
+Dictionary, a `Set`, a `Range`/`ClosedRange`, a crate type, a generic parameter (which carries the
+implicit `Clone` bound), or an Optional or tuple containing one. `seen.insert(w); unique.append(w)`,
+`primes.union(odds)` and `out.append(x)` with `x: T` then work as in Swift. The index of a
+standard-library subscript is copied the same way (`d[key]` and `s[range]` do not move `key` and
+`range`). The search methods `contains`, `firstIndex(of:)` and `lastIndex(of:)` take
+`Q: Borrow<Element>`, so a generic-typed argument to them is lent (`&x`) instead. Calls of crate
+functions keep tswift's move semantics, so the user writes `copy x` there; a `for x in xs` loop
+also still consumes `xs`.
 
-## Errors: catch patterns, top-level `try` (issues #37, #48, #49, #64)
+**A forced optional in place position borrows.** `opt!` where `opt` is a place lowers, as a
+place, to `(*opt.as_ref().unwrap())` (`as_mut` for a mutation), so it does not move the value
+out of the optional. This covers:
+- the callee of a call: `f!(x)` is `(*f.as_ref().unwrap())(x)`, and the stored closure stays in `f`;
+- the receiver of a member access or method call: `opt!.member` reads in place, and a mutating
+  call through such a chain (`best!.items.append(3)`) mutates the stored value;
+- assignment targets: `x!` is place-like when `x` is (`is_place_like`), so `p!.best!.hours *= 7`
+  is the place `(*(*p.as_mut().unwrap()).best.as_mut().unwrap()).hours`;
+- `d[k]!.prop` on a dictionary of class references, which is `&(*ts_at(&d, k))`: the
+  dictionary's trapping `ts_at` already reaches the stored reference, so reads, writes and `===`
+  go through it.
 
-**Case patterns on any error.** A `do` whose clauses match error cases (`catch E.bad(let n)`,
-`catch .bad`) passes the errors of its `try`s through unchanged, so its `Result`'s error type is
-the callee's: `E` for `throws(E)`, `Box<dyn Error>` for untyped `throws`. Each run of clauses of
-one enum type `E` (the pattern's type, or the enum that owns a `.case`) lowers to
-`match (&::tswift_rt::Catch::<_, E>::new(err)).ts_catch() { Ok(P) if where => …, __o => rest }`.
-The runtime picks the method by autoref specialization: for an `E` it is `Ok(e)` (`CatchSame`),
-for a `Box<dyn Error>` it is a `downcast` (`CatchDyn`). `rest` turns the error back into the
-`do`'s error type (`ts_uncatch`) and continues with the next clauses: another type, a catch-all
-(`match err { error if c => …, __o => rest }`), and finally a rethrow to the enclosing `do` or
-function. With nowhere to rethrow, the end of the chain is `ts_unhandled(err)`, a trap; a typed
-`do` with exhaustive clauses never reaches it (Swift rejects a non-exhaustive one at compile time).
-`catch let e as T` / `catch is T` keep the downcast lowering of "Language gaps".
+`opt!` as a value (`let g = f!`) still moves, as every value does.
 
-**Top-level `try`.** Top-level code is the synthesized `main` (`FnCtx::top_level`). A `try` there
-outside a `do` is `::tswift_rt::ts_try_top(call)`, which traps with Swift's
-`Fatal error: Error raised at top level: …`.
-
-**`try` covers the whole expression.** `try! f() == x` and `try? a() + b()` apply the effect to each
-known throwing call inside, not to the whole expression: under `try!` each call is `.unwrap()`ed;
-under `try?` the operand is a labeled block `'try: { Some(…) }` and each call is
-`match call { Ok(v) => v, Err(_) => break 'try None }`. A `try!`/`try?` whose operand is a single
-call keeps `.unwrap()` / `.ok()`.
-
-**A `do` that always returns.** When the `do` body ends in `return` or `throw`, its block's `Ok`
-type is `std::convert::Infallible` and its arm is `Ok(n) => match n {}`. The `match` then diverges
-when every catch clause returns, so a `do`/`catch` can be a function's last statement.
-
-## Closure traits; stored closures as arguments (issues #40, #66)
-
-**Parameters are `FnMut`.** A function-typed parameter is `impl FnMut(A) -> B`, and its binding is
-`mut` (stripped again on declarations without a body: protocol requirements and the signatures of
-an extension trait). A non-escaping closure argument may then change what it captured
-(`runTwice { hits += 1 }`), as in Swift. A call of the parameter whose arguments mention it again
-(`f(f(x))`) binds the arguments to temporaries first, since an `FnMut` call borrows `f` mutably.
-Every runtime method already takes `FnMut`, so a parameter can be passed on to them.
-
-**`let` closures.** An unannotated `let` whose value is a closure literal, or whose type the
-environment knows is a function type (`let add2 = makeAdder(2)`, an `impl FnMut`), is bound
-`let mut`. Swift's `let` constant closures that mutate their captures then work; `unused_mut` is
-allowed. An annotated `let f: (Int) -> Int` is an `Rc<dyn Fn>` and is unaffected. The closure still
-borrows what it mutates for as long as it is alive (no shared box).
-
-**Stored closures as arguments.** An `Rc<dyn Fn>` does not implement `FnMut`, so a named function
-value (a local other than a function-typed parameter, a field, an element) passed to an `impl FnMut`
-parameter, or as a closure argument of a standard-library method (`xs.map(square)`), is wrapped:
-the lowering builds the Swift closure `{ square($0, …) }` (arity from the expected type, else from
-the value's type) and lowers that. A function-typed parameter is passed on by value instead
-(wrapping it would make a recursive generic function instantiate itself forever).
-
-## `rethrows`; throwing closures (issue #47)
-
-`rethrows` is accepted: the function lowers like `throws` (`Result<R, Box<dyn Error>>`), and the
-index records `FuncInfo::rethrows`. A call of a `rethrows` function outside any `try` operand
-(`FnCtx::any_try`) is `.unwrap()`ed: Swift only allows that when the closure arguments cannot
-throw, so it never traps. Inside `try`, `try?` and `try!` the call is an ordinary throwing call.
-
-A closure literal lowered against a throwing function type is a throwing closure even without
-`throws` in its signature: its value is `Ok(…)` and `throw` inside it returns `Err`. A call of a
-local of a throwing function type (`try f(x)` on a parameter) is a known throwing call, so `try`
-applies `?` to it and not to the enclosing call. A crate function that does not throw, passed for a
-throwing function type (`applyAll(xs, double)`), is wrapped as `{ double($0) }`, which the closure
-lowering turns into `Ok(double(…))`.
-
-Standard-library methods do not rethrow: `xs.map { try f($0) }` is not supported.
-
-## Optional chaining (issue #45)
-
-The parser produces `Member(OptionalChain(a), b)` for `a?.b`. The outermost postfix expression
-whose spine (members, calls, subscripts, `!`) contains an `OptionalChain` is the *chain*. It lowers
-to a labeled block, and each `a?` on its spine to a `match` that leaves it:
+**Optional chaining.** The parser produces `Member(OptionalChain(a), b)` for `a?.b`. The
+outermost postfix expression whose spine (members, calls, subscripts, `!`) contains an
+`OptionalChain` is the *chain*. It lowers to a labeled block, and each `a?` on its spine to a
+`match` that leaves it:
 
 ```
 p.address?.zip?.count  →  'oc: { Some(match &(match &p.address { Some(v) => v, None => break 'oc None }.zip)
                                         { Some(v) => v, None => break 'oc None }.ts_count()) }
 ```
 
-- The optional is matched by reference, so nothing is moved out of `p`; when the chain ends in a
+- The optional is matched by reference, so nothing is moved out of `p`. When the chain ends in a
   stored field, the value is `.clone()`d out (Swift copies).
 - The result is wrapped in `Some` unless the last step is already optional (Swift flattens
-  `a?.b` with `b: T?` to `T?`); with an unknown type it goes through `Promote`.
+  `a?.b` with `b: T?` to `T?`). With an unknown type it goes through `Promote`.
 - The type environment types `a?` as the unwrapped type inside the chain, and the chain as
-  optional (`type_of` vs `type_of_plain`).
-- Every spine node of a chain is recorded (`Lcx::chain_tops`) so lowering a sub-expression of
+  optional (`type_of` vs `type_of_plain`). While a chain is being lowered (`Lcx::chain_tops`),
+  its own steps are typed without the chain rule, and those lookups bypass the `type_of` cache,
+  so the struct behind `a?[0]` is visible to field access.
+- Every spine node of a chain is recorded in `Lcx::chain_tops`, so lowering a sub-expression of
   the spine (the receiver of `a?.b.f()`) does not start a new chain.
-- `a?.b = v` and `a?.b += v` lower the assignment inside `'oc: { …; Some(()) }`, with the
-  optionals matched as `&mut` places; so does a chain ending in a mutating method call
-  (`xs?.append(1)`: a standard-library mutating method or a crate `mutating func`).
 
-## Extensions and protocol conformance (issues #43, #51, #53, #70)
+**Mutation through `?` and `!`.** An assignment target or a mutating call may go through
+optional chaining or a force unwrap, as in Swift: `a?.b = v`, `a?.b += v`, `xs?.append(1)`,
+`d[k]?[0].x *= 10`, `d[k]?.removeFirst()`, `x? += 1`, `x! += 10`.
+- The assignment is lowered inside `'oc: { …; Some(()) }`, with the optionals matched as
+  `&mut` places. A chain ending in a mutating method call (a standard-library mutating method or a
+  crate `mutating func`) is lowered the same way.
+- `d[k]?` in such a chain is `match d.get_mut(&k) { Some(v) => v, None => break 'oc None }`. A
+  missing key skips the whole statement, as in Swift.
+- `a?` as a place is `(*match …)`: the chain's match yields a reference to the payload, so
+  `counter? += 1` assigns through it and `a?[0]` and `a?.f` project from it.
 
-**Implicit `self` in extensions of standard types.** Inside `extension String { … }` (any
-extended type that is not a crate type or protocol), a bare name that is not a local, a crate
-function or type, a generic parameter, a capitalized name, or a Swift free function
-(`SWIFT_FREE_FUNCTIONS`: `print`, `min`, `zip`, …) is a member of `self`: `uppercased()` →
-`self.uppercased()`, `count` → `self.count`, `indices` → `self.indices`. The member lowering then
-resolves it against the builtin type as usual.
+**Mutating calls through a subscript** (`a[i].append(x)`, `d[k, default: []].append(x)`,
+`d[k]!.sort()`, `a[i].field.mutate()`): the receiver is lowered as a mutable place
+(`(*::tswift_rt::Subscript::ts_at_mut(&mut a, i))`, `ts_at_default`, and for `d[k]!` the
+dictionary's trapping `ts_at_mut`) instead of a `ts_get` copy, when the method is mutating. That
+means a crate `mutating func`, or one of the standard library's mutating methods (`append`,
+`insert`, `remove…`, `sort`, `reverse`, `formUnion`, `merge`, `toggle`, …).
 
-**Inherited members.** Implicit `self` looks up the type's own members, then those of every
-protocol it conforms to, transitively (`Index::owners_for`). So a protocol extension can use a
-requirement of a parent protocol (`extension Greeter { … name … }` with `Greeter: Named`), and a
-type can call a protocol extension's method without `self.`.
+**Generic values.** `some P` lowers to `impl P + Clone` in parameters and results, matching
+generic parameters (implicitly `Copyable`); a `~Copyable` in the bounds suppresses the `Clone`.
+Associated types get the implicit `Clone` bound too.
 
-**Conforming to a refined protocol** (`struct E: Greeter`, `protocol Greeter: Named`) also
-implements every crate protocol `Greeter` inherits, transitively: the parents are added to the
-type's conformances, and the members are routed to the impl of the protocol that declares them.
+## Evaluation order
 
-**Stored properties as witnesses.** A stored property that satisfies a property requirement stays
-a field, and the protocol impl gets a generated getter, lowered from the Swift computed property
-`var name: T { copy self.name }`. On a generic parameter, a protocol (`Self` in a protocol
-extension) or an existential, `x.name` is never a field access (those types have no fields), so it
-calls the getter.
+Swift evaluates operands left to right, and evaluates a call's arguments, and an assignment's
+index and value, before the write access to the receiver begins. Rust evaluates the right-hand
+side of a primitive compound assignment before the place, and its two-phase borrows cover only
+some autoref method calls (not calls through `DerefMut` such as `Vec` → `[T]`, nor the explicit
+`&mut a` of `SubscriptSet::ts_set`). The lowering restores Swift's order by binding operands to
+`let __hN = …;` temporaries first (*hoisting*):
 
-**Extension `init`s keep the memberwise initializer.** `StructInfo::body_init` records whether an
-`init` is declared in the struct's body. If not, a call whose labels do not match a declared `init`
-uses the memberwise initializer, as in Swift.
+- **Arguments that read the receiver.** When a mutating method's argument, or a subscript
+  assignment's index or value, reads the receiver's root (`a.swapAt(0, a.count - 1)`,
+  `a[1] = a[0]`, `memory[0] = pop()` and `out.append(pop())` in a `mutating` method), those
+  operands are hoisted. The check (`expr_mentions`) is syntactic and conservative: any mention of
+  the root name, a member name on the path, or `self` counts, and a call of a lower-case bare name
+  counts as a possible read of `self` (an implicit-self method). A free function call in that
+  position is hoisted too, which does not change the order of evaluation. Closure arguments are
+  never hoisted, because their parameter types come from the call.
+- **The index before the value.** A subscript assignment whose index mentions the root of the
+  (place) value it moves hoists the index first (`items[p.sku] = p`). In a class property
+  assignment (`self.items[k] = v` in a class) the indices are hoisted before the value in every
+  case.
+- **Indices on the spine of a target.** `a[index()] += value()` binds the index first when it is
+  not a literal or a plain name (`is_simple_index`):
+  `{ let __hN = index(); (*ts_at_mut(&mut a, __hN)) += value() }`. The same holds for a target
+  that is a member access whose spine holds a subscript with a computed index
+  (`runs[runs.count - 1].count += 1` goes through `hoist_indices`), and for nested subscripts.
+  Indices that read nothing (literals, negated literals, labeled arguments such as `default:`)
+  are left in place. Plain `=` through `ts_set` already evaluates its arguments left to right.
+- **A call of a function-typed parameter whose arguments mention it again** (`f(f(x))`) binds the
+  arguments first, since an `FnMut` call borrows `f` mutably.
+- **`return v` under `defer`.** `return v` is `{ let __ret = v; deferred…; return __ret }`, so the
+  value is computed first. When the root name of the returned place (`log`, `self`, `x.field`'s
+  `x`) appears in a pending deferred block of the function, the value is lowered as `copy v`, so
+  the deferred code sees the variable, as in Swift (which returns a copy). The check is a
+  syntactic over-approximation; an extra copy is never observable.
 
-## Existentials; inferred associated types (issues #52, #54, #63)
+## Closures and captures
 
-**Creating `any P` values.** Wherever the expected type is `any P` (an annotated `let`, an array
-literal element, an argument, a `return`, an assignment, a tuple element) and the value's type is
-known and is not itself an existential, the value is boxed: `(Box::new(v) as Box<dyn P>)`. A
-`borrowing any P` parameter lowers to `&dyn P`, so passing a value needs no box. A struct whose
-fields contain an `any P` or a function type (`underivable_ty`) derives none of `Clone`, `Debug`,
-`PartialEq`.
+**Two representations.** A function type in parameter or return position is an
+`impl FnMut(A) -> B`; everywhere else (a variable, property, array element, dictionary value,
+enum payload, or the result of a lowered function type inside a closure) it is a shared
+`Rc<dyn Fn(A) -> B>`. Swift closures are reference types, so copying a stored closure shares it,
+and arrays of closures can be copied and mapped.
 
-**Associated types.** Inside a protocol and its extensions, a bare associated type name `Item`
-means `Self::Item`. A conformance without a `typealias` for an associated type infers it from the
-witnesses (`infer_assoc_type`): each requirement's parameter, return and property types are
-matched structurally against the conforming type's member of the same name, and the type found at
-the associated type's position is emitted as `type Item = T;`. An associated type gets an implicit
-`Clone` bound, like a generic parameter (Swift types are `Copyable`), so `items.first` and other
-copying runtime methods apply to `[Item]`.
+**Parameters are `FnMut`.** A function-typed parameter is `impl FnMut(A) -> B`, and its binding is
+`mut` (stripped again on declarations without a body: protocol requirements and the signatures of
+an extension trait). A non-escaping closure argument may then change what it captured
+(`runTwice { hits += 1 }`), as in Swift. Every runtime method already takes `FnMut`, so a
+parameter can be passed on to them.
 
-## String indices, Unicode scalars, `debugPrint`, printing ranges and `Result` (issues #30, #74)
+**Passing a parameter on lends it.** A function-typed parameter `f` passed on is lent, not moved:
+to a crate function's function-typed parameter as `(&mut f as &mut dyn FnMut(A) -> B)`, to a
+standard-library method (`xs.map(f)`) as `&mut f`. `&mut f` alone would make a recursive function
+(`walk(l, f); walk(r, f)`) instantiate itself with `&mut F`, `&mut &mut F`, … forever. The cast
+gives every level the same type, so it instantiates once, at the cost of one dynamic call per
+forwarding level. A parameter passed to a generic parameter (`compose(f, g)`) still moves.
 
-**`String.Index` is an `Int` character offset**, the value `firstIndex(of:)` already returned. The
-annotation `String.Index` (and `Substring.Index`) lowers to `i64`. The runtime
-(`SwiftStringIndex` on `str`) gives `startIndex` (0), `endIndex` (the character count),
-`index(after:)`, `index(before:)`, `index(_:offsetBy:)`, `index(_:offsetBy:limitedBy:)` and
-`distance(from:to:)`, trapping like Swift on an index outside the string. `SubscriptGet` on `str`
-reads `s[i]` (a `Character`) and `s[range]` for every range kind (a `String`: there is no
-`Substring`). `insert(_:at:)`, `insert(contentsOf:at:)`, `remove(at:)`, `removeFirst(_:)` and
-`removeLast(_:)` mutate a `String`. Each operation walks the grapheme clusters from the start,
-O(n); an opaque byte-offset index would be O(1) but would not print or compare like Swift's either,
-and the offset keeps `Int`-returning helpers working. The cost: an `Int` is accepted where Swift
-requires a `String.Index`.
+**`let` closures.** An unannotated `let` whose value is a closure literal, or whose type the
+environment knows is a function type, or that is initialized by a call of a crate function whose
+declared result is a function type (`let add2 = makeAdder(2)`, `let h = compose(f, g)`), is an
+`impl FnMut` bound `let mut` (`FnCtx::impl_fns`). Swift's `let` constant closures that mutate
+their captures then work; `unused_mut` is allowed. An annotated `let f: (Int) -> Int` is an
+`Rc<dyn Fn>`.
 
-**`UnicodeScalar`** (`Unicode.Scalar`) is Rust's `char`, the type `unicodeScalars` already
-produced. `UnicodeScalar(v)` lowers to `::tswift_rt::ts_unicode_scalar(v)`, whose trait picks the
-result type from the argument: `UInt8` gives `char`, a wider integer `Option<char>` (Swift's
-failable initializer). `value` is the `SwiftUnicodeScalar` extension method.
+**From one form to the other.** A *Rust closure value* (`Lcx::impl_fn_value`) is a
+function-typed parameter, such an `impl FnMut` local, the name of a crate function, or a call of a
+crate function whose declared return type is a function type.
+- Lowered against a stored function type (`Rc<dyn Fn>`, also inside `T?`), it becomes
+  `::tswift_rt::ts_shared_fn<N>(v)` (runtime `shared_fn.rs`; N = 0…6 parameters), which moves the
+  closure into a `RefCell` and returns an `Rc<dyn Fn>` that calls it. A returned closure that
+  changes its captures (`makeCounter`) keeps its state after it is stored.
+- A closure literal in a stored position is `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with
+  its parameter and return types spelled out. Inside a closure literal, a function-typed result is
+  the stored form, so a closure that returns a closure literal boxes its tail expression or
+  `return` value (`FnCtx::boxed_ret`).
+- A stored closure passed to an `impl FnMut` parameter or as the closure argument of a
+  standard-library method (`xs.map(square)`) is wrapped as the Swift closure `{ square($0, …) }`
+  (arity from the expected type, else from the value's type). The same goes for a stored closure
+  reached through implicit `self` (`staff.filter(filter)`). An identifier naming a stored closure,
+  lowered against a stored function type, is `Clone::clone(&f)`, a second reference.
+- `sorted(by:)`, `sort(by:)`, `min(by:)` and `max(by:)` with a function value (not a literal or
+  operator) get an adapter, because the runtime passes `&T`:
+  `{ let mut __cmp = v; move |__a: &_, __b: &_| __cmp(Clone::clone(__a), Clone::clone(__b)) }`.
+  A Rust closure in a local is borrowed (`&mut v`), so it stays usable after the call.
+- `xs.reduce(initial) { acc, f in … }` over an array of closures lowers the initial value as a
+  stored closure and passes the combining closure unboxed, with expected type `(F, F) -> F`, so
+  its result is stored through `ts_shared_fn<N>`.
 
-**More String API (issue #134).** `firstRange(of:)` and `ranges(of:)` return `Range<Int>`s of
-character offsets (an empty needle matches at `startIndex`, as in Swift); `lowerBound` and
-`upperBound` are runtime methods on every range kind (`SwiftRangeLower`/`SwiftRangeUpper`).
-`replacing(_:with:)` (and `maxReplacements:`) and the mutating `replace(_:with:)` match like
-`replacingOccurrences`. `replaceSubrange(_:with:)` takes any range kind (`SliceRange` is public
-for that). `String(decoding: units, as: UTF8.self)` is `String::init__decoding_as(units, UTF8)`:
-`T.self` on a type lowers to the type's path as a value, and the runtime's codecs `UTF8`, `UTF16`
-and `UTF32` are unit structs in the prelude, so the codec picks the code unit type; ill-formed input
-becomes U+FFFD. `Unicode.Scalar`, `Unicode.UTF8`, … are type references in expressions too
-(`Unicode.Scalar(v)` constructs like `UnicodeScalar(v)`), and a one-scalar string literal against
-`Unicode.Scalar` is a `char` literal. `[1, 2] as [UInt8]` types the collection literal instead of
-emitting a Rust `as`. The index of a standard-library subscript is copied like any other argument
-to the standard library (`d[key]` and `s[range]` no longer move `key` and `range`); a
-`firstRange` result is typed `Range<Int>` for that, and the type environment counts `Range` and
-`ClosedRange` among the types Rust moves.
+**`@escaping`.** An escaping function-typed parameter is `impl FnMut(A) -> R + 'static`. A closure
+literal passed for it is a `move` closure, a Rust closure value moves in as it is, and a stored
+closure is copied into a `move` closure: `{ let __f = Clone::clone(&v); move |__a0| __f(__a0) }`.
+This holds for generic and non-generic parameters alike. A returned function type is an
+`impl FnMut(..)` and the returned closure is `move`.
 
-**`debugPrint`** is `print` with a second autoref-specialized hook, `DebugDescribe`:
-`SwiftDescription::debugDescription`, then `Display`, then `Debug`.
+**Captures.** A closure borrows its captures if it does not escape and moves them into itself if
+it does; there are no shared capture boxes. A stored closure can run many times, so it must not
+give away what it captures:
+- A boxed closure literal created inside another closure body (`{ a in { b in f(a, b) } }`)
+  captures copies: `{ let f = Clone::clone(&f); let a = Clone::clone(&a); move |b| … }`. Inside
+  it, a read of a captured non-function value is `Clone::clone(&a)` (`FnCtx::clone_caps`).
+- An `@escaping` function-typed parameter that a closure inside a closure reads is shared at
+  function entry (`let f = ::tswift_rt::ts_shared_fn<N>(f);`), and each inner closure clones the
+  `Rc`. The function's type parameters get a `'static` bound, as the shared closure owns what it
+  holds.
+- A struct or enum with function-typed stored properties or payloads derives `Clone` (stored
+  closures are `Rc`s) but not `Debug`, so nested closures copy such captures like any other value.
+- Capture-list entries are always captured. `{ [r] in 42 }` binds `let r = r.clone();` before the
+  closure, and the body starts with `let _ = &r;` for every entry (including `__self`,
+  `__weak_self`, `__unowned_self`), so a `move` closure owns the entry even when the body never
+  names it. This is the statement rustc's own edition-2021 migration inserts for the same purpose.
+- `[weak s]` / `[unowned s]` captures are tracked per closure. A pattern binding of the same name
+  (`if let s`, `guard let s`) makes `s` the strong local; `scope_save`/`scope_restore` save the
+  table, so after an `if let s { … }` scope `s` is the weak reference again, while `guard let s`
+  shadows it for the rest of the closure, as in Swift. A shorthand `guard let s` types the binding
+  with `type_of(s)` (`S?` for a weak capture).
 
-**Ranges and `Result`** implement `SwiftDescription`: `Range`/`ClosedRange` print `0..<3`/`1...3`
-(`Range(0..<3)` as `debugDescription`), the partial ranges print through `Mirror` as Swift's
-structs (`PartialRangeFrom<Int>(lowerBound: 2)`), and `Result` through `Mirror` as an enum
-(`success(3)`, `Swift.Result<Swift.Int, main.E>.success(3)` qualified). A `Result` whose error is
-`Box<dyn Error>` (untyped `throws`) has no `SwiftDescription` and falls back to `Debug`.
+**Closure parameter types.** A closure's parameter types come from its expected function type.
+Beyond that:
+- The closure argument of a standard-library method on an Array whose element is a class, a
+  labeled tuple or a crate value type (`books.map { $0.title }`, `rows.map { $0.name }`,
+  `path.map { $0 * $0 }`) has its parameters typed as the element (`Lcx::closure_param_hint`).
+  For other value elements the runtime passes `&T` to some closures, so no hint is given.
+- For a closure passed to a generic crate function, the type parameters are bound from the other
+  arguments' types (an `inout` argument counts as its value's type), and from the call's expected
+  result type; the bound types are substituted into the closure's parameter types, which are then
+  spelled out (`|__dollar0: String|`). Unbound parameters stay `_` for rustc.
+- Each closure without named parameters starts without the enclosing closure's `$0` types, so in
+  `{ $0.map { $0 + 1 } }` the inner `$0` is not the outer array.
+- A closure over a sequence of tuples may name the components separately
+  (`zip(a, b).map { $1 - $0 }`, `dict.forEach { (k, v) in … }`). For the standard-library methods
+  that pass one element at a time (`ELEMENT_CLOSURE_METHODS`) a closure with two or more parameters
+  lowers to one tuple pattern `|(x, y)| …`. Methods whose closure really takes two arguments
+  (`sorted(by:)`, `reduce`) and closures passed to user functions are left alone.
+- `reduce(into:)`'s accumulator is `&mut U`, so `$0 += $1` lowers to `*__0 += __1`.
 
-## Top-level constants in functions; capturing nested functions; `switch` over `borrowing`; `W<Int>?` (issues #65, #67, #68)
-
-**Top-level `let`s that functions use** (`lower/globals.rs`). A top-level `let name = init` that a
-declaration (function, type, extension) names without binding the name itself, and that is no
-type's member, is lowered to `fn __g_name() -> T { init }`, and every use, in `main` too, is the
-call `__g_name()`. The `let` statement in `main` is dropped. Only an initializer built from
-literals, operators, string interpolation, arrays, dictionaries, tuples, ranges, enum cases,
-memberwise initializers, numeric conversions and other such `let`s is hoisted, so evaluating it at
-each use (like a `static let`, #44) is not observable. The type is the annotation or the
-initializer's `type_of`; without one the `let` stays local. Uses are found in a `Debug` dump of
-each declaration's AST (an expression `Ident(…, [])` that the declaration does not also bind as a
-pattern or parameter). A `var` is never hoisted: Rust has no safe mutable globals.
+**Operator references** (`reduce(0, +)`, `sorted(by: <)`) are `|__lhs, __rhs| __lhs + __rhs`; the
+callee's signature types the closure (comparators receive `&T`, which compare as `T`).
 
 **Nested functions that capture.** A nested `func` whose body names a local or parameter of the
 enclosing function is lowered as `let name = { (params) -> R in body }`, a closure, and calls go
-through the local-function path. Generic, recursive (the body names the function), variadic,
-`inout` and default-argument functions stay `fn` items.
+through the local-function path. Generic, recursive, variadic, `inout` and default-argument
+functions stay `fn` items.
 
-**`switch` over a `borrowing` parameter** matches the reference itself (`match t`), not `(*t)`,
-so payload bindings are borrows by match ergonomics, as with `switch self` in a method. Bindings
-are rebound through `Unref` as usual, so a `Copyable` payload is a value.
+**`callAsFunction`.** A call whose callee is not a type or member, and whose value's type is a
+crate type with a `callAsFunction` member (its own or a protocol's), lowers as the method call
+`f.callAsFunction(args)`, labels included.
+
+**Function-type aliases.** Generic `typealias`es expand in `norm_ty`
+(`Comparator<Int>` → `(Int, Int) -> Bool`), so an alias in parameter or return position is an
+`impl FnMut`, like the type it names. The `type_alias_bounds` lint is allowed, because aliases carry
+the implicit `Clone` bounds.
+
+**Deviations.**
+- Captured variables are not shared between the closure and its context; a closure that mutates
+  its captures borrows them mutably while it is alive.
+- Calling a shared closure while that same closure is running (direct recursion through a stored
+  closure) traps with an exclusivity message. Swift allows it.
+- A captured value whose type is not `Clone` (one holding an `any P`) in a nested stored closure is
+  a compile error.
+
+## Errors
+
+**Representation.** `throws(E)` is `Result<R, E>`; untyped `throws` and `rethrows` are
+`Result<R, Box<dyn std::error::Error>>`. `Error` written as a type (with no crate type of that
+name) means `any Error`, `Box<dyn Error>`, so `Result<Int, Error>` is
+`Result<i64, Box<dyn Error>>`. `throw e` is `return Err(From::from(e))`.
+
+**`try`.** `try e` applies `?` to each call inside `e` that is known to throw, not to the whole
+expression: a crate function or method declared `throws`, a method called through implicit `self`
+that throws (`try -eval(3)` is `-(self.eval(3)?)`), or a local of a throwing function type. With an
+unknown callee `?` goes on the outermost call. Under `try!` each such call is `.unwrap()`ed; under
+`try?` the operand is a labeled block `'try: { Some(…) }` and each call is
+`match call { Ok(v) => v, Err(_) => break 'try None }`. A `try!`/`try?` over a single call keeps
+`.unwrap()` / `.ok()`. Top-level code (the synthesized `main`, `FnCtx::top_level`) lowers a `try`
+outside a `do` to `::tswift_rt::ts_try_top(call)`, which traps with Swift's
+`Fatal error: Error raised at top level: …`.
+
+**`rethrows` and throwing closures.** A `rethrows` function lowers like `throws`, and the index
+records `FuncInfo::rethrows`. A call of one outside any `try` operand (`FnCtx::any_try`) is
+`.unwrap()`ed: Swift only allows that when the closure arguments cannot throw, so it never traps.
+A closure literal lowered against a throwing function type is a throwing closure even without
+`throws` in its signature: its value is `Ok(…)` and `throw` inside it returns `Err`. A crate
+function that does not throw, passed for a throwing function type, is wrapped as `{ double($0) }`,
+which the closure lowering turns into `Ok(double(…))`. Standard-library methods do not rethrow.
+
+**`do`/`catch`.** A `do` is a labeled block producing a `Result`, plus a `match` on it.
+- **Its error type.** A `do` whose clauses match error cases (`catch E.bad(let n)`, `catch .bad`)
+  passes the errors of its `try`s through unchanged, so its error type is the callee's. A `do`
+  whose clauses are all catch-alls is typed `E` when every plain `try` in the body covers at least
+  one call declared `throws(E)` (the same `E`) and no untyped or `rethrows` call, and the body has
+  no `throw` statement outside closures. The catch-all `error`, or `catch let e`, is then bound
+  with type `E`, so `switch error { … }` resolves its implicit members and is exhaustive.
+  Otherwise the `do` catches `any Error`.
+- **The catch chain.** Each run of clauses of one enum type `E` (the pattern's type, or the enum
+  that owns a `.case`) lowers to
+  `match (&::tswift_rt::Catch::<_, E>::new(err)).ts_catch() { Ok(P) if where => …, __o => rest }`.
+  The runtime picks the method by autoref specialization: for an `E` it is `Ok(e)` (`CatchSame`),
+  for a `Box<dyn Error>` a `downcast` (`CatchDyn`). `rest` turns the error back into the `do`'s
+  error type (`ts_uncatch`) and continues with the next clauses: another type, a catch-all, and
+  finally a rethrow to the enclosing `do` or function. With nowhere to rethrow, the end of the
+  chain is `ts_unhandled(err)`, a trap; a typed `do` with exhaustive clauses never reaches it.
+- **`catch let e as T` and `catch is T`** on crate types join the same chain: each clause in order
+  downcasts the untyped error with `Catch::<_, T>`; `let e as T` binds the downcast value and
+  `is T` is a wildcard. They can be mixed with case patterns of named error types and catch-alls.
+- `catch .a, .b` lowers to one arm per pattern, each with a copy of the body.
+- When the `do` body ends in `return` or `throw`, its block's `Ok` type is
+  `std::convert::Infallible` and its arm is `Ok(n) => match n {}`, so a `do`/`catch` whose clauses
+  all return can be a function's last statement.
+
+**`Result`.** `Result { try f() }` and `Result(catching: { … })` lower to
+`::tswift_rt::ts_result_catching(|| …)`, whose closure is `() throws -> _`. `Result<Int, E>.success(v)`
+and `.failure(e)` are `Result::<i64, E>::Ok(v)` and `Err(e)`. `.success(v)` and `.failure(e)`
+against an expected `Result<T, E>` lower their payload against `T` or `E`, so with `E = any Error`
+a concrete error is boxed. The runtime implements `SwiftDescription` for `dyn Error` using
+`Display`, so a `Result<T, any Error>` prints.
+
+**Deviations.**
+- A boxed error prints its description, `failure(timeout)`; Swift prints the dynamic type,
+  `failure(main.NetError.timeout)`.
+- Typed `do` inference is narrower than Swift's: a body that throws `E` from its own `throw`
+  statement, or calls an unknown callee, catches `any Error`.
+- A `where` on an `as` clause reads the owned binding in place. A case pattern whose type cannot
+  be named (`catch .x` when several enums have `x`) cannot be mixed with `as` clauses; write
+  `catch E.x`.
+- Standard-library methods do not rethrow: `xs.map { try f($0) }` is not supported.
+
+## Protocols, extensions and dispatch
+
+**Traits and impls.** A protocol is a trait (`associatedtype` → `type`); a protocol extension's
+members are default methods. A type's members that witness a requirement of a conformed protocol
+go into `impl P for T`; the rest stay in the inherent impl. Conforming to a refined protocol
+(`struct E: Greeter`, `protocol Greeter: Named`) also implements every crate protocol it
+inherits, transitively, for structs and classes alike.
+
+**Static dispatch of extension-only members.** A method or computed property declared only in a
+protocol extension (not a requirement) is dispatched statically, as in Swift. It stays a default
+method of the trait; the index records it in `ProtocolInfo::ext_only`, and
+`ProtocolInfo::is_witness(key)`, which every place that routes members into `impl P for T` asks,
+is true only for requirements. A conforming type's member of the same name stays in the inherent
+impl and shadows the extension's on the concrete type (`Pirate().farewell()`), while
+`g.farewell()` on `any Greeter` or a `G: Greeter` runs the extension's body. A requirement with a
+default in the extension is dynamic, as before.
+
+**Refined protocols.** A member declared in an unconditional extension of `Pet: Animal`, not a
+requirement of `Pet`, that `Animal` also has, is not emitted in `trait Pet` (Rust would report both
+as applicable). It is emitted in `impl Animal for T` for every type conforming to `Pet`,
+overriding `Animal`'s default. With several refining protocols, the most refined one wins; a
+member the type declares itself wins over all. `Rc<C>` forwarders forward such members too.
+
+**Implicit `self` and inherited members.** Implicit `self` looks up the type's own members, then
+those of every protocol it conforms to, transitively (`Index::owners_for`), so a protocol
+extension can use a requirement of a parent protocol. Inside an extension of a standard type, a
+bare name that is not a local, a crate function or type, a generic parameter, a capitalized name
+or a Swift free function (`SWIFT_FREE_FUNCTIONS`) is a member of `self`. A raw-value enum's
+synthesized `rawValue` is a computed member in the index, so a bare `rawValue` is `self.rawValue`.
+
+**Stored properties as witnesses.** A stored property that satisfies a property requirement stays
+a field, and the protocol impl gets a generated getter, lowered from the Swift computed property
+`var name: T { copy self.name }`. On a generic parameter, a protocol or an existential, `x.name`
+is never a field access, so it calls the getter.
+
+**Associated types.** Inside a protocol and its extensions, a bare associated type name `Item`
+means `Self::Item`. A conformance without a `typealias` infers it from the witnesses
+(`infer_assoc_type`): each requirement's types are matched structurally against the conforming
+type's member of the same name. A primary associated type (`protocol P<Element>`) in a constraint
+(`some P<Int>`, `T: P<Int>`) is `P<Element = i64>`.
+
+**Conditional extensions.**
+- An extension with a `where` clause of a struct or enum becomes its own `impl` block carrying the
+  predicates. A conditional extension of a generic class is its own `impl<…> C<…> where …` block
+  next to the inherent impl, with the same `'static` bounds; one that adds conformances is an
+  error.
+- A conditional extension of a struct or enum that only adds `Equatable` or `Hashable` and has no
+  members is treated as a conformance: the derive gives the conditional impl.
+- A protocol extension with a `where` clause lowers its members as default methods with the
+  clause's predicates (`Self::Item: Ord`) appended to each method's own `where` clause.
+
+**`Sequence` and `Collection`.** `S: Sequence` and `C: Collection` lower to the runtime trait
+`::tswift_rt::Sequence` (`trait Sequence: IntoIterator<Item = <Self as Sequence>::Element>`, with a
+blanket impl for every `IntoIterator`), so `S.Element` is `S::Element` and `for x in s` works.
+`extension Sequence { … }` and `extension Collection { … }` are lowered as an
+`extension Array { … }` (an extension trait generic over `Element`, implemented for
+`Vec<Element>`), plus a `String` impl whose methods delegate to the Array impl on the String's
+Characters, where `Character` satisfies the extension's constraints. `for x in self` in a method
+that borrows `self` iterates a copy.
+
+**Existentials (`any P`).** `any P` is `Box<dyn P>`; a class-constrained protocol's existential is
+`Rc<dyn P>` (see `docs/design/classes.md`). Wherever the expected type is `any P` (an annotated
+`let`, an array literal element, an argument, a `return`, an assignment, a tuple element) and the
+value's type is known and is not itself an existential, the value is boxed:
+`(Box::new(v) as Box<dyn P>)`. A `borrowing any P` parameter is `&dyn P` and takes no box. A
+struct whose fields contain an `any P` or a function type (`underivable_ty`) derives none of
+`Clone`, `Debug`, `PartialEq` (function types now allow `Clone`, see Closures). `reduce` over
+`[any P]` never types its initial value as the element type.
+
+**Copying `any P`.** The runtime's Array and Dictionary methods (`map`, `forEach`, `filter`,
+`reduce`, `removeAll`, subscript reads, dictionary lookups) are generic over `Element: Clone`, the
+counterpart of Swift's implicit `Copyable`. So `Box<dyn P>` is made `Clone` when every value it may
+hold is known to be copyable. For such a protocol `P`, `protocol()` emits a hidden supertrait that
+clones through the vtable:
+
+```rust
+#[doc(hidden)] trait __TsClone_P { fn __ts_clone_P(&self) -> Box<dyn P>; }
+impl<__T: P + Clone + 'static> __TsClone_P for __T { fn __ts_clone_P(&self) -> Box<dyn P> { Box::new(Clone::clone(self)) } }
+impl Clone for Box<dyn P> { fn clone(&self) -> Self { (**self).__ts_clone_P() } }
+```
+
+These items are parsed from source text (`tokens::parse_items`), since they hold nothing from the
+program but the protocol's name. `P` qualifies (`existential_clone_ok`) when it is not
+class-constrained (a class existential is an `Rc`, already `Clone`), inherits no protocol, has no
+requirement that mentions `Self` (no `dyn` type then), and has at least one conformer, every one a
+non-generic struct or enum in the module whose fields or payloads can derive `Clone`. Because the
+supertrait is part of `P`, a type in another module that is not `Clone` cannot conform to a
+qualifying protocol.
+
+**Deviations.**
+- A refined protocol's extension member is dispatched as described above: a `Dog: Pet` used as
+  `T: Animal` or `any Animal` gets `Pet`'s version; Swift gives `Animal`'s.
+- A conditional default for a protocol requirement is an error (Rust has no specialization). A
+  conditional `Equatable`/`Hashable` conformance requires every type parameter to conform, not
+  only those the `where` clause names. Same-type requirements (`where Element == String`) are not
+  supported.
+- `Sequence`/`Collection` extension members reach Arrays and Strings only, not Sets,
+  Dictionaries or ranges. The String impl is omitted when a member is `mutating`, returns `Self`,
+  or has a non-identifier parameter pattern.
+- `any P` is copyable only when every conformer is known and copyable; otherwise the copying
+  operations on `[any P]` do not compile and `for x in borrow xs` reads it (#201).
+
+## Initializers and stored properties
+
+**Memberwise and declared initializers.** `T(args)` on a crate struct with no matching `init`
+is a struct literal; with one it is `T::init__labels(…)`; `E(args)` on an enum with a matching
+user `init` is `E::init__labels(args)`. `StructInfo::body_init` records whether an `init` is
+declared in the struct's body; if not, a call whose labels match no declared `init` uses the
+memberwise initializer, as in Swift.
+
+**Delegation and `self = v`.** An initializer that delegates (`self.init(…)`) or assigns
+`self = v`, and every initializer of an enum, is lowered in *value style*: it starts with
+`let mut __self_value: Self;`, `self` in the body reads that local, `self.init(args)` assigns
+`__self_value = <construct Self with args>` (same overload resolution as `Self(args)`), and the
+implicit result is `__self_value`. A failable delegate becomes a `match` that returns `None` (or
+`Ok(None)`), a throwing delegate propagates with `?`. Rust's definite-initialisation check
+enforces Swift's rule that every path assigns `self`. Detection is syntactic; classes have their
+own init model.
+
+**Stored properties without a type.** A Rust field needs a type, so `lower/infer.rs` runs between
+indexing and lowering: for each unannotated, non-static, single-name stored property of a struct
+or class whose initializer is not a plain literal, it asks `type_of` (with the type's `Self` and
+generic parameters in scope) and writes a fully known type into the AST, as if annotated, then
+rebuilds the index. When `type_of` does not know, the error is "cannot infer the type of stored
+property `x` from its initializer", with the note "add a type annotation". Swift infers from any
+expression; tswift only from what the type environment knows.
+
+**Plain field assignment in a class init.** `value = v` with an implicit `self` assigns the
+field's phase-1 local in place.
+
+**`OptionSet`.** A struct conforming to `OptionSet` derives `PartialEq, Eq, Hash, Clone, Copy` and
+implements the runtime trait `SwiftOptionSet`. The compiler generates only `ts_raw` and
+`ts_from_raw` (which calls a user `init(rawValue:)` if there is one); the runtime's provided methods
+implement the set algebra (`contains`, `insert`, `remove`, `update(with:)`, `union`, the `form…`
+mutators, `isSubset(of:)`, …). An array literal against an option set is
+`SwiftOptionSet::ts_from_elems([..])`, and the arguments of the algebra methods are lowered
+against the receiver's type. An implicit member expression whose expected type is a struct or
+class names a static property (`.read`) or static method call (`.at(5)`) of that type.
+
+## Statics and top-level constants
+
+**Statics.** A `static let` stays an associated `const` when its initializer is a constant
+expression: a numeric or Boolean literal, or a call `T(args)` with constant arguments where `T` is
+a struct whose memberwise initializer the call uses. This is decided after the whole file is
+indexed. Anything else (a `String`, an Array, a function call, a user-written `init`, an enum's
+`init(rawValue:)`, a class) lowers to an associated function `fn names() -> T { init }`, recorded
+in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. The type is the annotation
+if there is one, otherwise the initializer's `type_of`. `static var` is rejected.
+
+**Top-level `let`s that functions use** (`lower/globals.rs`). A top-level `let name = init` that a
+declaration names without binding the name itself, and that is no type's member, is lowered to
+`fn __g_name() -> T { init }`, and every use, in `main` too, is the call `__g_name()`. Only an
+initializer built from literals, operators, interpolation, arrays, dictionaries, tuples, ranges,
+enum cases, memberwise initializers, numeric conversions and other such `let`s is hoisted, so
+evaluating it at each use is not observable. Uses are found in a `Debug` dump of each
+declaration's AST. A `var` is never hoisted: Rust has no safe mutable globals.
+
+**Deviations.** Swift evaluates a static once, lazily; tswift evaluates a non-constant one on
+each access, which is the same for a pure initializer. `static var` and global `var`s used by
+functions are not supported.
+
+## Statements and patterns
+
+**`defer` is duplicated at every exit, not a `Drop` guard.** A guard holding a closure would
+borrow the locals the deferred block uses for the rest of the scope, so the common
+`defer { count += 1 }` next to code that also uses `count` would not borrow-check. Instead each
+statement list is a *defer scope* (`FnCtx::defers`). A `defer { B }` registers `B` with the
+innermost scope; from then on, `B` is lowered again (a fresh copy) at:
+- the end of the list (unless its last statement already left it);
+- `return v` (see Evaluation order);
+- `break`/`continue`: the scopes inside the targeted loop or `switch`;
+- `throw` and `try` (`?`): the scopes inside the targeted `do`, or all of them when the error
+  leaves the function. A `?` with pending defers becomes
+  `match e { Ok(v) => v, Err(e) => { B…; return Err(From::from(e)) } }`.
+
+Blocks run innermost first and, within a scope, in reverse order of registration. Limits: a name
+shadowed between the `defer` and the exit refers to the new binding; a trap does not run deferred
+blocks; code size grows with the number of exits.
+
+**Loops.** `while true { … }` (the literal `true` as the only condition) is Rust `loop`, whose
+type is `!` without a `break`, so a function ending in one whose exits all `return` type-checks.
+`repeat { } while c` is `loop { body; if !(c) { break } }`, with `continue` rewritten to reach the
+condition. `for x in seq where c` is `for x in seq { if !(c) { continue } … }`.
+`for case P in seq [where c]` is `for __el in seq { let P = __el else { continue }; … }`.
+
+**`switch`.** `fallthrough` must be the last statement of a case: the case's arm gets its own body
+followed by a copy of the next case's body (which may not bind names, as in Swift).
+- **Borrowed subjects.** `switch self`, `if case … = self`, a `borrowing` parameter subject, and
+  in a tuple-literal subject an element that is a stored property of a value-type `self`
+  (`switch (state, input)` lowers `state` as `&self.state`) are matched by reference, so match
+  ergonomics bind their payloads by reference. Other elements of a tuple subject move.
+- **Pattern bindings are values.** Bindings that come out of match ergonomics as `&T` are rebound
+  in the arm body (`let x = Unref::new(x).ts_unref();`): `T: Copy` gives the value. A `where`
+  guard cannot move a binding, so it rebinds each one from a borrow,
+  `Unref::new(Unref::new(&w).ts_unref()).ts_unref().clone()`, a copy as a Swift binding is.
+- **`indirect` payloads.** A payload is stored as `Box<T>`. A plain binding of it is rebound to the
+  payload by `Unref` (and typed with the payload type); a sub-pattern that looks inside it
+  (`.neg(.neg(let x))`, `.add(.num(0), let x)`) matches through the `Box` with a deref pattern,
+  `Expr::neg(deref!(Expr::neg(inner)))`. The generated crate enables
+  `#![feature(deref_patterns)]` (tswiftc drives a nightly rustc) and allows `incomplete_features`.
+- Inside a generic enum's own methods, a payload binding whose declared type mentions the enum's
+  generic parameters is typed (`CaseInfo::declared_payload_types`).
+
+## Enums, operators and subscripts
+
+**Enums.** Unlabeled payloads are tuple variants, labeled payloads struct variants. An enum
+without associated values derives `PartialEq, Eq, Hash, Clone, Copy`. A struct-like payload
+pattern whose sub-pattern binds the field's own name is emitted in shorthand (`Case { pc }`).
+
+**Operator functions** (`static func + (lhs: V, rhs: V) -> V`, in a type, an extension or at top
+level) keep their body in a static function `ts_op_add` (parameters unlabeled), and implement the
+std operator trait by calling it:
+- `+ - * / % & | ^ << >>` → `Add<R> for L` … `Shr<R>` (`type Output` = the return type);
+- `+=` … `>>=` (left operand `inout`) → `AddAssign<R>` … with `&mut self`;
+- `prefix -` / `prefix !` → `Neg` / `Not`;
+- `==` → `PartialEq` (`eq` clones both sides into the static function), replacing the derived one;
+- `<` → `PartialOrd::partial_cmp`, replacing the derived one; `>`, `<=`, `>=` follow from it.
+  Defining `!=`, `>`, `<=`, `>=` directly is an error.
+
+The impl is for the left operand's type (`static func * (lhs: Double, rhs: V)` → `impl Mul<V> for
+f64`, allowed by the orphan rule because `V` is local). Overloads of one operator differ by
+operand types, which the trait impls already encode: the first body function keeps its name
+(`ts_op_mul`), later ones are numbered in declaration order (`ts_op_mul_1`, `Lcx::op_fn_names`).
+When a binary operator resolves to exactly one user operator function, its parameter types type
+the operands (`v * 3` with `* (V, Double)` makes `3` a `Double`). Like Swift's, an operator does
+not consume its operands: a named operand (variable, field, element, `$0`) of a crate type that
+declares operators is cloned first. A value whose type the environment does not know still moves.
+
+**Overflow operators.** `&+`, `&-`, `&*`, `&<<`, `&>>` and `&+=`, `&-=`, `&*=` have the precedence
+of `+`, `*` and `<<`, and lower to the runtime functions `::tswift_rt::ts_wrapping_add(a, b)`,
+`ts_masking_shl(a, b)`, `ts_wrapping_add_assign(&mut a, b)`, also through a subscript place.
+
+**Subscript declarations** `subscript(i: Int) -> T { get set }` become inherent methods
+`ts_subscript_get{n}(&self, i)` / `ts_subscript_set{n}(&mut self, i, newValue)`, and the type
+implements `::tswift_rt::SubscriptGet<I>` and, with a setter, `SubscriptSet<I, T>` by calling them.
+Several indices are one tuple index; labels follow function rules. Reads are `ts_get` (a copy),
+writes `ts_set`, and `x[i] op= v` is `{ let mut __v = x.ts_get(i); __v op= v; x.ts_set(i, __v) }`.
+Calling a mutating method through a user subscript is not supported (the getter returns a copy).
+
+**Computed setters and observers** become a `&mut self` method `ts_set_<prop>(newValue)`. For
+`willSet`/`didSet` on a stored property it is
+`{ willSet…; let oldValue = self.p.clone() (only if didSet uses it); self.p = newValue; didSet… }`.
+Every assignment to the property calls it, except inside the property's own accessors and in
+initializers, as in Swift.
+
+**Variadic parameters** `xs: Int...` are `[Int]` inside the function; a call collects the
+arguments into `Vec::from([…])`.
+
+**Accepted and ignored:** `@Sendable` on a parameter type, and `private(set)` /
+`fileprivate(set)` (Rust has no per-accessor visibility).
+
+## Collections and sequences
+
+**`ArraySlice`** is a runtime type, `::tswift_rt::ArraySlice<T>` (`tswift-rt/src/slice.rs`): an
+owned `Vec<T>` copied out of the base, plus `start`, the base index of the first element, so a
+slice keeps its base's indices (`xs[2...].startIndex == 2`). Slices come from `xs[r]` read as a
+value (every range kind), `dropFirst`, `dropLast`, `prefix(_:)`, `suffix(_:)` (through
+`SwiftSliceOps`, implemented for `Vec<T>` and `ArraySlice<T>` so method resolution finds it before
+the `SwiftSequence` methods of `[T]`), and `slice[r]`. It derefs to `Vec<T>`, so every Array method
+that does not involve indices works; inherent methods take precedence for the index-based ones
+(`startIndex`, `index(after:)`, `firstIndex(of:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst`,
+`popFirst`, …), and `Subscript`/`SubscriptGet`/`SubscriptSet` take absolute indices. It iterates,
+converts (`Array(slice)` is 0-based), compares with slices and Arrays, prints like an Array, and
+concatenates. The type environment treats `ArraySlice<T>` as `[T]`, so every lowering decision for
+an Array applies, and rustc sees the real type.
+
+**Lazy sequences** (`tswift-rt/src/lazy.rs`). `Lazy<I>` wraps a Rust iterator. Its sources are
+`.lazy` on any clonable `IntoIterator` and `sequence(first:next:)`; the adapters `map`, `filter`,
+`compactMap`, `prefix`, `prefix(while:)` and `dropFirst` build new lazy sequences and run nothing;
+reading the sequence (`Array(seq)`, `first(where:)`, `first`, `contains(where:)`, `reduce`,
+`forEach`, `for … in`) runs the closures. A type's inherent methods take precedence over the eager
+`SwiftSequence` methods, so the existing renames reach them. `swap(&a, &b)` is `std::mem::swap`, and
+`repeatElement(_:count:)` returns an Array.
+
+**Sets.** `insert` with one argument, `union` and `intersection` are renamed to the runtime's
+`ts_insert`, `ts_union` and `ts_intersection` when the receiver is known to be a `Set`, because the
+inherent `HashSet` methods would otherwise win; `ts_insert` returns Swift's
+`(inserted:, memberAfterInsert:)`. An empty collection with a written type (`Set<Int>()`,
+`[String: Int]()`) has a known type. A bare `Set` annotation is `HashSet<_>`, with the element type
+taken from the literal.
+
+**Trailing closures to standard-library methods** keep the label of the closure parameter
+(`trailing_closure_label`): `sorted`/`sort`/`min`/`max`/`partition` → `by:`,
+`first`/`last`/`firstIndex`/`lastIndex`/`contains`/`removeAll`/`count` → `where:`, `prefix`/`drop`
+→ `while:`, `split` → `whereSeparator:`, `merge`/`merging`/`Dictionary(_:)` → `uniquingKeysWith:`,
+`Dictionary(grouping:)` → `by:`. Crate methods resolve by their own labels first.
+
+**Ranges.** `Range<T>` and `ClosedRange<T>` name `std::ops::Range<T>` and `RangeInclusive<T>`. A
+closed range with no upper bound (`2...`) lowers to `2..`; a range bound in a pattern may be a
+static member path (`case Int.min..<0:`). `r.contains(x)` on a range is
+`::tswift_rt::ts_range_contains(&r, &x)`, which compares with the bounds (`RangeBounds::contains`,
+needing only `PartialOrd`), as Swift does. Ranges are values: a range subscript borrows its range,
+`for i in r` over a named range iterates a clone, and a named range passed to a standard-library
+or owned parameter is copied.
+
+**Deviations.**
+- A slice is an O(n) copy; Swift's is O(1) and shares storage until written. `split`,
+  `prefix(while:)` and `drop(while:)` return Arrays. Where the lowering spells a type it inferred
+  (a hoisted top-level `let`, a lazy `static let`), a slice is spelled `[T]` and fails to compile.
+- A lazy sequence is single-pass: reading it consumes it, and a second read traps, because its
+  closures are `FnMut` and the iterator cannot be cloned. A lazy sequence does not print directly.
+
+## Strings, characters and tuples
+
+**`String.Index` is an `Int` character offset**, the value `firstIndex(of:)` returns. The runtime
+(`SwiftStringIndex` on `str`) gives `startIndex`, `endIndex`, `index(after:)`, `index(before:)`,
+`index(_:offsetBy:)`, `index(_:offsetBy:limitedBy:)` and `distance(from:to:)`, trapping like Swift
+outside the string. `s[i]` is a `Character` and `s[range]` a `String` (there is no `Substring`).
+Each operation walks the grapheme clusters from the start, O(n); an opaque byte-offset index would
+be O(1) but would not print or compare like Swift's either. `firstRange(of:)` and `ranges(of:)`
+return `Range<Int>`s of character offsets; `replacing`, `replace`, `replaceSubrange` and
+`String(decoding:as:)` (the codecs `UTF8`, `UTF16`, `UTF32` are prelude unit structs; `T.self` on a
+type lowers to the type's path) are runtime methods.
+
+**Unicode scalars.** `UnicodeScalar` (`Unicode.Scalar`) is Rust's `char`. `UnicodeScalar(v)` is
+`::tswift_rt::ts_unicode_scalar(v)`: `UInt8` gives `char`, a wider integer `Option<char>`.
+`s.unicodeScalars` is an Array copy, so `s.unicodeScalars.append(c)` lowers to `s.push(c)` and
+`append(contentsOf:)` to `s.extend(…)`. `wholeNumberValue` is the scalar's Unicode Numeric_Value
+when it is whole (`"٣"` → 3, `"万"` → 10000), from a table generated by `tools/gen_numeric.py`.
+
+**`Character` from context.** A double-quoted literal is a `Character` wherever the type
+environment knows the context expects one, so the environment types more collections:
+`Array(x)` is `[Element of x]`, a range subscript of an array is an array of the element,
+`Dictionary(grouping:by:)` is `[Key: [Element]]`, and `String(slice)` joins an
+`ArraySlice<Character>`.
+
+**Text operators.** `String + String` is `a.clone() + &b` and `s += t` is `s += &t`. These also
+apply when the target's type is unknown or a type parameter, when the left operand is
+`uppercased()`/`lowercased()` of an unknown receiver (typed `String` unless a crate method has
+that name), and with `$0` operands, which are treated as named values (copied on the left,
+borrowed on the right) so `$0 + $0` does not move `$0` twice.
+
+**`debugPrint`** is `print` with a second hook, `DebugDescribe`. Ranges and `Result` implement
+`SwiftDescription` (`0..<3`, `1...3`, `success(3)`); a `Result` with a `Box<dyn Error>` error
+prints through `dyn Error`'s `Display`.
+
+**Tuple labels live in the type.** `TypeKind::Tuple` carries the element labels, and `t.min`
+lowers to `t.0` whenever `type_of(t)` is a labeled tuple: a function's return value (including a
+generic crate function whose arguments bind its return type's parameters, `generic_ret_of`), an
+element of `[(key: K, value: V)]`, `xs.enumerated()` (typed `[(offset: Int, element: T)]`), a loop
+variable. A labeled-tuple member used as a place (`g.paths(from: a).dist[k]`) is `.N` before the
+crate-wide field fallback. `print(t)` for a labeled tuple of 2 to 6 elements uses the runtime hook
+`Labeled` (`tswift-rt/src/labeled.rs`) and prints `(min: 1, max: 3)`; labels inside a collection
+are not printed yet.
+
+**Tuple comparisons.** `(a.team, a.n) < (b.team, b.n)`, with two tuple literals of one arity,
+compares element pairs that are places on both sides through borrows:
+`Cmp(&(&a.team, a.n), &(&b.team, b.n))`. Swift compares copies; Rust's tuple `PartialOrd` over
+`&String` gives the same order without moving out of a borrowed closure parameter.
+
+**Deviations.** An `Int` is accepted where Swift requires a `String.Index`. `wholeNumberValue`
+follows the UCD data of the generator's Python. Text inside a tuple is compared byte-wise.
+
+## Classes
+
+Classes are specified in `docs/design/classes.md` and lowered by `lower/class.rs`. Decisions taken
+since then:
+
+- Every class gets `impl Debug for C`, which writes what `print` shows. A struct or enum with a
+  class-typed field then derives `Debug` and gets its `SwiftDescription` impl
+  (`Holder(name: "h", counter: main.Counter)`).
+- `x === nil` is `ObjectRef::ts_object_id(&x).is_none()` (`!==` → `is_some()`), for `C?`, weak
+  and unowned references.
+- Weak-capture shadowing and plain field assignment in an init: see Closures and Initializers.
 
 **`>?` and `>!`.** The lexer splits an operator run made of `>`s followed only by `?`/`!` into
 `>` tokens and postfix `?`/`!`, so `W<Int>?` and `Array<W<Int>>!` parse; no Swift operator is
 spelled that way.
-
-## Diagnostics: more Rust spellings rewritten (issue #73)
-
-- A `.clone()` suggestion on the sequence of a `for … in xs` loop becomes `for … in borrow xs`
-  ("loop over a borrow to keep the collection"); on the operand of `consume` it becomes the help
-  "use `copy` instead of `consume`" (rustc's `consume copy x` is no fix).
-- rustc's `let ref w` pattern suggestion becomes a help to switch over `borrow x`.
-- Integer range patterns in code spans (`i64::MIN..=0_i64`, `2_i64..`) print as Swift ranges
-  (`Int.min...0`, `2...`), and a suffixed literal loses its suffix.
-- `*xs` in a code span is `xs`: the lowering reads `borrowing`/`inout` parameters through `(*xs)`.
-- E0434 ("can't capture dynamic environment in a fn item") is reworded for nested functions that
-  stay `fn` items, and rustc's "use the `|| { ... }` closure form" help is dropped.
 
 ## Modules, access control, libraries and packages (issue #10)
 
@@ -1053,19 +1358,3 @@ parser and the lowering are capped at 200 per stage, so junk input cannot spend 
 errors. A long run of operator characters that is not an operator (`-----…`) is one token and one
 error.
 
-## Lifetimes: `consume`, capture lists, `f!()` (issues #108, #109, #110)
-
-- **`consume x` always moves.** `consume` of a place (a variable, property or element) lowers to
-  the block `{ x }`, not to `x`. Rust's `_ = x` and `let _ = x` only read a place, so
-  `_ = consume r` used to leave `r` alive until the end of the scope; the block forces the move,
-  and the value is dropped at the end of the statement, as in Swift.
-- **Capture-list entries are always captured.** `{ [r] in 42 }` binds `let r = r.clone();` before
-  the closure, and the closure body starts with `let _ = &r;` for every entry of its capture list
-  (including `__self`, `__weak_self`, `__unowned_self`). A `move` closure then owns the entry even
-  when the body never names it, so the object lives as long as the closure. This is the statement
-  rustc's own edition-2021 migration inserts for the same purpose.
-- **A forced optional in place position borrows.** `opt!` where `opt` is a place lowers, as a
-  place, to `(*opt.as_ref().unwrap())` (`as_mut` for a mutation), so it no longer moves the value
-  out of the optional. The callee of a call is such a place: `f!(x)` is
-  `(*f.as_ref().unwrap())(x)`, and the stored closure stays in `f`. `opt!` as a value (`let g = f!`)
-  still moves, as every value does.
