@@ -1,3 +1,0 @@
-app             lines  files    build_s    run_s
-minilang          750      5       0.77     0.24
-regex             529      4       0.48     0.01
