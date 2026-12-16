@@ -26,7 +26,7 @@
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 114_optional_patterns #135 counter? += 1 / counter! += 10
 115_enum_state_machine #124 stored property inference
-117_composition_currying #113 storing @escaping closure parameters; generic values captured by nested Fn closures move
+117_composition_currying #142 curried closure literals: the inner stored closure calls an FnMut parameter and moves a captured generic value
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
 121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)
