@@ -89,7 +89,7 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Protocol(p) => {
                     let exts = ext_by_type.remove(&p.name.name).unwrap_or_default();
-                    out.push(self.protocol(it, p, exts));
+                    out.extend(self.protocol(it, p, exts));
                 }
                 ItemKind::Extension(x) => {
                     let local = type_head_name(&x.ty)
@@ -1374,10 +1374,14 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────────── protocols & extensions
 
-    fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> Box<r::Item> {
+    fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
         let sp = self.sp(it.span);
         self.self_types.push(p.name.name.clone());
-        let bounds = self.bounds(&p.inherits);
+        let class_proto = self.ix.class_protocols.contains(&p.name.name);
+        let bounds = if class_proto { self.class_protocol_bounds(&p.inherits, sp) } else { self.bounds(&p.inherits) };
+        // requirements a class reference (`Rc<T>`) forwards to its object (class protocols)
+        let mut forward: Vec<Box<r::Fn>> = vec![];
+        let mut forwardable = true;
         let mut preds = ThinVec::new();
         for req in &p.where_clause {
             self.requirement(req, &mut preds);
@@ -1406,6 +1410,7 @@ impl<'a> Lcx<'a> {
             let msp = self.sp(m.span);
             match &m.kind {
                 ItemKind::AssociatedType(a) => {
+                    forwardable = false;
                     let mut b = self.bounds(&a.bounds);
                     // implicitly `Copyable`, like a generic parameter: `Clone`
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], msp);
@@ -1436,6 +1441,10 @@ impl<'a> Lcx<'a> {
                         body,
                     };
                     if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                        if m.mods.is_static {
+                            forwardable = false;
+                        }
+                        forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                     }
                 }
@@ -1448,10 +1457,15 @@ impl<'a> Lcx<'a> {
                         f.body = df.body.clone();
                     }
                     if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                        if m.mods.is_static || !f.generics.params.is_empty() {
+                            forwardable = false;
+                        }
+                        forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                     }
                 }
                 ItemKind::Init(i) => {
+                    forwardable = false;
                     let mut params = ThinVec::new();
                     self.lower_params(&i.params, &mut params);
                     strip_param_mut(&mut params);
@@ -1470,7 +1484,23 @@ impl<'a> Lcx<'a> {
         }
         self.self_types.pop();
         let name = self.ident(&p.name);
-        self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)
+        let mut out = thin_vec![self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)];
+        let class_conforms = self.ix.classes.keys().any(|c| self.ix.owners_for(c).contains(&p.name.name));
+        if !class_proto && class_conforms && forwardable {
+            // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
+            // too (for `T: P`), when every requirement can be forwarded through a shared reference
+            if let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp) {
+                out.push(f);
+            }
+        }
+        if class_proto {
+            if forwardable {
+                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false));
+            } else {
+                self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");
+            }
+        }
+        out
     }
 
     /// `extension Int { … }` → private extension trait + impl (orphan rule).

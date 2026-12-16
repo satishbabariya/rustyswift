@@ -12,7 +12,7 @@ tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready
 
 ## 2. Complete: the v1 language
 - [ ] defer, subscripts, setters/observers, operator functions and references, variadics, `for case`, `fallthrough` (#6).
-- [ ] Classes, i.e. reference types with an explicit Rust-core mapping (#7).
+- [x] Classes, i.e. reference types with an explicit Rust-core mapping (#7, #59): no inheritance, see [docs/book/reference/classes.md](book/reference/classes.md). `Sendable` classes (`Arc`) remain.
 - [ ] Access control, multi-file modules, importing Rust crates (#10).
 - [ ] async/await on a runtime-agnostic Future mapping.
 

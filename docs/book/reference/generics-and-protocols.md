@@ -296,7 +296,9 @@ print(doubled(unitSquare()))
 
 `any P` is a value of any type conforming to `P`, with dynamic dispatch (`Box<dyn P>`). A concrete
 value converts to `any P` wherever that type is expected: an annotated `let`, an array literal,
-a parameter, a `return`, a stored property or an `append`.
+a parameter, a `return`, a stored property or an `append`. When the conforming types are classes and the protocol is
+`AnyObject`-constrained, `any P` is a shared reference instead; see
+[Classes](classes.md#protocols-and-class-existentials).
 
 ```swift
 protocol Shape { func area() -> Double }

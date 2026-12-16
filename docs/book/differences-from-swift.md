@@ -90,8 +90,10 @@ Swift programs assume in practice.
 
 ### No runtime type information
 
-`is`, `as?` and `as!` are not supported (except in `catch` clauses, where the error is a
-`Box<dyn Error>` that can be downcast). There is no `Any`, no `type(of:)`, no `Mirror`.
+`is`, `as?` and `as!` are not supported, except in `catch` clauses (the error is a
+`Box<dyn Error>` that can be downcast) and from a class reference to a class (a class object
+knows its class; see [Classes](reference/classes.md#casts)). There is no `Any`, no `type(of:)`,
+no `Mirror`.
 
 **Why:** Rust values carry no type metadata. Generics are compiled per type, and `any P` is a trait
 object with a vtable for `P` only.
@@ -170,7 +172,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| class-constrained protocols (`any P` of class objects), `as?`/`is` on classes, `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| `Sendable` classes; operators, subscripts and observers declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
 | printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
 | nested type declarations | planned | |

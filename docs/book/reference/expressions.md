@@ -229,7 +229,8 @@ parentheses. See [Closures](closures.md).
 
 `x as T` is only for numeric conversions between literal-compatible types (`3 as Double`). Use
 `Int(x)`, `Double(x)` and friends to convert values; they check the range. `is`, `as?` and `as!`
-are not supported, because tswift values carry no runtime type information:
+work only from a class existential (`any P` for a class-constrained `P`, or `AnyObject`) to a
+class; see [Classes](classes.md#casts). Other values carry no runtime type information:
 
 ```swift,fail
 let n = 3

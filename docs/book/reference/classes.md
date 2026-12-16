@@ -303,6 +303,96 @@ timer freed
 With a strong capture (`onTick = { self.ticks += 1 }`) the timer and its closure would keep
 each other alive, and `deinit` would never run.
 
+## Protocols and class existentials
+
+A class conforms to protocols as a struct does, and a generic function constrained by a protocol
+accepts a class. A protocol that inherits `AnyObject` can only be adopted by classes; `any P` of
+such a protocol is a reference to an object of any conforming class. It can be stored in arrays,
+held `weak`, compared with `===`, and cast back to its class. Protocol extensions take the place
+of a base class's shared methods.
+
+```swift
+protocol Shape: AnyObject {
+    var name: String { get }
+    func area() -> Double
+}
+
+extension Shape {
+    func describe() -> String { "\(name): \(area())" }
+}
+
+final class Square: Shape {
+    let name = "square"
+    var side: Double
+    init(side: Double) { self.side = side }
+    func area() -> Double { side * side }
+}
+
+final class Circle: Shape {
+    let name = "circle"
+    let radius: Double
+    init(radius: Double) { self.radius = radius }
+    func area() -> Double { 3.0 * radius * radius }
+}
+
+func largest<T: Shape>(_ a: borrowing T, _ b: borrowing T) -> Double {
+    max(a.area(), b.area())
+}
+
+let square = Square(side: 2.0)
+let shapes: [any Shape] = [copy square, Circle(radius: 1.0)]
+square.side = 3.0
+print(shapes.map { $0.describe() })
+print(shapes[0] === square, largest(square, Square(side: 1.0)))
+```
+
+```output
+["square: 9.0", "circle: 3.0"]
+true 9.0
+```
+
+`[AnyObject]` holds references to objects of any class.
+
+## Casts
+
+`as?`, `as!` and `is` convert a class existential (or `AnyObject`) back to a class: a class object
+knows its class at run time. `as?` gives `nil` and `as!` traps when the object is of another class.
+
+```swift
+protocol Animal: AnyObject {
+    func speak() -> String
+}
+
+final class Dog: Animal {
+    var tricks = 0
+    init() {}
+    func speak() -> String { "woof" }
+}
+
+final class Cat: Animal {
+    init() {}
+    func speak() -> String { "meow" }
+}
+
+let pets: [any Animal] = [Dog(), Cat()]
+for pet in borrow pets {
+    if let dog = pet as? Dog {
+        dog.tricks += 1
+        print("a dog with \(dog.tricks) trick")
+    }
+    print(pet is Cat, pet.speak())
+}
+```
+
+```output
+a dog with 1 trick
+false woof
+true meow
+```
+
+Values that are not class references have no run-time type information, so `is`, `as?` and `as!`
+on them are errors.
+
 ## Exclusivity
 
 Each `var` property is its own exclusivity domain, checked at run time as in Swift: modifying
@@ -371,3 +461,4 @@ body, so a method can call other methods on the same object.
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
 - A class cannot declare `mutating` methods, operators, subscripts, or property observers yet.
+- `is`, `as?` and `as!` work only between class references.

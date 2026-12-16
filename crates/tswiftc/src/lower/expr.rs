@@ -137,6 +137,11 @@ impl<'a> Lcx<'a> {
         {
             return self.optional_chain(e, sp);
         }
+        if let Some(t) = expected
+            && let Some(v) = self.class_upcast(e, t, sp)
+        {
+            return v;
+        }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
         if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
             && self.type_of(e).is_some_and(|vt| !matches!(self.norm_ty(&vt).kind, TypeKind::Any(_) | TypeKind::Infer))
@@ -411,6 +416,7 @@ impl<'a> Lcx<'a> {
                     let p = self.rb.paren(i, sp);
                     self.rb.cast(p, t, sp)
                 }
+                _ if let Some(v) = self.class_cast(inner, *kind, ty, sp) => v,
                 _ => {
                     self.err(e.span, "dynamic casts (`as?`, `as!`, `is`) are not supported: tswift has no runtime type information");
                     self.rb.err_expr(sp)
