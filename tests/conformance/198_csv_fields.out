@@ -1,0 +1,13 @@
+3 name|city|score
+3 Ann|Paris, FR|91
+3 Bob "B" Jr|Oslo|78
+3 Cy||85
+3 Dee|Rome|100
+[10, 9, 5]
+[      name] [     city] [score]
+[       Ann] [Paris, FR] [   91]
+[Bob "B" Jr] [     Oslo] [   78]
+[        Cy] [         ] [   85]
+[       Dee] [     Rome] [  100]
+354 100 78
+["Cy"]

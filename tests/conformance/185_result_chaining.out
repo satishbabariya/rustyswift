@@ -1,0 +1,6 @@
+12 -> 120
+ -> failed empty
+123456 -> failed tooLong(6)
+ab -> failed notNumeric
+caught tooLong(5) true
+[1, 3] 1

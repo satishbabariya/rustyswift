@@ -1,0 +1,4 @@
+base valid 51
+rowBad row 0 has 5 twice 50
+colBad column 0 has 5 twice 50
+boxBad box 0 has 8 twice 50

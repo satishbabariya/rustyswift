@@ -1,0 +1,9 @@
+  tenth: 100 -> 90
+  minus5: 90 -> 85
+  floor: 85 -> 85
+total 85
+  tenth: 50 -> 45
+  minus5: 45 -> 40
+  floor: 40 -> 80
+total 80
+10 [0, 5, 15]

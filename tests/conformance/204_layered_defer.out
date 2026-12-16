@@ -1,0 +1,6 @@
+total 7
+not found: z
+unavailable: store locked at c
+open a | close a | open b | close b | total done | open a | close a | open z | close z | total done | open c | close c | total done
+[10, 20, 30]
+failed on zero

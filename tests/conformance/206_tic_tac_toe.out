@@ -1,0 +1,12 @@
+O|X|O
+O|X|X
+X|O|X
+draw rejected: 1
+X|X|X
+O|O|5
+6|7|8
+X wins rejected: 0
+X|O|X
+X|O|O
+O|X|X
+draw rejected: 0

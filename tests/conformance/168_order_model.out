@@ -1,0 +1,7 @@
+true true false
+false true
+1 shipped 600 ["A"]
+2 cancelled 250 ["B", "C"]
+3 pending 0 []
+["cancelled: 250", "pending: 0", "shipped: 600"]
+true true

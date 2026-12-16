@@ -1,0 +1,8 @@
+3 ["name", "age", "city"]
+4 ["name", "age", "", "city"]
+["usr", "local", "bin", "swift"] usr|local|bin|swift
+Sub ring string Sub
+[the] [quick brown fox]
+The Quick Brown Fox
+[3, 5, 5, 3] 16
+quick 5 true

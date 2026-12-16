@@ -1,0 +1,7 @@
+["Ann", "Dee", "Bob", "Cid", "Eve"]
+["blue:Dee", "blue:Bob", "green:Eve", "red:Ann", "red:Cid"]
+["Dee", "Bob", "Eve", "Ann", "Cid"]
+[0, 2, -3, 5, 7, -8]
+["fig", "date", "kiwi", "apple", "banana"]
+["kiwi", "fig", "date", "banana", "apple"]
+Bob Ann

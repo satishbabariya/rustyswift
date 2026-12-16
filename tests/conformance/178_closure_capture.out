@@ -1,0 +1,6 @@
+1 2 10 3 20
+10 14
+["action 1", "action 2", "action 3"]
+add 13
+mul 42
+max 7
