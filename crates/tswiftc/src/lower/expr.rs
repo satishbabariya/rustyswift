@@ -155,6 +155,7 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Unary(op, inner) => {
                 let i = self.expr_with(inner, expected);
+                let i = if is_place_like(inner) && self.has_user_op(inner, if *op == UnOp::Neg { "-" } else { "!" }) { self.rb.method(i, "clone", sp, ThinVec::new(), sp) } else { i };
                 match op {
                     UnOp::Neg => self.rb.unary(r::UnOp::Neg, i, sp),
                     UnOp::Not | UnOp::BitNot => self.rb.unary(r::UnOp::Not, i, sp),
@@ -201,6 +202,7 @@ impl<'a> Lcx<'a> {
                         self.expr_with(rhs, Some(&ctx))
                     }
                 };
+                let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
                 match op {
                     AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
                     op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
@@ -721,8 +723,18 @@ impl<'a> Lcx<'a> {
                 } else {
                     (None, None)
                 };
+                // a user operator function takes its operands by value; like Swift's, the
+                // operator does not consume named operands, so they are copied
+                let user = is_arith(op) && [l, r_].iter().any(|e| self.has_user_op(e, binop_text(op)));
                 let a = self.expr_with(l, lc.as_ref());
                 let b = self.expr_with(r_, rc.as_ref());
+                let (a, b) = if user {
+                    let a = if is_place_like(l) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
+                    let b = if is_place_like(r_) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
+                    (a, b)
+                } else {
+                    (a, b)
+                };
                 self.rb.binary(bin_op(op), op_sp, a, b, sp)
             }
         }
@@ -946,6 +958,15 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is `e` of a crate type that declares operator `op` (any operator when `op` is empty)?
+    fn has_user_op(&self, e: &Expr, op: &str) -> bool {
+        match self.type_of(e).map(|t| self.recv_of(&t)) {
+            Some(Recv::Crate(o)) if op.is_empty() => self.ix.owners_for(&o).iter().any(|ow| self.ix.methods_by_base.iter().any(|(b, v)| super::item::is_operator_name(b) && v.iter().any(|(own, _)| own == ow))),
+            Some(Recv::Crate(o)) => !self.ix.methods_on(&o, op).is_empty(),
+            _ => false,
+        }
+    }
+
     /// Is `base.name` a stored property of function type (called as `(base.name)(…)`)?
     fn is_fn_field(&self, base: &Expr, name: &str) -> bool {
         if self.type_ref_of(base).is_some() || !self.is_field_access(base, name) {
@@ -993,10 +1014,25 @@ impl<'a> Lcx<'a> {
                 let mut out = ThinVec::new();
                 for (p, m) in f.params.iter().zip(mapping) {
                     let v = match m {
-                        Some(i) => self.arg_for_param(&args[i], p),
-                        None => {
+                        ArgMap::Arg(i) => self.arg_for_param(&args[i], p),
+                        ArgMap::Default => {
                             let d = p.default.as_ref().expect("default");
                             self.expr_unboxed(d, Some(&p.ty))
+                        }
+                        ArgMap::Variadic(idx) => {
+                            // `sum(1, 2, 3)` → `sum(Vec::from([1, 2, 3]))`
+                            let elem = match &p.ty.kind {
+                                TypeKind::Array(e) if !type_is_generic(e, self) => Some((**e).clone()),
+                                _ => None,
+                            };
+                            let asp = idx.first().map_or(self.sp(p.span), |&i| self.sp(args[i].span.to(args[*idx.last().unwrap()].span)));
+                            if idx.is_empty() {
+                                self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), asp)
+                            } else {
+                                let es: ThinVec<_> = idx.iter().map(|&i| self.expr_expect(&args[i].value, elem.as_ref())).collect();
+                                let arr = self.rb.array(es, asp);
+                                self.rb.call_global(&["std", "vec", "Vec", "from"], thin_vec![arr], asp)
+                            }
                         }
                     };
                     out.push(v);
@@ -1725,9 +1761,19 @@ pub fn bound_names(p: &Pattern) -> Vec<String> {
     out
 }
 
-/// Map call arguments to parameters. Returns for each parameter the argument index, or
-/// `None` when the parameter's default is used.
-pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> {
+/// How a parameter gets its value in a call.
+#[derive(Clone, Debug)]
+pub enum ArgMap {
+    /// the argument at this index
+    Arg(usize),
+    /// the parameter's default value
+    Default,
+    /// a variadic parameter: these arguments, collected into an array
+    Variadic(Vec<usize>),
+}
+
+/// Map call arguments to parameters. Returns, for each parameter, where its value comes from.
+pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
     let mut out = vec![];
     let mut ai = 0;
     for p in params {
@@ -1736,11 +1782,23 @@ pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> 
             let al = a.label.as_ref().map(|l| l.name.as_str());
             pl == al || (al.is_none() && matches!(a.value.kind, ExprKind::Closure(_)) && matches!(p.ty.kind, TypeKind::Function { .. }))
         });
-        if fits {
-            out.push(Some(ai));
+        if p.variadic {
+            // the labeled first value, then every following unlabeled one
+            let mut idx = vec![];
+            if fits {
+                idx.push(ai);
+                ai += 1;
+                while args.get(ai).is_some_and(|a| a.label.is_none()) {
+                    idx.push(ai);
+                    ai += 1;
+                }
+            }
+            out.push(ArgMap::Variadic(idx));
+        } else if fits {
+            out.push(ArgMap::Arg(ai));
             ai += 1;
         } else if p.default.is_some() {
-            out.push(None);
+            out.push(ArgMap::Default);
         } else {
             return None;
         }
@@ -1956,5 +2014,32 @@ fn assign_op(op: AssignOp) -> r::AssignOpKind {
         AssignOp::Shl => K::ShlAssign,
         AssignOp::Shr => K::ShrAssign,
         AssignOp::Assign => unreachable!(),
+    }
+}
+
+/// Swift spelling of a binary operator.
+pub fn binop_text(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::NilCoalesce => "??",
+        BinOp::RangeHalfOpen => "..<",
+        BinOp::RangeClosed => "...",
     }
 }

@@ -188,6 +188,28 @@ non-matching elements are skipped (`for case let x? in xs`, `for case .circle(le
 
 **Failable numeric parsing:** `Int(s)` with a `String` argument is `s.parse::<i64>().ok()` (an `Int?`).
 
+**Operator functions** (`static func + (lhs: V, rhs: V) -> V`, in a type, an extension or at top
+level) keep their body in a static function `ts_op_add` (parameters unlabeled), and implement the
+std operator trait by calling it:
+- `+ - * / % & | ^ << >>` → `Add<R> for L` … `Shr<R>` (`type Output` = the return type);
+- `+=` … `>>=` (left operand `inout`) → `AddAssign<R>` … with `&mut self`;
+- `prefix -` / `prefix !` → `Neg` / `Not`;
+- `==` → `PartialEq` (`eq` clones both sides into the static function), replacing the derived one;
+- `<` → `PartialOrd::partial_cmp` (Less if `a < b`, Greater if `b < a`, else Equal), replacing the
+  derived one; `>`, `<=`, `>=` follow from it. Defining `!=`, `>`, `<=`, `>=` directly is an error.
+The impl is for the left operand's type (`static func * (lhs: Double, rhs: V)` → `impl Mul<V> for f64`,
+allowed by the orphan rule because `V` is local). Like Swift's, an operator does not consume its
+operands: where an operand has a crate type that declares operators, a named operand (variable,
+field, element) is cloned first. A value whose type the environment does not know still moves.
+New operator declarations (`infix operator <>`) and postfix operators are not supported.
+
+**Operator references** (`reduce(0, +)`, `sorted(by: <)`) → `|__lhs, __rhs| __lhs + __rhs`; the
+callee's signature types the closure (comparators receive `&T`, which compare as `T`).
+
+**Variadic parameters** `xs: Int...` are `[Int]` (`Vec<i64>`) inside the function. A call collects
+the labeled first value and every following unlabeled argument into `Vec::from([…])` (`Vec::new()`
+for none); the label stays part of the mangled name.
+
 ## Rejected alternatives
 
 - **Generating Rust source (transpiling)** was rejected by design. Errors would point at generated code, and reparsing loses information.
