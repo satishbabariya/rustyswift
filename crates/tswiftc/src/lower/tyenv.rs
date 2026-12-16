@@ -807,6 +807,59 @@ impl<'a> Lcx<'a> {
     }
 
     /// The type of a single-expression closure's result, given its parameter types.
+    /// The result type of a closure with a statement body, from its `return`s (not counting
+    /// those of nested closures): the closure's locals are typed as the statements go (#272).
+    pub fn body_result_type(&self, c: &Closure) -> Option<Type> {
+        if let Some(r) = &c.ret {
+            return Some(self.norm_ty(r));
+        }
+        if let [Stmt { kind: StmtKind::Expr(e), .. }] = c.body.stmts.as_slice() {
+            return self.type_of(e);
+        }
+        self.ty_overlay.borrow_mut().push(HashMap::new());
+        let t = self.block_result_type(&c.body);
+        self.ty_overlay.borrow_mut().pop();
+        t
+    }
+
+    fn block_result_type(&self, b: &Block) -> Option<Type> {
+        for st in &b.stmts {
+            let found = match &st.kind {
+                StmtKind::Return(Some(e)) => self.type_of(e).filter(|t| !matches!(t.kind, TypeKind::Infer)),
+                StmtKind::Item(it) => {
+                    let named = match &it.kind {
+                        ItemKind::Var(v) => match &v.pattern.kind {
+                            PatternKind::Ident(n) => Some((v, n, v.ty.as_ref())),
+                            PatternKind::Typed(p, t) => match &p.kind {
+                                PatternKind::Ident(n) => Some((v, n, Some(t))),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some((v, n, annot)) = named {
+                        let t = annot.map(|t| self.norm_ty(t)).or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)));
+                        if let Some(t) = t
+                            && let Some(top) = self.ty_overlay.borrow_mut().last_mut()
+                        {
+                            top.insert(n.name.clone(), t);
+                        }
+                    }
+                    None
+                }
+                StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::For { body, .. } | StmtKind::Defer(body) => self.block_result_type(body),
+                StmtKind::Do { body, catches } => self.block_result_type(body).or_else(|| catches.iter().find_map(|c| self.block_result_type(&c.body))),
+                StmtKind::Guard { else_block, .. } => self.block_result_type(else_block),
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
     pub fn closure_result_type(&self, c: &Closure, params: &[Type]) -> Option<Type> {
         if let Some(r) = &c.ret {
             return Some(self.norm_ty(r));
@@ -948,6 +1001,21 @@ impl<'a> Lcx<'a> {
                         MemberKind::Method | MemberKind::StaticMethod => self.method_ret(&owner, &id.name, args),
                         _ => None,
                     };
+                }
+                // `withTaskGroup(of: T.self) { group in …; return all }`: the body's result (#272)
+                if gargs.is_empty()
+                    && matches!(id.name.as_str(), "withTaskGroup" | "withThrowingTaskGroup")
+                    && self.var_type(&id.name).is_none()
+                    && !self.ix.funcs_by_base.contains_key(&id.name)
+                {
+                    if let Some(a) = args.iter().find(|a| a.label.as_ref().is_some_and(|l| l.name == "returning"))
+                        && let ExprKind::Member(t, n) = &a.value.kind
+                        && n.name == "self"
+                    {
+                        return super::expr::type_of_type_expr(t).map(|t| self.norm_ty(&t));
+                    }
+                    let Some(ExprKind::Closure(c)) = args.last().map(|a| &a.value.kind) else { return None };
+                    return self.body_result_type(c);
                 }
                 if let Some(t) = self.type_ref_of_ident(id, gargs) {
                     return self.construct_type(&t, args);
