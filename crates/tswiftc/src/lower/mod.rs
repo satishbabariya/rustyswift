@@ -266,6 +266,7 @@ impl<'a> Lcx<'a> {
                 "unused_mut",
                 "unused_assignments",
                 "unused_labels",
+                "non_contiguous_range_endpoints",
                 "unreachable_code",
                 "unused_braces",
                 "redundant_semicolons",

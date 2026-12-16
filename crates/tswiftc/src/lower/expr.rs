@@ -670,7 +670,10 @@ impl<'a> Lcx<'a> {
             {
                 return self.rb.expr_global(c, sp);
             }
-            let is_call = name.name == "allCases" || self.ix.computed.contains(&name.name) || matches!(t, TypeRef::Builtin(..));
+            let is_call = name.name == "allCases"
+                || self.ix.computed.contains(&name.name)
+                || matches!(t, TypeRef::Builtin(..))
+                || self.ix.lazy_statics.contains(&(tname.clone(), name.name.clone()));
             let mname = if is_call { rename_method(&name.name) } else { name.name.as_str() };
             let mut p = self.type_ref_path(&t, sp);
             p.segments.push(r::PathSegment::from_ident(self.rb.ident(mname, nsp)));

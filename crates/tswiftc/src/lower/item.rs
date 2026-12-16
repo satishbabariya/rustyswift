@@ -693,6 +693,35 @@ impl<'a> Lcx<'a> {
                         self.err(v.pattern.span, "a static property needs a simple name");
                         return;
                     };
+                    let owner = self.self_type_name().unwrap_or_default();
+                    if self.ix.lazy_statics.contains(&(owner, id.name.clone())) {
+                        // `static let names = ["a"]` → `fn names() -> Vec<String> { … }`: Rust consts
+                        // cannot allocate. Swift initializes the static once, lazily; the initializer
+                        // is evaluated on each access here, which is the same for a pure initializer.
+                        if !v.is_let {
+                            self.err(v.pattern.span, "`static var` is not supported (Rust has no mutable statics without `unsafe`); use `static let`");
+                        }
+                        let init = v.init.clone().expect("lazy static has an initializer");
+                        let Some(ty) = v.ty.clone().or_else(|| self.type_of(&init)) else {
+                            self.err(v.pattern.span, "a static property needs a type annotation");
+                            return;
+                        };
+                        let span = init.span;
+                        let f = FuncDecl {
+                            name: id.clone(),
+                            generics: Generics::default(),
+                            params: vec![],
+                            effects: Effects::default(),
+                            ret: Some(ty),
+                            body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Return(Some(init)), span }], span }),
+                        };
+                        let mut si = m.clone();
+                        si.mods = Modifiers { is_static: true, ..Default::default() };
+                        if let Some(func) = self.func(&si, &f, kind) {
+                            out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
+                        }
+                        return;
+                    }
                     let ctor_ty = match v.init.as_ref().map(|e| &e.kind) {
                         Some(ExprKind::Call(c, _)) => match &c.kind {
                             ExprKind::Ident(id, _) if self.ix.types.contains(&id.name) => Some(id.name.clone()),

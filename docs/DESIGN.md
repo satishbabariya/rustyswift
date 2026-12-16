@@ -674,3 +674,21 @@ assignment's index or value, reads the receiver's root (`a.swapAt(0, a.count - 1
 operands to `let __hN = …;` temporaries first. The check (`expr_mentions`) is syntactic and
 conservative: any mention of the root name, a member name on the path, or `self` counts.
 Closure arguments are never hoisted, because their parameter types come from the call.
+
+## One-sided ranges; statics that allocate (issues #38, #44)
+
+**Ranges.** Swift's `2...` (`PartialRangeFrom`) has no Rust `2..=` form, so a closed range with no
+upper bound lowers to `2..`. `xs[2...]` and `case 1...:` then work. In a pattern a range bound may
+also be a static member path (`case Int.min..<0:` → `i64::MIN..0`). The parser turns that bound
+into a member expression, and the pattern lowering emits it as a constant path. The
+`non_contiguous_range_endpoints` lint is allowed, because `..<0` followed by `1...` is ordinary
+Swift.
+
+**Statics.** A `static let` stays an associated `const` when its initializer is a constant
+expression: a numeric or Boolean literal, or a crate type's initializer with such arguments.
+Any other initializer (a `String`, an Array, a function call) cannot be a Rust `const`, so the
+static lowers to an associated function `fn names() -> T { init }`. The index records these
+statics in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. The type is the
+annotation if there is one, otherwise the initializer's `type_of`. Swift evaluates a static once,
+lazily. Here it is evaluated on each access, which is the same for a pure initializer.
+`static var` is still rejected.
