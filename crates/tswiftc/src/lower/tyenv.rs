@@ -34,6 +34,17 @@ pub fn infer_ty() -> Type {
     Type { kind: TypeKind::Infer, span: Span::DUMMY }
 }
 
+/// Memoized `type_of` results of one function context, see `Lcx::type_of`.
+pub type TyCache = std::cell::RefCell<HashMap<TyKey, Option<Type>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TyKey {
+    addr: usize,
+    span: Span,
+    kind: std::mem::Discriminant<ExprKind>,
+    env: [usize; 5],
+}
+
 pub fn is_infer(t: Option<&Type>) -> bool {
     matches!(t, Some(Type { kind: TypeKind::Infer, .. }))
 }
@@ -60,23 +71,41 @@ pub fn numeric_rust(name: &str) -> Option<&'static str> {
 }
 
 /// An integer/float literal, or arithmetic made only of them (`1 << 31`, `-(2 * 3)`).
+///
+/// Iterative (an explicit work list) so a long `1 + 1 + …` chain neither overflows the stack
+/// nor costs more than one walk; right operands are looked at first, so `x + 1 + 1 + …` and
+/// `"a" + "a" + …` stop at the first non-literal leaf they meet (issues #84, #85).
 pub fn is_literalish(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) => true,
-        ExprKind::Paren(i) | ExprKind::Unary(UnOp::Neg | UnOp::Plus | UnOp::BitNot, i) => is_literalish(i),
-        ExprKind::Binary(op, l, r) => is_arith(*op) && is_literalish(l) && is_literalish(r),
-        _ => false,
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) => {}
+            ExprKind::Paren(i) | ExprKind::Unary(UnOp::Neg | UnOp::Plus | UnOp::BitNot, i) => work.push(i),
+            ExprKind::Binary(op, l, r) if is_arith(*op) => {
+                work.push(l);
+                work.push(r);
+            }
+            _ => return false,
+        }
     }
+    true
 }
 
 /// Does a literal-only expression contain a float literal (so the whole group is `Double`)?
 pub fn has_float_literal(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Float(_) => true,
-        ExprKind::Paren(i) | ExprKind::Unary(_, i) => has_float_literal(i),
-        ExprKind::Binary(op, l, r) => is_arith(*op) && (has_float_literal(l) || has_float_literal(r)),
-        _ => false,
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        match &e.kind {
+            ExprKind::Float(_) => return true,
+            ExprKind::Paren(i) | ExprKind::Unary(_, i) => work.push(i),
+            ExprKind::Binary(op, l, r) if is_arith(*op) => {
+                work.push(l);
+                work.push(r);
+            }
+            _ => {}
+        }
     }
+    false
 }
 
 pub fn is_arith(op: BinOp) -> bool {
@@ -235,6 +264,7 @@ impl<'a> Lcx<'a> {
 
     /// Record (or forget) the type of a newly bound name.
     pub fn bind_var(&mut self, name: &str, ty: Option<Type>) {
+        self.ty_cache_clear();
         if let Some(f) = self.fns.last_mut() {
             match ty {
                 Some(t) if !matches!(t.kind, TypeKind::Infer) => {
@@ -272,6 +302,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn scope_restore(&mut self, saved: HashMap<String, Type>) {
+        self.ty_cache_clear();
         if let Some(f) = self.fns.last_mut() {
             f.vars = saved;
         }
@@ -314,7 +345,50 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── expressions
 
     /// Best-effort Swift type of an expression; `None` when not known.
+    ///
+    /// Memoized per function context (`FnCtx::ty_cache`): lowering asks for the type of the
+    /// same node at every level of a chain, and `type_of` itself recurses into operands, so
+    /// without the cache `x[0][0]…` is exponential and `a + b + …` cubic (issue #85).
     pub fn type_of(&self, e: &Expr) -> Option<Type> {
+        let Some(key) = self.ty_cache_key(e) else {
+            return self.type_of_uncached(e);
+        };
+        let f = self.fns.last().expect("ty_cache_key needs a function context");
+        if let Some(t) = f.ty_cache.borrow().get(&key) {
+            return t.clone();
+        }
+        let t = self.type_of_uncached(e);
+        f.ty_cache.borrow_mut().insert(key, t.clone());
+        t
+    }
+
+    /// The cache key for `e`, or `None` when its type must not be cached: a synthesized node
+    /// (empty span: its address may be reused by a different temporary), or while `type_of`
+    /// looks into a closure body under parameter types (`ty_overlay`). The key also records
+    /// the parts of the environment that change inside one function without a `bind_var`
+    /// (which clears the cache): names bound by patterns, tuple labels, and the enclosing
+    /// type and generic scopes.
+    fn ty_cache_key(&self, e: &Expr) -> Option<TyKey> {
+        if e.span.lo >= e.span.hi || !self.ty_overlay.borrow().is_empty() {
+            return None;
+        }
+        let f = self.fns.last()?;
+        Some(TyKey {
+            addr: e as *const Expr as usize,
+            span: e.span,
+            kind: std::mem::discriminant(&e.kind),
+            env: [self.self_types.len(), self.generic_names.len(), f.locals.len(), f.tuple_labels.len(), f.deref_names.len()],
+        })
+    }
+
+    /// Forget memoized `type_of` results after the environment changed.
+    pub fn ty_cache_clear(&self) {
+        if let Some(f) = self.fns.last() {
+            f.ty_cache.borrow_mut().clear();
+        }
+    }
+
+    fn type_of_uncached(&self, e: &Expr) -> Option<Type> {
         // `a?.b.c`: the whole chain is optional (`T?` stays `T?`, not `T??`)
         if !matches!(e.kind, ExprKind::OptionalChain(_)) && super::expr::chain_spine_has_optional(e) {
             let t = self.norm_ty(&self.type_of_plain(e)?);
@@ -323,6 +397,7 @@ impl<'a> Lcx<'a> {
         self.type_of_plain(e)
     }
 
+    /// `type_of` without the optional-chain rule (and without the cache).
     pub fn type_of_plain(&self, e: &Expr) -> Option<Type> {
         let t = match &e.kind {
             ExprKind::Int(_) => named_type("Int"),

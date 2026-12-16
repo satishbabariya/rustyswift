@@ -12,7 +12,8 @@
 # A listed file that still ICEs is reported as "known"; one that no longer ICEs is reported
 # as "fixed?" so the entry can be removed (pass --strict to make that an error).
 #
-# Deep-nesting and long-chain programs are generated from tests/robustness/deep.sh (as deep:NAME).
+# Deep-nesting and long-chain programs are generated from tests/robustness/deep.sh (as deep:NAME);
+# `limit NAME SECS` there gives one of them a tighter time limit (compile-time regressions).
 #
 # Usage: tests/robustness/ice.sh [--strict] [filter]
 #   ICE_FUZZ_SECS=N   additionally run `tswift-fuzz ice` (generated and mutated programs) for N seconds
@@ -44,6 +45,9 @@ known_issue() { # prints the issue note for a known file, empty if not listed
 repeat() { local u=$1 n=$2 out=""; while ((n > 0)); do ((n & 1)) && out+=$u; u+=$u; ((n >>= 1)); done; printf '%s' "$out"; }
 mkdir -p "$work/deep"
 deep() { { printf '%s' "$3"; repeat "$4" "$2"; printf '%s' "$5"; repeat "$6" "$2"; printf '\n'; } > "$work/deep/$1.tswift"; }
+# `limit NAME SECS`: a tighter time limit for deep:NAME (a compile-time regression test)
+declare -A limits=()
+limit() { limits[$1]=$2; }
 # shellcheck source=deep.sh
 source tests/robustness/deep.sh
 
@@ -61,12 +65,14 @@ for f in "${files[@]}"; do
   name=$(echo "$f" | tr '/:' '__')
   src=$ROOT/$f
   [[ $f == deep:* ]] && src=$work/deep/${f#deep:}.tswift
+  t_s=$timeout_s
+  [[ $f == deep:* && -n "${limits[${f#deep:}]:-}" ]] && t_s=${limits[${f#deep:}]}
   # run in a scratch directory: rustc drops rustc-ice-*.txt files into the cwd
-  (cd "$work" && timeout "$timeout_s" "$TSWIFTC" "$src" -o "$work/a.out" > "$OUT/$name.stderr" 2>&1) 2>/dev/null
+  (cd "$work" && timeout "$t_s" "$TSWIFTC" "$src" -o "$work/a.out" > "$OUT/$name.stderr" 2>&1) 2>/dev/null
   code=$?
   why=""
   if grep -qE "$markers" "$OUT/$name.stderr"; then why=$(grep -m1 -oE "$markers.*" "$OUT/$name.stderr" | cut -c1-160)
-  elif [[ $code == 124 ]]; then why="timeout after ${timeout_s}s"
+  elif [[ $code == 124 ]]; then why="timeout after ${t_s}s"
   elif [[ $code -gt 128 ]]; then why="killed by signal $((code - 128))"
   elif [[ $code == 101 ]]; then why="exit status 101 (panic)"
   fi
