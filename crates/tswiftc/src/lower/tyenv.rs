@@ -212,6 +212,9 @@ impl<'a> Lcx<'a> {
                     ("Array" | "ArraySlice", 1) => mk(TypeKind::Array(go(&ga[0]))),
                     ("Optional", 1) => mk(TypeKind::Optional(go(&ga[0]))),
                     ("Dictionary", 2) => mk(TypeKind::Dictionary(go(&ga[0]), go(&ga[1]))),
+                    // `Error` as a type is the existential `any Error`, so a concrete error is
+                    // boxed where one is expected (`let e: Error? = E.a`, `[Error]`) (#271)
+                    ("Error", 0) => Type { kind: TypeKind::Any(vec![t.clone()]), span: t.span },
                     _ => t.clone(),
                 }
             }
