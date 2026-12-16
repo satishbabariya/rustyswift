@@ -14,6 +14,12 @@ pub trait SwiftInteger: Sized {
     fn ts_max() -> Self;
     /// Swift `Int.min`, a static property lowered as `i64::ts_min()` (renamed: collides with `Ord::min`).
     fn ts_min() -> Self;
+    /// Swift `nonzeroBitCount` (the number of one bits).
+    fn nonzeroBitCount(&self) -> i64;
+    /// Swift `leadingZeroBitCount`.
+    fn leadingZeroBitCount(&self) -> i64;
+    /// Swift `trailingZeroBitCount` (the bit width for zero).
+    fn trailingZeroBitCount(&self) -> i64;
 }
 
 macro_rules! int_impls {
@@ -32,6 +38,9 @@ macro_rules! int_impls {
             }
             fn ts_max() -> $t { <$t>::MAX }
             fn ts_min() -> $t { <$t>::MIN }
+            fn nonzeroBitCount(&self) -> i64 { self.count_ones() as i64 }
+            fn leadingZeroBitCount(&self) -> i64 { self.leading_zeros() as i64 }
+            fn trailingZeroBitCount(&self) -> i64 { self.trailing_zeros() as i64 }
         }
     )*};
 }
@@ -100,12 +109,21 @@ float_impls!(f64, f32);
 
 /// Absolute value for the free function [`abs`](crate::functions::abs).
 pub trait SwiftAbs {
+    /// The result type: `Self` for values, the referent for a borrowed value
+    /// (a `borrowing Int` closure parameter of `sort(by:)`).
+    type Output;
     /// `|self|` (traps on `Int.min`, like Swift).
-    fn ts_abs(self) -> Self;
+    fn ts_abs(self) -> Self::Output;
+}
+impl<T: SwiftAbs + Copy> SwiftAbs for &T {
+    type Output = T::Output;
+    #[track_caller]
+    fn ts_abs(self) -> T::Output { (*self).ts_abs() }
 }
 macro_rules! abs_impls {
     ($($t:ty),*) => {$(
         impl SwiftAbs for $t {
+            type Output = $t;
             #[track_caller]
             fn ts_abs(self) -> $t { self.abs() }
         }
@@ -115,6 +133,7 @@ abs_impls!(i8, i16, i32, i64, i128, isize, f32, f64);
 macro_rules! abs_impls_unsigned {
     ($($t:ty),*) => {$(
         impl SwiftAbs for $t {
+            type Output = $t;
             fn ts_abs(self) -> $t { self }
         }
     )*};

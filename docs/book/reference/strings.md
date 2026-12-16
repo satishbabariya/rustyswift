@@ -224,7 +224,7 @@ Swift's `String.Index` API works: `startIndex`, `endIndex`, `index(after:)`, `in
 `index(_:offsetBy:)` (and `limitedBy:`), `distance(from:to:)`, `firstIndex(of:)`,
 `lastIndex(of:)`, `firstRange(of:)` and `ranges(of:)` (with `lowerBound` and `upperBound`),
 `s[i]` for a `Character`, `s[a..<b]`, `s[..<i]`, `s[i...]` for a substring, `insert(_:at:)`,
-`insert(contentsOf:at:)`, `remove(at:)` and `replaceSubrange(_:with:)`.
+`insert(contentsOf:at:)`, `remove(at:)`, `removeSubrange(_:)` and `replaceSubrange(_:with:)`.
 
 ```swift
 let s = "Hello, Swift"
@@ -239,6 +239,8 @@ if let r = t.firstRange(of: "Swift") {
     t.replaceSubrange(r, with: "tswift")
 }
 print(t)
+t.removeSubrange(t.index(t.endIndex, offsetBy: -8)...)
+print(t)
 ```
 
 ```output
@@ -246,6 +248,7 @@ Hello Swift e
 Hello, Swift! 13
 7 12 Swift
 Hello, tswift!
+Hello,
 ```
 
 A `String.Index` is an `Int` counting characters from the start, so it prints and compares as a

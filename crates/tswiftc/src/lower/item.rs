@@ -540,8 +540,8 @@ impl<'a> Lcx<'a> {
         // a stored closure is a shared `Rc<dyn Fn>`, so it can be copied; an `any P` (`Box<dyn P>`)
         // cannot (#177)
         let has_existential_field = members.iter().any(|m| {
-            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| existential_ty(t) || existential_ty(&self.norm_ty(t))))
-        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| existential_ty(&p.ty))));
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| existential_ty(t, &self.clone_protos) || existential_ty(&self.norm_ty(t), &self.clone_protos)))
+        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| existential_ty(&p.ty, &self.clone_protos))));
         if !has_fn_field {
             // every value type can be printed and explicitly copied (`copy x`); moves stay the default
             add("Debug", &mut derives);
@@ -1829,8 +1829,8 @@ impl<'a> Lcx<'a> {
         }
         self.self_types.pop();
         // `[any P]` is `Vec<Box<dyn P>>`: Swift copies such values, so `Box<dyn P>` is `Clone`
-        // through a hidden supertrait every conformer gets from a blanket impl (#123)
-        let clone_glue = !class_proto && forwardable && self.existential_clone_ok(p);
+        // through a hidden supertrait every conformer gets from a blanket impl (#123, #201)
+        let clone_glue = !class_proto && forwardable && self.clone_protos.contains(&p.name.name);
         let mut bounds = bounds;
         let pub_ = if it.vis == Visibility::Public { "pub " } else { "" };
         let glue_name = format!("__TsClone_{}", p.name.name);
@@ -1842,8 +1842,8 @@ impl<'a> Lcx<'a> {
         if clone_glue {
             let pn = &p.name.name;
             let src = format!(
-                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}>; }}\n\
-                 impl<__T: {pn} + ::std::clone::Clone + 'static> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} }}\n\
+                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} }}\n\
                  impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n"
             );
             let glue = crate::tokens::parse_items(&self.sess.psess, &src, sp);
@@ -1853,9 +1853,10 @@ impl<'a> Lcx<'a> {
             out.extend(glue);
         }
         let class_conforms = self.ix.classes.keys().any(|c| self.ix.owners_for(c).contains(&p.name.name));
-        if !class_proto && class_conforms && forwardable {
+        if !class_proto && (class_conforms || it.vis == Visibility::Public) && forwardable {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
-            // too (for `T: P`), when every requirement can be forwarded through a shared reference
+            // too (for `T: P`), when every requirement can be forwarded through a shared reference.
+            // A public protocol gets it for the classes of client modules too (#201)
             if let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp) {
                 out.push(f);
             }
@@ -1870,52 +1871,78 @@ impl<'a> Lcx<'a> {
         out
     }
 
-    /// Can `Box<dyn P>` be `Clone` (#123)? The protocol is used through `any P` (dyn-compatible:
-    /// no `Self` in its requirements, no refined protocols), and every type that conforms is a
-    /// non-generic struct or enum that derives `Clone`.
-    fn existential_clone_ok(&self, p: &ProtocolDecl) -> bool {
-        if !p.inherits.is_empty() {
-            return false;
-        }
-        let mentions_self = |t: &Type| format!("{t:?}").contains("SelfType") || format!("{t:?}").contains("name: \"Self\"");
-        for m in &p.members {
-            match &m.kind {
-                ItemKind::Func(f) => {
-                    if f.params.iter().any(|q| mentions_self(&q.ty)) || f.ret.as_ref().is_some_and(mentions_self) {
-                        return false;
+    /// The protocols whose existential `any P` is copyable (#123, #201): `Box<dyn P>` is `Clone`
+    /// through a hidden supertrait `__TsClone_P`, which every conforming type implements (a
+    /// blanket impl for `Clone` types; a class's object gets its own, see `class.rs`). Swift
+    /// requires every conformer to be `Copyable`, so this is Swift's rule. A protocol qualifies
+    /// when `any P` exists: no `Self`, static, generic or associated-type requirements (in the
+    /// protocol or its extensions), not class-constrained (that existential is an `Rc`, already
+    /// `Clone`), and it refines only qualifying protocols or `Error` and the description
+    /// protocols. The answer depends only on declarations, so a library and its clients agree on
+    /// it (imported interfaces are included).
+    pub fn compute_clone_protocols(&mut self, file: &File) {
+        fn walk<'f>(items: &'f [Item], protos: &mut Vec<&'f ProtocolDecl>, exts: &mut Vec<&'f ExtensionDecl>) {
+            for it in items {
+                match &it.kind {
+                    ItemKind::Protocol(p) => protos.push(p),
+                    ItemKind::Extension(x) => {
+                        exts.push(x);
+                        walk(&x.members, protos, exts);
                     }
+                    ItemKind::Struct(d) | ItemKind::Class(d) => walk(&d.members, protos, exts),
+                    ItemKind::Enum(e) => walk(&e.members, protos, exts),
+                    _ => {}
                 }
-                ItemKind::Var(v) => {
-                    if v.ty.as_ref().is_some_and(mentions_self) {
-                        return false;
-                    }
-                }
-                _ => return false,
             }
         }
-        let name = &p.name.name;
-        let mut any = false;
-        for t in self.ix.conformances.keys() {
-            if t == name || self.ix.protocols.contains_key(t) || !self.ix.owners_for(t).contains(name) {
-                continue;
+        let extern_items = std::mem::take(&mut self.extern_items);
+        let (mut protos, mut exts) = (vec![], vec![]);
+        walk(&file.items, &mut protos, &mut exts);
+        walk(&extern_items, &mut protos, &mut exts);
+        let mentions_self = |t: &Type| {
+            let d = format!("{t:?}");
+            d.contains("SelfType") || d.contains("name: \"Self\"")
+        };
+        let member_ok = |m: &Item| match &m.kind {
+            ItemKind::Func(f) => {
+                !m.mods.is_static && f.generics.params.is_empty() && !f.params.iter().any(|q| mentions_self(&q.ty)) && !f.ret.as_ref().is_some_and(mentions_self)
             }
-            any = true;
-            if self.ix.classes.contains_key(t) {
-                return false;
-            }
-            if let Some(s) = self.ix.structs.get(t) {
-                if !s.generic_params.is_empty() || s.fields.iter().any(|(_, ft)| ft.as_ref().is_some_and(underivable_ty)) {
-                    return false;
-                }
-            } else if let Some(cases) = self.ix.enums.get(t) {
-                if cases.iter().any(|(_, c)| c.payload_types.iter().any(Option::is_none) || c.declared_payload_types.iter().any(underivable_ty)) {
-                    return false;
-                }
-            } else {
-                return false;
+            ItemKind::Var(v) => !m.mods.is_static && !v.ty.as_ref().is_some_and(mentions_self),
+            _ => false,
+        };
+        let mut set: HashSet<String> = HashSet::new();
+        for p in &protos {
+            let name = &p.name.name;
+            let mut own_exts = exts.iter().filter(|x| type_head_name(&x.ty).as_deref() == Some(name.as_str()));
+            if !self.ix.class_protocols.contains(name)
+                && p.primary.is_empty()
+                && p.where_clause.is_empty()
+                && p.members.iter().all(member_ok)
+                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(member_ok))
+            {
+                set.insert(name.clone());
             }
         }
-        any
+        loop {
+            let drop: Vec<String> = protos
+                .iter()
+                .filter(|p| set.contains(&p.name.name))
+                .filter(|p| {
+                    !p.inherits.iter().all(|t| {
+                        type_head_name(t).is_some_and(|n| set.contains(&n) || matches!(n.as_str(), "Error" | "CustomStringConvertible" | "CustomDebugStringConvertible" | "Sendable"))
+                    })
+                })
+                .map(|p| p.name.name.clone())
+                .collect();
+            if drop.is_empty() {
+                break;
+            }
+            for d in drop {
+                set.remove(&d);
+            }
+        }
+        self.extern_items = extern_items;
+        self.clone_protos = set;
     }
 
     /// `extension Int { … }` → private extension trait + impl (orphan rule).
@@ -2327,13 +2354,14 @@ pub(super) fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
     }
 }
 
-/// An existential (`any P`), possibly inside a collection, optional or tuple: not `Clone`.
-fn existential_ty(t: &Type) -> bool {
+/// An existential (`any P`) that is not copyable (`P` not in `clone_protos`), possibly inside a
+/// collection, optional or tuple: not `Clone`.
+fn existential_ty(t: &Type, clone_protos: &HashSet<String>) -> bool {
     match &t.kind {
-        TypeKind::Any(_) => true,
-        TypeKind::Array(e) | TypeKind::Optional(e) => existential_ty(e),
-        TypeKind::Dictionary(k, v) => existential_ty(k) || existential_ty(v),
-        TypeKind::Tuple(ts, _) => ts.iter().any(existential_ty),
+        TypeKind::Any(ps) => !(ps.len() == 1 && type_head_name(&ps[0]).is_some_and(|n| clone_protos.contains(&n) || n == "AnyObject")),
+        TypeKind::Array(e) | TypeKind::Optional(e) => existential_ty(e, clone_protos),
+        TypeKind::Dictionary(k, v) => existential_ty(k, clone_protos) || existential_ty(v, clone_protos),
+        TypeKind::Tuple(ts, _) => ts.iter().any(|t| existential_ty(t, clone_protos)),
         TypeKind::Function { .. } => false,
         _ => false,
     }
