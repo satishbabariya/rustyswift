@@ -1,0 +1,6 @@
+[package]
+name = "App"
+type = "bin"
+
+[dependencies]
+Geo = { path = "../Geo" }

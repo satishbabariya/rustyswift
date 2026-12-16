@@ -11,12 +11,13 @@
 #   crates/tswiftc/src/rb.rs           the rustc_ast builder
 #   crates/tswiftc/src/lower/          the lowering (builds rustc_ast through rb.rs)
 #   crates/tswiftc/src/diagnostics/    rustc diagnostics rewritten in Swift terms
+#   crates/tswiftc/src/ide.rs          `--ide-facts`: definitions and types for `tswift lsp`
 #
 # A use is `extern crate rustc_…`, `use rustc_…`, or a path `rustc_…::` outside a `//` comment.
 # Usage: scripts/check-rustc-api.sh   (exit 0: clean; exit 1: lists the offending lines)
 set -u
 cd "$(dirname "$0")/.."
-allowed='^crates/tswiftc/src/(main\.rs|module\.rs|tokens\.rs|rb\.rs|lower/|diagnostics/)'
+allowed='^crates/tswiftc/src/(main\.rs|module\.rs|tokens\.rs|rb\.rs|ide\.rs|lower/|diagnostics/)'
 bad=0
 while IFS= read -r f; do
   [[ "$f" =~ $allowed ]] && continue

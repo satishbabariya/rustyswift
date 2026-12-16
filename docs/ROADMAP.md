@@ -29,7 +29,7 @@ tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready
 - [x] `tswift build | run | test | setup` CLI with one-command setup of the pinned toolchain (`tswift setup --bundle` tested in a clean environment).
 - [ ] Release binaries published on GitHub (#8): the tarball builds with `scripts/package.sh`; publishing needs a `v*` tag pushed by a maintainer once CI runs.
 - [x] `--help`/`--version` on every subcommand (#236).
-- [ ] Editor support: `tswift lsp` (diagnostics, symbols, go-to-definition, hover) and a VS Code extension ([design](design/lsp.md); document symbols and diagnostics done).
+- [ ] Editor support: `tswift lsp` (diagnostics, symbols, go-to-definition, hover) and a VS Code extension ([design](design/lsp.md); document symbols, diagnostics, definition and hover done).
 
 ## 4. Robust
 - [ ] CI on every PR: unit, end-to-end and conformance tests. The workflow exists (`.github/workflows/ci.yml`) but cannot run until the account's Actions billing is fixed; until then every merge is gated locally on the same suites.

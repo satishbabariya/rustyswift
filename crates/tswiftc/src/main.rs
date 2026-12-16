@@ -1,6 +1,6 @@
 //! `tswiftc` – the tswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `tswiftc file.tswift [-o out] [--emit-ast-debug] [any rustc flags…]`
+//! Usage: `tswiftc file.tswift [-o out] [--emit-ast-debug] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.tswift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -11,6 +11,7 @@ extern crate rustc_ast;
 extern crate rustc_ast_pretty;
 extern crate rustc_driver;
 extern crate rustc_errors;
+extern crate rustc_hir;
 extern crate rustc_interface;
 extern crate rustc_lint_defs;
 extern crate rustc_middle;
@@ -21,6 +22,7 @@ extern crate thin_vec;
 
 mod diagnostics;
 mod file_private;
+mod ide;
 mod index;
 mod lower;
 mod module;
@@ -45,6 +47,8 @@ struct TswiftCallbacks {
     dump_ast: bool,
     /// the interface of a library, written once analysis succeeds
     interface: Option<(PathBuf, String)>,
+    /// `--ide-facts <file>`: definitions and types for editors (`ide.rs`)
+    ide_facts: Option<PathBuf>,
 }
 
 impl Callbacks for TswiftCallbacks {
@@ -192,7 +196,12 @@ impl Callbacks for TswiftCallbacks {
         Compilation::Continue
     }
 
-    fn after_analysis<'tcx>(&mut self, compiler: &interface::Compiler, _tcx: rustc_middle::ty::TyCtxt<'tcx>) -> Compilation {
+    fn after_analysis<'tcx>(&mut self, compiler: &interface::Compiler, tcx: rustc_middle::ty::TyCtxt<'tcx>) -> Compilation {
+        if let Some(path) = &self.ide_facts
+            && let Err(e) = ide::write(tcx, path)
+        {
+            compiler.sess.dcx().err(format!("couldn't write the IDE facts {}: {e}", path.display()));
+        }
         if let Some((path, text)) = self.interface.take()
             && let Err(e) = std::fs::write(&path, text)
         {
@@ -259,7 +268,7 @@ fn runtime_dir() -> Option<PathBuf> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: tswiftc <file.tswift | dir>... [-o <out>] [--emit-ast-debug] [rustc options…]");
+    eprintln!("usage: tswiftc <file.tswift | dir>... [-o <out>] [--emit-ast-debug] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -338,6 +347,18 @@ fn main() -> ExitCode {
     } else {
         false
     };
+    let ide_facts = match args.iter().position(|a| a == "--ide-facts") {
+        Some(i) if i + 1 < args.len() => {
+            let p = PathBuf::from(args.remove(i + 1));
+            args.remove(i);
+            Some(p)
+        }
+        Some(_) => {
+            eprintln!("error: `--ide-facts` needs a file");
+            return usage();
+        }
+        None => None,
+    };
     if args.iter().any(|a| a == "--help" || a == "-h") || args.len() < 2 {
         return usage();
     }
@@ -373,7 +394,7 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
     }
-    let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, interface: None };
+    let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, interface: None, ide_facts };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
 }

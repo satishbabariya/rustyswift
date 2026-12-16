@@ -1,4 +1,4 @@
-//! The rustc compiler API stays inside the driver, `rb.rs`, `lower/` and `diagnostics/`
+//! The rustc compiler API stays inside the driver, `rb.rs`, `lower/`, `diagnostics/` and `ide.rs`
 //! (`scripts/check-rustc-api.sh`, `docs/maintainers/toolchain-bump.md`).
 
 use std::path::Path;
