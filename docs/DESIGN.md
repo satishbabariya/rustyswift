@@ -2328,6 +2328,18 @@ no fit otherwise leaves the call to the ordinary label lookup.
   closure literal with a written signature and the call of a function-typed local, subscript or
   parenthesized expression, so `h(c(1))` and `h(fns[0](2))` resolve.
 - *Shadowing.* A local or parameter of the overloaded name is called as itself.
+- *Scopes and ranks (robustness sweep, #317).* A member call also finds the overloads of the
+  protocols the receiver's type conforms to (protocol-extension overloads), and for a generic
+  parameter `T: P` those of `P`. A generic type's parameters count as generic in its members'
+  overloads (`static func of(_ x: T)` in `Stack<T>`), and a bare `T` ranks below `[T]`. A
+  `static func` and an instance method with one name and labels are renamed too (they share the
+  impl's namespace). Scores: exact 4, promoted to an optional 3 (`"s"` for `String?` beats
+  `Character`, as Swift ranks a non-default literal type below value-to-optional), conversion 2,
+  generic 0. A call none of the overloads takes is reported here ("no exact matches", listing
+  them) when no other function has the name.
+- *Not overloaded.* Local functions of one block with one base name and labels, and
+  initializers that differ only in parameter types, are reported with Swift-worded errors
+  instead of Rust's duplicate-definition errors.
 
 **Command help (#236).** `tswift run|build|test|setup` accept `-h`/`--help` (that command's usage,
 exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for before `--` and, for

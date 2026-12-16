@@ -29,7 +29,14 @@ pub fn rewrite_message(msg: &str) -> String {
         match after.find('`') {
             Some(close) => {
                 out.push('`');
-                out.push_str(&rewrite_code(&after[..close]));
+                let code = &after[..close];
+                // a pattern not covered by a `switch` over an optional: `.some(E.b)` (#317)
+                match code.strip_prefix("Some(").and_then(|r| r.strip_suffix(')')) {
+                    Some(inner) if after[close + 1..].starts_with(" not covered") || after[close + 1..].starts_with(" and ") => {
+                        out.push_str(&format!(".some({})", rewrite_code(inner)));
+                    }
+                    _ => out.push_str(&rewrite_code(code)),
+                }
                 out.push('`');
                 rest = &after[close + 1..];
             }
@@ -549,6 +556,11 @@ pub fn rewrite_code(s: &str) -> String {
     if let Some(r) = rewrite_range_pattern(s) {
         return r;
     }
+    // Optional's cases in a pattern (`None` not covered, #317)
+    if s.trim() == "None" {
+        return ".none".into();
+    }
+
     // `*xs`: a `borrowing`/`inout` parameter or `self` read through its reference
     if let Some(rest) = s.strip_prefix('*')
         && !rest.is_empty()
@@ -762,6 +774,8 @@ fn print_path(segs: &[String], args: &[Ty]) -> String {
             ("HashMap", [k, v]) => return format!("[{}: {}]", print_ty(k), print_ty(v)),
             ("HashSet", [t]) => return format!("Set<{}>", print_ty(t)),
             ("Box" | "Rc", [d @ Ty::Dyn(_)]) => return print_ty(d),
+            // `Box<(dyn Error + 'static)>` (#317)
+            ("Box" | "Rc", [Ty::Paren(d)]) if matches!(**d, Ty::Dyn(_)) => return print_ty(d),
             // a class type `C` is `Rc<C>` (docs/design/classes.md)
             ("Rc", [t]) => return print_ty(t),
             ("Field" | "Unowned", [t]) => return print_ty(t),

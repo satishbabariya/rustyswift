@@ -98,8 +98,8 @@ fn fnv(s: &str) -> u32 {
     h
 }
 
-/// `describe_ts1a2b3c4d` → `describe`, also inside a mangled name
-/// (`describe_ts1a2b3c4d__x`), for diagnostics.
+/// `describe_ts1a2b3c4d` → `describe`, also inside a mangled name (`describe_ts1a2b3c4d__x`)
+/// or a message (`'add_ts1a2b3c4d(_:)'`), for diagnostics.
 pub fn source_name(n: &str) -> String {
     let b = n.as_bytes();
     let mut out = String::new();
@@ -109,7 +109,8 @@ pub fn source_name(n: &str) -> String {
             && n[i..].starts_with("_ts")
             && i + 11 <= n.len()
             && b[i + 3..i + 11].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-            && (i + 11 == n.len() || b[i + 11] == b'_')
+            && (i + 11 == n.len() || !b[i + 11].is_ascii_alphanumeric())
+            && b[i - 1].is_ascii_alphanumeric()
         {
             i += 11;
             continue;
@@ -246,6 +247,21 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             }
         }
     }
+    // the generic parameters of each generic type: its members' parameter types may name them
+    let mut type_generics: HashMap<String, Vec<(String, Vec<String>)>> = HashMap::new();
+    for it in &file.items {
+        let g = match &it.kind {
+            ItemKind::Struct(s) | ItemKind::Class(s) => Some((&s.name, &s.generics)),
+            ItemKind::Enum(e) => Some((&e.name, &e.generics)),
+            _ => None,
+        };
+        if let Some((n, g)) = g
+            && !g.params.is_empty()
+        {
+            let ps = g.params.iter().map(|p| (p.name.name.clone(), p.bounds.iter().filter_map(crate::index::type_head_name).collect())).collect();
+            type_generics.insert(n.name.clone(), ps);
+        }
+    }
     // 1. group the functions by key, over all scopes (a type's extensions join its declaration)
     let mut groups: HashMap<Key, Vec<(usize, usize, Span)>> = HashMap::new();
     let mut infos: HashMap<(usize, usize), (bool, String, FuncDecl)> = HashMap::new();
@@ -259,7 +275,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
                 let key = (owner.clone(), it.mods.is_static, f.name.name.clone(), labels(f));
                 groups.entry(key).or_default().push((scope, i, f.name.span));
                 let simple = !required.contains(&f.name.name);
-                infos.insert((scope, i), (simple, signature_text(f), f.clone()));
+                let sig = if it.mods.is_static { format!("static {}", signature_text(f)) } else { signature_text(f) };
+                infos.insert((scope, i), (simple, sig, f.clone()));
             }
         };
         visit(0, &None, &file.items);
@@ -267,6 +284,30 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         for (owner, members) in scopes(file) {
             visit(n, &owner, members);
             n += 1;
+        }
+    }
+    // initializers are named by their labels too, and are not overloaded by type (#317)
+    {
+        let mut seen: HashMap<(String, Vec<Option<String>>), (Span, Vec<String>)> = HashMap::new();
+        for (owner, members) in scopes(file) {
+            let Some(owner) = owner else { continue };
+            let owner = owner.split(' ').next().unwrap_or_default().to_string();
+            for m in members.iter() {
+                let ItemKind::Init(init) = &m.kind else { continue };
+                let labels: Vec<Option<String>> = init.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
+                let types: Vec<String> = init.params.iter().map(|p| type_text(&p.ty)).collect();
+                let shown = signature("init", &labels);
+                if let Some((prev, prev_types)) = seen.insert((owner.clone(), labels), (init.kw_span, types.clone())) {
+                    let d = if prev_types == types {
+                        Diagnostic::error(init.kw_span, format!("invalid redeclaration of `{shown}`")).with_label(prev, format!("`{shown}` previously declared here"))
+                    } else {
+                        Diagnostic::error(init.kw_span, format!("initializers `{shown}` of `{owner}` that differ only in parameter types are not supported"))
+                            .with_label(prev, format!("`{shown}` previously declared here"))
+                            .with_note("give the initializers different argument labels, or add a `static func` that builds the value")
+                    };
+                    diags.push(d);
+                }
+            }
         }
     }
     // functions whose label lists differ but that one call can name (`f(_:)` and
@@ -280,7 +321,12 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             .collect();
         for (x, (ka, a)) in all.iter().enumerate() {
             for (kb, b) in &all[x + 1..] {
-                if ka.3 != kb.3 && ka.0 == kb.0 && ka.1 == kb.1 && ka.2 == kb.2 && overlap(a, b) {
+                // a `static func` and an instance method of one name share the type's Rust
+                // namespace: they need names of their own too
+                let same_scope = ka.0 == kb.0 && ka.2 == kb.2;
+                let by_labels = ka.1 == kb.1 && ka.3 != kb.3 && overlap(a, b);
+                let by_static = ka.1 != kb.1 && ka.3 == kb.3;
+                if same_scope && (by_labels || by_static) {
                     linked.insert((*ka).clone());
                     linked.insert((*kb).clone());
                 }
@@ -319,7 +365,16 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             let (_, sig, f) = &infos[&(*s, *i)];
             let name = format!("{}_ts{:08x}", key.2, fnv(sig));
             renames.insert((*s, *i), name.clone());
-            cands.push(candidate(name, f));
+            let mut c = candidate(name, f);
+            // `static func of(_ x: T)` in `Stack<T>`: `T` is the type's (#317)
+            if let Some(gs) = key.0.as_ref().and_then(|o| type_generics.get(o)) {
+                for g in gs {
+                    if !c.generics.iter().any(|(n, _)| *n == g.0) {
+                        c.generics.push(g.clone());
+                    }
+                }
+            }
+            cands.push(c);
         }
         out.insert(key.clone(), cands);
     }

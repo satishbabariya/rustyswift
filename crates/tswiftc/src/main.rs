@@ -274,15 +274,16 @@ fn emit(sess: &rustc_session::Session, rb: &rb::Rb, diags: &[tswift_syntax::Diag
         let mut db = match d.level {
             Level::Error => {
                 errors = true;
-                dcx.struct_span_err(sp, d.message.clone())
+                dcx.struct_span_err(sp, overloads::source_name(&d.message))
             }
-            Level::Warning => dcx.struct_span_warn(sp, d.message.clone()),
+            Level::Warning => dcx.struct_span_warn(sp, overloads::source_name(&d.message)),
         };
+        // an overload's signature-hashed name never reaches the user (#317)
         for (lsp, label) in &d.labels {
-            db = db.with_span_label(rb.sp(*lsp), label.clone());
+            db = db.with_span_label(rb.sp(*lsp), overloads::source_name(label));
         }
         for n in &d.notes {
-            db = db.with_note(n.clone());
+            db = db.with_note(overloads::source_name(n));
         }
         if let Some((ssp, repl, msg)) = &d.suggestion {
             db = db.with_span_suggestion(rb.sp(*ssp), msg.clone(), repl.clone(), rustc_errors::Applicability::MaybeIncorrect);

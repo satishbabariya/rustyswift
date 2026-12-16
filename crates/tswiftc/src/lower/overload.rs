@@ -16,8 +16,10 @@ fn bind(shape: &[(Option<String>, bool, bool)], args: &[Arg]) -> Option<Vec<Vec<
 }
 
 /// How well an argument fits a parameter type: `None` when it does not.
-const EXACT: u32 = 2;
-const CONVERTS: u32 = 1;
+const EXACT: u32 = 4;
+/// a value promoted to an optional: worse than the exact type, better than a conversion
+const PROMOTED: u32 = 3;
+const CONVERTS: u32 = 2;
 
 impl Lcx<'_> {
     /// The overload candidates that `callee(args)` may name (every overload set of the name in
@@ -32,6 +34,9 @@ impl Lcx<'_> {
         let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         let span = callee.span;
         let gather = |scopes: &[(Option<String>, bool)], name: &str| -> Option<(Vec<Candidate>, bool)> {
+            // whether nothing but the overloads has the name: then a call none of them takes is
+            // reported here, not left to a lookup that cannot find the renamed functions
+            let unshadowed = !self.ix.funcs_by_base.contains_key(name) && !self.ix.methods_by_base.contains_key(name);
             for (owner, is_static) in scopes {
                 let keys: Vec<&crate::overloads::Key> = self.overloads.keys().filter(|k| &k.0 == owner && k.1 == *is_static && k.2 == name).collect();
                 if keys.is_empty() {
@@ -41,8 +46,14 @@ impl Lcx<'_> {
                 let mut set: Vec<Candidate> = keys.iter().flat_map(|k| self.overloads[*k].iter().cloned()).collect();
                 set.retain(|c| bind(&c.shape, args).is_some());
                 if !set.is_empty() || exact {
-                    return Some((set, exact));
+                    return Some((set, exact || unshadowed));
                 }
+            }
+            // no overload takes these labels: when nothing else has the name, the error lists
+            // the overloads (`f(1, 2)` with `f(_: Int)` and `f(_: String)`, #317)
+            if unshadowed && let Some((owner, is_static)) = scopes.iter().find(|(o, st)| self.overloads.keys().any(|k| &k.0 == o && k.1 == *st && k.2 == name)) {
+                let all: Vec<Candidate> = self.overloads.iter().filter(|(k, _)| &k.0 == owner && k.1 == *is_static && k.2 == name).flat_map(|(_, v)| v.iter().cloned()).collect();
+                return Some((all, true));
             }
             None
         };
@@ -52,8 +63,10 @@ impl Lcx<'_> {
                 let mut scopes = vec![];
                 // a method of the enclosing type (implicit `self`), then a top-level function
                 if let Some(t) = self.self_type_name() {
-                    scopes.push((Some(t.clone()), false));
-                    scopes.push((Some(t), true));
+                    for o in self.ix.owners_for(&t) {
+                        scopes.push((Some(o.clone()), false));
+                        scopes.push((Some(o), true));
+                    }
                 }
                 scopes.push((None, false));
                 let (set, exact) = gather(&scopes, &id.name)?;
@@ -72,7 +85,17 @@ impl Lcx<'_> {
                     Some(TypeRef::Builtin(..)) => return None,
                     None => (self.type_name_of(b)?, false),
                 };
-                let (set, exact) = gather(&[(Some(owner), is_static)], &n.name)?;
+                // the type's own members, then those of the protocols it conforms to (overloads
+                // declared in a protocol extension, #317)
+                let mut owners = self.ix.owners_for(&owner);
+                // a generic parameter `T: Named`: its protocols' extensions
+                if self.is_generic_name(&owner) {
+                    for p in self.generic_protocols(&owner) {
+                        owners.extend(self.ix.owners_for(&p));
+                    }
+                }
+                let scopes: Vec<(Option<String>, bool)> = owners.into_iter().map(|o| (Some(o), is_static)).collect();
+                let (set, exact) = gather(&scopes, &n.name)?;
                 let (b, n) = (b.clone(), n.clone());
                 Some((
                     set,
@@ -110,10 +133,15 @@ impl Lcx<'_> {
 
     /// `.name` where `p` is expected: a member of `p` (or of the type `p` makes optional).
     fn implicit_member_fit(&self, p: &Type, name: &str) -> Option<u32> {
-        let p = match &p.kind {
-            TypeKind::Optional(i) => self.norm_ty(i),
-            _ => p.clone(),
-        };
+        // through an optional, a promotion: `g(.a)` prefers `g(_: Kind)` to `g(_: Kind?)` (#317)
+        if let TypeKind::Optional(i) = &p.kind {
+            if matches!(name, "none" | "some") {
+                return Some(EXACT);
+            }
+            let fit = self.implicit_member_fit(&self.norm_ty(i), name)?;
+            return Some(fit.min(PROMOTED));
+        }
+        let p = p.clone();
         match &p.kind {
             TypeKind::Path(segs) if segs.len() == 1 && self.ix.types.contains(&segs[0].name.name) => {
                 let t = &segs[0].name.name;
@@ -181,6 +209,12 @@ impl Lcx<'_> {
 
     fn arg_fit(&self, param: &Type, arg: &Expr) -> Option<u32> {
         let p = self.norm_ty(param);
+        // a literal for an optional: promoted (`f(3)` with `f(_: Int?)`, #317)
+        if let TypeKind::Optional(i) = &p.kind
+            && matches!(arg.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Array(_) | ExprKind::Dictionary(_))
+        {
+            return Some(self.arg_fit(i, arg)?.min(PROMOTED));
+        }
         let numeric = self.numeric_of(&p);
         match &arg.kind {
             ExprKind::Int(_) => {
@@ -252,7 +286,31 @@ impl Lcx<'_> {
             ExprKind::Dictionary(_) if !matches!(p.kind, TypeKind::Dictionary(..)) => return None,
             _ => {}
         }
-        let Some(a) = self.type_of(arg).map(|t| self.norm_ty(&t)) else { return Some(CONVERTS) };
+        let Some(a) = self.type_of(arg).map(|t| self.norm_ty(&t)) else {
+            // `Set([1, 2])`: a constructor call names its type even when its arguments do not
+            // tell the generic arguments (#317)
+            if let ExprKind::Call(c, _) = &arg.kind
+                && let ExprKind::Ident(t, _) = &c.kind
+                && (self.ix.types.contains(&t.name) || matches!(t.name.as_str(), "Set" | "Array" | "Dictionary" | "String" | "Int" | "Double" | "Bool" | "Character"))
+            {
+                let head = |p: &Type| match &p.kind {
+                    TypeKind::Array(_) => Some("Array".to_string()),
+                    TypeKind::Dictionary(..) => Some("Dictionary".to_string()),
+                    TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
+                    _ => None,
+                };
+                let inner = match &p.kind {
+                    TypeKind::Optional(i) => self.norm_ty(i),
+                    _ => p.clone(),
+                };
+                return match head(&inner) {
+                    Some(h) if h == t.name => Some(CONVERTS),
+                    Some(_) => None,
+                    None => Some(CONVERTS),
+                };
+            }
+            return Some(CONVERTS);
+        };
         if matches!(a.kind, TypeKind::Infer) {
             return Some(CONVERTS);
         }
@@ -262,10 +320,10 @@ impl Lcx<'_> {
         }
         // `[_]` from an empty literal, a value promoted to an optional, an existential
         match (&p.kind, &a.kind) {
-            (TypeKind::Optional(i), _) if type_text(&self.norm_ty(i)) == at => Some(CONVERTS),
+            (TypeKind::Optional(i), _) if !matches!(a.kind, TypeKind::Optional(_)) && type_text(&self.norm_ty(i)) == at => Some(PROMOTED),
+            (TypeKind::Optional(i), _) if !matches!(a.kind, TypeKind::Optional(_)) && loose_match(&self.norm_ty(i), &a) => Some(CONVERTS),
             (TypeKind::Any(_), _) => Some(CONVERTS),
-            (TypeKind::Array(_), TypeKind::Array(e)) if matches!(e.kind, TypeKind::Infer) => Some(CONVERTS),
-            _ if at.contains('_') => Some(CONVERTS),
+            _ if loose_match(&p, &a) => Some(CONVERTS),
             _ => None,
         }
     }
@@ -351,7 +409,9 @@ impl Lcx<'_> {
     pub fn resolve_overload(&self, callee: &Expr, args: &[Arg], span: tswift_syntax::Span) -> Option<Result<Expr, Diagnostic>> {
         let (set, exact, shown, rebuild) = self.overload_set(callee, args)?;
         // (fit, fewer defaults used, fewer generic parameters): Swift's ranking, roughly
-        let mut best: Vec<((u32, i64, i64), &Candidate)> = vec![];
+        // (fit, fewer bare generic parameters taking arguments: `[T]` is more specialized than
+        // `T`, fewer defaults used, fewer generic parameters)
+        let mut best: Vec<((u32, i64, i64, i64), &Candidate)> = vec![];
         for c in &set {
             let Some(bound) = bind(&c.shape, args) else { continue };
             let mut score = 0;
@@ -379,14 +439,19 @@ impl Lcx<'_> {
                 }
             }
             if fits {
-                best.push(((score, -defaults, -(c.generics.len() as i64)), c));
+                let bare = bound
+                    .iter()
+                    .enumerate()
+                    .filter(|(pi, ais)| !ais.is_empty() && matches!(&c.params[*pi].kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && c.generics.iter().any(|(g, _)| *g == segs[0].name.name)))
+                    .count() as i64;
+                best.push(((score, -bare, -defaults, -(c.generics.len() as i64)), c));
             }
         }
         let top = best.iter().map(|(s, _)| *s).max();
         let winners: Vec<&Candidate> = best.iter().filter(|(s, _)| Some(*s) == top).map(|(_, c)| *c).collect();
         let listed = |cs: &[&Candidate], d: Diagnostic| {
             cs.iter().fold(d, |d, c| {
-                let ps: Vec<String> = c.params.iter().map(type_text).collect();
+                let ps: Vec<String> = c.params.iter().zip(&c.shape).map(|(t, (_, _, variadic))| format!("{}{}", type_text(t), if *variadic { "..." } else { "" })).collect();
                 d.with_note(format!("found candidate with parameter types ({})", ps.join(", ")))
             })
         };
@@ -396,6 +461,23 @@ impl Lcx<'_> {
             [] => Err(listed(&set.iter().collect::<Vec<_>>(), Diagnostic::error(span, format!("no exact matches in call to `{shown}`")))),
             cs => Err(listed(cs, Diagnostic::error(span, format!("ambiguous use of `{shown}`")))),
         })
+    }
+}
+
+/// Whether argument type `a`, with parts tswift did not infer (`_`, `Node` for `Node<Int>`,
+/// `Set<_>`), can be parameter type `p`; parts that are known must agree (#317).
+fn loose_match(p: &Type, a: &Type) -> bool {
+    match (&p.kind, &a.kind) {
+        (_, TypeKind::Infer) => true,
+        (TypeKind::Array(x), TypeKind::Array(y)) | (TypeKind::Optional(x), TypeKind::Optional(y)) => loose_match(x, y),
+        (TypeKind::Dictionary(k1, v1), TypeKind::Dictionary(k2, v2)) => loose_match(k1, k2) && loose_match(v1, v2),
+        (TypeKind::Tuple(xs, _), TypeKind::Tuple(ys, _)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| loose_match(x, y)),
+        (TypeKind::Path(ps), TypeKind::Path(asegs)) if ps.len() == asegs.len() => ps.iter().zip(asegs).all(|(x, y)| {
+            x.name.name == y.name.name
+                && (y.generic_args.is_empty() || x.generic_args.len() == y.generic_args.len() && x.generic_args.iter().zip(&y.generic_args).all(|(gx, gy)| loose_match(gx, gy)))
+        }),
+        (TypeKind::Function { params: p1, .. }, TypeKind::Function { params: p2, .. }) => p1.len() == p2.len(),
+        _ => type_text(p) == type_text(a),
     }
 }
 

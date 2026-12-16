@@ -321,6 +321,13 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.local(pat, ty, init, None, sp));
             }
             ItemKind::Func(f) => {
+                // its result type, for `switch kind(x)` over a local function's optional (#317)
+                if let Some(r) = &f.ret
+                    && f.generics.params.is_empty()
+                {
+                    let r = self.norm_ty(r);
+                    self.fcx().local_fn_rets.insert(f.name.name.clone(), r);
+                }
                 // a nested function that uses the enclosing function's locals is a closure (#68)
                 if let Some(c) = self.capturing_nested_func(f, item.span) {
                     self.local_item(&c, out);

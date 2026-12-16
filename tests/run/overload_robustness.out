@@ -1,0 +1,10 @@
+a opt
+opt 3 str a opt -1
+1 20 300
+[20, 9] [2, 0]
+["int", "generic", "5"]
+rex#2 rex#1 rex@home
+[1, 2, 3, 4] ["a", "b"]
+100.0 3.0
+["small", "big 20", "neg"]
+pin

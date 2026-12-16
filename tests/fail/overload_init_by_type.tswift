@@ -1,0 +1,9 @@
+// Initializers that differ only in parameter types are reported, not left to a Rust
+// "duplicate definitions" error (#317).
+struct P {
+    var v: String
+    init(_ x: Int) { v = "i\(x)" }
+    init(_ x: String) { v = x }
+}
+print(P(1).v)
+// error: initializers `init(_:)` of `P` that differ only in parameter types are not supported

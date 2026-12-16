@@ -1067,6 +1067,12 @@ impl<'a> Lcx<'a> {
                         _ => self.method_ret(&t, "callAsFunction", args),
                     };
                 }
+                // a nested function of this or an enclosing body (#317)
+                if gargs.is_empty()
+                    && let Some(r) = self.fns.iter().rev().find_map(|f| f.local_fn_rets.get(&id.name))
+                {
+                    return Some(r.clone());
+                }
                 if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
                     // `c(1)` with `let c = { (a: Int) -> String in … }` (#317)
                     return match self.norm_ty(&self.type_of(callee)?).kind {

@@ -143,6 +143,8 @@ defaulted arguments out is preferred. The differences:
 
 - A referenced but uncalled overloaded name (`let f = describe`) is an error.
 - Methods named like a protocol requirement must differ in labels: a witness is found by name.
+- Local functions (declared in a function body) and initializers cannot be overloaded by
+  parameter type; give them different labels.
 - There is no constraint solver. Arguments are typed from what is written locally: literals,
   annotated and inferred locals, the results of resolved calls and of closures held in locals,
   and a closure argument's written signature, `$n` count and one-expression body. An argument

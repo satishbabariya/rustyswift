@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tswift_syntax::Diagnostic;
+use tswift_syntax::{Diagnostic, Span};
 use tswift_syntax::ast::*;
 
 use crate::module::Unit;
@@ -210,6 +210,7 @@ impl Hoister<'_> {
         for s in stmts.iter_mut() {
             hoisted.extend(self.stmt(s, ctx));
         }
+        self.local_overloads(stmts);
         if !stmts.iter().any(|s| matches!(&s.kind, StmtKind::Item(it) if is_type_decl(it))) {
             return hoisted;
         }
@@ -262,6 +263,26 @@ impl Hoister<'_> {
             crate::file_private::rename_scoped(stmts, &mut here, &map);
         }
         here
+    }
+
+    /// Local functions of one block that share a base name and labels: Swift overloads them by
+    /// parameter type, tswift does not (they would be one Rust name, #317).
+    fn local_overloads(&mut self, stmts: &[Stmt]) {
+        let mut seen: HashMap<(String, Vec<Option<String>>), Span> = HashMap::new();
+        for s in stmts {
+            let StmtKind::Item(it) = &s.kind else { continue };
+            let ItemKind::Func(f) = &it.kind else { continue };
+            let labels: Vec<Option<String>> = f.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
+            let shown = crate::overloads::signature(&f.name.name, &labels);
+            if let Some(prev) = seen.insert((f.name.name.clone(), labels), f.name.span) {
+                self.diags.push(
+                    Diagnostic::error(f.name.span, format!("overloads of local function `{shown}` are not supported"))
+                        .with_label(prev, format!("`{shown}` previously declared here"))
+                        .with_note("tswift overloads by parameter type only top-level functions and members of types")
+                        .with_note("give the local functions different names or argument labels"),
+                );
+            }
+        }
     }
 
     fn stmt(&mut self, s: &mut Stmt, ctx: &Ctx) -> Vec<Item> {

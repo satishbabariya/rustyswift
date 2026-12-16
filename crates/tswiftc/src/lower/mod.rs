@@ -69,6 +69,10 @@ pub struct FnCtx {
     pub init: Option<InitCtx>,
     /// `$0`… closure context: highest index seen
     pub dollar_max: Option<u32>,
+    /// a closure with written parameters: a `$0` in it is an enclosing closure's
+    pub named_params: bool,
+    /// nested functions declared in this body: name → return type (`func kind(_:) -> Kind?`)
+    pub local_fn_rets: HashMap<String, Type>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
     /// locals initialized from a labeled tuple literal: `t.second` → `t.1`

@@ -53,5 +53,7 @@ func pick(_ x: String?) -> Int { 5 }
 let c: Character = "c"
 let i8: Int8 = 1
 print(pick(3), pick(i8), pick(2.5), pick(c), pick(nil), pick(Int8(3)))
+// a literal promoted to an optional of its default type (`String?`) beats a non-default
+// literal type (`Character`), as in Swift
 let picked = pick(4) + pick("s")
 print(picked)
