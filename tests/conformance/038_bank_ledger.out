@@ -1,0 +1,10 @@
+ok   salary: $100.00
+ok   groceries: $74.50
+ok   monthly fee: $73.00
+FAIL rent: need $90.00, have $73.00
+ok   refund: $78.05
+Ada has 4 transactions
+in $105.05 out $27.00 net $78.05
+[1, 2, 3, 4]
+refund
+-$12.34

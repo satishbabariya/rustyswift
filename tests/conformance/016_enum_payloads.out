@@ -1,0 +1,14 @@
+6.75
+9.0
+6.0
+0.0
+circle(radius: 2.0)
+rectangle(width: 1.0, height: 2.0)
+triangle(1.0, 1.0, 1.0)
+dot
+big number 42
+word hi of length 2
+symbol +
+word("hi")
+symbol("+")
+second is yo

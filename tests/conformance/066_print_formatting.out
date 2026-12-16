@@ -1,0 +1,16 @@
+a-b-c
+no newline ... continued
+1, 2.5, true, s
+[[1, 2], [3]]
+["k": [1, 2]]
+[Optional(1), nil]
+[1.5, 2.0]
+["a": 1.0]
+(1, 2.0, "x", true)
+[]
+[:]
+o is 4 or Optional(4)
+"quoted"
+3
+emoji: 😀
+["x": "y"] ["c"]

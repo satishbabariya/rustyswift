@@ -1,0 +1,4 @@
+[2, 4, 6]
+bad value 5
+fine
+failed: bad(9)

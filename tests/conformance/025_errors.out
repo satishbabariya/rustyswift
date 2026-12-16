@@ -1,0 +1,10 @@
+70
+short by 30
+invalid amount -5
+error: accountClosed
+nil
+Optional(60)
+true
+9
+caught invalidAmount(-1)
+77
