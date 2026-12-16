@@ -1876,6 +1876,22 @@ impl<'a> Lcx<'a> {
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
                     return if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                 }
+                // `(lo...hi).contains(v)` compares bounds; it does not iterate, so the bound type
+                // only needs to be `Comparable` (#145)
+                if name.name == "contains"
+                    && args.len() == 1
+                    && args[0].label.is_none()
+                    && let Some(TypeKind::Path(segs)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
+                    && let [seg] = segs.as_slice()
+                    && matches!(seg.name.name.as_str(), "Range" | "ClosedRange")
+                {
+                    let el = seg.generic_args.first().cloned();
+                    let r_ = self.place(base, false);
+                    let r_ = self.rb.addr_of(false, r_, sp);
+                    let v = self.expr_with(&args[0].value, el.as_ref());
+                    let v = self.rb.addr_of(false, v, sp);
+                    return self.rb.call_global(&["tswift_rt", "ts_range_contains"], thin_vec![r_, v], sp);
+                }
                 // `s.unicodeScalars.append(c)` mutates the string, not a copied view (#106)
                 if let Some(v) = self.scalar_view_append(base, name, args, sp) {
                     return v;
@@ -2372,6 +2388,14 @@ impl<'a> Lcx<'a> {
                 }
             },
             // a Rust closure value moves into an `@escaping` parameter
+            // a named range passed on is copied: a range is a plain value (two bounds) in Swift (#145)
+            ParamMode::Owned
+                if is_place_like(&a.value)
+                    && self.type_of(&a.value).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange"))) =>
+            {
+                let v = self.expr_with(&a.value, expect);
+                self.rb.method(v, "clone", sp, ThinVec::new(), sp)
+            }
             ParamMode::Owned | ParamMode::Consuming if p.escaping && self.impl_fn_value(&a.value) => self.expr_with(&a.value, None),
             // a stored closure (`Rc<dyn Fn>`) for an `@escaping` parameter: a `move` closure over a copy
             ParamMode::Owned | ParamMode::Consuming

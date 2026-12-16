@@ -123,7 +123,7 @@ pub use numeric::{
     FloatingPointRoundingRule, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
     ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
 };
-pub use sequence::{ToSwiftArray, ts_array, ts_set};
+pub use sequence::{ToSwiftArray, ts_array, ts_range_contains, ts_set};
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};

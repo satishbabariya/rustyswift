@@ -390,3 +390,16 @@ fn string_init_hook() {
     // String::from_iter works as well
     assert_eq!(String::from_iter(firsts), "xy");
 }
+
+#[test]
+fn string_from_character_slice_and_range_contains() {
+    use tswift_rt::{Character, StringInit, SubscriptGet};
+    let chars: Vec<Character> = "hello".chars().map(Character::from).collect();
+    let slice = SubscriptGet::ts_get(&chars, 1i64..3);
+    assert_eq!((&&&StringInit(&slice)).ts_string(), "el");
+    // `ClosedRange.contains` compares bounds only (#145)
+    #[derive(PartialEq, PartialOrd, Clone, Copy)]
+    struct V(i64);
+    assert!(tswift_rt::ts_range_contains(&(V(1)..=V(3)), &V(3)));
+    assert!(!tswift_rt::ts_range_contains(&(V(1)..V(3)), &V(3)));
+}

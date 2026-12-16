@@ -532,6 +532,8 @@ impl<'a> Lcx<'a> {
                 let arg = &args.first()?.value;
                 match bt.kind {
                     TypeKind::Array(el) if !matches!(arg.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)) => *el,
+                    // `chars[1...]`: an `ArraySlice`, which has the Array API (#138)
+                    TypeKind::Array(el) if args.len() == 1 => mk(TypeKind::Array(el)),
                     TypeKind::Dictionary(_, v) if args.len() == 2 => *v,
                     TypeKind::Dictionary(_, v) => mk(TypeKind::Optional(v)),
                     _ => return None,
@@ -554,7 +556,19 @@ impl<'a> Lcx<'a> {
                     _ => self.type_of(r),
                 }
             }
-            BinOp::RangeHalfOpen | BinOp::RangeClosed => None,
+            // `a...b`: `ClosedRange<T>`, `a..<b`: `Range<T>` (#145)
+            BinOp::RangeHalfOpen | BinOp::RangeClosed => {
+                let lt = if is_literalish(l) { None } else { self.type_of(l) };
+                let rt = if is_literalish(r) { None } else { self.type_of(r) };
+                let el = match (lt.or(rt), is_literalish(l) && is_literalish(r)) {
+                    (Some(t), _) => t,
+                    (None, true) if has_float_literal(l) || has_float_literal(r) => named_type("Double"),
+                    (None, true) => named_type("Int"),
+                    _ => return None,
+                };
+                let name = if op == BinOp::RangeClosed { "ClosedRange" } else { "Range" };
+                Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: name.into(), span: Span::DUMMY }, generic_args: vec![el] }]), span: Span::DUMMY })
+            }
             op if is_shift(op) => if is_literalish(l) { Some(named_type("Int")) } else { self.type_of(l) },
             _ => {
                 let lt = if is_literalish(l) { None } else { self.type_of(l) };
@@ -1014,6 +1028,18 @@ impl<'a> Lcx<'a> {
                     Some(mk(TypeKind::Array(Box::new(self.type_of(&args[0].value)?))))
                 }
                 "Dictionary" if gargs.len() == 2 => Some(mk(TypeKind::Dictionary(Box::new(gargs[0].clone()), Box::new(gargs[1].clone())))),
+                // `Array("abc")`, `Array(xs.prefix(2))`: the sequence's elements (#138)
+                "Array" if matches!(args, [a] if a.label.is_none()) => {
+                    let st = self.type_of(&args[0].value)?;
+                    Some(mk(TypeKind::Array(Box::new(self.seq_elem(&self.norm_ty(&st))?))))
+                }
+                // `Dictionary(grouping: words, by: { $0.first! })`: `[Key: [Element]]` (#138)
+                "Dictionary" if matches!(args, [a, b] if a.label.as_ref().is_some_and(|l| l.name == "grouping") && b.label.as_ref().is_some_and(|l| l.name == "by")) => {
+                    let el = self.seq_elem(&self.norm_ty(&self.type_of(&args[0].value)?))?;
+                    let ExprKind::Closure(c) = &args[1].value.kind else { return None };
+                    let k = self.closure_result_type(c, std::slice::from_ref(&el))?;
+                    Some(mk(TypeKind::Dictionary(Box::new(k), Box::new(mk(TypeKind::Array(Box::new(el)))))))
+                }
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
                 // `UnicodeScalar(v)` is failable unless `v` is a `UInt8`
                 "UnicodeScalar" => match args {

@@ -7,15 +7,12 @@
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
 092_typed_throws #131 typed throws: catch error is any Error
-106_dictionary_transforms #138 double-quoted literal as Character argument
 107_zip_stride_lazy #114 lazy on ranges, sequence(first:next:), repeatElement
 111_expr_evaluator #139 nested patterns inside indirect payloads
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 119_operators_vector #144 operator overloads by operand type collide
-120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
-129_markdown_render #138 Character literal argument
-143_generic_bst #145 ClosedRange<T> as a parameter type
+143_generic_bst #126 generic value moved into out.append(x), then compared
 110_inout_nested #116 $0 + $0 in a closure for a generic (T) -> T with T = String
 089_nested_do_catch #128 where guard on String binding

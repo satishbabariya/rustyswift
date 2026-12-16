@@ -172,6 +172,26 @@ print()
 1,2,3,
 ```
 
+`Range<T>` and `ClosedRange<T>` are types you can write (Rust's `Range<T>` and `RangeInclusive<T>`).
+A range is a plain value: passing a named range to a function copies it. `contains` compares
+with the bounds, so it works on a range of any `Comparable` type, also one that cannot be iterated:
+
+```swift
+struct Version: Comparable {
+    let major: Int
+    let minor: Int
+    static func < (a: Version, b: Version) -> Bool { (a.major, a.minor) < (b.major, b.minor) }
+}
+func within(_ r: ClosedRange<Int>, _ x: Int) -> Bool { r.contains(x) }
+let supported = Version(major: 1, minor: 2)...Version(major: 2, minor: 0)
+let r = 1...3
+print(supported.contains(Version(major: 1, minor: 5)), within(r, 2), within(r, 4))
+```
+
+```output
+true true false
+```
+
 ## Tuples
 
 `(a, b)` builds a tuple. Elements are read by position (`t.0`) or, when the tuple's type has labels,
