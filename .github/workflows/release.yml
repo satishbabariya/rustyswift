@@ -1,0 +1,83 @@
+# Build release bundles (scripts/package.sh) for each target and attach them to a GitHub
+# release. Triggered by pushing a tag `v<version>` that matches the workspace version.
+# `tswift setup` downloads   releases/download/v<version>/tswift-<version>-<target>.tar.gz
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu runner, so the binaries need an older glibc.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-14
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the workspace version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version"
+            exit 1
+          fi
+
+      # GitHub's runners ship rustup; package.sh installs the pinned nightly from rust-toolchain.toml.
+      - name: Build the bundle
+        shell: bash
+        run: scripts/package.sh
+
+      - name: Check the bundle's target
+        shell: bash
+        run: test -f "dist/tswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
+
+      - name: Smoke-test the bundle with `tswift setup`
+        shell: bash
+        run: |
+          bundle="$GITHUB_WORKSPACE/dist/tswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
+          export TSWIFT_HOME="$RUNNER_TEMP/tswift-home"
+          cp target/release/tswift "$RUNNER_TEMP/tswift"
+          mkdir -p "$RUNNER_TEMP/work" && cd "$RUNNER_TEMP/work"
+          "$RUNNER_TEMP/tswift" setup --bundle "$bundle"
+          export PATH="$TSWIFT_HOME/bin:$PATH"
+          tswift --version
+          cp "$GITHUB_WORKSPACE/examples/shapes.tswift" .
+          tswift run shapes.tswift
+          tswift build --release shapes.tswift -o shapes && ./shapes
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tswift-${{ matrix.target }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "tswift ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --prerelease

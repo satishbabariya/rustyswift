@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "tswift"
+version = "0.1.0"
+
+[[package]]
 name = "tswift-rt"
 version = "0.1.0"
 

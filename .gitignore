@@ -2,3 +2,4 @@ target/
 *.o
 /tests/out/
 /.claude/
+dist/
