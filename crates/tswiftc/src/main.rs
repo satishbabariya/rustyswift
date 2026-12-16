@@ -13,14 +13,17 @@ extern crate rustc_driver;
 extern crate rustc_errors;
 extern crate rustc_interface;
 extern crate rustc_lint_defs;
+extern crate rustc_parse;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate thin_vec;
 
 mod diagnostics;
+mod imports;
 mod index;
 mod lower;
 mod rb;
+mod tokens;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -85,6 +88,9 @@ impl Callbacks for TswiftCallbacks {
         *krate = k;
         attrs.append(&mut krate.attrs);
         krate.attrs = attrs;
+        // 3. `import` of `--extern` crates, then token streams for proc-macro derives
+        imports::inject(sess, &rb, &file, krate);
+        tokens::fill(&sess.psess, krate);
         if self.dump_ast {
             eprintln!("{}", rustc_ast_pretty::pprust::crate_to_string_for_macros(krate));
         }

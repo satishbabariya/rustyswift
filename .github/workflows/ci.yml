@@ -19,13 +19,16 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            tests/interop/deps/target
+          key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tests/interop/deps/Cargo.lock') }}
       - name: Unit tests (parser, runtime, diagnostics rewriting)
-        run: cargo test -p tswift-syntax -p tswift-rt -p tswiftc
+        run: cargo test -p tswift-syntax -p tswift-rt -p tswiftc -p tswift
       - name: End-to-end tests
         run: ./tests/run.sh
       - name: Doc tests (every sample in docs/book)
         run: ./tests/docs/run.sh
+      - name: Rust crate interop (proc-macro derives, serde from crates.io)
+        run: ./tests/interop/run.sh
       - name: Conformance corpus
         if: hashFiles('tests/conformance/run.sh') != ''
         run: ./tests/conformance/run.sh

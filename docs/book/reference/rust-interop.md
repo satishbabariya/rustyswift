@@ -2,8 +2,9 @@
 
 tswift compiles to the same rustc AST that Rust source would produce, so tswift code and Rust code
 meet at the level of types and traits, not through a foreign-function interface. This chapter is
-about what works **today**. Using third-party crates, multi-file modules and a stable library ABI
-are planned ([issue #10](https://github.com/satishbabariya/rustyswift/issues/10)).
+about what works **today**. Crates from crates.io work through an interim, Cargo-based setup
+([Using Rust crates](#using-rust-crates)); a real package manager, multi-file modules and a stable
+library ABI are planned ([issue #10](https://github.com/satishbabariya/rustyswift/issues/10)).
 
 ## Every tswift type is a Rust type
 
@@ -121,8 +122,102 @@ print(versions[0].minor, versions[0] < versions[1])
 0 true
 ```
 
-Derives from procedural-macro crates (such as serde's `Serialize`) do not work yet
-([issue #9](https://github.com/satishbabariya/rustyswift/issues/9)).
+Derives from procedural-macro crates, such as serde's `Serialize`, work too, once the crate is
+imported; see the next section.
+
+## Using Rust crates
+
+tswift has no package manager yet. In the meantime, a program uses crates from crates.io through an
+ordinary Cargo package that lists them as dependencies, and `tswift` builds that package with the
+compiler's own toolchain. Crates have to come from the exact rustc that `tswiftc` links, so a
+crate built by a different Rust version cannot be loaded.
+
+Create the package once, next to your program:
+
+```console
+$ cargo new --lib deps
+$ cargo add --manifest-path deps/Cargo.toml serde --features derive
+$ cargo add --manifest-path deps/Cargo.toml serde_json
+```
+
+Then pass it with `--deps` (to `tswift run`, `tswift build` or `tswift test`, before the file):
+
+```console
+$ tswift run --deps deps points.tswift
+{"x":1,"y":2}
+Point(x: 1, y: 2) true
+```
+
+`--deps` runs `cargo build` on the package and makes each of its direct dependencies importable.
+The first run downloads and compiles them; later runs reuse Cargo's build. A crate you built
+yourself with the same toolchain can be passed directly with `--extern name=path/to/libname.rlib`
+(and `-L dependency=<dir>` for its own dependencies); `tswiftc` accepts the same flags.
+
+`import` brings a crate's names into scope, as it does for a Swift module: `import serde` makes
+every public name of `serde` visible (including its `Serialize` and `Deserialize` derives), and
+`import serde_json.to_string` imports a single item. An `import` of something that is not a crate
+passed to the compiler (`import Foundation`) is still accepted and ignored.
+
+This program round-trips a struct through JSON. Because it needs crates, the doc tests skip it;
+`tests/interop/run.sh` compiles and runs the same code:
+
+```swift,ignore
+import serde
+import serde_json.to_string
+import serde_json.from_str
+
+@derive(Serialize, Deserialize, PartialEq)
+struct Point {
+    var x: Int
+    var y: Int
+}
+
+let p = Point(x: 1, y: 2)
+let json = to_string(borrow p).unwrap()
+print(json)
+let back: Point = from_str(borrow json).unwrap()
+print(back, back == p)
+```
+
+`to_string` and `from_str` are Rust functions, so they take Rust references (`borrow p`) and
+return a Rust `Result`; `.unwrap()` traps on an error, and a `switch` over `.success`/`.failure`
+handles it. Enums with payloads, optionals, arrays and generic structs serialize the way serde
+does for the equivalent Rust types; enum cases keep their Swift names (`{"circle":{…}}`).
+
+A derive's errors point into the tswift source. Here `Secret` does not implement `Serialize`
+(`tests/interop/serde_missing_conformance.tswift`):
+
+```swift,ignore
+import serde
+
+struct Secret {
+    var key: String
+}
+
+@derive(Serialize)
+struct Account {
+    var name: String
+    var secret: Secret
+}
+```
+
+```text
+error[E0277]: type `Secret` does not conform to protocol `serde.Serialize`
+  --> account.tswift:7:1
+   |
+ 7 | / @derive(Serialize)
+ 8 | | struct Account {
+ 9 | |     var name: String
+10 | |     var secret: Secret
+   | |     ------------------ required by this call
+11 | | }
+   | |_^ unsatisfied protocol requirement
+```
+
+Not there yet: attribute arguments for a derive's helper attributes (serde's
+`#[serde(rename = "…")]` has no tswift spelling, because `@name(…)` only takes identifiers),
+attribute macros (`@tokio.main`), and calling a crate's functions by path (`serde_json.to_string(…)`
+in an expression); import the function instead.
 
 ## Using tswift code from Rust
 
@@ -139,10 +234,10 @@ implementation detail, not a stable interface yet.
 
 ## What is not there yet
 
-- Third-party crates: there is no `import` of a crate and no Cargo integration
+- A package manager: crates come from a Cargo package passed with `--deps`
   ([issue #10](https://github.com/satishbabariya/rustyswift/issues/10)).
 - Multi-file programs: one `.tswift` file is one crate.
 - Expression paths into Rust modules (`std.mem.swap`), Rust macros (`vec!`, `format!`), lifetimes,
   `unsafe`, and raw pointers.
-- Procedural-macro derives and attribute macros
+- Attribute macros, and arguments for a derive's helper attributes
   ([issue #9](https://github.com/satishbabariya/rustyswift/issues/9)).
