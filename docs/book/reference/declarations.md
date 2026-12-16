@@ -195,16 +195,56 @@ default argument stays a plain Rust function, which cannot capture: give it the 
 as parameters.
 
 **Overloading.** Two functions may share a base name when their argument labels differ
-(`move(to:)` and `move(by:)`). Overloading on parameter *types* alone is not supported, because the
-labels are what make the Rust names unique:
+(`move(to:)` and `move(by:)`), or when only their parameter types differ. A call then picks the
+overload whose parameter types its arguments match, preferring an exact match (`3` is an `Int`)
+over a conversion (`3` as a `Double`, a value wrapped in an optional):
+
+```swift
+func describe(_ x: Int) -> String { "int \(x)" }
+func describe(_ x: String) -> String { "string \(x)" }
+func describe(_ x: [Int]) -> String { "\(x.count) ints" }
+
+enum Block { case text(String), rule }
+
+struct Page {
+    var lines: [String] = []
+    mutating func add(_ b: Block) {
+        switch b {
+        case .text(let s): lines.append(s)
+        case .rule: lines.append("---")
+        }
+    }
+    mutating func add(_ bs: [Block]) {
+        for b in bs { add(b) }
+    }
+}
+
+print(describe(3), describe("hi"), describe([1, 2]))
+var page = Page()
+page.add(.text("title"))
+page.add([.rule, .text("body")])
+print(page.lines)
+```
+
+```output
+int 3 string hi 2 ints
+["title", "---", "body"]
+```
+
+Each overload gets its own Rust name, and the choice is made from the argument types the compiler
+can see, so a few overload sets still need different labels: generic functions, functions with a
+default or variadic parameter, `public` functions (a library's Rust names come from labels), and
+methods named like a protocol requirement. When no overload matches, or two match equally well,
+the call is an error, as in Swift:
 
 ```swift,fail
-func describe(_ x: Int) -> String { "int" }
-func describe(_ x: String) -> String { "string" }
+func scale(_ x: Int8) -> Int8 { x * 2 }
+func scale(_ x: Int16) -> Int16 { x * 2 }
+print(scale(3))
 ```
 
 ```error
-the name `describe` is defined multiple times
+ambiguous use of `scale(_:)`
 ```
 
 ## Structs

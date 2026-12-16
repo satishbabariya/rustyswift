@@ -27,6 +27,7 @@ mod index;
 mod lower;
 mod module;
 mod nested;
+mod overloads;
 mod rb;
 mod tokens;
 
@@ -142,12 +143,20 @@ impl Callbacks for TswiftCallbacks {
                 v.init = Some(tswift_syntax::ast::Expr { kind: tswift_syntax::ast::ExprKind::Nil, span });
             }
         }
+        // functions that differ only in parameter types get one Rust name each (#266)
+        let mut overload_diags = vec![];
+        let overloads = overloads::rename(&mut file, &mut overload_diags);
+        if emit(sess, &rb, &overload_diags) {
+            return Compilation::Stop;
+        }
         let mut ix = build(&file);
         // stored properties without an annotation get their initializer's type (#124); a type
         // learned in one round (`static let zero = Money(…)`) can type another property in the
         // next (`var balance = Money.zero`, #267), so this runs until nothing changes
         for _ in 0..8 {
-            if !lower::Lcx::new(rb, sess, &ix).infer_stored_types(&mut file) {
+            let mut lcx = lower::Lcx::new(rb, sess, &ix);
+            lcx.overloads = overloads.clone();
+            if !lcx.infer_stored_types(&mut file) {
                 break;
             }
             ix = build(&file);
@@ -157,6 +166,7 @@ impl Callbacks for TswiftCallbacks {
         let whole = rb.sp(tswift_syntax::Span::new(main.lo, main.hi()));
         let mut lcx = lower::Lcx::new(rb, sess, &ix);
         lcx.qualified = qualified;
+        lcx.overloads = overloads;
         if units.len() > 1 {
             lcx.main_file = Some((main.lo, main.hi()));
         }

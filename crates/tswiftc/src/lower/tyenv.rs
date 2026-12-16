@@ -552,7 +552,13 @@ impl<'a> Lcx<'a> {
                 mk(TypeKind::Dictionary(Box::new(self.type_of(k)?), Box::new(self.type_of(v)?)))
             }
             ExprKind::Member(base, name) => return self.member_expr_type(base, name),
-            ExprKind::Call(callee, args) => return self.call_type(callee, args),
+            ExprKind::Call(callee, args) => {
+                if let Some(r) = self.resolve_overload(callee, args, e.span) {
+                    let ExprKind::Call(callee, args) = r.ok()?.kind else { return None };
+                    return self.call_type(&callee, &args);
+                }
+                return self.call_type(callee, args);
+            }
             ExprKind::Subscript(base, args) => {
                 if let Some(info) = self.user_subscript(base, args) {
                     return Some(self.norm_ty(&info.ret));

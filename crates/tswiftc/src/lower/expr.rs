@@ -202,6 +202,26 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        // a call of a function overloaded by parameter type: the overload its arguments choose (#266)
+        if let ExprKind::Call(callee, args) = &e.kind
+            && let Some(r) = self.resolve_overload(callee, args, e.span)
+        {
+            return match r {
+                Ok(call) => self.expr_with_unguarded(&call, expected),
+                Err(d) => {
+                    self.diags.push(d);
+                    let sp = self.sp(e.span);
+                    self.rb.err_expr(sp)
+                }
+            };
+        }
+        if let ExprKind::Ident(id, _) = &e.kind
+            && let Some(d) = self.overloaded_reference(id)
+        {
+            self.diags.push(d);
+            let sp = self.sp(e.span);
+            return self.rb.err_expr(sp);
+        }
         self.check_actor_access(e);
         let unboxed = std::mem::take(&mut self.unboxed_fn);
         let sp = self.sp(e.span);
@@ -3995,6 +4015,11 @@ pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
 
 /// Does `e` (outside closures) call a function the index knows throws?
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
+    if let ExprKind::Call(callee, args) = &e.kind
+        && let Some(Ok(call)) = cx.resolve_overload(callee, args, e.span)
+    {
+        return contains_known_throwing(&call, cx);
+    }
     let here = match &e.kind {
         // `Task.sleep`, `Task.checkCancellation()`, a throwing task's `value`, a throwing `async let`
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
