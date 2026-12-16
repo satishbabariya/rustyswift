@@ -1161,6 +1161,15 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.task_member(base, name, sp) {
             return v;
         }
+        // `s.utf8.count`: counted in place, without building the view's array
+        if name.name == "count"
+            && let ExprKind::Member(text, view) = &base.kind
+            && matches!(view.name.as_str(), "utf8" | "utf16" | "unicodeScalars")
+            && self.type_of(text).is_some_and(|t| self.is_type_named(&t, "String"))
+        {
+            let t = if is_place_like(text) { self.place(text, false) } else { self.expr(text) };
+            return self.rb.method(t, &format!("ts_{}_count", view.name), self.sp(name.span), ThinVec::new(), sp);
+        }
         let nsp = self.sp(name.span);
         // `std.f64.consts.PI`, `serde_json.Value.Null`: an item of a crate, by its path
         if let Some(mut path) = self.crate_path(base) {
