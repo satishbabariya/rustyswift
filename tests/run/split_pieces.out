@@ -1,0 +1,10 @@
+2 a|b |a||b|
+1 a a
+0  
+0  |||
+3 x| y| z x| y| z
+2 é|e,́e é|e,́e
+2 naïve|café naïve|café
+["a", "b", "", "c", ""] ["a", "b", "c"]
+["ONE", "TWO", "THREE"]
+true false 2

@@ -169,39 +169,61 @@ fn match_at(hay: &str, at: usize, needle: &[&str]) -> Option<usize> {
 /// clusters compared under canonical equivalence (Swift's `Character` matching).
 /// An empty needle matches nothing.
 fn find_all(hay: &str, needle: &str, first_only: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for_each_match(hay, needle, |a, b| {
+        out.push((a, b));
+        !first_only
+    });
+    out
+}
+
+/// Calls `f` with each match of [`find_all`], in order, while it returns true.
+fn for_each_match(hay: &str, needle: &str, mut f: impl FnMut(usize, usize) -> bool) {
     if needle.is_empty() {
-        return Vec::new();
+        return;
     }
     if unicode::is_trivial(hay) && unicode::is_trivial(needle) {
-        let it = hay.match_indices(needle).map(|(i, m)| (i, i + m.len()));
-        return if first_only { it.take(1).collect() } else { it.collect() };
+        for (i, m) in hay.match_indices(needle) {
+            if !f(i, i + m.len()) {
+                return;
+            }
+        }
+        return;
     }
     let needle: Vec<&str> = Graphemes::new(needle).collect();
-    let mut out = Vec::new();
     let mut pos = 0;
     while pos < hay.len() {
         if let Some(end) = match_at(hay, pos, &needle) {
-            out.push((pos, end));
-            if first_only {
-                break;
+            if !f(pos, end) {
+                return;
             }
             pos = end;
         } else {
             pos = unicode::next_boundary(hay, pos);
         }
     }
-    out
 }
 
 /// The pieces of `hay` between the matches of `sep`.
 pub(crate) fn split_pieces(hay: &str, sep: &str) -> Vec<String> {
+    split_pieces_where(hay, sep, false)
+}
+
+/// The pieces of `hay` between the matches of `sep`, the empty ones left out if `omit_empty`.
+fn split_pieces_where(hay: &str, sep: &str, omit_empty: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut last = 0;
-    for (a, b) in find_all(hay, sep, false) {
-        out.push(hay[last..a].to_string());
+    let mut piece = |a: usize, b: usize| {
+        if !(omit_empty && a == b) {
+            out.push(hay[a..b].to_string());
+        }
+    };
+    for_each_match(hay, sep, |a, b| {
+        piece(last, a);
         last = b;
-    }
-    out.push(hay[last..].to_string());
+        true
+    });
+    piece(last, hay.len());
     out
 }
 
@@ -393,7 +415,7 @@ impl SwiftString for str {
         self.to_uppercase()
     }
     fn split__separator<P: StrPiece>(&self, sep: P) -> Vec<String> {
-        sep.with_str(|sep| split_pieces(self, sep).into_iter().filter(|s| !s.is_empty()).collect())
+        sep.with_str(|sep| split_pieces_where(self, sep, true))
     }
     fn split__whereSeparator<F: FnMut(Character) -> bool>(&self, mut f: F) -> Vec<String> {
         split_clusters(self, &mut f, i64::MAX, true)
