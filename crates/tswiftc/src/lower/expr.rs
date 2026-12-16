@@ -1250,7 +1250,18 @@ impl<'a> Lcx<'a> {
                 let b = self.place(base, mutable);
                 let rb = self.rb.addr_of(mutable, b, sp);
                 let f = if mutable { "ts_at_mut" } else { "ts_at" };
-                let call = self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, idx], sp);
+                // `rows[rows.count - 1].append(x)`: the index is computed before `&mut rows` is
+                // taken, as in Swift: `(*{ let __i = …; ts_at_mut(&mut rows, __i) })` (#264)
+                let computed = mutable && args.len() == 1 && !matches!(args[0].value.kind, ExprKind::Int(_) | ExprKind::Ident(..));
+                let call = if computed {
+                    let mut st = ThinVec::new();
+                    let i = self.hoist(idx, &mut st, sp);
+                    let c = self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, i], sp);
+                    st.push(self.rb.tail(c));
+                    self.rb.block_expr(self.rb.block(st, sp), None)
+                } else {
+                    self.rb.call_global(&["tswift_rt", "Subscript", f], thin_vec![rb, idx], sp)
+                };
                 let d = self.rb.deref(call, sp);
                 self.rb.paren(d, sp)
             }
@@ -1414,6 +1425,8 @@ impl<'a> Lcx<'a> {
             let b = self.place(base, false);
             let br = self.rb.addr_of(false, b, sp);
             let k = self.expr_with(&args[0].value, kt.as_ref());
+            // reading `d[k, default: v]` does not consume `k`, like `d[k]` (#259)
+            let k = self.foreign_copy(&args[0].value, k);
             let dv = self.expr(d);
             return self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_get_default"], thin_vec![br, k, dv], sp);
         }
