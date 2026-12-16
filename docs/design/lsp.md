@@ -1,8 +1,9 @@
 # `tswift lsp`: a language server in the CLI (design)
 
-Status: approved, being implemented in four pull requests (section 8). Done so far: PR 1
-(JSON-RPC, lifecycle, document symbols, the session runner), PR 2 (diagnostics,
-`lsp/check.rs`) and PR 3 (definition and hover: `--ide-facts` in tswiftc, `lsp/nav.rs`).
+Status: implemented in four pull requests (section 8): PR 1 (JSON-RPC, lifecycle, document
+symbols, the session runner), PR 2 (diagnostics, `lsp/check.rs`), PR 3 (definition and hover:
+`--ide-facts` in tswiftc, `lsp/nav.rs`) and PR 4 (the VS Code extension in `editors/vscode` and
+the book page "Editor setup").
 
 The review settled the open questions (section 10): `tswift-syntax` is the CLI's one dependency;
 `ide.rs` joins the rustc-API allow-list, with `--ide-facts` under 20% of a check's time; the VS
@@ -291,12 +292,22 @@ would still give partial answers where rustc's typeck gives exact ones in the sa
 - The extension is not published in v1. A README explains `npm install` and
   `code --install-extension`, or running from source with F5.
 
-The grammar is checked in the gate:
-- `editors/vscode/test.sh` checks that every JSON file parses;
-- it checks that the grammar's keyword list equals the lexer's keyword list, so a new keyword
-  cannot be forgotten;
-- it tokenizes a sample file with `vscode-textmate`, only when `node` is available. Otherwise
-  that step is skipped and the script says so.
+Contextual keywords are identifiers elsewhere, so the grammar highlights them only where they act
+as keywords: a modifier (`final`, `mutating`, …) before another word, an accessor (`get`, `set`,
+…) before `{` or `(`, `copy`/`consume`/`borrow` before an operand, `actor` and `associatedtype`
+before a name. `escaping`, `unknown` and `Sendable` only follow `@` and are attributes. Raw
+strings are highlighted without interpolation (a TextMate pattern cannot refer to the opening
+`#`s inside the string).
+
+The grammar is checked in the gate, by `editors/vscode/test.sh`, which never runs npm:
+- every JSON file parses, `package.json` points at files that exist, and `package-lock.json`
+  matches its dependencies;
+- the `reserved-*` rules list exactly the lexer's keywords, and the `contextual-*` rules list
+  exactly the words the parser matches by text (`at_contextual`, `is_contextual`,
+  `CONTEXTUAL_MODIFIERS`, …) minus the attribute-only ones, so a new keyword cannot be forgotten;
+- after `npm install` (the dev dependencies `vscode-textmate` and `vscode-oniguruma`), it
+  tokenizes `test/sample.tswift` and checks the scopes listed in `test/tokenize.js`. Without
+  them that step is skipped, and the script says so.
 
 ## 7. Tests: scripted LSP sessions
 
