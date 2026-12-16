@@ -213,6 +213,17 @@ impl<'a> Lcx<'a> {
                 {
                     return self.character_value(&text, e.span, sp);
                 }
+                // `let sc: Unicode.Scalar = "A"`: a `char` literal
+                if expected.is_some_and(|t| self.is_unicode_scalar(t))
+                    && let Some(text) = self.str_literal_text(e)
+                {
+                    let mut cs = text.chars();
+                    if let (Some(c), None) = (cs.next(), cs.next()) {
+                        return self.rb.char_lit(c, sp);
+                    }
+                    self.err(e.span, "a `Unicode.Scalar` literal must be exactly one Unicode scalar");
+                    return self.rb.err_expr(sp);
+                }
                 self.string(parts, sp)
             }
             ExprKind::Char(c) => self.character_value(&c.to_string(), e.span, sp),
@@ -437,6 +448,11 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Cast(inner, kind, ty) => match kind {
                 CastKind::As => {
+                    // `[1, 2] as [UInt8]`, `[:] as [String: Int]`: a collection literal is typed by
+                    // the annotation, with no conversion (Rust's `as` only converts primitives)
+                    if matches!(inner.kind, ExprKind::Array(_) | ExprKind::Dictionary(_)) {
+                        return self.expr_with(inner, Some(ty));
+                    }
                     // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
                     let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
                     let t = self.ty(ty, TyPos::Other);
@@ -574,6 +590,18 @@ impl<'a> Lcx<'a> {
     }
 
     // ───────────────────────────────────────────── literal typing
+
+    /// Is `t` `Unicode.Scalar` (or its alias `UnicodeScalar`)?
+    fn is_unicode_scalar(&self, t: &Type) -> bool {
+        match &self.norm_ty(t).kind {
+            TypeKind::Path(segs) => match segs.as_slice() {
+                [a] => a.name.name == "UnicodeScalar" && !self.ix.types.contains("UnicodeScalar"),
+                [a, b] => a.name.name == "Unicode" && b.name.name == "Scalar" && !self.ix.types.contains("Unicode"),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
 
     /// A `Character` literal: `::tswift_rt::Character::from_char('x')` for one scalar (a const
     /// fn), `::tswift_rt::Character::from("e\u{301}")` for a longer cluster (it traps unless the
@@ -813,6 +841,21 @@ impl<'a> Lcx<'a> {
         match &e.kind {
             ExprKind::Ident(id, gargs) => self.type_ref_of_ident(id, gargs),
             ExprKind::SelfType => Some(TypeRef::SelfType),
+            // nested standard types: `Unicode.Scalar` is `UnicodeScalar` (`char`), `Unicode.UTF8`
+            // is the runtime's `UTF8` codec
+            ExprKind::Member(b, n)
+                if let ExprKind::Ident(id, g) = &b.kind
+                    && id.name == "Unicode"
+                    && g.is_empty()
+                    && !self.ix.types.contains("Unicode")
+                    && !self.fns.last().is_some_and(|f| f.locals.contains("Unicode")) =>
+            {
+                match n.name.as_str() {
+                    "Scalar" => Some(TypeRef::Builtin("UnicodeScalar".into(), vec![])),
+                    "UTF8" | "UTF16" | "UTF32" => Some(TypeRef::Named(n.name.clone(), vec![])),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -833,6 +876,11 @@ impl<'a> Lcx<'a> {
         }
         // static member / enum case on a type
         if let Some(t) = self.type_ref_of(base) {
+            // `UTF8.self`: a metatype argument is the type's (unit) value; the runtime's codecs
+            // (`UTF8`, `UTF16`, `UTF32`) are unit structs
+            if name.name == "self" {
+                return self.type_ref_expr(&t, sp);
+            }
             let tname = self.type_ref_name(&t);
             if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
                 let ga = match &t { TypeRef::Named(_, g) => g.clone(), _ => vec![] };
@@ -1011,7 +1059,9 @@ impl<'a> Lcx<'a> {
             return self.rb.err_expr(sp);
         }
         let kt = self.key_type(base);
-        self.expr_with(&args[0].value, kt.as_ref())
+        let v = self.expr_with(&args[0].value, kt.as_ref());
+        // a standard subscript does not consume its index (`d[key]`, `s[range]`)
+        self.foreign_copy(&args[0].value, v)
     }
 
     /// The crate `subscript` that `base[…]` with `argc` indices uses, when `base`'s type is known.
@@ -1414,6 +1464,12 @@ impl<'a> Lcx<'a> {
             let f = self.crate_path_expr(&path, self.sp(callee.span));
             let lowered = self.crate_fn_args(args);
             return self.rb.call(f, lowered, sp);
+        }
+        // `Unicode.Scalar(v)`: a nested standard type called as an initializer
+        if matches!(callee.kind, ExprKind::Member(..))
+            && let Some(t) = self.type_ref_of(callee)
+        {
+            return self.construct(&t, args, callee.span, sp);
         }
         match &callee.kind {
             ExprKind::Ident(id, gargs) if id.name == "print" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("print") => {
@@ -1821,7 +1877,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.non_copy(t)),
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = segs[0].name.name.as_str();
-                matches!(n, "String" | "Set") || self.ix.types.contains(n)
+                matches!(n, "String" | "Set" | "Range" | "ClosedRange") || self.ix.types.contains(n)
             }
             _ => false,
         }

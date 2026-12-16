@@ -161,11 +161,13 @@ pub mod prelude {
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
     pub use crate::unref::{UnrefCopy as _, UnrefKeep as _};
     pub use crate::sequence::{
-        SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftSequence as _,
+        SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
+        SwiftRangeUpper as _, SwiftSequence as _,
     };
     pub use crate::set::{SwiftSet as _, SwiftSetSequence as _};
     pub use crate::string::{
-        ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringIndex as _, SwiftStringMut as _,
+        ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,
+        SwiftStringIndex as _, SwiftStringMut as _, UTF16, UTF32, UTF8,
     };
     pub use crate::subscript::{
         Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,

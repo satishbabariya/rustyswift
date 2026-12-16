@@ -136,7 +136,7 @@ print(s.lowercased(), s.uppercased())
 print(s.hasPrefix("Hello"), s.hasSuffix("!"), s.contains("Ada"))
 print(s.prefix(5), s.suffix(4), s.dropFirst(7), s.dropLast(1))
 print("a,b,,c".split(separator: ","), "one two".components(separatedBy: " "))
-print(s.replacingOccurrences(of: "Ada", with: "Grace"))
+print(s.replacingOccurrences(of: "Ada", with: "Grace"), s.replacing("l", with: "L"))
 print(String(s.reversed()))
 print(Int("42")! + 1, Int("4x") == nil)
 ```
@@ -147,7 +147,7 @@ hello, ada! HELLO, ADA!
 true true true
 Hello Ada! Ada! Hello, Ada
 ["a", "b", "c"] ["one", "two"]
-Hello, Grace!
+Hello, Grace! HeLLo, Ada!
 !adA ,olleH
 43 true
 ```
@@ -207,8 +207,9 @@ h o héo ["H", "É", "L", "L", "O"]
 
 Swift's `String.Index` API works: `startIndex`, `endIndex`, `index(after:)`, `index(before:)`,
 `index(_:offsetBy:)` (and `limitedBy:`), `distance(from:to:)`, `firstIndex(of:)`,
-`lastIndex(of:)`, `s[i]` for a `Character`, `s[a..<b]`, `s[..<i]`, `s[i...]` for a substring,
-`insert(_:at:)`, `insert(contentsOf:at:)` and `remove(at:)`.
+`lastIndex(of:)`, `firstRange(of:)` and `ranges(of:)` (with `lowerBound` and `upperBound`),
+`s[i]` for a `Character`, `s[a..<b]`, `s[..<i]`, `s[i...]` for a substring, `insert(_:at:)`,
+`insert(contentsOf:at:)`, `remove(at:)` and `replaceSubrange(_:with:)`.
 
 ```swift
 let s = "Hello, Swift"
@@ -218,11 +219,18 @@ print(s[..<comma], s[start...], s[s.index(after: s.startIndex)])
 var t = copy s
 t.insert("!", at: t.endIndex)
 print(t, t.distance(from: t.startIndex, to: t.endIndex))
+if let r = t.firstRange(of: "Swift") {
+    print(r.lowerBound, r.upperBound, t[r])
+    t.replaceSubrange(r, with: "tswift")
+}
+print(t)
 ```
 
 ```output
 Hello Swift e
 Hello, Swift! 13
+7 12 Swift
+Hello, tswift!
 ```
 
 A `String.Index` is an `Int` counting characters from the start, so it prints and compares as a
@@ -246,16 +254,23 @@ print("ab".utf8, "é".unicodeScalars.count, "e\u{301}".decomposedStringWithCanon
 
 A `UnicodeScalar` (`Unicode.Scalar`) is a Rust `char`. `UnicodeScalar(b)` with a `UInt8` always
 succeeds; with a wider integer it returns an optional (`nil` for a surrogate or a value past
-`0x10FFFF`). `value` is the code point, and `Character(scalar)` makes a character.
+`0x10FFFF`). `value` is the code point, and `Character(scalar)` makes a character. A
+double-quoted literal of one scalar is a `Unicode.Scalar` where one is expected.
+
+`String(decoding: units, as: UTF8.self)` builds a string from code units (`UTF16.self` and
+`UTF32.self` work too); ill-formed sequences become U+FFFD, as in Swift.
 
 ```swift
 let c: Character = "a"
-let next = Character(UnicodeScalar(c.asciiValue! + 1))
-print(next, UnicodeScalar(UInt32(0x1F600))!, "é".unicodeScalars[0].value)
+let next = Character(Unicode.Scalar(c.asciiValue! + 1))
+let z: Unicode.Scalar = "z"
+print(next, Unicode.Scalar(UInt32(0x1F600))!, "é".unicodeScalars[0].value, z.value)
+print(String(decoding: [0x48, 0x69, 0xE2, 0x9C, 0x93] as [UInt8], as: UTF8.self))
 ```
 
 ```output
-b 😀 233
+b 😀 233 122
+Hi✓
 ```
 
 ## Rust's methods

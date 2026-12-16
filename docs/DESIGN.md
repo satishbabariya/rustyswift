@@ -880,6 +880,22 @@ produced. `UnicodeScalar(v)` lowers to `::tswift_rt::ts_unicode_scalar(v)`, whos
 result type from the argument: `UInt8` gives `char`, a wider integer `Option<char>` (Swift's
 failable initializer). `value` is the `SwiftUnicodeScalar` extension method.
 
+**More String API (issue #134).** `firstRange(of:)` and `ranges(of:)` return `Range<Int>`s of
+character offsets (an empty needle matches at `startIndex`, as in Swift); `lowerBound` and
+`upperBound` are runtime methods on every range kind (`SwiftRangeLower`/`SwiftRangeUpper`).
+`replacing(_:with:)` (and `maxReplacements:`) and the mutating `replace(_:with:)` match like
+`replacingOccurrences`. `replaceSubrange(_:with:)` takes any range kind (`SliceRange` is public
+for that). `String(decoding: units, as: UTF8.self)` is `String::init__decoding_as(units, UTF8)`:
+`T.self` on a type lowers to the type's path as a value, and the runtime's codecs `UTF8`, `UTF16`
+and `UTF32` are unit structs in the prelude, so the codec picks the code unit type; ill-formed input
+becomes U+FFFD. `Unicode.Scalar`, `Unicode.UTF8`, … are type references in expressions too
+(`Unicode.Scalar(v)` constructs like `UnicodeScalar(v)`), and a one-scalar string literal against
+`Unicode.Scalar` is a `char` literal. `[1, 2] as [UInt8]` types the collection literal instead of
+emitting a Rust `as`. The index of a standard-library subscript is copied like any other argument
+to the standard library (`d[key]` and `s[range]` no longer move `key` and `range`); a
+`firstRange` result is typed `Range<Int>` for that, and the type environment counts `Range` and
+`ClosedRange` among the types Rust moves.
+
 **`debugPrint`** is `print` with a second autoref-specialized hook, `DebugDescribe`:
 `SwiftDescription::debugDescription`, then `Display`, then `Debug`.
 

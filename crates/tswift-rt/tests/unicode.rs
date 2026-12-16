@@ -615,3 +615,50 @@ fn character_hash_eq_consistency() {
         assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
     }
 }
+
+// #134: `firstRange(of:)`, `ranges(of:)`, `replacing(_:with:)`, `replaceSubrange`,
+// `replace(_:with:)`, `String(decoding:as:)` and range bounds.
+#[test]
+fn string_ranges_and_replacing() {
+    let s = String::from("Hello, wörld 👋🏼!");
+    let r = s.firstRange__of("wörld").unwrap();
+    assert_eq!((r.lowerBound(), r.upperBound()), (7, 12));
+    assert_eq!(s.ts_get(r), "wörld");
+    assert_eq!(s.firstRange__of("👋🏼").unwrap(), 13..14);
+    assert_eq!(s.firstRange__of("zz"), None);
+    assert_eq!(s.firstRange__of(""), Some(0..0));
+    // canonical equivalence: a decomposed needle matches the precomposed text
+    assert_eq!(s.firstRange__of("wo\u{308}rld"), Some(7..12));
+    // whole clusters: `e` does not match the `e` of `e\u{301}`
+    assert_eq!("cafe\u{301} e".firstRange__of("e"), Some(5..6));
+    assert_eq!("abcabc".ranges__of("bc"), vec![1..3, 4..6]);
+
+    assert_eq!("banana".replacing___with("an", "AN"), "bANANa");
+    assert_eq!("a-b-c".replacing___with('-', "+"), "a+b+c");
+    assert_eq!("aaaa".replacing___with_maxReplacements("a", "b", 2), "bbaa");
+    let mut t = String::from("a-b-c");
+    t.replace___with("-", "");
+    assert_eq!(t, "abc");
+
+    let mut u = String::from("Hello, wörld");
+    u.replaceSubrange___with(5..=5, ';');
+    assert_eq!(u, "Hello; wörld");
+    u.replaceSubrange___with(7..12, "🇨🇭");
+    assert_eq!(u, "Hello; 🇨🇭");
+    u.replaceSubrange___with(0..0, ">> ");
+    assert_eq!(u, ">> Hello; 🇨🇭");
+    u.replaceSubrange___with(3.., "");
+    assert_eq!(u, ">> ");
+
+    assert_eq!(String::init__decoding_as(vec![0x48, 0x69, 0xE2, 0x9C, 0x93], UTF8), "Hi✓");
+    assert_eq!(String::init__decoding_as(vec![0x61, 0xFF, 0x62], UTF8), "a\u{FFFD}b");
+    assert_eq!(String::init__decoding_as(vec![0xD83D, 0xDE00], UTF16), "😀");
+    assert_eq!(String::init__decoding_as(vec![0x41, 0xD800], UTF32), "A\u{FFFD}");
+}
+
+#[test]
+#[should_panic(expected = "out of bounds")]
+fn replace_subrange_out_of_bounds() {
+    let mut s = String::from("ab");
+    s.replaceSubrange___with(1..5, "x");
+}
