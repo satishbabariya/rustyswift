@@ -104,15 +104,16 @@ Names
   A call site always shows its labels, so resolving a call needs no type information.
 - Swift names are kept as written (camelCase methods, lowerCamel enum cases). The crate gets
   `#![allow(non_snake_case, non_camel_case_types, non_upper_case_globals, dead_code, unused_parens, unused_mut)]`.
-- `x.name` with no call is a stored-field access if *any* crate struct has a stored field named `name`, or if `name` is a tuple index.
+- `x.name` with no call is a stored-field access if `x`'s type (from the local type environment, below) has a stored field `name`, or if `name` is a tuple index.
   Otherwise it is a computed-property / zero-argument method call `x.name()`. This covers `xs.count`, `s.isEmpty` and user computed properties.
+  When `x`'s type is unknown, the fallback is the crate-wide table: any crate struct with a stored field `name`.
 
 Values and expressions
-- An `Int` literal initializing an unannotated `let`/`var` gets an `i64` suffix (Rust would fall back to i32). A float literal falls back to f64 anyway.
+- An integer literal is `Int` (`i64` suffix) unless its context is another numeric type; see "Local type environment" below. A float literal falls back to f64 anyway.
 - `"text"` → `String::from("text")`. `"a \(x) b"` → `format!` (arguments bound to temporaries first).
 - `print(a, b)` → `println!("{} {}", …)`. `print(x, terminator: "")` → `print!`.
 - `nil` → `None`. `x!` → `x.unwrap()`. `a ?? b` → `a.unwrap_or_else(|| b)`. `a ? b : c` → `if`.
-- Implicit promotion to Optional happens only syntactically: when the expected type is known to be optional (annotation, parameter, return or field type from the index) and the value is a literal or a constructor call, it is wrapped in `Some`. Anywhere else, write `.some(x)`.
+- Implicit promotion to Optional: when the expected type is known to be optional (annotation, parameter, return, field type, or the target of an assignment) and the value is a literal, a constructor call, or has a type the environment knows is not optional, it is wrapped in `Some`.
 - `T(args)` where `T` is a crate struct with no explicit `init` → struct literal `T { f: a, … }` (memberwise).
   With explicit `init(labels…)` → `T::init__labels(…)`. Primitive `Int(x)`, `Double(x)` and the like → `as` cast. `String(x)` → `ToString::to_string(&x)`.
   An unknown capitalized `T()` → `T::new()`; an unknown `T(x)` → `T::from(x)`; an unknown `T(a: x)` → `T::init__a(x)`.
@@ -190,9 +191,35 @@ The review's verdict is that this is a Rust dialect with Swift-flavoured syntax,
 - Generic code could not use element-by-value algorithms.
 
 **Accepted as open problems, in priority order:**
-1. **Untyped integer literals fall back to `i32`** (rustc). Plan: suffix every literal whose type the lowering cannot see as `i64`, *unless* a numeric annotation, parameter or field type is in reach. This needs a local type environment.
-2. **Name-based member resolution** (a field `count` shadowing `Array.count`, throws-by-name). Plan: route ambiguous cases through runtime traits that rustc resolves by type, and report a hard error instead of guessing.
+1. **Untyped integer literals fall back to `i32`** (rustc). Plan: suffix every literal whose type the lowering cannot see as `i64`, *unless* a numeric annotation, parameter or field type is in reach. This needs a local type environment. *Done:* see "Local type environment" below.
+2. **Name-based member resolution** (a field `count` shadowing `Array.count`, throws-by-name). Plan: route ambiguous cases through runtime traits that rustc resolves by type, and report a hard error instead of guessing. *Partly done:* members of receivers with a known type resolve by type (see below); unknown receivers still use the name tables.
 3. **Diagnostics speak Rust.** Done for the common cases: a wrapping emitter (`tswiftc/src/diagnostics/`) rewrites type and mangled names, maps or drops suggestions, hides std/runtime notes and drops the `rustc --explain` footer. See "Diagnostics in Swift terms". It is a permanent maintenance cost: new rustc messages need new rules.
 4. **String semantics** (grapheme `count`, canonical `==`). This lives in the runtime only and is a contained change.
 5. **Distribution** (pinned nightly + rustc-dev). Plan: a Kani-style `setup` installer. A proc-macro front end is the documented fallback if we ever need stable Rust.
 6. **Proc-macro derives** (serde) need token streams on items. Plan: attach `tokens` built by pretty-printing the lowered item.
+
+## Local type environment (issues #1, #2)
+
+The lowering keeps a best-effort map from names to Swift types (`lower/tyenv.rs`): parameter
+types, annotations, the type of an initializer, `for` elements, `if let`/`guard let` payloads,
+pattern bindings against a known subject, closure parameters from an expected function type,
+`self` and its fields, and return types from the index. `type_of(expr)` propagates them through
+literals, operators, members, calls, subscripts and constructors (including `Wrapper(value: 1.5)` →
+`Wrapper<Double>`). It is not inference: when it does not know, it says so, and the old rule applies.
+Scopes follow blocks, so an inner `let n: UInt8` does not leak out.
+
+**Integer literals.** Every literal is lowered against an expected type:
+- a numeric type (annotation, parameter, field, return, the other operand, the array element or dictionary key) → that type's suffix; `Double`/`Float` turn `2` into `2.0`;
+- no context at all → `i64` (`print(1 << 31)`, `[4, 8, 15]`, `{ _ in 0 }`);
+- a sibling whose type rustc knows and we don't (the other operand of `x * 2` when `x` is unknown, an argument to a runtime or foreign function, a pattern) → unsuffixed, so rustc unifies it with the sibling. That never falls back to `i32`, because every sibling is itself typed by these rules.
+- Element-generic runtime methods (`append`, `contains`, `insert`, `firstIndex(of:)`, `reduce`'s initial value) take the receiver's element type, else `Int`. `max(1, 2)` and friends are `Int` unless an argument says otherwise; `sqrt`/`pow`/`floor`/`ceil` take `Double`.
+
+**Member resolution.** Where the receiver's type is known, members resolve against that type:
+- field vs method: the struct's own stored fields; a builtin receiver never has crate fields;
+- method calls: the type's own methods and those of protocols it conforms to (and, for a builtin, only crate extensions of it). The resolved declaration decides parameter conventions, the mangled name, runtime renames, and whether `try` applies `?` (`try a.load() + b.load()` with only one throwing `load`);
+- `.none`/`.some` against an `Optional` (expected type, `switch` subject, `if case` subject) are always Optional's, even when a crate enum has a case `none`;
+- `x = v` lowers `v` against `x`'s type, so `best = 5` into an `Int?` becomes `Some(5)`;
+- `String + String` lowers to `a.clone() + &b` (`+` does not consume either operand, as in Swift), and `s += t` to `s += &t`.
+
+When the receiver's type is unknown (generic parameters, protocol-typed values, results of unknown calls), the previous name-based fallback stays, with one change: a receiver that is certainly a builtin value (a literal, or a runtime method's result on a builtin receiver, like `xs.dropFirst(1)`) never takes a crate field or a crate method of the same name.
+
