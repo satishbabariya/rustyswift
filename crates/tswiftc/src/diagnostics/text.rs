@@ -52,6 +52,11 @@ fn rewrite_prose(s: &str) -> String {
         ("unsatisfied trait bound", "unsatisfied protocol requirement"),
         ("required by a bound introduced by this call", "required by this call"),
         ("this trait has no implementations, consider adding one", "no type conforms to this protocol yet"),
+        // class references are `Rc`s (docs/book/reference/classes.md)
+        ("the type `Rc` does not implement `Copyable`", "a class reference is not `Copyable`: assigning or passing it moves it"),
+        ("this move could be avoided by cloning the original `Rc`, which is inexpensive", "use `copy` to share the object"),
+        ("consider using `Rc.clone`", "`copy` makes a second reference to the same object"),
+        ("clone the value to increment its reference count", "share the object with `copy`"),
     ];
     for (from, to) in REPLACE {
         if s.contains(from) {
@@ -648,6 +653,8 @@ fn print_path(segs: &[String], args: &[Ty]) -> String {
             ("HashMap", [k, v]) => return format!("[{}: {}]", print_ty(k), print_ty(v)),
             ("HashSet", [t]) => return format!("Set<{}>", print_ty(t)),
             ("Box" | "Rc", [d @ Ty::Dyn(_)]) => return print_ty(d),
+            // a class type `C` is `Rc<C>` (docs/design/classes.md)
+            ("Rc", [t]) => return print_ty(t),
             ("Vec", []) => return "Array".into(),
             ("Option", []) => return "Optional".into(),
             ("HashMap", []) => return "Dictionary".into(),

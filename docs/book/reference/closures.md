@@ -211,7 +211,8 @@ the enclosing scope.
   borrow their captures as Rust closures do, and there is no shared box.
 - A closure that mutates its captures borrows them mutably while it is alive.
 - An escaping closure moves the non-`Copyable` values it uses.
-- Capture lists (`[weak self]`, `[x]`) are not supported; there are no classes to be weak to.
+- Capture lists (`[weak self]`, `[unowned self]`, `[x]`) are supported; see
+  [Classes](classes.md#closures-and-capture-lists).
 - A closure passed to a standard-library method (`map`, `filter`, …) cannot throw; those methods
   do not rethrow. Closures for your own throwing and `rethrows` functions can; see
   [Errors](errors.md).

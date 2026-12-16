@@ -52,10 +52,9 @@ print(u, i, x)
 
 ## Value types only
 
-Every type is a value type: structs, enums, tuples, arrays, dictionaries and strings. There are no
-classes and no reference types yet (classes are designed in
-[docs/design/classes.md](../../design/classes.md) but not implemented). A value has exactly one
-owner; see [Values and ownership](ownership.md).
+Structs, enums, tuples, arrays, dictionaries and strings are value types. A value has exactly one
+owner; see [Values and ownership](ownership.md). Classes are the only reference types; see
+[Classes](classes.md).
 
 ## Copyable types
 

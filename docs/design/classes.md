@@ -1,13 +1,12 @@
 # Classes (reference types): design (issue #7)
 
-**Status:** decided. The runtime half is implemented (`crates/tswift-rt/src/class.rs`).
-The lowering is not implemented yet. This document is the spec for it.
+**Status:** decided and implemented. The runtime is `crates/tswift-rt/src/class.rs`; the lowering
+is `crates/tswiftc/src/lower/class.rs`. The user-facing chapter is
+[docs/book/reference/classes.md](../book/reference/classes.md).
 
 **Proof:** `crates/tswift-rt/tests/classes.rs` contains nine Swift class programs,
-hand-lowered exactly as specified here. They compile, and each prints the output of its Swift
-program. The same programs are in `tests/pending/classes/*.tswift` with expected `.out`
-files; move them to `tests/run/` once the lowering lands. When this document and the test
-file disagree, the test file is right: it compiles.
+hand-lowered exactly as specified here. The same programs are in `tests/run/*.tswift` (and,
+until class-constrained protocols and casts land, `tests/pending/classes/`), compiled by tswift.
 
 ## 0. Decisions at a glance
 
