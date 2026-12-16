@@ -552,7 +552,7 @@ impl<'a> Parser<'a> {
                     self.error(pattern.span, "a property with an initial value cannot have `get`/`set` accessors");
                 }
             }
-            let Accessors { getter, setter, will_set, did_set } = acc;
+            let Accessors { getter, setter, will_set, did_set, .. } = acc;
             out.push((VarDecl { is_let, pattern, ty, init, getter, setter, will_set, did_set }, self.prev_span));
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -626,6 +626,7 @@ impl<'a> Parser<'a> {
                 }
                 if ctx == DeclCtx::Protocol && name == "set" && !self.at(&TokenKind::LBrace) {
                     // `{ get set }` requirement: settable, lowered like `{ get }`
+                    acc.settable = true;
                 } else {
                     let body = self.parse_block();
                     let a = Some(Accessor { param, span: t.span.to(self.prev_span), body });
@@ -697,7 +698,7 @@ impl<'a> Parser<'a> {
         if acc.will_set.is_some() || acc.did_set.is_some() {
             self.error(kw_span, "subscripts cannot have `willSet`/`didSet`");
         }
-        SubscriptDecl { generics, params, ret, getter: acc.getter, setter: acc.setter, kw_span }
+        SubscriptDecl { generics, params, ret, getter: acc.getter, setter: acc.setter, settable_requirement: acc.settable, kw_span }
     }
 
     fn parse_func(&mut self) -> FuncDecl {
@@ -1084,4 +1085,6 @@ struct Accessors {
     setter: Option<Accessor>,
     will_set: Option<Accessor>,
     did_set: Option<Accessor>,
+    /// a protocol requirement's `{ get set }`
+    settable: bool,
 }
