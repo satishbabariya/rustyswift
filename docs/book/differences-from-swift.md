@@ -140,6 +140,19 @@ Every generic type parameter can be `copy`'d. **Why:** it mirrors Swift's implic
 requirement and lets generic algorithms copy elements out of a collection. A generic type cannot
 be used with a type that has a function-typed field (which cannot be cloned).
 
+A generic function or method that prints a value of its type parameter (`print(x)`, `"\(x)"`)
+gets an implied bound, so it cannot be called with a type that tswift cannot print (again, a
+struct with a function-typed field). A method that only calls such a printer indirectly, through a
+call tswift does not follow, does not get the bound and fails to compile; call the printer through
+`self` or by name. **Why:** a Rust generic can only use what its bounds provide.
+
+### A `private` name and an internal one in different files
+
+When one file declares a `private` top-level `x` and another file declares an internal `x`, uses
+in the first file mean its private `x`, and uses elsewhere mean the internal one. Swift may report
+an ambiguous use in the first file. **Why:** the private declaration is renamed per file before
+the files are combined.
+
 ### A bare name in a pattern is an error
 
 `case x:` is rejected; write `case let x:` to bind, or `.x` for an enum case. **Why:** in Rust a
@@ -242,6 +255,11 @@ initializer whose type tswift can work out; otherwise annotate it. A `do` whose 
 are all catch-alls catches a typed error only when every `try` in its body calls a function
 declared `throws(E)` with the same `E`; a `throw` in the body makes it catch `any Error`.
 
+A library's `public let` is checked on each access like a variable, even when its value is a
+literal. A client can use a library type's `public static var` only when its type can be told from
+the initializer as written (a literal, a type's initializer) or from an annotation; annotate it in
+the library otherwise.
+
 ### Async code runs on one thread, in a fixed order
 
 `async` functions, `await`, tasks, `async let`, task groups and actors work as in Swift (see
@@ -278,6 +296,9 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
   "initialization of immutable value 'x' was never used".
 - A binding inside a `var (p, q)` tuple pattern is called an immutable value rather than a
   variable.
+- A binding whose name also appears in another condition of the same `if`/`guard` or in a
+  `where` clause counts as read, even when that occurrence is a different binding (a shorthand
+  `if let x`, or a closure parameter that shadows it), so it gets no unused-value warning.
 
 ## Part 2: not implemented yet
 
@@ -296,4 +317,5 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `Int.random(in:)`, `String(format:)` | planned | |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |
+| a protocol requirement that is a generic subscript; two subscripts with the same index types that differ only in labels | not decided | |
 | printing a value of a generic type's parameter in a protocol requirement's implementation or in `description` (other methods and generic functions can) | needs `T: CustomStringConvertible` for now | [#233](https://github.com/satishbabariya/rustyswift/issues/233) |
