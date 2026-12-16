@@ -59,7 +59,9 @@ package's `tswift.toml`. See [Rust interop](reference/rust-interop.md) and
 ### Can I use Foundation, SwiftUI or other Apple frameworks?
 
 No. `import Foundation` is accepted and ignored. The standard library is the tswift runtime on top
-of Rust's `std`.
+of Rust's `std`. The runtime also provides the Foundation string APIs that programs use most:
+`CharacterSet`, `trimmingCharacters(in:)`, `String(format:)` and a few others. They are listed in
+[Foundation-style string APIs](reference/foundation.md).
 
 ### Why does `"café" == "cafe\u{301}"` print `true`?
 

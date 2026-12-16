@@ -89,6 +89,7 @@ pub mod concat;
 pub mod describe;
 pub mod dictionary;
 pub mod errors;
+pub mod foundation;
 pub mod functions;
 pub mod global;
 pub mod labeled;
@@ -136,6 +137,7 @@ pub use unref::{Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
+pub use foundation::{CharacterSet, FormatArg, ToFormatArg, ts_format, ts_format_arg};
 pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 
@@ -157,6 +159,7 @@ pub mod prelude {
         StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
     };
     pub use crate::errors::{CatchDyn as _, CatchSame as _};
+    pub use crate::foundation::{CharacterSet, FoundationString as _};
     pub use crate::dictionary::{
         SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,
         SwiftDictionarySequence as _,

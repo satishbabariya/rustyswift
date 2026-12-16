@@ -380,6 +380,10 @@ impl<'a> Lcx<'a> {
                 if let Some(v) = self.implicit_static(expected, name, None, e.span) {
                     return v;
                 }
+                // `.whitespaces`: a `CharacterSet` of the runtime (#278)
+                if let Some(v) = self.character_set_member(expected, name, sp) {
+                    return v;
+                }
                 let ee = self.expect_enum(expected, &name.name);
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
@@ -2621,7 +2625,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.non_copy(t)),
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = segs[0].name.name.as_str();
-                matches!(n, "String" | "Set" | "Range" | "ClosedRange") || self.ix.types.contains(n)
+                matches!(n, "String" | "Set" | "Range" | "ClosedRange" | "CharacterSet") || self.ix.types.contains(n)
             }
             _ => false,
         }
@@ -2780,6 +2784,8 @@ impl<'a> Lcx<'a> {
                     let f = self.rb.expr_path(path);
                     return self.rb.call(f, thin_vec![v], sp);
                 }
+                // `String(format: "%d", n)` (#278)
+                ("String", [_, ..]) if super::foundation::is_string_format(args) => return self.string_format(args, sp),
                 ("String", [a]) if a.label.is_none() => {
                     // Swift's `String(_:)`: joins a sequence of characters, else describes the
                     // value like `print` → `(&&&::tswift_rt::StringInit(&x)).ts_string()`
@@ -4124,7 +4130,7 @@ fn cmp_place(e: &Expr) -> bool {
     }
 }
 
-fn is_place_like(e: &Expr) -> bool {
+pub(super) fn is_place_like(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Ident(..) | ExprKind::SelfValue | ExprKind::Subscript(..) => true,
         ExprKind::Member(b, _) => is_place_like(b),

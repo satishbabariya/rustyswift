@@ -18,6 +18,7 @@ The reference describes each part of the language precisely, with its Rust meani
 | [Closures](closures.md) | syntax, function types, capturing, `var` closures |
 | [Concurrency](concurrency.md) | `async`/`await`, `Task`, `async let`, task groups, cancellation, actors |
 | [Strings and characters](strings.md) | Unicode semantics, the `String` and `Character` API |
+| [Foundation-style string APIs](foundation.md) | `CharacterSet`, `trimmingCharacters(in:)`, `String(format:)`, and the rest of the supported subset |
 | [Collections](collections.md) | `Array`, `Dictionary`, `Set` |
 | [Numerics](numerics.md) | integer and floating-point types, overflow, conversions |
 | [Printing](printing.md) | `print`, formatting, `CustomStringConvertible` |

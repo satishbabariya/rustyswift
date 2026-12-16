@@ -152,6 +152,10 @@ Hello, Grace! HeLLo, Ada!
 43 true
 ```
 
+`trimmingCharacters(in:)`, `CharacterSet`, `capitalized`, `padding(toLength:withPad:startingAt:)`,
+`range(of:)` and `String(format:)` are covered in
+[Foundation-style string APIs](foundation.md).
+
 ## Characters
 
 A `Character` is one extended grapheme cluster: a letter, a letter with combining marks, a flag, an
