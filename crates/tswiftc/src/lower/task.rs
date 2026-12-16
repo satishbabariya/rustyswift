@@ -646,6 +646,68 @@ impl Lcx<'_> {
         }
     }
 
+    /// `for [try] await x in seq { body }` over an `AsyncSequence` (a user conformance, an
+    /// `AsyncStream`), checked by shape as Swift does:
+    /// `do { var __it = seq.makeAsyncIterator(); while let x = [try] await __it.next() { body } }`
+    #[allow(clippy::too_many_arguments)]
+    fn for_await_sequence(&mut self, label: &Option<Ident>, pattern: &Pattern, tried: bool, inner: &Expr, where_clause: Option<&Expr>, body: &Block, seq_span: Span, span: Span) -> Stmt {
+        // a value tswift knows is not an async sequence (`for await x in [1, 2]`)
+        if let Some(t) = self.type_of(inner) {
+            let t = self.norm_ty(&t);
+            let ok = self.stream_part(&t).is_some()
+                || crate::index::type_head_name(&t).is_some_and(|n| self.ix.is_local_type(&n) && self.method_on(&n, "makeAsyncIterator", &[]).is_some());
+            if !ok {
+                self.err(
+                    inner.span,
+                    format!("for-await-in loop requires `{}` to conform to `AsyncSequence` (a type with `makeAsyncIterator()`)", super::globals::type_source(&t)),
+                );
+                return Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Error, span }), span };
+            }
+        }
+        let it_name = self.gensym("it");
+        let isp = inner.span;
+        let ident = |n: &str| Ident { name: n.to_string(), span: isp };
+        let make = Expr { kind: ExprKind::Member(Box::new(inner.clone()), ident("makeAsyncIterator")), span: isp };
+        let make = Expr { kind: ExprKind::Call(Box::new(make), vec![]), span: isp };
+        let decl = Item {
+            attrs: vec![],
+            vis: Visibility::Default,
+            mods: Modifiers::default(),
+            kind: ItemKind::Var(VarDecl {
+                is_let: false,
+                pattern: Pattern { kind: PatternKind::Ident(ident(&it_name)), span: isp },
+                ty: None,
+                init: Some(make),
+                getter: None,
+                setter: None,
+                will_set: None,
+                did_set: None,
+            }),
+            span: isp,
+        };
+        let it = Expr { kind: ExprKind::Ident(ident(&it_name), vec![]), span: isp };
+        let w = self.for_await_loop(label, pattern, tried, &it, where_clause, body, seq_span, span);
+        let stmts = vec![Stmt { kind: StmtKind::Item(Box::new(decl)), span: isp }, w];
+        Stmt { kind: StmtKind::Do { body: Block { stmts, span }, catches: vec![] }, span }
+    }
+
+    /// `while let x = [try] await it.next() { body }`, with `where w` as a `guard … else { continue }`
+    #[allow(clippy::too_many_arguments)]
+    fn for_await_loop(&mut self, label: &Option<Ident>, pattern: &Pattern, tried: bool, it: &Expr, where_clause: Option<&Expr>, body: &Block, seq_span: Span, span: Span) -> Stmt {
+        let mut body = body.clone();
+        if let Some(w) = where_clause {
+            let cont = Stmt { kind: StmtKind::Continue(None), span: w.span };
+            let guard = Stmt { kind: StmtKind::Guard { conds: vec![Condition::Expr(w.clone())], else_block: Block { stmts: vec![cont], span: w.span } }, span: w.span };
+            body.stmts.insert(0, guard);
+        }
+        let next = Expr { kind: ExprKind::Member(Box::new(it.clone()), Ident { name: "next".into(), span: it.span }), span: it.span };
+        let call = Expr { kind: ExprKind::Call(Box::new(next), vec![]), span: it.span };
+        let awaited = Expr { kind: ExprKind::Await(Box::new(call)), span: seq_span };
+        let init = if tried { Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(awaited)), span: seq_span } } else { awaited };
+        let cond = Condition::OptionalBinding { is_let: true, pattern: pattern.clone(), ty: None, init: Some(init), span: seq_span };
+        Stmt { kind: StmtKind::While { label: label.clone(), conds: vec![cond], body }, span }
+    }
+
     /// `for await v in group { … }` / `for try await v in group { … }` as
     /// `while let v = [try] await group.next() { … }`; `None` when `seq` is not `await …`.
     pub fn for_await(&mut self, label: &Option<Ident>, pattern: &Pattern, seq: &Expr, where_clause: Option<&Expr>, body: &Block, span: Span) -> Option<Stmt> {
@@ -662,23 +724,8 @@ impl Lcx<'_> {
                 self.err(seq.span, "a throwing task group's results are read with `for try await`");
             }
             Some(_) => {}
-            None => {
-                self.err(inner.span, "`for await` works over task groups only (`AsyncSequence` is not supported yet)");
-                return Some(Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Error, span }), span });
-            }
+            None => return Some(self.for_await_sequence(label, pattern, tried, inner, where_clause, body, seq.span, span)),
         }
-        // `where w` → `guard w else { continue }` at the top of the body
-        let mut body = body.clone();
-        if let Some(w) = where_clause {
-            let cont = Stmt { kind: StmtKind::Continue(None), span: w.span };
-            let guard = Stmt { kind: StmtKind::Guard { conds: vec![Condition::Expr(w.clone())], else_block: Block { stmts: vec![cont], span: w.span } }, span: w.span };
-            body.stmts.insert(0, guard);
-        }
-        let next = Expr { kind: ExprKind::Member(inner.clone(), Ident { name: "next".into(), span: inner.span }), span: inner.span };
-        let call = Expr { kind: ExprKind::Call(Box::new(next), vec![]), span: inner.span };
-        let awaited = Expr { kind: ExprKind::Await(Box::new(call)), span: seq.span };
-        let init = if tried { Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(awaited)), span: seq.span } } else { awaited };
-        let cond = Condition::OptionalBinding { is_let: true, pattern: pattern.clone(), ty: None, init: Some(init), span: seq.span };
-        Some(Stmt { kind: StmtKind::While { label: label.clone(), conds: vec![cond], body }, span })
+        Some(self.for_await_loop(label, pattern, tried, inner, where_clause, body, seq.span, span))
     }
 }

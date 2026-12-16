@@ -45,6 +45,9 @@ const KNOWN_PROTOCOLS: &[&str] = &[
     "Decodable",
     "Identifiable",
     "OptionSet",
+    // conformances checked by shape: `for await` calls `makeAsyncIterator()` and `next()`
+    "AsyncSequence",
+    "AsyncIteratorProtocol",
 ];
 
 use crate::index::RAW_TYPES;
@@ -585,7 +588,7 @@ impl<'a> Lcx<'a> {
                         add(d, &mut derives);
                     }
                 }
-                "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" => {}
+                "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol" => {}
                 _ => trait_impls.push((c, cname)),
             }
         }

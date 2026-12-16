@@ -36,6 +36,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
+pub mod stream;
+pub use stream::{
+    AsyncStream, AsyncStreamIterator, AsyncThrowingStream, AsyncThrowingStreamIterator, CheckedContinuation, Continuation, with_checked_continuation,
+    with_checked_throwing_continuation,
+};
+
 type BoxFuture = Pin<Box<dyn Future<Output = ()>>>;
 
 /// The id of the future passed to [`block_on`].

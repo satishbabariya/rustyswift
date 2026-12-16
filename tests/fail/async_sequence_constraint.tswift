@@ -1,0 +1,10 @@
+// error: `AsyncSequence` as a generic constraint is not supported yet
+// not-error: cannot find trait
+func count<S: AsyncSequence>(_ s: S) async -> Int {
+    var n = 0
+    for await _ in s {
+        n += 1
+    }
+    return n
+}
+print(await count(AsyncStream<Int> { c in c.finish() }))

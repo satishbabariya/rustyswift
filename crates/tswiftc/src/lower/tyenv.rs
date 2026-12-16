@@ -465,6 +465,11 @@ impl<'a> Lcx<'a> {
         {
             return Some(t);
         }
+        if matches!(e.kind, ExprKind::Call(..))
+            && let Some(t) = self.stream_expr_type(e)
+        {
+            return Some(t);
+        }
         let t = match &e.kind {
             ExprKind::Int(_) => named_type("Int"),
             ExprKind::Float(_) => named_type("Double"),

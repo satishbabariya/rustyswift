@@ -1561,7 +1561,8 @@ only `std`, so programs print the same output on every run and the tests are sta
   `for await` / `for try await` over a group, `waitForAll`, `cancelAll`, `isEmpty`); actors
   (isolation checks, `nonisolated`), `@MainActor` (accepted) and `MainActor.run`; async
   protocol requirements and `AsyncFnMut` parameters; the book chapter
-  (`docs/book/reference/concurrency.md`);
+  (`docs/book/reference/concurrency.md`); v1.1 (§1.6): `for await` over `AsyncSequence`
+  conformances (by shape), `AsyncStream`/`AsyncThrowingStream`, checked continuations;
 - **not yet:** everything listed as deferred in §6.
 
 **Async requirements and parameters as built.** A protocol's `async` requirement stays an
@@ -1589,8 +1590,8 @@ the program. A program whose code starts a task anywhere runs `main` on the exec
 *borrows* what it captures (the group awaits it in place, so, unlike a task body, it may update
 the enclosing function's variables). `group.addTask { … }` lowers its closure like a task body.
 `for await v in group` is `while let v = await group.next()`, and `for try await` is the same
-with `try`; a `where` clause becomes a `guard … else { continue }`. `for await` over anything but
-a task group is an error until `AsyncSequence` is supported. A throwing group's first child
+with `try`; a `where` clause becomes a `guard … else { continue }`. `for await` over anything
+else goes through `makeAsyncIterator()` (§1.6). A throwing group's first child
 error comes out of `next()`; when the body throws, the children are cancelled and awaited
 before the error propagates, and when it returns, children still running are awaited.
 
@@ -1760,9 +1761,67 @@ so conformance programs must only print order-independent results: sums, sorted 
 
 #### 1.6 `for await`
 
-In v1, `for await` works over task groups only, through `next()`. A user `AsyncSequence`
-conformance and `AsyncStream` are deferred (§6). Their lowering would be
-`while let Some(x) = it.next().await`, with `AsyncIteratorProtocol` mapped to a runtime trait.
+`for await` over a task group reads it through `next()`:
+`while let v = [try] await group.next() { … }`.
+
+**v1.1: `AsyncSequence`, `AsyncStream`, continuations.** None of these needs a change to the
+executor model. Each is a future that registers the waiting task's waker and returns `Pending`
+until another task (or the same one, earlier) provides a value. The single-threaded FIFO
+executor and its deadlock trap apply as they are.
+
+- **`for await` over anything else.** `for [try] await x in seq { body }` becomes Swift AST
+  before lowering:
+  ```
+  do { var __it = seq.makeAsyncIterator(); while let x = [try] await __it.next() { body } }
+  ```
+  The conformance is checked by shape, as Swift's `for await` does: whatever has
+  `makeAsyncIterator()` and an async `next() -> Element?` can be iterated.
+  - `AsyncSequence` and `AsyncIteratorProtocol` in a conformance list are accepted, with no
+    trait impl (like `Sendable`). Nested types are not supported, so the iterator is a
+    top-level type named by `typealias AsyncIterator = …`.
+  - A throwing `next() async throws -> Element?` is read with `for try await`.
+  - A generic constraint `S: AsyncSequence` is not supported yet. It needs runtime traits with
+    associated `Element`/`AsyncIterator` types and forwarding impls.
+- **`AsyncStream<T>` / `AsyncThrowingStream<T, Error>`** (runtime `task::stream`).
+  - A stream and its continuations share `Rc<RefCell<StreamState<T>>>`, which holds:
+    - an unbounded `VecDeque` buffer (Swift's default `.unbounded` policy);
+    - the finished flag and an optional error;
+    - the consumer's waker;
+    - a count of live continuations.
+  - Construction:
+    - `AsyncStream<Int> { continuation in … }` runs the closure at once, as Swift does.
+    - `AsyncStream.makeStream(of: Int.self)` returns `(stream:, continuation:)`.
+  - `continuation.yield(v)` appends and wakes the consumer. After `finish()` the value is
+    dropped, as Swift reports `.terminated`. The value of `yield` is not supported.
+  - `finish()` / `finish(throwing: e)` end the stream. Dropping the last continuation copy
+    finishes it too, as releasing it does in Swift.
+  - `next()` returns, in order:
+    1. a buffered value;
+    2. the stored error, once;
+    3. `nil` once finished;
+    4. `nil` if the consuming task is cancelled (Swift ends iteration on cancellation; the
+       cancel wakes the task);
+    5. otherwise it suspends.
+  - A second iterator over one stream traps, as Swift's single-consumer streams do.
+  - `onTermination` and buffering policies are not supported (an error).
+- **`withCheckedContinuation` / `withCheckedThrowingContinuation`** (and the `Unsafe`
+  spellings).
+  - The body runs at once with a `CheckedContinuation<T, E>` handle. The call then suspends
+    until `resume(returning:)` / `resume()` / `resume(throwing:)` fills a one-shot slot and
+    wakes the waiter. The resume may come from another task, or from the body itself, in
+    which case the call does not suspend.
+  - Resuming twice traps with Swift's message:
+    "SWIFT TASK CONTINUATION MISUSE: … tried to resume its continuation more than once".
+  - Never resuming leaves the task suspended. That ends in the executor's deadlock trap, where
+    Swift would log a leak and hang.
+- **Compiler** (`lower/stream.rs`).
+  - Calls on these runtime types are recognized by their Swift type, as task groups are:
+    - `AsyncStream<T>`, `AsyncStream<T>.Continuation`, `AsyncStream<T>.Iterator`;
+    - the `Throwing` forms;
+    - `CheckedContinuation<T, E>`.
+  - Those types also lower in annotations.
+  - `next()` is awaited, plus `try` for a throwing stream.
+  - The continuation methods are synchronous.
 
 ### 2. Executor (`tswift-rt/src/task/`, std only)
 
@@ -1896,7 +1955,9 @@ print(await c.increment())
    - Book chapter "Concurrency" and differences entries.
 
 **Deferred:**
-- `AsyncSequence` conformances, `AsyncStream`, continuations (`withCheckedContinuation`);
+- `AsyncSequence` as a generic constraint; stream buffering policies, `onTermination`,
+  `yield`'s result, `resume(with:)` (the rest of `AsyncSequence`, `AsyncStream` and
+  continuations is v1.1, §1.6);
 - task-local values, priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - stored async closures; `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - global actors other than `@MainActor`; distributed actors;
