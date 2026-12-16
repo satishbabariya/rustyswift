@@ -111,6 +111,10 @@ pub struct FnCtx {
     /// an `init` that delegates (`self.init(…)`, `self = v`) or belongs to an enum: `self` is
     /// this local, a whole value of `Self` (#133)
     pub init_value: Option<String>,
+    /// a stored closure literal created inside another closure: values it captures from the
+    /// enclosing closure are copied in when it is created, and copied again where it uses them
+    /// (an `Rc<dyn Fn>` can run many times, so it cannot give its captures away, #163)
+    pub clone_caps: HashSet<String>,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).

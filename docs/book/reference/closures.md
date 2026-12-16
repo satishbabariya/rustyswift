@@ -76,6 +76,34 @@ print(times4(5), curried()(2)(3))
 20 6
 ```
 
+The inner closure copies what it captures from the outer one, so a curried function can be called
+any number of times, also with values that are not `Copyable` and with an `@escaping` function
+parameter. A stored closure named where another is stored (an array element, a `reduce`
+accumulator) is a second reference to the same closure:
+
+```swift
+func curry<A, B, C>(_ f: @escaping (A, B) -> C) -> (A) -> (B) -> C {
+    return { a in { b in f(a, b) } }
+}
+func compose<A, B, C>(_ f: @escaping (A) -> B, _ g: @escaping (B) -> C) -> (A) -> C {
+    return { g(f($0)) }
+}
+func join(_ a: String, _ b: String) -> String { a + "-" + b }
+func add(_ a: Int, _ b: Int) -> Int { a + b }
+
+let greet = curry(join)("hi")
+print(greet("ann"), greet("bob"))
+let inc = curry(add)(1)
+let steps: [(Int) -> Int] = [inc, inc, compose(inc, { $0 * 10 })]
+let all = steps.reduce({ (n: Int) in n }) { acc, f in compose(acc, f) }
+print(all(0), inc(41))
+```
+
+```output
+hi-ann hi-bob
+30 42
+```
+
 So a struct can store a closure, and an array of closures can be copied:
 
 ```swift

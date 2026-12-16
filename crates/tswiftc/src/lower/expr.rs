@@ -252,6 +252,20 @@ impl<'a> Lcx<'a> {
             let v = if matches!(e.kind, ExprKind::Call(..)) { self.expr_unboxed(e, expected) } else { self.expr_with(e, None) };
             return self.rb.call_global(&["tswift_rt", &format!("ts_shared_fn{n}")], thin_vec![v], sp);
         }
+        // a stored closure named where another is stored (`[inc, double]`, `let g: (Int) -> Int = inc`):
+        // a second reference to it, as Swift closures are reference values (#163)
+        if !unboxed
+            && let Some(Type { kind: TypeKind::Function { .. }, .. }) = expected
+            && let ExprKind::Ident(id, g) = &e.kind
+            && g.is_empty()
+            && self.fns.last().is_some_and(|f| f.locals.contains(&id.name) || f.vars.contains_key(&id.name))
+            && !self.impl_fn_value(e)
+            && self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Function { .. }))
+        {
+            let v = self.expr_with(e, None);
+            let r_ = self.rb.addr_of(false, v, sp);
+            return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp);
+        }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
             return self.expr_with(&w, expected);
@@ -301,6 +315,11 @@ impl<'a> Lcx<'a> {
             ExprKind::Char(c) => self.character_value(&c.to_string(), e.span, sp),
             ExprKind::Bool(b) => self.rb.bool_lit(*b, sp),
             ExprKind::Nil => self.rb.expr_global(&["std", "option", "Option", "None"], sp),
+            ExprKind::Ident(id, gargs) if gargs.is_empty() && self.fns.last().is_some_and(|f| f.clone_caps.contains(&id.name)) => {
+                let v = self.ident_expr(id, gargs, sp);
+                let r = self.rb.addr_of(false, v, sp);
+                self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp)
+            }
             ExprKind::Ident(id, gargs) => self.ident_expr(id, gargs, sp),
             ExprKind::SelfValue => {
                 if let Some(v) = self.class_self_expr(e.span, sp) {
@@ -2209,6 +2228,18 @@ impl<'a> Lcx<'a> {
                 },
                 _ => Some(infer_ty()),
             };
+            // `steps.reduce({ $0 }) { acc, f in compose(acc, f) }` over stored closures: the
+            // accumulator is a stored closure too, and so is what the combining closure returns (#163)
+            let ctx = match (&elem, callee) {
+                (Some(el), Callee::Method(..)) if base == "reduce" && args.len() == 2 && args[0].label.is_none() && matches!(self.norm_ty(el).kind, TypeKind::Function { .. }) => {
+                    if i == 0 {
+                        Some(el.clone())
+                    } else {
+                        Some(Type { kind: TypeKind::Function { params: vec![el.clone(), el.clone()], effects: Default::default(), ret: Box::new(el.clone()) }, span: el.span })
+                    }
+                }
+                _ => ctx,
+            };
             // `x.rounded(.down)`: Swift's `FloatingPointRoundingRule`
             if matches!(base, "rounded" | "round")
                 && let ExprKind::ImplicitMember(rule) = &a.value.kind
@@ -2246,7 +2277,9 @@ impl<'a> Lcx<'a> {
                 (Some(e), ExprKind::Closure(_)) => class_elem_closure_params(base, e),
                 _ => Vec::new(),
             };
-            let v = self.expr_with(value, ctx.as_ref());
+            // the combining closure of a `reduce` over stored closures is passed as it is (#163)
+            let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
+            let v = if fn_reduce { self.expr_unboxed(value, ctx.as_ref()) } else { self.expr_with(value, ctx.as_ref()) };
             self.closure_param_hint = Vec::new();
             let v = self.foreign_copy(&a.value, v);
             out.push(v);
@@ -2305,12 +2338,6 @@ impl<'a> Lcx<'a> {
                     self.rb.addr_of(false, v, sp)
                 }
             },
-            ParamMode::Owned | ParamMode::Consuming if generic => {
-                self.closure_escaping = p.escaping && matches!(a.value.kind, ExprKind::Closure(_));
-                let v = self.index_value(&a.value);
-                self.closure_escaping = false;
-                v
-            }
             // a Rust closure value moves into an `@escaping` parameter
             ParamMode::Owned | ParamMode::Consuming if p.escaping && self.impl_fn_value(&a.value) => self.expr_with(&a.value, None),
             // a stored closure (`Rc<dyn Fn>`) for an `@escaping` parameter: a `move` closure over a copy
@@ -2330,6 +2357,14 @@ impl<'a> Lcx<'a> {
                 let call = self.rb.call(self.rb.expr_ident("__f", sp), args, sp);
                 let clo = self.rb.closure(ps, None, call, true, sp);
                 self.rb.block_expr(self.rb.block(thin_vec![bind, self.rb.tail(clo)], sp), None)
+            }
+            // (after the two arms above: a closure value for a generic `@escaping` function
+            // parameter is moved or wrapped like any other, #163)
+            ParamMode::Owned | ParamMode::Consuming if generic => {
+                self.closure_escaping = p.escaping && matches!(a.value.kind, ExprKind::Closure(_));
+                let v = self.index_value(&a.value);
+                self.closure_escaping = false;
+                v
             }
             ParamMode::Owned | ParamMode::Consuming => {
                 // a closure passed to an `@escaping` parameter is `move`: it may be stored
@@ -2767,6 +2802,24 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── closures
 
+    /// The names a closure literal reads from the enclosing function or closure (`locals`), other
+    /// than its own parameters and `self` (#163).
+    fn nested_captures(&self, c: &Closure, locals: &std::collections::HashSet<String>) -> Vec<String> {
+        let own: std::collections::HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+        let mut out: Vec<String> = vec![];
+        super::class::walk_block(&c.body, &mut |e| {
+            if let ExprKind::Ident(id, _) = &e.kind
+                && locals.contains(&id.name)
+                && !own.contains(&id.name)
+                && !out.contains(&id.name)
+            {
+                out.push(id.name.clone());
+            }
+            true
+        });
+        out
+    }
+
     fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         let inout_first = std::mem::take(&mut self.closure_inout_first);
         // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
@@ -2829,12 +2882,22 @@ impl<'a> Lcx<'a> {
             }
         }
         let self_ref = self.fns.last().is_some_and(|f| f.self_ref);
+        // a stored closure created by another closure (`{ a in { b in f(a, b) } }`) copies what it
+        // captures from the enclosing closure, so that one can run again (#163)
+        let nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
         // capture lists, and `self` in a class (`class.rs`)
-        let (capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
+        let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
+        for n in &nested_caps {
+            let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
+            let r = self.rb.addr_of(false, v, sp);
+            let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+            capture_pre.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(cl), None, sp));
+        }
         let mut ref_captures = self.fns.last().map(|f| f.ref_captures.clone()).unwrap_or_default();
         for (n, o) in refs {
             ref_captures.insert(n, o);
         }
+        let vars_fn: std::collections::HashSet<String> = nested_caps.iter().filter(|n| vars.get(*n).is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))).cloned().collect();
         self.fns.push(FnCtx {
             self_ref,
             class_self,
@@ -2846,6 +2909,7 @@ impl<'a> Lcx<'a> {
             vars,
             is_static: parent_static,
             boxed_ret: true,
+            clone_caps: nested_caps.iter().filter(|n| !vars_fn.contains(*n)).cloned().collect(),
             ..Default::default()
         });
         let body = if c.body.stmts.len() == 1
