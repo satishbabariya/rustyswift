@@ -122,6 +122,19 @@ impl Callbacks for TswiftCallbacks {
             .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))
             .collect();
         let qualified = file_private::strip_module_qualifiers(&mut file, &libraries, &module::declared_types(&externals));
+        // a top-level `var x: T?` without an initializer starts as `nil`, as in Swift (#271)
+        for item in &mut file.items {
+            if let tswift_syntax::ast::ItemKind::Var(v) = &mut item.kind
+                && !v.is_let
+                && v.init.is_none()
+                && v.getter.is_none()
+                && v.setter.is_none()
+                && matches!(v.ty.as_ref().map(|t| &t.kind), Some(tswift_syntax::ast::TypeKind::Optional(_)))
+            {
+                let span = v.ty.as_ref().map_or(item.span, |t| t.span);
+                v.init = Some(tswift_syntax::ast::Expr { kind: tswift_syntax::ast::ExprKind::Nil, span });
+            }
+        }
         let mut ix = build(&file);
         // stored properties without an annotation get their initializer's type (#124)
         if lower::Lcx::new(rb, sess, &ix).infer_stored_types(&mut file) {

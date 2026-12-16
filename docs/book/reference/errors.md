@@ -392,7 +392,7 @@ Optional(3)
 
 `Result { try … }` (or `Result(catching:)`) runs a throwing closure and captures its outcome as a
 `Result<T, any Error>`. `Error` written as a type is `any Error`, so `Result<Int, Error>` holds any
-error. A failure that holds `any Error` prints the error's own description, without Swift's
+error, and a concrete error stored in an `Error`, `Error?` or `[Error]` is boxed. A failure that holds `any Error` prints the error's own description, without Swift's
 `main.` type prefix.
 
 ```swift
