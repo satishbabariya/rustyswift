@@ -94,7 +94,9 @@ impl<'a> Lcx<'a> {
                 let ret_ty = self.ty(ret, TyPos::Other);
                 let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, effects, sp) } else { ret_ty };
                 // returned closures may mutate what they captured (`makeCounter`): FnMut, opaque
-                let tr = if pos == TyPos::Return { "FnMut" } else { "Fn" };
+                // and so may non-escaping closure parameters (`runTwice { hits += 1 }`); the
+                // parameter binding is `mut` (`lower_params`)
+                let tr = if matches!(pos, TyPos::Return | TyPos::Param) { "FnMut" } else { "Fn" };
                 let path = self.rb.fn_trait_path(tr, inputs, Some(ret_ty), sp);
                 let bound = self.rb.trait_bound(path, false);
                 if pos == TyPos::Param || pos == TyPos::Return {

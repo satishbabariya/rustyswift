@@ -28,11 +28,10 @@ other `Copyable` types do not need it.
 
 `for x in xs` consumes `xs`. Write `for x in borrow xs`.
 
-### Why must my closure be a `var`?
+### Why can't I read a variable my closure changes?
 
-A closure that changes a variable it captured is a Rust `FnMut`, and calling it changes the
-closure. Today a returned closure also needs `var` even if it changes nothing
-([issue #40](https://github.com/satishbabariya/rustyswift/issues/40)).
+A closure that changes a variable it captured is a Rust `FnMut`: it borrows the variable mutably
+for as long as the closure is alive. Swift shares the variable through a heap box instead.
 
 ### Is it fast?
 

@@ -87,7 +87,7 @@ Types
 - `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `::tswift_rt::Character` (an extended grapheme cluster, see [Unicode strings](#unicode-strings))
 - `Void` → `()`, `Never` → `!`
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
-- `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Rc<dyn Fn(A) -> B>` (Swift closures are reference types: copying one shares it, so arrays of closures can be copied and mapped). A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)`.
+- `(A) -> B` in a parameter → `impl FnMut(A) -> B` (bound `mut`); elsewhere → `Rc<dyn Fn(A) -> B>` (Swift closures are reference types: copying one shares it, so arrays of closures can be copied and mapped). A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)`.
 - `Set<T>` → `std::collections::HashSet<T>`. An array literal (or `[]`) whose expected type is a `Set` builds a `HashSet`; `[]` against a Dictionary builds a `HashMap`.
 - `some P` → `impl P`; `any P` → `Box<dyn P>`
 - Generic `T.Assoc` → `T::Assoc`
@@ -294,7 +294,7 @@ property first: `{ let mut __v = x.p; __v += v; x.ts_set_p(__v) }`.
   - Every generic parameter gets an implicit `Clone` bound. This mirrors Swift's implicit `Copyable`, and it is what lets runtime algorithms hand elements out by value.
   - A plain assignment still **moves** (Rust core).
 - **Conditional extensions** (`extension T where …`) become separate `impl` blocks that carry the predicates.
-- **Escaping closures:** a returned function type becomes `impl FnMut(..)`, and the returned closure becomes `move`. A closure that mutates its captures must be stored in a `var`. Swift's shared capture boxes do not exist, which is deliberate.
+- **Escaping closures:** a returned function type becomes `impl FnMut(..)`, and the returned closure becomes `move`. Swift's shared capture boxes do not exist, which is deliberate. See "Closure traits" below for `let` bindings.
 - **Numeric conversions trap** (`ts_convert`, `#[track_caller]`) and never use `as`. `as` is reserved for the explicit `x as T`.
 - **Labeled tuples:** `t.label` resolves to `t.N` for locals initialised from a labeled tuple literal.
 
@@ -744,3 +744,25 @@ call keeps `.unwrap()` / `.ok()`.
 **A `do` that always returns.** When the `do` body ends in `return` or `throw`, its block's `Ok`
 type is `std::convert::Infallible` and its arm is `Ok(n) => match n {}`. The `match` then diverges
 when every catch clause returns, so a `do`/`catch` can be a function's last statement.
+
+## Closure traits; stored closures as arguments (issues #40, #66)
+
+**Parameters are `FnMut`.** A function-typed parameter is `impl FnMut(A) -> B`, and its binding is
+`mut` (stripped again on declarations without a body: protocol requirements and the signatures of
+an extension trait). A non-escaping closure argument may then change what it captured
+(`runTwice { hits += 1 }`), as in Swift. A call of the parameter whose arguments mention it again
+(`f(f(x))`) binds the arguments to temporaries first, since an `FnMut` call borrows `f` mutably.
+Every runtime method already takes `FnMut`, so a parameter can be passed on to them.
+
+**`let` closures.** An unannotated `let` whose value is a closure literal, or whose type the
+environment knows is a function type (`let add2 = makeAdder(2)`, an `impl FnMut`), is bound
+`let mut`. Swift's `let` constant closures that mutate their captures then work; `unused_mut` is
+allowed. An annotated `let f: (Int) -> Int` is an `Rc<dyn Fn>` and is unaffected. The closure still
+borrows what it mutates for as long as it is alive (no shared box).
+
+**Stored closures as arguments.** An `Rc<dyn Fn>` does not implement `FnMut`, so a named function
+value (a local other than a function-typed parameter, a field, an element) passed to an `impl FnMut`
+parameter, or as a closure argument of a standard-library method (`xs.map(square)`), is wrapped:
+the lowering builds the Swift closure `{ square($0, …) }` (arity from the expected type, else from
+the value's type) and lowers that. A function-typed parameter is passed on by value instead
+(wrapping it would make a recursive generic function instantiate itself forever).

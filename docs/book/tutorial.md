@@ -320,7 +320,7 @@ print(next(), next(), next())
 1 2 3
 ```
 
-Note `var next`: a closure that changes the variables it captured must be stored in a `var`. A
+A closure that changes the variables it captured borrows them mutably while it is alive. A
 returned closure owns what it captured; there are no shared capture boxes. See
 [Closures](reference/closures.md).
 
@@ -502,7 +502,7 @@ Optional(3) nil
 
 ### Closures
 
-A closure parameter `(A) -> B` is `impl Fn(A) -> B`. A closure stored in a variable, a field or a
+A closure parameter `(A) -> B` is `impl FnMut(A) -> B`. A closure stored in a variable, a field or a
 collection is an `Rc<dyn Fn(A) -> B>`, so copying it is cheap and shares it. A returned closure is
 `impl FnMut` and captures by `move`.
 

@@ -79,6 +79,8 @@ pub struct FnCtx {
     /// innermost `try!` (`None`) / `try?` (`Some(label)`) whose operand is more than one call
     /// (`try! f() == x`): each throwing call inside unwraps, or breaks out with `None`
     pub try_wrap: Vec<Option<String>>,
+    /// function-typed parameters (`impl FnMut`): passed on by value, not wrapped
+    pub fn_params: HashSet<String>,
 }
 
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
