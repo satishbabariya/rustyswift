@@ -35,6 +35,22 @@ pub trait SwiftArray {
     fn ts_capacity(&self) -> i64;
     /// Swift `reserveCapacity(_:)`.
     fn reserveCapacity(&mut self, n: i64);
+    /// Swift `removeSubrange(_:)` (a `Range` or `ClosedRange` of indices).
+    fn removeSubrange<R: crate::slice::RangeEnds>(&mut self, r: R);
+    /// Swift `replaceSubrange(_:with:)`.
+    fn replaceSubrange___with<R: crate::slice::RangeEnds, I: IntoIterator<Item = Self::Element>>(&mut self, r: R, xs: I);
+}
+
+/// The `usize` bounds of a Swift subrange of a collection of `len` elements; traps when the
+/// range does not lie within it, as Swift does.
+#[track_caller]
+fn subrange_bounds<R: crate::slice::RangeEnds>(r: &R, len: usize) -> std::ops::Range<usize> {
+    let (lo, hi) = r.ts_ends();
+    let (lo, hi) = (lo.unwrap_or(0), hi.unwrap_or(len as i64));
+    if lo < 0 || hi < lo || hi > len as i64 {
+        panic!("Fatal error: Array index is out of range");
+    }
+    lo as usize..hi as usize
 }
 
 impl<T> SwiftArray for Vec<T> {
@@ -102,6 +118,16 @@ impl<T> SwiftArray for Vec<T> {
     fn reserveCapacity(&mut self, n: i64) {
         let n = util::count(n, "reserve");
         self.reserve(n.saturating_sub(self.len()))
+    }
+    #[track_caller]
+    fn removeSubrange<R: crate::slice::RangeEnds>(&mut self, r: R) {
+        let b = subrange_bounds(&r, self.len());
+        self.drain(b);
+    }
+    #[track_caller]
+    fn replaceSubrange___with<R: crate::slice::RangeEnds, I: IntoIterator<Item = T>>(&mut self, r: R, xs: I) {
+        let b = subrange_bounds(&r, self.len());
+        self.splice(b, xs);
     }
 }
 

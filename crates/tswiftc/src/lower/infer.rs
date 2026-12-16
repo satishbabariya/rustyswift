@@ -1,4 +1,4 @@
-//! Types of stored properties declared without an annotation (issue #124).
+//! Types of stored properties (and stored statics, #194) declared without an annotation (#124).
 //!
 //! A Rust field needs a type, so `var best = Int.min` or `var stats = Stats()` inside a struct
 //! or class must get one before the type is lowered. The index only knows literal and
@@ -43,7 +43,9 @@ impl Lcx<'_> {
         for m in members.iter_mut() {
             // nested types
             changed |= self.infer_in_item(m);
-            if !stored_ok || m.mods.is_static {
+            // stored statics too, on any type: `static let fav = Color(rawValue: 2)` is a
+            // `Color?` wherever it is read (#194)
+            if !stored_ok && !m.mods.is_static {
                 continue;
             }
             let ItemKind::Var(v) = &mut m.kind else { continue };

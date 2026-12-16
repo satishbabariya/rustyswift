@@ -165,6 +165,10 @@ ys.sort()
 ys.reverse()
 ys.removeAll(where: { $0 == 2 })
 print(ys)
+var zs = [1, 2, 3, 4, 5]
+zs.removeSubrange(1..<3)
+zs.replaceSubrange(0...0, with: [7, 8])
+print(zs)
 ```
 
 ```output
@@ -175,6 +179,7 @@ print(ys)
 [5, 3] [8, 1] [3, 8, 1] [5, 3]
 b, a
 [3, 1]
+[7, 8, 4, 5]
 ```
 
 `+` concatenates two arrays without consuming them, and `+=` appends:
