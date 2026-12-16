@@ -175,6 +175,11 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 
 `Codable`, `Sendable` and `Identifiable` are accepted and have no effect yet.
 
+`Sequence` and `Collection` can be used as constraints (`func f<S: Sequence>(_ s: S) where
+S.Element: Shape`). They map to the runtime's `Sequence` trait, which every Rust `IntoIterator`
+(Arrays, Sets, ranges) satisfies, with its `Item` as `Element`. See also
+[extensions of `Sequence` and `Collection`](#extensions-of-built-in-types).
+
 ## Generic functions
 
 Type parameters go in angle brackets, with constraints after a colon or in a `where` clause.
@@ -429,4 +434,26 @@ print(3.times("ab"), [7, 8, 9].second()!)
 
 ```output
 ababab 8
+```
+
+`extension Sequence` and `extension Collection` add their members to Arrays and Strings, with
+`Element` the element type (`Character` for a String). A String's methods run on an Array of its
+Characters, so they cannot be `mutating` there. `for x in self` iterates a copy, as in Swift.
+
+```swift
+extension Sequence where Element: Comparable {
+    func isAscending() -> Bool {
+        var prev: Element? = nil
+        for x in self {
+            if let p = prev, p > x { return false }
+            prev = x
+        }
+        return true
+    }
+}
+print([1, 2, 5].isAscending(), [3, 1].isAscending(), "abc".isAscending())
+```
+
+```output
+true false true
 ```

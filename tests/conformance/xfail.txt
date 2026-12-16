@@ -1,8 +1,6 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-079_generic_where #120 Sequence constraint
-081_protocol_ext_constraints #120 Collection constraint
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
 092_typed_throws #131 typed throws: catch error is any Error

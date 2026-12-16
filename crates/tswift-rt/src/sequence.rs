@@ -696,3 +696,14 @@ impl<T: Clone> SwiftRangeUpper<T> for std::ops::RangeToInclusive<T> {
 pub fn ts_range_contains<T: PartialOrd, R: std::ops::RangeBounds<T>>(r: &R, x: &T) -> bool {
     r.contains(x)
 }
+
+/// Swift `Sequence` (and `Collection`) as a generic constraint: `func f<S: Sequence>(_ s: S)
+/// where S.Element: P` is `fn f<S: Sequence>(s: S) where S::Element: P`, and `for x in s` iterates
+/// it. Every Rust `IntoIterator` is one, with its `Item` as the `Element` (#120).
+pub trait Sequence: IntoIterator<Item = <Self as Sequence>::Element> {
+    /// Swift `Element`.
+    type Element;
+}
+impl<I: IntoIterator> Sequence for I {
+    type Element = I::Item;
+}
