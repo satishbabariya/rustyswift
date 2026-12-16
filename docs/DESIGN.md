@@ -593,8 +593,8 @@ required emission is listed here and in a comment on the issue.
 | `a &+ b`, `&-`, `&*`, `&<<`, `&>>`; `a &+= b` | `::tswift_rt::ts_wrapping_add(a, b)`, …; `::tswift_rt::ts_wrapping_add_assign(&mut a, b)` | parser + lowering |
 | `x.addingReportingOverflow(y).overflow`, `.partialValue`, `quotientAndRemainder(…).quotient` | methods; tuple labels → `overflow()`/`partialValue()`/`quotient()`/`remainder()` (`SwiftPair`) | works |
 | `Array(seq)`, `[T](seq)` | `::tswift_rt::ts_array(&seq)` (borrows; for a slice, `ts_array(&*ts_at(&xs, r))`); today `collect::<Vec>()` fails with "missing generics" | lowering |
-| `Set(seq)`, `Set<T>` literal, `let s: Set = [..]` | `::tswift_rt::ts_set(&seq)`; a literal in a `Set` slot → `HashSet::from([..])`; a bare `Set` annotation → `HashSet<_>` | lowering |
-| `s.insert(x)`, `s.remove(x)`, `s.union(t)`, `s.intersection(t)` | renames `insert`/1 → `ts_insert`, `remove`/1 → `ts_remove`, `union` → `ts_union`, `intersection` → `ts_intersection` (inherent `HashSet` methods win otherwise) | lowering |
+| `Set(seq)`, `let s: Set = [..]` | `::tswift_rt::ts_set(&seq)`; a bare `Set` annotation → `HashSet<_>` (literals in a `Set<T>` slot already lower to `HashSet::from`) | lowering |
+| `s.insert(x)`, `s.union(t)`, `s.intersection(t)` | renames `insert`/1 → `ts_insert`, `union` → `ts_union`, `intersection` → `ts_intersection` (inherent `HashSet` methods win otherwise; `remove` → `ts_remove` is already renamed) | lowering |
 | `subtracting`, `symmetricDifference`, `isSubset(of:)`, `isSuperset(of:)`, `isDisjoint(with:)`, `formUnion`, … | method calls (`SwiftSet`), arguments: any sequence of `T`/`&T` | works |
 | `Dictionary(uniqueKeysWithValues:)`, `Dictionary(grouping:by:)`, `Dictionary(_:uniquingKeysWith:)` | `HashMap::init__uniqueKeysWithValues(…)` etc. (already emitted) | works |
 | `d.merge(o, uniquingKeysWith: f)`, `merging` | `merge___uniquingKeysWith`; with a trailing closure it needs #26 | works / #26 |
