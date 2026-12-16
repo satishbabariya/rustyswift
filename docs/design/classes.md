@@ -756,7 +756,7 @@ found while implementing:
 Not implemented yet:
 
 - `Sendable` classes as `Arc` (section 17);
-- operators (`==`), subscripts and property observers declared in a class;
+- operators (`==`) and property observers declared in a class (subscripts: #235);
 - `@derive` on a class;
 - `weak`/`unowned` locals;
 - capture initializers (`[x = expr]`);

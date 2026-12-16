@@ -415,6 +415,7 @@ impl<'a> Lcx<'a> {
                 }
             }
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(op, l, rhs) if let Some(v) = self.generic_subscript_assign(*op, l, rhs, sp) => v,
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.class_assign(*op, l, rhs, sp) => v,
             ExprKind::Assign(op @ (AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul), l, rhs) => {
                 // `a &+= b` → `::tswift_rt::ts_wrapping_add_assign(&mut a, b)`
@@ -463,8 +464,7 @@ impl<'a> Lcx<'a> {
                 } else {
                     (idx, v)
                 };
-                let b = self.place(base, true);
-                let bm = self.rb.addr_of(true, b, sp);
+                let bm = self.subscript_recv(base, true, sp);
                 let set = self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp);
                 if st.is_empty() {
                     return set;
@@ -473,7 +473,7 @@ impl<'a> Lcx<'a> {
                 self.rb.block_expr(self.rb.block(st, sp), None)
             }
             ExprKind::Assign(op, l, rhs)
-                if matches!(&l.kind, ExprKind::Subscript(b, a) if self.user_subscript(b, a.len()).is_some()) =>
+                if matches!(&l.kind, ExprKind::Subscript(b, a) if self.user_subscript(b, a).is_some()) =>
             {
                 // `m[i] += v` on a crate subscript: `{ let __i = i; let mut __v = m.get(__i); __v += v; m.set(__i, __v) }`
                 let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
@@ -481,16 +481,14 @@ impl<'a> Lcx<'a> {
                 let (ni, nv) = (self.gensym("i"), self.gensym("v"));
                 let mut st = ThinVec::new();
                 st.push(self.rb.local(self.rb.pat_ident(&ni, false, sp), None, Some(idx), None, sp));
-                let b = self.place(base, false);
-                let br = self.rb.addr_of(false, b, sp);
+                let br = self.subscript_recv(base, false, sp);
                 let iv = self.rb.method(self.rb.expr_ident(&ni, sp), "clone", sp, ThinVec::new(), sp);
                 let get = self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, iv], sp);
                 st.push(self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(get), None, sp));
                 let et = self.type_of(l).unwrap_or_else(infer_ty);
                 let v = self.expr_with(rhs, Some(&et));
                 st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
-                let bm = self.place(base, true);
-                let bmr = self.rb.addr_of(true, bm, sp);
+                let bmr = self.subscript_recv(base, true, sp);
                 let set = self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bmr, self.rb.expr_ident(&ni, sp), self.rb.expr_ident(&nv, sp)], sp);
                 st.push(self.rb.semi(set));
                 self.rb.block_expr(self.rb.block(st, sp), None)
@@ -1333,7 +1331,7 @@ impl<'a> Lcx<'a> {
     /// The index of `base[i]`: an Array index is `Int`; a Dictionary key has the key type.
     fn index_arg_of(&mut self, base: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
         // a crate type's own `subscript`: its parameter types; several indices form a tuple
-        if let Some(info) = self.user_subscript(base, args.len()) {
+        if let Some(info) = self.user_subscript(base, args) {
             let mut vs: ThinVec<PExpr> = ThinVec::new();
             for (a, p) in args.iter().zip(&info.params) {
                 let pl = p.label.as_ref().map(|l| l.name.as_str());
@@ -1357,10 +1355,14 @@ impl<'a> Lcx<'a> {
     }
 
     /// The crate `subscript` that `base[…]` with `argc` indices uses, when `base`'s type is known.
-    pub fn user_subscript(&self, base: &Expr, argc: usize) -> Option<crate::index::SubscriptInfo> {
-        match self.type_of(base).map(|t| self.recv_of(&t)) {
-            Some(Recv::Crate(n)) => self.ix.subscript_on(&n, argc).cloned(),
-            _ => None,
+    pub fn user_subscript(&self, base: &Expr, args: &[Arg]) -> Option<crate::index::SubscriptInfo> {
+        let labels: Vec<Option<&str>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.as_str())).collect();
+        let t = self.type_of(base)?;
+        match self.recv_of(&t) {
+            Recv::Crate(n) => self.ix.subscript_on(&n, &labels).cloned(),
+            // `m[r, c]` on `m: X` with `X: Matrix`, `some Matrix` or `any Matrix`: the
+            // protocol's subscript requirement (#235)
+            _ => self.static_protocols(&t, "subscript")?.iter().find_map(|p| self.ix.subscript_on(p, &labels).cloned()),
         }
     }
 
@@ -1409,9 +1411,13 @@ impl<'a> Lcx<'a> {
             let dv = self.expr(d);
             return self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_get_default"], thin_vec![br, k, dv], sp);
         }
+        if let Some(info) = self.user_subscript(base, args).filter(|i| !i.generics.is_empty()) {
+            let a = self.generic_subscript_args(&info, args);
+            let b = self.place(base, false);
+            return self.rb.method(b, &subscript_accessor(&info, "get"), sp, a, sp);
+        }
         let idx = self.index_arg_of(base, args, sp);
-        let b = self.place(base, false);
-        let br = self.rb.addr_of(false, b, sp);
+        let br = self.subscript_recv(base, false, sp);
         self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, idx], sp)
     }
 
@@ -4549,4 +4555,92 @@ impl Lcx<'_> {
             .collect();
         super::tyenv::subst(ft, &map, None)
     }
+}
+
+impl Lcx<'_> {
+    /// The receiver argument of `SubscriptGet::ts_get` / `SubscriptSet::ts_set`: `&a` / `&mut a`.
+    /// An object of a class with its own subscript is reached through the shared reference,
+    /// `Deref::deref(&g)` (`&C`) or `&mut Deref::deref(&g)` (the `&C` impl), since its
+    /// accessors write through cells (#235).
+    fn subscript_recv(&mut self, base: &Expr, mutable: bool, sp: rustc_span::Span) -> PExpr {
+        let class = match &base.kind {
+            ExprKind::SelfValue if self.class_self().is_some() => self.self_type_name(),
+            _ => self.class_of_expr(base),
+        };
+        if class.is_some_and(|c| self.ix.subscripts.contains_key(&c)) {
+            let r = if self.is_class_recv(base) { self.class_recv(base) } else { self.place(base, false) };
+            let rr = self.rb.addr_of(false, r, sp);
+            let d = self.rb.call_global(&["std", "ops", "Deref", "deref"], thin_vec![rr], sp);
+            return if mutable { self.rb.addr_of(true, d, sp) } else { d };
+        }
+        let b = self.place(base, mutable);
+        self.rb.addr_of(mutable, b, sp)
+    }
+}
+
+impl Lcx<'_> {
+    /// The indices of a call of generic subscript `info` (#235): each against its parameter's
+    /// type, unless that mentions the subscript's own parameters.
+    fn generic_subscript_args(&mut self, info: &crate::index::SubscriptInfo, args: &[Arg]) -> ThinVec<PExpr> {
+        let mut out = ThinVec::new();
+        for (a, p) in args.iter().zip(&info.params) {
+            let pl = p.label.as_ref().map(|l| l.name.as_str());
+            if a.label.as_ref().map(|l| l.name.as_str()) != pl {
+                let want = pl.map_or("no label".to_string(), |l| format!("label `{l}:`"));
+                self.err(a.span, format!("expected {want} for this subscript index"));
+            }
+            let generic = crate::index::mentions_any(&p.ty, &info.generics);
+            let v = if generic { self.expr(&a.value) } else { self.expr_expect(&a.value, Some(&p.ty)) };
+            out.push(self.foreign_copy(&a.value, v));
+        }
+        out
+    }
+
+    /// `s[k] = v` / `s[k] op= v` through a generic subscript (`subscript<K: Hashable>(_ k: K)`):
+    /// its accessor methods, since generic subscripts have no runtime-trait impls (#235).
+    fn generic_subscript_assign(&mut self, op: AssignOp, l: &Expr, rhs: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Subscript(base, args) = &l.kind else { return None };
+        let info = self.user_subscript(base, args).filter(|i| !i.generics.is_empty())?;
+        let mut st = ThinVec::new();
+        let mut idx = ThinVec::new();
+        for a in self.generic_subscript_args(&info, args) {
+            let name = self.gensym("i");
+            st.push(self.rb.local(self.rb.pat_ident(&name, false, sp), None, Some(a), None, sp));
+            idx.push(name);
+        }
+        let ids = |this: &Self| -> ThinVec<PExpr> { idx.iter().map(|n| this.rb.expr_ident(n, sp)).collect() };
+        let et = self.type_of(l).filter(|t| !crate::index::mentions_any(t, &info.generics));
+        let v = self.expr_with(rhs, et.as_ref());
+        let v = if op == AssignOp::Assign {
+            v
+        } else {
+            let b = self.place(base, false);
+            let clones: ThinVec<PExpr> = ids(self).into_iter().map(|e| self.rb.method(e, "clone", sp, ThinVec::new(), sp)).collect();
+            let get = self.rb.method(b, &subscript_accessor(&info, "get"), sp, clones, sp);
+            let cur = self.gensym("v");
+            st.push(self.rb.local(self.rb.pat_ident(&cur, true, sp), None, Some(get), None, sp));
+            st.push(self.rb.semi(self.rb.assign_op(assign_op(op), sp, self.rb.expr_ident(&cur, sp), v, sp)));
+            self.rb.expr_ident(&cur, sp)
+        };
+        let mut a = ids(self);
+        a.push(v);
+        let b = self.place(base, true);
+        let set = self.rb.method(b, &subscript_accessor(&info, "set"), sp, a, sp);
+        st.push(self.rb.semi(set));
+        Some(self.rb.block_expr(self.rb.block(st, sp), None))
+    }
+}
+
+/// The mangled name of a subscript's accessor method (`ts_subscript_get1__wrap`), as
+/// `item::subscript_methods` declares it: the index labels, and for `set` the new value.
+fn subscript_accessor(info: &crate::index::SubscriptInfo, which: &str) -> String {
+    subscript_accessor_name(&info.params, info.index, which)
+}
+
+pub(super) fn subscript_accessor_name(params: &[Param], index: usize, which: &str) -> String {
+    let mut labels: Vec<Option<String>> = params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect();
+    if which == "set" {
+        labels.push(None);
+    }
+    mangle(&format!("ts_subscript_{which}{index}"), &labels)
 }
