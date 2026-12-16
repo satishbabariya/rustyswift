@@ -1109,6 +1109,10 @@ impl<'a> Lcx<'a> {
                         return;
                     };
                     let owner = self.self_type_name().unwrap_or_default();
+                    // a `static var` is a global cell (#241), declared with the module's globals
+                    if !v.is_let && self.static_cell(&owner, &id.name).is_some() {
+                        return;
+                    }
                     if self.ix.lazy_statics.contains(&(owner, id.name.clone())) {
                         // `static let names = ["a"]` → `fn names() -> Vec<String> { … }`: Rust consts
                         // cannot allocate. Swift initializes the static once, lazily; the initializer

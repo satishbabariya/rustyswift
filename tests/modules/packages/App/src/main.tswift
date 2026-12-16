@@ -12,6 +12,10 @@ do {
     print("negative:", n)
 }
 print(scaleCallCount())
+print(Point.made > 0, unitName, gridSize, unitLabel())
+unitName = "mm"
+Point.made = 100
+print(unitLabel(), Point(x: 0, y: 0).x, Point.made)
 let tape = Tape(length: 5)
 let measures: [any Measurable] = [Ruler(), Point(x: 1, y: 1), copy tape]
 let again = copy measures

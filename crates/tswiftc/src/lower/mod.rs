@@ -259,6 +259,16 @@ pub struct Lcx<'a> {
     pub main_file: Option<(u32, u32)>,
     /// the global cells declared with `let` (assigning them is an error)
     pub global_lets: HashSet<String>,
+    /// global cells of an imported library: the library's static (`__tsG_Lib`) (#241)
+    pub cell_base: HashMap<String, String>,
+    /// `static var`s: (type, name) → cell field (#241)
+    pub static_cells: HashMap<(String, String), String>,
+    /// this crate declares global cells (it needs `#![feature(thread_local)]`)
+    pub own_cells: bool,
+    /// a library's public global variables, as interface declarations (`public var x: [Int]`)
+    pub public_globals: Vec<String>,
+    /// the crate of each item of `extern_items` (`import Lib`)
+    pub extern_crates: Vec<String>,
     /// the protocols each generic parameter in scope is constrained to, by
     /// (`generic_names` depth, name) (#198)
     pub generic_bounds: HashMap<(usize, String), Vec<String>>,
@@ -312,6 +322,11 @@ impl<'a> Lcx<'a> {
             global_cells: HashMap::new(),
             main_file: None,
             global_lets: HashSet::new(),
+            cell_base: HashMap::new(),
+            static_cells: HashMap::new(),
+            own_cells: false,
+            public_globals: Vec::new(),
+            extern_crates: Vec::new(),
             generic_bounds: HashMap::new(),
             clone_protos: HashSet::new(),
             extern_items: Vec::new(),
@@ -539,7 +554,7 @@ impl<'a> Lcx<'a> {
         // matching inside `indirect` payloads (`Box<T>`) uses deref patterns (#139)
         v.push(self.rb.attr_list(self.sess, "feature", &["deref_patterns"], true, sp));
         // the globals that functions use live in a thread-local static (#220)
-        if !self.global_cells.is_empty() {
+        if self.own_cells {
             v.push(self.rb.attr_list(self.sess, "feature", &["thread_local"], true, sp));
         }
         v.push(self.rb.attr_list(self.sess, "allow", &["incomplete_features"], true, sp));

@@ -128,6 +128,23 @@ impl<'a> Lcx<'a> {
                 let ExprKind::Member(b, n) = self.cell_member(id).kind else { unreachable!() };
                 Some((*b, n))
             }
+            // a `static var` (`Config.count`, `Self.count`) is a global cell (#241)
+            ExprKind::Member(b, n)
+                if let Some(t) = self.type_ref_of(b)
+                    && let Some(field) = self.static_cell(&self.type_ref_name(&t), &n.name) =>
+            {
+                let ExprKind::Member(b, n) = self.cell_member(&Ident { name: field, span: n.span }).kind else { unreachable!() };
+                Some((*b, n))
+            }
+            // an implicit `count` in a member of the type
+            ExprKind::Ident(id, g)
+                if g.is_empty()
+                    && self.implicit_member(&id.name) == Some(crate::index::MemberKind::StaticVar)
+                    && let Some(field) = self.self_type_name().and_then(|t| self.static_cell(&t, &id.name)) =>
+            {
+                let ExprKind::Member(b, n) = self.cell_member(&Ident { name: field, span: id.span }).kind else { unreachable!() };
+                Some((*b, n))
+            }
             ExprKind::Member(b, n) if self.type_ref_of(b).is_none() => Some(((**b).clone(), n.clone())),
             ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member(&id.name) == Some(crate::index::MemberKind::Field) => {
                 Some((mk(ExprKind::SelfValue, id.span.shrink_to_lo()), id.clone()))
@@ -280,12 +297,12 @@ impl<'a> Lcx<'a> {
     }
 
     fn prop_label(class: &str, prop: &str) -> String {
+        if class.is_empty() {
+            // a global (#220), or a `static var` (#241)
+            return super::globals::cell_label(prop);
+        }
         // a file-private name renamed per file is shown as written (#240)
         let (class, prop) = (crate::file_private::source_name(class), crate::file_private::source_name(prop));
-        if class.is_empty() {
-            // a global (#220)
-            return prop.to_string();
-        }
         format!("{class}.{prop}")
     }
 

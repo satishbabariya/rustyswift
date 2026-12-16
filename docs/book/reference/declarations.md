@@ -94,7 +94,8 @@ like a constant. A top-level variable that no declaration uses stays a local of 
 entry point.
 
 Two files of a module can each declare a `private` global with the same name; each file uses its
-own. Public globals of a library are not visible to its clients yet; export a function instead.
+own. A library's `public` globals, and the `public static var`s of its public types, are visible
+to its clients: they use the library's own variable.
 
 ## Functions
 
@@ -347,9 +348,14 @@ was 10, now 0
 
 ### Static members
 
-`static func` and `static let` are supported. A `static let` can hold any value; one that needs a
-call or an allocation (a `String`, a struct) is initialized lazily, the first time it is read, as in
-Swift. `static var` is not supported yet; a top-level `var` can hold shared mutable state.
+`static func`, `static let` and `static var` are supported. A `static let` can hold any value; one
+that needs a call or an allocation (a `String`, a struct) is initialized lazily, the first time it
+is read, as in Swift.
+
+A `static var` is a global variable that belongs to the type. It is initialized the first time it
+is used, as in Swift, and follows the rules of top-level variables (above):
+its accesses are checked at run time, and it belongs to the main thread. Inside the type,
+`count`, `Self.count` and `Stats.count` all name it.
 
 ```swift
 struct Point {
@@ -368,15 +374,27 @@ print(Config.name, Config.origin.x, Config.retries)
 app 0 3
 ```
 
-```swift,fail
+```swift
 struct Stats {
     static var calls = 0
+    static var log: [String] = []
+    static func record(_ s: String) {
+        calls += 1
+        log.append(s)
+    }
 }
+Stats.record("a")
+Stats.record("b")
+Stats.calls += 10
+print(Stats.calls, Stats.log)
 ```
 
-```error
-`static var` is not supported
+```output
+12 ["a", "b"]
 ```
+
+A generic type cannot have a `static var`, as in Swift: "static stored properties not supported in
+generic types".
 
 An implicit member expression (`.origin`, `.at(5)`) names a static property or static method of
 the type the context expects, for structs as well as enums.

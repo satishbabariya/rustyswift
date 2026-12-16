@@ -1021,7 +1021,8 @@ a struct whose memberwise initializer the call uses. This is decided after the w
 indexed. Anything else (a `String`, an Array, a function call, a user-written `init`, an enum's
 `init(rawValue:)`, a class) lowers to an associated function `fn names() -> T { init }`, recorded
 in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. The type is the annotation
-if there is one, otherwise the initializer's `type_of`. `static var` is rejected.
+if there is one, otherwise the initializer's `type_of`. A `static var` is a lazy global cell
+(#241, see "Global variables" below).
 
 **Top-level constants that functions use** (`lower/globals.rs`, #68). A top-level `let name =
 init` that a declaration names without binding the name itself, and that is no type's member, is
@@ -1041,7 +1042,7 @@ of `main` and costs nothing.
 
   ```rust
   #[doc(hidden)] pub(crate) struct __TsGlobals { counter: ::tswift_rt::Global<i64>, names: ::tswift_rt::Global<Vec<String>> }
-  #[doc(hidden)] #[thread_local] pub(crate) static __tsG: __TsGlobals =
+  #[doc(hidden)] #[thread_local] pub(crate) static __tsG_app: __TsGlobals =
       __TsGlobals { counter: ::tswift_rt::Global::new(), names: ::tswift_rt::Global::lazy(__gi_names) };
   ```
 
@@ -1088,15 +1089,29 @@ of `main` and costs nothing.
   cell has the storage of a `var`; `global_lets` forbids the writes). Two files that declare
   internal globals with the same name are an "invalid redeclaration"; `private` ones are renamed
   per file first (#240).
+- *Static variables* (#241). A `static var` of a non-generic struct, class or enum (or of its
+  extension) is a lazy cell of the same struct, with the field `Type__static__name`
+  (`Lcx::static_cells`). Its initializer runs with `Self` = the type. `Type.name`, `Self.name`
+  and an implicit `name` in the type's members are rewritten to the marker member, so the
+  class-property lowering applies as for globals. Labels read `Type.name`. A generic type's
+  `static var` is Swift's error "static stored properties not supported in generic types".
+- *Libraries* (#241). Each crate's static is `__tsG_<crate>`, so a client's own cells and a
+  library's do not collide. In a library, every `public` top-level variable or constant is a lazy
+  cell, so the client never has to repeat the #68 purity decision. It is a `pub` field of a `pub`
+  static, which the crate root re-exports. The interface lists each one as `public var x: T`,
+  with the type the library inferred (`type_source`). The client registers the interface's public
+  globals and `public static var`s as cells whose base is the library's static
+  (`Lcx::cell_base`), reached through the `use ::Lib::*` import. Only the defining crate enables
+  `#![feature(thread_local)]`.
 - *Selection* is per module: names are found as for #68, and only globals a declaration names
   become cells, so programs without such globals are unchanged. Measured on the `tests/run` and
   conformance programs when this landed: no change in total run time.
 
 **Deviations.** Swift evaluates a static once, lazily; tswift evaluates a non-constant one on
-each access, which is the same for a pure initializer. `static var` is not supported. Using a
+each access, which is the same for a pure initializer. Using a
 global before its declaration ran, or from another thread, traps (see above). A top-level
 variable that no declaration uses is a local of `main` and is destroyed when `main` returns;
-Swift never destroys globals. A library's public globals are not exported to its clients yet.
+Swift never destroys globals.
 
 ## Statements and patterns
 
