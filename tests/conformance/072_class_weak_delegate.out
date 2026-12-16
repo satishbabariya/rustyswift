@@ -1,0 +1,10 @@
+["file.zip 33%", "file.zip 66%", "file.zip 100%", "file.zip done"]
+true true
+screen 1 freed
+true
+file.zip: nobody listening
+5 file.zip done
+screen 2 freed
+file.zip: nobody listening
+downloader file.zip freed
+end

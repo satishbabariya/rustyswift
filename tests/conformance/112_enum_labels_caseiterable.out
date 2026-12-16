@@ -1,0 +1,9 @@
+♠♥♦♣ 2
+13 2 14 J
+J true hearts true
+["A♣", "K♥", "10♦", "2♠"]
+ace true ["J", "Q", "K", "A"]
+[main.Direction.east, main.Direction.south, main.Direction.west, main.Direction.north, main.Direction.east] east
+[12, 12, 7] rect(width: 3, height: 4)
+wide rect 3
+triangle 5 3

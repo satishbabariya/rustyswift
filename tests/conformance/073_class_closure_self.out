@@ -1,0 +1,9 @@
+taps=22
+["OK", "OK"]
+controller freed with 22 taps
+leaving scope
+taps=11
+controller freed with 11 taps
+after reset
+6 3
+12

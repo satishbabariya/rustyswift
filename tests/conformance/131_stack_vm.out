@@ -1,0 +1,6 @@
+factorials: [1, 2, 6, 24, 120, 720] steps=111 stack=[]
+gcd+digits: [21, 5, 4, 0, 9] steps=69 stack=[0]
+underflow: stack underflow at 2, output so far [1]
+div0: divide by zero at 2
+badlabel: unknown label 'nowhere'
+spin: stepLimit

@@ -1,0 +1,8 @@
+O(r=1) --- "hi" O(r=5) "abc"
+5 ["circle", "line", "label:hi", "circle", "label:abc"]
+O(r=2) -- "hi!" O(r=6) "abc!"
+O(r=4) ---- "HI!" O(r=12) "ABC!"
+["label:abc!", "label:hi!", "line", "circle", "circle"]
+-- O(r=2) O(r=6)
+-- O(r=9) true
+----

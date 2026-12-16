@@ -1,0 +1,17 @@
+A letter,upper,ascii -1
+é letter,lower -1
+9 number,ascii 9
+ws space,ascii -1
+½ number -1
+, punct,ascii -1
+ß letter,lower -1
+ws space,ascii -1
+Z letter,upper,ascii -1
+! punct,ascii -1
+٣ number 3
+97 true
+15 true 7
+Q SS σ
+122333 14
+HelloWorld 2
+bca

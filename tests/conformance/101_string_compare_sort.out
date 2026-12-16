@@ -1,0 +1,9 @@
+["Alice", "Bob", "Zoe", "alice", "bob", "eve", "émile"]
+["Alice", "alice", "Bob", "bob", "eve", "Zoe", "émile"]
+["Bob", "Zoe", "bob", "eve", "Alice", "alice", "émile"]
+Alice émile
+true true true true
+true false true
+["1.2", "1.2.1", "1.9", "1.10", "2.0"]
+["delta", "charlie", "Bravo", "Alpha"]
+["c", "b", "a"] x

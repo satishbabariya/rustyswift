@@ -1,0 +1,12 @@
+["name", "age", "city"]
+["name", "age", "", "city", ""]
+["name", "age,,city,"]
+4 ["the", "quick", "brown", "fox"]
+[3, 5, 5, 3] the_quick_brown_fox
+key value=more 13
+swift usr/local/bin 4
+sub ring string sub
+subs tring
+str STR 3
+[1, 2, 0, 3]
+xyz one true

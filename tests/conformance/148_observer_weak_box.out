@@ -1,0 +1,9 @@
+emit start to 3
+  keeper got start
+  temp got start
+  temp deinit after 1 events
+emit middle to 2
+  keeper got middle
+emit end to 2
+  keeper got end
+keeper saw ["start", "middle", "end"], counter 14

@@ -1,0 +1,15 @@
+pending: ["coffee@08:00", "standup@08:00", "ping@08:10", "build@08:15", "deploy-check@08:45", "cleanup@08:50", "review@10:10", "lunch@12:00"]
+now 09:00, processed 9, pending 2
+08:00 coffee: coffee first
+08:00 standup: daily standup
+08:10 ping x3
+08:15 build: spawned deploy for 08:45
+08:30 ping x2
+08:45 deploy-check: check before deploy
+08:45 deploy: deploying
+08:50 cleanup: cancelled lunch
+08:50 ping x1
+10:10 review: code review
+12:00 lunch skipped (cancelled)
+["8h:9", "10h:1", "12h:1"]
+10 true 13:00

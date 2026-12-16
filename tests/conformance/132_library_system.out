@@ -1,0 +1,26 @@
+ana dune: ok
+ana emma: ok
+ana ubik: limitReached(member: "Ana", limit: 2)
+ben dune: alreadyLent(title: "Dune", to: "Ana")
+ben ubik: ok
+ben kindred: limitReached(member: "Ben", limit: 1)
+ben zzz: noSuchBook("999")
+overdue day 20: ["Dune (Ana, 5d)", "Emma (Ana, 4d)", "Ubik (Ben, 3d)"]
+ben returns dune: notBorrowedBy("Ben")
+  fee $1.25
+ana returns dune: ok
+  fee $3.25
+ben returns ubik: ok
+ben kindred again: outstandingFees(325)
+ben kindred paid: ok
+ana has ["Emma"] owes $1.25
+ben has ["Kindred"]
+Dune lent 1 time(s); borrower: none
+emma borrower: Ana
+day 1: Ana borrowed Dune
+day 2: Ana borrowed Emma
+day 3: Ben borrowed Ubik
+day 20: Ana returned Dune (5 days late)
+day 30: Ben returned Ubik (13 days late)
+day 31: Ben borrowed Kindred
+["111", "333"]

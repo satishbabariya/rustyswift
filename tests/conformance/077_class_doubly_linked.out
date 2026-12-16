@@ -1,0 +1,11 @@
+[10, 20, 30, 40] [40, 30, 20, 10] 4
+free 10
+10
+[20, 30, 40] [40, 30, 20] 3
+true 30
+tail dropped
+free 20
+free 30
+free 40
+cleared []
+end

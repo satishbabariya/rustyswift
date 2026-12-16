@@ -1,0 +1,9 @@
+r 1
+rw true
+rwx 7
+rx false
+r wA
+wA - 15
+true true true
+dev rwx
+root rwxA

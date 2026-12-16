@@ -1,0 +1,18 @@
+unknown product Z9
+14 2 true false
+["NYC:7", "SFO:7"]
+ALERT: G7 down to 1
+charged $46.99
+cannot fulfil: W1 wanted 10, have 5
+failed: unknownProduct("X")
+ALERT: W1 down to 1
+ALERT: G7 down to 0
+charged $31.99
+1 0 300 true
+10
+pick W1 x7 @NYC
+pick W1 x2 @SFO
+pick G7 x1 @SFO
+pick W1 x4 @SFO
+pick G7 x1 @SFO
+true

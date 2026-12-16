@@ -1,0 +1,17 @@
+|Swift syntax with Rust  |
+|semantics: moves are    |
+|explicit, copies are    |
+|visible, and the borrow |
+|checker is everywhere.  |
+
+[  naïve café]
+[ résumé über]
+[      façade]
++-------+-----+
+| item  | qty |
++-------+-----+
+| crème |   2 |
+|   🍎   |  10 |
+|  tea  | 100 |
++-------+-----+
+["supercalifragilistic", "is", "long"]

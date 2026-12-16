@@ -1,0 +1,4 @@
+begin, enter step 1, leave step 1, after 1, enter step 2, leave step 2, early exit, after 2, commit check 30, end, result 30
+begin, enter step 1, leave step 1, after 1, enter step 2, leave step 2, after 2, end, failed at 2
+1BAC2
+[3, 1]

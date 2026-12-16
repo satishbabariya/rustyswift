@@ -1,0 +1,5 @@
+["dee", "ann", "cy", "bob", "eve"]
+["eng/41", "eng/34", "eng/29", "ops/45", "ops/38"]
+eng: cy, ann, dee
+rich: dee=150, ann=120, cy=120
+none: 

@@ -1,0 +1,10 @@
+["value 20", "timed out", "client 404", "server 503"]
+value 1
+timed out
+failure HTTP 404
+got ok
+caught timeout
+true ok
+ok 42
+err network("negative")
+true true false

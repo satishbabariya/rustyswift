@@ -1,0 +1,46 @@
+> look
+[hall] exits: down, east, north; you see: nothing
+> go down
+It is too dark to go down without a lamp.
+> go north
+[library] exits: south; you see: lamp, book
+> take lamp
+Taken: lamp.
+> take sword
+There is no sword here.
+> go south
+[hall] exits: down, east, north; you see: nothing
+> go down
+[cellar] exits: up; you see: nothing
+> use key
+Nothing happens.
+> go up
+[hall] exits: down, east, north; you see: nothing
+> go east
+[garden] exits: west; you see: key
+> get key
+Taken: key.
+> i
+You carry: key, lamp
+> go west
+[hall] exits: down, east, north; you see: nothing
+> go down
+[cellar] exits: up; you see: nothing
+> use key
+The vault door swings open.
+> go east
+[vault] exits: west; you see: gold
+> take gold
+Taken: gold.
+> drop book
+You don't have book.
+> dance
+I don't understand 'dance'.
+> inventory
+You carry: gold, key, lamp
+> go west
+[cellar] exits: east, up; you see: nothing
+> look
+[cellar] exits: east, up; you see: nothing
+moves: 21, score: 62, vault open: true
+["hall", "cellar", "vault", "garden"]
