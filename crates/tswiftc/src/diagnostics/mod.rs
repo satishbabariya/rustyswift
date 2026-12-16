@@ -126,6 +126,7 @@ fn is_rust_only_note(msg: &str) -> bool {
         || msg.contains("deref coercion")
         || msg.starts_with("required by a bound in")
         || msg.starts_with("the full name for the type has been written to")
+        || msg.contains("closure form instead")
 }
 
 impl SwiftEmitter {
@@ -174,6 +175,16 @@ impl SwiftEmitter {
         let title: String = diag.messages.iter().map(|(m, _)| fmt(m)).collect();
         if title == "mismatched types" && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l).contains("found `Result<")) {
             children.push(help("calls to a `throws` function must be marked with `try`".into()));
+        }
+        // a nested function that stayed a Rust `fn` item (generic, recursive, …) using a local
+        if title == "can't capture dynamic environment in a fn item" {
+            diag.messages = vec![(
+                DiagMessage::from("this nested function cannot use the enclosing function's locals".to_string()),
+                Style::NoStyle,
+            )];
+            children.push(help(
+                "pass the value as a parameter: a generic or recursive nested function, or one with an `inout`, variadic or default-argument parameter, cannot capture".into(),
+            ));
         }
         diag.children = children;
         diag.suggestions = Suggestions::Enabled(kept);
@@ -300,10 +311,28 @@ impl SwiftEmitter {
             return Rewritten::Help("declare it with `var` to make it mutable".into());
         }
 
+        // `let ref w` in a pattern: Swift has no `ref`; switch over a borrow of the value
+        if parts.len() == 1 && parts[0].snippet == "ref " {
+            return Rewritten::Help(
+                "switch over a borrow (`switch borrow x`, `if case … = borrow x`) so the bindings borrow the payload instead of moving it".into(),
+            );
+        }
+
         // `x.clone()` → `copy x`
         if parts.len() == 1 && parts[0].snippet == ".clone()" && parts[0].span.lo() == parts[0].span.hi() {
             return match self.expr_ending_at(diag, parts[0].span.hi()) {
                 Some(e) => {
+                    let before = self.line_before(e.lo()).map(|(b, _)| b.trim_end().to_string()).unwrap_or_default();
+                    // `consume x`: `consume copy x` is no fix; the value is gone either way
+                    if before.ends_with("consume") {
+                        return Rewritten::Help("use `copy` instead of `consume` to keep the value".into());
+                    }
+                    // `for x in xs`: loop over a borrow instead of a copy
+                    if before.ends_with(" in") && before.trim_start().starts_with("for ") {
+                        s.substitutions = vec![one(e.shrink_to_lo(), "borrow ".into())];
+                        s.msg = DiagMessage::from("loop over a borrow to keep the collection".to_string());
+                        return Rewritten::Keep(s);
+                    }
                     s.substitutions = vec![one(e.shrink_to_lo(), "copy ".into())];
                     s.msg = DiagMessage::from(rewrite_message(&msg));
                     Rewritten::Keep(s)

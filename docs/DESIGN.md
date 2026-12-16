@@ -833,3 +833,15 @@ calls the getter.
 **Extension `init`s keep the memberwise initializer.** `StructInfo::body_init` records whether an
 `init` is declared in the struct's body. If not, a call whose labels do not match a declared `init`
 uses the memberwise initializer, as in Swift.
+
+## Diagnostics: more Rust spellings rewritten (issue #73)
+
+- A `.clone()` suggestion on the sequence of a `for … in xs` loop becomes `for … in borrow xs`
+  ("loop over a borrow to keep the collection"); on the operand of `consume` it becomes the help
+  "use `copy` instead of `consume`" (rustc's `consume copy x` is no fix).
+- rustc's `let ref w` pattern suggestion becomes a help to switch over `borrow x`.
+- Integer range patterns in code spans (`i64::MIN..=0_i64`, `2_i64..`) print as Swift ranges
+  (`Int.min...0`, `2...`), and a suffixed literal loses its suffix.
+- `*xs` in a code span is `xs`: the lowering reads `borrowing`/`inout` parameters through `(*xs)`.
+- E0434 ("can't capture dynamic environment in a fn item") is reworded for nested functions that
+  stay `fn` items, and rustc's "use the `|| { ... }` closure form" help is dropped.

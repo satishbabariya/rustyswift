@@ -130,7 +130,7 @@ func outer() -> Int {
 ```
 
 ```error
-can't capture dynamic environment in a fn item
+this nested function cannot use the enclosing function's locals
 ```
 
 ```swift
