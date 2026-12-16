@@ -110,6 +110,9 @@ pub struct Lcx<'a> {
     pub pat_guards: Vec<Box<rustc_ast::Expr>>,
     /// Nesting depth of `pat_refutable` (1 = a whole pattern).
     pub pat_depth: usize,
+    /// Closure parameter types bound while `type_of` looks into a closure body (innermost
+    /// last); `type_of` takes `&self`, so this is a `RefCell`.
+    pub ty_overlay: std::cell::RefCell<Vec<HashMap<String, Type>>>,
 }
 
 impl<'a> Lcx<'a> {
@@ -128,6 +131,7 @@ impl<'a> Lcx<'a> {
             observing: None,
             pat_guards: Vec::new(),
             pat_depth: 0,
+            ty_overlay: Default::default(),
         }
     }
 

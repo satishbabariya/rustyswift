@@ -121,6 +121,7 @@ impl<'a> Lcx<'a> {
                 let rl = self.loop_label(label.as_deref());
                 let elem = self.elem_type(seq);
                 let iter = self.expr(seq);
+                let iter = self.for_in_iter(iter);
                 let scope = self.scope_save();
                 let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
                 let pat = if *is_case {

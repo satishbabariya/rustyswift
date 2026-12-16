@@ -85,7 +85,7 @@ impl<'a> Lcx<'a> {
         let norm = expected.map(|t| self.norm_ty(t));
         let expected = norm.as_ref();
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
-            && (promotable(e, self) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
+            && (promotable(e, self) && !self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_))) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
         {
             // a literal, constructor, or a value the type environment knows is not optional
             let v = self.expr_with(e, Some(inner));
@@ -107,17 +107,15 @@ impl<'a> Lcx<'a> {
                 self.rb.float(t, suffix, sp)
             }
             ExprKind::Str(parts) => {
-                // `let c: Character = "a"`
-                if let Some(t) = expected.filter(|t| self.is_type_named(t, "Character"))
+                // `let c: Character = "a"`: Swift types a double-quoted literal from context
+                if expected.is_some_and(|t| self.is_type_named(t, "Character"))
                     && let Some(text) = self.str_literal_text(e)
-                    && let (Some(ch), None) = { let mut cs = text.chars(); (cs.next(), cs.next()) }
                 {
-                    let _ = t;
-                    return self.rb.char_lit(ch, sp);
+                    return self.character_value(&text, e.span, sp);
                 }
                 self.string(parts, sp)
             }
-            ExprKind::Char(c) => self.rb.char_lit(*c, sp),
+            ExprKind::Char(c) => self.character_value(&c.to_string(), e.span, sp),
             ExprKind::Bool(b) => self.rb.bool_lit(*b, sp),
             ExprKind::Nil => self.rb.expr_global(&["std", "option", "Option", "None"], sp),
             ExprKind::Ident(id, gargs) => self.ident_expr(id, gargs, sp),
@@ -400,6 +398,27 @@ impl<'a> Lcx<'a> {
     }
 
     // ───────────────────────────────────────────── literal typing
+
+    /// A `Character` literal: `::tswift_rt::Character::from_char('x')` for one scalar (a const
+    /// fn), `::tswift_rt::Character::from("e\u{301}")` for a longer cluster (it traps unless the
+    /// text is exactly one extended grapheme cluster).
+    pub fn character_value(&mut self, text: &str, span: tswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
+        let mut cs = text.chars();
+        match (cs.next(), cs.next()) {
+            (Some(c), None) => {
+                let lit = self.rb.char_lit(c, sp);
+                self.rb.call_global(&["tswift_rt", "Character", "from_char"], thin_vec![lit], sp)
+            }
+            (None, _) => {
+                self.err(span, "cannot convert an empty string literal to `Character`");
+                self.rb.err_expr(sp)
+            }
+            _ => {
+                let lit = self.rb.str_lit(text, sp);
+                self.rb.call_global(&["tswift_rt", "Character", "from"], thin_vec![lit], sp)
+            }
+        }
+    }
 
     /// An integer literal against its expected type:
     /// - a numeric type → that type's suffix (`Double`/`Float` → a float literal);
@@ -792,8 +811,16 @@ impl<'a> Lcx<'a> {
                     let c = self.operand_ctx(&[l, r_], expected);
                     (c.clone(), c)
                 } else if is_comparison(op) {
-                    let c = self.operand_ctx(&[l, r_], None);
-                    (c.clone(), c)
+                    // `opt == 3`, `c == prev` with `prev: Character?`: the non-optional side is
+                    // promoted to the optional type (Swift compares `T?` with `T` that way)
+                    let opt = |t: Option<Type>| t.map(|t| self.norm_ty(&t)).filter(|t| matches!(t.kind, TypeKind::Optional(_)));
+                    match (opt(self.type_of(l)), opt(self.type_of(r_))) {
+                        (Some(o), None) | (None, Some(o)) => (Some(o.clone()), Some(o)),
+                        _ => {
+                            let c = self.operand_ctx(&[l, r_], None);
+                            (c.clone(), c)
+                        }
+                    }
                 } else {
                     (None, None)
                 };
@@ -814,9 +841,39 @@ impl<'a> Lcx<'a> {
                 } else {
                     (a, b)
                 };
+                if is_comparison(op) {
+                    return self.compare(op, a, b, op_sp, sp);
+                }
                 self.rb.binary(bin_op(op), op_sp, a, b, sp)
             }
         }
+    }
+
+    /// The sequence of a `for` loop (or of `Array(s)`): `::tswift_rt::ForIn::new(e).ts_iter()`.
+    /// A String yields its `Character`s; anything else keeps Rust's `IntoIterator`.
+    pub fn for_in_iter(&mut self, e: PExpr) -> PExpr {
+        let sp = e.span;
+        let w = self.rb.call_global(&["tswift_rt", "ForIn", "new"], thin_vec![e], sp);
+        self.rb.method(w, "ts_iter", sp, ThinVec::new(), sp)
+    }
+
+    /// Swift's comparison operators: `a == b` → `::tswift_rt::Cmp(&a, &b).ts_eq()` (`ts_ne`,
+    /// `ts_lt`, …). Text operands compare by canonical equivalence; anything else falls back to
+    /// exactly `PartialEq`/`PartialOrd` (see `docs/DESIGN.md`, "Unicode strings").
+    pub fn compare(&mut self, op: BinOp, a: PExpr, b: PExpr, op_sp: rustc_span::Span, sp: rustc_span::Span) -> PExpr {
+        let m = match op {
+            BinOp::Eq => "ts_eq",
+            BinOp::Ne => "ts_ne",
+            BinOp::Lt => "ts_lt",
+            BinOp::Le => "ts_le",
+            BinOp::Gt => "ts_gt",
+            _ => "ts_ge",
+        };
+        let (asp, bsp) = (a.span, b.span);
+        let ar = self.rb.addr_of(false, a, asp);
+        let br = self.rb.addr_of(false, b, bsp);
+        let c = self.rb.call_global(&["tswift_rt", "Cmp"], thin_vec![ar, br], sp);
+        self.rb.method(c, m, op_sp, ThinVec::new(), sp)
     }
 
     /// A `String` operand of `+`: a string literal, or a value the type environment knows is a `String`.
@@ -858,6 +915,10 @@ impl<'a> Lcx<'a> {
     fn describe(&mut self, e: &Expr) -> PExpr {
         let sp = self.sp(e.span);
         let v = self.expr(e);
+        self.describe_value(v, sp)
+    }
+
+    fn describe_value(&mut self, v: PExpr, sp: rustc_span::Span) -> PExpr {
         let r = self.rb.addr_of(false, v, sp);
         let d = self.rb.call_global(&["tswift_rt", "Describe"], thin_vec![r], sp);
         let dr = self.rb.addr_of(false, d, sp);
@@ -1268,20 +1329,30 @@ impl<'a> Lcx<'a> {
                     let f = self.rb.expr_path(path);
                     return self.rb.call(f, thin_vec![v], sp);
                 }
+                ("String", [a]) if a.label.is_none() => {
+                    // Swift's `String(_:)`: joins a sequence of characters, else describes the
+                    // value like `print` → `(&&&::tswift_rt::StringInit(&x)).ts_string()`
+                    let v = self.expr(&a.value);
+                    let vsp = v.span;
+                    let r = self.rb.addr_of(false, v, vsp);
+                    let mut w = self.rb.call_global(&["tswift_rt", "StringInit"], thin_vec![r], sp);
+                    for _ in 0..3 {
+                        w = self.rb.addr_of(false, w, sp);
+                    }
+                    let w = self.rb.paren(w, sp);
+                    return self.rb.method(w, "ts_string", sp, ThinVec::new(), sp);
+                }
                 ("String", [a]) if a.label.is_none() || a.label.as_ref().is_some_and(|l| l.name == "describing") => {
                     return self.describe(&a.value);
                 }
                 ("Array" | "Set", [a]) if a.label.is_none() => {
-                    let v = self.expr(&a.value);
-                    let it = self.rb.call_global(&["std", "iter", "IntoIterator", "into_iter"], thin_vec![v], sp);
-                    let p = self.type_ref_path(t, csp);
-                    let ty = self.rb.ty_path(p);
-                    let mut seg = r::PathSegment::from_ident(self.rb.ident("collect", csp));
-                    seg.args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
-                        span: csp,
-                        args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))],
-                    })));
-                    return self.rb.method_seg(it, seg, ThinVec::new(), sp);
+                    // `Array(seq)` / `Set(seq)` copy the elements: `::tswift_rt::ts_array(&seq)`
+                    // (a String gives its `Character`s)
+                    let v = self.place(&a.value, false);
+                    let vsp = v.span;
+                    let r = self.rb.addr_of(false, v, vsp);
+                    let f = if b == "Set" { "ts_set" } else { "ts_array" };
+                    return self.rb.call_global(&["tswift_rt", f], thin_vec![r], sp);
                 }
                 (_, []) => {
                     let mut p = self.type_ref_path(t, csp);
@@ -1883,8 +1954,8 @@ pub fn through_subscript(e: &Expr) -> bool {
 /// Does the pattern contain a string literal (lowered with a `ts_matches` guard)?
 pub fn has_text_literal(p: &Pattern) -> bool {
     match &p.kind {
-        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_)),
-        PatternKind::Range { lo, hi, .. } => [lo, hi].iter().any(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_)))),
+        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)),
+        PatternKind::Range { lo, hi, .. } => [lo, hi].iter().any(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)))),
         PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_text_literal(inner),
         PatternKind::Tuple(ps) => ps.iter().any(has_text_literal),
         PatternKind::EnumCase { payload: Some(args), .. } => args.iter().any(|a| has_text_literal(&a.pattern)),

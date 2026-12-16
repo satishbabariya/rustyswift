@@ -33,7 +33,7 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Float" | "Float32" => &["f32"],
         "Bool" => &["bool"],
         "String" => &["{{root}}", "std", "string", "String"],
-        "Character" => &["char"],
+        "Character" => &["{{root}}", "tswift_rt", "Character"],
         "Array" => &["{{root}}", "std", "vec", "Vec"],
         "Dictionary" => &["{{root}}", "std", "collections", "HashMap"],
         "Set" => &["{{root}}", "std", "collections", "HashSet"],

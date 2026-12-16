@@ -3,17 +3,16 @@
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 003_wrapping_ops                     #50                    overflow operators
 005_double_formatting                #20,#23                Int literal in Double context; numeric API
-007_unicode                          #4,#25,#30             grapheme count/equality; String iteration; String/Character API
-008_characters                       #25,#21,#30            String iteration; Character literals; String/Character API
+008_characters                       #30                    String/Character API
 009_arrays_basic                     #22,#29                collection API; array + / +=
 010_array_algorithms                 #26,#28,#22,#41        trailing closure label; Optional promotion; collection API; tuple closure params
-011_dictionaries                     #25,#22,#27            String iteration; collection API; [T]() init
+011_dictionaries                     #22,#27                collection API; [T]() init
 012_sets                             #46                    Set API
 014_optional_chaining                #45                    optional chaining
 015_enums_basic                      #35                    self is a reference
-016_enum_payloads                    #17,#20,#21            Debug-format description; Int literal in Double context; Character literals
-017_raw_values                       #17,#21                Debug-format description; Character literals
-018_switch_patterns                  #21,#38                Character literals; one-sided ranges
+016_enum_payloads                    #17                    Debug-format description
+017_raw_values                       #17                    Debug-format description
+018_switch_patterns                  #38                    one-sided ranges
 020_functions                        #33                    tuple labels
 021_closures                         #26,#22,#40            trailing closure label; collection API; Fn/FnMut choice
 022_generics                         #2,#27                 name-based member resolution; [T]() init
@@ -24,21 +23,19 @@
 028_structs                          #17                    Debug-format description
 030_computed_static                  #20,#44                Int literal in Double context; static stored properties
 031_tuples                           #33                    tuple labels
-033_recursion                        #21,#29                Character literals; array + / +=
+033_recursion                        #29                    array + / +=
 035_binary_tree                      #29                    array + / +=
-036_higher_order                     #19,#26,#22,#27        String([Character]) prints array; trailing closure label; collection API; [T]() init
-037_string_processing                #24,#25,#21,#28        String + / +=; String iteration; Character literals; Optional promotion
+036_higher_order                     #26,#22,#27            trailing closure label; collection API; [T]() init
 038_bank_ledger                      #37                    catch on untyped throws
 040_priority_queue                   #33,#34                tuple labels; two-phase borrows
-041_tokenizer                        #25,#21,#37,#49        String iteration; Character literals; catch on untyped throws; try! scope
+041_tokenizer                        #37,#49                catch on untyped throws; try! scope
 044_rpn_calculator                   #23                    numeric API
-045_roman_numerals                   #24,#25,#21            String + / +=; String iteration; Character literals
 046_primes                           #41                    tuple closure params
 047_word_frequency                   #26,#22                trailing closure label; collection API
 048_linked_list                      #29                    array + / +=
 049_inventory                        #20,#26                Int literal in Double context; trailing closure label
 052_sorting_searching                #22,#29,#34,#38        collection API; array + / +=; two-phase borrows; one-sided ranges
-053_caesar_cipher                    #19,#30                String([Character]) prints array; String/Character API
+053_caesar_cipher                    #30                    String/Character API
 055_integer_literal_typing           #1,#27                 Int literals fall back to i32; [T]() init
 058_operators_subscripts             #17                    Debug-format description
 060_static_members                   #23,#44                numeric API; static stored properties

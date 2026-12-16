@@ -46,7 +46,7 @@ const KNOWN_PROTOCOLS: &[&str] = &[
     "Identifiable",
 ];
 
-const RAW_TYPES: &[&str] = &["Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "String", "Character", "Double", "Float"];
+use crate::index::RAW_TYPES;
 
 impl<'a> Lcx<'a> {
     pub fn lower_items(&mut self, items: Vec<&Item>) -> ThinVec<Box<r::Item>> {
@@ -1107,8 +1107,12 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(raw.span);
         let raw_name = type_head_name(raw).unwrap_or_default();
         let is_string = raw_name == "String";
+        let is_char = raw_name == "Character";
         let mut next_int: i128 = 0;
         let mut values: Vec<(Ident, Box<r::Expr>, Box<r::Pat>)> = vec![];
+        // `Character` raw values (`case on = "1"`): a `Character` is not a Rust primitive and has
+        // no literal patterns, so `init(rawValue:)` matches with `ts_matches` guards
+        let mut char_guards: Vec<Box<r::Expr>> = vec![];
         for c in &e.cases {
             if c.payload.is_some() {
                 self.err(c.span, "enums with raw values cannot have associated values");
@@ -1116,6 +1120,22 @@ impl<'a> Lcx<'a> {
             }
             let csp = self.sp(c.span);
             let (val, pat): (Box<r::Expr>, Box<r::Pat>) = match &c.raw_value {
+                Some(v) if is_char => {
+                    let Some(text) = self.str_literal_text(v) else {
+                        self.err(v.span, "a `Character` raw value must be a string literal");
+                        return;
+                    };
+                    let val = self.character_value(&text, v.span, csp);
+                    let lit = self.rb.str_lit(&text, csp);
+                    let pr = self.rb.addr_of(false, lit, csp);
+                    let rr = self.rb.addr_of(false, self.rb.expr_ident("__raw", csp), csp);
+                    char_guards.push(self.rb.call_global(&["tswift_rt", "ts_matches"], thin_vec![pr, rr], csp));
+                    (val, self.rb.pat_ident("__raw", false, csp))
+                }
+                None if is_char => {
+                    self.err(c.span, "a `Character` raw value must be given explicitly");
+                    return;
+                }
                 Some(v) => {
                     if let ExprKind::Int(t) = &v.kind
                         && let Ok(n) = t.parse::<i128>()
@@ -1167,9 +1187,10 @@ impl<'a> Lcx<'a> {
         // fn init__rawValue(rawValue: R) -> Option<Self>
         let mut arms: ThinVec<_> = values
             .iter()
-            .map(|(n, _, p)| {
+            .enumerate()
+            .map(|(i, (n, _, p))| {
                 let v = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![self.rb.expr_path(self.rb.path(&["Self", &n.name], sp))], sp);
-                self.rb.arm(p.clone(), None, v, sp)
+                self.rb.arm(p.clone(), char_guards.get(i).cloned(), v, sp)
             })
             .collect();
         arms.push(self.rb.arm(self.rb.pat_wild(sp), None, self.rb.expr_global(&["std", "option", "Option", "None"], sp), sp));
