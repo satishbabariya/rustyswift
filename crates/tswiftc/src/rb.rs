@@ -327,6 +327,10 @@ impl Rb {
         let bm = if mutable { BindingMode::MUT } else { BindingMode::NONE };
         self.pat(PatKind::Ident(bm, self.ident(name, sp), None), sp)
     }
+    /// `ref name`
+    pub fn pat_ident_ref(&self, name: &str, sp: Span) -> Box<Pat> {
+        self.pat(PatKind::Ident(BindingMode::REF, self.ident(name, sp), None), sp)
+    }
     pub fn pat_wild(&self, sp: Span) -> Box<Pat> {
         self.pat(PatKind::Wild, sp)
     }

@@ -1639,7 +1639,9 @@ impl<'a> Lcx<'a> {
                     let st = self.type_of(init);
                     let init = self.expr(init);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
-                    self.rb.let_expr(p, init, csp)
+                    let pg = self.take_pat_guard(csp);
+                    let l = self.rb.let_expr(p, init, csp);
+                    and_opt(self, Some(l), pg, csp).expect("let")
                 }
             };
             acc = Some(match acc {
@@ -1818,18 +1820,23 @@ impl<'a> Lcx<'a> {
                 arms.push(self.rb.arm(self.rb.pat_wild(csp), None, b, csp));
                 continue;
             }
-            let any_where = c.items.iter().any(|i| i.where_clause.is_some());
-            if !any_where || c.items.len() == 1 {
+            // a guard per alternative (`where`, text literal patterns) needs an arm per alternative
+            let any_guard = c.items.iter().any(|i| i.where_clause.is_some() || has_text_literal(&i.pattern));
+            if !any_guard || c.items.len() == 1 {
                 let pats: ThinVec<r::Pat> = c.items.iter().map(|i| *self.pat_refutable(&i.pattern, None, subject_ty)).collect();
                 let pat = if pats.len() == 1 { Box::new(pats.into_iter().next().expect("one")) } else { self.rb.pat(r::PatKind::Or(pats), csp) };
+                let pg = self.take_pat_guard(csp);
                 let guard = c.items[0].where_clause.as_ref().map(|w| self.guard_expr(&c.items[0].pattern, w));
+                let guard = and_opt(self, pg, guard, csp);
                 let b = body(self, &c.items[0].pattern, scope);
                 arms.push(self.rb.arm(pat, guard, b, csp));
             } else {
                 for it in &c.items {
                     let scope = self.scope_save();
                     let pat = self.pat_refutable(&it.pattern, None, subject_ty);
+                    let pg = self.take_pat_guard(csp);
                     let guard = it.where_clause.as_ref().map(|w| self.guard_expr(&it.pattern, w));
+                    let guard = and_opt(self, pg, guard, csp);
                     let b = body(self, &it.pattern, scope);
                     arms.push(self.rb.arm(pat, guard, b, csp));
                 }
@@ -1839,6 +1846,26 @@ impl<'a> Lcx<'a> {
         let m = self.rb.match_(subject, arms, sp);
         let blk = self.rb.block(thin_vec![self.rb.tail(m)], sp);
         self.rb.block_expr(blk, Some(&rust_label))
+    }
+}
+
+/// Does the pattern contain a string literal (lowered with a `ts_matches` guard)?
+pub fn has_text_literal(p: &Pattern) -> bool {
+    match &p.kind {
+        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_)),
+        PatternKind::Range { lo, hi, .. } => [lo, hi].iter().any(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_)))),
+        PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_text_literal(inner),
+        PatternKind::Tuple(ps) => ps.iter().any(has_text_literal),
+        PatternKind::EnumCase { payload: Some(args), .. } => args.iter().any(|a| has_text_literal(&a.pattern)),
+        _ => false,
+    }
+}
+
+/// `a && b` when both are present.
+pub fn and_opt(cx: &Lcx<'_>, a: Option<PExpr>, b: Option<PExpr>, sp: rustc_span::Span) -> Option<PExpr> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(cx.rb.binary(r::BinOpKind::And, sp, a, b, sp)),
+        (a, b) => a.or(b),
     }
 }
 

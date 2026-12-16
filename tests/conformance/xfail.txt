@@ -15,7 +15,7 @@
 015_enums_basic                      #35                    self is a reference
 016_enum_payloads                    #17,#20,#21            Debug-format description; Int literal in Double context; Character literals
 017_raw_values                       #17,#21                Debug-format description; Character literals
-018_switch_patterns                  #21,#32,#38            Character literals; string/char switch patterns; one-sided ranges
+018_switch_patterns                  #21,#38                Character literals; one-sided ranges
 020_functions                        #33                    tuple labels
 021_closures                         #26,#22,#40            trailing closure label; collection API; Fn/FnMut choice
 022_generics                         #2,#27                 name-based member resolution; [T]() init
@@ -32,8 +32,8 @@
 037_string_processing                #24,#25,#21,#28        String + / +=; String iteration; Character literals; Optional promotion
 038_bank_ledger                      #37                    catch on untyped throws
 040_priority_queue                   #33,#34                tuple labels; two-phase borrows
-041_tokenizer                        #25,#21,#32,#37,#49    String iteration; Character literals; string/char switch patterns; catch on untyped throws; try! scope
-044_rpn_calculator                   #32,#23                string/char switch patterns; numeric API
+041_tokenizer                        #25,#21,#37,#49        String iteration; Character literals; catch on untyped throws; try! scope
+044_rpn_calculator                   #23                    numeric API
 045_roman_numerals                   #24,#25,#21            String + / +=; String iteration; Character literals
 046_primes                           #41                    tuple closure params
 047_word_frequency                   #26,#22                trailing closure label; collection API

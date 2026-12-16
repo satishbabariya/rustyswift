@@ -127,10 +127,17 @@ impl<'a> Lcx<'a> {
                     // `for case P in seq` → `for __el in seq { let P = __el else { continue }; … }`
                     let el = self.gensym("el");
                     let rp = self.pat_refutable(pattern, None, elem.as_ref());
+                    let pg = self.take_pat_guard(sp);
                     self.unshadow(pattern);
                     let cont = self.rb.continue_(Some(&rl), sp);
                     let els = self.rb.block(thin_vec![self.rb.semi(cont)], sp);
-                    stmts.push(self.rb.local(rp, None, Some(self.rb.expr_ident(&el, sp)), Some(els), sp));
+                    let refutable = !matches!(rp.kind, r::PatKind::Ident(..));
+                    stmts.push(self.rb.local(rp, None, Some(self.rb.expr_ident(&el, sp)), refutable.then(|| els.clone()), sp));
+                    if let Some(g) = pg {
+                        let not = self.rb.unary(r::UnOp::Not, g, sp);
+                        let e = self.rb.if_(not, els, None, sp);
+                        stmts.push(self.rb.semi(e));
+                    }
                     self.rb.pat_ident(&el, false, sp)
                 } else {
                     let p = self.pat_irrefutable(pattern, false);
@@ -390,8 +397,17 @@ impl<'a> Lcx<'a> {
                     let st = self.type_of(init);
                     let init = self.expr(init);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
+                    let pg = self.take_pat_guard(csp);
                     let els = self.block(else_block);
-                    out.push(self.rb.local(p, None, Some(init), Some(els), csp));
+                    // a whole-pattern literal lowers to a plain binding: no `else` needed
+                    let refutable = !matches!(p.kind, r::PatKind::Ident(..));
+                    out.push(self.rb.local(p, None, Some(init), refutable.then(|| els.clone()), csp));
+                    if let Some(g) = pg {
+                        // `guard case "x" = s else { … }`: the literal's guard, then the same else
+                        let not = self.rb.unary(r::UnOp::Not, g, csp);
+                        let e = self.rb.if_(not, els, None, csp);
+                        out.push(self.rb.semi(e));
+                    }
                     out.extend(self.rebind_stmts(pattern, false));
                 }
             }
@@ -488,7 +504,8 @@ impl<'a> Lcx<'a> {
                             has_catch_all = true;
                         }
                         let rp = self.pat_refutable(p, None, None);
-                        (rp, None, self.rebind_stmts(p, false).into_iter().collect())
+                        let pg = self.take_pat_guard(csp);
+                        (rp, pg, self.rebind_stmts(p, false).into_iter().collect())
                     }
                 };
                 let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*inner_pat], csp);

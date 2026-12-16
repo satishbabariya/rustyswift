@@ -396,6 +396,13 @@ users see.
    guards: `x if ::tswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. This works on `char`,
    `Character` and `String` subjects (string `switch` included), with canonical equivalence and
    cluster order. A Rust range pattern on a `char` cannot match a `Character`.
+   **Done** (`lower/pat.rs`, `text_pattern`): a string literal anywhere in a pattern, and a range
+   of string literals against a `String` subject, lower to a binding plus that guard. The binding
+   is `ref __pN` at the top of the pattern (the subject is not moved) and a plain binding when
+   nested (it follows the default binding mode). In a `switch`, a case with several such
+   alternatives becomes one arm per alternative; `if case`/`guard case`/`for case` add the guard
+   after the `let`. A range of one-character literals on a non-`String` subject is still a Rust
+   `char` range pattern; when (1) lands it must take the guard too.
 5. Once (1) lands, `tests/run/13_ex_errors.tswift` must iterate `text.enumerated()` (`Character`s)
    instead of `text.chars().enumerated()` (`char`s). Otherwise wrap the argument as in (2).
 6. `String(cs)` for `cs: [Character]` → `String::from_iter(cs)` (`FromIterator<Character>`).

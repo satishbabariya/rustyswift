@@ -34,6 +34,33 @@ impl<'a> Lcx<'a> {
     /// `expected`: the subject's type when the type environment knows it (`.case` resolution,
     /// and the types of the names the pattern binds).
     pub fn pat_refutable(&mut self, p: &Pattern, binding: Option<bool>, expected: Option<&Type>) -> Box<r::Pat> {
+        self.pat_depth += 1;
+        let r = self.pat_refutable_inner(p, binding, expected);
+        self.pat_depth -= 1;
+        r
+    }
+
+    /// A text literal pattern (`case "+"`, `case "a"..."m"` on a `String`) matches like Swift's
+    /// `~=`: a binding, and the guard `::tswift_rt::ts_matches(&PATTERN, &binding)` pushed to
+    /// `pat_guards` for the user of the pattern. At the top level the binding is `ref`, so the
+    /// subject is not moved; nested, it follows the default binding mode.
+    fn text_pattern(&mut self, pattern: Box<r::Expr>, sp: rustc_span::Span) -> Box<r::Pat> {
+        let name = self.gensym("p");
+        let pat = if self.pat_depth == 1 { self.rb.pat_ident_ref(&name, sp) } else { self.rb.pat_ident(&name, false, sp) };
+        let pr = self.rb.addr_of(false, pattern, sp);
+        let v = self.rb.addr_of(false, self.rb.expr_ident(&name, sp), sp);
+        let g = self.rb.call_global(&["tswift_rt", "ts_matches"], thin_vec::thin_vec![pr, v], sp);
+        self.pat_guards.push(g);
+        pat
+    }
+
+    /// Take the guards of the pattern just lowered, joined with `&&`.
+    pub fn take_pat_guard(&mut self, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        let gs = std::mem::take(&mut self.pat_guards);
+        gs.into_iter().reduce(|a, b| self.rb.binary(r::BinOpKind::And, sp, a, b, sp))
+    }
+
+    fn pat_refutable_inner(&mut self, p: &Pattern, binding: Option<bool>, expected: Option<&Type>) -> Box<r::Pat> {
         let sp = self.sp(p.span);
         match &p.kind {
             PatternKind::Wildcard => self.rb.pat_wild(sp),
@@ -78,10 +105,24 @@ impl<'a> Lcx<'a> {
                     return self.rb.pat_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
                 }
                 if let ExprKind::Str(_) = e.kind {
-                    self.err(p.span, "string literal patterns are not supported yet; compare with `==` in an `if`");
+                    let lit = self.literal_for_pattern(e);
+                    return self.text_pattern(lit, sp);
                 }
                 let lit = self.literal_for_pattern(e);
                 self.rb.pat_expr(lit)
+            }
+            PatternKind::Range { lo, hi, closed }
+                if expected.is_some_and(|t| self.is_type_named(t, "String"))
+                    && lo.is_some()
+                    && hi.is_some()
+                    && [lo, hi].iter().all(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_)))) =>
+            {
+                // a range of strings matches a String subject by (canonical) comparison
+                let lo = lo.as_ref().map(|e| self.literal_for_pattern(e));
+                let hi = hi.as_ref().map(|e| self.literal_for_pattern(e));
+                let range = self.rb.range(lo, hi, *closed, sp);
+                let range = self.rb.paren(range, sp);
+                self.text_pattern(range, sp)
             }
             PatternKind::Range { lo, hi, closed } => {
                 // `"a"..."z"`: Swift Character ranges are written with string literals
