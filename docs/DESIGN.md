@@ -30,7 +30,7 @@ wrapping emitter that rewrites each diagnostic just before rendering, so users s
 | rustc says | tswift shows |
 |---|---|
 | `std::vec::Vec<i64>`, `Option<i64>`, `HashMap<String, i64>`, `HashSet<i64>` | `[Int]`, `Int?`, `[String: Int]`, `Set<Int>` |
-| `Box<dyn Fn(i64) -> i64>`, `impl FnMut(i64)`, `Box<dyn P>`, `impl P` | `(Int) -> Int`, `(Int) -> Void`, `any P`, `some P` |
+| `Rc<dyn Fn(i64) -> i64>`, `impl FnMut(i64)`, `Box<dyn P>`, `impl P` | `(Int) -> Int`, `(Int) -> Void`, `any P`, `some P` |
 | `i64` `f64` `i32` `u8` `char` `bool` `()` `!` `{integer}` | `Int` `Double` `Int32` `UInt8` `Character` `Bool` `Void` `Never` `Int` |
 | `&T`, `&mut T`, `&str` | `borrowing T`, `inout T`, `String` |
 | `Copy`, `PartialEq`, `Hash`, `Display`, `Ord` | `Copyable`, `Equatable`, `Hashable`, `CustomStringConvertible`, `Comparable` |
@@ -87,7 +87,8 @@ Types
 - `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `char` (moving to `::tswift_rt::Character`, see [Unicode strings](#unicode-strings))
 - `Void` → `()`, `Never` → `!`
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
-- `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Box<dyn Fn(A) -> B>`
+- `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Rc<dyn Fn(A) -> B>` (Swift closures are reference types: copying one shares it, so arrays of closures can be copied and mapped). A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)`.
+- `Set<T>` → `std::collections::HashSet<T>`. An array literal (or `[]`) whose expected type is a `Set` builds a `HashSet`; `[]` against a Dictionary builds a `HashMap`.
 - `some P` → `impl P`; `any P` → `Box<dyn P>`
 - Generic `T.Assoc` → `T::Assoc`
 
@@ -149,7 +150,103 @@ Errors
 - `do { } catch { }` → labeled-block `Result` plus `if let Err(error) = …`.
 
 Not in v0
-- classes/ARC, optional chaining `a?.b`, `defer`, `fallthrough`, custom operators, macros, key paths, `async` runtime, string `switch`.
+- classes/ARC, optional chaining `a?.b`, custom operators (new operator declarations), macros, key paths, `async` runtime.
+
+Program shape
+- Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.
+- A file with only declarations gets an empty `fn main() {}`, unless rustc was asked only for library crate types (`--crate-type lib`), in which case none is synthesized.
+
+## Language gaps (issue #6)
+
+**`defer` is duplicated at every exit, not a `Drop` guard.** A guard holding a closure would
+borrow the locals the deferred block uses for the rest of the scope, so the common
+`defer { count += 1 }` next to code that also uses `count` would not borrow-check. Instead each
+statement list is a *defer scope* (`FnCtx::defers`). A `defer { B }` registers `B` with the
+innermost scope; from then on, `B` is lowered again (a fresh copy) at:
+- the end of the list (unless its last statement already left it);
+- `return v`: `{ let __ret = v; B…; return __ret }`, so the value is computed first, as in Swift;
+- `break`/`continue`: the scopes inside the targeted loop or `switch`;
+- `throw` and `try` (`?`): the scopes inside the targeted `do`, or all of them when the error
+  leaves the function. A `?` with pending defers becomes `match e { Ok(v) => v, Err(e) => { B…; return Err(From::from(e)) } }`.
+Blocks run innermost first and, within a scope, in reverse order of registration. Limits: the
+deferred code is re-lowered at each exit, so a name shadowed between the `defer` and the exit
+refers to the new binding; a panic (trap) does not run deferred blocks; code size grows with the
+number of exits.
+
+**`fallthrough`** must be the last statement of a case. The case's arm gets its own body followed
+by a copy of the next case's body (and so on while that one falls through too). The next case may
+not bind names, as in Swift.
+
+**`for case P in seq [where c]`** → `for __el in seq { let P = __el else { continue }; … }`, so
+non-matching elements are skipped (`for case let x? in xs`, `for case .circle(let r) in shapes`).
+
+**`catch`**
+- `catch .a, .b` lowers to one `Err(…)` arm per pattern, each with a copy of the body.
+- `catch let e as T` and `catch is T` make the `do` untyped (`Box<dyn Error>`) and become
+  `Err(__e) if __e.is::<T>() => { let e = *__e.downcast::<T>().unwrap(); … }`. In such a `do`,
+  the other clauses can only be catch-alls (match the cases inside the `as` clause instead).
+
+**Failable numeric parsing:** `Int(s)` with a `String` argument is `s.parse::<i64>().ok()` (an `Int?`).
+
+**Operator functions** (`static func + (lhs: V, rhs: V) -> V`, in a type, an extension or at top
+level) keep their body in a static function `ts_op_add` (parameters unlabeled), and implement the
+std operator trait by calling it:
+- `+ - * / % & | ^ << >>` → `Add<R> for L` … `Shr<R>` (`type Output` = the return type);
+- `+=` … `>>=` (left operand `inout`) → `AddAssign<R>` … with `&mut self`;
+- `prefix -` / `prefix !` → `Neg` / `Not`;
+- `==` → `PartialEq` (`eq` clones both sides into the static function), replacing the derived one;
+- `<` → `PartialOrd::partial_cmp` (Less if `a < b`, Greater if `b < a`, else Equal), replacing the
+  derived one; `>`, `<=`, `>=` follow from it. Defining `!=`, `>`, `<=`, `>=` directly is an error.
+The impl is for the left operand's type (`static func * (lhs: Double, rhs: V)` → `impl Mul<V> for f64`,
+allowed by the orphan rule because `V` is local). Like Swift's, an operator does not consume its
+operands: where an operand has a crate type that declares operators, a named operand (variable,
+field, element) is cloned first. A value whose type the environment does not know still moves.
+New operator declarations (`infix operator <>`) and postfix operators are not supported.
+
+**Operator references** (`reduce(0, +)`, `sorted(by: <)`) → `|__lhs, __rhs| __lhs + __rhs`; the
+callee's signature types the closure (comparators receive `&T`, which compare as `T`).
+
+**Variadic parameters** `xs: Int...` are `[Int]` (`Vec<i64>`) inside the function. A call collects
+the labeled first value and every following unlabeled argument into `Vec::from([…])` (`Vec::new()`
+for none); the label stays part of the mangled name.
+
+**Enums.** An enum without associated values derives `PartialEq, Eq, Hash, Clone, Copy`
+(Swift synthesizes `Equatable` and `Hashable` for it; it is a trivial value, so it is `Copy`).
+An `indirect` payload is stored as `Box<T>`, and is constructed with `Box::new`; a pattern
+binding of it is rebound like every binding (`Unref::new(x).ts_unref()`), and the runtime's
+impls in `unbox.rs` turn `Box<T>` into `*x` and `&Box<T>` into a copy of the payload (as more `UnrefCopy` impls, so an
+uninferred binding still sees one by-value candidate), so `case
+.add(let a, let b)` binds two `Expr`s, as in Swift.
+
+**Primary associated types.** `protocol P<Element>` names the trait's associated type
+`Element`; `P<Int>` in a constraint (`some P<Int>`, `any P<Int>`, `T: P<Int>`) is
+`P<Element = i64>`. The declaration itself needs nothing extra: Swift requires the primary name to
+be an `associatedtype` of the protocol, which already becomes `type Element;`.
+
+**Accepted and ignored:** `@escaping` / `@Sendable` on a parameter type (every stored closure is
+already an owning `move` closure), and `private(set)` / `fileprivate(set)` (Rust has no
+per-accessor visibility; a v0 program is one module).
+
+**Operator operand types.** When a binary operator resolves to exactly one user operator
+function, its parameter types type the operands, so `v * 3` with `static func * (V, Double)`
+makes `3` a `Double`.
+
+**Subscript declarations** `subscript(i: Int) -> T { get set }` become inherent methods
+`ts_subscript_get{n}(&self, i)` / `ts_subscript_set{n}(&mut self, i, newValue)` (`n` numbers the
+type's subscripts), and the type implements `::tswift_rt::SubscriptGet<I>` (`type Value = T`) and,
+with a setter, `SubscriptSet<I, T>` by calling them. Several indices are one tuple index
+(`m[r, c]` → `m.ts_get((r, c))`); argument labels follow function rules (`subscript(row r: Int)`
+requires `x[row: 1]`). Reads are `ts_get` (the value is returned, not borrowed), writes `ts_set`,
+and `x[i] op= v` is `{ let mut __v = x.ts_get(i); __v op= v; x.ts_set(i, __v) }`. Calling a
+mutating method through a user subscript is not supported (the getter returns a copy).
+
+**Computed setters and observers** become a `&mut self` method `ts_set_<prop>(newValue)`. For
+`set(name) { … }` the body is the setter's; for `willSet`/`didSet` on a stored property it is
+`{ willSet…; let oldValue = self.p.clone() (only if didSet uses it); self.p = newValue; didSet… }`.
+Every assignment to the property (`x.p = v`, `p = v` in a method, `x.p += v`) calls the method,
+except inside the property's own accessors (so `didSet { p = 0 }` does not recurse, as in Swift)
+and in initializers (Swift does not run observers there either). Compound assignment reads the
+property first: `{ let mut __v = x.p; __v += v; x.ts_set_p(__v) }`.
 
 ## Rejected alternatives
 
@@ -305,6 +402,13 @@ users see.
    guards: `x if ::tswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. This works on `char`,
    `Character` and `String` subjects (string `switch` included), with canonical equivalence and
    cluster order. A Rust range pattern on a `char` cannot match a `Character`.
+   **Done** (`lower/pat.rs`, `text_pattern`): a string literal anywhere in a pattern, and a range
+   of string literals against a `String` subject, lower to a binding plus that guard. The binding
+   is `ref __pN` at the top of the pattern (the subject is not moved) and a plain binding when
+   nested (it follows the default binding mode). In a `switch`, a case with several such
+   alternatives becomes one arm per alternative; `if case`/`guard case`/`for case` add the guard
+   after the `let`. A range of one-character literals on a non-`String` subject is still a Rust
+   `char` range pattern; when (1) lands it must take the guard too.
 5. Once (1) lands, `tests/run/13_ex_errors.tswift` must iterate `text.enumerated()` (`Character`s)
    instead of `text.chars().enumerated()` (`char`s). Otherwise wrap the argument as in (2).
 6. `String(cs)` for `cs: [Character]` → `String::from_iter(cs)` (`FromIterator<Character>`).

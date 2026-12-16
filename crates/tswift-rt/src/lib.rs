@@ -75,11 +75,13 @@ pub mod optional;
 pub mod convert;
 pub mod promote;
 pub mod sequence;
+pub mod set;
 pub mod string;
 pub mod subscript;
 pub mod tuple;
 pub mod unicode;
 pub mod unref;
+pub mod unbox;
 
 pub use character::Character;
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
@@ -114,4 +116,5 @@ pub mod prelude {
         Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,
     };
     pub use crate::tuple::SwiftPair as _;
+    pub use crate::set::{SwiftSet as _, SwiftSetSequence as _};
 }

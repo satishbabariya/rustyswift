@@ -1,0 +1,20 @@
+leaving work(-1)
+-1
+  body 0
+  end of iteration 0
+  end of iteration 1
+  end of iteration 2
+leaving work(2)
+1
+risky cleanup
+got 1
+caller cleanup
+2
+risky cleanup
+caller cleanup
+caught
+count is 101
+1
+in do
+runs first
+do cleanup

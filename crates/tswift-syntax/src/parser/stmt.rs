@@ -163,8 +163,7 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Keyword::Switch) => StmtKind::Expr(self.parse_switch_expr()),
             TokenKind::Keyword(Keyword::Fallthrough) => {
                 self.bump();
-                self.error(tok.span, "`fallthrough` is not supported in tswift");
-                StmtKind::Expr(mk(ExprKind::Error, tok.span))
+                StmtKind::Fallthrough
             }
             TokenKind::Ident { name, .. }
                 if self.nth(1).kind == TokenKind::Colon
@@ -201,12 +200,8 @@ impl<'a> Parser<'a> {
             let cond = if self.expect_kw(Keyword::While) { self.parse_expr_nc() } else { mk(ExprKind::Error, self.prev_span) };
             StmtKind::Repeat { label, body, cond }
         } else {
-            if self.at_kw(Keyword::Case) {
-                let sp = self.span();
-                self.error(sp, "`for case` patterns are not supported; use `for x in xs` with `if case` in the body");
-                self.bump();
-            }
-            let mut pattern = self.parse_irrefutable_pattern();
+            let is_case = self.eat_kw(Keyword::Case);
+            let mut pattern = if is_case { self.parse_pattern() } else { self.parse_irrefutable_pattern() };
             if self.eat(TokenKind::Colon) {
                 let ty = self.parse_type();
                 let span = pattern.span.to(ty.span);
@@ -215,7 +210,7 @@ impl<'a> Parser<'a> {
             let seq = if self.expect_kw(Keyword::In) { self.parse_expr_nc() } else { mk(ExprKind::Error, self.prev_span) };
             let where_clause = if self.eat_kw(Keyword::Where) { Some(self.parse_expr_nc()) } else { None };
             let body = self.parse_block();
-            StmtKind::For { label, pattern, seq, where_clause, body }
+            StmtKind::For { label, is_case, pattern, seq, where_clause, body }
         };
         Stmt { kind, span: lo.to(self.prev_span) }
     }
@@ -231,21 +226,24 @@ impl<'a> Parser<'a> {
         let mut catches = Vec::new();
         while self.at_kw(Keyword::Catch) {
             let lo = self.bump().span;
-            let pattern = if self.at(&TokenKind::LBrace) || self.at_kw(Keyword::Where) { None } else { Some(self.parse_pattern()) };
-            if self.at_kw(Keyword::As) {
-                let sp = self.span();
-                self.error(sp, "`as` casts in `catch` patterns are not supported; use a typed `throws(E)` and match its cases");
-                self.bump();
-                let _ = self.parse_type();
-            }
-            if self.at(&TokenKind::Comma) {
-                let sp = self.span();
-                self.error(sp, "multiple patterns in one `catch` are not supported; use separate `catch` clauses");
-                self.recover_to(&[TokenKind::LBrace]);
+            let mut patterns = vec![];
+            while !(self.at(&TokenKind::LBrace) || self.at_kw(Keyword::Where) || self.at_eof()) {
+                let mark = self.progress_marker();
+                let mut p = self.parse_pattern();
+                // `catch let e as MyError`
+                if self.eat_kw(Keyword::As) {
+                    let ty = self.parse_type();
+                    let span = p.span.to(ty.span);
+                    p = Pattern { kind: PatternKind::Cast(Box::new(p), ty), span };
+                }
+                patterns.push(p);
+                if !self.eat(TokenKind::Comma) || self.progress_marker() == mark {
+                    break;
+                }
             }
             let where_clause = if self.eat_kw(Keyword::Where) { Some(self.parse_expr_nc()) } else { None };
             let body = self.parse_block();
-            catches.push(CatchClause { pattern, where_clause, body, span: lo.to(self.prev_span) });
+            catches.push(CatchClause { patterns, where_clause, body, span: lo.to(self.prev_span) });
         }
         StmtKind::Do { body, catches }
     }

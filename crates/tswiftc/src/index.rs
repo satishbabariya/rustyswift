@@ -76,6 +76,8 @@ pub struct ProtocolInfo {
     /// property requirements (`var x: T { get }`) → lowered as methods
     pub properties: HashSet<String>,
     pub assoc_types: HashSet<String>,
+    /// primary associated types, in order (`protocol P<Element>`)
+    pub primary: Vec<String>,
 }
 
 /// What an unqualified name inside a type's body can refer to (Swift's implicit `self`).
@@ -121,6 +123,22 @@ pub struct Index {
     pub conformances: HashMap<String, Vec<String>>,
     /// non-generic `typealias A = T` → T
     pub alias_targets: HashMap<String, Type>,
+    /// type name → its `subscript` declarations
+    pub subscripts: HashMap<String, Vec<SubscriptInfo>>,
+    /// type name → properties assigned through `ts_set_<name>` (computed setters, observed stored properties)
+    pub setters: HashMap<String, HashSet<String>>,
+    /// every property name in `setters`
+    pub setter_names: HashSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubscriptInfo {
+    pub params: Vec<Param>,
+    pub ret: Type,
+    pub settable: bool,
+    /// position among the type's subscripts (names the lowered accessors)
+    pub index: usize,
+    pub kw_span: Span,
 }
 
 impl Index {
@@ -208,6 +226,12 @@ impl Index {
                 self.methods.entry(name).or_default().push(info);
             }
             ItemKind::Var(v) => {
+                if let (Some(o), PatternKind::Ident(id)) = (owner, &v.pattern.kind)
+                    && (v.setter.is_some() || v.will_set.is_some() || v.did_set.is_some())
+                {
+                    self.setters.entry(o.to_string()).or_default().insert(id.name.clone());
+                    self.setter_names.insert(id.name.clone());
+                }
                 if owner.is_some() {
                     if v.getter.is_some() || (v.init.is_none() && v.ty.is_some() && self.protocols.contains_key(owner.unwrap_or(""))) {
                         if let PatternKind::Ident(id) = &v.pattern.kind {
@@ -272,7 +296,7 @@ impl Index {
                 let name = p.name.name.clone();
                 self.types.insert(name.clone());
                 self.conforms(&name, &p.inherits);
-                let mut info = ProtocolInfo::default();
+                let mut info = ProtocolInfo { primary: p.primary.iter().map(|i| i.name.clone()).collect(), ..Default::default() };
                 for m in &p.members {
                     match &m.kind {
                         ItemKind::Func(f) => {
@@ -323,6 +347,12 @@ impl Index {
                 self.typealiases.insert(t.name.name.clone());
                 if t.generics.params.is_empty() {
                     self.alias_targets.insert(t.name.name.clone(), t.ty.clone());
+                }
+            }
+            ItemKind::Subscript(s) => {
+                if let Some(o) = owner {
+                    let v = self.subscripts.entry(o.to_string()).or_default();
+                    v.push(SubscriptInfo { params: s.params.clone(), ret: s.ret.clone(), settable: s.setter.is_some(), index: v.len(), kw_span: s.kw_span });
                 }
             }
             ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) => {}
@@ -403,6 +433,11 @@ impl Index {
         } else {
             self.funcs_by_base.get(base).map(|v| v.iter().collect()).unwrap_or_default()
         }
+    }
+
+    /// Subscripts of `name` taking `argc` indices.
+    pub fn subscript_on(&self, name: &str, argc: usize) -> Option<&SubscriptInfo> {
+        self.subscripts.get(name)?.iter().find(|s| s.params.len() == argc)
     }
 
     pub fn is_stored_field(&self, name: &str) -> bool {

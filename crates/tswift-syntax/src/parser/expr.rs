@@ -483,7 +483,11 @@ impl<'a> Parser<'a> {
 
     fn trailing_closure_allowed(&self) -> bool {
         let t = self.tok();
-        t.kind == TokenKind::LBrace && !t.at_line_start && !self.no_trailing_closure
+        t.kind == TokenKind::LBrace
+            && !t.at_line_start
+            && !self.no_trailing_closure
+            // `var x = make() { didSet { … } }`: property observers, not a trailing closure
+            && !(self.nth(1).is_contextual("willSet") || self.nth(1).is_contextual("didSet"))
     }
 
     /// `{ ... }` then any number of `label: { ... }`.
@@ -573,12 +577,22 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        // operator reference `reduce(0, +)`
+        // operator reference `reduce(0, +)`, `sorted(by: <)`
         if let TokenKind::Op(op, _) = self.tok().kind
-            && matches!(self.nth(1).kind, TokenKind::Comma | TokenKind::RParen) && op != Op::Amp {
-                let sp = self.err_operator_ref(op);
-                return Arg { label, value: mk(ExprKind::Error, sp), span: lo.to(sp) };
-            }
+            && matches!(self.nth(1).kind, TokenKind::Comma | TokenKind::RParen)
+            && op != Op::Amp
+        {
+            return match binary_op(op) {
+                Some((Infix::Bin(b), ..)) if !matches!(b, BinOp::NilCoalesce | BinOp::RangeClosed | BinOp::RangeHalfOpen) => {
+                    let sp = self.bump().span;
+                    Arg { label, value: mk(ExprKind::OperatorRef(b), sp), span: lo.to(sp) }
+                }
+                _ => {
+                    let sp = self.err_operator_ref(op);
+                    Arg { label, value: mk(ExprKind::Error, sp), span: lo.to(sp) }
+                }
+            };
+        }
         let value = self.parse_expr();
         Arg { label, span: lo.to(self.prev_span), value }
     }
@@ -1082,6 +1096,11 @@ impl<'a> Parser<'a> {
 
     /// `inout` / `borrowing` / `consuming` before a parameter type.
     pub(crate) fn parse_param_mode(&mut self) -> ParamMode {
+        // `@escaping` / `@Sendable` change nothing here: every stored closure is boxed and `move`
+        while self.at(&TokenKind::At) && (self.nth(1).is_contextual("escaping") || self.nth(1).is_contextual("Sendable")) {
+            self.bump();
+            self.bump();
+        }
         if self.eat_kw(Keyword::Inout) {
             return ParamMode::Inout;
         }

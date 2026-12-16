@@ -6,17 +6,55 @@ use tswift_syntax::ast::*;
 
 use super::item::{FnKind, is_void};
 use super::ty::TyPos;
-use super::{BreakKind, Breakable, Lcx};
+use super::{BreakKind, Breakable, DeferScope, Lcx};
 
 impl<'a> Lcx<'a> {
     pub fn block(&mut self, b: &Block) -> Box<r::Block> {
         let scope = self.scope_save();
         let mut stmts = ThinVec::new();
-        for s in &b.stmts {
-            self.stmt_into(s, &mut stmts);
-        }
+        self.stmts_into(&b.stmts, &mut stmts);
         self.scope_restore(scope);
         self.rb.block(stmts, self.sp(b.span))
+    }
+
+    /// Lower a statement list as one `defer` scope: its `defer` blocks run (in reverse order)
+    /// at the end of the list, and are copied to every exit that leaves it (`return`, `throw`,
+    /// `try`, `break`, `continue`).
+    pub fn stmts_into(&mut self, stmts: &[Stmt], out: &mut ThinVec<r::Stmt>) {
+        let f = self.fcx();
+        let scope = DeferScope { blocks: vec![], breakables: f.breakables.len(), dos: f.do_labels.len() };
+        f.defers.push(scope);
+        for s in stmts {
+            self.stmt_into(s, out);
+        }
+        let scope = self.fcx().defers.pop().unwrap_or_default();
+        let diverges = stmts.last().is_some_and(|s| matches!(s.kind, StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Break(_) | StmtKind::Continue(_)));
+        if !diverges {
+            for b in scope.blocks.iter().rev() {
+                let blk = self.block(b);
+                out.push(self.rb.semi(self.rb.block_expr(blk, None)));
+            }
+        }
+    }
+
+    /// The deferred blocks an exit runs: those of every scope `leaves` selects, innermost first.
+    pub fn defer_stmts(&mut self, leaves: impl Fn(&DeferScope) -> bool) -> ThinVec<r::Stmt> {
+        let blocks: Vec<Block> = self.fns.last().map_or(vec![], |f| f.defers.iter().rev().filter(|s| leaves(s)).flat_map(|s| s.blocks.iter().rev().cloned()).collect());
+        let mut out = ThinVec::new();
+        for b in &blocks {
+            let blk = self.block(b);
+            out.push(self.rb.semi(self.rb.block_expr(blk, None)));
+        }
+        out
+    }
+
+    /// `{ deferred…; exit }`, or just `exit` when nothing is deferred.
+    pub fn with_defers(&mut self, mut pre: ThinVec<r::Stmt>, exit: Box<r::Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
+        if pre.is_empty() {
+            return exit;
+        }
+        pre.push(self.rb.semi(exit));
+        self.rb.block_expr(self.rb.block(pre, sp), None)
     }
 
     pub fn stmt_into(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>) {
@@ -78,17 +116,37 @@ impl<'a> Lcx<'a> {
                 let l = self.rb.loop_(lb, Some(&rl), sp);
                 out.push(self.rb.semi(l));
             }
-            StmtKind::For { label, pattern, seq, where_clause, body } => {
+            StmtKind::For { label, is_case, pattern, seq, where_clause, body } => {
                 let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
                 let rl = self.loop_label(label.as_deref());
                 let elem = self.elem_type(seq);
                 let iter = self.expr(seq);
                 let scope = self.scope_save();
-                let pat = self.pat_irrefutable(pattern, false);
-                self.unshadow(pattern);
-                self.bind_pattern(pattern, elem.as_ref());
+                let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
+                let pat = if *is_case {
+                    // `for case P in seq` → `for __el in seq { let P = __el else { continue }; … }`
+                    let el = self.gensym("el");
+                    let rp = self.pat_refutable(pattern, None, elem.as_ref());
+                    let pg = self.take_pat_guard(sp);
+                    self.unshadow(pattern);
+                    let cont = self.rb.continue_(Some(&rl), sp);
+                    let els = self.rb.block(thin_vec![self.rb.semi(cont)], sp);
+                    let refutable = !matches!(rp.kind, r::PatKind::Ident(..));
+                    stmts.push(self.rb.local(rp, None, Some(self.rb.expr_ident(&el, sp)), refutable.then(|| els.clone()), sp));
+                    if let Some(g) = pg {
+                        let not = self.rb.unary(r::UnOp::Not, g, sp);
+                        let e = self.rb.if_(not, els, None, sp);
+                        stmts.push(self.rb.semi(e));
+                    }
+                    self.rb.pat_ident(&el, false, sp)
+                } else {
+                    let p = self.pat_irrefutable(pattern, false);
+                    self.unshadow(pattern);
+                    self.bind_pattern(pattern, elem.as_ref());
+                    p
+                };
                 self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
-                let mut stmts: ThinVec<r::Stmt> = self.rebind_stmts(pattern, false).into_iter().collect();
+                stmts.extend(self.rebind_stmts(pattern, false));
                 if let Some(w) = where_clause {
                     let c = self.expr(w);
                     let csp = c.span;
@@ -97,9 +155,7 @@ impl<'a> Lcx<'a> {
                     let skip = self.rb.if_(not, self.rb.block(thin_vec![self.rb.semi(cont)], csp), None, csp);
                     stmts.push(self.rb.semi(skip));
                 }
-                for st in &body.stmts {
-                    self.stmt_into(st, &mut stmts);
-                }
+                self.stmts_into(&body.stmts, &mut stmts);
                 self.fcx().breakables.pop();
                 self.scope_restore(scope);
                 let b = self.rb.block(stmts, self.sp(body.span));
@@ -110,9 +166,11 @@ impl<'a> Lcx<'a> {
                 let e = self.do_catch(body, catches, sp);
                 out.push(self.rb.semi(e));
             }
-            StmtKind::Defer(_) => {
-                self.err_with_note(s.span, "`defer` is not supported yet", "Rust runs cleanup through `Drop`; restructure the code or use a guard value");
-            }
+            StmtKind::Fallthrough => self.err(s.span, "`fallthrough` is only allowed as the last statement of a `switch` case"),
+            StmtKind::Defer(b) => match self.fcx().defers.last_mut() {
+                Some(scope) => scope.blocks.push(b.clone()),
+                None => self.err(s.span, "`defer` is only allowed inside a block"),
+            },
             StmtKind::Labeled(label, inner) => {
                 self.pending_label = Some(label.name.clone());
                 match &inner.kind {
@@ -204,9 +262,9 @@ impl<'a> Lcx<'a> {
                 }
                 None => self.init_result(sp),
             };
-            return self.rb.ret(Some(val), sp);
+            return self.ret_with_defers(Some(val), sp);
         }
-        let val = v.map(|e| self.expr_expect(e, ret.as_ref()));
+        let val = v.map(|e| self.expr_unboxed(e, ret.as_ref()));
         let val = if throws {
             let inner = val.unwrap_or_else(|| self.rb.unit(sp));
             Some(self.ok(inner))
@@ -216,7 +274,34 @@ impl<'a> Lcx<'a> {
             }
             val
         };
-        self.rb.ret(val, sp)
+        self.ret_with_defers(val, sp)
+    }
+
+    /// `return v`, running every deferred block of the function first (after `v` is evaluated).
+    /// `recv.name::<T>(args)`
+    pub fn method_turbofish(&mut self, recv: Box<r::Expr>, name: &str, t: Box<r::Ty>, args: ThinVec<Box<r::Expr>>, sp: rustc_span::Span) -> Box<r::Expr> {
+        let mut seg = r::PathSegment::from_ident(self.rb.ident(name, sp));
+        seg.args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+            span: sp,
+            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(t))],
+        })));
+        self.rb.method_seg(recv, seg, args, sp)
+    }
+
+    fn ret_with_defers(&mut self, val: Option<Box<r::Expr>>, sp: rustc_span::Span) -> Box<r::Expr> {
+        let defers = self.defer_stmts(|_| true);
+        if defers.is_empty() {
+            return self.rb.ret(val, sp);
+        }
+        let mut stmts = ThinVec::new();
+        let val = val.map(|v| {
+            let n = self.gensym("ret");
+            stmts.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(v), None, sp));
+            self.rb.expr_ident(&n, sp)
+        });
+        stmts.extend(defers);
+        let r = self.rb.ret(val, sp);
+        self.with_defers(stmts, r, sp)
     }
 
     fn throw_expr(&mut self, e: &Expr, sp: rustc_span::Span) -> Box<r::Expr> {
@@ -226,7 +311,10 @@ impl<'a> Lcx<'a> {
             Some((label, typed)) => {
                 let v = if typed { v } else { self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![v], sp) };
                 let err = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![v], sp);
-                self.rb.break_(Some(&label), Some(err), sp)
+                let j = self.fcx().do_labels.len() - 1;
+                let pre = self.defer_stmts(|s| s.dos > j);
+                let brk = self.rb.break_(Some(&label), Some(err), sp);
+                self.with_defers(pre, brk, sp)
             }
             None => {
                 if !self.fns.last().is_some_and(|f| f.throws) {
@@ -234,7 +322,7 @@ impl<'a> Lcx<'a> {
                 }
                 let conv = self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![v], sp);
                 let err = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![conv], sp);
-                self.rb.ret(Some(err), sp)
+                self.ret_with_defers(Some(err), sp)
             }
         }
     }
@@ -246,6 +334,7 @@ impl<'a> Lcx<'a> {
             None if is_continue => stack.iter().rev().find(|b| matches!(b.kind, BreakKind::Loop | BreakKind::Repeat { .. })),
             None => stack.iter().rev().find(|b| b.kind != BreakKind::Block),
         };
+        let ti = target.map(|t| stack.iter().position(|b| std::ptr::eq(b, t)).unwrap_or(0));
         let Some(t) = target else {
             let what = if is_continue { "continue" } else { "break" };
             let msg = match label {
@@ -255,7 +344,7 @@ impl<'a> Lcx<'a> {
             self.err(self.tsp(sp), msg);
             return None;
         };
-        Some(match (&t.kind, is_continue) {
+        let e = match (&t.kind, is_continue) {
             (BreakKind::Repeat { body_label }, true) => self.rb.break_(Some(body_label), None, sp),
             (BreakKind::Loop, true) => self.rb.continue_(Some(&t.rust_label), sp),
             (_, true) => {
@@ -263,7 +352,10 @@ impl<'a> Lcx<'a> {
                 return None;
             }
             (_, false) => self.rb.break_(Some(&t.rust_label), None, sp),
-        })
+        };
+        let ti = ti.unwrap_or(0);
+        let pre = self.defer_stmts(|s| s.breakables > ti);
+        Some(self.with_defers(pre, e, sp))
     }
 
     // ───────────────────────────────────────────── guard / do-catch
@@ -305,8 +397,17 @@ impl<'a> Lcx<'a> {
                     let st = self.type_of(init);
                     let init = self.expr(init);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
+                    let pg = self.take_pat_guard(csp);
                     let els = self.block(else_block);
-                    out.push(self.rb.local(p, None, Some(init), Some(els), csp));
+                    // a whole-pattern literal lowers to a plain binding: no `else` needed
+                    let refutable = !matches!(p.kind, r::PatKind::Ident(..));
+                    out.push(self.rb.local(p, None, Some(init), refutable.then(|| els.clone()), csp));
+                    if let Some(g) = pg {
+                        // `guard case "x" = s else { … }`: the literal's guard, then the same else
+                        let not = self.rb.unary(r::UnOp::Not, g, csp);
+                        let e = self.rb.if_(not, els, None, csp);
+                        out.push(self.rb.semi(e));
+                    }
                     out.extend(self.rebind_stmts(pattern, false));
                 }
             }
@@ -323,13 +424,16 @@ impl<'a> Lcx<'a> {
             return self.rb.block_expr(b, label.as_deref());
         }
         // typed when any catch clause matches a specific error pattern
-        let typed = catches.iter().any(|c| c.pattern.as_ref().is_some_and(|p| !is_catch_all(p)));
+        // (a `let e as T` / `is T` clause downcasts the untyped `any Error` instead)
+        let casts = catches.iter().any(|c| c.patterns.iter().any(|p| matches!(p.kind, PatternKind::Cast(..) | PatternKind::Is(_))));
+        let typed = !casts && catches.iter().any(|c| c.patterns.iter().any(|p| !is_catch_all(p)));
+        if casts && let Some(p) = catches.iter().flat_map(|c| &c.patterns).find(|p| !is_catch_all(p) && !matches!(p.kind, PatternKind::Cast(..) | PatternKind::Is(_))) {
+            self.err(p.span, "a `do` that catches with `as`/`is` can only also use catch-all clauses; match the error's cases inside the `as` clause");
+        }
         let dl = self.gensym("do").trim_start_matches('_').to_string();
         self.fcx().do_labels.push((dl.clone(), typed));
         let mut stmts = ThinVec::new();
-        for s in &body.stmts {
-            self.stmt_into(s, &mut stmts);
-        }
+        self.stmts_into(&body.stmts, &mut stmts);
         self.fcx().do_labels.pop();
         let bsp = self.sp(body.span);
         let unit = self.rb.unit(bsp.shrink_to_hi());
@@ -358,25 +462,72 @@ impl<'a> Lcx<'a> {
         let mut has_catch_all = false;
         for c in catches {
             let csp = self.sp(c.span);
-            let inner_pat = match &c.pattern {
-                None => {
-                    if c.where_clause.is_none() {
-                        has_catch_all = true;
-                    }
-                    self.fcx().locals.insert("error".into());
-                    self.rb.pat_ident("error", false, csp)
+            if c.patterns.is_empty() {
+                if c.where_clause.is_none() {
+                    has_catch_all = true;
                 }
-                Some(p) => {
-                    if is_catch_all(p) && c.where_clause.is_none() {
-                        has_catch_all = true;
+                self.fcx().locals.insert("error".into());
+                let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident("error", false, csp)], csp);
+                let guard = c.where_clause.as_ref().map(|w| self.expr(w));
+                let mut b = self.block(&c.body);
+                // the implicit `error` binding may go unused, as in Swift
+                let e = self.rb.expr_ident("error", csp);
+                let r = self.rb.addr_of(false, e, csp);
+                b.stmts.insert(0, self.rb.local(self.rb.pat_wild(csp), None, Some(r), None, csp));
+                arms.push(self.rb.arm(pat, guard, self.rb.block_expr(b, None), csp));
+                continue;
+            }
+            // `catch .a, .b` → one arm per pattern (the body is lowered for each)
+            for p in &c.patterns {
+                let scope = self.scope_save();
+                let (inner_pat, cast_guard, mut pre) = match &p.kind {
+                    PatternKind::Cast(_, ty) | PatternKind::Is(ty) if !typed => {
+                        // `Err(__e) if __e.is::<T>()`, then `let e = *__e.downcast::<T>().unwrap();`
+                        let e = self.gensym("err");
+                        let psp = self.sp(p.span);
+                        let t = self.ty(ty, super::ty::TyPos::Other);
+                        let is = self.method_turbofish(self.rb.expr_ident(&e, psp), "is", t.clone(), ThinVec::new(), psp);
+                        let mut pre = ThinVec::new();
+                        if let PatternKind::Cast(inner, _) = &p.kind {
+                            let dc = self.method_turbofish(self.rb.expr_ident(&e, psp), "downcast", t, ThinVec::new(), psp);
+                            let un = self.rb.method(dc, "unwrap", psp, ThinVec::new(), psp);
+                            let v = self.rb.deref(un, psp);
+                            let ip = self.pat_irrefutable(inner, false);
+                            self.unshadow(inner);
+                            self.bind_pattern(inner, Some(ty));
+                            pre.push(self.rb.local(ip, None, Some(v), None, psp));
+                        }
+                        (self.rb.pat_ident(&e, false, psp), Some(is), pre)
                     }
-                    self.pat_refutable(p, None, None)
-                }
-            };
-            let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*inner_pat], csp);
-            let guard = c.where_clause.as_ref().map(|w| self.expr(w));
-            let b = self.block(&c.body);
-            arms.push(self.rb.arm(pat, guard, self.rb.block_expr(b, None), csp));
+                    _ => {
+                        if is_catch_all(p) && c.where_clause.is_none() {
+                            has_catch_all = true;
+                        }
+                        let rp = self.pat_refutable(p, None, None);
+                        let pg = self.take_pat_guard(csp);
+                        (rp, pg, self.rebind_stmts(p, false).into_iter().collect())
+                    }
+                };
+                let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*inner_pat], csp);
+                let guard = match (cast_guard, c.where_clause.as_ref()) {
+                    (g, None) => g,
+                    (None, Some(w)) => Some(self.guard_expr(p, w)),
+                    (Some(g), Some(w)) => {
+                        // the `where` sees the downcast binding: `__e.is::<T>() && { let e = …; cond }`
+                        let mut st = pre.clone();
+                        let cond = self.expr(w);
+                        let csp2 = cond.span;
+                        st.push(self.rb.tail(cond));
+                        let blk = self.rb.block_expr(self.rb.block(st, csp2), None);
+                        Some(self.rb.binary(r::BinOpKind::And, csp2, g, blk, csp2))
+                    }
+                };
+                let mut b = self.block(&c.body);
+                pre.append(&mut b.stmts);
+                b.stmts = pre;
+                self.scope_restore(scope);
+                arms.push(self.rb.arm(pat, guard, self.rb.block_expr(b, None), csp));
+            }
         }
         if !has_catch_all {
             // rethrow to the enclosing do / function, if any
@@ -390,12 +541,15 @@ impl<'a> Lcx<'a> {
                     Some((l, otyped)) => {
                         let v = if otyped { v } else { self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![v], sp) };
                         let err = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![v], sp);
-                        self.rb.break_(Some(&l), Some(err), sp)
+                        let j = self.fcx().do_labels.len() - 1;
+                        let pre = self.defer_stmts(|s| s.dos > j);
+                        let brk = self.rb.break_(Some(&l), Some(err), sp);
+                        self.with_defers(pre, brk, sp)
                     }
                     None => {
                         let conv = self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![v], sp);
                         let err = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![conv], sp);
-                        self.rb.ret(Some(err), sp)
+                        self.ret_with_defers(Some(err), sp)
                     }
                 };
                 arms.push(self.rb.arm(pat, None, body, sp));

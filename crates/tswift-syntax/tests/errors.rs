@@ -55,12 +55,12 @@ fn friendly_hints() {
     assert_eq!(errors("if x = 1 { }"), vec!["assignment cannot be used as a condition"]);
     assert_eq!(errors("if let a = b && let c = d { }"), vec!["expected `,` joining parts of a multi-clause condition"]);
     assert_eq!(errors("class C {}"), vec!["classes are not supported in tswift"]);
-    assert_eq!(errors("xs.reduce(0, +)"), vec!["operator references like `+` are not supported"]);
+    assert!(errors("xs.reduce(0, +)").is_empty());
+    assert_eq!(errors("xs.f(0, ??)"), vec!["operator references like `??` are not supported"]);
     assert_eq!(errors("let x = .5"), vec!["floating-point literals must have a digit before the `.`"]);
     assert_eq!(errors("let x: Int!"), vec!["implicitly unwrapped optionals are not supported"]);
     assert_eq!(errors("let f: Int -> Int"), vec!["single argument function types require parentheses"]);
-    assert_eq!(errors("for x in xs { fallthrough }"), vec!["`fallthrough` is not supported in tswift"]);
-    assert_eq!(errors("var x: Int { set { } }"), vec!["`set` accessors are not supported in tswift; properties are read-only or stored"]);
+    assert_eq!(errors("var x: Int { set { } }"), vec!["a property with a setter must also have a getter"]);
     assert_eq!(errors("let x = 1 ..< 2 ..< 3"), vec!["range operators cannot be chained"]);
     assert_eq!(errors("for x in xs.filter { $0 > 1 } {\n}"), vec!["unexpected `{` after a block"]);
     assert_eq!(errors("x = a ? b"), vec!["expected `:`, found end of file"]);

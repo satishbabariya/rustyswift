@@ -1,0 +1,18 @@
+circle 1.5
+circle 3.0
+some 1
+some 3
+big 3
+one
+one or two
+one or two
+three
+default
+default
+parsed 12
+parse error empty
+parse error bad("abc")
+other error
+a or b
+a or b
+c

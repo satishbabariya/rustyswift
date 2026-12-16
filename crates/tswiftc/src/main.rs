@@ -83,13 +83,6 @@ impl Callbacks for TswiftCallbacks {
         }
         let mut attrs = std::mem::take(&mut krate.attrs); // keep -Zcrate-attr injections
         *krate = k;
-        // The injected `use tswift_rt::prelude::*;` is unused in programs that need nothing
-        // from the runtime; that warning would point at the user's first line.
-        if let Some(first) = krate.items.first_mut()
-            && matches!(first.kind, rustc_ast::ItemKind::Use(_))
-        {
-            first.attrs.push(rb.attr_list(sess, "allow", &["unused_imports"], false, first.span));
-        }
         attrs.append(&mut krate.attrs);
         krate.attrs = attrs;
         if self.dump_ast {

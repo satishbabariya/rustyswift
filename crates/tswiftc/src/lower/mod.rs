@@ -68,6 +68,17 @@ pub struct FnCtx {
     pub is_static: bool,
     /// local type environment: known Swift types of locals and parameters (see `tyenv.rs`)
     pub vars: HashMap<String, Type>,
+    /// statement-list scopes, innermost last, with the `defer` blocks registered so far
+    pub defers: Vec<DeferScope>,
+}
+
+/// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
+/// `do` blocks enclosed it (so an exit knows which scopes it leaves).
+#[derive(Clone, Default)]
+pub struct DeferScope {
+    pub blocks: Vec<Block>,
+    pub breakables: usize,
+    pub dos: usize,
 }
 
 #[derive(Clone)]
@@ -90,6 +101,15 @@ pub struct Lcx<'a> {
     pub generic_names: Vec<HashSet<String>>,
     /// swift label waiting for the next loop/switch (from `label: for …`)
     pub pending_label: Option<String>,
+    /// set right before lowering a value for an `impl Fn` slot (a parameter or a return
+    /// value): a closure there is not boxed. Consumed by the next `expr_with`.
+    pub unboxed_fn: bool,
+    /// the property whose observers are being lowered: assigning it there is a plain store
+    pub observing: Option<String>,
+    /// Guards produced by text literal patterns (`case "+"`), taken by the pattern's user.
+    pub pat_guards: Vec<Box<rustc_ast::Expr>>,
+    /// Nesting depth of `pat_refutable` (1 = a whole pattern).
+    pub pat_depth: usize,
 }
 
 impl<'a> Lcx<'a> {
@@ -104,6 +124,10 @@ impl<'a> Lcx<'a> {
             self_types: vec![],
             generic_names: vec![],
             pending_label: None,
+            unboxed_fn: false,
+            observing: None,
+            pat_guards: Vec::new(),
+            pat_depth: 0,
         }
     }
 
@@ -138,7 +162,10 @@ impl<'a> Lcx<'a> {
         let sp = whole;
         let mut items: ThinVec<Box<r::Item>> = ThinVec::new();
         // `use ::tswift_rt::prelude::*;`
-        items.push(self.rb.use_glob(&["tswift_rt", "prelude"], sp.shrink_to_lo()));
+        // unused in programs that need nothing from the runtime; that warning would point at line 1
+        let mut prelude = self.rb.use_glob(&["tswift_rt", "prelude"], sp.shrink_to_lo());
+        prelude.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
+        items.push(prelude);
 
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
@@ -167,15 +194,26 @@ impl<'a> Lcx<'a> {
             let body_sp = self.sp(first.to(last));
             self.fns.push(FnCtx::default());
             let mut stmts = ThinVec::new();
-            for s in &top_stmts {
-                self.stmt_into(s, &mut stmts);
-            }
+            self.stmts_into(&top_owned, &mut stmts);
             self.fns.pop();
             let body = self.rb.block(stmts, body_sp);
             let name = self.rb.ident("main", body_sp.shrink_to_lo());
             let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), body_sp.shrink_to_lo());
             let f = self.rb.fn_(name, generics, ThinVec::new(), None, Some(body), false, body_sp);
             items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, body_sp));
+        }
+
+        // A file with only declarations still builds as a program: synthesize an empty `main`
+        // (unless rustc was asked for library crate types only, e.g. `--crate-type lib`).
+        let types = &self.sess.opts.crate_types;
+        let wants_bin = types.is_empty() || types.iter().any(|t| format!("{t:?}") == "Executable");
+        if top_stmts.is_empty() && !has_main_fn && wants_bin {
+            let msp = sp.shrink_to_hi();
+            let body = self.rb.block(ThinVec::new(), msp);
+            let name = self.rb.ident("main", msp);
+            let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
+            let f = self.rb.fn_(name, generics, ThinVec::new(), None, Some(body), false, msp);
+            items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, msp));
         }
 
         let attrs = self.crate_attrs(sp);

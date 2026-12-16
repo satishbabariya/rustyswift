@@ -65,6 +65,10 @@ impl<'a> Lcx<'a> {
         for it in items {
             match &it.kind {
                 ItemKind::Import(_) => {}
+                ItemKind::Func(f) if is_operator_name(&f.name.name) => {
+                    let mut assoc = ThinVec::new();
+                    self.operator_fn(it, f, None, &mut assoc, &mut out);
+                }
                 ItemKind::Func(f) => {
                     if let Some(i) = self.free_fn(it, f) {
                         out.push(i);
@@ -84,7 +88,7 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Extension(x) => {
                     let local = type_head_name(&x.ty)
-                        .filter(|n| matches!(x.ty.kind, TypeKind::Path(_)))
+                        .filter(|_| matches!(x.ty.kind, TypeKind::Path(_)))
                         .is_some_and(|n| self.ix.structs.contains_key(&n) || self.ix.enums.contains_key(&n) || self.ix.protocols.contains_key(&n));
                     if !local {
                         out.extend(self.foreign_extension(it, x));
@@ -99,6 +103,7 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Var(_) | ItemKind::Stmt(_) => {} // handled by lower_file (main)
                 ItemKind::Init(_) => self.err(it.span, "`init` is only allowed inside a type"),
+                ItemKind::Subscript(_) => self.err(it.span, "`subscript` is only allowed inside a type"),
                 ItemKind::AssociatedType(_) => self.err(it.span, "`associatedtype` is only allowed inside a protocol"),
             }
         }
@@ -182,7 +187,10 @@ impl<'a> Lcx<'a> {
                 }
                 None => self.rb.pat_wild(psp),
             };
-            out.push(self.rb.param(pat, ty, psp));
+            let mut param = self.rb.param(pat, ty, psp);
+            // Swift does not warn about unused parameters
+            param.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_variables"], false, psp));
+            out.push(param);
         }
         deref
     }
@@ -204,13 +212,11 @@ impl<'a> Lcx<'a> {
         let single_expr = !is_void(ret) && b.stmts.len() == 1 && matches!(b.stmts[0].kind, StmtKind::Expr(_));
         if single_expr {
             let StmtKind::Expr(e) = &b.stmts[0].kind else { unreachable!() };
-            let v = self.expr_expect(e, ret);
+            let v = self.expr_unboxed(e, ret);
             let v = if throws { self.ok(v) } else { v };
             stmts.push(self.rb.tail(v));
         } else {
-            for s in &b.stmts {
-                self.stmt_into(s, &mut stmts);
-            }
+            self.stmts_into(&b.stmts, &mut stmts);
             if throws && is_void(ret) {
                 let unit = self.rb.unit(sp.shrink_to_hi());
                 let ok = self.ok(unit);
@@ -253,6 +259,11 @@ impl<'a> Lcx<'a> {
             }
         }
 
+        // operator functions become std operator trait impls (lowered after the type)
+        let op_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name))).collect();
+        all_members.retain(|m| !matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name)));
+        let user_op = |op: &str| op_members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == op && !m.mods.is_prefix));
+
         // raw-value type for enums (`enum E: Int`)
         let mut raw_type: Option<&Type> = None;
         if let Nominal::Enum(_) = n
@@ -273,7 +284,7 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
-        let mut add = |d: &'static str, derives: &mut Vec<&str>| {
+        let add = |d: &'static str, derives: &mut Vec<&str>| {
             if !derives.contains(&d) {
                 derives.push(d);
             }
@@ -319,6 +330,22 @@ impl<'a> Lcx<'a> {
         }
         if case_iterable || raw_type.is_some() {
             add("Clone", &mut derives);
+        }
+        // Swift synthesizes Equatable and Hashable for enums without associated values;
+        // such a value is also a plain bit pattern, so it is `Copy` like Swift's trivial enums
+        if let Nominal::Enum(e) = n
+            && e.cases.iter().all(|c| c.payload.is_none())
+        {
+            for d in ["PartialEq", "Eq", "Hash", "Clone", "Copy"] {
+                add(d, &mut derives);
+            }
+        }
+        // a user `==` / `<` replaces the derived comparison
+        if user_op("==") {
+            derives.retain(|d| *d != "PartialEq");
+        }
+        if user_op("<") {
+            derives.retain(|d| *d != "PartialOrd");
         }
 
         // generics for the type and its impls
@@ -422,8 +449,20 @@ impl<'a> Lcx<'a> {
                 self.all_cases_member(e, &mut assoc);
             }
         }
+        let mut op_items = ThinVec::new();
+        for m in &op_members {
+            if let ItemKind::Func(f) = &m.kind {
+                self.operator_fn(m, f, Some((&name.name, &g, &self_ty)), &mut assoc, &mut op_items);
+            }
+        }
         if !assoc.is_empty() {
             out.push(self.rb.impl_(g.clone(), None, self_ty.clone(), assoc, sp));
+        }
+        out.extend(op_items);
+        for m in &all_members {
+            if let ItemKind::Subscript(s) = &m.kind {
+                self.subscript_impls(m, s, &g, &self_ty, &mut out);
+            }
         }
         // protocol impls
         for (i, (pty, pname)) in trait_impls.iter().enumerate() {
@@ -582,6 +621,53 @@ impl<'a> Lcx<'a> {
                     if let Some(func) = self.func(m, &f, kind) {
                         out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
                     }
+                    if let Some(set) = &v.setter {
+                        let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
+                        self.setter_fn(m, id, ty, pname, set.body.clone(), kind, public, out);
+                    }
+                } else if v.will_set.is_some() || v.did_set.is_some() {
+                    // observed stored property: the field, plus `ts_set_<name>` running the observers
+                    let (PatternKind::Ident(id), Some(ty)) = (&v.pattern.kind, &v.ty) else {
+                        self.err(v.pattern.span, "an observed property needs a simple name and a type annotation");
+                        return;
+                    };
+                    if m.mods.is_static || !in_struct {
+                        self.err(v.pattern.span, "property observers are only supported on stored properties of structs");
+                        return;
+                    }
+                    let mk = |k: ExprKind, span| Expr { kind: k, span };
+                    let span = v.pattern.span;
+                    let field = mk(ExprKind::Member(Box::new(mk(ExprKind::SelfValue, span)), id.clone()), span);
+                    let new_name = v.will_set.as_ref().and_then(|a| a.param.clone()).unwrap_or(Ident { name: "newValue".into(), span });
+                    let old_name = v.did_set.as_ref().and_then(|a| a.param.clone()).unwrap_or(Ident { name: "oldValue".into(), span });
+                    let mut stmts = vec![];
+                    let block_stmt = |b: &Block| Stmt { kind: StmtKind::Do { body: b.clone(), catches: vec![] }, span: b.span };
+                    if let Some(w) = &v.will_set {
+                        stmts.push(block_stmt(&w.body));
+                    }
+                    if let Some(d) = &v.did_set
+                        && format!("{:?}", d.body).contains(&format!("name: {:?}", old_name.name))
+                    {
+                        let copy = mk(ExprKind::Ownership(OwnershipOp::Copy, Box::new(field.clone())), span);
+                        let decl = VarDecl {
+                            is_let: true,
+                            pattern: Pattern { kind: PatternKind::Ident(old_name.clone()), span },
+                            ty: None,
+                            init: Some(copy),
+                            getter: None,
+                            setter: None,
+                            will_set: None,
+                            did_set: None,
+                        };
+                        let item = Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Var(decl), span };
+                        stmts.push(Stmt { kind: StmtKind::Item(Box::new(item)), span });
+                    }
+                    let store = mk(ExprKind::Assign(AssignOp::Assign, Box::new(field), Box::new(mk(ExprKind::Ident(new_name.clone(), vec![]), span))), span);
+                    stmts.push(Stmt { kind: StmtKind::Expr(store), span });
+                    if let Some(d) = &v.did_set {
+                        stmts.push(block_stmt(&d.body));
+                    }
+                    self.setter_fn(m, id, ty, new_name, Block { stmts, span }, kind, public, out);
                 } else if m.mods.is_static {
                     // static stored property → associated const
                     let PatternKind::Ident(id) = &v.pattern.kind else {
@@ -632,12 +718,313 @@ impl<'a> Lcx<'a> {
                     out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public, sp));
                 }
             }
+            ItemKind::Subscript(s) => self.subscript_methods(m, s, out),
             ItemKind::TypeAlias(_) => {} // handled as associated type when matching a protocol
             ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) | ItemKind::Extension(_) => {
                 self.err(m.span, "nested type declarations are not supported yet; move it to the top level")
             }
             _ => self.err(m.span, "this declaration is not allowed inside a type"),
         }
+    }
+
+    // ───────────────────────────────────────────────── subscripts and setters
+
+    /// `mutating func ts_set_<prop>(_ <param>: T) { body }`; assignments to `x.prop` call it.
+    #[allow(clippy::too_many_arguments)]
+    fn setter_fn(&mut self, m: &Item, prop: &Ident, ty: &Type, param: Ident, body: Block, kind: FnKind, public: bool, out: &mut ThinVec<Box<r::AssocItem>>) {
+        let sp = self.sp(m.span);
+        let f = FuncDecl {
+            name: Ident { name: format!("ts_set_{}", prop.name), span: prop.span },
+            generics: Generics::default(),
+            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, span: prop.span }],
+            effects: Effects::default(),
+            ret: None,
+            body: Some(body),
+        };
+        let mut si = m.clone();
+        si.mods = Modifiers { is_mutating: true, ..Default::default() };
+        let saved = self.observing.replace(prop.name.clone());
+        let func = self.func(&si, &f, kind);
+        self.observing = saved;
+        if let Some(func) = func {
+            out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
+        }
+    }
+
+    fn subscript_index(&self, s: &SubscriptDecl) -> usize {
+        let owner = self.self_type_name().unwrap_or_default();
+        self.ix.subscripts.get(&owner).and_then(|v| v.iter().find(|i| i.kw_span == s.kw_span)).map_or(0, |i| i.index)
+    }
+
+    /// `subscript(i: I) -> R { get set }` → inherent `ts_subscript_get{n}(&self, i: I) -> R` and
+    /// `ts_subscript_set{n}(&mut self, i: I, newValue: R)`; the runtime traits call them.
+    fn subscript_methods(&mut self, m: &Item, s: &SubscriptDecl, out: &mut ThinVec<Box<r::AssocItem>>) {
+        let sp = self.sp(m.span);
+        let n = self.subscript_index(s);
+        let kw = Ident { name: String::new(), span: s.kw_span };
+        let Some(getter) = &s.getter else {
+            self.err(s.kw_span, "a subscript needs a getter");
+            return;
+        };
+        let get = FuncDecl {
+            name: Ident { name: format!("ts_subscript_get{n}"), ..kw.clone() },
+            generics: s.generics.clone(),
+            params: s.params.clone(),
+            effects: Effects::default(),
+            ret: Some(s.ret.clone()),
+            body: Some(getter.clone()),
+        };
+        let mut gi = m.clone();
+        gi.mods = Modifiers::default();
+        if let Some(f) = self.func(&gi, &get, FnKind::Method) {
+            out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
+        }
+        if let Some(set) = &s.setter {
+            let mut params = s.params.clone();
+            let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
+            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, span: set.span });
+            let f = FuncDecl {
+                name: Ident { name: format!("ts_subscript_set{n}"), ..kw },
+                generics: s.generics.clone(),
+                params,
+                effects: Effects::default(),
+                ret: None,
+                body: Some(set.body.clone()),
+            };
+            let mut si = m.clone();
+            si.mods = Modifiers { is_mutating: true, ..Default::default() };
+            if let Some(f) = self.func(&si, &f, FnKind::Method) {
+                out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
+            }
+        }
+    }
+
+    /// `impl SubscriptGet<I> for T` (and `SubscriptSet<I, R>`) forwarding to the inherent accessors.
+    fn subscript_impls(&mut self, m: &Item, s: &SubscriptDecl, g: &r::Generics, self_ty: &Box<r::Ty>, out: &mut ThinVec<Box<r::Item>>) {
+        let sp = self.sp(m.span);
+        if !s.generics.params.is_empty() {
+            self.err(s.kw_span, "generic subscripts are not supported");
+            return;
+        }
+        let n = self.subscript_index(s);
+        let tys: ThinVec<Box<r::Ty>> = s.params.iter().map(|p| self.ty(&p.ty, TyPos::Other)).collect();
+        let idx_ty = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys.clone(), sp) };
+        let names: Vec<String> = (0..s.params.len()).map(|i| format!("__i{i}")).collect();
+        let idx_pat = if names.len() == 1 {
+            self.rb.pat_ident(&names[0], false, sp)
+        } else {
+            let ps: ThinVec<r::Pat> = names.iter().map(|n| *self.rb.pat_ident(n, false, sp)).collect();
+            self.rb.pat(r::PatKind::Tuple(ps), sp)
+        };
+        let args = |this: &mut Self| -> ThinVec<Box<r::Expr>> { names.iter().map(|n| this.rb.expr_ident(n, sp)).collect() };
+        let ret = self.ty(&s.ret, TyPos::Other);
+        // get
+        let a = args(self);
+        let call = self.rb.method(self.rb.expr_ident("self", sp), &format!("ts_subscript_get{n}"), sp, a, sp);
+        let f = self.rb.fn_(
+            self.rb.ident("ts_get", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp), self.rb.param(idx_pat.clone(), idx_ty.clone(), sp)],
+            Some(ret.clone()),
+            Some(self.rb.block_of_expr(call)),
+            false,
+            sp,
+        );
+        let value = self.rb.assoc(
+            r::AssocItemKind::Type(Box::new(r::TyAlias {
+                defaultness: r::Defaultness::Implicit,
+                ident: self.rb.ident("Value", sp),
+                generics: self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: sp },
+                bounds: ThinVec::new(),
+                ty: Some(ret.clone()),
+            })),
+            false,
+            sp,
+        );
+        let mut p = self.rb.global_path(&["tswift_rt", "SubscriptGet"], sp);
+        let last = p.segments.len() - 1;
+        p.segments[last] = self.rb.segment("SubscriptGet", sp, Some(thin_vec![idx_ty.clone()]));
+        out.push(self.rb.impl_(g.clone(), Some(p), self_ty.clone(), thin_vec![value, self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp));
+        if s.setter.is_some() {
+            let mut a = args(self);
+            a.push(self.rb.expr_ident("__v", sp));
+            let call = self.rb.method(self.rb.expr_ident("self", sp), &format!("ts_subscript_set{n}"), sp, a, sp);
+            let f = self.rb.fn_(
+                self.rb.ident("ts_set", sp),
+                self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                thin_vec![
+                    self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Mut), sp),
+                    self.rb.param(idx_pat, idx_ty.clone(), sp),
+                    self.rb.param(self.rb.pat_ident("__v", false, sp), ret.clone(), sp)
+                ],
+                None,
+                Some(self.rb.block_of_expr(call)),
+                false,
+                sp,
+            );
+            let mut p = self.rb.global_path(&["tswift_rt", "SubscriptSet"], sp);
+            let last = p.segments.len() - 1;
+            p.segments[last] = self.rb.segment("SubscriptSet", sp, Some(thin_vec![idx_ty, ret]));
+            out.push(self.rb.impl_(g.clone(), Some(p), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp));
+        }
+    }
+
+    // ───────────────────────────────────────────────── operator functions
+
+    /// `static func + (lhs: V, rhs: V) -> V` → a static `ts_op_add` holding the body, plus
+    /// `impl Add<V> for V { type Output = V; fn add(self, rhs: V) -> V { V::ts_op_add(self, rhs) } }`.
+    /// `owner`: the declaring type's name, generics and Rust type (None at top level).
+    pub fn operator_fn(&mut self, m: &Item, f: &FuncDecl, owner: Option<(&str, &r::Generics, &Box<r::Ty>)>, assoc: &mut ThinVec<Box<r::AssocItem>>, items: &mut ThinVec<Box<r::Item>>) {
+        let sp = self.sp(m.span);
+        let op = f.name.name.as_str();
+        let prefix = m.mods.is_prefix;
+        let Some((trait_path, method, kind)) = operator_trait(op, prefix) else {
+            let hint = if matches!(op, "!=" | ">" | "<=" | ">=") { "; define `==` and `<`, the others are derived from them" } else { "" };
+            self.err(f.name.span, format!("operator function `{op}` is not supported{hint}"));
+            return;
+        };
+        let want = match kind {
+            OpKind::Prefix => 1,
+            _ => 2,
+        };
+        if f.params.len() != want {
+            self.err(f.name.span, format!("operator `{op}` takes {want} operand{}", if want == 1 { "" } else { "s" }));
+            return;
+        }
+        if owner.is_some() && !m.mods.is_static {
+            self.err(f.name.span, "operator functions in a type must be `static`");
+            return;
+        }
+        let fname = operator_fn_name(op, prefix).unwrap_or_default();
+        // the body, as a static function with unlabeled parameters
+        let mut body_fn = f.clone();
+        body_fn.name = Ident { name: fname.clone(), span: f.name.span };
+        for p in &mut body_fn.params {
+            p.label = None;
+        }
+        let mut body_item = m.clone();
+        body_item.mods.is_static = true;
+        let kind_fn = if owner.is_some() { FnKind::Method } else { FnKind::Free };
+        let Some(func) = self.func(&body_item, &body_fn, kind_fn) else { return };
+        match owner {
+            Some(_) => assoc.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, sp)),
+            None => items.push(self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp)),
+        }
+        // the trait impl
+        let owner_ty_swift = owner.map(|(n, _, _)| crate::index::named_type(n));
+        let fix = |t: &Type| match &owner_ty_swift {
+            Some(o) => replace_self(t, o),
+            None => t.clone(),
+        };
+        let lhs = fix(&f.params[0].ty);
+        let (impl_generics, self_ty) = match owner {
+            Some((oname, g, oty)) if type_head_name(&lhs).as_deref() == Some(oname) => (g.clone(), (*oty).clone()),
+            Some((_, g, _)) => (g.clone(), self.ty(&lhs, TyPos::Other)),
+            None => {
+                self.generic_names.push(f.generics.params.iter().map(|p| p.name.name.clone()).collect());
+                let g = self.generics(&f.generics, vec![]);
+                let t = self.ty(&lhs, TyPos::Other);
+                self.generic_names.pop();
+                (g, t)
+            }
+        };
+        let call_path = match owner {
+            Some((oname, _, _)) => self.rb.path(&[oname, &fname], sp),
+            None => self.rb.path(&[&fname], sp),
+        };
+        let callee = self.rb.expr_path(call_path);
+        let selfv = self.rb.expr_ident("self", sp);
+        let rhsv = self.rb.expr_ident("__rhs", sp);
+        let clone = |this: &mut Self, e: Box<r::Expr>| this.rb.method(e, "clone", sp, ThinVec::new(), sp);
+        let mut trait_args: ThinVec<Box<r::Ty>> = ThinVec::new();
+        let mut fn_params = ThinVec::new();
+        let mut ret: Option<Box<r::Ty>> = None;
+        let mut extra: ThinVec<Box<r::AssocItem>> = ThinVec::new();
+        let output = |this: &mut Self, extra: &mut ThinVec<Box<r::AssocItem>>| {
+            let rt = f.ret.as_ref().map(|t| fix(t)).unwrap_or_else(|| crate::index::named_type("Void"));
+            let ty = this.ty(&rt, TyPos::Other);
+            extra.push(this.rb.assoc(
+                r::AssocItemKind::Type(Box::new(r::TyAlias {
+                    defaultness: r::Defaultness::Implicit,
+                    ident: this.rb.ident("Output", sp),
+                    generics: this.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                    after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: sp },
+                    bounds: ThinVec::new(),
+                    ty: Some(ty.clone()),
+                })),
+                false,
+                sp,
+            ));
+            ty
+        };
+        let body = match kind {
+            OpKind::Prefix => {
+                fn_params.push(self.rb.self_param(r::SelfKind::Value(r::Mutability::Not), sp));
+                ret = Some(output(self, &mut extra));
+                self.rb.call(callee, thin_vec![selfv], sp)
+            }
+            OpKind::Binary | OpKind::Compound => {
+                let rhs = fix(&f.params[1].ty);
+                let rty = self.ty(&rhs, TyPos::Other);
+                trait_args.push(rty.clone());
+                let mutable = kind == OpKind::Compound;
+                if mutable && f.params[0].mode != ParamMode::Inout {
+                    self.err(f.params[0].span, format!("the left operand of `{op}` must be `inout`"));
+                }
+                fn_params.push(self.rb.self_param(if mutable { r::SelfKind::Region(None, r::Mutability::Mut) } else { r::SelfKind::Value(r::Mutability::Not) }, sp));
+                fn_params.push(self.rb.param(self.rb.pat_ident("__rhs", false, sp), rty, sp));
+                if !mutable {
+                    ret = Some(output(self, &mut extra));
+                }
+                self.rb.call(callee, thin_vec![selfv, rhsv], sp)
+            }
+            OpKind::Eq | OpKind::Lt => {
+                let rhs = fix(&f.params[1].ty);
+                let rty = self.ty(&rhs, TyPos::Other);
+                trait_args.push(rty.clone());
+                fn_params.push(self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp));
+                fn_params.push(self.rb.param(self.rb.pat_ident("__rhs", false, sp), self.rb.ty_ref(false, rty, sp), sp));
+                let a = clone(self, selfv);
+                let b = clone(self, rhsv);
+                if kind == OpKind::Eq {
+                    ret = Some(self.rb.ty_name("bool", sp));
+                    self.rb.call(callee, thin_vec![a, b], sp)
+                } else {
+                    // `<` alone gives the order: Less if a < b, Greater if b < a, else Equal
+                    let ord = |this: &mut Self, v: &str| {
+                        let o = this.rb.expr_global(&["std", "cmp", "Ordering", v], sp);
+                        this.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![o], sp)
+                    };
+                    let lt_ab = self.rb.call(callee.clone(), thin_vec![a, b], sp);
+                    let (b2, a2) = (clone(self, self.rb.expr_ident("__rhs", sp)), clone(self, self.rb.expr_ident("self", sp)));
+                    let lt_ba = self.rb.call(callee, thin_vec![b2, a2], sp);
+                    let less = ord(self, "Less");
+                    let greater = ord(self, "Greater");
+                    let equal = ord(self, "Equal");
+                    let inner = self.rb.if_(lt_ba, self.rb.block_of_expr(greater), Some(self.rb.block_expr(self.rb.block_of_expr(equal), None)), sp);
+                    let ordering = self.rb.ty_global_generic(&["std", "cmp", "Ordering"], ThinVec::new(), sp);
+                    ret = Some(self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![ordering], sp));
+                    self.rb.if_(lt_ab, self.rb.block_of_expr(less), Some(self.rb.block_expr(self.rb.block_of_expr(inner), None)), sp)
+                }
+            }
+        };
+        let tf = self.rb.fn_(
+            self.rb.ident(method, sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            fn_params,
+            ret,
+            Some(self.rb.block_of_expr(body)),
+            false,
+            sp,
+        );
+        extra.push(self.rb.assoc(r::AssocItemKind::Fn(tf), false, sp));
+        let mut tpath = self.rb.global_path(trait_path, sp);
+        if !trait_args.is_empty() {
+            let last = tpath.segments.len() - 1;
+            tpath.segments[last] = self.rb.segment(trait_path[trait_path.len() - 1], sp, Some(trait_args));
+        }
+        items.push(self.rb.impl_(impl_generics, Some(tpath), self_ty, extra, sp));
     }
 
     // ───────────────────────────────────────────────── initializers
@@ -686,9 +1073,7 @@ impl<'a> Lcx<'a> {
             let pat = self.rb.pat_ident(&format!("__self_{fname}"), true, lsp);
             stmts.push(self.rb.local(pat, ty, def, None, lsp));
         }
-        for s in &body.stmts {
-            self.stmt_into(s, &mut stmts);
-        }
+        self.stmts_into(&body.stmts, &mut stmts);
         let end = self.init_result(bsp.shrink_to_hi());
         stmts.push(self.rb.tail(end));
         self.fns.pop();
@@ -1095,4 +1480,82 @@ fn sanitize(s: &str) -> String {
 #[allow(dead_code)]
 fn is_builtin_type_name(n: &str) -> bool {
     builtin_type(n).is_some()
+}
+
+/// Is this function name an operator (`+`, `==`, `+=`)?
+pub fn is_operator_name(n: &str) -> bool {
+    n.chars().next().is_some_and(|c| !(c.is_alphanumeric() || c == '_'))
+}
+
+/// What a Swift operator function implements: (std trait path, trait method, kind).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpKind {
+    /// `fn add(self, rhs: R) -> Output`
+    Binary,
+    /// `fn add_assign(&mut self, rhs: R)`
+    Compound,
+    /// `fn neg(self) -> Output`
+    Prefix,
+    /// `PartialEq::eq`
+    Eq,
+    /// `PartialOrd::partial_cmp` from `<`
+    Lt,
+}
+
+pub fn operator_trait(op: &str, prefix: bool) -> Option<(&'static [&'static str], &'static str, OpKind)> {
+    use OpKind::*;
+    Some(match (op, prefix) {
+        ("-", true) => (&["std", "ops", "Neg"], "neg", Prefix),
+        ("!", true) | ("~", true) => (&["std", "ops", "Not"], "not", Prefix),
+        ("+", false) => (&["std", "ops", "Add"], "add", Binary),
+        ("-", false) => (&["std", "ops", "Sub"], "sub", Binary),
+        ("*", false) => (&["std", "ops", "Mul"], "mul", Binary),
+        ("/", false) => (&["std", "ops", "Div"], "div", Binary),
+        ("%", false) => (&["std", "ops", "Rem"], "rem", Binary),
+        ("&", false) => (&["std", "ops", "BitAnd"], "bitand", Binary),
+        ("|", false) => (&["std", "ops", "BitOr"], "bitor", Binary),
+        ("^", false) => (&["std", "ops", "BitXor"], "bitxor", Binary),
+        ("<<", false) => (&["std", "ops", "Shl"], "shl", Binary),
+        (">>", false) => (&["std", "ops", "Shr"], "shr", Binary),
+        ("+=", false) => (&["std", "ops", "AddAssign"], "add_assign", Compound),
+        ("-=", false) => (&["std", "ops", "SubAssign"], "sub_assign", Compound),
+        ("*=", false) => (&["std", "ops", "MulAssign"], "mul_assign", Compound),
+        ("/=", false) => (&["std", "ops", "DivAssign"], "div_assign", Compound),
+        ("%=", false) => (&["std", "ops", "RemAssign"], "rem_assign", Compound),
+        ("&=", false) => (&["std", "ops", "BitAndAssign"], "bitand_assign", Compound),
+        ("|=", false) => (&["std", "ops", "BitOrAssign"], "bitor_assign", Compound),
+        ("^=", false) => (&["std", "ops", "BitXorAssign"], "bitxor_assign", Compound),
+        ("<<=", false) => (&["std", "ops", "ShlAssign"], "shl_assign", Compound),
+        (">>=", false) => (&["std", "ops", "ShrAssign"], "shr_assign", Compound),
+        ("==", false) => (&["std", "cmp", "PartialEq"], "eq", Eq),
+        ("<", false) => (&["std", "cmp", "PartialOrd"], "partial_cmp", Lt),
+        _ => return None,
+    })
+}
+
+/// The Rust name of the static function holding an operator's body: `ts_op_add`.
+pub fn operator_fn_name(op: &str, prefix: bool) -> Option<String> {
+    operator_trait(op, prefix).map(|(_, m, k)| match k {
+        OpKind::Lt => "ts_op_lt".to_string(),
+        _ => format!("ts_op_{m}"),
+    })
+}
+
+/// `t` with `Self` replaced by `with`.
+pub fn replace_self(t: &Type, with: &Type) -> Type {
+    let k = match &t.kind {
+        TypeKind::SelfType => return with.clone(),
+        TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Self" && segs[0].generic_args.is_empty() => return with.clone(),
+        TypeKind::Path(segs) => TypeKind::Path(
+            segs.iter()
+                .map(|s| PathSegment { name: s.name.clone(), generic_args: s.generic_args.iter().map(|a| replace_self(a, with)).collect() })
+                .collect(),
+        ),
+        TypeKind::Array(e) => TypeKind::Array(Box::new(replace_self(e, with))),
+        TypeKind::Optional(e) => TypeKind::Optional(Box::new(replace_self(e, with))),
+        TypeKind::Dictionary(k, v) => TypeKind::Dictionary(Box::new(replace_self(k, with)), Box::new(replace_self(v, with))),
+        TypeKind::Tuple(ts) => TypeKind::Tuple(ts.iter().map(|t| replace_self(t, with)).collect()),
+        other => other.clone(),
+    };
+    Type { kind: k, span: t.span }
 }

@@ -97,7 +97,18 @@ pub fn item(i: &Item) -> String {
             a.default.as_ref().map(|t| format!(" = {}", ty(t))).unwrap_or_default()
         ),
         ItemKind::Stmt(s) => stmt(s),
+        ItemKind::Subscript(s) => format!(
+            "(subscript ({}) -> {}{}{})",
+            list(&s.params, param),
+            ty(&s.ret),
+            s.getter.as_ref().map(|b| format!(" get {}", block(b))).unwrap_or_default(),
+            s.setter.as_ref().map(|a| accessor("set", a)).unwrap_or_default()
+        ),
     }
+}
+
+fn accessor(name: &str, a: &Accessor) -> String {
+    format!(" {name}{} {}", a.param.as_ref().map(|p| format!("({})", p.name)).unwrap_or_default(), block(&a.body))
 }
 
 fn var(v: &VarDecl) -> String {
@@ -108,7 +119,10 @@ fn var(v: &VarDecl) -> String {
         v.ty.as_ref().map(|t| format!(": {}", ty(t))).unwrap_or_default(),
         v.init.as_ref().map(|e| format!(" = {}", expr(e))).unwrap_or_default(),
         v.getter.as_ref().map(|b| format!(" get {}", block(b))).unwrap_or_default()
-    )
+    ) + &[("set", &v.setter), ("willSet", &v.will_set), ("didSet", &v.did_set)]
+        .iter()
+        .filter_map(|(n, a)| a.as_ref().map(|a| accessor(n, a)))
+        .collect::<String>()
 }
 
 fn case(c: &EnumCase) -> String {
@@ -217,9 +231,10 @@ pub fn stmt(s: &Stmt) -> String {
         StmtKind::Guard { conds, else_block } => format!("(guard {} else {})", list(conds, cond), block(else_block)),
         StmtKind::While { label, conds, body } => format!("({}while {} {})", opt_label(label), list(conds, cond), block(body)),
         StmtKind::Repeat { label, body, cond } => format!("({}repeat {} while {})", opt_label(label), block(body), expr(cond)),
-        StmtKind::For { label, pattern, seq, where_clause, body } => format!(
-            "({}for {} in {}{} {})",
+        StmtKind::For { label, is_case, pattern, seq, where_clause, body } => format!(
+            "({}for {}{} in {}{} {})",
             opt_label(label),
+            if *is_case { "case " } else { "" },
             pat(pattern),
             expr(seq),
             where_clause.as_ref().map(|w| format!(" where {}", expr(w))).unwrap_or_default(),
@@ -232,13 +247,14 @@ pub fn stmt(s: &Stmt) -> String {
                 .iter()
                 .map(|c| format!(
                     " (catch{}{} {})",
-                    c.pattern.as_ref().map(|p| format!(" {}", pat(p))).unwrap_or_default(),
+                    if c.patterns.is_empty() { String::new() } else { format!(" {}", list(&c.patterns, pat)) },
                     c.where_clause.as_ref().map(|w| format!(" where {}", expr(w))).unwrap_or_default(),
                     block(&c.body)
                 ))
                 .collect::<String>()
         ),
         StmtKind::Defer(b) => format!("(defer {})", block(b)),
+        StmtKind::Fallthrough => "(fallthrough)".into(),
         StmtKind::Labeled(l, s) => format!("({}: {})", l.name, stmt(s)),
     }
 }
@@ -293,6 +309,7 @@ pub fn binop(op: BinOp) -> &'static str {
 
 pub fn expr(e: &Expr) -> String {
     match &e.kind {
+        ExprKind::OperatorRef(op) => format!("(op {})", binop(*op)),
         ExprKind::Int(s) | ExprKind::Float(s) => s.clone(),
         ExprKind::Str(parts) => format!(
             "\"{}\"",
@@ -435,5 +452,6 @@ pub fn pat(p: &Pattern) -> String {
         PatternKind::OptionalSome(p) => format!("{}?", pat(p)),
         PatternKind::Typed(p, t) => format!("({}: {})", pat(p), ty(t)),
         PatternKind::Is(t) => format!("(is {})", ty(t)),
+        PatternKind::Cast(p, t) => format!("({} as {})", pat(p), ty(t)),
     }
 }

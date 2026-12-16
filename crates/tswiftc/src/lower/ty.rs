@@ -100,8 +100,9 @@ impl<'a> Lcx<'a> {
                 if pos == TyPos::Param || pos == TyPos::Return {
                     self.rb.ty_impl(thin_vec::thin_vec![bound], sp)
                 } else {
+                    // Swift closures are reference types: a stored one is shared, not copied
                     let dynt = self.rb.ty_dyn(thin_vec::thin_vec![bound], sp);
-                    self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
+                    self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp)
                 }
             }
             TypeKind::Some(ps) => {
@@ -209,6 +210,17 @@ impl<'a> Lcx<'a> {
                     }
                 } else if name == "AnyObject" || name == "Any" || name == "Codable" {
                     self.err(p.span, format!("`{name}` has no tswift equivalent"));
+                } else if !segs[0].generic_args.is_empty()
+                    && let Some(primary) = self.ix.protocols.get(name).map(|i| i.primary.clone())
+                {
+                    // `P<Int>` with `protocol P<Element>` → `P<Element = i64>`
+                    if primary.len() != segs[0].generic_args.len() {
+                        self.err(p.span, format!("protocol `{name}` has {} primary associated types, but {} were given", primary.len(), segs[0].generic_args.len()));
+                    }
+                    let eqs: Vec<(String, Box<r::Ty>)> = primary.iter().zip(&segs[0].generic_args).map(|(n, t)| (n.clone(), self.ty(t, TyPos::Other))).collect();
+                    let seg = self.rb.segment_with_constraints(name, self.sp(segs[0].name.span), ThinVec::new(), eqs);
+                    let path = self.rb.path_from_segments(thin_vec::thin_vec![seg], sp);
+                    out.push(self.rb.trait_bound(path, false));
                 } else {
                     let path = self.type_path(segs, sp);
                     out.push(self.rb.trait_bound(path, false));

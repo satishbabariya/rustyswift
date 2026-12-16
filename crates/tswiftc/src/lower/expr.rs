@@ -29,6 +29,7 @@ pub const METHOD_RENAMES: &[(&str, &str)] = &[
     ("keys", "ts_keys"),
     ("values", "ts_values"),
     ("capacity", "ts_capacity"),
+    ("remove", "ts_remove"),
 ];
 
 /// Swift default arguments in the runtime become overloads by arity: (method, argc) → name.
@@ -72,7 +73,14 @@ impl<'a> Lcx<'a> {
         self.expr_with(e, expected)
     }
 
+    /// Lower a value for an `impl Fn` slot (parameter, return value): closures stay unboxed.
+    pub fn expr_unboxed(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        self.unboxed_fn = true;
+        self.expr_with(e, expected)
+    }
+
     fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        let unboxed = std::mem::take(&mut self.unboxed_fn);
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
         let expected = norm.as_ref();
@@ -147,6 +155,7 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Unary(op, inner) => {
                 let i = self.expr_with(inner, expected);
+                let i = if is_place_like(inner) && self.has_user_op(inner, if *op == UnOp::Neg { "-" } else { "!" }) { self.rb.method(i, "clone", sp, ThinVec::new(), sp) } else { i };
                 match op {
                     UnOp::Neg => self.rb.unary(r::UnOp::Neg, i, sp),
                     UnOp::Not | UnOp::BitNot => self.rb.unary(r::UnOp::Not, i, sp),
@@ -168,6 +177,51 @@ impl<'a> Lcx<'a> {
                 let idx = self.index_arg_of(base, args, sp);
                 let v = self.expr_with(rhs, Some(&et));
                 self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp)
+            }
+            ExprKind::Assign(op, l, rhs)
+                if matches!(&l.kind, ExprKind::Subscript(b, a) if self.user_subscript(b, a.len()).is_some()) =>
+            {
+                // `m[i] += v` on a crate subscript: `{ let __i = i; let mut __v = m.get(__i); __v += v; m.set(__i, __v) }`
+                let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
+                let idx = self.index_arg_of(base, args, sp);
+                let (ni, nv) = (self.gensym("i"), self.gensym("v"));
+                let mut st = ThinVec::new();
+                st.push(self.rb.local(self.rb.pat_ident(&ni, false, sp), None, Some(idx), None, sp));
+                let b = self.place(base, false);
+                let br = self.rb.addr_of(false, b, sp);
+                let iv = self.rb.method(self.rb.expr_ident(&ni, sp), "clone", sp, ThinVec::new(), sp);
+                let get = self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, iv], sp);
+                st.push(self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(get), None, sp));
+                let et = self.type_of(l).unwrap_or_else(infer_ty);
+                let v = self.expr_with(rhs, Some(&et));
+                st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+                let bm = self.place(base, true);
+                let bmr = self.rb.addr_of(true, bm, sp);
+                let set = self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bmr, self.rb.expr_ident(&ni, sp), self.rb.expr_ident(&nv, sp)], sp);
+                st.push(self.rb.semi(set));
+                self.rb.block_expr(self.rb.block(st, sp), None)
+            }
+            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() => {
+                // a property with a setter or observers: `base.ts_set_x(v)`;
+                // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
+                let (base, name) = self.setter_target(l).expect("setter");
+                let lt = self.type_of(l).unwrap_or_else(infer_ty);
+                let setter = format!("ts_set_{}", name.name);
+                let nsp = self.sp(name.span);
+                if *op == AssignOp::Assign {
+                    let v = self.expr_with(rhs, Some(&lt));
+                    let b = self.place(&base, true);
+                    return self.rb.method(b, &setter, nsp, thin_vec![v], sp);
+                }
+                let nv = self.gensym("v");
+                let cur = self.expr(l);
+                let cur = self.rb.method(cur, "clone", sp, ThinVec::new(), sp);
+                let mut st = thin_vec![self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(cur), None, sp)];
+                let v = self.expr_with(rhs, Some(&lt));
+                st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+                let b = self.place(&base, true);
+                st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
+                self.rb.block_expr(self.rb.block(st, sp), None)
             }
             ExprKind::Assign(op, l, rhs) => {
                 // the target's type (when known) is the value's expected type: literal typing,
@@ -193,6 +247,7 @@ impl<'a> Lcx<'a> {
                         self.expr_with(rhs, Some(&ctx))
                     }
                 };
+                let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
                 match op {
                     AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
                     op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
@@ -250,6 +305,7 @@ impl<'a> Lcx<'a> {
                 self.rb.tuple(es, sp)
             }
             ExprKind::Paren(inner) => {
+                self.unboxed_fn = unboxed;
                 let i = self.expr_with(inner, expected);
                 self.rb.paren(i, sp)
             }
@@ -267,12 +323,20 @@ impl<'a> Lcx<'a> {
                     (None, Some(TypeKind::Array(t))) => Some(&**t),
                     (et, _) => et,
                 };
+                // an annotated `Set<T>` (or a Dictionary, for `[]`) builds that collection
+                let coll: &[&str] = match expected.map(|t| &t.kind) {
+                    Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" => &["std", "collections", "HashSet"],
+                    Some(TypeKind::Dictionary(..)) if elems.is_empty() => &["std", "collections", "HashMap"],
+                    _ => &["std", "vec", "Vec"],
+                };
                 if elems.is_empty() {
-                    return self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), sp);
+                    let path: Vec<&str> = coll.iter().copied().chain(["new"]).collect();
+                    return self.rb.call_global(&path, ThinVec::new(), sp);
                 }
                 let es: ThinVec<_> = elems.iter().map(|x| self.expr_with(x, et)).collect();
                 let arr = self.rb.array(es, sp);
-                self.rb.call_global(&["std", "vec", "Vec", "from"], thin_vec![arr], sp)
+                let path: Vec<&str> = coll.iter().copied().chain(["from"]).collect();
+                self.rb.call_global(&path, thin_vec![arr], sp)
             }
             ExprKind::Dictionary(pairs) => {
                 let (kt, vt) = match expected.map(|t| &t.kind) {
@@ -295,7 +359,33 @@ impl<'a> Lcx<'a> {
                 let arr = self.rb.array(es, sp);
                 self.rb.call_global(&["std", "collections", "HashMap", "from"], thin_vec![arr], sp)
             }
-            ExprKind::Closure(c) => self.closure(c, expected, sp),
+            ExprKind::OperatorRef(op) => {
+                // `+` as a function value → `|a, b| a + b` (parameter types from the callee)
+                let a = self.rb.expr_ident("__lhs", sp);
+                let b = self.rb.expr_ident("__rhs", sp);
+                let body = match op {
+                    BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed => self.rb.err_expr(sp),
+                    _ => self.rb.binary(bin_op(*op), sp, a, b, sp),
+                };
+                let params = thin_vec![
+                    self.rb.param(self.rb.pat_ident("__lhs", false, sp), self.rb.ty_infer(sp), sp),
+                    self.rb.param(self.rb.pat_ident("__rhs", false, sp), self.rb.ty_infer(sp), sp)
+                ];
+                self.rb.closure(params, None, body, false, sp)
+            }
+            ExprKind::Closure(c) => {
+                // a closure stored in a function-typed variable, field, element or payload is a
+                // `Rc<dyn Fn>`: box it, with its parameter types spelled out
+                let boxed = !unboxed && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }));
+                let v = self.closure(c, expected, boxed, sp);
+                if !boxed {
+                    return v;
+                }
+                let b = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![v], sp);
+                let t = self.ty(expected.expect("function type"), TyPos::Other);
+                let c = self.rb.cast(b, t, sp);
+                self.rb.paren(c, sp)
+            }
             ExprKind::If(i) => self.if_expr(i, true, expected, sp),
             ExprKind::Switch(s) => self.switch(s, true, expected, None, sp),
             ExprKind::Range(lo, hi, closed) => {
@@ -559,6 +649,19 @@ impl<'a> Lcx<'a> {
 
     /// The index of `base[i]`: an Array index is `Int`; a Dictionary key has the key type.
     fn index_arg_of(&mut self, base: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        // a crate type's own `subscript`: its parameter types; several indices form a tuple
+        if let Some(info) = self.user_subscript(base, args.len()) {
+            let mut vs: ThinVec<PExpr> = ThinVec::new();
+            for (a, p) in args.iter().zip(&info.params) {
+                let pl = p.label.as_ref().map(|l| l.name.as_str());
+                if a.label.as_ref().map(|l| l.name.as_str()) != pl {
+                    let want = pl.map_or("no label".to_string(), |l| format!("label `{l}:`"));
+                    self.err(a.span, format!("expected {want} for this subscript index"));
+                }
+                vs.push(self.expr_expect(&a.value, Some(&p.ty)));
+            }
+            return if vs.len() == 1 { vs.pop().expect("one") } else { self.rb.tuple(vs, sp) };
+        }
         if args.len() != 1 || args[0].label.is_some() {
             let s = args.first().map_or(self.tsp(sp), |a| a.span);
             self.err(s, "subscripts take exactly one unlabeled index (or `key, default: value`)");
@@ -566,6 +669,14 @@ impl<'a> Lcx<'a> {
         }
         let kt = self.key_type(base);
         self.expr_with(&args[0].value, kt.as_ref())
+    }
+
+    /// The crate `subscript` that `base[…]` with `argc` indices uses, when `base`'s type is known.
+    pub fn user_subscript(&self, base: &Expr, argc: usize) -> Option<crate::index::SubscriptInfo> {
+        match self.type_of(base).map(|t| self.recv_of(&t)) {
+            Some(Recv::Crate(n)) => self.ix.subscript_on(&n, argc).cloned(),
+            _ => None,
+        }
     }
 
     fn key_type(&self, base: &Expr) -> Option<Type> {
@@ -678,8 +789,23 @@ impl<'a> Lcx<'a> {
                 } else {
                     (None, None)
                 };
+                // a user operator function takes its operands by value; like Swift's, the
+                // operator does not consume named operands, so they are copied
+                let user = is_arith(op) && [l, r_].iter().any(|e| self.has_user_op(e, binop_text(op)));
+                // the operator function's parameter types type literal operands (`v * 3`)
+                let (lc, rc) = match user.then(|| self.user_op_params(l, r_, binop_text(op))).flatten() {
+                    Some((pl, pr)) => (Some(pl), Some(pr)),
+                    None => (lc, rc),
+                };
                 let a = self.expr_with(l, lc.as_ref());
                 let b = self.expr_with(r_, rc.as_ref());
+                let (a, b) = if user {
+                    let a = if is_place_like(l) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
+                    let b = if is_place_like(r_) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
+                    (a, b)
+                } else {
+                    (a, b)
+                };
                 self.rb.binary(bin_op(op), op_sp, a, b, sp)
             }
         }
@@ -859,6 +985,17 @@ impl<'a> Lcx<'a> {
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
                     return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
+                // a function-typed stored property: `(s.op)(x)`
+                if self.is_fn_field(base, &name.name) {
+                    let ptys = match self.type_of(callee).map(|t| t.kind) {
+                        Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
+                        _ => vec![Some(infer_ty()); args.len()],
+                    };
+                    let f = self.place(callee, false);
+                    let f = self.rb.paren(f, self.sp(callee.span));
+                    let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
+                    return self.rb.call(f, a, sp);
+                }
                 // instance method: resolved against the receiver's type when it is known
                 let recv_ty = self.type_of(base);
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
@@ -880,10 +1017,80 @@ impl<'a> Lcx<'a> {
                 let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
+            // `[Int]()`, `[String: Int]()`: empty collections
+            ExprKind::Array(es) if args.is_empty() && es.len() == 1 => self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), sp),
+            ExprKind::Dictionary(ps) if args.is_empty() && ps.len() == 1 => self.rb.call_global(&["std", "collections", "HashMap", "new"], ThinVec::new(), sp),
             _ => {
-                let f = self.expr(callee);
+                // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out)
+                let f = if matches!(callee.kind, ExprKind::Subscript(..)) { self.place(callee, false) } else { self.expr(callee) };
                 let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
                 self.rb.call(f, a, sp)
+            }
+        }
+    }
+
+    /// An assignment target that goes through a setter: `(base, property)`.
+    fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
+        let (base, name) = match &l.kind {
+            ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member(&id.name).is_some() => {
+                (Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }, id.clone())
+            }
+            _ => return None,
+        };
+        if self.observing.as_deref() == Some(name.name.as_str()) && matches!(base.kind, ExprKind::SelfValue) {
+            return None;
+        }
+        if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some()) {
+            return None;
+        }
+        if self.type_ref_of(&base).is_some() {
+            return None;
+        }
+        let ok = match self.type_of(&base).map(|t| self.recv_of(&t)) {
+            Some(Recv::Crate(n)) => self.ix.owners_for(&n).iter().any(|o| self.ix.setters.get(o).is_some_and(|s| s.contains(&name.name))),
+            Some(Recv::Builtin(_)) => false,
+            _ => self.ix.setter_names.contains(&name.name),
+        };
+        ok.then_some((base, name))
+    }
+
+    /// Is `e` of a crate type that declares operator `op` (any operator when `op` is empty)?
+    fn has_user_op(&self, e: &Expr, op: &str) -> bool {
+        match self.type_of(e).map(|t| self.recv_of(&t)) {
+            Some(Recv::Crate(o)) if op.is_empty() => self.ix.owners_for(&o).iter().any(|ow| self.ix.methods_by_base.iter().any(|(b, v)| super::item::is_operator_name(b) && v.iter().any(|(own, _)| own == ow))),
+            Some(Recv::Crate(o)) => !self.ix.methods_on(&o, op).is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Parameter types of the single binary operator function `op` declared by an operand's type.
+    fn user_op_params(&self, l: &Expr, r: &Expr, op: &str) -> Option<(Type, Type)> {
+        let mut found: Vec<(String, Type, Type)> = vec![];
+        for e in [l, r] {
+            if let Some(Recv::Crate(o)) = self.type_of(e).map(|t| self.recv_of(&t)) {
+                for f in self.ix.methods_on(&o, op) {
+                    if let [a, b] = f.param_types.as_slice()
+                        && !found.iter().any(|(m, ..)| *m == f.mangled)
+                    {
+                        found.push((f.mangled.clone(), a.clone(), b.clone()));
+                    }
+                }
+            }
+        }
+        if found.len() == 1 { found.pop().map(|(_, a, b)| (a, b)) } else { None }
+    }
+
+    /// Is `base.name` a stored property of function type (called as `(base.name)(…)`)?
+    fn is_fn_field(&self, base: &Expr, name: &str) -> bool {
+        if self.type_ref_of(base).is_some() || !self.is_field_access(base, name) {
+            return false;
+        }
+        match self.type_of(base) {
+            Some(bt) => matches!(self.member_type(&bt, name).map(|t| t.kind), Some(TypeKind::Function { .. })),
+            None => {
+                !self.ix.methods_by_base.contains_key(name)
+                    && self.ix.structs.values().any(|s| s.fields.iter().any(|(f, t)| f == name && matches!(t.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }))))
             }
         }
     }
@@ -921,10 +1128,25 @@ impl<'a> Lcx<'a> {
                 let mut out = ThinVec::new();
                 for (p, m) in f.params.iter().zip(mapping) {
                     let v = match m {
-                        Some(i) => self.arg_for_param(&args[i], p),
-                        None => {
+                        ArgMap::Arg(i) => self.arg_for_param(&args[i], p),
+                        ArgMap::Default => {
                             let d = p.default.as_ref().expect("default");
-                            self.expr_expect(d, Some(&p.ty))
+                            self.expr_unboxed(d, Some(&p.ty))
+                        }
+                        ArgMap::Variadic(idx) => {
+                            // `sum(1, 2, 3)` → `sum(Vec::from([1, 2, 3]))`
+                            let elem = match &p.ty.kind {
+                                TypeKind::Array(e) if !type_is_generic(e, self) => Some((**e).clone()),
+                                _ => None,
+                            };
+                            let asp = idx.first().map_or(self.sp(p.span), |&i| self.sp(args[i].span.to(args[*idx.last().unwrap()].span)));
+                            if idx.is_empty() {
+                                self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), asp)
+                            } else {
+                                let es: ThinVec<_> = idx.iter().map(|&i| self.expr_expect(&args[i].value, elem.as_ref())).collect();
+                                let arr = self.rb.array(es, asp);
+                                self.rb.call_global(&["std", "vec", "Vec", "from"], thin_vec![arr], asp)
+                            }
                         }
                     };
                     out.push(v);
@@ -998,7 +1220,7 @@ impl<'a> Lcx<'a> {
                 }
             },
             ParamMode::Owned | ParamMode::Consuming if generic => self.index_value(&a.value),
-            ParamMode::Owned | ParamMode::Consuming => self.expr_expect(&a.value, expect),
+            ParamMode::Owned | ParamMode::Consuming => self.expr_unboxed(&a.value, expect),
         }
     }
 
@@ -1009,6 +1231,14 @@ impl<'a> Lcx<'a> {
         // primitive conversions
         if let TypeRef::Builtin(b, _) = t {
             match (b.as_str(), args) {
+                (n, [a]) if is_primitive_numeric(n) && a.label.is_none() && self.is_string_operand(&a.value) => {
+                    // `Int("12")` is failable: `s.parse::<i64>().ok()`
+                    let v = self.expr(&a.value);
+                    let tp = self.type_ref_path(t, csp);
+                    let ty = self.rb.ty_path(tp);
+                    let p = self.method_turbofish(v, "parse", ty, ThinVec::new(), sp);
+                    return self.rb.method(p, "ok", sp, ThinVec::new(), sp);
+                }
                 (n, [a]) if is_primitive_numeric(n) && a.label.is_none() => {
                     // Swift conversions trap when the value doesn't fit (never `as`)
                     let v = self.expr(&a.value);
@@ -1225,7 +1455,22 @@ impl<'a> Lcx<'a> {
                             .with_note("mark the enclosing function `throws`, or wrap the call in `do { … } catch { … }`"),
                     );
                 }
-                self.rb.try_q(e, sp)
+                let pending = self.fns.last().is_some_and(|f| f.defers.iter().any(|s| !s.blocks.is_empty()));
+                if !pending {
+                    return self.rb.try_q(e, sp);
+                }
+                // `?` with deferred blocks pending: run them before propagating the error
+                let v = self.gensym("v");
+                let er = self.gensym("e");
+                let ok_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "result", "Result", "Ok"], sp), thin_vec![*self.rb.pat_ident(&v, false, sp)], sp);
+                let err_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "result", "Result", "Err"], sp), thin_vec![*self.rb.pat_ident(&er, false, sp)], sp);
+                let conv = self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![self.rb.expr_ident(&er, sp)], sp);
+                let errv = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![conv], sp);
+                let pre = self.defer_stmts(|_| true);
+                let r = self.rb.ret(Some(errv), sp);
+                let exit = self.with_defers(pre, r, sp);
+                let arms = thin_vec![self.rb.arm(ok_pat, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(err_pat, None, exit, sp)];
+                self.rb.match_(e, arms, sp)
             }
             Some((label, typed)) => {
                 let v = self.gensym("v");
@@ -1236,6 +1481,9 @@ impl<'a> Lcx<'a> {
                 let err_val = if typed { err_val } else { self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![err_val], sp) };
                 let errv = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![err_val], sp);
                 let brk = self.rb.break_(Some(&label), Some(errv), sp);
+                let j = self.fcx().do_labels.len() - 1;
+                let pre = self.defer_stmts(|s| s.dos > j);
+                let brk = self.with_defers(pre, brk, sp);
                 let arms = thin_vec![self.rb.arm(ok_pat, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(err_pat, None, brk, sp)];
                 self.rb.match_(e, arms, sp)
             }
@@ -1250,7 +1498,7 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── closures
 
-    fn closure(&mut self, c: &Closure, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+    fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
             && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(r.kind, TypeKind::Function { .. }));
@@ -1296,7 +1544,8 @@ impl<'a> Lcx<'a> {
         let body = if c.body.stmts.len() == 1
             && let StmtKind::Expr(e) = &c.body.stmts[0].kind
         {
-            let v = self.expr_expect(e, ret_swift.as_ref().filter(|t| !is_void(Some(t))));
+            let rt = ret_swift.as_ref().filter(|t| !is_void(Some(t)));
+            let v = if c.ret.is_none() { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
             if c.effects.throws.is_some() { self.ok(v) } else { v }
         } else {
             let b = self.fn_body(&c.body, ret_swift.as_ref(), c.effects.throws.is_some());
@@ -1307,7 +1556,7 @@ impl<'a> Lcx<'a> {
         let mut params = ThinVec::new();
         match &c.params {
             Some(ps) => {
-                for p in ps {
+                for (i, p) in ps.iter().enumerate() {
                     let psp = self.sp(p.span);
                     let ty = match &p.ty {
                         Some(t) => {
@@ -1318,19 +1567,28 @@ impl<'a> Lcx<'a> {
                                 _ => t,
                             }
                         }
-                        None => self.rb.ty_infer(psp),
+                        None => match expected_params.get(i).filter(|_| boxed && expected_params.len() == ps.len()) {
+                            Some(t) => self.ty(t, TyPos::Other),
+                            None => self.rb.ty_infer(psp),
+                        },
                     };
                     let pat = match &p.name {
                         Some(n) => self.rb.pat_ident(&n.name, false, self.sp(n.span)),
                         None => self.rb.pat_wild(psp),
                     };
-                    params.push(self.rb.param(pat, ty, psp));
+                    let mut param = self.rb.param(pat, ty, psp);
+                    param.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_variables"], false, psp));
+                    params.push(param);
                 }
             }
             None => {
                 if let Some(max) = dollar {
                     for i in 0..=max {
-                        params.push(self.rb.param(self.rb.pat_ident(&format!("__dollar{i}"), false, sp), self.rb.ty_infer(sp), sp));
+                        let ty = match expected_params.get(i as usize).filter(|_| boxed) {
+                            Some(t) => self.ty(t, TyPos::Other),
+                            None => self.rb.ty_infer(sp),
+                        };
+                        params.push(self.rb.param(self.rb.pat_ident(&format!("__dollar{i}"), false, sp), ty, sp));
                     }
                 }
             }
@@ -1340,7 +1598,14 @@ impl<'a> Lcx<'a> {
             (Some(t), true) => Some(self.result_ty(t, &c.effects, sp)),
             (r, _) => r,
         };
-        self.rb.closure(params, ret, body, escapes || !c.captures.is_empty(), sp)
+        let ret = ret.or_else(|| match expected.map(|t| &t.kind) {
+            Some(TypeKind::Function { ret: r, effects, .. }) if boxed && !is_void(Some(r)) => {
+                let t = self.ty(r, TyPos::Other);
+                Some(if effects.throws.is_some() { self.result_ty(t, effects, sp) } else { t })
+            }
+            _ => None,
+        });
+        self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty(), sp)
     }
 
     // ───────────────────────────────────────────── if / switch
@@ -1374,7 +1639,9 @@ impl<'a> Lcx<'a> {
                     let st = self.type_of(init);
                     let init = self.expr(init);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
-                    self.rb.let_expr(p, init, csp)
+                    let pg = self.take_pat_guard(csp);
+                    let l = self.rb.let_expr(p, init, csp);
+                    and_opt(self, Some(l), pg, csp).expect("let")
                 }
             };
             acc = Some(match acc {
@@ -1429,7 +1696,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// `where` guard with the pattern's bindings rebound as copies: `{ let r = …; cond }`
-    fn guard_expr(&mut self, p: &Pattern, w: &Expr) -> PExpr {
+    pub fn guard_expr(&mut self, p: &Pattern, w: &Expr) -> PExpr {
         let mut stmts: ThinVec<r::Stmt> = self.rebind_stmts(p, false).into_iter().collect();
         let c = self.expr(w);
         if stmts.is_empty() {
@@ -1490,9 +1757,7 @@ impl<'a> Lcx<'a> {
             let v = self.expr_expect(e, expected);
             stmts.push(self.rb.tail(v));
         } else {
-            for s in &b.stmts {
-                self.stmt_into(s, &mut stmts);
-            }
+            self.stmts_into(&b.stmts, &mut stmts);
         }
         self.scope_restore(scope);
         self.rb.block(stmts, sp)
@@ -1512,21 +1777,37 @@ impl<'a> Lcx<'a> {
         let subject = self.expr(&s.subject);
         self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rust_label.clone(), kind: BreakKind::Switch });
         let mut arms = ThinVec::new();
-        for c in &s.cases {
+        for (ci, c) in s.cases.iter().enumerate() {
             let csp = self.sp(c.span);
+            // `fallthrough` as the last statement: this case's body, then the next case's
+            // (whose patterns cannot bind names), repeated while the next one falls through too
+            let mut case_body: Vec<Stmt> = c.body.clone();
+            let mut next = ci + 1;
+            while let Some(Stmt { kind: StmtKind::Fallthrough, span }) = case_body.last().cloned() {
+                case_body.pop();
+                match s.cases.get(next) {
+                    Some(n) => {
+                        if n.items.iter().any(|i| !super::expr::bound_names(&i.pattern).is_empty()) {
+                            self.err(span, "`fallthrough` cannot transfer control to a case that binds names");
+                        }
+                        case_body.extend(n.body.iter().cloned());
+                        next += 1;
+                    }
+                    None => self.err(span, "`fallthrough` cannot transfer control out of the last `switch` case"),
+                }
+            }
+            let c_body = &case_body;
             let body = |this: &mut Self, rebind: &Pattern, scope: std::collections::HashMap<String, Type>| -> PExpr {
                 let mut stmts: ThinVec<r::Stmt> = this.rebind_stmts(rebind, false).into_iter().collect();
-                let only_break = c.body.len() == 1 && matches!(c.body[0].kind, StmtKind::Break(None));
+                let only_break = c_body.len() == 1 && matches!(c_body[0].kind, StmtKind::Break(None));
                 if as_value
-                    && c.body.len() == 1
-                    && let StmtKind::Expr(e) = &c.body[0].kind
+                    && c_body.len() == 1
+                    && let StmtKind::Expr(e) = &c_body[0].kind
                 {
                     let v = this.expr_expect(e, expected);
                     stmts.push(this.rb.tail(v));
                 } else if !only_break {
-                    for st in &c.body {
-                        this.stmt_into(st, &mut stmts);
-                    }
+                    this.stmts_into(c_body, &mut stmts);
                 }
                 this.scope_restore(scope);
                 let b = this.rb.block(stmts, csp);
@@ -1539,18 +1820,23 @@ impl<'a> Lcx<'a> {
                 arms.push(self.rb.arm(self.rb.pat_wild(csp), None, b, csp));
                 continue;
             }
-            let any_where = c.items.iter().any(|i| i.where_clause.is_some());
-            if !any_where || c.items.len() == 1 {
+            // a guard per alternative (`where`, text literal patterns) needs an arm per alternative
+            let any_guard = c.items.iter().any(|i| i.where_clause.is_some() || has_text_literal(&i.pattern));
+            if !any_guard || c.items.len() == 1 {
                 let pats: ThinVec<r::Pat> = c.items.iter().map(|i| *self.pat_refutable(&i.pattern, None, subject_ty)).collect();
                 let pat = if pats.len() == 1 { Box::new(pats.into_iter().next().expect("one")) } else { self.rb.pat(r::PatKind::Or(pats), csp) };
+                let pg = self.take_pat_guard(csp);
                 let guard = c.items[0].where_clause.as_ref().map(|w| self.guard_expr(&c.items[0].pattern, w));
+                let guard = and_opt(self, pg, guard, csp);
                 let b = body(self, &c.items[0].pattern, scope);
                 arms.push(self.rb.arm(pat, guard, b, csp));
             } else {
                 for it in &c.items {
                     let scope = self.scope_save();
                     let pat = self.pat_refutable(&it.pattern, None, subject_ty);
+                    let pg = self.take_pat_guard(csp);
                     let guard = it.where_clause.as_ref().map(|w| self.guard_expr(&it.pattern, w));
+                    let guard = and_opt(self, pg, guard, csp);
                     let b = body(self, &it.pattern, scope);
                     arms.push(self.rb.arm(pat, guard, b, csp));
                 }
@@ -1560,6 +1846,26 @@ impl<'a> Lcx<'a> {
         let m = self.rb.match_(subject, arms, sp);
         let blk = self.rb.block(thin_vec![self.rb.tail(m)], sp);
         self.rb.block_expr(blk, Some(&rust_label))
+    }
+}
+
+/// Does the pattern contain a string literal (lowered with a `ts_matches` guard)?
+pub fn has_text_literal(p: &Pattern) -> bool {
+    match &p.kind {
+        PatternKind::Literal(e) => matches!(e.kind, ExprKind::Str(_)),
+        PatternKind::Range { lo, hi, .. } => [lo, hi].iter().any(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_)))),
+        PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_text_literal(inner),
+        PatternKind::Tuple(ps) => ps.iter().any(has_text_literal),
+        PatternKind::EnumCase { payload: Some(args), .. } => args.iter().any(|a| has_text_literal(&a.pattern)),
+        _ => false,
+    }
+}
+
+/// `a && b` when both are present.
+pub fn and_opt(cx: &Lcx<'_>, a: Option<PExpr>, b: Option<PExpr>, sp: rustc_span::Span) -> Option<PExpr> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(cx.rb.binary(r::BinOpKind::And, sp, a, b, sp)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -1596,9 +1902,19 @@ pub fn bound_names(p: &Pattern) -> Vec<String> {
     out
 }
 
-/// Map call arguments to parameters. Returns for each parameter the argument index, or
-/// `None` when the parameter's default is used.
-pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> {
+/// How a parameter gets its value in a call.
+#[derive(Clone, Debug)]
+pub enum ArgMap {
+    /// the argument at this index
+    Arg(usize),
+    /// the parameter's default value
+    Default,
+    /// a variadic parameter: these arguments, collected into an array
+    Variadic(Vec<usize>),
+}
+
+/// Map call arguments to parameters. Returns, for each parameter, where its value comes from.
+pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
     let mut out = vec![];
     let mut ai = 0;
     for p in params {
@@ -1607,11 +1923,23 @@ pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<Option<usize>>> 
             let al = a.label.as_ref().map(|l| l.name.as_str());
             pl == al || (al.is_none() && matches!(a.value.kind, ExprKind::Closure(_)) && matches!(p.ty.kind, TypeKind::Function { .. }))
         });
-        if fits {
-            out.push(Some(ai));
+        if p.variadic {
+            // the labeled first value, then every following unlabeled one
+            let mut idx = vec![];
+            if fits {
+                idx.push(ai);
+                ai += 1;
+                while args.get(ai).is_some_and(|a| a.label.is_none()) {
+                    idx.push(ai);
+                    ai += 1;
+                }
+            }
+            out.push(ArgMap::Variadic(idx));
+        } else if fits {
+            out.push(ArgMap::Arg(ai));
             ai += 1;
         } else if p.default.is_some() {
-            out.push(None);
+            out.push(ArgMap::Default);
         } else {
             return None;
         }
@@ -1827,5 +2155,32 @@ fn assign_op(op: AssignOp) -> r::AssignOpKind {
         AssignOp::Shl => K::ShlAssign,
         AssignOp::Shr => K::ShrAssign,
         AssignOp::Assign => unreachable!(),
+    }
+}
+
+/// Swift spelling of a binary operator.
+pub fn binop_text(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::NilCoalesce => "??",
+        BinOp::RangeHalfOpen => "..<",
+        BinOp::RangeClosed => "...",
     }
 }
