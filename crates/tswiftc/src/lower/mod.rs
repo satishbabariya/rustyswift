@@ -13,6 +13,7 @@ mod describe;
 mod dispatch;
 mod expr;
 mod globals;
+pub use globals::type_source;
 mod infer;
 mod item;
 mod pat;

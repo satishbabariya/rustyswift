@@ -187,7 +187,9 @@ member, `Swift.min` reaches the global function.
 A library's `public` global variables and constants, and the `public static var`s of its public
 types, are shared with its clients: a client reads and writes the library's own variable, with
 the same run-time checks. The interface lists each global with its type (`public var unitCount:
-Int`). Its initializer stays in the library, which runs it the first time the variable is used.
+Int`). A stored property written without a type (`public static var table =
+defaults()`) gets the type the library inferred, so clients can use it even when its initializer
+calls internal code. The `static var`s of a public type's extensions are shared the same way. Its initializer stays in the library, which runs it the first time the variable is used.
 
 The internal declarations of a library are not visible to a client:
 
