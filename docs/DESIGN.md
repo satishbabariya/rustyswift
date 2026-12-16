@@ -626,3 +626,27 @@ required emission is listed here and in a comment on the issue.
 | `s + t`, `s += t` (String, `t` not a literal) | as above, or `a + &t` / `a += &t` | works |
 | `String(chars)` | `(&&&::tswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
 | `print(p)` for user types | the generated impl above (`lower/describe.rs`) | works |
+
+## `self` as a value; tuple closure parameters (issues #35, #41)
+
+**`self` is a reference.** Inside a non-static, non-`consuming` method `self` is `&self` or
+`&mut self`, so a `self` expression lowers to `(*self)`. Member access, comparisons and calls then
+work as on a value: `self == .red`, `0..<self`, `self.x`. Where Swift copies `self` as a whole
+(a `let`/`var` initialiser, a return value, an argument, an assignment's right side), the
+lowering emits `(*self).clone()`. A value type is `Clone`, so this is the Swift copy.
+`self = …` in a `mutating` method assigns through the reference.
+
+The subject of `switch self`, `if case … = self` and `guard case … = self` is kept as `self`, the
+reference. Rust's match ergonomics then bind the payloads by reference, as they would for any
+other borrowed subject. Matching `(*self)` would move out of the payload.
+
+Closures inherit this rule from the enclosing method, since they capture the same reference.
+
+**Tuple parameters.** Swift lets a closure over a sequence of tuples name the components
+separately: `zip(a, b).map { $1 - $0 }`, `pairs.filter { x, y in … }`, `dict.forEach { (k, v) in … }`.
+The Rust closure receives a single tuple. A closure argument of a standard-library method that
+passes one element at a time (`ELEMENT_CLOSURE_METHODS`: `map`, `filter`, `forEach`, `contains`,
+`first`, `allSatisfy`, …) with two or more parameters therefore lowers to one tuple pattern:
+`|(x, y)| …`, and for `$0`/`$1` it lowers to `|(__dollar0, __dollar1)| …`. Methods whose closure
+really takes two arguments (`sorted(by:)`, `reduce`, `merge(uniquingKeysWith:)`) are not on the
+list, and closures passed to user functions are left alone.

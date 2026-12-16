@@ -71,6 +71,9 @@ pub struct FnCtx {
     pub vars: HashMap<String, Type>,
     /// statement-list scopes, innermost last, with the `defer` blocks registered so far
     pub defers: Vec<DeferScope>,
+    /// inside an instance method with a `&self` / `&mut self` receiver (and closures in it):
+    /// `self` as a value is `(*self)`
+    pub self_ref: bool,
 }
 
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
@@ -114,6 +117,10 @@ pub struct Lcx<'a> {
     /// Closure parameter types bound while `type_of` looks into a closure body (innermost
     /// last); `type_of` takes `&self`, so this is a `RefCell`.
     pub ty_overlay: std::cell::RefCell<Vec<HashMap<String, Type>>>,
+    /// set right before lowering the closure argument of a standard-library method that passes
+    /// one element (`map`, `filter`, …): a closure with several parameters takes the element
+    /// apart as a tuple (`zip(a, b).map { $1 - $0 }`). Consumed by the next closure.
+    pub closure_tuple_param: bool,
     /// crate structs/enums that get a reflecting `SwiftDescription` impl (`describe.rs`)
     pub printable: HashSet<String>,
     /// the expected type of the method call whose arguments are being lowered (types
@@ -141,6 +148,7 @@ impl<'a> Lcx<'a> {
             pat_guards: Vec::new(),
             pat_depth: 0,
             ty_overlay: Default::default(),
+            closure_tuple_param: false,
             printable: HashSet::new(),
             call_expected: None,
             closure_inout_first: false,

@@ -142,6 +142,7 @@ impl<'a> Lcx<'a> {
                 locals,
                 vars,
                 is_static: it.mods.is_static,
+                self_ref: kind != FnKind::Free && !it.mods.is_static && !it.mods.is_consuming,
                 ..Default::default()
             });
             let body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
