@@ -19,6 +19,9 @@ pub fn mangle(base: &str, labels: &[Option<String>]) -> String {
     format!("{base}__{}", parts.join("_"))
 }
 
+/// Builtin types an enum can take raw values of (`enum E: Int`).
+pub const RAW_TYPES: &[&str] = &["Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "String", "Character", "Double", "Float"];
+
 pub fn param_labels(params: &[Param]) -> Vec<Option<String>> {
     params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect()
 }
@@ -292,6 +295,19 @@ impl Index {
                     cases.push((c.name.name.clone(), info));
                 }
                 self.enums.insert(name.clone(), cases);
+                // `enum E: Int` (a raw-value type): the synthesized failable `init(rawValue:)`
+                if let Some(raw) = e.inherits.first()
+                    && let TypeKind::Path(segs) = &raw.kind
+                    && segs.len() == 1
+                    && RAW_TYPES.contains(&segs[0].name.name.as_str())
+                {
+                    let label = Ident { name: "rawValue".into(), span: raw.span };
+                    let p = Param { label: Some(label.clone()), name: Some(label), mode: ParamMode::Owned, ty: raw.clone(), default: None, variadic: false, span: raw.span };
+                    let mut info = Self::func_info("init", &[p], &Effects::default(), Some(&named_type(&name)), true);
+                    info.failable = true;
+                    self.inits.entry(name.clone()).or_default().push(info.clone());
+                    self.methods_by_base.entry("init".into()).or_default().push((name.clone(), info));
+                }
                 for m in &e.members {
                     self.item(m, Some(&name));
                 }

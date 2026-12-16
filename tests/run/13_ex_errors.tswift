@@ -20,7 +20,7 @@ func parseNumber(_ text: borrowing String) throws(ParseError) -> Int {
         throw .empty
     }
     var value = 0
-    for (i, c) in text.chars().enumerated() {
+    for (i, c) in text.enumerated() {
         let digit = try parseDigit(c, at: i)
         guard value < 100_000_000 else { throw ParseError.overflow }
         value = value * 10 + digit

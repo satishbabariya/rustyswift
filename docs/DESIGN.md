@@ -84,7 +84,7 @@ How it works:
 
 Types
 - `Int` → `i64` (Swift's Int is 64-bit on every platform it ships on). `Int8..64`, `UInt` → `u64`, `UInt8..64`
-- `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `char` (moving to `::tswift_rt::Character`, see [Unicode strings](#unicode-strings))
+- `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `::tswift_rt::Character` (an extended grapheme cluster, see [Unicode strings](#unicode-strings))
 - `Void` → `()`, `Never` → `!`
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
 - `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Rc<dyn Fn(A) -> B>` (Swift closures are reference types: copying one shares it, so arrays of closures can be copied and mapped). A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)`.
@@ -114,9 +114,9 @@ Values and expressions
 - `"text"` → `String::from("text")`. `"a \(x) b"` → `format!` (arguments bound to temporaries first).
 - `print(a, b)` → `println!("{} {}", …)`. `print(x, terminator: "")` → `print!`.
 - `nil` → `None`. `x!` → `x.unwrap()`. `a ?? b` → `a.unwrap_or_else(|| b)`. `a ? b : c` → `if`.
-- Implicit promotion to Optional: when the expected type is known to be optional (annotation, parameter, return, field type, or the target of an assignment) and the value is a literal, a constructor call, or has a type the environment knows is not optional, it is wrapped in `Some`.
+- Implicit promotion to Optional: when the expected type is known to be optional (annotation, parameter, return, field type, the target of an assignment, or the other operand of a comparison: `opt == 3`, `c == prev`) and the value is a literal, a constructor call, or has a type the environment knows is not optional, it is wrapped in `Some`.
 - `T(args)` where `T` is a crate struct with no explicit `init` → struct literal `T { f: a, … }` (memberwise).
-  With explicit `init(labels…)` → `T::init__labels(…)`. Primitive `Int(x)`, `Double(x)` and the like → `as` cast. `String(x)` → `ToString::to_string(&x)`.
+  With explicit `init(labels…)` → `T::init__labels(…)`. Primitive `Int(x)`, `Double(x)` and the like → `as` cast. `String(x)` → `(&&&::tswift_rt::StringInit(&x)).ts_string()` (joins a sequence of characters, else describes like `print`); `String(describing: x)` → the `Describe` hook. `Array(seq)`/`Set(seq)` → `::tswift_rt::ts_array(&seq)`/`ts_set(&seq)`. `E(rawValue: v)` for a raw-value enum is a synthesized failable init in the index, so `v` is typed by the raw type.
   An unknown capitalized `T()` → `T::new()`; an unknown `T(x)` → `T::from(x)`; an unknown `T(a: x)` → `T::init__a(x)`.
 - Subscript `a[i]` → `*tswift_rt::Subscript::ts_at(&a, i)`. As an assignment or inout target, it goes through `ts_at_mut(&mut a, i)`. This lets an `Int` (i64) index a `Vec`.
 - Ranges: `a..<b` → `a..b`, `a...b` → `a..=b`.
@@ -360,7 +360,7 @@ The runtime type is:
 - Text with only scalars below U+0300 and no `\r` (all ASCII and Latin-1) takes byte-level fast
   paths. Unit tests verify against the tables that these paths give the same answers.
 
-**Comparison lowering (to do in `lower/expr.rs`).** Rust's `==` on `String` is inherent and
+**Comparison lowering (done, `Lcx::compare` in `lower/expr.rs`).** Rust's `==` on `String` is inherent and
 byte-wise, so the compiler must stop emitting Rust operators for Swift's comparison operators:
 
 ```
@@ -394,31 +394,33 @@ explicitly with `precomposedStringWithCanonicalMapping`. `Character` keys are ca
 `[String: V]` → `HashMap<StringKey, V>` lowering is possible, but it would change the key types
 users see.
 
-**Other lowering follow-ups** (the runtime already supports all of them):
+**Lowering** (all done; tested by `tests/run/29_characters_text_compare.tswift`):
 1. Type `Character` → `::tswift_rt::Character`.
-2. A value flowing into a `Character`-typed slot (annotation, parameter, field, return, enum payload)
-   is wrapped as `::tswift_rt::Character::from(e)`. This accepts `char`, `&str`, `String` and
-   `Character`, and traps unless it is exactly one cluster. For a literal that is one scalar,
-   prefer the const form `::tswift_rt::Character::from_char('x')`. The compiler can also check at
-   compile time that a literal is one cluster with `tswift_rt::unicode::is_single_grapheme`, because
-   `tswift-rt` has no dependencies and can be a normal dependency of `tswiftc`.
+2. A double-quoted literal whose expected type is `Character` (annotation, parameter, field,
+   return, ternary branch, array element, dictionary key, enum payload) → the const
+   `::tswift_rt::Character::from_char('x')` for one scalar, `::tswift_rt::Character::from("e\u{301}")`
+   otherwise (it traps unless the text is one cluster); `""` is a compile error. The non-Swift
+   `'x'` literal is a `Character` too. Other values are not converted: the runtime's String API
+   already returns `Character`s, and comparisons accept `char`, `str` and `String` on either side.
+   `enum E: Character` stores `Character` raw values; `init(rawValue:)` matches them with
+   `ts_matches` guards (a `Character` has no literal patterns).
 3. `for x in e` → `for x in ::tswift_rt::ForIn::new(e).ts_iter()`. A `String`, `&String` or `&str`
-   yields `Character`s, and everything else keeps `IntoIterator`. Today `for c in s` does not
-   compile, and code writes `s.chars()`, which yields scalars.
+   yields `Character`s, and everything else keeps `IntoIterator`. The type environment types the
+   element of a `String` as `Character` and of a `Set<T>` as `T`.
 4. Patterns with a string or char literal, or a range of them (`case "a":`, `case "a"..."z":`), become
    guards: `x if ::tswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. This works on `char`,
    `Character` and `String` subjects (string `switch` included), with canonical equivalence and
-   cluster order. A Rust range pattern on a `char` cannot match a `Character`.
-   **Done** (`lower/pat.rs`, `text_pattern`): a string literal anywhere in a pattern, and a range
-   of string literals against a `String` subject, lower to a binding plus that guard. The binding
-   is `ref __pN` at the top of the pattern (the subject is not moved) and a plain binding when
-   nested (it follows the default binding mode). In a `switch`, a case with several such
-   alternatives becomes one arm per alternative; `if case`/`guard case`/`for case` add the guard
-   after the `let`. A range of one-character literals on a non-`String` subject is still a Rust
-   `char` range pattern; when (1) lands it must take the guard too.
-5. Once (1) lands, `tests/run/13_ex_errors.tswift` must iterate `text.enumerated()` (`Character`s)
-   instead of `text.chars().enumerated()` (`char`s). Otherwise wrap the argument as in (2).
-6. `String(cs)` for `cs: [Character]` → `String::from_iter(cs)` (`FromIterator<Character>`).
+   cluster order (`lower/pat.rs`, `text_pattern`). A string literal anywhere in a pattern, and a
+   range of text literals, lower to a binding plus that guard. The binding is `ref __pN` at the
+   top of the pattern (the subject is not moved) and a plain binding when nested (it follows the
+   default binding mode). In a `switch`, a case with several such alternatives becomes one arm per
+   alternative; `if case`/`guard case`/`for case` add the guard after the `let`. A range of
+   one-scalar literals is `('a'..='z')` inside the guard.
+5. `String(cs)` → the runtime's `StringInit` hook, which joins `[Character]` whether or not the
+   type environment knows the argument's type. To type more such arguments, the environment
+   looks into single-expression closures: `xs.map { … }` / `compactMap` on an Array or String is
+   `[R]` where `R` is the closure body's type with `$0` (or the named parameters) bound to the
+   element type.
 
 **Unicode data.** The runtime is built as one dependency-free rlib, so the tables are vendored:
 - grapheme break properties from `unicode-segmentation` 1.14.0;

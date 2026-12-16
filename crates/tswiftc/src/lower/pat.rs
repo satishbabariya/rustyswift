@@ -104,7 +104,7 @@ impl<'a> Lcx<'a> {
                 if let ExprKind::Nil = e.kind {
                     return self.rb.pat_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
                 }
-                if let ExprKind::Str(_) = e.kind {
+                if let ExprKind::Str(_) | ExprKind::Char(_) = e.kind {
                     let lit = self.literal_for_pattern(e);
                     return self.text_pattern(lit, sp);
                 }
@@ -124,10 +124,20 @@ impl<'a> Lcx<'a> {
                 let range = self.rb.paren(range, sp);
                 self.text_pattern(range, sp)
             }
-            PatternKind::Range { lo, hi, closed } => {
-                // `"a"..."z"`: Swift Character ranges are written with string literals
+            PatternKind::Range { lo, hi, closed }
+                if lo.is_some() && hi.is_some() && [lo, hi].iter().all(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)))) =>
+            {
+                // `"a"..."z"` on a `Character`: a range of one-scalar literals, matched like `~=`
+                // (a `Character` is not a Rust primitive, so it has no range patterns)
                 let lo = lo.as_ref().map(|e| self.char_or_literal(e));
                 let hi = hi.as_ref().map(|e| self.char_or_literal(e));
+                let range = self.rb.range(lo, hi, *closed, sp);
+                let range = self.rb.paren(range, sp);
+                self.text_pattern(range, sp)
+            }
+            PatternKind::Range { lo, hi, closed } => {
+                let lo = lo.as_ref().map(|e| self.literal_for_pattern(e));
+                let hi = hi.as_ref().map(|e| self.literal_for_pattern(e));
                 self.rb.pat_range(lo, hi, *closed, sp)
             }
             PatternKind::EnumCase { ty, case, payload } => self.pat_enum_case(p, ty.as_deref(), case, payload.as_deref(), binding, expected),
@@ -156,7 +166,8 @@ impl<'a> Lcx<'a> {
         // the subject's type is always known to rustc here: numeric literals stay unsuffixed
         let infer = super::tyenv::infer_ty();
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Bool(_) => self.expr_expect(e, Some(&infer)),
+            ExprKind::Char(c) => self.rb.char_lit(*c, self.sp(e.span)),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => self.expr_expect(e, Some(&infer)),
             ExprKind::Str(parts) => {
                 let s: String = parts.iter().map(|p| if let StrPart::Lit(s) = p { s.as_str() } else { "" }).collect();
                 self.rb.str_lit(&s, self.sp(e.span))

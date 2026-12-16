@@ -217,6 +217,9 @@ impl<'a> Lcx<'a> {
 
     /// Known type of a local, parameter, or implicit-`self` member.
     pub fn var_type(&self, name: &str) -> Option<Type> {
+        if let Some(t) = self.ty_overlay.borrow().iter().rev().find_map(|m| m.get(name).cloned()) {
+            return Some(t);
+        }
         let f = self.fns.last()?;
         if let Some(t) = f.vars.get(name) {
             return Some(t.clone());
@@ -290,10 +293,15 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(i) => self.elem_type(i),
             ExprKind::Ownership(_, i) => self.elem_type(i),
             ExprKind::Member(b, n) if n.name == "indices" && self.type_of(b).is_some() => Some(named_type("Int")),
-            _ => match self.norm_ty(&self.type_of(seq)?).kind {
-                TypeKind::Array(e) => Some(*e),
-                _ => None,
-            },
+            _ => {
+                let t = self.norm_ty(&self.type_of(seq)?);
+                match t.kind {
+                    TypeKind::Array(e) => Some(*e),
+                    _ if self.is_type_named(&t, "String") => Some(named_type("Character")),
+                    TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(segs[0].generic_args[0].clone()),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -326,7 +334,7 @@ impl<'a> Lcx<'a> {
                 }
                 named_type(&self.self_type_name()?)
             }
-            ExprKind::Dollar(n, _) => self.fns.last()?.vars.get(&format!("__dollar{n}"))?.clone(),
+            ExprKind::Dollar(n, _) => self.var_type(&format!("__dollar{n}"))?,
             ExprKind::Paren(i) | ExprKind::Await(i) | ExprKind::Ownership(OwnershipOp::Consume | OwnershipOp::Copy, i) => return self.type_of(i),
             ExprKind::Unary(UnOp::Not, _) => named_type("Bool"),
             ExprKind::Unary(_, i) => return self.type_of(i),
@@ -518,6 +526,49 @@ impl<'a> Lcx<'a> {
         Some(self.norm_ty(&t))
     }
 
+    /// The type of a single-expression closure's result, given its parameter types.
+    pub fn closure_result_type(&self, c: &Closure, params: &[Type]) -> Option<Type> {
+        if let Some(r) = &c.ret {
+            return Some(self.norm_ty(r));
+        }
+        let [stmt] = c.body.stmts.as_slice() else { return None };
+        let e = match &stmt.kind {
+            StmtKind::Expr(e) | StmtKind::Return(Some(e)) => e,
+            _ => return None,
+        };
+        let mut m = HashMap::new();
+        match &c.params {
+            Some(ps) => {
+                if ps.len() != params.len() {
+                    return None;
+                }
+                for (p, t) in ps.iter().zip(params) {
+                    if let Some(n) = &p.name {
+                        m.insert(n.name.clone(), p.ty.as_ref().map_or_else(|| t.clone(), |t| self.norm_ty(t)));
+                    }
+                }
+            }
+            None => {
+                for (i, t) in params.iter().enumerate() {
+                    m.insert(format!("__dollar{i}"), t.clone());
+                }
+            }
+        }
+        self.ty_overlay.borrow_mut().push(m);
+        let t = self.type_of(e);
+        self.ty_overlay.borrow_mut().pop();
+        t
+    }
+
+    /// Element type of a builtin sequence (`[T]` → `T`, `String` → `Character`).
+    fn seq_elem(&self, t: &Type) -> Option<Type> {
+        match &t.kind {
+            TypeKind::Array(e) => Some((**e).clone()),
+            _ if self.is_type_named(t, "String") => Some(named_type("Character")),
+            _ => None,
+        }
+    }
+
     /// Return type of `recv.name(args)` for a receiver of type `owner`.
     pub fn method_ret(&self, owner: &Type, name: &str, args: &[Arg]) -> Option<Type> {
         let o = self.norm_ty(owner);
@@ -529,13 +580,28 @@ impl<'a> Lcx<'a> {
             return self.ret_of(&f, Some(&o));
         }
         let first = args.first().map(|a| &a.value);
+        // `xs.map { … }` / `compactMap`: the closure's result type, when it is known
+        if let (Some(el), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (self.seq_elem(&o), args)
+            && matches!(name, "map" | "compactMap")
+        {
+            let r = self.closure_result_type(c, &[el])?;
+            let r = match (name, self.norm_ty(&r).kind) {
+                ("compactMap", TypeKind::Optional(i)) => *i,
+                ("compactMap", _) => return None,
+                _ => r,
+            };
+            return Some(mk(TypeKind::Array(Box::new(r))));
+        }
         let t = match (&o.kind, name) {
             (_, "contains" | "hasPrefix" | "hasSuffix" | "isEmpty") => named_type("Bool"),
             (TypeKind::Array(_), "firstIndex" | "lastIndex") => mk(TypeKind::Optional(Box::new(named_type("Int")))),
             (TypeKind::Array(e), "min" | "max" | "popLast" | "randomElement") if args.is_empty() => mk(TypeKind::Optional(e.clone())),
             (TypeKind::Array(e), "removeLast" | "removeFirst") if args.is_empty() => (**e).clone(),
             (TypeKind::Array(e), "remove") => (**e).clone(),
-            (TypeKind::Array(_), "sorted" | "filter" | "shuffled" | "dropFirst" | "dropLast" | "prefix" | "suffix") => o.clone(),
+            (TypeKind::Array(_), "sorted" | "filter" | "shuffled" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "reversed") => o.clone(),
+            // the runtime's `reversed()`/`filter` on a String return a String
+            (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased") if self.is_type_named(&o, "String") => named_type("String"),
+            (TypeKind::Path(_), "sorted") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("Character")))),
             (TypeKind::Array(_), "joined") => named_type("String"),
             (TypeKind::Array(e), "reduce") => match first {
                 Some(x) if !is_literalish(x) => self.type_of(x)?,
@@ -647,6 +713,13 @@ impl<'a> Lcx<'a> {
             };
         }
         let ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.clone(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY };
+        if self.ix.enums.contains_key(&n)
+            && let Some(f) = self.method_on(&n, "init", args).filter(|f| f.failable)
+        {
+            // `E(rawValue: v)`
+            let _ = f;
+            return Some(mk(TypeKind::Optional(Box::new(ty))));
+        }
         if self.ix.structs.contains_key(&n) {
             if let Some(f) = self.method_on(&n, "init", args).filter(|f| f.is_static && self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.mangled == f.mangled))) {
                 return Some(if f.failable { mk(TypeKind::Optional(Box::new(ty))) } else { ty });
