@@ -11,6 +11,7 @@ mod class;
 mod describe;
 mod expr;
 mod globals;
+mod infer;
 mod item;
 mod pat;
 mod stmt;

@@ -784,7 +784,8 @@ impl<'a> Lcx<'a> {
             // `[Int]()`, `[String: Int]()`, `[Int](seq)`
             ExprKind::Array(_) | ExprKind::Dictionary(_) => {
                 let t = super::expr::type_of_type_expr(callee)?;
-                (args.len() <= 1 && args.iter().all(|a| a.label.is_none())).then(|| self.norm_ty(&t))
+                let repeating = matches!(args, [a, c] if a.label.as_ref().is_some_and(|l| l.name == "repeating") && c.label.as_ref().is_some_and(|l| l.name == "count"));
+                (repeating || args.len() <= 1 && args.iter().all(|a| a.label.is_none())).then(|| self.norm_ty(&t))
             }
             ExprKind::Ident(id, gargs) => {
                 if gargs.is_empty()
@@ -879,6 +880,12 @@ impl<'a> Lcx<'a> {
                 "Array" if args.is_empty() && gargs.len() == 1 => Some(mk(TypeKind::Array(Box::new(gargs[0].clone())))),
                 "Dictionary" if args.is_empty() && gargs.len() == 2 => Some(mk(TypeKind::Dictionary(Box::new(gargs[0].clone()), Box::new(gargs[1].clone())))),
                 "Set" if args.is_empty() && gargs.len() == 1 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
+                // `[Int](repeating: 0, count: n)`, `[Int](xs)`: the element type is written
+                "Array" if gargs.len() == 1 => Some(mk(TypeKind::Array(Box::new(gargs[0].clone())))),
+                "Array" if matches!(args, [a, c] if a.label.as_ref().is_some_and(|l| l.name == "repeating") && c.label.as_ref().is_some_and(|l| l.name == "count")) => {
+                    Some(mk(TypeKind::Array(Box::new(self.type_of(&args[0].value)?))))
+                }
+                "Dictionary" if gargs.len() == 2 => Some(mk(TypeKind::Dictionary(Box::new(gargs[0].clone()), Box::new(gargs[1].clone())))),
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
                 // `UnicodeScalar(v)` is failable unless `v` is a `UInt8`
                 "UnicodeScalar" => match args {

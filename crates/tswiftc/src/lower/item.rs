@@ -473,7 +473,7 @@ impl<'a> Lcx<'a> {
                                 None => match v.init.as_ref().and_then(literal_type) {
                                     Some(t) => self.rb.ty_name(t, fsp),
                                     None => {
-                                        self.err(m.span, format!("stored property `{fname}` needs a type annotation"));
+                                        self.err_with_note(m.span, format!("cannot infer the type of stored property `{fname}` from its initializer"), format!("add a type annotation: `var {fname}: <Type> = …`"));
                                         self.rb.ty_infer(fsp)
                                     }
                                 },
