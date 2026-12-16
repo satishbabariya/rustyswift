@@ -643,6 +643,14 @@ impl<'a> Lcx<'a> {
                 let i = self.place(inner, mutable);
                 self.rb.paren(i, sp)
             }
+            // `d[k]!` as a place: the dictionary's `ts_at`/`ts_at_mut`, which trap on a missing key
+            ExprKind::ForceUnwrap(inner)
+                if let ExprKind::Subscript(b, args) = &inner.kind
+                    && args.len() == 1
+                    && self.key_type(b).is_some() =>
+            {
+                self.place(inner, mutable)
+            }
             _ => self.expr(e),
         }
     }
@@ -999,8 +1007,15 @@ impl<'a> Lcx<'a> {
                 // instance method: resolved against the receiver's type when it is known
                 let recv_ty = self.type_of(base);
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
-                let r = self.index_value(base);
                 let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty));
+                // a mutating call through a subscript (`a[i].append(x)`, `d[k, default: []].append(x)`)
+                // mutates the element in place, not a copy read by `ts_get`
+                let mutating = match (&info, &recv) {
+                    (Some(f), _) => f.mutating,
+                    (None, Recv::Crate(_)) => false,
+                    (None, _) => MUTATING_BUILTINS.contains(&name.name.as_str()),
+                };
+                let r = if mutating && through_subscript(base) { self.place(base, true) } else { self.index_value(base) };
                 let throws = match (&info, &recv) {
                     (Some(f), _) => f.throws,
                     (None, Recv::Unknown) => self.ix.throws(&mname, true),
@@ -1846,6 +1861,22 @@ impl<'a> Lcx<'a> {
         let m = self.rb.match_(subject, arms, sp);
         let blk = self.rb.block(thin_vec![self.rb.tail(m)], sp);
         self.rb.block_expr(blk, Some(&rust_label))
+    }
+}
+
+/// Swift's mutating methods of the standard collections (and `Bool`/numbers).
+const MUTATING_BUILTINS: &[&str] = &[
+    "append", "insert", "remove", "removeAll", "removeFirst", "removeLast", "popLast", "popFirst", "sort", "reverse",
+    "shuffle", "swapAt", "formUnion", "formIntersection", "formSymmetricDifference", "subtract", "removeValue",
+    "updateValue", "merge", "reserveCapacity", "toggle", "negate", "removeSubrange", "replaceSubrange",
+];
+
+/// Is `e` a place reached through a subscript (`a[i]`, `a[i].field`, `(a[i])`)?
+pub fn through_subscript(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Subscript(..) => true,
+        ExprKind::Member(b, _) | ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) => through_subscript(b),
+        _ => false,
     }
 }
 

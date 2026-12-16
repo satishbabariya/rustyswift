@@ -47,7 +47,7 @@
 061_closure_capture                  #40                    Fn/FnMut choice
 062_generic_constraints              #28,#22,#27,#43        Optional promotion; collection API; [T]() init; implicit self in std extensions
 064_string_indices                   #38,#30                one-sided ranges; String/Character API
-065_dictionary_grouping              #18,#26,#22            mutating call on subscript lost; trailing closure label; collection API
+065_dictionary_grouping              #26,#22                trailing closure label; collection API
 066_print_formatting                 #27,#30                [T]() init; String/Character API
 067_custom_description               #17,#35                Debug-format description; self is a reference
 068_queue_bfs                        #34,#54                two-phase borrows; associated types

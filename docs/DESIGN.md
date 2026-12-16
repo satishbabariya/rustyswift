@@ -240,6 +240,13 @@ requires `x[row: 1]`). Reads are `ts_get` (the value is returned, not borrowed),
 and `x[i] op= v` is `{ let mut __v = x.ts_get(i); __v op= v; x.ts_set(i, __v) }`. Calling a
 mutating method through a user subscript is not supported (the getter returns a copy).
 
+**Mutating calls through a subscript** (`a[i].append(x)`, `d[k, default: []].append(x)`,
+`d[k]!.sort()`, `a[i].field.mutate()`): the receiver is lowered as a mutable place
+(`(*::tswift_rt::Subscript::ts_at_mut(&mut a, i))`, `ts_at_default`, and for `d[k]!` the
+dictionary's trapping `ts_at_mut`) instead of a `ts_get` copy, when the method is mutating: a
+crate `mutating func`, or one of the standard library's mutating methods (`append`, `insert`,
+`remove…`, `sort`, `reverse`, `formUnion`, `merge`, `toggle`, …).
+
 **Computed setters and observers** become a `&mut self` method `ts_set_<prop>(newValue)`. For
 `set(name) { … }` the body is the setter's; for `willSet`/`didSet` on a stored property it is
 `{ willSet…; let oldValue = self.p.clone() (only if didSet uses it); self.p = newValue; didSet… }`.

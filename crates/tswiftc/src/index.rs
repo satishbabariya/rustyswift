@@ -40,6 +40,8 @@ pub struct FuncInfo {
     pub failable: bool,
     /// the function's own generic parameter names
     pub generics: Vec<String>,
+    /// `mutating func`
+    pub mutating: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -165,6 +167,7 @@ impl Index {
             defaults: f_params.iter().map(|p| p.default.is_some()).collect(),
             failable: false,
             generics: vec![],
+            mutating: false,
         }
     }
 
@@ -198,6 +201,7 @@ impl Index {
         match &item.kind {
             ItemKind::Func(f) => {
                 let mut info = Self::func_info(&f.name.name, &f.params, &f.effects, f.ret.as_ref(), item.mods.is_static);
+                info.mutating = item.mods.is_mutating;
                 info.generics = f.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 let name = info.mangled.clone();
                 match owner {
