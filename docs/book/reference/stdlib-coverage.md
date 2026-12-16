@@ -7,7 +7,7 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**465 of 466 probes pass.**
+**483 of 483 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -29,10 +29,11 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Range | 17 | 17 |
 | stride | 4 | 4 |
 | Sequence | 51 | 51 |
-| Collection | 9 | 10 |
-| BidirectionalCollection | 4 | 4 |
+| Collection | 23 | 23 |
+| BidirectionalCollection | 6 | 6 |
+| RandomAccessCollection | 1 | 1 |
 | RangeReplaceableCollection | 4 | 4 |
-| MutableCollection | 5 | 5 |
+| MutableCollection | 6 | 6 |
 | Synthesized conformances | 14 | 14 |
 | Global functions | 8 | 8 |
 
@@ -557,10 +558,23 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `distance(from:to:)` | yes |
 | `firstIndex(of:) on strings` | yes |
 | `randomElement() on a range` | yes |
-| `generic function over Collection` | no: does not compile |
+| `generic function over Collection` | yes |
 | `generic function over Sequence` | yes |
 | `index(_:offsetBy:limitedBy:)` | yes |
 | `formIndex(after:)` | yes |
+| `generic function over String` | yes |
+| `generic function over a range` | yes |
+| `generic function over Set and Dictionary` | yes |
+| `Index walked by index(after:)` | yes |
+| `algorithms on a generic Collection` | yes |
+| `Array(_:) of a generic Collection` | yes |
+| `user type conforming to Collection` | yes |
+| `user collection passed to a generic function` | yes |
+| `user collection searched and sorted` | yes |
+| `conformance declared in an extension` | yes |
+| `constrained extension where Element: Equatable` | yes |
+| `constrained extension used by a user collection` | yes |
+| `extension Collection where Element == Int` | yes |
 
 ## BidirectionalCollection
 
@@ -570,6 +584,14 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `lastIndex(of:)` | yes |
 | `reversed() of a string array` | yes |
 | `suffix(_:), dropLast()` | yes |
+| `generic last and index(before:)` | yes |
+| `user type conforming` | yes |
+
+## RandomAccessCollection
+
+| member | status |
+|---|---|
+| `generic constraint` | yes |
 
 ## RangeReplaceableCollection
 
@@ -589,6 +611,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `sort() of strings in place` | yes |
 | `mutate through indices` | yes |
 | `partition(by:) on an empty array` | yes |
+| `user type with a settable subscript` | yes |
 
 ## Synthesized conformances
 

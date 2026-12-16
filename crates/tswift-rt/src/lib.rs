@@ -89,6 +89,7 @@ mod util;
 pub mod array;
 pub mod character;
 pub mod class;
+pub mod collection;
 pub mod compare;
 pub mod concat;
 pub mod describe;
@@ -142,6 +143,9 @@ pub use convert::{ConvertFrom, ts_bool_init, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
+pub use collection::{
+    BidirectionalCollection, Collection, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array,
+};
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;

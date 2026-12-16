@@ -71,7 +71,13 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "Copyable" => &[&["{{root}}", "std", "marker", "Copy"]],
         "Sendable" => &[&["{{root}}", "std", "marker", "Send"]],
         // a generic constraint `S: Sequence`, with `S.Element` its element type (#120)
-        "Sequence" | "Collection" => &[&["{{root}}", "tswift_rt", "Sequence"]],
+        "Sequence" => &[&["{{root}}", "tswift_rt", "Sequence"]],
+        // the collection protocols, each with its `Index` (#330)
+        "Collection" => &[&["{{root}}", "tswift_rt", "Collection"]],
+        "BidirectionalCollection" => &[&["{{root}}", "tswift_rt", "BidirectionalCollection"]],
+        "RandomAccessCollection" => &[&["{{root}}", "tswift_rt", "RandomAccessCollection"]],
+        "MutableCollection" => &[&["{{root}}", "tswift_rt", "MutableCollection"]],
+        "RangeReplaceableCollection" => &[&["{{root}}", "tswift_rt", "RangeReplaceableCollection"]],
         "RandomNumberGenerator" => &[&["{{root}}", "tswift_rt", "RandomNumberGenerator"]],
         _ => return None,
     })
@@ -430,7 +436,8 @@ impl<'a> Lcx<'a> {
             }
             match (p.as_str(), x) {
                 ("AsyncSequence" | "AsyncIteratorProtocol", "Element") if !self.ix.types.contains(p) => Some(self.rb.global_path(&["tswift_rt", p], sp)),
-                ("Sequence" | "Collection", "Element") => Some(self.rb.global_path(&["tswift_rt", "Sequence"], sp)),
+                ("Sequence", "Element") => Some(self.rb.global_path(&["tswift_rt", "Sequence"], sp)),
+                (p, "Element" | "Index") if super::is_collection_protocol(p) => Some(self.rb.global_path(&["tswift_rt", "Collection"], sp)),
                 _ => None,
             }
         })?;
