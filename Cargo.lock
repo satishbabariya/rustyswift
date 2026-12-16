@@ -7,6 +7,13 @@ name = "tswift"
 version = "0.1.0"
 
 [[package]]
+name = "tswift-fuzz"
+version = "0.1.0"
+dependencies = [
+ "tswift-syntax",
+]
+
+[[package]]
 name = "tswift-rt"
 version = "0.1.0"
 

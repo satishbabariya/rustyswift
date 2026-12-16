@@ -1,0 +1,43 @@
+# libFuzzer targets for the tswift lexer and parser (coverage-guided; complements the
+# grammar-aware `crates/tswift-fuzz`).
+#
+#   cargo install cargo-fuzz
+#   mkdir -p corpus/parse && cp $(find ../tests ../examples -name '*.tswift') corpus/parse/
+#   cargo fuzz run parse -O -j1 corpus/parse -- -dict=tswift.dict -max_len=65536 -timeout=10 \
+#       -fork=1 -ignore_crashes=1 -ignore_timeouts=1 -max_total_time=600
+#   cargo fuzz tmin parse artifacts/parse/crash-...      # minimize a crash
+#
+# Crashes land in artifacts/<target>/. Known issues: ../tests/robustness/known.txt.
+[package]
+name = "tswift-syntax-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tswift-syntax = { path = "../crates/tswift-syntax" }
+
+# Its own workspace: libFuzzer instrumentation must not leak into the main build.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lex"
+path = "fuzz_targets/lex.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
