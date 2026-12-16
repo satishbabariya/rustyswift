@@ -1,0 +1,8 @@
+root/usr/bin 2
+2 1
+true true
+drop root
+drop usr
+drop bin
+drop etc
+done

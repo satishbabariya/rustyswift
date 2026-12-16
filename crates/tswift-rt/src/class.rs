@@ -1,0 +1,760 @@
+//! Classes: Swift reference types on `Rc` (see `docs/design/classes.md`).
+//!
+//! A Swift `class C` lowers to a storage struct `C` plus the handle type
+//! `::std::rc::Rc<C>`, which is the Swift type `C`:
+//!
+//! ```text
+//! class Counter {                      pub struct Counter {
+//!     let name: String                     __tswift_self: ::tswift_rt::SelfRef<Counter>,
+//!     var value = 0                        name: String,
+//! }                                        value: ::tswift_rt::Field<i64>,
+//!                                      }
+//!                                      impl ::tswift_rt::Class for Counter {
+//!                                          const NAME: &'static str = "main.Counter";
+//!                                      }
+//! ```
+//!
+//! * A `var` stored property is a [`Field`]: a cell with **per-property dynamic
+//!   exclusivity**, as Swift enforces for class properties. Each access is short
+//!   (`get`/`set`), or lasts exactly as long as Swift's formal access
+//!   (`read`/`modify`). No borrow is ever held across a method body, so calls back
+//!   into the same object work. Overlapping accesses trap with Swift's message,
+//!   naming the class and the property.
+//! * A `let` stored property is a plain field. It is immutable after `init`.
+//! * [`SelfRef`] is a weak pointer to the object itself. Methods take `&self`
+//!   (the storage), and `self` used as a value becomes `self.__tswift_self.get()`.
+//! * `weak var` → `Field<WeakRef<C>>`, `unowned let` → [`Unowned<C>`].
+//! * Identity: [`ts_identical`] (`===`) and [`ObjectIdentifier`].
+//! * Printing: [`Class::NAME`] (`module.Class`) or the class's own
+//!   `description`, through [`crate::SwiftDescription`] on `Rc<T>`.
+
+use std::any::Any;
+use std::cell::{Ref, RefCell, RefMut};
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+
+use crate::describe::SwiftDescription;
+
+// ───────────────────────────────────────────────────────────── class metadata
+
+/// Implemented by the storage struct of every tswift class (generated).
+pub trait Class: 'static {
+    /// The Swift-qualified class name, `module.Class`: what `print(obj)` shows by default.
+    const NAME: &'static str;
+
+    /// What `print(obj)` and `"\(obj)"` show. Generated as an override when the class
+    /// conforms to `CustomStringConvertible` (`self.description()`), or when it is
+    /// generic (`module.Box<Swift.Int>`, see [`swift_type_name`]).
+    fn ts_description(&self) -> String {
+        Self::NAME.to_string()
+    }
+}
+
+/// The dyn-compatible view of a class object: every [`Class`] implements it.
+///
+/// `AnyObject` used as a type is `Rc<dyn ClassObject>`. A class-constrained protocol
+/// (`protocol P: AnyObject`) lowers to `trait P: ::tswift_rt::ClassObject`, so `Rc<dyn P>`
+/// can be printed, compared by identity and downcast.
+pub trait ClassObject: Any {
+    /// [`Class::NAME`] of the dynamic class.
+    fn ts_class_name(&self) -> &'static str;
+    /// [`Class::ts_description`] of the dynamic class.
+    fn ts_object_description(&self) -> String;
+    /// Upcast for downcasting (`as?`, `is`); see [`ts_downcast`].
+    fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any>;
+}
+
+impl<T: Class> ClassObject for T {
+    fn ts_class_name(&self) -> &'static str {
+        T::NAME
+    }
+    fn ts_object_description(&self) -> String {
+        self.ts_description()
+    }
+    fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+}
+
+/// A class reference is itself a class object, so a blanket impl of a class-constrained
+/// protocol for `Rc<T>` (which makes `T: P` generics accept class references) satisfies the
+/// `ClassObject` supertrait. Everything forwards to the object.
+impl<T: ?Sized + ClassObject> ClassObject for Rc<T> {
+    fn ts_class_name(&self) -> &'static str {
+        (**self).ts_class_name()
+    }
+    fn ts_object_description(&self) -> String {
+        (**self).ts_object_description()
+    }
+    fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any> {
+        Rc::clone(&*self).ts_as_any()
+    }
+}
+
+/// Allocates a class object: the lowering of the point in an `init` where every stored
+/// property has been set (the end of Swift's phase 1).
+///
+/// ```text
+/// ::tswift_rt::alloc(|__this| Counter { __tswift_self: __this, name: __self_name,
+///                                       value: ::tswift_rt::Field::new(__self_value) })
+/// ```
+///
+/// The storage cannot see its own `Rc` until `alloc` returns, which matches Swift: `self`
+/// cannot escape before phase 2.
+pub fn alloc<T>(build: impl FnOnce(SelfRef<T>) -> T) -> Rc<T> {
+    Rc::new_cyclic(|w| build(SelfRef(w.clone())))
+}
+
+/// Allocates a `Sendable` class object (`Arc`); see `docs/design/classes.md` ("Sendable").
+/// A Sendable class has only `let` properties, so it needs no [`Field`] and no [`SelfRef`].
+pub fn alloc_sendable<T>(value: T) -> Arc<T> {
+    Arc::new(value)
+}
+
+// ───────────────────────────────────────────────────────────── Field
+
+/// The kind of a formal access, for exclusivity diagnostics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Access {
+    Read,
+    Modification,
+}
+
+impl Access {
+    fn article(self) -> &'static str {
+        match self {
+            Access::Read => "a read",
+            Access::Modification => "a modification",
+        }
+    }
+}
+
+/// A `var` stored property of a class: a cell with Swift's dynamic exclusivity
+/// enforcement, one per property.
+///
+/// Every accessor takes the property's name, `"Class.property"`, for the trap message.
+/// All accessors are `#[track_caller]`, so a trap points at the `.tswift` access.
+///
+/// | Swift | Rust |
+/// |---|---|
+/// | `obj.p` (a read) | `obj.p.get("C.p")` |
+/// | `obj.p = v` | `obj.p.set("C.p", v)` |
+/// | `obj.p += v`, `obj.p.append(v)`, `f(&obj.p)` | `{ let __v = v; obj.p.modify("C.p", \|__p\| *__p += __v) }` |
+/// | `obj.p.count` (runtime/std projection, no user code) | `obj.p.read("C.p", \|__p\| __p.ts_count())` |
+pub struct Field<T> {
+    cell: RefCell<T>,
+}
+
+impl<T> Field<T> {
+    /// A property initialized to `value` (in `alloc`).
+    pub const fn new(value: T) -> Self {
+        Field { cell: RefCell::new(value) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn conflict(&self, at: &'static str, current: Access) -> ! {
+        // A failed shared borrow means a modification is in progress. A failed exclusive
+        // borrow means a read or a modification is: tell them apart with a shared probe.
+        let previous = match current {
+            Access::Read => Access::Modification,
+            Access::Modification => {
+                if self.cell.try_borrow().is_ok() {
+                    Access::Read
+                } else {
+                    Access::Modification
+                }
+            }
+        };
+        panic!(
+            "Simultaneous accesses to {at}, but modification requires exclusive access. \
+             Previous access ({}), current access ({}). Fatal access conflict detected.",
+            previous.article(),
+            current.article()
+        )
+    }
+
+    #[track_caller]
+    fn shared(&self, at: &'static str) -> Ref<'_, T> {
+        match self.cell.try_borrow() {
+            Ok(r) => r,
+            Err(_) => self.conflict(at, Access::Read),
+        }
+    }
+
+    #[track_caller]
+    fn exclusive(&self, at: &'static str) -> RefMut<'_, T> {
+        match self.cell.try_borrow_mut() {
+            Ok(r) => r,
+            Err(_) => self.conflict(at, Access::Modification),
+        }
+    }
+
+    /// An instantaneous read: a copy of the value (Swift copies out of a property).
+    #[track_caller]
+    #[inline]
+    pub fn get(&self, at: &'static str) -> T
+    where
+        T: Clone,
+    {
+        self.shared(at).clone()
+    }
+
+    /// An instantaneous assignment. The old value is dropped *after* the access ends,
+    /// so a `deinit` it triggers may access this property again.
+    #[track_caller]
+    #[inline]
+    pub fn set(&self, at: &'static str, value: T) {
+        drop(self.replace(at, value));
+    }
+
+    /// Assigns and returns the old value.
+    #[track_caller]
+    #[inline]
+    pub fn replace(&self, at: &'static str, value: T) -> T {
+        let mut slot = self.exclusive(at);
+        std::mem::replace(&mut *slot, value)
+    }
+
+    /// Takes the value, leaving `Default::default()` (`nil` for an optional property).
+    #[track_caller]
+    #[inline]
+    pub fn take(&self, at: &'static str) -> T
+    where
+        T: Default,
+    {
+        self.replace(at, T::default())
+    }
+
+    /// A read access that lasts for `f`: a projection without a copy
+    /// (`obj.items.count` → `obj.items.read("C.items", |__p| __p.ts_count())`).
+    /// Use it only when `f` runs no user code; otherwise copy with [`Field::get`].
+    #[track_caller]
+    #[inline]
+    pub fn read<R>(&self, at: &'static str, f: impl FnOnce(&T) -> R) -> R {
+        f(&self.shared(at))
+    }
+
+    /// A modify access that lasts for `f`: compound assignment, a `mutating` method on the
+    /// property's value, or passing the property `inout`. Arguments must be evaluated
+    /// before the access begins (bind them to locals first), as in Swift.
+    #[track_caller]
+    #[inline]
+    pub fn modify<R>(&self, at: &'static str, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut self.exclusive(at))
+    }
+
+    /// Unchecked access when the object is uniquely borrowed (`deinit` bodies may use it).
+    pub fn get_mut(&mut self) -> &mut T {
+        self.cell.get_mut()
+    }
+
+    /// Consumes the property.
+    pub fn into_inner(self) -> T {
+        self.cell.into_inner()
+    }
+}
+
+impl<T: ?Sized> Field<WeakRef<T>> {
+    /// Reads a `weak var`: the object, or `nil` once it is gone.
+    #[track_caller]
+    #[inline]
+    pub fn load(&self, at: &'static str) -> Option<Rc<T>> {
+        self.shared(at).get()
+    }
+}
+
+impl<T: Default> Default for Field<T> {
+    fn default() -> Self {
+        Field::new(T::default())
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Field<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.cell.try_borrow() {
+            Ok(v) => v.fmt(f),
+            Err(_) => f.write_str("<being modified>"),
+        }
+    }
+}
+
+/// For `@derive(PartialEq)` on a class's storage (e.g. a user `==` written as a derive).
+impl<T: PartialEq> PartialEq for Field<T> {
+    #[track_caller]
+    fn eq(&self, other: &Self) -> bool {
+        *self.shared("<property>") == *other.shared("<property>")
+    }
+}
+impl<T: Eq> Eq for Field<T> {}
+impl<T: PartialOrd> PartialOrd for Field<T> {
+    #[track_caller]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        self.shared("<property>").partial_cmp(&*other.shared("<property>"))
+    }
+}
+impl<T: Hash> Hash for Field<T> {
+    #[track_caller]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.shared("<property>").hash(state)
+    }
+}
+
+// ───────────────────────────────────────────────────────────── self, weak, unowned
+
+/// The object's pointer to itself, stored as the first field of every class
+/// (`__tswift_self`). It is weak, so it never keeps the object alive.
+pub struct SelfRef<T: ?Sized>(Weak<T>);
+
+impl<T: ?Sized + ClassObject> SelfRef<T> {
+    /// `self` used as a value inside a method or `init` phase 2: a new strong reference.
+    ///
+    /// Traps inside `deinit`, where Swift would crash too: the object is being destroyed
+    /// and `self` must not escape.
+    #[track_caller]
+    #[inline]
+    pub fn get(&self) -> Rc<T> {
+        match self.0.upgrade() {
+            Some(rc) => rc,
+            None => panic!(
+                "Fatal error: `self` escaped from `deinit` (object {:p} is being deallocated)",
+                self.0.as_ptr() as *const ()
+            ),
+        }
+    }
+
+    /// `[weak self]`: a weak reference to this object.
+    #[inline]
+    pub fn weak(&self) -> WeakRef<T> {
+        WeakRef(Some(self.0.clone()))
+    }
+
+    /// `[unowned self]`: an unowned reference to this object.
+    #[inline]
+    pub fn unowned(&self) -> Unowned<T> {
+        Unowned(self.0.clone())
+    }
+
+    /// `ObjectIdentifier(self)` without a retain.
+    #[inline]
+    pub fn id(&self) -> ObjectIdentifier {
+        ObjectIdentifier(self.0.as_ptr() as *const () as usize)
+    }
+}
+
+impl<T: ?Sized> fmt::Debug for SelfRef<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("self")
+    }
+}
+/// The self pointer does not take part in derived comparisons.
+impl<T: ?Sized> PartialEq for SelfRef<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl<T: ?Sized> Eq for SelfRef<T> {}
+impl<T: ?Sized> Hash for SelfRef<T> {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
+/// A `weak` reference: Swift `weak var x: C?`. Reading it gives `nil` once the object
+/// is gone. `WeakRef<dyn P>` holds any object of a class-constrained protocol `P`.
+///
+/// Construction from a strong reference is by value, so an `Rc<C>` coerces to
+/// `Rc<dyn P>` at the call site: `WeakRef::new(obj)` where a `WeakRef<dyn P>` is expected.
+pub struct WeakRef<T: ?Sized>(Option<Weak<T>>);
+
+impl<T: ?Sized> WeakRef<T> {
+    /// `weak var x: C? = obj`.
+    #[inline]
+    pub fn new(strong: Rc<T>) -> Self {
+        WeakRef(Some(Rc::downgrade(&strong)))
+    }
+
+    /// `weak var x: C? = nil`.
+    #[inline]
+    pub const fn nil() -> Self {
+        WeakRef(None)
+    }
+
+    /// `weak var x: C? = optionalObj`.
+    #[inline]
+    pub fn from_optional(strong: Option<Rc<T>>) -> Self {
+        WeakRef(strong.map(|s| Rc::downgrade(&s)))
+    }
+
+    /// Reads the reference: `Some` while the object is alive.
+    #[inline]
+    pub fn get(&self) -> Option<Rc<T>> {
+        self.0.as_ref().and_then(Weak::upgrade)
+    }
+}
+
+impl<T: ?Sized> Clone for WeakRef<T> {
+    fn clone(&self) -> Self {
+        WeakRef(self.0.clone())
+    }
+}
+impl<T: ?Sized> Default for WeakRef<T> {
+    fn default() -> Self {
+        WeakRef(None)
+    }
+}
+impl<T: ?Sized> From<Rc<T>> for WeakRef<T> {
+    fn from(strong: Rc<T>) -> Self {
+        WeakRef::new(strong)
+    }
+}
+impl<T: ?Sized> From<&Rc<T>> for WeakRef<T> {
+    fn from(strong: &Rc<T>) -> Self {
+        WeakRef(Some(Rc::downgrade(strong)))
+    }
+}
+impl<T: ?Sized> From<Option<Rc<T>>> for WeakRef<T> {
+    fn from(strong: Option<Rc<T>>) -> Self {
+        WeakRef::from_optional(strong)
+    }
+}
+impl<T: ?Sized> fmt::Debug for WeakRef<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.get() {
+            Some(_) => f.write_str("(weak)"),
+            None => f.write_str("nil"),
+        }
+    }
+}
+impl<T: ?Sized + ClassObject> SwiftDescription for WeakRef<T> {
+    fn description(&self) -> String {
+        self.get().description()
+    }
+}
+
+/// Anything that can be stored into a `weak` slot: a class reference, an optional one,
+/// or another weak reference. See [`ts_strong`].
+pub trait StrongRef {
+    /// The class (or `dyn` protocol) the reference points to.
+    type Object: ?Sized;
+    /// A new strong reference, or `None` for `nil` (or a dead weak reference).
+    fn ts_strong(&self) -> Option<Rc<Self::Object>>;
+}
+impl<T: ?Sized> StrongRef for Rc<T> {
+    type Object = T;
+    fn ts_strong(&self) -> Option<Rc<T>> {
+        Some(Rc::clone(self))
+    }
+}
+impl<T: ?Sized> StrongRef for Option<Rc<T>> {
+    type Object = T;
+    fn ts_strong(&self) -> Option<Rc<T>> {
+        self.clone()
+    }
+}
+impl<T: ?Sized> StrongRef for WeakRef<T> {
+    type Object = T;
+    fn ts_strong(&self) -> Option<Rc<T>> {
+        self.get()
+    }
+}
+
+/// The value side of a store into a `weak` slot, without moving the source (a weak store
+/// never needs ownership):
+///
+/// ```text
+/// weak var parent: Node?               obj.parent = p
+///   → obj.parent.set("Node.parent", ::tswift_rt::WeakRef::from_optional(::tswift_rt::ts_strong(&p)))
+/// weak var delegate: (any P)?          obj.delegate = d
+///   → obj.delegate.set("C.delegate", ::tswift_rt::WeakRef::from_optional(
+///         ::tswift_rt::ts_strong(&d).map(|__o| -> ::std::rc::Rc<dyn P> { __o })))
+/// ```
+pub fn ts_strong<R: StrongRef + ?Sized>(r: &R) -> Option<Rc<R::Object>> {
+    r.ts_strong()
+}
+
+/// An `unowned` reference: Swift `unowned let owner: C`. It does not keep the object
+/// alive, and reading it after the object is gone traps, as in Swift.
+pub struct Unowned<T: ?Sized>(Weak<T>);
+
+impl<T: ?Sized> Unowned<T> {
+    /// `unowned let x: C = obj` (takes the strong reference by value, like [`WeakRef::new`]).
+    #[inline]
+    pub fn new(strong: Rc<T>) -> Self {
+        Unowned(Rc::downgrade(&strong))
+    }
+
+    /// Reads the reference: the object, or a trap if it was deallocated.
+    #[track_caller]
+    #[inline]
+    pub fn get(&self) -> Rc<T> {
+        match self.0.upgrade() {
+            Some(rc) => rc,
+            None => panic!(
+                "Fatal error: Attempted to read an unowned reference but object {:p} was already deallocated",
+                self.0.as_ptr() as *const ()
+            ),
+        }
+    }
+}
+
+impl<T: ?Sized> Clone for Unowned<T> {
+    fn clone(&self) -> Self {
+        Unowned(self.0.clone())
+    }
+}
+impl<T: ?Sized> From<Rc<T>> for Unowned<T> {
+    fn from(strong: Rc<T>) -> Self {
+        Unowned::new(strong)
+    }
+}
+impl<T: ?Sized> From<&Rc<T>> for Unowned<T> {
+    fn from(strong: &Rc<T>) -> Self {
+        Unowned(Rc::downgrade(strong))
+    }
+}
+impl<T: ?Sized> fmt::Debug for Unowned<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(unowned)")
+    }
+}
+impl<T: ?Sized + ClassObject> SwiftDescription for Unowned<T> {
+    #[track_caller]
+    fn description(&self) -> String {
+        self.get().description()
+    }
+}
+
+// ───────────────────────────────────────────────────────────── identity
+
+/// Swift `ObjectIdentifier`: the identity of a class object (its address). It does not
+/// keep the object alive. `Hashable` and `Comparable`, so it works as a dictionary key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ObjectIdentifier(usize);
+
+impl ObjectIdentifier {
+    /// `ObjectIdentifier(x)` → `::tswift_rt::ObjectIdentifier::new(&x)`.
+    #[track_caller]
+    pub fn new<R: ObjectRef + ?Sized>(object: &R) -> ObjectIdentifier {
+        object.ts_object_id().expect("Fatal error: ObjectIdentifier of nil")
+    }
+}
+
+impl SwiftDescription for ObjectIdentifier {
+    fn description(&self) -> String {
+        format!("ObjectIdentifier(0x{:016x})", self.0)
+    }
+}
+
+/// Anything `===` accepts: a class reference, an optional one (`nil` has no identity),
+/// a [`SelfRef`], or a reference to any of those.
+pub trait ObjectRef {
+    /// The object's identity, or `None` for `nil`.
+    fn ts_object_id(&self) -> Option<ObjectIdentifier>;
+}
+
+fn addr<T: ?Sized>(p: *const T) -> ObjectIdentifier {
+    ObjectIdentifier(p as *const () as usize)
+}
+
+impl<T: ?Sized> ObjectRef for Rc<T> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        Some(addr(Rc::as_ptr(self)))
+    }
+}
+impl<T: ?Sized> ObjectRef for Arc<T> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        Some(addr(Arc::as_ptr(self)))
+    }
+}
+impl<T: ?Sized> ObjectRef for SelfRef<T> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        Some(addr(self.0.as_ptr()))
+    }
+}
+impl<T: ?Sized> ObjectRef for WeakRef<T> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        self.get().map(|rc| addr(Rc::as_ptr(&rc)))
+    }
+}
+impl<T: ?Sized> ObjectRef for Unowned<T> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        Some(addr(self.0.as_ptr()))
+    }
+}
+impl<R: ObjectRef> ObjectRef for Option<R> {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        self.as_ref().and_then(R::ts_object_id)
+    }
+}
+impl<R: ObjectRef + ?Sized> ObjectRef for &R {
+    fn ts_object_id(&self) -> Option<ObjectIdentifier> {
+        (**self).ts_object_id()
+    }
+}
+
+/// Swift `a === b` → `::tswift_rt::ts_identical(&a, &b)`; `a !== b` → `!ts_identical(&a, &b)`.
+/// Two `nil`s are identical, as in Swift.
+pub fn ts_identical<A: ObjectRef + ?Sized, B: ObjectRef + ?Sized>(a: &A, b: &B) -> bool {
+    a.ts_object_id() == b.ts_object_id()
+}
+
+/// Swift's `AnyObject` as a generic constraint (`T: AnyObject` → `T: ::tswift_rt::AnyObject`):
+/// a strong class reference. It also names the matching weak reference, so generic code can
+/// hold `weak var x: T?` (`Field<<T as ::tswift_rt::AnyObject>::Weak>`).
+pub trait AnyObject: ObjectRef + Clone + 'static {
+    /// The weak counterpart of this reference (`nil` by default).
+    type Weak: Clone + Default;
+    /// `ObjectIdentifier(x)`.
+    fn ts_id(&self) -> ObjectIdentifier {
+        self.ts_object_id().expect("a class reference is never nil")
+    }
+    /// A store into a generic `weak` slot.
+    fn ts_downgrade(&self) -> Self::Weak;
+    /// A read of a generic `weak` slot.
+    fn ts_upgrade(weak: &Self::Weak) -> Option<Self>;
+}
+impl<T: ?Sized + ClassObject> AnyObject for Rc<T> {
+    type Weak = WeakRef<T>;
+    fn ts_downgrade(&self) -> WeakRef<T> {
+        WeakRef::from(self)
+    }
+    fn ts_upgrade(weak: &WeakRef<T>) -> Option<Self> {
+        weak.get()
+    }
+}
+impl<T: ?Sized + ClassObject + Send + Sync> AnyObject for Arc<T> {
+    type Weak = Option<std::sync::Weak<T>>;
+    fn ts_downgrade(&self) -> Self::Weak {
+        Some(Arc::downgrade(self))
+    }
+    fn ts_upgrade(weak: &Self::Weak) -> Option<Self> {
+        weak.as_ref().and_then(std::sync::Weak::upgrade)
+    }
+}
+
+/// `x as? C` / `x is C` on an `AnyObject` or a class-constrained existential
+/// (`Rc<dyn ClassObject>`, `Rc<dyn P>`): `::tswift_rt::ts_downcast::<C, _>(&x)`.
+pub fn ts_downcast<T: Class, U: ?Sized + ClassObject>(object: &Rc<U>) -> Option<Rc<T>> {
+    Rc::clone(object).ts_as_any().downcast::<T>().ok()
+}
+
+// ───────────────────────────────────────────────────────────── printing
+
+impl<T: ?Sized + ClassObject> SwiftDescription for Rc<T> {
+    fn description(&self) -> String {
+        (**self).ts_object_description()
+    }
+}
+impl<T: ?Sized + ClassObject> SwiftDescription for Arc<T> {
+    fn description(&self) -> String {
+        (**self).ts_object_description()
+    }
+}
+
+/// The Swift spelling of a type, for the default description of a generic class
+/// (`main.Box<Swift.Int>`): `swift_type_name::<Vec<i64>>()` is `"Swift.Array<Swift.Int>"`.
+/// A crate type `module::T` is `module.T`, and a class reference `Rc<module::C>` is `module.C`.
+pub fn swift_type_name<T: ?Sized>() -> String {
+    let rust = std::any::type_name::<T>();
+    let mut p = TypeNameParser { s: rust.as_bytes(), i: 0 };
+    let out = p.ty();
+    if p.i == rust.len() { out } else { rust.to_string() }
+}
+
+struct TypeNameParser<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl TypeNameParser<'_> {
+    fn eat(&mut self, c: u8) -> bool {
+        if self.s.get(self.i) == Some(&c) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.s.get(self.i) == Some(&b' ') {
+            self.i += 1;
+        }
+    }
+
+    fn args(&mut self) -> Vec<String> {
+        let mut args = vec![];
+        if self.eat(b'<') {
+            loop {
+                self.skip_ws();
+                args.push(self.ty());
+                self.skip_ws();
+                if !self.eat(b',') {
+                    break;
+                }
+            }
+            self.eat(b'>');
+        }
+        args
+    }
+
+    fn ty(&mut self) -> String {
+        if self.eat(b'(') {
+            let mut items = vec![];
+            loop {
+                self.skip_ws();
+                if self.eat(b')') {
+                    break;
+                }
+                items.push(self.ty());
+                self.skip_ws();
+                self.eat(b',');
+            }
+            return if items.is_empty() { "()".into() } else { format!("({})", items.join(", ")) };
+        }
+        if self.eat(b'&') {
+            self.skip_ws();
+            return self.ty();
+        }
+        let start = self.i;
+        while self.i < self.s.len() && !matches!(self.s[self.i], b'<' | b'>' | b',' | b')' | b' ') {
+            self.i += 1;
+        }
+        let path = std::str::from_utf8(&self.s[start..self.i]).unwrap_or("?").to_string();
+        let args = self.args();
+        let segs: Vec<&str> = path.split("::").collect();
+        let last = *segs.last().unwrap_or(&"?");
+        let generic = |name: &str, args: &[String]| format!("Swift.{name}<{}>", args.join(", "));
+        match (last, args.len()) {
+            ("i64", 0) => "Swift.Int".into(),
+            ("i32", 0) => "Swift.Int32".into(),
+            ("i16", 0) => "Swift.Int16".into(),
+            ("i8", 0) => "Swift.Int8".into(),
+            ("u64", 0) => "Swift.UInt".into(),
+            ("u32", 0) => "Swift.UInt32".into(),
+            ("u16", 0) => "Swift.UInt16".into(),
+            ("u8", 0) => "Swift.UInt8".into(),
+            ("f64", 0) => "Swift.Double".into(),
+            ("f32", 0) => "Swift.Float".into(),
+            ("bool", 0) => "Swift.Bool".into(),
+            ("String", 0) | ("str", 0) => "Swift.String".into(),
+            ("char", 0) | ("Character", 0) => "Swift.Character".into(),
+            ("Vec", _) => generic("Array", &args),
+            ("Option", _) => generic("Optional", &args),
+            ("HashMap", _) => generic("Dictionary", &args[..args.len().min(2)]),
+            ("HashSet", _) => generic("Set", &args[..args.len().min(1)]),
+            ("Rc" | "Arc" | "Box", 1) => args.into_iter().next().unwrap_or_default(),
+            _ => {
+                let module = if segs.len() > 1 { segs[0] } else { "main" };
+                if args.is_empty() {
+                    format!("{module}.{last}")
+                } else {
+                    format!("{module}.{last}<{}>", args.join(", "))
+                }
+            }
+        }
+    }
+}

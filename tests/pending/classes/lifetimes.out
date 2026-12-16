@@ -1,0 +1,10 @@
+Temp is being initialized
+Temp is being deinitialized
+after temporary
+John is being initialized
+John lives in 4A
+after strongCycle: John and 4A leaked
+Jane holds card #1234567890123456
+Jane is being deinitialized
+Card #1234567890123456 is being deinitialized
+done
