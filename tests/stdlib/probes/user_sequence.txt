@@ -1,0 +1,318 @@
+# A program's own Sequence and IteratorProtocol types (#359): for-in, the Sequence algorithms,
+# Array(_:), generic functions, extension Sequence members, AnyIterator and AnySequence.
+
+=== Sequence | your own: for-in over a Sequence with its own iterator
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+for x in Countdown(start: 3) {
+    print(x)
+}
+---
+3
+2
+1
+
+=== Sequence | your own: map, filter, reduce
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+let c = Countdown(start: 4)
+print(c.map { $0 * 10 }, c.filter { $0 % 2 == 0 }, c.reduce(0, +))
+---
+[40, 30, 20, 10] [4, 2] 10
+
+=== Sequence | your own: contains, first(where:), allSatisfy, min, max, sorted
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+let c = Countdown(start: 5)
+print(c.contains(3), c.first(where: { $0 < 3 })!, c.allSatisfy { $0 > 0 }, c.min()!, c.max()!, c.sorted())
+---
+true 2 true 1 5 [1, 2, 3, 4, 5]
+
+=== Sequence | your own: Array(_:), Set(_:), enumerated
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+let c = Countdown(start: 3)
+print(Array(c), Set(c).count, c.enumerated().map { "\($0.offset):\($0.element)" })
+---
+[3, 2, 1] 3 ["0:3", "1:2", "2:1"]
+
+=== Sequence | your own: zip and lazy
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+print(Array(zip(Countdown(start: 3), ["a", "b", "c"])).map { "\($0)\($1)" })
+print(Array(Countdown(start: 6).lazy.filter { $0 % 2 == 1 }.map { $0 * $0 }))
+---
+["3a", "2b", "1c"]
+[25, 9, 1]
+
+=== Sequence | your own: a type that is its own iterator
+struct Fibonacci: Sequence, IteratorProtocol {
+    var a = 0, b = 1
+    mutating func next() -> Int? {
+        defer { (a, b) = (b, a + b) }
+        return a
+    }
+}
+print(Array(Fibonacci().prefix(8)))
+print(Fibonacci().first(where: { $0 > 50 })!)
+---
+[0, 1, 1, 2, 3, 5, 8, 13]
+55
+
+=== Sequence | your own: makeIterator() and next() by hand
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+var it = Countdown(start: 2).makeIterator()
+while let x = it.next() {
+    print(x)
+}
+---
+2
+1
+
+=== Sequence | your own: a nested Iterator type
+struct Countdown: Sequence {
+    let start: Int
+    struct Iterator: IteratorProtocol {
+        var n: Int
+        mutating func next() -> Int? {
+            guard n > 0 else { return nil }
+            defer { n -= 1 }
+            return n
+        }
+    }
+    func makeIterator() -> Iterator { Iterator(n: start) }
+}
+print(Array(Countdown(start: 3)))
+---
+[3, 2, 1]
+
+=== Sequence | your own: a generic sequence
+struct Stack<T>: Sequence {
+    var items: [T] = []
+    mutating func push(_ x: T) { items.append(x) }
+    func makeIterator() -> IndexingIterator<[T]> { items.reversed().makeIterator() }
+}
+var s = Stack<String>()
+s.push("a")
+s.push("b")
+print(Array(s), s.map { $0 + "!" })
+---
+["b", "a"] ["b!", "a!"]
+
+=== Sequence | your own: an AnyIterator as the iterator
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> AnyIterator<Int> {
+        var n = start
+        return AnyIterator {
+            if n == 0 { return nil }
+            n -= 1
+            return n + 1
+        }
+    }
+}
+print(Array(Countdown(start: 3)), Countdown(start: 4).reduce(0, +))
+---
+[3, 2, 1] 10
+
+=== Sequence | your own: typealias Element, algorithms through implicit self
+struct Evens: Sequence {
+    typealias Element = Int
+    let limit: Int
+    func makeIterator() -> AnyIterator<Element> {
+        var i = 0
+        let limit = self.limit
+        return AnyIterator {
+            i += 2
+            return i <= limit ? i : nil
+        }
+    }
+}
+extension Evens {
+    func doubled() -> [Element] { map { $0 * 2 } }
+}
+let e = Evens(limit: 6)
+print(e.doubled(), e.first(where: { $0 > 2 }) ?? 0)
+---
+[4, 8, 12] 4
+
+=== Sequence | your own: IndexingIterator from an Array
+struct Words: Sequence {
+    let text: String
+    func makeIterator() -> IndexingIterator<[String]> {
+        text.split(separator: " ").map { String($0) }.makeIterator()
+    }
+}
+let w = Words(text: "the quick brown fox")
+print(w.map { $0.count }, w.sorted(), w.joined(separator: "-"))
+---
+[3, 5, 5, 3] ["brown", "fox", "quick", "the"] the-quick-brown-fox
+
+=== Sequence | your own: passed to a generic function over Sequence
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+func total<S: Sequence>(_ s: S) -> Int where S.Element == Int {
+    var t = 0
+    for x in s { t += x }
+    return t
+}
+print(total(Countdown(start: 4)))
+---
+10
+
+=== Sequence | your own: extension Sequence members
+struct CountdownIterator: IteratorProtocol {
+    var n: Int
+    mutating func next() -> Int? {
+        if n == 0 { return nil }
+        defer { n -= 1 }
+        return n
+    }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> CountdownIterator { CountdownIterator(n: start) }
+}
+extension Sequence {
+    func countAll() -> Int {
+        var n = 0
+        for _ in self { n += 1 }
+        return n
+    }
+}
+extension Sequence where Element == Int {
+    func sum() -> Int { reduce(0, +) }
+}
+let c = Countdown(start: 4)
+print(c.countAll(), c.sum())
+---
+4 10
+
+=== Sequence | your own: a class that is a sequence
+final class Bag: Sequence {
+    var items: [String] = []
+    func add(_ s: String) { items.append(s) }
+    func makeIterator() -> IndexingIterator<[String]> { items.makeIterator() }
+}
+let b = Bag()
+b.add("x")
+b.add("y")
+print(Array(b), b.map { $0.uppercased() }, b.contains("y"))
+for s in b {
+    print(s)
+}
+---
+["x", "y"] ["X", "Y"] true
+x
+y
+
+=== AnyIterator | from a closure
+var n = 0
+let squares = AnyIterator<Int> {
+    n += 1
+    return n <= 4 ? n * n : nil
+}
+print(Array(squares))
+---
+[1, 4, 9, 16]
+
+=== AnyIterator | wrapping an iterator, next() on a let
+let it = AnyIterator([10, 20, 30].makeIterator())
+print(it.next()!, it.next()!)
+---
+10 20
+
+=== AnySequence | wrapping a sequence
+let s = AnySequence([3, 1, 2])
+print(Array(s), s.sorted(), s.map { $0 * 2 })
+for x in s {
+    print(x)
+}
+---
+[3, 1, 2] [1, 2, 3] [6, 2, 4]
+3
+1
+2
+
+=== AnySequence | from an iterator factory
+let evens = AnySequence { () -> AnyIterator<Int> in
+    var i = 0
+    return AnyIterator {
+        i += 2
+        return i <= 6 ? i : nil
+    }
+}
+print(Array(evens), evens.reduce(0, +))
+---
+[2, 4, 6] 12

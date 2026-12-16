@@ -1256,6 +1256,49 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
 - The type environment knows the standard collections' `Element`/`Index` (`assoc_of`), so a
   generic call's `C.Element` result or parameter is typed (`middle("abc")` is a `Character?`).
 
+**Your own sequences (#359).** A program's own type declaring `Sequence` or `IteratorProtocol`
+(directly, or in an extension) gets std and runtime impls forwarding to its members
+(`stream.rs`, `sequence_conformance_impls`):
+
+- `IteratorProtocol` with `mutating func next() -> E?`: `impl Iterator` (`Item = E`), calling the
+  inherent `next`.
+- `Sequence` with `func makeIterator() -> It`: `impl IntoIterator` by value (`IntoIter = It`) and
+  for `&Self` (`for x in borrow s`, and what the algorithms read). A `consuming` or `mutating`
+  `makeIterator()` is called on a copy for `&Self`. A type that declares both protocols is its own
+  iterator; it is an `IntoIterator` already, and `&Self` iterates a copy.
+- `ToSwiftArray` (`Array(s)`, `Set(s)`, and `extension Sequence` members); `SwiftSequence`, the
+  array algorithms on `ts_elems()` (`map`, `filter`, `reduce`, `contains`, `first(where:)`,
+  `sorted()`, `min()`, `enumerated()`, `prefix`, …), plus the marker `UserSequence`, which adds
+  `joined(separator:)` without overlapping the arrays' impl. A type that is its own iterator gets
+  the algorithms from `SwiftIteratorSequence` (every cloneable iterator); `lazy` comes from
+  `SwiftLazy` (every cloneable `IntoIterator`), and `zip` takes any `IntoIterator`.
+- A missing or mistyped `next()`/`makeIterator()` is an error naming the protocol.
+- A class implements the impls on its storage `C`. `Rc<C>` cannot be a Rust `IntoIterator` (orphan
+  rule), so `for x in object` goes through `ForInObject` (priority 1, by value), which iterates
+  `ts_to_array()`; the runtime forwards `ToSwiftArray` for `Rc<C>`, and the algorithms reach `C`
+  by autoderef. A class is not an `S: Sequence` generic argument (use `Array(object)`), and a
+  class cannot be its own iterator.
+- In the type's own body and extensions, an unresolved bare name is an implicit-`self` member
+  (`map { … }` is `self.map { … }`), as in an extension of a standard type; a member
+  `typealias` (`typealias Element = Int`) is its target in member signatures.
+- `extension Sequence` gets a delegating impl for each such type (as for ranges, below),
+  `impl<Element, __T0: Clone + 'static> Ext<Element> for Repeat<__T0> where Repeat<__T0>:
+  ToSwiftArray<Element = Element>, …`. For an extension for one element type
+  (`where Element == Int`), a non-generic sequence gets the impl only when its element type,
+  read from its iterator's `next()` (or `IndexingIterator<[E]>`, `AnyIterator<E>`), is that type:
+  Rust rejects an impl whose parameter-free bound does not hold.
+- `IndexingIterator<C>` is the runtime alias `IndexingIter<C>`, `std::vec::IntoIter<C::Element>`,
+  which is what `makeIterator()` returns for an Array, a String or a collection of the program.
+- `AnyIterator<T>` is the runtime's `Rc<RefCell<Box<dyn Iterator<Item = T>>>>`: copies share the
+  state, as Swift's reference does, and `next()` needs no `var`. `AnyIterator { … }` is
+  `AnyIterator::from_fn(move || …)`, its closure typed `() -> T?`; `AnyIterator(base)` is
+  `AnyIterator::new(base)`. `AnySequence<T>` holds `Rc<dyn Fn() -> AnyIterator<T>>`: built from a
+  sequence (iterating a copy each time) or an iterator factory closure. Both get the algorithms,
+  `ToSwiftArray` and `extension Sequence` delegates.
+- Ranges, Sets and Dictionaries still reach `extension Sequence` members through a copy into an
+  Array: the members are lowered once, against `Vec<Element>`, and a generic lowering over
+  `S: Sequence` would need every call in their bodies to go through a trait bound.
+
 **Existentials (`any P`).** `any P` is `Box<dyn P>`; a class-constrained protocol's existential is
 `Rc<dyn P>` (see `docs/design/classes.md`). Wherever the expected type is `any P` (an annotated
 `let`, an array literal element, an argument, a `return`, an assignment, a tuple element) and the
@@ -1332,8 +1375,9 @@ condition.
   - In a protocol extension, `where Item == Int` is `Self: P<Item = i64>` on each default method.
   - Not supported: a member's own `where` on its type's parameters
     (`func both() where First == Second`).
-- `Sequence` extension members reach Arrays, Strings, ranges, Sets and Dictionaries, not the
-  program's own sequences (`extension Collection` reaches its own collections, #330). The
+- `Sequence` extension members reach Arrays, Strings, ranges, Sets, Dictionaries,
+  `AnySequence`/`AnyIterator` and the program's own sequences (#359; `extension Collection`
+  reaches its own collections, #330). The
   delegating impls are omitted when a member is `mutating`, returns `Self`, or has a
   non-identifier parameter pattern, and a String gets none for one element type
   (`where Element == Int`).

@@ -7,7 +7,7 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**489 of 489 probes pass.**
+**508 of 508 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -28,7 +28,9 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Result | 8 | 8 |
 | Range | 17 | 17 |
 | stride | 4 | 4 |
-| Sequence | 52 | 52 |
+| Sequence | 67 | 67 |
+| AnySequence | 2 | 2 |
+| AnyIterator | 2 | 2 |
 | Collection | 24 | 24 |
 | BidirectionalCollection | 6 | 6 |
 | RandomAccessCollection | 1 | 1 |
@@ -549,6 +551,35 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `chunks of an array by slicing` | yes |
 | `Set of a mapped array` | yes |
 | `map(Int.init) and map(Double.init)` | yes |
+| `your own: for-in over a Sequence with its own iterator` | yes |
+| `your own: map, filter, reduce` | yes |
+| `your own: contains, first(where:), allSatisfy, min, max, sorted` | yes |
+| `your own: Array(_:), Set(_:), enumerated` | yes |
+| `your own: zip and lazy` | yes |
+| `your own: a type that is its own iterator` | yes |
+| `your own: makeIterator() and next() by hand` | yes |
+| `your own: a nested Iterator type` | yes |
+| `your own: a generic sequence` | yes |
+| `your own: an AnyIterator as the iterator` | yes |
+| `your own: typealias Element, algorithms through implicit self` | yes |
+| `your own: IndexingIterator from an Array` | yes |
+| `your own: passed to a generic function over Sequence` | yes |
+| `your own: extension Sequence members` | yes |
+| `your own: a class that is a sequence` | yes |
+
+## AnySequence
+
+| member | status |
+|---|---|
+| `wrapping a sequence` | yes |
+| `from an iterator factory` | yes |
+
+## AnyIterator
+
+| member | status |
+|---|---|
+| `from a closure` | yes |
+| `wrapping an iterator, next() on a let` | yes |
 
 ## Collection
 

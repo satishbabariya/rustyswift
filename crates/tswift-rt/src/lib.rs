@@ -136,7 +136,7 @@ pub use numeric::{
     FloatingPointRoundingRule, FloatingPointSign, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
     ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
 };
-pub use sequence::{Sequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_range_contains, ts_set};
+pub use sequence::{AnyIterator, AnySequence, Sequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_range_contains, ts_set};
 pub use lazy::{Lazy, SwiftLazy};
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
@@ -145,7 +145,7 @@ pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
 pub use collection::{
-    BidirectionalCollection, Collection, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array,
+    BidirectionalCollection, Collection, IndexingIter, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array,
 };
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
@@ -202,7 +202,7 @@ pub mod prelude {
     pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next, swap};
     pub use crate::set::{SwiftOptionSet as _, SwiftSet as _, SwiftSetSequence as _};
     pub use crate::string::{
-        ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,
+        ForInObject as _, ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,
         SwiftStringIndex as _, SwiftStringMut as _, UTF16, UTF32, UTF8,
     };
     pub use crate::subscript::{

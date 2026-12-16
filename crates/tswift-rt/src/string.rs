@@ -847,6 +847,19 @@ impl<S: StrPiece> SwiftJoined for [S] {
     }
 }
 
+/// `joined()` / `joined(separator:)` on the program's own sequences of strings (#359).
+impl<S: crate::sequence::UserSequence + ?Sized> SwiftJoined for S
+where
+    S::Element: StrPiece,
+{
+    fn joined(&self) -> String {
+        self.ts_elems().collect::<Vec<_>>().joined()
+    }
+    fn joined__separator<P: StrPiece>(&self, sep: P) -> String {
+        self.ts_elems().collect::<Vec<_>>().joined__separator(sep)
+    }
+}
+
 // ───────────────────────────────────────────── `for c in s`
 
 /// Wrapper for the `for`-loop lowering, so that a String iterates its
@@ -897,6 +910,27 @@ impl<'a> ForInText for ForIn<&'a str> {
     type Iter = Characters<'a>;
     fn ts_iter(self) -> Characters<'a> {
         Characters::new(self.0.into_inner().unwrap_or(""))
+    }
+}
+
+/// `for x in object` over a class object that is a sequence (#359): Rust's `IntoIterator`
+/// cannot be implemented for `Rc<C>`, so the loop iterates a copy of its elements. Priority 1.
+pub trait ForInObject {
+    /// The element type.
+    type Element;
+    /// The elements of the wrapped object.
+    fn ts_iter(self) -> std::vec::IntoIter<Self::Element>;
+}
+impl<C: crate::sequence::ToSwiftArray + ?Sized> ForInObject for ForIn<std::rc::Rc<C>> {
+    type Element = C::Element;
+    fn ts_iter(self) -> std::vec::IntoIter<C::Element> {
+        self.0.into_inner().map(|c| c.ts_to_array()).unwrap_or_default().into_iter()
+    }
+}
+impl<C: crate::sequence::ToSwiftArray + ?Sized> ForInObject for ForIn<&std::rc::Rc<C>> {
+    type Element = C::Element;
+    fn ts_iter(self) -> std::vec::IntoIter<C::Element> {
+        self.0.into_inner().map(|c| c.ts_to_array()).unwrap_or_default().into_iter()
     }
 }
 

@@ -181,8 +181,85 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 
 `Sequence` can be used as a constraint (`func f<S: Sequence>(_ s: S) where S.Element: Shape`). It
 maps to the runtime's `Sequence` trait, which every Rust `IntoIterator` (Arrays, Sets, ranges)
-satisfies, with its `Item` as `Element`. See also
+satisfies, with its `Item` as `Element`; so do [your own sequences](#your-own-sequences). See also
 [extensions of `Sequence` and `Collection`](#extensions-of-built-in-types).
+
+### Your own sequences
+
+A type that declares `IteratorProtocol` with a `mutating func next() -> Element?` is an iterator,
+and one that declares `Sequence` with a `func makeIterator()` returning an iterator is a sequence.
+A type can be its own iterator by declaring both. A sequence works with `for … in` (`for x in
+borrow s` keeps it), has the Sequence algorithms (`map`, `filter`, `reduce`, `contains`,
+`first(where:)`, `enumerated()`, `sorted()`, `min()`, `prefix(_:)`, `lazy`, `joined(separator:)`,
+…), works with `Array(_:)`, `Set(_:)` and `zip`, passes where an `S: Sequence` is required, and
+has the members of your `extension Sequence`:
+
+```swift
+struct Countdown: Sequence {
+    let start: Int
+    struct Iterator: IteratorProtocol {
+        var n: Int
+        mutating func next() -> Int? {
+            guard n > 0 else { return nil }
+            defer { n -= 1 }
+            return n
+        }
+    }
+    func makeIterator() -> Iterator { Iterator(n: start) }
+}
+
+struct Fibonacci: Sequence, IteratorProtocol {
+    var a = 0, b = 1
+    mutating func next() -> Int? {
+        defer { (a, b) = (b, a + b) }
+        return a
+    }
+}
+
+extension Sequence where Element == Int {
+    func total() -> Int { reduce(0, +) }
+}
+
+let c = Countdown(start: 3)
+print(c.map { $0 * 10 }, c.contains(2), c.total(), Array(zip(c, ["a", "b", "c"])).count)
+print(Array(Fibonacci().prefix(8)))
+for x in c { print(x) }
+```
+
+```output
+[30, 20, 10] true 6 3
+[0, 1, 1, 2, 3, 5, 8, 13]
+3
+2
+1
+```
+
+`AnyIterator` hides an iterator's type: `AnyIterator(base)` wraps one, and `AnyIterator { … }`
+calls its closure for each element until it returns `nil`. Copies share the iteration, as in
+Swift. `AnySequence(base)` and `AnySequence { makeIterator }` do the same for sequences.
+`IndexingIterator<[T]>` is the type of an Array's `makeIterator()`, so a sequence can return one.
+
+```swift
+struct Evens: Sequence {
+    let limit: Int
+    func makeIterator() -> AnyIterator<Int> {
+        var i = 0
+        let limit = self.limit
+        return AnyIterator {
+            i += 2
+            return i <= limit ? i : nil
+        }
+    }
+}
+print(Array(Evens(limit: 8)), AnySequence([3, 1, 2]).sorted())
+```
+
+```output
+[2, 4, 6, 8] [1, 2, 3]
+```
+
+A class can be a sequence too, with the limits in
+[Differences from Swift](../differences-from-swift.md#your-own-sequences).
 
 ### The collection protocols
 

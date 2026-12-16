@@ -1251,6 +1251,11 @@ impl<'a> Lcx<'a> {
             // in an extension of a standard type (`extension String { … uppercased() … }`), a
             // name that is nothing else is one of the type's own members (#43)
             let foreign = !self.ix.types.contains(ty) && !self.ix.protocols.contains_key(ty);
+            // so is one of the standard protocol algorithms in the program's own sequence or
+            // collection type (`map { … }` in `struct Countdown: Sequence`, #359)
+            let std_seq = self.ix.conformances.get(ty).is_some_and(|ps| {
+                ps.iter().any(|p| (p == "Sequence" || super::is_collection_protocol(p)) && !self.ix.protocols.contains_key(p))
+            });
             let unresolved = !self.ix.funcs_by_base.contains_key(name)
                 && !self.ix.types.contains(name)
                 && !self.is_generic_name(name)
@@ -1258,7 +1263,7 @@ impl<'a> Lcx<'a> {
                 && !SWIFT_FREE_FUNCTIONS.contains(&name)
                 && !self.globals.contains_key(name)
                 && !self.global_cells.contains_key(name);
-            return (foreign && unresolved && !f.is_static).then_some(K::Computed);
+            return ((foreign || std_seq) && unresolved && !f.is_static).then_some(K::Computed);
         };
         match kind {
             K::Field | K::Computed | K::Method if f.is_static => None,
@@ -3523,6 +3528,28 @@ impl<'a> Lcx<'a> {
                     let r = self.rb.addr_of(false, v, vsp);
                     let f = if b == "Set" { "ts_set" } else if own { "ts_collection_array" } else { "ts_array" };
                     return self.rb.call_global(&["tswift_rt", f], thin_vec![r], sp);
+                }
+                // `AnyIterator { … }` / `AnyIterator(base)`, and the same for `AnySequence`
+                ("AnyIterator" | "AnySequence", [a]) if a.label.is_none() => {
+                    let closure = matches!(a.value.kind, ExprKind::Closure(_));
+                    let f = if closure { "from_fn" } else { "new" };
+                    // the closure is kept (`@escaping`), so it is `move`; `AnyIterator`'s returns
+                    // an optional element (`() -> Element?`), so a plain `return x` is wrapped
+                    let expect = match (b.as_str(), t) {
+                        ("AnyIterator", TypeRef::Builtin(_, g)) if closure => {
+                            let elem = g.first().cloned().unwrap_or_else(infer_ty);
+                            let span = a.value.span;
+                            let ret = Box::new(Type { kind: TypeKind::Optional(Box::new(elem)), span });
+                            Type { kind: TypeKind::Function { params: vec![], effects: Effects::default(), ret }, span }
+                        }
+                        _ => infer_ty(),
+                    };
+                    self.closure_escaping = closure;
+                    let v = self.expr_unboxed(&a.value, Some(&expect));
+                    self.closure_escaping = false;
+                    let mut p = self.type_ref_path(t, csp);
+                    p.segments.push(r::PathSegment::from_ident(self.rb.ident(f, csp)));
+                    return self.rb.call(self.rb.expr_path(p), thin_vec![v], sp);
                 }
                 (_, []) => {
                     let mut p = self.type_ref_path(t, csp);

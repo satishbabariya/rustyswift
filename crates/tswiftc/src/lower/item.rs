@@ -56,6 +56,9 @@ const KNOWN_PROTOCOLS: &[&str] = &[
     "RandomAccessCollection",
     "MutableCollection",
     "RangeReplaceableCollection",
+    // `makeIterator()` / `next()`, forwarded to by `impl IntoIterator` / `impl Iterator`
+    "Sequence",
+    "IteratorProtocol",
 ];
 
 use crate::index::RAW_TYPES;
@@ -619,6 +622,7 @@ impl<'a> Lcx<'a> {
                 "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol" => {}
                 "RandomNumberGenerator" if !self.ix.protocols.contains_key("RandomNumberGenerator") => {}
                 p if super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p) => {}
+                "Sequence" | "IteratorProtocol" if !self.ix.protocols.contains_key(&cname) => {}
                 _ => trait_impls.push((c, cname)),
             }
         }
@@ -2415,9 +2419,12 @@ impl<'a> Lcx<'a> {
             if seq_ext && coll_ext.is_none() && subst.is_empty() && let Some(i) = self.string_seq_ext(&tname, &sig_fns, sp) {
                 out.push(i);
             }
-            // ranges, Sets and Dictionaries delegate the same way to an Array of their elements (#359)
+            // ranges, Sets, Dictionaries and `AnySequence`/`AnyIterator` delegate the same way to an
+            // Array of their elements (#359)
             if seq_ext && coll_ext.is_none() {
-                let targets: [(&[&str], &[&str]); 4] = [
+                let targets: [(&[&str], &[&str]); 6] = [
+                    (&["tswift_rt", "AnySequence"], &["__T"]),
+                    (&["tswift_rt", "AnyIterator"], &["__T"]),
                     (&["std", "ops", "Range"], &["__T"]),
                     (&["std", "ops", "RangeInclusive"], &["__T"]),
                     (&["std", "collections", "HashSet"], &["__T"]),
@@ -2431,6 +2438,28 @@ impl<'a> Lcx<'a> {
                         out.push(i);
                     }
                 }
+                // and so do the program's own sequences (`struct Countdown: Sequence`)
+                for (name, n) in self.user_sequence_types() {
+                    // a non-generic sequence of other elements does not get the members of an
+                    // extension for one element type (Rust rejects an impl whose bound cannot hold)
+                    if n == 0
+                        && let Some(want) = subst.get("Element")
+                    {
+                        let want = self.ty(want, TyPos::Other);
+                        let have = self.user_sequence_element(&name).map(|t| self.ty(&t, TyPos::Other));
+                        if have.is_none_or(|h| rustc_ast_pretty::pprust::ty_to_string(&h) != rustc_ast_pretty::pprust::ty_to_string(&want)) {
+                            continue;
+                        }
+                    }
+                    let pnames: Vec<String> = (0..n).map(|i| format!("__T{i}")).collect();
+                    let params: Vec<&str> = pnames.iter().map(|p| p.as_str()).collect();
+                    let args = (n > 0).then(|| params.iter().map(|p| self.rb.ty_name(p, sp)).collect());
+                    let ty = self.rb.ty_path(self.rb.path_from_segments(thin_vec![self.rb.segment(&name, sp, args)], sp));
+                    let elem = subst.get("Element").map(|t| self.ty(t, TyPos::Other));
+                    if let Some(i) = self.seq_ext_delegate(&tname, &sig_fns, ty, &params, elem, sp) {
+                        out.push(i);
+                    }
+                }
             }
         }
         self.collection_self = false;
@@ -2439,6 +2468,53 @@ impl<'a> Lcx<'a> {
         self.self_types.pop();
         self.generic_names.pop();
         out
+    }
+
+    /// The program's own types that declare Swift's `Sequence` (and not a collection protocol,
+    /// which has its own extension path), with their number of generic parameters, by name.
+    fn user_sequence_types(&self) -> Vec<(String, usize)> {
+        if self.ix.protocols.contains_key("Sequence") {
+            return vec![];
+        }
+        let mut out: Vec<(String, usize)> = self
+            .ix
+            .conformances
+            .iter()
+            .filter(|(n, ps)| self.ix.is_local_type(n) && ps.iter().any(|p| p == "Sequence") && !ps.iter().any(|p| super::is_collection_protocol(p)))
+            .map(|(n, _)| (n.clone(), self.ix.structs.get(n).map(|s| s.generic_params.len()).or_else(|| self.ix.enum_generics.get(n).map(|g| g.len())).unwrap_or(0)))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The element type of `name`, a non-generic type of the program that declares `Sequence`,
+    /// when it can be read from its declarations: its own `next()`, its iterator's `next()`
+    /// (an iterator of the program, an `IndexingIterator` of an Array or String, an `AnyIterator`).
+    fn user_sequence_element(&self, name: &str) -> Option<Type> {
+        let next_elem = |n: &str| {
+            self.ix.methods_on(n, "next").into_iter().find(|f| f.params.is_empty() && !f.is_static).and_then(|f| match self.norm_ty(f.ret.as_ref()?).kind {
+                TypeKind::Optional(e) => Some(*e),
+                _ => None,
+            })
+        };
+        if self.ix.conformances.get(name).is_some_and(|ps| ps.iter().any(|p| p == "IteratorProtocol")) {
+            return next_elem(name);
+        }
+        let f = self.ix.methods_on(name, "makeIterator").into_iter().find(|f| f.params.is_empty() && !f.is_static)?;
+        let TypeKind::Path(segs) = self.norm_ty(f.ret.as_ref()?).kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        match (seg.name.name.as_str(), seg.generic_args.as_slice()) {
+            (n, []) if self.ix.is_local_type(n) => next_elem(n),
+            ("AnyIterator", [e]) if !self.ix.types.contains("AnyIterator") => Some(e.clone()),
+            ("IndexingIterator", [c]) if !self.ix.types.contains("IndexingIterator") => match &self.norm_ty(c).kind {
+                TypeKind::Array(e) => Some((**e).clone()),
+                TypeKind::Path(cs) if cs.len() == 1 && cs[0].name.name == "String" => {
+                    Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Character".into(), span: c.span }, generic_args: vec![] }]), span: c.span })
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// The `String` impl of an `extension Sequence` trait (#120). Each method
@@ -2494,7 +2570,13 @@ impl<'a> Lcx<'a> {
         seq_path.segments.push(seq);
         let p2 = self.rb.where_bound(target.clone(), thin_vec![self.rb.trait_bound(seq_path, false)], sp);
         let mut gps = if elem.is_some() { ThinVec::new() } else { thin_vec![self.rb.generic_param(self.rb.ident("Element", sp), ThinVec::new())] };
-        gps.extend(params.iter().map(|n| self.rb.generic_param(self.rb.ident(n, sp), ThinVec::new())));
+        // `Clone + 'static`, as every type parameter of the program has (a generic type of the
+        // program requires it)
+        for n in params {
+            let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp), false);
+            let stat = r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) });
+            gps.push(self.rb.generic_param(self.rb.ident(n, sp), thin_vec![clone, stat]));
+        }
         let gens = self.rb.generics(gps, thin_vec![p1, p2], sp);
         Some(self.rb.impl_(gens, Some(tpath(self)), target, items, sp))
     }
