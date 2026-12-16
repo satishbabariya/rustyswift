@@ -6,6 +6,7 @@
 //! - `expr.rs` – expressions (calls, literals, closures, operators)
 //! - `stmt.rs` – statements and control flow
 
+mod actor;
 mod attr;
 mod class;
 mod describe;
@@ -208,6 +209,11 @@ pub struct Lcx<'a> {
     /// set right before lowering a task group's body: an `async` closure that borrows what it
     /// captures (the group awaits it in place). Consumed by the next closure.
     pub closure_scoped_async: bool,
+    /// the file's actors, and their members reachable without `await` (`actor.rs`)
+    pub actors: HashSet<String>,
+    pub actor_free: HashSet<(String, String)>,
+    /// actor isolation errors already reported (by span)
+    pub actor_reported: HashSet<(u32, u32)>,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -304,6 +310,9 @@ impl<'a> Lcx<'a> {
             closure_async: false,
             closure_force_throws: false,
             closure_scoped_async: false,
+            actors: HashSet::new(),
+            actor_free: HashSet::new(),
+            actor_reported: HashSet::new(),
             closure_annotate: false,
             generic_call_expected: None,
             printable: HashSet::new(),
@@ -405,6 +414,7 @@ impl<'a> Lcx<'a> {
         prelude.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
         items.push(prelude);
 
+        (self.actors, self.actor_free) = actor::collect(file);
         self.compute_printable(file);
         self.compute_describe_params(file);
         self.compute_clone_protocols(file);

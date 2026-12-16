@@ -102,6 +102,10 @@ pub struct Modifiers {
     pub subclassing: Option<(String, Span)>,
     /// `async let` (a child task computes the value)
     pub is_async: bool,
+    /// `actor A { … }` (the item is a `Class`)
+    pub is_actor: bool,
+    /// `nonisolated func` / `nonisolated let` in an actor
+    pub is_nonisolated: bool,
 }
 
 /// The reference ownership of a class-typed stored property or capture.

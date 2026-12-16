@@ -1315,9 +1315,9 @@ only `std`, so programs print the same output on every run and the tests are sta
   `try await`, `FuncInfo::is_async`; tasks (`Task {}`, `Task.detached`, `value`, `cancel`,
   `isCancelled`, `Task.sleep`/`yield`/`checkCancellation`) and `async let`; the diagnostics of
   §7 for these; task groups (`withTaskGroup`, `withThrowingTaskGroup`, `addTask`, `next`,
-  `for await` / `for try await` over a group, `waitForAll`, `cancelAll`, `isEmpty`);
-- **next:** actors; async protocol requirements and `AsyncFnMut` parameters, with the book
-  chapter.
+  `for await` / `for try await` over a group, `waitForAll`, `cancelAll`, `isEmpty`); actors
+  (isolation checks, `nonisolated`), `@MainActor` (accepted) and `MainActor.run`;
+- **next:** async protocol requirements and `AsyncFnMut` parameters, with the book chapter.
 
 **Tasks as built** (`lower/task.rs`). A task body is lowered as an escaping closure (it owns
 its captures) and turned into `async move { … }`; a `copy x` in the body copies `x` when the
@@ -1339,6 +1339,22 @@ with `try`; a `where` clause becomes a `guard … else { continue }`. `for await
 a task group is an error until `AsyncSequence` is supported. A throwing group's first child
 error comes out of `next()`; when the body throws, the children are cancelled and awaited
 before the error propagates, and when it returns, children still running are awaited.
+
+**Actors as built** (`lower/actor.rs`). The parser reads `actor A { … }` as a class marked
+`is_actor`, and `nonisolated` as a modifier; the lowering is the class lowering, unchanged.
+The isolation rules are checked on each expression before it is lowered, for a receiver of
+actor type that is not `self`:
+- reading a `var` (or a computed property) needs `await`;
+- a synchronous method call needs `await`, which then emits nothing (an `async` method is
+  checked like any async call);
+- assigning to a property, compound-assigning it, or passing it `inout` is an error;
+- `let` properties, `nonisolated` members and statics need nothing.
+
+From a synchronous function, the errors say "nonisolated context" as Swift does. Top-level code
+counts as asynchronous, since it may always `await`. Re-entrancy works as in Swift: a method
+suspended at an `await` lets other tasks run on the same actor, and `balance += await f()` reads
+`balance` after the suspension, so no update is lost; `run/actor_counter` shows both this and a
+stale read across an `await`. No `Field` access is held across an `.await` (the rule above).
 
 **Rule: no cell borrow across a suspension point.** A class or actor property is never
 borrowed (`Field` read/modify closures, `get`/`set`) across an `.await`: the operand of

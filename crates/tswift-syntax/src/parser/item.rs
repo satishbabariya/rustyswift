@@ -21,9 +21,9 @@ pub(crate) enum DeclCtx {
 
 const CONTEXTUAL_MODIFIERS: &[&str] = &[
     "mutating", "consuming", "borrowing", "indirect", "prefix", "infix", "postfix", "final", "convenience", "weak", "unowned", "override",
-    "required", "open", "async",
+    "required", "open", "async", "nonisolated",
 ];
-const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "lazy", "package", "dynamic", "nonisolated", "optional"];
+const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "lazy", "package", "dynamic", "optional"];
 
 fn is_decl_keyword(t: &Token) -> bool {
     matches!(
@@ -85,8 +85,15 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            return is_decl_keyword(t);
+            return is_decl_keyword(t) || self.is_actor_head(i);
         }
+    }
+
+    /// `actor Name {`, `actor Name: P`, `actor Name<T>`: an actor declaration
+    fn is_actor_head(&self, i: usize) -> bool {
+        self.nth(i).is_contextual("actor")
+            && matches!(self.nth(i + 1).kind, TokenKind::Ident { .. })
+            && (matches!(self.nth(i + 2).kind, TokenKind::LBrace | TokenKind::Colon) || self.nth(i + 2).is_op(Op::Lt))
     }
 
     // ───────────────────────────────────────────────────────── attributes / modifiers
@@ -284,6 +291,7 @@ impl<'a> Parser<'a> {
                     Some("final") => mods.is_final = true,
                     Some("convenience") => mods.is_convenience = true,
                     Some("async") => mods.is_async = true,
+                    Some("nonisolated") => mods.is_nonisolated = true,
                     Some("weak") => mods.ownership = Some(RefOwnership::Weak),
                     Some("unowned") => {
                         mods.ownership = Some(RefOwnership::Unowned);
@@ -353,6 +361,14 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Keyword::Class) => {
                 let (name, generics, inherits) = self.parse_type_head();
                 let members = self.parse_member_block(DeclCtx::Class);
+                vec![item(self, ItemKind::Class(StructDecl { name, generics, inherits, members }), attrs, mods)]
+            }
+            // `actor A { … }`: a class whose state other code reaches only with `await`
+            TokenKind::Ident { .. } if self.is_actor_head(0) => {
+                let (name, generics, inherits) = self.parse_type_head();
+                let members = self.parse_member_block(DeclCtx::Class);
+                let mut mods = mods;
+                mods.is_actor = true;
                 vec![item(self, ItemKind::Class(StructDecl { name, generics, inherits, members }), attrs, mods)]
             }
             TokenKind::Keyword(Keyword::Deinit) => {
