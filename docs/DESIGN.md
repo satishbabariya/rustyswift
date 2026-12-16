@@ -650,3 +650,27 @@ passes one element at a time (`ELEMENT_CLOSURE_METHODS`: `map`, `filter`, `forEa
 `|(x, y)| …`, and for `$0`/`$1` it lowers to `|(__dollar0, __dollar1)| …`. Methods whose closure
 really takes two arguments (`sorted(by:)`, `reduce`, `merge(uniquingKeysWith:)`) are not on the
 list, and closures passed to user functions are left alone.
+
+## Tuple labels; arguments that read the mutated value (issues #33, #34)
+
+**Labels live in the type.** `TypeKind::Tuple` carries the element labels of `(min: Int, max: Int)`
+(an empty list when no element is labeled), and the type environment types a labeled tuple
+literal the same way. `t.min` lowers to `t.0` whenever `type_of(t)` is a labeled tuple: a
+function's return value, an element of `[(key: K, value: V)]`, a loop variable. Rust tuples have
+no labels, so the labels exist only in the lowering.
+
+**Printing.** `print(t)` and `"\(t)"` for a labeled tuple of 2 to 6 elements emit
+`{ use ::tswift_rt::labeled::*; (&Labeled(&["min", "max"], &t)).ts_labeled() }` and print
+`(min: 1, max: 3)`. `Labeled` is a small runtime hook in `tswift-rt/src/labeled.rs`. It uses the
+elements' `SwiftDescription`, and falls back to the unlabeled `Debug` form by autoref
+specialization. Labels inside a collection (`[(key: 1, value: "a")]`) are not printed yet.
+
+**Evaluation order.** Swift evaluates a call's arguments, and an assignment's index and value,
+before the `inout` access to the receiver begins. Rust's two-phase borrows cover only some
+autoref method calls, and not calls through `DerefMut` (`Vec` → `[T]`) or the explicit
+`&mut a` of `SubscriptSet::ts_set`. So when a mutating method's argument, or a subscript
+assignment's index or value, reads the receiver's root (`a.swapAt(0, a.count - 1)`,
+`a[1] = a[0]`, `items.swapAt(0, items.count - 1)` inside a method), the lowering binds those
+operands to `let __hN = …;` temporaries first. The check (`expr_mentions`) is syntactic and
+conservative: any mention of the root name, a member name on the path, or `self` counts.
+Closure arguments are never hoisted, because their parameter types come from the call.

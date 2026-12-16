@@ -23,7 +23,7 @@ pub enum FnKind {
 pub fn is_void(t: Option<&Type>) -> bool {
     match t.map(|t| &t.kind) {
         None => true,
-        Some(TypeKind::Tuple(ts)) => ts.is_empty(),
+        Some(TypeKind::Tuple(ts, _)) => ts.is_empty(),
         Some(TypeKind::Path(segs)) => segs.len() == 1 && segs[0].name.name == "Void",
         _ => false,
     }
@@ -1594,7 +1594,7 @@ pub fn replace_self(t: &Type, with: &Type) -> Type {
         TypeKind::Array(e) => TypeKind::Array(Box::new(replace_self(e, with))),
         TypeKind::Optional(e) => TypeKind::Optional(Box::new(replace_self(e, with))),
         TypeKind::Dictionary(k, v) => TypeKind::Dictionary(Box::new(replace_self(k, with)), Box::new(replace_self(v, with))),
-        TypeKind::Tuple(ts) => TypeKind::Tuple(ts.iter().map(|t| replace_self(t, with)).collect()),
+        TypeKind::Tuple(ts, ls) => TypeKind::Tuple(ts.iter().map(|t| replace_self(t, with)).collect(), ls.clone()),
         other => other.clone(),
     };
     Type { kind: k, span: t.span }

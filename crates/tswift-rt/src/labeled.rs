@@ -1,0 +1,73 @@
+//! Printing labeled tuples: Swift shows `(name: "Ann", score: 91)` for a value of type
+//! `(name: String, score: Int)`. Rust tuples carry no labels, so the lowering passes them:
+//!
+//! ```ignore
+//! { use ::tswift_rt::labeled::{LabeledSwift as _, LabeledDebug as _};
+//!   (&::tswift_rt::labeled::Labeled(&["name", "score"], &t)).ts_labeled() }
+//! ```
+//!
+//! Autoref specialization picks [`LabeledSwift`] when every element has a
+//! [`SwiftDescription`], and the `Debug` rendering of the tuple otherwise
+//! (what `print` would show without labels).
+
+use crate::describe::SwiftDescription;
+use std::fmt::Debug;
+
+/// Element labels (`""` for an unlabeled element) and the tuple.
+pub struct Labeled<'a, T: ?Sized>(pub &'a [&'a str], pub &'a T);
+
+/// Priority 1: every element has a Swift description.
+pub trait LabeledSwift {
+    /// `(a: 1, b: "x")`
+    fn ts_labeled(&self) -> String;
+}
+
+/// Priority 2: the `Debug` rendering, without labels.
+pub trait LabeledDebug {
+    /// `(1, "x")`
+    fn ts_labeled(&self) -> String;
+}
+
+impl<T: Debug + ?Sized> LabeledDebug for &Labeled<'_, T> {
+    fn ts_labeled(&self) -> String {
+        format!("{:?}", self.1)
+    }
+}
+
+fn render(labels: &[&str], items: Vec<String>) -> String {
+    let parts: Vec<String> = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| match labels.get(i) {
+            Some(l) if !l.is_empty() => format!("{l}: {s}"),
+            _ => s,
+        })
+        .collect();
+    format!("({})", parts.join(", "))
+}
+
+macro_rules! labeled_tuple {
+    ($(($($n:tt $T:ident),+))*) => {$(
+        impl<$($T: SwiftDescription),+> LabeledSwift for Labeled<'_, ($($T,)+)> {
+            fn ts_labeled(&self) -> String {
+                render(self.0, vec![$(self.1.$n.debugDescription()),+])
+            }
+        }
+    )*};
+}
+labeled_tuple!((0 A, 1 B) (0 A, 1 B, 2 C) (0 A, 1 B, 2 C, 3 D) (0 A, 1 B, 2 C, 3 D, 4 E) (0 A, 1 B, 2 C, 3 D, 4 E, 5 F));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_and_fallback() {
+        let t = (String::from("Ann"), 91i64);
+        assert_eq!((&Labeled(&["name", "score"], &t)).ts_labeled(), "(name: \"Ann\", score: 91)");
+        assert_eq!((&Labeled(&["", "b"], &(1i64, 2.5f64))).ts_labeled(), "(1, b: 2.5)");
+        #[derive(Debug)]
+        struct Opaque;
+        assert_eq!((&Labeled(&["a", "b"], &(Opaque, 1))).ts_labeled(), "(Opaque, 1)");
+    }
+}

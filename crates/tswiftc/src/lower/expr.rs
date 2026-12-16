@@ -226,11 +226,21 @@ impl<'a> Lcx<'a> {
                     return self.rb.assign(p, v, sp);
                 }
                 let et = self.type_of(l).unwrap_or_else(infer_ty);
-                let b = self.place(base, true);
-                let bm = self.rb.addr_of(true, b, sp);
+                let roots = place_roots(base);
+                let reads = expr_mentions(rhs, &roots) || args.iter().any(|a| expr_mentions(&a.value, &roots));
+                let mut st = ThinVec::new();
                 let idx = self.index_arg_of(base, args, sp);
                 let v = self.expr_with(rhs, Some(&et));
-                self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp)
+                // `a[1] = a[0]`: index and value first, then the mutable borrow
+                let (idx, v) = if reads { (self.hoist(idx, &mut st, sp), self.hoist(v, &mut st, sp)) } else { (idx, v) };
+                let b = self.place(base, true);
+                let bm = self.rb.addr_of(true, b, sp);
+                let set = self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp);
+                if st.is_empty() {
+                    return set;
+                }
+                st.push(self.rb.tail(set));
+                self.rb.block_expr(self.rb.block(st, sp), None)
             }
             ExprKind::Assign(op, l, rhs)
                 if matches!(&l.kind, ExprKind::Subscript(b, a) if self.user_subscript(b, a.len()).is_some()) =>
@@ -373,7 +383,7 @@ impl<'a> Lcx<'a> {
             },
             ExprKind::Tuple(args) => {
                 let tys = match expected.map(|t| &t.kind) {
-                    Some(TypeKind::Tuple(ts)) if ts.len() == args.len() => ts.iter().map(Some).collect(),
+                    Some(TypeKind::Tuple(ts, _)) if ts.len() == args.len() => ts.iter().map(Some).collect(),
                     Some(TypeKind::Infer) => vec![expected; args.len()],
                     _ => vec![None; args.len()],
                 };
@@ -671,6 +681,15 @@ impl<'a> Lcx<'a> {
         // labeled tuple element: `pair.first` → `pair.0`
         if let ExprKind::Ident(id, _) = &base.kind
             && let Some(i) = self.fns.last().and_then(|f| f.tuple_labels.get(&id.name)).and_then(|ls| ls.iter().position(|l| l.as_deref() == Some(name.name.as_str())))
+        {
+            let b = self.expr(base);
+            return self.rb.field(b, &i.to_string(), nsp, sp);
+        }
+        // a value whose type is a labeled tuple (`func f() -> (min: Int, max: Int)`, `[(key: K, value: V)]`)
+        if name.name.parse::<usize>().is_err()
+            && let Some(t) = self.type_of(base)
+            && let TypeKind::Tuple(_, ls) = &self.norm_ty(&t).kind
+            && let Some(i) = ls.iter().position(|l| l.as_deref() == Some(name.name.as_str()))
         {
             let b = self.expr(base);
             return self.rb.field(b, &i.to_string(), nsp, sp);
@@ -1023,8 +1042,34 @@ impl<'a> Lcx<'a> {
     /// `(&::tswift_rt::Describe(&(e))).ts_describe()` – Display, else Debug.
     fn describe(&mut self, e: &Expr) -> PExpr {
         let sp = self.sp(e.span);
+        if let Some(labels) = self.tuple_labels_of(e) {
+            return self.describe_labeled(e, &labels, sp);
+        }
         let v = self.expr(e);
         self.describe_value(v, sp)
+    }
+
+    /// The element labels of `e` when its type is a labeled tuple of 2 to 6 elements.
+    fn tuple_labels_of(&self, e: &Expr) -> Option<Vec<Option<String>>> {
+        let t = self.norm_ty(&self.type_of(e)?);
+        match t.kind {
+            TypeKind::Tuple(ts, ls) if !ls.is_empty() && (2..=6).contains(&ts.len()) => Some(ls),
+            _ => None,
+        }
+    }
+
+    /// `{ use ::tswift_rt::labeled::*; (&Labeled(&["a", "b"], &(e))).ts_labeled() }`:
+    /// Swift prints a labeled tuple as `(a: 1, b: 2)`.
+    fn describe_labeled(&mut self, e: &Expr, labels: &[Option<String>], sp: rustc_span::Span) -> PExpr {
+        let v = self.expr(e);
+        let ls: ThinVec<PExpr> = labels.iter().map(|l| self.rb.str_lit(l.as_deref().unwrap_or(""), sp)).collect();
+        let ls = self.rb.addr_of(false, self.rb.array(ls, sp), sp);
+        let v = self.rb.addr_of(false, v, sp);
+        let w = self.rb.call_global(&["tswift_rt", "labeled", "Labeled"], thin_vec![ls, v], sp);
+        let w = self.rb.paren(self.rb.addr_of(false, w, sp), sp);
+        let call = self.rb.method(w, "ts_labeled", sp, ThinVec::new(), sp);
+        let imp = self.rb.item_stmt(self.rb.use_glob(&["tswift_rt", "labeled"], sp));
+        self.rb.block_expr(self.rb.block(thin_vec![imp, self.rb.tail(call)], sp), None)
     }
 
     fn describe_value(&mut self, v: PExpr, sp: rustc_span::Span) -> PExpr {
@@ -1203,6 +1248,21 @@ impl<'a> Lcx<'a> {
                         _ => rename_method(&mname).to_string(),
                     },
                 };
+                // `a.swapAt(0, a.count - 1)`: the arguments are evaluated before the
+                // receiver's mutable borrow starts, as in Swift
+                let roots = place_roots(base);
+                let hoist: Vec<bool> = args.iter().map(|a| mutating && !matches!(a.value.kind, ExprKind::Closure(_)) && expr_mentions(&a.value, &roots)).collect();
+                if hoist.contains(&true) && hoist.len() == lowered.len() {
+                    let mut st = ThinVec::new();
+                    let mut vals = ThinVec::new();
+                    for (v, h) in lowered.into_iter().zip(hoist) {
+                        vals.push(if h { self.hoist(v, &mut st, sp) } else { v });
+                    }
+                    let c = self.rb.method(r, &mname, self.sp(name.span), vals, sp);
+                    let c = if throws { self.apply_try_inner(c, sp) } else { c };
+                    st.push(self.rb.tail(c));
+                    return self.rb.block_expr(self.rb.block(st, sp), None);
+                }
                 let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
@@ -1221,6 +1281,13 @@ impl<'a> Lcx<'a> {
                 self.rb.call(f, a, sp)
             }
         }
+    }
+
+    /// `let __hN = v;` into `st`; returns `__hN`.
+    fn hoist(&mut self, v: PExpr, st: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) -> PExpr {
+        let n = self.gensym("h");
+        st.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(v), None, sp));
+        self.rb.expr_ident(&n, sp)
     }
 
     /// An assignment target that goes through a setter: `(base, property)`.
@@ -2116,6 +2183,51 @@ impl<'a> Lcx<'a> {
 }
 
 /// Swift's mutating methods of the standard collections (and `Bool`/numbers).
+/// The names a place expression is rooted at (`self.heap[i]` → `self`, `heap`); `self` is
+/// always included, since a bare field name inside a method reads through it.
+fn place_roots(e: &Expr) -> Vec<String> {
+    let mut out = vec!["self".to_string()];
+    let mut cur = e;
+    loop {
+        match &cur.kind {
+            ExprKind::Member(b, n) => {
+                out.push(n.name.clone());
+                cur = b;
+            }
+            ExprKind::Subscript(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::Paren(b) | ExprKind::OptionalChain(b) => cur = b,
+            ExprKind::Ident(id, _) => {
+                out.push(id.name.clone());
+                return out;
+            }
+            _ => return out,
+        }
+    }
+}
+
+/// Does `e` read one of `names` (an identifier, a member name, or `self`)? Conservative:
+/// `if`/`switch` expressions count as reading.
+fn expr_mentions(e: &Expr, names: &[String]) -> bool {
+    let m = |x: &Expr| expr_mentions(x, names);
+    let has = |n: &str| names.iter().any(|x| x == n);
+    match &e.kind {
+        ExprKind::Ident(id, _) => has(&id.name),
+        ExprKind::SelfValue => has("self"),
+        ExprKind::Member(b, n) => has(&n.name) || m(b),
+        ExprKind::Call(c, args) | ExprKind::Subscript(c, args) => m(c) || args.iter().any(|a| m(&a.value)),
+        ExprKind::ForceUnwrap(x) | ExprKind::OptionalChain(x) | ExprKind::Unary(_, x) | ExprKind::Cast(x, _, _)
+        | ExprKind::InOut(x) | ExprKind::Try(_, x) | ExprKind::Await(x) | ExprKind::Ownership(_, x) | ExprKind::Paren(x) => m(x),
+        ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => m(a) || m(b),
+        ExprKind::Ternary(a, b, c) => m(a) || m(b) || m(c),
+        ExprKind::Tuple(args) => args.iter().any(|a| m(&a.value)),
+        ExprKind::Array(es) => es.iter().any(m),
+        ExprKind::Dictionary(ps) => ps.iter().any(|(k, v)| m(k) || m(v)),
+        ExprKind::Str(parts) => parts.iter().any(|p| matches!(p, StrPart::Interp(x) if m(x))),
+        ExprKind::Range(a, b, _) => a.as_deref().is_some_and(m) || b.as_deref().is_some_and(m),
+        ExprKind::If(_) | ExprKind::Switch(_) => true,
+        _ => false,
+    }
+}
+
 const MUTATING_BUILTINS: &[&str] = &[
     "append", "insert", "remove", "removeAll", "removeFirst", "removeLast", "popLast", "popFirst", "sort", "reverse",
     "shuffle", "swapAt", "formUnion", "formIntersection", "formSymmetricDifference", "subtract", "removeValue",

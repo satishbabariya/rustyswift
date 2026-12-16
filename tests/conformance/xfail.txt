@@ -6,23 +6,20 @@
 012_sets                             #46                    Set API
 014_optional_chaining                #45                    optional chaining
 018_switch_patterns                  #38                    one-sided ranges
-020_functions                        #33                    tuple labels
 021_closures                         #40                    Fn/FnMut choice
 023_protocols                        #51,#52                stored property witness; [any P] literals
 024_extensions                       #53,#43                extension init; implicit self in std extensions
 025_errors                           #37,#48                catch on untyped throws; top-level try
 027_rethrows                         #47                    rethrows/throwing closures
 030_computed_static                  #44                    static stored properties
-031_tuples                           #33                    tuple labels
 036_higher_order                     #69                    std-library call moves a named argument
 038_bank_ledger                      #37                    catch on untyped throws
-040_priority_queue                   #33,#34                tuple labels; two-phase borrows
 041_tokenizer                        #37,#49                catch on untyped throws; try! scope
-052_sorting_searching                #38,#34                one-sided ranges; two-phase borrows
+052_sorting_searching                #38                    one-sided ranges
 053_caesar_cipher                    #30                    String/Character API
 060_static_members                   #44                    static stored properties
 061_closure_capture                  #40                    Fn/FnMut choice
 062_generic_constraints              #43                    implicit self in std extensions
 064_string_indices                   #38,#30                one-sided ranges; String/Character API
 066_print_formatting                 #30                    String/Character API (debugPrint)
-068_queue_bfs                        #34,#54                two-phase borrows; associated types
+068_queue_bfs                        #54                    associated types

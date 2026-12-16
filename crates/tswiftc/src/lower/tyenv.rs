@@ -107,7 +107,7 @@ fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type>) -> Type 
         TypeKind::Array(e) => mk(TypeKind::Array(go(e))),
         TypeKind::Optional(e) => mk(TypeKind::Optional(go(e))),
         TypeKind::Dictionary(k, v) => mk(TypeKind::Dictionary(go(k), go(v))),
-        TypeKind::Tuple(ts) => mk(TypeKind::Tuple(ts.iter().map(|t| subst(t, map, self_ty)).collect())),
+        TypeKind::Tuple(ts, ls) => mk(TypeKind::Tuple(ts.iter().map(|t| subst(t, map, self_ty)).collect(), ls.clone())),
         TypeKind::Function { params, effects, ret } => mk(TypeKind::Function {
             params: params.iter().map(|t| subst(t, map, self_ty)).collect(),
             effects: effects.clone(),
@@ -123,7 +123,7 @@ fn mentions(t: &Type, names: &[String]) -> bool {
         TypeKind::Path(segs) => segs.iter().any(|s| names.contains(&s.name.name) || s.generic_args.iter().any(|a| mentions(a, names))),
         TypeKind::Array(e) | TypeKind::Optional(e) => mentions(e, names),
         TypeKind::Dictionary(k, v) => mentions(k, names) || mentions(v, names),
-        TypeKind::Tuple(ts) => ts.iter().any(|t| mentions(t, names)),
+        TypeKind::Tuple(ts, _) => ts.iter().any(|t| mentions(t, names)),
         TypeKind::Function { params, ret, .. } => params.iter().any(|t| mentions(t, names)) || mentions(ret, names),
         TypeKind::Some(_) | TypeKind::Any(_) | TypeKind::Composition(_) | TypeKind::Infer => true,
         _ => false,
@@ -256,7 +256,7 @@ impl<'a> Lcx<'a> {
             PatternKind::Typed(inner, t) => self.bind_pattern(inner, Some(t)),
             PatternKind::Tuple(ps) => {
                 let tys: Vec<Option<&Type>> = match ty.as_ref().map(|t| &t.kind) {
-                    Some(TypeKind::Tuple(ts)) if ts.len() == ps.len() => ts.iter().map(Some).collect(),
+                    Some(TypeKind::Tuple(ts, _)) if ts.len() == ps.len() => ts.iter().map(Some).collect(),
                     _ => vec![None; ps.len()],
                 };
                 for (p, t) in ps.iter().zip(tys) {
@@ -361,7 +361,11 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Tuple(args) => {
                 let ts: Option<Vec<Type>> = args.iter().map(|a| self.type_of(&a.value)).collect();
-                mk(TypeKind::Tuple(ts?))
+                let mut ls: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                if ls.iter().all(Option::is_none) {
+                    ls.clear();
+                }
+                mk(TypeKind::Tuple(ts?, ls))
             }
             ExprKind::Array(es) => {
                 let el = es.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
@@ -463,7 +467,10 @@ impl<'a> Lcx<'a> {
             return Some(named_type("String"));
         }
         let t = match &o.kind {
-            TypeKind::Tuple(ts) => ts.get(name.parse::<usize>().ok()?)?.clone(),
+            TypeKind::Tuple(ts, ls) => {
+                let i = name.parse::<usize>().ok().or_else(|| ls.iter().position(|l| l.as_deref() == Some(name)))?;
+                ts.get(i)?.clone()
+            }
             TypeKind::Array(e) => match name {
                 "count" | "capacity" | "startIndex" | "endIndex" => named_type("Int"),
                 "isEmpty" => named_type("Bool"),

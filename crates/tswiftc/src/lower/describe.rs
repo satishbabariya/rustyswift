@@ -112,7 +112,7 @@ impl<'a> Lcx<'a> {
         match &t.kind {
             TypeKind::Array(e) | TypeKind::Optional(e) => go(e),
             TypeKind::Dictionary(k, v) => go(k) && go(v),
-            TypeKind::Tuple(ts) => ts.len() <= 6 && ts.iter().all(go),
+            TypeKind::Tuple(ts, _) => ts.len() <= 6 && ts.iter().all(go),
             TypeKind::SelfType => true,
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);

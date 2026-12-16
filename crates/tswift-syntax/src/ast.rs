@@ -280,7 +280,9 @@ pub enum TypeKind {
     /// `T?`
     Optional(Box<Type>),
     /// `(A, B)`; `()` is the empty tuple. A single parenthesised type `(T)` is just `T`.
-    Tuple(Vec<Type>),
+    /// The second list holds the element labels of `(min: Int, max: Int)`; it is empty when
+    /// no element is labeled.
+    Tuple(Vec<Type>, Vec<Option<String>>),
     /// `(A, B) throws -> R`
     Function { params: Vec<Type>, effects: Effects, ret: Box<Type> },
     /// `some P & Q`

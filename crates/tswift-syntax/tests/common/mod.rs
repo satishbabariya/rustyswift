@@ -199,7 +199,7 @@ pub fn ty(t: &Type) -> String {
         TypeKind::Array(t) => format!("[{}]", ty(t)),
         TypeKind::Dictionary(k, v) => format!("[{}: {}]", ty(k), ty(v)),
         TypeKind::Optional(t) => format!("{}?", ty(t)),
-        TypeKind::Tuple(ts) => format!("(tuple {})", list(ts, ty)),
+        TypeKind::Tuple(ts, _) => format!("(tuple {})", list(ts, ty)),
         TypeKind::Function { params, effects: e, ret } => format!("(fn ({}){} -> {})", list(params, ty), effects(e), ty(ret)),
         TypeKind::Some(ts) => format!("(some {})", list(ts, ty)),
         TypeKind::Any(ts) => format!("(any {})", list(ts, ty)),
