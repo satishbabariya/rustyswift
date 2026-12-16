@@ -454,11 +454,22 @@ pub fn nfd(s: &str) -> Cow<'_, str> {
     Cow::Owned(nfd_chars(s).into_iter().collect())
 }
 
-/// Canonical equivalence (Swift `String ==`).
+/// Canonical equivalence (Swift `String ==`). Inlined: equal bytes, or two strings of scalars
+/// below U+0300 (always NFC, see [`is_trivial`]), decide it without the tables.
+#[inline]
 pub fn canonical_eq(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
+    let below = |s: &str| s.bytes().all(|b| b < 0xCC);
+    if below(a) && below(b) {
+        return false;
+    }
+    canonical_eq_slow(a, b)
+}
+
+#[inline(never)]
+fn canonical_eq_slow(a: &str, b: &str) -> bool {
     if is_nfc_quick(a) && is_nfc_quick(b) {
         return false;
     }
@@ -579,11 +590,17 @@ mod tests {
 /// The Unicode Numeric_Value of `c` when it is a whole number (Swift's
 /// `Character.wholeNumberValue`): `'7'`, `'٣'` (Arabic-Indic three), `'④'`, `'万'`; `None` for
 /// `'½'` and non-numeric scalars.
+#[inline]
 pub fn whole_number_value(c: char) -> Option<i64> {
-    let cp = c as u32;
     if c.is_ascii() {
         return c.to_digit(10).map(i64::from);
     }
+    whole_number_value_table(c)
+}
+
+#[inline(never)]
+fn whole_number_value_table(c: char) -> Option<i64> {
+    let cp = c as u32;
     let runs = numeric::WHOLE_NUMBERS;
     let i = runs.partition_point(|&(start, _, _)| start <= cp).checked_sub(1)?;
     let (start, len, value) = runs[i];
