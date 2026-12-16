@@ -11,6 +11,7 @@ mod item;
 mod pat;
 mod stmt;
 mod ty;
+mod tyenv;
 
 use std::collections::{HashMap, HashSet};
 
@@ -65,6 +66,8 @@ pub struct FnCtx {
     pub locals: HashSet<String>,
     /// inside a `static func` (no instance `self`)
     pub is_static: bool,
+    /// local type environment: known Swift types of locals and parameters (see `tyenv.rs`)
+    pub vars: HashMap<String, Type>,
 }
 
 #[derive(Clone)]

@@ -16,6 +16,7 @@ impl<'a> Lcx<'a> {
                 if let Some(f) = self.fns.last_mut() {
                     f.locals.insert(id.name.clone());
                     f.deref_names.remove(&id.name);
+                    f.vars.remove(&id.name);
                 }
                 self.rb.pat_ident(&id.name, mutable, self.sp(id.span))
             }
@@ -30,8 +31,9 @@ impl<'a> Lcx<'a> {
     }
 
     /// Refutable pattern. `binding`: `Some(mutable)` when under `let`/`var`.
-    /// `expected_enum`: enum the subject is known to be (for `.case` resolution).
-    pub fn pat_refutable(&mut self, p: &Pattern, binding: Option<bool>, expected_enum: Option<&str>) -> Box<r::Pat> {
+    /// `expected`: the subject's type when the type environment knows it (`.case` resolution,
+    /// and the types of the names the pattern binds).
+    pub fn pat_refutable(&mut self, p: &Pattern, binding: Option<bool>, expected: Option<&Type>) -> Box<r::Pat> {
         let sp = self.sp(p.span);
         match &p.kind {
             PatternKind::Wildcard => self.rb.pat_wild(sp),
@@ -41,6 +43,7 @@ impl<'a> Lcx<'a> {
                         f.locals.insert(id.name.clone());
                         f.deref_names.remove(&id.name);
                     }
+                    self.bind_var(&id.name, expected.cloned());
                     self.rb.pat_ident(&id.name, m, self.sp(id.span))
                 }
                 None => {
@@ -52,14 +55,22 @@ impl<'a> Lcx<'a> {
                     self.rb.pat_wild(sp)
                 }
             },
-            PatternKind::Binding { is_let, inner } => self.pat_refutable(inner, Some(!*is_let), expected_enum),
+            PatternKind::Binding { is_let, inner } => self.pat_refutable(inner, Some(!*is_let), expected),
             PatternKind::Tuple(ps) => {
-                let ps: ThinVec<_> = ps.iter().map(|p| *self.pat_refutable(p, binding, None)).collect();
+                let tys: Vec<Option<Type>> = match expected.map(|t| self.norm_ty(t).kind) {
+                    Some(TypeKind::Tuple(ts)) if ts.len() == ps.len() => ts.into_iter().map(Some).collect(),
+                    _ => vec![None; ps.len()],
+                };
+                let ps: ThinVec<_> = ps.iter().zip(tys).map(|(p, t)| *self.pat_refutable(p, binding, t.as_ref())).collect();
                 self.rb.pat(r::PatKind::Tuple(ps), sp)
             }
-            PatternKind::Typed(inner, _) => self.pat_refutable(inner, binding, expected_enum),
+            PatternKind::Typed(inner, t) => {
+                let t = t.clone();
+                self.pat_refutable(inner, binding, Some(&t))
+            }
             PatternKind::OptionalSome(inner) => {
-                let i = self.pat_refutable(inner, binding, None);
+                let it = optional_inner(self, expected);
+                let i = self.pat_refutable(inner, binding, it.as_ref());
                 self.rb.pat_some(i, sp)
             }
             PatternKind::Literal(e) => {
@@ -78,7 +89,7 @@ impl<'a> Lcx<'a> {
                 let hi = hi.as_ref().map(|e| self.char_or_literal(e));
                 self.rb.pat_range(lo, hi, *closed, sp)
             }
-            PatternKind::EnumCase { ty, case, payload } => self.pat_enum_case(p, ty.as_deref(), case, payload.as_deref(), binding, expected_enum),
+            PatternKind::EnumCase { ty, case, payload } => self.pat_enum_case(p, ty.as_deref(), case, payload.as_deref(), binding, expected),
             PatternKind::Is(_) => {
                 self.err(p.span, "`is` patterns need dynamic casts, which tswift does not have");
                 self.rb.pat_wild(sp)
@@ -97,13 +108,15 @@ impl<'a> Lcx<'a> {
     }
 
     fn literal_for_pattern(&mut self, e: &Expr) -> Box<r::Expr> {
+        // the subject's type is always known to rustc here: numeric literals stay unsuffixed
+        let infer = super::tyenv::infer_ty();
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Bool(_) => self.expr(e),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Bool(_) => self.expr_expect(e, Some(&infer)),
             ExprKind::Str(parts) => {
                 let s: String = parts.iter().map(|p| if let StrPart::Lit(s) = p { s.as_str() } else { "" }).collect();
                 self.rb.str_lit(&s, self.sp(e.span))
             }
-            ExprKind::Unary(UnOp::Neg, inner) if matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)) => self.expr(e),
+            ExprKind::Unary(UnOp::Neg, inner) if matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)) => self.expr_expect(e, Some(&infer)),
             _ => {
                 self.err(e.span, "only literals can be used here in a pattern");
                 self.rb.err_expr(self.sp(e.span))
@@ -118,19 +131,22 @@ impl<'a> Lcx<'a> {
         case: &Ident,
         payload: Option<&[PatternArg]>,
         binding: Option<bool>,
-        expected_enum: Option<&str>,
+        expected: Option<&Type>,
     ) -> Box<r::Pat> {
         let sp = self.sp(p.span);
-        let Some(target) = self.resolve_case_target(ty, case, expected_enum) else {
+        let expected_enum = self.expect_enum(expected, &case.name);
+        let Some(target) = self.resolve_case_target(ty, case, expected_enum.as_deref()) else {
             return self.rb.pat_wild(sp);
         };
-        let sub = |this: &mut Self, a: &PatternArg| this.pat_refutable(&a.pattern, binding, None);
+        let sub = |this: &mut Self, a: &PatternArg, t: Option<&Type>| this.pat_refutable(&a.pattern, binding, t);
         match target {
             CaseTarget::Builtin(path_segs, has_payload) => {
                 let path = self.rb.global_path(path_segs, self.sp(case.span));
+                // `.some(x)` against a known `T?` binds `x: T`
+                let inner = if case.name == "some" { optional_inner(self, expected) } else { None };
                 match (payload, has_payload) {
                     (Some(args), true) => {
-                        let ps: ThinVec<_> = args.iter().map(|a| *sub(self, a)).collect();
+                        let ps: ThinVec<_> = args.iter().map(|a| *sub(self, a, inner.as_ref())).collect();
                         self.rb.pat_tuple_struct(path, ps, sp)
                     }
                     (None, true) => self.rb.pat_tuple_struct(path, thin_vec::thin_vec![*self.rb.pat(r::PatKind::Rest, sp)], sp),
@@ -175,14 +191,15 @@ impl<'a> Lcx<'a> {
                             let fields: Vec<_> = labels
                                 .iter()
                                 .zip(args)
-                                .map(|(l, a)| {
+                                .enumerate()
+                                .map(|(i, (l, a))| {
                                     let id = self.rb.ident(l.as_deref().unwrap_or("_"), self.sp(a.pattern.span));
-                                    (id, sub(self, a))
+                                    (id, sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect)))
                                 })
                                 .collect();
                             self.rb.pat_struct(path, fields, sp)
                         } else {
-                            let ps: ThinVec<_> = args.iter().map(|a| *sub(self, a)).collect();
+                            let ps: ThinVec<_> = args.iter().enumerate().map(|(i, a)| *sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect))).collect();
                             self.rb.pat_tuple_struct(path, ps, sp)
                         }
                     }
@@ -199,7 +216,8 @@ pub enum CaseTarget {
 }
 
 impl<'a> Lcx<'a> {
-    /// Find which enum a `.case` / `Type.case` refers to.
+    /// Find which enum a `.case` / `Type.case` refers to. `expected_enum` comes from the
+    /// type environment; `"Optional"`/`"Result"` select the builtin cases.
     pub fn resolve_case_target(&mut self, ty: Option<&[PathSegment]>, case: &Ident, expected_enum: Option<&str>) -> Option<CaseTarget> {
         let builtin = |name: &str| -> Option<CaseTarget> {
             Some(match name {
@@ -227,6 +245,11 @@ impl<'a> Lcx<'a> {
             };
         }
         if let Some(e) = expected_enum {
+            if matches!(e, "Optional" | "Result")
+                && let Some(t) = builtin(&case.name)
+            {
+                return Some(t);
+            }
             if let Some((e, info)) = self.ix.case_in(e, &case.name) {
                 return Some(CaseTarget::Crate { enum_name: e.to_string(), info: info.clone() });
             }
@@ -251,5 +274,13 @@ impl<'a> Lcx<'a> {
     pub fn case_path(&mut self, enum_name: &str, case: &Ident) -> r::Path {
         let csp = self.sp(case.span);
         self.rb.path(&[enum_name, &case.name], csp)
+    }
+}
+
+/// `T` for a subject known to be `T?`.
+fn optional_inner(cx: &Lcx<'_>, t: Option<&Type>) -> Option<Type> {
+    match cx.norm_ty(t?).kind {
+        TypeKind::Optional(i) => Some(*i),
+        _ => None,
     }
 }
