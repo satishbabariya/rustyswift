@@ -1,17 +1,14 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-074_class_deinit_order #114 swap(_:_:) missing
 079_generic_where #120 Sequence constraint
 081_protocol_ext_constraints #120 Collection constraint
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
 092_typed_throws #131 typed throws: catch error is any Error
-107_zip_stride_lazy #114 lazy on ranges, sequence(first:next:), repeatElement
 111_expr_evaluator #139 nested patterns inside indirect payloads
-113_nested_patterns #139,#128 nested indirect patterns; where guard
+113_nested_patterns #139 nested indirect patterns
 119_operators_vector #144 operator overloads by operand type collide
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
 143_generic_bst #126 generic value moved into out.append(x), then compared
-089_nested_do_catch #128 where guard on String binding

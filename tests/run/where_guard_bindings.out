@@ -1,0 +1,5 @@
+["empty", "word hi", "long hello", "num 3", "big 42", "a:2", "pair x"]
+bad long abc
+other bad("a")
+6
+starts swift
