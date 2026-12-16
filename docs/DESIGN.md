@@ -210,6 +210,23 @@ callee's signature types the closure (comparators receive `&T`, which compare as
 the labeled first value and every following unlabeled argument into `Vec::from([…])` (`Vec::new()`
 for none); the label stays part of the mangled name.
 
+**Subscript declarations** `subscript(i: Int) -> T { get set }` become inherent methods
+`ts_subscript_get{n}(&self, i)` / `ts_subscript_set{n}(&mut self, i, newValue)` (`n` numbers the
+type's subscripts), and the type implements `::tswift_rt::SubscriptGet<I>` (`type Value = T`) and,
+with a setter, `SubscriptSet<I, T>` by calling them. Several indices are one tuple index
+(`m[r, c]` → `m.ts_get((r, c))`); argument labels follow function rules (`subscript(row r: Int)`
+requires `x[row: 1]`). Reads are `ts_get` (the value is returned, not borrowed), writes `ts_set`,
+and `x[i] op= v` is `{ let mut __v = x.ts_get(i); __v op= v; x.ts_set(i, __v) }`. Calling a
+mutating method through a user subscript is not supported (the getter returns a copy).
+
+**Computed setters and observers** become a `&mut self` method `ts_set_<prop>(newValue)`. For
+`set(name) { … }` the body is the setter's; for `willSet`/`didSet` on a stored property it is
+`{ willSet…; let oldValue = self.p.clone() (only if didSet uses it); self.p = newValue; didSet… }`.
+Every assignment to the property (`x.p = v`, `p = v` in a method, `x.p += v`) calls the method,
+except inside the property's own accessors (so `didSet { p = 0 }` does not recurse, as in Swift)
+and in initializers (Swift does not run observers there either). Compound assignment reads the
+property first: `{ let mut __v = x.p; __v += v; x.ts_set_p(__v) }`.
+
 ## Rejected alternatives
 
 - **Generating Rust source (transpiling)** was rejected by design. Errors would point at generated code, and reparsing loses information.

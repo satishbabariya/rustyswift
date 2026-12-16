@@ -368,6 +368,9 @@ impl<'a> Lcx<'a> {
             ExprKind::Member(base, name) => return self.member_expr_type(base, name),
             ExprKind::Call(callee, args) => return self.call_type(callee, args),
             ExprKind::Subscript(base, args) => {
+                if let Some(info) = self.user_subscript(base, args.len()) {
+                    return Some(self.norm_ty(&info.ret));
+                }
                 let bt = self.norm_ty(&self.type_of(base)?);
                 let arg = &args.first()?.value;
                 match bt.kind {

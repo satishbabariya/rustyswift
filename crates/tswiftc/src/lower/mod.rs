@@ -104,6 +104,8 @@ pub struct Lcx<'a> {
     /// set right before lowering a value for an `impl Fn` slot (a parameter or a return
     /// value): a closure there is not boxed. Consumed by the next `expr_with`.
     pub unboxed_fn: bool,
+    /// the property whose observers are being lowered: assigning it there is a plain store
+    pub observing: Option<String>,
 }
 
 impl<'a> Lcx<'a> {
@@ -119,6 +121,7 @@ impl<'a> Lcx<'a> {
             generic_names: vec![],
             pending_label: None,
             unboxed_fn: false,
+            observing: None,
         }
     }
 

@@ -450,6 +450,11 @@ impl<'a> Lcx<'a> {
             out.push(self.rb.impl_(g.clone(), None, self_ty.clone(), assoc, sp));
         }
         out.extend(op_items);
+        for m in &all_members {
+            if let ItemKind::Subscript(s) = &m.kind {
+                self.subscript_impls(m, s, &g, &self_ty, &mut out);
+            }
+        }
         // protocol impls
         for (i, (pty, pname)) in trait_impls.iter().enumerate() {
             let mut assoc = ThinVec::new();
@@ -607,6 +612,53 @@ impl<'a> Lcx<'a> {
                     if let Some(func) = self.func(m, &f, kind) {
                         out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
                     }
+                    if let Some(set) = &v.setter {
+                        let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
+                        self.setter_fn(m, id, ty, pname, set.body.clone(), kind, public, out);
+                    }
+                } else if v.will_set.is_some() || v.did_set.is_some() {
+                    // observed stored property: the field, plus `ts_set_<name>` running the observers
+                    let (PatternKind::Ident(id), Some(ty)) = (&v.pattern.kind, &v.ty) else {
+                        self.err(v.pattern.span, "an observed property needs a simple name and a type annotation");
+                        return;
+                    };
+                    if m.mods.is_static || !in_struct {
+                        self.err(v.pattern.span, "property observers are only supported on stored properties of structs");
+                        return;
+                    }
+                    let mk = |k: ExprKind, span| Expr { kind: k, span };
+                    let span = v.pattern.span;
+                    let field = mk(ExprKind::Member(Box::new(mk(ExprKind::SelfValue, span)), id.clone()), span);
+                    let new_name = v.will_set.as_ref().and_then(|a| a.param.clone()).unwrap_or(Ident { name: "newValue".into(), span });
+                    let old_name = v.did_set.as_ref().and_then(|a| a.param.clone()).unwrap_or(Ident { name: "oldValue".into(), span });
+                    let mut stmts = vec![];
+                    let block_stmt = |b: &Block| Stmt { kind: StmtKind::Do { body: b.clone(), catches: vec![] }, span: b.span };
+                    if let Some(w) = &v.will_set {
+                        stmts.push(block_stmt(&w.body));
+                    }
+                    if let Some(d) = &v.did_set
+                        && format!("{:?}", d.body).contains(&format!("name: {:?}", old_name.name))
+                    {
+                        let copy = mk(ExprKind::Ownership(OwnershipOp::Copy, Box::new(field.clone())), span);
+                        let decl = VarDecl {
+                            is_let: true,
+                            pattern: Pattern { kind: PatternKind::Ident(old_name.clone()), span },
+                            ty: None,
+                            init: Some(copy),
+                            getter: None,
+                            setter: None,
+                            will_set: None,
+                            did_set: None,
+                        };
+                        let item = Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Var(decl), span };
+                        stmts.push(Stmt { kind: StmtKind::Item(Box::new(item)), span });
+                    }
+                    let store = mk(ExprKind::Assign(AssignOp::Assign, Box::new(field), Box::new(mk(ExprKind::Ident(new_name.clone(), vec![]), span))), span);
+                    stmts.push(Stmt { kind: StmtKind::Expr(store), span });
+                    if let Some(d) = &v.did_set {
+                        stmts.push(block_stmt(&d.body));
+                    }
+                    self.setter_fn(m, id, ty, new_name, Block { stmts, span }, kind, public, out);
                 } else if m.mods.is_static {
                     // static stored property → associated const
                     let PatternKind::Ident(id) = &v.pattern.kind else {
@@ -657,11 +709,155 @@ impl<'a> Lcx<'a> {
                     out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public, sp));
                 }
             }
+            ItemKind::Subscript(s) => self.subscript_methods(m, s, out),
             ItemKind::TypeAlias(_) => {} // handled as associated type when matching a protocol
             ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) | ItemKind::Extension(_) => {
                 self.err(m.span, "nested type declarations are not supported yet; move it to the top level")
             }
             _ => self.err(m.span, "this declaration is not allowed inside a type"),
+        }
+    }
+
+    // ───────────────────────────────────────────────── subscripts and setters
+
+    /// `mutating func ts_set_<prop>(_ <param>: T) { body }`; assignments to `x.prop` call it.
+    #[allow(clippy::too_many_arguments)]
+    fn setter_fn(&mut self, m: &Item, prop: &Ident, ty: &Type, param: Ident, body: Block, kind: FnKind, public: bool, out: &mut ThinVec<Box<r::AssocItem>>) {
+        let sp = self.sp(m.span);
+        let f = FuncDecl {
+            name: Ident { name: format!("ts_set_{}", prop.name), span: prop.span },
+            generics: Generics::default(),
+            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, span: prop.span }],
+            effects: Effects::default(),
+            ret: None,
+            body: Some(body),
+        };
+        let mut si = m.clone();
+        si.mods = Modifiers { is_mutating: true, ..Default::default() };
+        let saved = self.observing.replace(prop.name.clone());
+        let func = self.func(&si, &f, kind);
+        self.observing = saved;
+        if let Some(func) = func {
+            out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
+        }
+    }
+
+    fn subscript_index(&self, s: &SubscriptDecl) -> usize {
+        let owner = self.self_type_name().unwrap_or_default();
+        self.ix.subscripts.get(&owner).and_then(|v| v.iter().find(|i| i.kw_span == s.kw_span)).map_or(0, |i| i.index)
+    }
+
+    /// `subscript(i: I) -> R { get set }` → inherent `ts_subscript_get{n}(&self, i: I) -> R` and
+    /// `ts_subscript_set{n}(&mut self, i: I, newValue: R)`; the runtime traits call them.
+    fn subscript_methods(&mut self, m: &Item, s: &SubscriptDecl, out: &mut ThinVec<Box<r::AssocItem>>) {
+        let sp = self.sp(m.span);
+        let n = self.subscript_index(s);
+        let kw = Ident { name: String::new(), span: s.kw_span };
+        let Some(getter) = &s.getter else {
+            self.err(s.kw_span, "a subscript needs a getter");
+            return;
+        };
+        let get = FuncDecl {
+            name: Ident { name: format!("ts_subscript_get{n}"), ..kw.clone() },
+            generics: s.generics.clone(),
+            params: s.params.clone(),
+            effects: Effects::default(),
+            ret: Some(s.ret.clone()),
+            body: Some(getter.clone()),
+        };
+        let mut gi = m.clone();
+        gi.mods = Modifiers::default();
+        if let Some(f) = self.func(&gi, &get, FnKind::Method) {
+            out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
+        }
+        if let Some(set) = &s.setter {
+            let mut params = s.params.clone();
+            let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
+            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, span: set.span });
+            let f = FuncDecl {
+                name: Ident { name: format!("ts_subscript_set{n}"), ..kw },
+                generics: s.generics.clone(),
+                params,
+                effects: Effects::default(),
+                ret: None,
+                body: Some(set.body.clone()),
+            };
+            let mut si = m.clone();
+            si.mods = Modifiers { is_mutating: true, ..Default::default() };
+            if let Some(f) = self.func(&si, &f, FnKind::Method) {
+                out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
+            }
+        }
+    }
+
+    /// `impl SubscriptGet<I> for T` (and `SubscriptSet<I, R>`) forwarding to the inherent accessors.
+    fn subscript_impls(&mut self, m: &Item, s: &SubscriptDecl, g: &r::Generics, self_ty: &Box<r::Ty>, out: &mut ThinVec<Box<r::Item>>) {
+        let sp = self.sp(m.span);
+        if !s.generics.params.is_empty() {
+            self.err(s.kw_span, "generic subscripts are not supported");
+            return;
+        }
+        let n = self.subscript_index(s);
+        let tys: ThinVec<Box<r::Ty>> = s.params.iter().map(|p| self.ty(&p.ty, TyPos::Other)).collect();
+        let idx_ty = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys.clone(), sp) };
+        let names: Vec<String> = (0..s.params.len()).map(|i| format!("__i{i}")).collect();
+        let idx_pat = if names.len() == 1 {
+            self.rb.pat_ident(&names[0], false, sp)
+        } else {
+            let ps: ThinVec<r::Pat> = names.iter().map(|n| *self.rb.pat_ident(n, false, sp)).collect();
+            self.rb.pat(r::PatKind::Tuple(ps), sp)
+        };
+        let args = |this: &mut Self| -> ThinVec<Box<r::Expr>> { names.iter().map(|n| this.rb.expr_ident(n, sp)).collect() };
+        let ret = self.ty(&s.ret, TyPos::Other);
+        // get
+        let a = args(self);
+        let call = self.rb.method(self.rb.expr_ident("self", sp), &format!("ts_subscript_get{n}"), sp, a, sp);
+        let f = self.rb.fn_(
+            self.rb.ident("ts_get", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp), self.rb.param(idx_pat.clone(), idx_ty.clone(), sp)],
+            Some(ret.clone()),
+            Some(self.rb.block_of_expr(call)),
+            false,
+            sp,
+        );
+        let value = self.rb.assoc(
+            r::AssocItemKind::Type(Box::new(r::TyAlias {
+                defaultness: r::Defaultness::Implicit,
+                ident: self.rb.ident("Value", sp),
+                generics: self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: sp },
+                bounds: ThinVec::new(),
+                ty: Some(ret.clone()),
+            })),
+            false,
+            sp,
+        );
+        let mut p = self.rb.global_path(&["tswift_rt", "SubscriptGet"], sp);
+        let last = p.segments.len() - 1;
+        p.segments[last] = self.rb.segment("SubscriptGet", sp, Some(thin_vec![idx_ty.clone()]));
+        out.push(self.rb.impl_(g.clone(), Some(p), self_ty.clone(), thin_vec![value, self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp));
+        if s.setter.is_some() {
+            let mut a = args(self);
+            a.push(self.rb.expr_ident("__v", sp));
+            let call = self.rb.method(self.rb.expr_ident("self", sp), &format!("ts_subscript_set{n}"), sp, a, sp);
+            let f = self.rb.fn_(
+                self.rb.ident("ts_set", sp),
+                self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                thin_vec![
+                    self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Mut), sp),
+                    self.rb.param(idx_pat, idx_ty.clone(), sp),
+                    self.rb.param(self.rb.pat_ident("__v", false, sp), ret.clone(), sp)
+                ],
+                None,
+                Some(self.rb.block_of_expr(call)),
+                false,
+                sp,
+            );
+            let mut p = self.rb.global_path(&["tswift_rt", "SubscriptSet"], sp);
+            let last = p.segments.len() - 1;
+            p.segments[last] = self.rb.segment("SubscriptSet", sp, Some(thin_vec![idx_ty, ret]));
+            out.push(self.rb.impl_(g.clone(), Some(p), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp));
         }
     }
 

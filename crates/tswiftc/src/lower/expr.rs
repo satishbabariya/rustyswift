@@ -178,6 +178,51 @@ impl<'a> Lcx<'a> {
                 let v = self.expr_with(rhs, Some(&et));
                 self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp)
             }
+            ExprKind::Assign(op, l, rhs)
+                if matches!(&l.kind, ExprKind::Subscript(b, a) if self.user_subscript(b, a.len()).is_some()) =>
+            {
+                // `m[i] += v` on a crate subscript: `{ let __i = i; let mut __v = m.get(__i); __v += v; m.set(__i, __v) }`
+                let ExprKind::Subscript(base, args) = &l.kind else { unreachable!() };
+                let idx = self.index_arg_of(base, args, sp);
+                let (ni, nv) = (self.gensym("i"), self.gensym("v"));
+                let mut st = ThinVec::new();
+                st.push(self.rb.local(self.rb.pat_ident(&ni, false, sp), None, Some(idx), None, sp));
+                let b = self.place(base, false);
+                let br = self.rb.addr_of(false, b, sp);
+                let iv = self.rb.method(self.rb.expr_ident(&ni, sp), "clone", sp, ThinVec::new(), sp);
+                let get = self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, iv], sp);
+                st.push(self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(get), None, sp));
+                let et = self.type_of(l).unwrap_or_else(infer_ty);
+                let v = self.expr_with(rhs, Some(&et));
+                st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+                let bm = self.place(base, true);
+                let bmr = self.rb.addr_of(true, bm, sp);
+                let set = self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bmr, self.rb.expr_ident(&ni, sp), self.rb.expr_ident(&nv, sp)], sp);
+                st.push(self.rb.semi(set));
+                self.rb.block_expr(self.rb.block(st, sp), None)
+            }
+            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() => {
+                // a property with a setter or observers: `base.ts_set_x(v)`;
+                // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
+                let (base, name) = self.setter_target(l).expect("setter");
+                let lt = self.type_of(l).unwrap_or_else(infer_ty);
+                let setter = format!("ts_set_{}", name.name);
+                let nsp = self.sp(name.span);
+                if *op == AssignOp::Assign {
+                    let v = self.expr_with(rhs, Some(&lt));
+                    let b = self.place(&base, true);
+                    return self.rb.method(b, &setter, nsp, thin_vec![v], sp);
+                }
+                let nv = self.gensym("v");
+                let cur = self.expr(l);
+                let cur = self.rb.method(cur, "clone", sp, ThinVec::new(), sp);
+                let mut st = thin_vec![self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(cur), None, sp)];
+                let v = self.expr_with(rhs, Some(&lt));
+                st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+                let b = self.place(&base, true);
+                st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
+                self.rb.block_expr(self.rb.block(st, sp), None)
+            }
             ExprKind::Assign(op, l, rhs) => {
                 // the target's type (when known) is the value's expected type: literal typing,
                 // Optional promotion (`best = 5` into an `Int?`)
@@ -604,6 +649,19 @@ impl<'a> Lcx<'a> {
 
     /// The index of `base[i]`: an Array index is `Int`; a Dictionary key has the key type.
     fn index_arg_of(&mut self, base: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        // a crate type's own `subscript`: its parameter types; several indices form a tuple
+        if let Some(info) = self.user_subscript(base, args.len()) {
+            let mut vs: ThinVec<PExpr> = ThinVec::new();
+            for (a, p) in args.iter().zip(&info.params) {
+                let pl = p.label.as_ref().map(|l| l.name.as_str());
+                if a.label.as_ref().map(|l| l.name.as_str()) != pl {
+                    let want = pl.map_or("no label".to_string(), |l| format!("label `{l}:`"));
+                    self.err(a.span, format!("expected {want} for this subscript index"));
+                }
+                vs.push(self.expr_expect(&a.value, Some(&p.ty)));
+            }
+            return if vs.len() == 1 { vs.pop().expect("one") } else { self.rb.tuple(vs, sp) };
+        }
         if args.len() != 1 || args[0].label.is_some() {
             let s = args.first().map_or(self.tsp(sp), |a| a.span);
             self.err(s, "subscripts take exactly one unlabeled index (or `key, default: value`)");
@@ -611,6 +669,14 @@ impl<'a> Lcx<'a> {
         }
         let kt = self.key_type(base);
         self.expr_with(&args[0].value, kt.as_ref())
+    }
+
+    /// The crate `subscript` that `base[…]` with `argc` indices uses, when `base`'s type is known.
+    pub fn user_subscript(&self, base: &Expr, argc: usize) -> Option<crate::index::SubscriptInfo> {
+        match self.type_of(base).map(|t| self.recv_of(&t)) {
+            Some(Recv::Crate(n)) => self.ix.subscript_on(&n, argc).cloned(),
+            _ => None,
+        }
     }
 
     fn key_type(&self, base: &Expr) -> Option<Type> {
@@ -956,6 +1022,32 @@ impl<'a> Lcx<'a> {
                 self.rb.call(f, a, sp)
             }
         }
+    }
+
+    /// An assignment target that goes through a setter: `(base, property)`.
+    fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
+        let (base, name) = match &l.kind {
+            ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member(&id.name).is_some() => {
+                (Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }, id.clone())
+            }
+            _ => return None,
+        };
+        if self.observing.as_deref() == Some(name.name.as_str()) && matches!(base.kind, ExprKind::SelfValue) {
+            return None;
+        }
+        if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some()) {
+            return None;
+        }
+        if self.type_ref_of(&base).is_some() {
+            return None;
+        }
+        let ok = match self.type_of(&base).map(|t| self.recv_of(&t)) {
+            Some(Recv::Crate(n)) => self.ix.owners_for(&n).iter().any(|o| self.ix.setters.get(o).is_some_and(|s| s.contains(&name.name))),
+            Some(Recv::Builtin(_)) => false,
+            _ => self.ix.setter_names.contains(&name.name),
+        };
+        ok.then_some((base, name))
     }
 
     /// Is `e` of a crate type that declares operator `op` (any operator when `op` is empty)?
