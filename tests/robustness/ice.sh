@@ -37,7 +37,7 @@ trap 'rm -rf "$work"' EXIT
 
 known_issue() { # prints the issue note for a known file, empty if not listed
   [[ -f "$KNOWN" ]] || return 0
-  grep -E "^file:[[:space:]]*$1([[:space:]]|$)" "$KNOWN" | head -1 | sed -E 's/^file:[[:space:]]*[^[:space:]]+[[:space:]]*//'
+  grep -E "^file:[[:space:]]*$1([[:space:]]|$)" "$KNOWN" | head -1 | sed -E 's/^file:[[:space:]]*[^[:space:]]+[[:space:]]*(#[[:space:]]*)?//'
 }
 
 # deep:NAME programs from deep.sh

@@ -12,7 +12,15 @@
 //!     (rustc ICE, tswiftc panic, death by signal, hang).
 //! tswift-fuzz check FILE...        lex + parse each file in-process (used for minimization)
 //! tswift-fuzz minimize FILE [--tswiftc PATH]   shrink a crashing input, keeping its signature
+//! tswift-fuzz gen --count N --out DIR [--seed N] [--corpus DIR]...
+//!     write N generated/mutated programs that parse cleanly (no-ICE corpus material)
 //! ```
+//!
+//! `--execs N` stops `parse` after N inputs (deterministic for a given seed and corpus, used by
+//! CI). `--known FILE` reads `sig: <substring>` lines (tests/robustness/known.txt): findings
+//! whose signature contains one are reported as known and do not fail the run.
+//! Overflow, slow and hang findings carry no location, so they are told apart by the input's
+//! most repeated unit, e.g. `stack overflow (repeats "\"\\(")`.
 
 mod grammar;
 mod mutate;
@@ -33,6 +41,8 @@ const STACK: usize = 8 << 20;
 /// An input is slow if it takes longer than this per 10 KB (minimum one unit).
 const SLOW_PER_10KB: Duration = Duration::from_secs(1);
 const HANG: Duration = Duration::from_secs(20);
+/// Marks an output directory, which corpus collection skips.
+const OUT_MARKER: &str = ".tswift-fuzz-out";
 /// Examples kept per location-less signature (see `Findings::key`).
 const SAMPLES: usize = 3;
 
@@ -141,6 +151,11 @@ fn collect_tswift(dir: &Path, out: &mut Vec<PathBuf>) {
     for p in entries {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if p.is_dir() {
+            // never read our own findings back as seeds: the worker would see a different
+            // corpus than the supervisor that regenerates its inputs
+            if p.join(OUT_MARKER).exists() {
+                continue;
+            }
             if !matches!(name, "target" | ".git" | "node_modules" | "fuzz-out") && !name.starts_with('.') {
                 collect_tswift(&p, out);
             }
@@ -565,6 +580,7 @@ struct Findings {
 impl Findings {
     fn new(out: &Path) -> Findings {
         std::fs::create_dir_all(out).expect("mkdir --out");
+        std::fs::write(out.join(OUT_MARKER), "").expect("write --out marker");
         Findings { out: out.to_path_buf(), seen: BTreeMap::new(), known: vec![] }
     }
     /// Record a finding; returns true if the signature is new.
@@ -619,10 +635,10 @@ impl Findings {
 // ───────────────────────────────────────────────────────── parser fuzzing supervisor
 
 fn supervise(o: &Opts) -> ExitCode {
+    let mut findings = Findings::new(&o.out);
     let seeds = load_corpus(&o.corpus);
     eprintln!("tswift-fuzz parse: seed {} corpus {} files, budget {}s", o.seed, seeds.len(), o.time);
     let tmp = o.out.join("tmp");
-    let mut findings = Findings::new(&o.out);
     findings.known = o.known.clone();
     let t0 = Instant::now();
     let budget = Duration::from_secs(o.time);
@@ -762,10 +778,10 @@ fn supervise(o: &Opts) -> ExitCode {
 fn ice(o: &Opts) -> ExitCode {
     let Some(tc) = &o.tswiftc else { die("ice needs --tswiftc PATH") };
     let tc = std::fs::canonicalize(tc).unwrap_or_else(|e| die(&format!("{}: {e}", tc.display())));
+    let mut findings = Findings::new(&o.out);
     let seeds = load_corpus(&o.corpus);
     eprintln!("tswift-fuzz ice: seed {} corpus {} files, budget {}s", o.seed, seeds.len(), o.time);
     let tmp = std::env::temp_dir().join(format!("tswift-fuzz-ice-{}", std::process::id()));
-    let mut findings = Findings::new(&o.out);
     findings.known = o.known.clone();
     let t0 = Instant::now();
     let (mut runs, mut parsed_ok, mut compiled_ok) = (0u64, 0u64, 0u64);
