@@ -1872,6 +1872,9 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.task_call(callee, args, sp) {
             return v;
         }
+        if let Some(v) = self.stream_call(callee, args, sp) {
+            return v;
+        }
         if let Some(v) = self.main_actor_run(callee, args, sp) {
             return v;
         }
@@ -3950,6 +3953,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(n.name.as_str(), "next" | "waitForAll") && cx.group_handle_throws(b) == Some(true)) => true,
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == "withThrowingTaskGroup" && !cx.ix.funcs.contains_key("withThrowingTaskGroup")) => true,
         ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.async_lets.get(&id.name) == Some(&true)) => true,
+        // a throwing stream's `next()`, `withCheckedThrowingContinuation`
+        ExprKind::Call(..) if cx.stream_call_throws(e) => true,
         ExprKind::Call(callee, args) => match &callee.kind {
             // a local of a throwing function type (`f: (Int) throws -> Int`)
             ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {

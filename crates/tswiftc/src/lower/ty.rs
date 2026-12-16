@@ -201,6 +201,12 @@ impl<'a> Lcx<'a> {
     }
 
     fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
+        // `AsyncStream<T>`, `AsyncStream<T>.Continuation`, `CheckedContinuation<T, E>` (`stream.rs`)
+        if segs.first().is_some_and(|s| matches!(s.name.name.as_str(), "AsyncStream" | "AsyncThrowingStream" | "CheckedContinuation" | "UnsafeContinuation"))
+            && let Some(t) = self.stream_rust_ty(&Type { kind: TypeKind::Path(segs.to_vec()), span: tswift_syntax::Span::DUMMY }, sp)
+        {
+            return t;
+        }
         // inside a protocol or its extension, a bare associated type is `Self::Element` (#54)
         if segs.len() == 1
             && segs[0].generic_args.is_empty()
@@ -315,6 +321,10 @@ impl<'a> Lcx<'a> {
                         let path = self.rb.global_path(&s, sp);
                         out.push(self.rb.trait_bound(path, false));
                     }
+                } else if matches!(name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") && !self.ix.types.contains(name) && !self.ix.protocols.contains_key(name) {
+                    // conformances are checked by shape (`for await` calls the methods); a
+                    // constraint would need runtime traits (docs/DESIGN.md, "Concurrency" §1.6)
+                    self.err(p.span, format!("`{name}` as a generic constraint is not supported yet; take the concrete sequence type (`for await` works over any type with `makeAsyncIterator()`)"));
                 } else if name == "AnyObject" && !self.ix.types.contains(name) {
                     // `T: AnyObject`: a class reference
                     let path = self.rb.global_path(&["tswift_rt", "AnyObject"], sp);

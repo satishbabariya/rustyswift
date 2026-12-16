@@ -5,7 +5,8 @@ tswift has Swift's structured concurrency:
 - `Task`, `async let`;
 - task groups;
 - cancellation and `Task.sleep`;
-- actors.
+- actors;
+- `AsyncSequence`, `AsyncStream` and continuations.
 
 `async func` is a Rust `async fn`, and `await` is `.await`. A small executor in the tswift
 runtime runs all tasks on the main thread, in a fixed order. Every run of a program therefore
@@ -315,4 +316,126 @@ print(await repeatTwice {
 ```output
 14
 3
+```
+
+An `@escaping` async parameter is shared, so the calls of tasks that use it may overlap
+(`group.addTask { await transform(x) }`). Such a closure cannot update the variables it
+captures, just like a `@Sendable` one.
+
+## Async sequences and streams
+
+`for await x in seq` works over any value with a `makeAsyncIterator()` method whose iterator
+has an async `next() -> Element?`. That covers your own `AsyncSequence` conformances and
+`AsyncStream`. A `next()` that throws is read with `for try await`. Nested types are not
+supported, so the iterator is declared at the top level. `AsyncSequence` as a generic
+constraint (`S: AsyncSequence`) is not supported yet.
+
+```swift
+struct CountdownIterator: AsyncIteratorProtocol {
+    var current: Int
+
+    mutating func next() async -> Int? {
+        if current <= 0 { return nil }
+        current -= 1
+        return current + 1
+    }
+}
+
+struct Countdown: AsyncSequence {
+    typealias Element = Int
+    let start: Int
+
+    func makeAsyncIterator() -> CountdownIterator {
+        CountdownIterator(current: start)
+    }
+}
+
+for await n in Countdown(start: 3) {
+    print(n)
+}
+```
+
+```output
+3
+2
+1
+```
+
+An `AsyncStream` is fed through its continuation:
+- `yield(_:)` adds an element.
+- `finish()` ends the stream. So does releasing the last copy of the continuation.
+- `AsyncThrowingStream` also has `finish(throwing:)`, which the consumer's `for try await`
+  rethrows.
+- `AsyncStream.makeStream(of:)` returns the stream and its continuation as a pair.
+
+A stream buffers every element: buffering policies and `onTermination` are not supported.
+Cancelling the consuming task ends its loop.
+
+```swift
+let squares = AsyncStream<Int> { continuation in
+    Task {
+        for i in 1...3 {
+            continuation.yield(i * i)
+            await Task.yield()
+        }
+        continuation.finish()
+    }
+}
+for await s in squares {
+    print(s)
+}
+
+let (events, sink) = AsyncStream.makeStream(of: String.self)
+sink.yield("start")
+sink.yield("stop")
+sink.finish()
+for await e in events {
+    print(e)
+}
+```
+
+```output
+1
+4
+9
+start
+stop
+```
+
+`withCheckedContinuation` and `withCheckedThrowingContinuation` bridge callback-based code.
+The body runs at once, and the call waits until the continuation is resumed with
+`resume(returning:)`, `resume()` or `resume(throwing:)`. Resuming twice traps, and a
+continuation that is never resumed leaves its task waiting forever (the executor's deadlock
+trap).
+
+```swift
+func lookup(_ key: String, completion: (Int?) -> Void) {
+    completion(key == "answer" ? 42 : nil)
+}
+
+enum LookupError: Error { case missing }
+
+func lookup(_ key: String) async throws -> Int {
+    try await withCheckedThrowingContinuation { continuation in
+        lookup(key) { value in
+            if let value = value {
+                continuation.resume(returning: value)
+            } else {
+                continuation.resume(throwing: LookupError.missing)
+            }
+        }
+    }
+}
+
+print(try await lookup("answer"))
+do {
+    _ = try await lookup("question")
+} catch {
+    print("failed:", error)
+}
+```
+
+```output
+42
+failed: missing
 ```

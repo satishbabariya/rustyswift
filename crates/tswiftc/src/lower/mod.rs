@@ -17,6 +17,7 @@ mod infer;
 mod item;
 mod pat;
 mod stmt;
+mod stream;
 mod task;
 mod ty;
 mod tyenv;
