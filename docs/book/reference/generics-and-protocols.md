@@ -658,9 +658,9 @@ print(3.times("ab"), [7, 8, 9].second()!)
 ababab 8
 ```
 
-`extension Sequence` adds its members to Arrays and Strings, with `Element` the element type
-(`Character` for a String). A String's methods run on an Array of its Characters, so they cannot be
-`mutating` there. `for x in self` iterates a copy, as in Swift.
+`extension Sequence` adds its members to Arrays, Strings, ranges, Sets and Dictionaries, with
+`Element` the element type (`Character` for a String). Except on an Array, the methods run on an
+Array of the elements, so they cannot be `mutating` there. `for x in self` iterates a copy, as in Swift.
 
 ```swift
 extension Sequence where Element: Comparable {

@@ -1796,7 +1796,7 @@ impl<'a> Lcx<'a> {
             let dv = self.expr(d);
             return self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_get_default"], thin_vec![br, k, dv], sp);
         }
-        if let Some(info) = self.user_subscript(base, args).filter(|i| !i.generics.is_empty()) {
+        if let Some(info) = self.user_subscript(base, args).filter(|i| i.direct) {
             let a = self.generic_subscript_args(&info, args);
             let b = self.place(base, false);
             return self.rb.method(b, &subscript_accessor(&info, "get"), sp, a, sp);
@@ -2591,7 +2591,9 @@ impl<'a> Lcx<'a> {
                     (None, _) => false,
                 };
                 let mname = match &info {
-                    Some(f) => super::std_collision_name(self.ix, &f.owner, &f.mangled).unwrap_or_else(|| rename_method(&f.mangled).to_string()),
+                    Some(f) => super::shadowing_ext_name(self.ix, &f.owner, &f.base, &f.mangled)
+                        .or_else(|| super::std_collision_name(self.ix, &f.owner, &f.mangled))
+                        .unwrap_or_else(|| rename_method(&f.mangled).to_string()),
                     None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
                         // `insert(x)` is the runtime's only on a known `Set` (a foreign Rust type
                         // such as `BTreeSet` keeps its own `insert`)
@@ -5520,7 +5522,7 @@ impl Lcx<'_> {
     /// its accessor methods, since generic subscripts have no runtime-trait impls (#235).
     fn generic_subscript_assign(&mut self, op: AssignOp, l: &Expr, rhs: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
         let ExprKind::Subscript(base, args) = &l.kind else { return None };
-        let info = self.user_subscript(base, args).filter(|i| !i.generics.is_empty())?;
+        let info = self.user_subscript(base, args).filter(|i| i.direct)?;
         let mut st = ThinVec::new();
         let mut idx = ThinVec::new();
         for a in self.generic_subscript_args(&info, args) {

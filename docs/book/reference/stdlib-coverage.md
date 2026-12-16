@@ -7,7 +7,7 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**486 of 486 probes pass.**
+**489 of 489 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -17,7 +17,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Dictionary | 45 | 45 |
 | Set | 24 | 24 |
 | String | 93 | 93 |
-| Substring | 9 | 9 |
+| Substring | 10 | 10 |
 | Character | 16 | 16 |
 | Int | 23 | 23 |
 | Fixed-width integers | 9 | 9 |
@@ -28,8 +28,8 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Result | 8 | 8 |
 | Range | 17 | 17 |
 | stride | 4 | 4 |
-| Sequence | 51 | 51 |
-| Collection | 23 | 23 |
+| Sequence | 52 | 52 |
+| Collection | 24 | 24 |
 | BidirectionalCollection | 6 | 6 |
 | RandomAccessCollection | 1 | 1 |
 | RangeReplaceableCollection | 7 | 7 |
@@ -302,6 +302,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 
 | member | status |
 |---|---|
+| `Substring as a type name` | yes |
 | `String(_:) of a substring` | yes |
 | `count, uppercased()` | yes |
 | `hasPrefix, == String` | yes |
@@ -516,6 +517,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `split(omittingEmptySubsequences:whereSeparator:)` | yes |
 | `shuffled(using:) keeps the elements` | yes |
 | `same seed, same shuffle` | yes |
+| `extension Sequence member on ranges and Sets` | yes |
 | `zip of unequal lengths` | yes |
 | `zip with a range` | yes |
 | `enumerated with offset and element` | yes |
@@ -575,6 +577,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `constrained extension where Element: Equatable` | yes |
 | `constrained extension used by a user collection` | yes |
 | `extension Collection where Element == Int` | yes |
+| `String extension member beside an extension Collection member` | yes |
 
 ## BidirectionalCollection
 

@@ -258,6 +258,10 @@ pub struct SubscriptInfo {
     /// the subscript's own generic parameters (`subscript<T>(…)`): called through its accessor
     /// methods, not the runtime traits (#235)
     pub generics: Vec<String>,
+    /// called through its accessor methods, not the runtime traits: a generic subscript, or one
+    /// whose index types an earlier subscript of the type already has (`subscript(row r: Int)`
+    /// beside `subscript(i: Int)`, which would be a second `SubscriptGet<i64>` impl, #357)
+    pub direct: bool,
 }
 
 impl Index {
@@ -277,6 +281,14 @@ impl Index {
         for (owner, name, init) in std::mem::take(&mut ix.static_inits) {
             if !ix.static_is_const(&init, &owner) {
                 ix.lazy_statics.insert((owner, name));
+            }
+        }
+        // subscripts reached through their accessors (#235, #357)
+        for subs in ix.subscripts.values_mut() {
+            let keys: Vec<Option<Vec<String>>> =
+                subs.iter().map(|s| s.generics.is_empty().then(|| s.params.iter().map(|p| crate::overloads::type_text(&p.ty)).collect())).collect();
+            for (j, s) in subs.iter_mut().enumerate() {
+                s.direct = keys[j].is_none() || keys[..j].contains(&keys[j]);
             }
         }
         // a protocol inheriting a class-constrained protocol is class-constrained too
@@ -634,7 +646,7 @@ impl Index {
             ItemKind::Subscript(s) => {
                 if let Some(o) = owner {
                     let v = self.subscripts.entry(o.to_string()).or_default();
-                    v.push(SubscriptInfo { params: s.params.clone(), ret: s.ret.clone(), settable: s.setter.is_some(), index: v.len(), kw_span: s.kw_span, generics: s.generics.params.iter().map(|p| p.name.name.clone()).collect() });
+                    v.push(SubscriptInfo { params: s.params.clone(), ret: s.ret.clone(), settable: s.setter.is_some(), index: v.len(), kw_span: s.kw_span, generics: s.generics.params.iter().map(|p| p.name.name.clone()).collect(), direct: false });
                 }
             }
             ItemKind::Import(path) if owner.is_none() && path.len() >= 2 => {
