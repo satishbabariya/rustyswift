@@ -8,6 +8,7 @@
 //! The data tables in `tables.rs` are vendored from crates.io crates (see that
 //! file's header and `NOTICE`); the algorithms here are tswift's own.
 
+mod numeric;
 mod tables;
 
 use std::borrow::Cow;
@@ -484,6 +485,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn whole_numbers() {
+        let cases = [('7', Some(7)), ('٣', Some(3)), ('५', Some(5)), ('④', Some(4)), ('万', Some(10000)), ('½', None), ('x', None), ('٩', Some(9))];
+        for (c, v) in cases {
+            assert_eq!(whole_number_value(c), v, "{c}");
+        }
+        for c in (0..0x110000u32).filter_map(char::from_u32) {
+            if c.to_digit(10).is_some() {
+                assert_eq!(whole_number_value(c), c.to_digit(10).map(i64::from));
+            }
+        }
+    }
+
+    #[test]
     fn trivial_range_needs_no_tables() {
         for u in 0..0x300u32 {
             let c = char::from_u32(u).unwrap();
@@ -558,4 +572,20 @@ mod tests {
         // composition exclusions stay decomposed
         assert_eq!(nfc("\u{0958}"), "\u{0915}\u{093C}");
     }
+}
+
+// ───────────────────────────────────────────── numeric values
+
+/// The Unicode Numeric_Value of `c` when it is a whole number (Swift's
+/// `Character.wholeNumberValue`): `'7'`, `'٣'` (Arabic-Indic three), `'④'`, `'万'`; `None` for
+/// `'½'` and non-numeric scalars.
+pub fn whole_number_value(c: char) -> Option<i64> {
+    let cp = c as u32;
+    if c.is_ascii() {
+        return c.to_digit(10).map(i64::from);
+    }
+    let runs = numeric::WHOLE_NUMBERS;
+    let i = runs.partition_point(|&(start, _, _)| start <= cp).checked_sub(1)?;
+    let (start, len, value) = runs[i];
+    (cp - start < u32::from(len)).then(|| (value + u64::from(cp - start)) as i64)
 }

@@ -19,9 +19,7 @@
 092_typed_throws #131 typed throws: catch error is any Error
 093_defer_throws #132 defer mutating a returned variable
 094_throwing_init #133 self = value in struct init
-098_character_properties #107 SILENT: wholeNumberValue nil for non-ASCII digits
 099_text_transforms #116 String + on unresolved method results
-100_unicode_scalars_utf8 #106 SILENT unicodeScalars.append lost
 104_nested_mutation #135,#136 mutation through d[k]?[i]; index reading same collection
 105_tuples_sorting #125,#137 labels on [(name:...)] elements; tuple comparison of String fields
 106_dictionary_transforms #138 double-quoted literal as Character argument
