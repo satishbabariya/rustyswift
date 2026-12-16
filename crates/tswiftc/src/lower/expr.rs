@@ -2911,6 +2911,9 @@ impl<'a> Lcx<'a> {
         if ai < args.len() {
             self.err(args[ai].span, format!("extra argument in call to `{tname}`"));
         }
+        if let Some(f) = self.phantom_field(&tname, sp) {
+            fields.push(f);
+        }
         let p = self.type_ref_path(t, csp);
         self.rb.struct_lit(p, fields, sp)
     }

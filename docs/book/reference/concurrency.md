@@ -326,27 +326,27 @@ captures, just like a `@Sendable` one.
 
 `for await x in seq` works over any value with a `makeAsyncIterator()` method whose iterator
 has an async `next() -> Element?`. That covers your own `AsyncSequence` conformances and
-`AsyncStream`. A `next()` that throws is read with `for try await`. Nested types are not
-supported, so the iterator is declared at the top level. `AsyncSequence` as a generic
-constraint (`S: AsyncSequence`) is not supported yet.
+`AsyncStream`. A `next()` that throws is read with `for try await`. The iterator is usually a
+nested type named `AsyncIterator`, which binds the associated type as in Swift.
+`AsyncSequence` as a generic constraint (`S: AsyncSequence`) is not supported yet.
 
 ```swift
-struct CountdownIterator: AsyncIteratorProtocol {
-    var current: Int
-
-    mutating func next() async -> Int? {
-        if current <= 0 { return nil }
-        current -= 1
-        return current + 1
-    }
-}
-
 struct Countdown: AsyncSequence {
     typealias Element = Int
     let start: Int
 
-    func makeAsyncIterator() -> CountdownIterator {
-        CountdownIterator(current: start)
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var current: Int
+
+        mutating func next() async -> Int? {
+            if current <= 0 { return nil }
+            current -= 1
+            return current + 1
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(current: start)
     }
 }
 

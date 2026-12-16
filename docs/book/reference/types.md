@@ -90,19 +90,80 @@ print(p.first, p.second)
 1 one
 ```
 
-Type declarations must be at the top level of the file: a type nested inside another type or
-inside a function is not supported yet.
+## Nested types
+
+A struct, class, enum or protocol can be declared inside another type or inside an extension
+of it. Inside the outer type (its body, its extensions and its other nested types) the nested
+type is named by its simple name; elsewhere it is `Outer.Inner`. A nested type can use the
+generic parameters of the type around it.
+
+```swift
+struct Parser {
+    enum Token: Equatable {
+        case number(Int)
+        case plus
+    }
+
+    static func tokens(_ source: String) -> [Token] {
+        var out: [Token] = []
+        for ch in source {
+            if ch == "+" {
+                out.append(.plus)
+            } else if let d = Int(String(ch)) {
+                out.append(.number(d))
+            }
+        }
+        return out
+    }
+}
+
+struct Stack<Element> {
+    struct Frame {
+        let value: Element
+        let depth: Int
+    }
+    var frames: [Frame] = []
+
+    mutating func push(_ value: Element) {
+        frames.append(Frame(value: value, depth: frames.count))
+    }
+}
+
+let tokens: [Parser.Token] = Parser.tokens("1+2")
+print(tokens)
+print(tokens[1] == .plus)
+
+var s = Stack<String>()
+s.push("a")
+s.push("b")
+let top: Stack<String>.Frame = s.frames[1]
+print(top.value, top.depth)
+```
+
+```output
+[main.Parser.Token.number(1), main.Parser.Token.plus, main.Parser.Token.number(2)]
+true
+b 1
+```
+
+A nested type whose name is an associated type of a protocol the outer type adopts binds it,
+as in Swift: `struct Countdown: Sequence { struct Iterator: IteratorProtocol { … } }` needs no
+`typealias Iterator`. A nested type with no access modifier is as visible as the type around
+it, and a `private` nested type can be used only inside that type and its extensions:
 
 ```swift,fail
-struct Outer {
-    struct Inner { var v: Int }
-    var inner: Inner
+struct Vault {
+    private struct Secret { var code: Int }
 }
+
+let s = Vault.Secret(code: 1)
 ```
 
 ```error
-nested type declarations are not supported yet
+'Secret' is inaccessible due to 'private' protection level
 ```
+
+Types declared inside a function body are not supported yet.
 
 ## Optional types
 

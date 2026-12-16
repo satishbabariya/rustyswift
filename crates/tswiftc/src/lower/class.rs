@@ -1062,7 +1062,7 @@ impl<'a> Lcx<'a> {
         // `impl ::tswift_rt::Class for C`: the printed name
         let custom = conformances.iter().filter_map(|c| type_head_name(c)).any(|n| n == "CustomStringConvertible");
         let mut class_items = ThinVec::new();
-        let qual = format!("{}.{}", self.module_name(), crate::file_private::source_name(&name.name));
+        let qual = format!("{}.{}", self.module_name(), crate::nested::qualified_name(crate::file_private::source_name(&name.name)));
         let c = r::ConstItem {
             defaultness: r::Defaultness::Implicit,
             ident: self.rb.ident("NAME", nsp),

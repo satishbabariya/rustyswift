@@ -804,6 +804,10 @@ pub fn demangle(id: &str) -> String {
     if plain.len() != id.len() {
         return demangle(plain);
     }
+    // `Outer__nested__Inner`: a nested type hoisted to the top level (#280)
+    if id.contains("__nested__") {
+        return crate::nested::qualified_name(id);
+    }
     if let Some(n) = id.strip_prefix("__dollar")
         && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())

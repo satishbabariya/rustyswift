@@ -1779,8 +1779,8 @@ executor and its deadlock trap apply as they are.
   The conformance is checked by shape, as Swift's `for await` does: whatever has
   `makeAsyncIterator()` and an async `next() -> Element?` can be iterated.
   - `AsyncSequence` and `AsyncIteratorProtocol` in a conformance list are accepted, with no
-    trait impl (like `Sendable`). Nested types are not supported, so the iterator is a
-    top-level type named by `typealias AsyncIterator = …`.
+    trait impl (like `Sendable`). The iterator is usually a nested `AsyncIterator` type
+    (§ Nested types); a top-level one is named by `typealias AsyncIterator = …`.
   - A throwing `next() async throws -> Element?` is read with `for try await`.
   - A generic constraint `S: AsyncSequence` is not supported yet. It needs runtime traits with
     associated `Element`/`AsyncIterator` types and forwarding impls.
@@ -2049,6 +2049,59 @@ since then:
 **`>?` and `>!`.** The lexer splits an operator run made of `>`s followed only by `?`/`!` into
 `>` tokens and postfix `?`/`!`, so `W<Int>?` and `Array<W<Int>>!` parse; no Swift operator is
 spelled that way.
+
+## Nested types (issue #280)
+
+A type declared inside a type or an extension (`struct Parser { enum Token { … } }`,
+`extension Tree { final class Node { … } }`) is hoisted to the top level before indexing.
+`nested.rs` does this as a pass over the Swift AST, like `file_private.rs`, so the index, the
+lowering, generics and modules see only top-level types. The pass does not change how generics
+or modules lower.
+
+- **Names.**
+  - `Outer.Inner` becomes `Outer__nested__Inner`, and deeper nesting chains the same way.
+  - The output undoes the mangling:
+    - printed values use the type's own name (`Inner(x: 1)`, as Swift's `print` does);
+    - a class's qualified name is `main.Outer.Inner`;
+    - `diagnostics::text::demangle` turns the name back into `Outer.Inner`.
+- **Lookup.** Every type path (`Outer.Inner`, `Outer<Int>.Inner`), every expression chain
+  (`Outer.Inner(x: 1)`, `Outer.Inner.make()`, `Outer.Kind.a`) and every enum-case pattern type
+  is resolved with Swift's rule:
+  - a simple name means the innermost enclosing type's nested type of that name, inside that
+    type's body, its extensions and its nested types;
+  - otherwise it means a top-level name;
+  - a qualified path extends the resolved prefix as long as the next segment names a nested
+    type.
+  - What remains (`Outer.Inner.Element`, a member) is left as it is.
+- **Outer generic parameters.** A nested type that uses the generic parameters of its
+  enclosing types (`struct List<T> { struct Node { var value: T } }`) takes those parameters
+  as leading generic parameters of its own, with their bounds.
+  - Inside the outer type, a reference passes the parameters through (`Node` becomes
+    `List__nested__Node<T>`).
+  - Outside it, they come from the outer segment's arguments (`List<Int>.Node`); with none,
+    rustc infers them in expressions.
+  - A nested type that does not mention them stays non-generic.
+- **Access control.** The hoisted type keeps its access level. A nested type with no access
+  level gets its enclosing type's level when that is `private` or `fileprivate`, as in Swift.
+  A `private` nested type is usable only inside its enclosing type and that type's extensions
+  and nested types. Naming it from anywhere else is an error worded as Swift's:
+  "'Inner' is inaccessible due to 'private' protection level".
+- **Associated types.** A nested type whose name is an associated type of a protocol the outer
+  type conforms to (`struct Countdown: Sequence { struct Iterator: IteratorProtocol { … } }`)
+  binds that associated type, as Swift infers it. The pass adds
+  `typealias Iterator = Outer__nested__Iterator` to the outer type unless the type declares
+  that name itself. `for await` over an `AsyncSequence` needs no binding: it is checked by shape
+  (§ Concurrency 1.6).
+- **Unused parameters.** A captured outer parameter is often used only in methods
+  (`struct Frame { func describe(_ e: Element) }`), and a generic struct whose stored properties
+  never mention a parameter is E0392 in Rust. Such a struct gets a field
+  `__phantom: PhantomData<fn() -> (T, …)>`, which the memberwise initializer and `init` fill in.
+  `fn() -> …` keeps the struct `Send`/`Sync` and covariant whatever the parameters are. This
+  also fixes a plain `struct P<T> { let x: Int }`.
+- **Not covered.** Types declared inside function bodies (local types) are still an error. So
+  are protocols nested in generic types, which Swift also rejects. A library's nested public
+  types are exported under their hoisted names, and an importing module cannot name them as
+  `Outer.Inner` yet.
 
 ## Modules, access control, libraries and packages (issue #10)
 

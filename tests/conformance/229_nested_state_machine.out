@@ -1,0 +1,3 @@
+open 3
+[open -> closed, closed -> locked, locked -> closed, closed -> open]
+locked true
