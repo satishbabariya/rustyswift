@@ -203,6 +203,10 @@ to a Rust function (called by path or imported by name), it is a Rust `&str`, so
 handles it. Enums with payloads, optionals, arrays and generic structs serialize the way serde
 does for the equivalent Rust types; enum cases keep their Swift names (`{"circle":{…}}`).
 
+An `indirect` enum stores its recursive payloads as shared `Rc`s, so deriving serde's `Serialize` or
+`Deserialize` for one needs serde's `rc` feature (`features = ["derive", "rc"]` in the package's
+`Cargo.toml`).
+
 A derive's errors point into the tswift source. Here `Secret` does not implement `Serialize`
 (`tests/interop/serde_missing_conformance.tswift`):
 

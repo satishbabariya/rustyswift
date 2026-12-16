@@ -95,7 +95,6 @@ More rewrites:
 - `tests/conformance/run.sh` fails a program that compiles with a warning unless it contains
   `// expect-warning`.
 
-
 **Unused pattern bindings (#202).** A pattern binding that nothing reads (`if let x`,
 `guard let q`, `case .one(let z)`, `case let .pow(a, n) where n == 0` with `a` unused,
 `for case .one(let w) in xs`) gets Swift's unused-value warning at the binding's name. A binding
@@ -259,6 +258,7 @@ Program shape
 - **Escaping closures:** a returned function type becomes `impl FnMut(..)`, and the returned closure becomes `move`. Swift's shared capture boxes do not exist, which is deliberate. See "Closures and captures" below.
 - **Numeric conversions trap** (`ts_convert`, `#[track_caller]`) and never use `as`. `as` is reserved for the explicit `x as T`.
 - **Labeled tuples:** `t.label` resolves to `t.N` for locals initialised from a labeled tuple literal.
+- **`drop` is `ts_drop` (#257).** A function or method whose base name is `drop` and whose parameters are all unlabeled is mangled to `ts_drop`; otherwise `obj.drop(n)` on a class reference (`Rc<C>`) resolves to `Drop::drop`, an explicit destructor call (E0040). Rust code calling such a method uses `ts_drop`.
 
 ## Response to docs/REVIEW.md
 
@@ -311,7 +311,6 @@ closure body under assumed parameter types.
 
 When the receiver's type is unknown (generic parameters, protocol-typed values, results of unknown calls), the previous name-based fallback stays, with one change: a receiver that is certainly a builtin value (a literal, or a runtime method's result on a builtin receiver, like `xs.dropFirst(1)`) never takes a crate field or a crate method of the same name.
 
-
 **What it types beyond declarations.** Generic calls: a call of a generic crate function or
 method (`recv.m(args)` with `m<U>`) has a known type when the receiver's type arguments and the
 arguments bind every type parameter its result mentions, including through a closure argument's
@@ -329,6 +328,25 @@ branch is lowered against `T?`; comparing a `T?` with a `T` lowers the `T` side 
 call's expected type when there is one (`var total: Double { items.reduce(0) { … } }`). A numeric
 conversion `Int(x)` of a named value borrows it (`ts_convert::<i64, _>(&x)`), and `Int(s)` with a
 `String` argument is an `Int?`.
+
+**Typing gaps found by the scale test (#256, #258, #262, #263).**
+- In `opt == name`, the non-optional side is promoted as `Some(name.clone())` when it is a place,
+  so the comparison only reads it, like every other comparison operand (#256).
+- A Dictionary's `keys` and `values` are `[K]` and `[V]`, what the runtime's `ts_keys`/`ts_values`
+  return, so closures over them (`d.values.filter { … }`) get typed parameters (#258).
+- `split` and `components(separatedBy:)` on a String are `[String]`, so `parts.last == "*"` lifts
+  the literal to an optional (#262).
+- In `c ? 0 : x / 2.0` with no expected type, a numeric literal branch takes the other branch's
+  numeric type, as in Swift (#263).
+
+**`withTaskGroup`'s result (#272).** `withTaskGroup` and `withThrowingTaskGroup` are typed unless a
+user function has the name. With `returning: T.self` the type is `T`; otherwise it is the trailing
+closure's result type (`body_result_type`): a declared return type, a single expression's type, or
+the first `return` of known type in a walk of the statements. The walk types each local
+`let`/`var` into an overlay (annotation or initializer), goes into loops, `do`/`catch` and
+`guard … else`, and not into nested closures, so an `addTask { … }` body's value does not count.
+Untyped, a member access on the result fell back to the name-based guess, and a name that is a
+stored property somewhere (`results.count` with an `Order.count`) became a field access (E0609).
 
 ## Unicode strings
 
@@ -444,6 +462,23 @@ the string operations. An optimized (`-C opt-level=2`), stripped binary using `c
 and `hasPrefix` grows from 348 KB to 449 KB. `print("hi")` grows by under 1 KB. The tables are
 `static`s, so they are stored once and are not copied into the rlib's metadata.
 
+**Fast paths (#328, #331).** Scalars below U+0300 (UTF-8 lead byte `< 0xCC`) are never Prepend,
+Extend, SpacingMark, ZWJ, Regional_Indicator, Hangul or InCB, and a string of them is already NFC
+(`is_trivial`, checked against the tables by unit tests). Two hot paths decide such text inline
+and leave the rest to an out-of-line slow function:
+- `next_boundary` ends a cluster at once when it starts with such a scalar, the next scalar is one
+  too, and the pair is not CR LF (#328). Every rule that joins two scalars (GB3, GB6–GB9c,
+  GB11–GB13) needs one of the categories above or CR LF, and the ones that look further back
+  (GB9c, GB11, GB12/13) all need the next scalar at U+0300 or above. So ASCII and Latin-1 text
+  ("café", "Straße") never reaches the rule machine (`next_boundary_slow`). Before, only ASCII did.
+- `canonical_eq`, behind every `String`/`Character` `==`, `switch` over characters and string
+  patterns, returns true for equal bytes and false for different bytes when both sides are such
+  text; only the rest runs the NFC quick check and normalization (`canonical_eq_slow`) (#331).
+
+`Character::from_cluster`, `as_char`, `first_scalar`, the first-scalar classifiers (`isLetter`, …),
+`wholeNumberValue` and `Character`'s `PartialEq` impls are `#[inline]`, so `s.filter { $0.isLetter }`
+and `switch c { case "+": … }` compile to tight loops. Semantics are unchanged; canonical
+equivalence still decides (`"e\u{301}" == "é"`).
 
 ## Printing user types
 
@@ -755,6 +790,15 @@ runtime `Sequence`/`AsyncSequence` `Element`. The runtime's blanket `Sequence` i
 covers only `IntoIterator`s whose items are `Clone + 'static`; Swift values always are.
 `Array(s)` for a generic `S: Sequence` is `ts_sequence_array(&s)`, which collects a copy of `s`.
 
+**`d[k, default: v]` reads (#259).** Reading `d[k, default: v]` copies a named key, as `d[k]` does,
+so the key stays usable. The place form, `d[k, default: v] += 1`, still takes the key, because it
+may insert it.
+
+**Appending an element (#334).** `s += words[i]`, with `s` a plain name and `words` a different
+local `[String]` indexed by an `Int`, is `{ let __h = i; s += &*Subscript::ts_at(&words, __h) }`:
+the element is borrowed, not copied first. The hoisted index is unobservable (a plain name has no
+side effects), and the borrows cannot overlap. Other shapes keep `s += &ts_get(…)`.
+
 ## Evaluation order
 
 Swift evaluates operands left to right, and evaluates a call's arguments, and an assignment's
@@ -799,6 +843,12 @@ some autoref method calls (not calls through `DerefMut` such as `Vec` → `[T]`,
   temporaries alive for the whole call; nested calls hoist into their own `match`. The hoisted
   arguments run before earlier non-hoisted ones, but they only read the variable, so nothing
   visible changes.
+
+**Computed indices of mutating accesses (#264).** `rows[rows.count - 1].append(x)` is
+`(*{ let __h = rows.ts_count() - 1; Subscript::ts_at_mut(&mut rows, __h) })`: the index is
+evaluated before `&mut rows` is taken, as Swift evaluates it. An explicit `&mut` argument is not a
+two-phase borrow, so reading `rows` in the call's arguments conflicted. Integer literals and plain
+names are passed directly.
 
 ## Closures and captures
 
@@ -1024,6 +1074,30 @@ conforms to has `Error` among its transitive conformances (`owners_for`), as wit
 `struct NotFound: HTTPError`, `protocol HTTPError: AppError`, `protocol AppError: Error`. It then
 gets the `Debug`/`Display`/`std::error::Error` impls, as with a direct `: Error`.
 
+**Deferred initialization through `do`/`catch` (#255).** A `do` whose body completes leaves the
+whole `do`/`catch` at once (`break 'done`, the user's label if the `do` has one) instead of
+yielding `Ok(())` to the error match, so the inner labeled block only produces errors. When every
+clause leaves the scope (`return`, `fatalError`, `throw`), the match diverges and rustc sees that a
+deferred `let` assigned in the body is initialized after the `do`
+(`let x: [Int]; do { x = try load() } catch { return }; print(x)`). A `break` to the user's label
+from the body still leaves the same block.
+
+**Generic error types (#260).** `Display` for a generic error type carries
+`where Self: SwiftDescription + Debug`, and `std::error::Error` carries `where Self: Debug + Display`,
+so `enum E<T>: Error` is an error for every printable `T` (every tswift type). `catch E.case` builds
+its matcher as `Catch::<_, E<_, …>>`, one inferred argument per generic parameter
+(`Index::enum_generics`); with typed throws they come from the thrown type, with untyped `throws`
+from the patterns, and a clause that leaves them unknown is a rustc inference error.
+
+**`Error` as a type (#271).** `norm_ty` maps the bare `Error` (no crate type of that name) to
+`any Error`, so every expected-type path boxes a concrete error as for `any P`: `let e: Error? = E.a`,
+`errs.append(E.a)` into `[Error]`, `E.a` passed to an `Error` or `Error?` parameter. Before, only the
+spelled-out `any Error` was boxed. `foreign_copy` no longer copies `T.member` when `T` names a type
+(a new value, not a place; the copy landed on the boxed result). A `var` with an optional
+annotation and no initializer starts as `nil`, as in Swift: locals get `None` (`stmt.rs`), and the
+driver gives top-level variables a `nil` initializer before indexing so a global cell gets one. A
+`let` gets no implicit `nil`.
+
 **Deviations.**
 - A boxed error prints its description, `failure(timeout)`; Swift prints the dynamic type,
   `failure(main.NetError.timeout)`.
@@ -1033,6 +1107,8 @@ gets the `Debug`/`Display`/`std::error::Error` impls, as with a direct `: Error`
   be named (`catch .x` when several enums have `x`) cannot be mixed with `as` clauses; write
   `catch E.x`.
 - Standard-library methods do not rethrow: `xs.map { try f($0) }` is not supported.
+- A generic error type requires its parameters to be printable (`SwiftDescription + Debug`);
+  Swift requires `Sendable` (#260).
 
 ## Protocols, extensions and dispatch
 
@@ -1239,6 +1315,13 @@ statics on structs, classes, enums and extensions whose type the environment can
 (`static let fav = Color(rawValue: 2)` → `Color?`), so they are typed wherever they are read and
 `Color.fav == .green` resolves its implicit member as for locals.
 
+**Inference to a fixed point (#267).** The driver runs stored-property inference (#124) until a
+round changes nothing (at most 8 rounds), rebuilding the index after each. A property whose
+initializer reads a static that is itself inferred (`var balance = Money.zero` with
+`static let zero = Money(cents: 0)`) failed when it was walked before `Money`: `zero` had no type in
+the first round. Each round only annotates properties that had none, so the loop ends; the bound
+only limits chains of statics that reference each other.
+
 ## Statics and top-level constants
 
 **Statics.** A `static let` stays an associated `const` when its initializer is a constant
@@ -1339,6 +1422,24 @@ of `main` and costs nothing.
   become cells, so programs without such globals are unchanged. Measured on the `tests/run` and
   conformance programs when this landed: no change in total run time.
 
+**Inferred types in library interfaces (#252).** An interface is sliced from source, so
+`public static var table = defaults()` reached clients without a type, and a client cannot infer it
+when the initializer calls internal code; the static was dropped silently and a use failed with an
+unrelated rustc error. The interface now writes the type the library's own inference found after
+each stored property written without one (`public static var table: [String: Int] = defaults()`),
+from `module::inferred_annotations` (an inferred type is the one whose span is the pattern's span),
+inserted at the end of the name. A static whose type cannot be inferred is already an error in the
+library build. Clients also register the statics of an extension of a public type and of a public
+non-generic enum; before, only those in a struct or class body were reachable.
+
+**The initialized check is inlined (#323).** Each access to a `Global<T>` first checks that the
+value is there. That check shared a function with the whole initialization path (thread claim,
+traps, the initializer call), which was too big to inline, so every global access paid a call.
+`ensure` is now an `#[inline]` fast path (a `try_borrow` and a tag test) in front of a `#[cold]`
+`ensure_slow` with the old body; `shared`, `exclusive` and `value_mut` are `#[inline]`. The fast path
+returns only where the old code returned at once (initialized, or an access in progress), so the
+same states trap in the same order.
+
 **Deviations.** Swift evaluates a static once, lazily; tswift evaluates a non-constant one on
 each access, which is the same for a pure initializer. Using a
 global before its declaration ran, or from another thread, traps (see above). A top-level
@@ -1395,8 +1496,14 @@ followed by a copy of the next case's body (which may not bind names, as in Swif
   payload by `Unref` (and typed with the payload type); a sub-pattern that looks inside it
   (`.neg(.neg(let x))`, `.add(.num(0), let x)`) matches through the `Rc` with a deref pattern,
   `Expr::neg(deref!(Expr::neg(inner)))`. A by-value match that binds names beneath such a deref
-  matches through a reference instead, and its bindings are copied (`Owned`); see
-  `docs/design/decisions/311-indirect-payloads-rc.md`. The generated crate enables
+  matches through a reference instead (`match_subject_for`, `binds_inside_rc`), since a
+  name cannot be moved out of an `Rc`; its bindings are made owned again with
+  `Owned::new(x).ts_owned()` (which clones a `&T`), and their patterns drop `mut`, which the
+  rebinding supplies. An unboxed payload of an `indirect` case is bound the same way, so it stays
+  a copy. Copying an enum value copies pointers and copying a payload out is shallow; enum values
+  are immutable, so the sharing cannot be observed. Before, every payload was a `Box`, and binding
+  one through a reference cloned it deeply (quadratic tree walks). `@derive(Serialize)` on an
+  `indirect` enum needs serde's `rc` feature. The generated crate enables
   `#![feature(deref_patterns)]` (tswiftc drives a nightly rustc) and allows `incomplete_features`.
 - Inside a generic enum's own methods, a payload binding whose declared type mentions the enum's
   generic parameters is typed (`CaseInfo::declared_payload_types`).
@@ -1601,8 +1708,43 @@ argument the receiver's element type, so `ys.contains(nil)` over `[Int?]` types 
 `xs.contains(1)` over `[UInt8]` types the literal. A closure argument (the `where:` predicate) is not
 given that type; before, `ys.contains { $0 == nil }` wrapped the closure in `Some(...)`.
 
+**`split(separator:maxSplits:omittingEmptySubsequences:)` (#261)** on a String, with a `Character`
+separator, joins the other `split` overloads in the runtime.
+
+**Splitting without intermediates (#338).** Matching streams through `for_each_match`, which calls
+a closure per match and stops when it returns false (`find_all` wraps it). `split(separator:)`
+allocates only the pieces it keeps; before, it collected the matches, allocated every piece, empty
+ones included, and filtered into a second `Vec`.
+
+**Counting a string's views (#315).** `s.utf8`, `s.utf16` and `s.unicodeScalars` are arrays built by
+the runtime, so `s.utf8.count` copied the string to count it (and a loop checking a growing buffer
+was quadratic). `X.utf8.count`, `X.utf16.count` and `X.unicodeScalars.count` with `X` a `String` lower
+to `ts_utf8_count` (the byte length), `ts_utf16_count` and `ts_unicodeScalars_count`, which do not
+allocate. Other uses of the views are unchanged.
+
+**A Foundation-style subset (#278).** `tswift_rt::foundation` has `CharacterSet` (the common class
+sets, `init(charactersIn:)`, `contains`, `union`, `inverted`), the `FoundationString` trait
+(`trimmingCharacters(in:)`, `capitalized`, `padding(toLength:withPad:startingAt:)`, `range(of:)`) and
+`ts_format` for `String(format:)`, none of it depending on Foundation; `reference/foundation.md`
+lists what is supported.
+- `CharacterSet` is a runtime struct in the prelude, so `CharacterSet.letters` and
+  `CharacterSet(charactersIn:)` lower like any type's members (`CharacterSet::letters` is an
+  associated `const`). A set is a bit mask of classes, a list of scalars, nested sets for `union`,
+  and an inversion flag. The compiler lowers `.whitespaces` with no known enum to
+  `::tswift_rt::CharacterSet::whitespaces` when no crate enum has a case of that name
+  (`lower/foundation.rs`), types these expressions, and treats `CharacterSet` as a non-`Copy` value
+  that runtime calls copy (`foreign_copy`). A user type named `CharacterSet` shadows it.
+- `components(separatedBy:)` takes a `Separator`: any `StrPiece`, or a `CharacterSet`, which splits
+  on each `Character` whose scalars are all in the set.
+- `String(format:)` is `ts_format(f, &[ts_format_arg(&a), …])`; each argument becomes a `FormatArg`
+  (integer, unsigned, float or text) through `ToFormatArg`. A mismatched or missing argument
+  stops the program, since C leaves it undefined.
+- Offsets and lengths count `Character`s, as everywhere in tswift's `String`, not UTF-16 code units
+  (listed in `differences-from-swift.md`).
+
 **Deviations.** An `Int` is accepted where Swift requires a `String.Index`. `wholeNumberValue`
 follows the UCD data of the generator's Python. Text inside a tuple is compared byte-wise.
+Foundation offsets and lengths count `Character`s, not UTF-16 code units.
 
 ## Concurrency (async/await, tasks, actors)
 
@@ -1928,6 +2070,13 @@ executor and its deadlock trap apply as they are.
   - The continuation methods are synchronous.
 
 ### 2. Executor (`tswift-rt/src/task/`, std only)
+
+**Pruning finished children (#319).** A task keeps its children so that cancelling it reaches
+them, and drops the finished ones (held by nothing but the list). Before, every `add_child` scanned
+the whole list, so a task group with n children was O(n²). Now `push_child` prunes only when the
+list is full and would grow, once per doubling, so adding a child is amortized O(1). A task
+group's own list (`GroupInner::add`) is pruned the same way; before, it never was. Every live child
+is still in the list, so cancellation is unchanged.
 
 #### 2.1 Structure
 
@@ -2302,6 +2451,18 @@ used to report an "invalid redeclaration", or merge two types' members.
   resolve per file. Swift may report an ambiguous use in the private one's file; tswift picks the
   file's own declaration.
 
+**Module-qualified names (#265).** `Swift.min(a, b)`, `Swift.Int` and `Lib.f()` are accepted. After
+the files are combined, `file_private::strip_module_qualifiers` drops the qualifier: `M.name` becomes
+the name and a type path `M.T` becomes `T`. `M` is `Swift` or an imported tswift library (a Rust
+crate path such as `serde_json.Error` is kept), unless the program declares something of that name
+or an imported library declares a type with it; a library type named like its module
+(`Graph.Graph`) keeps its meaning. The rewritten names' span starts go into `Lcx::qualified`, and
+`implicit_member_of` never treats such a name as a member of `self`, so inside a type with a `min`
+method `Swift.min(x, y)` still calls the global function. A qualified name is otherwise the bare
+name: two imported libraries with the same public name are not told apart by their qualifiers.
+A nested type's qualifier (`Lib.Outer.Inner`) is dropped only when the rest resolves to a nested
+type (#295).
+
 **Overloading by parameter type (#266, #301).** `crates/tswiftc/src/overloads.rs` runs on the
 combined file before indexing. Functions of one scope with one base name are an overload set when
 their labels are equal, or when one call's labels can name both (a defaulted parameter left out,
@@ -2434,3 +2595,28 @@ parser and the lowering are capped at 200 per stage, so junk input cannot spend 
 errors. A long run of operator characters that is not an operator (`-----…`) is one token and one
 error.
 
+## Performance (#307)
+
+`tests/bench/` holds ten benchmarks, each written in tswift and as idiomatic Rust:
+
+- n-body, binary-trees, fannkuch and spectral-norm;
+- a word-frequency count, a dictionary/set graph workload and sorting with closures;
+- a recursive-descent parser, string interpolation and an actor/task-group workload.
+
+`tests/bench/run.sh [filter] [runs]` builds both with optimizations, checks that their outputs
+match, and prints the best-of-N times and the tswift/Rust ratio. It is not part of the gate,
+because it is slow and noisy. For changes of a few percent, callgrind instruction counts are the
+measure. Build with `tswift build --release -o out file.tswift -- -g` for symbols.
+
+Fixes keep semantics; a change that trades a check or a copy for speed needs a design decision
+first. The fixes so far, each described in its topic's section:
+- `indirect` payloads as shared `Rc`s (#311, Enums);
+- view counts without copies (#315, Strings);
+- amortized child pruning (#319, Concurrency §2);
+- inlined global checks (#323, Statics);
+- Latin-1 grapheme and equality fast paths (#328, #331, Unicode strings);
+- in-place element appends (#334, Values);
+- split without intermediates (#338, Strings).
+
+The remaining gaps are structural. `split` returns owned `String`s where Rust slices, and the
+closures of `map`/`filter`/`sorted(by:)` receive copies of the elements.
