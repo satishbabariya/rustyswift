@@ -1,0 +1,13 @@
+true true true
+true true 2
+visit 1
+child 2 of 1
+#1 #2
+1 2
+1 2
+2
+[2]
+deinit 1
+deinit 2
+deinit 3
+end

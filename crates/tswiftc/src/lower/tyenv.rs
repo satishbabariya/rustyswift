@@ -330,6 +330,10 @@ impl<'a> Lcx<'a> {
             ExprKind::Str(_) => named_type("String"),
             ExprKind::Char(_) => named_type("Character"),
             ExprKind::Bool(_) => named_type("Bool"),
+            ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.ref_captures.get(&id.name) == Some(&RefOwnership::Weak)) => {
+                let t = self.var_type(&id.name)?;
+                if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
+            }
             ExprKind::Ident(id, g) if g.is_empty() => {
                 if let Some(t) = self.var_type(&id.name) {
                     t
@@ -341,7 +345,9 @@ impl<'a> Lcx<'a> {
                 if self.fns.last().is_some_and(|f| f.is_static) {
                     return None;
                 }
-                named_type(&self.self_type_name()?)
+                let t = named_type(&self.self_type_name()?);
+                // `[weak self]`: an optional reference
+                if matches!(self.class_self(), Some(super::ClassSelf::Weak(_))) { mk(TypeKind::Optional(Box::new(t))) } else { t }
             }
             ExprKind::Dollar(n, _) => self.var_type(&format!("__dollar{n}"))?,
             ExprKind::Paren(i) | ExprKind::Await(i) | ExprKind::Ownership(OwnershipOp::Consume | OwnershipOp::Copy, i) => return self.type_of(i),

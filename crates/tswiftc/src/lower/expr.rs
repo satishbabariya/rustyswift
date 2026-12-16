@@ -116,7 +116,7 @@ impl<'a> Lcx<'a> {
     /// `self` used as a whole value (`let c = self`, `return self`, an argument) behind a
     /// `&self` receiver is a copy, as in Swift: `(*self).clone()`.
     fn copy_self_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
-        if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
+        if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) && self.class_self().is_none() {
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -177,6 +177,9 @@ impl<'a> Lcx<'a> {
             ExprKind::Nil => self.rb.expr_global(&["std", "option", "Option", "None"], sp),
             ExprKind::Ident(id, gargs) => self.ident_expr(id, gargs, sp),
             ExprKind::SelfValue => {
+                if let Some(v) = self.class_self_expr(e.span, sp) {
+                    return v;
+                }
                 if self.fns.last().is_some_and(|f| f.init.is_some()) {
                     self.err(e.span, "`self` can only be used to assign stored properties inside an `init` (tswift v0)");
                 }
@@ -244,6 +247,7 @@ impl<'a> Lcx<'a> {
                 }
             }
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(op, l, rhs) if let Some(v) = self.class_assign(*op, l, rhs, sp) => v,
             ExprKind::Assign(op @ (AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul), l, rhs) => {
                 // `a &+= b` → `::tswift_rt::ts_wrapping_add_assign(&mut a, b)`
                 let lt = self.type_of(l);
@@ -562,6 +566,10 @@ impl<'a> Lcx<'a> {
                 self.rb.float(&format!("{v}.0"), Some(f), sp)
             }
             Some(i) => self.rb.int(text, Some(i), sp),
+            // a generic parameter (`Box<T>(41)`): Swift's default literal type, `Int`
+            None if matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && !self.ix.types.contains(&segs[0].name.name) && builtin_type(&segs[0].name.name).is_none()) => {
+                self.rb.int(text, Some("i64"), sp)
+            }
             None => self.rb.int(text, None, sp),
         }
     }
@@ -637,6 +645,18 @@ impl<'a> Lcx<'a> {
 
     fn ident_expr(&mut self, id: &Ident, gargs: &[Type], sp: rustc_span::Span) -> PExpr {
         let name = id.name.as_str();
+        // a class init's parameter moved into a property: read the property
+        if gargs.is_empty()
+            && let Some(p) = self.fns.last().and_then(|f| f.init_moved.get(name)).cloned()
+        {
+            let m = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }), Ident { name: p, span: id.span }), span: id.span };
+            return self.expr(&m);
+        }
+        // `[weak x]` / `[unowned x]` captures read through the reference
+        if gargs.is_empty() && self.fns.last().is_some_and(|f| f.ref_captures.contains_key(name)) {
+            let v = self.rb.expr_ident(name, sp);
+            return self.rb.method(v, "get", sp, ThinVec::new(), sp);
+        }
         if gargs.is_empty()
             && let Some(k) = self.implicit_member(name)
         {
@@ -754,7 +774,23 @@ impl<'a> Lcx<'a> {
             && let Some(init) = self.fns.last().and_then(|f| f.init.as_ref())
             && init.fields.contains(&name.name)
         {
-            return self.rb.expr_ident(&format!("__self_{}", name.name), sp);
+            let local = self.rb.expr_ident(&format!("__self_{}", name.name), sp);
+            // a class init reads a copy, so the local can still initialize the object
+            if self.fns.last().is_some_and(|f| f.class_init.is_some()) {
+                let r = self.rb.addr_of(false, local, sp);
+                return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+            }
+            return local;
+        }
+        // class properties (`class.rs`)
+        if let Some(p) = self.class_subst_place(name, sp) {
+            return p;
+        }
+        if let Some((c, p)) = self.class_prop_of(base, &name.name) {
+            return self.class_prop_read(base, &c, &p, name, sp);
+        }
+        if let Some(v) = self.class_read_projection(base, name, sp) {
+            return v;
         }
         let is_field = self.is_field_access(base, &name.name);
         let b = self.index_value(base);
@@ -807,6 +843,12 @@ impl<'a> Lcx<'a> {
                 self.rb.paren(d, sp)
             }
             ExprKind::Member(base, name) if self.type_ref_of(base).is_none() => {
+                if let Some(p) = self.class_subst_place(name, sp) {
+                    return p;
+                }
+                if self.class_prop_of(base, &name.name).is_some() {
+                    return self.expr(e);
+                }
                 if let ExprKind::SelfValue = base.kind
                     && let Some(init) = self.fns.last().and_then(|f| f.init.as_ref())
                     && init.fields.contains(&name.name)
@@ -823,6 +865,12 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(inner) => {
                 let i = self.place(inner, mutable);
                 self.rb.paren(i, sp)
+            }
+            // `opt!` of a class reference as a place: borrowed, not moved out of the optional
+            ExprKind::ForceUnwrap(inner) if !mutable && self.is_class_recv(e) => {
+                let r = self.class_recv(e);
+                let d = self.rb.deref(r, sp);
+                self.rb.paren(d, sp)
             }
             // `d[k]!` as a place: the dictionary's `ts_at`/`ts_at_mut`, which trap on a missing key
             ExprKind::ForceUnwrap(inner)
@@ -877,6 +925,15 @@ impl<'a> Lcx<'a> {
 
     /// A value with no context: integer literals are `Int` (i64).
     fn index_value(&mut self, e: &Expr) -> PExpr {
+        if let ExprKind::Member(b, n) = &e.kind
+            && matches!(b.kind, ExprKind::SelfValue)
+            && self.fns.last().is_some_and(|f| f.class_init.is_some() && f.init.as_ref().is_some_and(|i| i.fields.contains(&n.name)))
+        {
+            return self.place(e, false);
+        }
+        if self.is_class_recv(e) {
+            return self.class_recv(e);
+        }
         self.expr(e)
     }
 
@@ -911,6 +968,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── operators
 
     fn binary(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if matches!(op, BinOp::Identical | BinOp::NotIdentical) {
+            return self.class_identity(op, l, r_, sp);
+        }
         let op_sp = self.sp(l.span.shrink_to_hi().to(r_.span.shrink_to_lo()));
         // x == nil / x != nil
         if matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -1216,6 +1276,10 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        // `f(&obj.p)`: one modify access to the class property for the call (`class.rs`)
+        if let Some(v) = self.class_inout_call(callee, args, expected, sp) {
+            return v;
+        }
         match &callee.kind {
             ExprKind::Ident(id, gargs) if id.name == "print" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("print") => {
                 self.print(args, sp)
@@ -1227,6 +1291,9 @@ impl<'a> Lcx<'a> {
                     let base = self.implicit_base(k, id.span);
                     let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
                     return self.call(&callee2, args, expected, sp);
+                }
+                if id.name == "ObjectIdentifier" && gargs.is_empty() && !self.ix.types.contains("ObjectIdentifier") {
+                    return self.object_identifier(args, sp);
                 }
                 if let Some(t) = self.type_ref_of_ident(id, gargs) {
                     return self.construct(&t, args, callee.span, sp);
@@ -1305,6 +1372,10 @@ impl<'a> Lcx<'a> {
                     let f = self.rb.paren(f, self.sp(callee.span));
                     let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
                     return self.rb.call(f, a, sp);
+                }
+                // a mutating method on a class's stored property (`class.rs`)
+                if let Some(v) = self.class_mutating_call(base, name, args, expected, sp) {
+                    return v;
                 }
                 // instance method: resolved against the receiver's type when it is known
                 let recv_ty = self.type_of(base);
@@ -1598,7 +1669,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// Is `t` a value type that Rust moves (a `String`, a collection, a crate type)?
-    fn non_copy(&self, t: &Type) -> bool {
+    pub(super) fn non_copy(&self, t: &Type) -> bool {
         match &self.norm_ty(t).kind {
             TypeKind::Array(_) | TypeKind::Dictionary(..) => true,
             TypeKind::Optional(i) => self.non_copy(i),
@@ -2031,8 +2102,16 @@ impl<'a> Lcx<'a> {
             }
         }
         let self_ref = self.fns.last().is_some_and(|f| f.self_ref);
+        // capture lists, and `self` in a class (`class.rs`)
+        let (capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
+        let mut ref_captures = self.fns.last().map(|f| f.ref_captures.clone()).unwrap_or_default();
+        for (n, o) in refs {
+            ref_captures.insert(n, o);
+        }
         self.fns.push(FnCtx {
             self_ref,
+            class_self,
+            ref_captures,
             throws: closure_throws,
             ret: ret_swift.clone(),
             deref_names: parent_deref,
@@ -2113,7 +2192,13 @@ impl<'a> Lcx<'a> {
             }
             _ => None,
         });
-        self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty(), sp)
+        let clo = self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty(), sp);
+        if capture_pre.is_empty() {
+            return clo;
+        }
+        let mut st = capture_pre;
+        st.push(self.rb.tail(clo));
+        self.rb.block_expr(self.rb.block(st, sp), None)
     }
 
     // ───────────────────────────────────────────── if / switch
@@ -2403,7 +2488,7 @@ fn expr_mentions(e: &Expr, names: &[String]) -> bool {
     }
 }
 
-const MUTATING_BUILTINS: &[&str] = &[
+pub const MUTATING_BUILTINS: &[&str] = &[
     "append", "insert", "remove", "removeAll", "removeFirst", "removeLast", "popLast", "popFirst", "sort", "reverse",
     "shuffle", "swapAt", "formUnion", "formIntersection", "formSymmetricDifference", "subtract", "removeValue",
     "updateValue", "merge", "reserveCapacity", "toggle", "negate", "removeSubrange", "replaceSubrange",
@@ -2740,7 +2825,7 @@ pub fn bin_op(op: BinOp) -> r::BinOpKind {
         BinOp::And => K::And,
         BinOp::Or => K::Or,
         BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul
-        | BinOp::MaskShl | BinOp::MaskShr => unreachable!("handled separately"),
+        | BinOp::MaskShl | BinOp::MaskShr | BinOp::Identical | BinOp::NotIdentical => unreachable!("handled separately"),
     }
 }
 
@@ -2801,6 +2886,8 @@ pub fn binop_text(op: BinOp) -> &'static str {
         BinOp::WrapMul => "&*",
         BinOp::MaskShl => "&<<",
         BinOp::MaskShr => "&>>",
+        BinOp::Identical => "===",
+        BinOp::NotIdentical => "!==",
     }
 }
 

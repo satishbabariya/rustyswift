@@ -1,0 +1,8 @@
+// error: classes cannot be subclassed in tswift
+final class Shape {
+    var size = 1
+    init() {}
+    func grow() {
+        super.grow()
+    }
+}

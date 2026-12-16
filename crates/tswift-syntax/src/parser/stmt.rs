@@ -298,7 +298,13 @@ impl<'a> Parser<'a> {
         let lo = self.span();
         if self.at_kw(Keyword::Let) || self.at_kw(Keyword::Var) {
             let is_let = self.bump().is_kw(Keyword::Let);
-            let pattern = self.parse_irrefutable_pattern();
+            // `if let self` / `guard let self = self` (a `[weak self]` closure)
+            let pattern = if self.at_kw(Keyword::SelfValue) {
+                let t = self.bump();
+                Pattern { kind: PatternKind::Ident(Ident { name: "self".into(), span: t.span }), span: t.span }
+            } else {
+                self.parse_irrefutable_pattern()
+            };
             let ty = if self.eat(TokenKind::Colon) { Some(self.parse_type()) } else { None };
             let init = if self.eat_op(Op::Assign) {
                 Some(self.parse_expr_nc())

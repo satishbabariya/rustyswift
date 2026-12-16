@@ -6,6 +6,7 @@
 //! - `expr.rs` – expressions (calls, literals, closures, operators)
 //! - `stmt.rs` – statements and control flow
 
+mod class;
 mod describe;
 mod expr;
 mod item;
@@ -83,6 +84,28 @@ pub struct FnCtx {
     pub fn_params: HashSet<String>,
     /// >0 inside any `try`/`try?`/`try!` operand: a `rethrows` call there is not unwrapped
     pub any_try: u32,
+    /// how `self` is reached when it is a class object, when not the method's `&self`
+    /// (init phase 2, closures capturing `self`); see `class.rs`
+    pub class_self: Option<ClassSelf>,
+    /// inside a class `init`: (failable, throws), for `return` in phase 2
+    pub class_init: Option<(bool, bool)>,
+    /// names captured `[weak x]` / `[unowned x]` by the closures being lowered: reads go
+    /// through `.get()`
+    pub ref_captures: HashMap<String, RefOwnership>,
+    /// inside a class `init`: parameters moved into a stored property (`self.name = name`) →
+    /// the property; later reads of the parameter read the property
+    pub init_moved: HashMap<String, String>,
+}
+
+/// How `self` is reached inside a class's code (`class.rs`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClassSelf {
+    /// a local holding the object: `self` (the `&self` storage) or an `Rc` (`__self_obj`, `__self`)
+    Strong(String),
+    /// `[weak self]`: a `WeakRef` local
+    Weak(String),
+    /// `[unowned self]`: an `Unowned` local
+    Unowned(String),
 }
 
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
@@ -143,6 +166,9 @@ pub struct Lcx<'a> {
     pub chain_labels: Vec<(String, bool)>,
     /// spans of the chains being lowered, so the chain's own top is not lowered as a chain again
     pub chain_tops: Vec<(u32, u32)>,
+    /// class properties being modified in place (`obj.p.modify(N, |__p| …)`): the property's
+    /// name span → the closure parameter that stands for it (see `class.rs`)
+    pub class_subst: Vec<(tswift_syntax::Span, String)>,
 }
 
 impl<'a> Lcx<'a> {
@@ -168,6 +194,7 @@ impl<'a> Lcx<'a> {
             closure_inout_first: false,
             chain_labels: vec![],
             chain_tops: vec![],
+            class_subst: Vec::new(),
         }
     }
 

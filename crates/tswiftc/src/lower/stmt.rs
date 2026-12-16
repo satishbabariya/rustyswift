@@ -269,6 +269,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── return / throw / break
 
     fn return_expr(&mut self, v: Option<&Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
+        if let Some((val, _)) = self.class_init_return(v, sp) {
+            return self.ret_with_defers(Some(val), sp);
+        }
         let (throws, ret, init) = {
             let f = self.fcx();
             (f.throws, f.ret.clone(), f.init.clone())
@@ -394,6 +397,9 @@ impl<'a> Lcx<'a> {
                     let i = self.rb.if_(not, els, None, csp);
                     out.push(self.rb.semi(i));
                 }
+                Condition::OptionalBinding { pattern: Pattern { kind: PatternKind::Ident(id), .. }, init, span, .. }
+                    if id.name == "self" && init.as_ref().is_none_or(|i| matches!(i.kind, ExprKind::SelfValue))
+                        && self.guard_let_self(else_block, out, self.sp(*span)) => {}
                 Condition::OptionalBinding { is_let, pattern, ty, init, span } => {
                     let csp = self.sp(*span);
                     let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());

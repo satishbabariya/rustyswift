@@ -52,7 +52,7 @@ pub fn item(i: &Item) -> String {
         pre += &format!("{:?} ", i.vis).to_lowercase();
     }
     let m = &i.mods;
-    for (b, s) in [(m.is_static, "static"), (m.is_mutating, "mutating"), (m.is_consuming, "consuming"), (m.is_borrowing, "borrowing"), (m.is_indirect, "indirect")] {
+    for (b, s) in [(m.is_static, "static"), (m.is_mutating, "mutating"), (m.is_consuming, "consuming"), (m.is_borrowing, "borrowing"), (m.is_indirect, "indirect"), (m.is_final, "final"), (m.is_convenience, "convenience"), (m.ownership == Some(RefOwnership::Weak), "weak"), (m.ownership == Some(RefOwnership::Unowned), "unowned")] {
         if b {
             pre += s;
             pre += " ";
@@ -79,6 +79,8 @@ pub fn item(i: &Item) -> String {
         ),
         ItemKind::Var(v) => var(v),
         ItemKind::Struct(s) => format!("(struct {}{}{} [{}])", s.name.name, generics(&s.generics), inherits(&s.inherits), list(&s.members, item)),
+        ItemKind::Class(s) => format!("(class {}{}{} [{}])", s.name.name, generics(&s.generics), inherits(&s.inherits), list(&s.members, item)),
+        ItemKind::Deinit(b) => format!("(deinit {})", block(b)),
         ItemKind::Enum(e) => format!(
             "(enum {}{}{} [{}] [{}])",
             e.name.name,
@@ -295,6 +297,8 @@ pub fn binop(op: BinOp) -> &'static str {
         Shr => ">>",
         Eq => "==",
         Ne => "!=",
+        Identical => "===",
+        NotIdentical => "!==",
         Lt => "<",
         Le => "<=",
         Gt => ">",
@@ -368,7 +372,7 @@ pub fn expr(e: &Expr) -> String {
         ExprKind::Closure(c) => {
             let mut s = String::from("(closure");
             if !c.captures.is_empty() {
-                s += &format!(" [{}]", list(&c.captures, |x| x.name.clone()));
+                s += &format!(" [{}]", list(&c.captures, |x| x.name.name.clone()));
             }
             if let Some(ps) = &c.params {
                 s += &format!(
