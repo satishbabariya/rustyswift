@@ -10,7 +10,7 @@ use crate::numeric::SwiftAbs;
 
 /// Swift `abs(_:)`.
 #[track_caller]
-pub fn abs<T: SwiftAbs>(x: T) -> T {
+pub fn abs<T: SwiftAbs>(x: T) -> T::Output {
     x.ts_abs()
 }
 

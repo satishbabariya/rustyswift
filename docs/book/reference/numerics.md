@@ -72,12 +72,14 @@ takes the sign of the left operand.
 print(7 / 2, -7 / 2, 7 % 3, -7 % 3)
 print(5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 3, 16 >> 2)
 print(abs(-3), min(2, 5), max(2, 9, 4), 10.isMultiple(of: 5))
+print(88.nonzeroBitCount, 88.trailingZeroBitCount, 88.leadingZeroBitCount)
 ```
 
 ```output
 3 -3 1 -1
 1 7 6 -6 8 4
 3 2 9 true
+3 3 57
 ```
 
 ```swift,fail
