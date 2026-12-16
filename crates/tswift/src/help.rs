@@ -109,6 +109,23 @@ OPTIONS:
     -V, --version                print the version and the pinned toolchain
 "
         .to_string(),
+        "lsp" => "\
+tswift lsp: a Language Server Protocol server, for editors
+
+USAGE:
+    tswift lsp
+
+Speaks the Language Server Protocol over stdin and stdout; an editor starts it. It gives the
+outline (document symbols) of a file.
+
+OPTIONS:
+    -h, --help                   print this help
+    -V, --version                print the version and the pinned toolchain
+
+ENVIRONMENT:
+    TSWIFT_LSP_LOG=1             log every message to stderr
+"
+        .to_string(),
         _ => String::new(),
     }
 }
@@ -134,7 +151,7 @@ mod tests {
 
     #[test]
     fn every_command_has_help() {
-        for c in ["run", "build", "test", "setup"] {
+        for c in ["run", "build", "test", "setup", "lsp"] {
             let t = text(c);
             assert!(t.starts_with(&format!("tswift {c}: ")), "{c}");
             assert!(t.contains("-h, --help"), "{c}");

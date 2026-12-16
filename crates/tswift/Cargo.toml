@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Deliberately no dependencies and no rustc_private: this binary builds with stable Rust.
-# It finds and runs `tswiftc` (which links the pinned nightly's librustc_driver).
+# No rustc_private: this binary builds with stable Rust. It finds and runs `tswiftc` (which links
+# the pinned nightly's librustc_driver). Its one dependency is the workspace's parser, which has
+# none of its own; `tswift lsp` uses it for outlines (docs/design/lsp.md).
 [dependencies]
+tswift-syntax = { path = "../tswift-syntax" }

@@ -129,6 +129,13 @@ otherwise "immutable value 'x'".
 | `tswift-syntax` | lexer, parser, AST, syntax diagnostics. Pure and unit-testable. | no |
 | `tswiftc` | driver, declaration index, lowering to `rustc_ast` | yes (nightly pinned) |
 | `tswift-rt` | Swift-named methods (`append`, `count`, `isEmpty`, `map`…) as extension traits over Rust std. The compiler links it with `--extern tswift_rt` and injects `use tswift_rt::prelude::*`. | no |
+| `tswift` | the CLI: finds `tswiftc` and the toolchain, builds packages, and runs `tswift lsp`. Builds with stable Rust; its one dependency is `tswift-syntax`. | no |
+
+**Editor support.** `tswift lsp` is a Language Server Protocol server in the CLI, designed in
+[`docs/design/lsp.md`](design/lsp.md). It never links rustc: outlines come from `tswift-syntax`
+in process, and diagnostics and navigation from a check-only `tswiftc` run per save
+(`--emit=metadata`), as a child process. JSON-RPC is handled with std only (`lsp/json.rs`,
+`lsp/rpc.rs`). Scripted sessions in `tests/lsp` test it over stdin and stdout.
 
 ## Settled decisions (v0)
 
