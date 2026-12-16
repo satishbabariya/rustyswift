@@ -1514,8 +1514,10 @@ impl<'a> Lcx<'a> {
                 let a = self.expr_with(l, lc.as_ref());
                 let b = self.expr_with(r_, rc.as_ref());
                 let (a, b) = if user {
-                    let a = if is_place_like(l) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
-                    let b = if is_place_like(r_) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
+                    // (`$0 * $0` in a closure too, #144)
+                    let named = |e: &Expr| is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..));
+                    let a = if named(l) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
+                    let b = if named(r_) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
                     (a, b)
                 } else {
                     (a, b)
@@ -2321,7 +2323,10 @@ impl<'a> Lcx<'a> {
             let wrapped = if matches!(callee, Callee::Method(..)) { self.fn_value_wrapper(&a.value, None) } else { None };
             let value = wrapped.as_ref().unwrap_or(&a.value);
             self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(value.kind, ExprKind::Closure(_));
-            self.closure_param_hint = match (&class_elem, &value.kind) {
+            // (also for elements of a crate value type: `path.map { $0 * $0 }` finds the type's
+            // operator function, #144)
+            let crate_elem = elem.as_ref().filter(|e| matches!(self.recv_of(e), Recv::Crate(_)) && self.class_of_type(e).is_none());
+            self.closure_param_hint = match (class_elem.as_ref().or(crate_elem), &value.kind) {
                 (Some(e), ExprKind::Closure(_)) => class_elem_closure_params(base, e),
                 _ => Vec::new(),
             };
@@ -2359,7 +2364,9 @@ impl<'a> Lcx<'a> {
             ExprKind::Member(b, _) => is_place_like(b) && !matches!(b.kind, ExprKind::Subscript(..)),
             _ => false,
         };
-        if named && self.type_of(e).is_some_and(|t| self.non_copy(&t)) {
+        // a value of a generic parameter type is copied too: `T` carries an implicit `Clone`
+        // bound, and `out.append(x)` must leave `x` usable (#182)
+        if named && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_ty(&t), self)) {
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }

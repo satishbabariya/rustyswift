@@ -111,6 +111,9 @@ pub struct CaseInfo {
     /// declared payload types, parallel to `payload` (`None` where it mentions the enum's
     /// generic parameters)
     pub payload_types: Vec<Option<Type>>,
+    /// the declared payload types as written, generic parameters included: meaningful inside the
+    /// enum's own declaration, where its generic parameters are in scope (#182)
+    pub declared_payload_types: Vec<Type>,
     pub indirect: bool,
 }
 
@@ -468,6 +471,7 @@ impl Index {
                             .as_ref()
                             .map(|ps| ps.iter().map(|p| (!mentions_any(&p.ty, &generics)).then(|| p.ty.clone())).collect())
                             .unwrap_or_default(),
+                        declared_payload_types: c.payload.as_ref().map(|ps| ps.iter().map(|p| p.ty.clone()).collect()).unwrap_or_default(),
                         indirect: c.indirect || item.mods.is_indirect,
                     };
                     self.cases_by_name.entry(c.name.name.clone()).or_default().push(name.clone());

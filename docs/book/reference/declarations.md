@@ -471,6 +471,25 @@ print(Version(major: 1, minor: 2) < Version(major: 1, minor: 10))
 true
 ```
 
+An operator can be overloaded by operand types, as in Swift. Each overload becomes its own Rust
+operator impl (`Mul<i64> for V`, `Mul<V> for i64`, `Mul<V> for V`):
+
+```swift
+struct V {
+    var x: Int
+    var y: Int
+    static func * (v: V, k: Int) -> V { V(x: v.x * k, y: v.y * k) }
+    static func * (k: Int, v: V) -> V { V(x: v.x * k, y: v.y * k) }
+    static func * (a: V, b: V) -> Int { a.x * b.x + a.y * b.y }
+}
+let v = V(x: 1, y: 2)
+print((v * 3).x, (2 * v).y, v * V(x: 3, y: 4), [copy v, v].map { $0 * $0 })
+```
+
+```output
+3 4 11 [5, 5]
+```
+
 New operators (`infix operator <>`) and postfix operators cannot be declared.
 
 ## Enums
