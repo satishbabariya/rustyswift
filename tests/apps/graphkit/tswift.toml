@@ -1,0 +1,4 @@
+# A small generic directed-graph library: topological order, cycles, reachability, layers.
+[package]
+name = "GraphKit"
+type = "lib"

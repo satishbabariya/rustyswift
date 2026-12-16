@@ -33,6 +33,8 @@ jobs:
         run: ./tests/modules/run.sh
       - name: Language server sessions (tswift lsp)
         run: ./tests/lsp/run.sh
+      - name: Larger apps (multi-file packages, 300-800 lines each)
+        run: ./tests/apps/run.sh
       - name: Conformance corpus
         if: hashFiles('tests/conformance/run.sh') != ''
         run: ./tests/conformance/run.sh

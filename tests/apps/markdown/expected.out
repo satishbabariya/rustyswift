@@ -1,0 +1,49 @@
+<h1 id="the-tswift-guide">The tswift <em>Guide</em></h1>
+<p>tswift is <strong>Swift syntax</strong> with Rust semantics. Values move; use <code>copy x</code> for a copy.</p>
+<h2 id="getting-started">Getting started</h2>
+<ol>
+  <li>Install the toolchain</li>
+  <li>Run <code>tswift build</code></li>
+  <li>Read the <a href="https://example.com/book?a=1&amp;b=2">book</a></li>
+</ol>
+<h2 id="getting-started-1">Getting started</h2>
+<p>Duplicate headings get unique anchors.</p>
+<h3 id="ownership-borrowing">Ownership &amp; borrowing</h3>
+<blockquote>
+  <p>Values have <strong>one</strong> owner.</p>
+  <ul>
+    <li>moves are explicit</li>
+    <li>copies are <em>visible</em></li>
+  </ul>
+  <p>See the reference.</p>
+</blockquote>
+<ul>
+  <li>A list item that continues here</li>
+  <li>An item with <code>code &lt;tags&gt;</code></li>
+  <li>
+    <p>Nested:</p>
+    <ul>
+      <li>inner one</li>
+      <li>inner two</li>
+    </ul>
+  </li>
+</ul>
+<pre><code class="language-swift">let a = [1, 2, 3]
+let b = a // moved
+if a &lt; b &amp;&amp; b &gt; a { }</code></pre>
+<hr>
+<p>Edge cases: a lone * star, a lone ** pair, *escaped*, an image <img src="logo.png" alt="logo">, [broken link](no-close and a trailing `tick.</p>
+<ul>
+  <li>star bullet</li>
+  <li>second <strong>bold <em>nested em</em> inside</strong></li>
+</ul>
+<hr>
+<p>#Not a heading ####### too deep</p>
+
+<!-- table of contents -->
+- [Getting started](#getting-started)
+- [Getting started](#getting-started-1)
+  - [Ownership & borrowing](#ownership-borrowing)
+
+blocks: code=1 heading=4 list=5 paragraph=18 quote=1 rule=2
+slugs: ["hello-world", "spaced-out", "c-rust", "2024-plan"]

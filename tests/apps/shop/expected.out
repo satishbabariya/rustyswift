@@ -1,0 +1,65 @@
+catalog:
+  APL Apples (kg) $3.20 x40
+  BRD Sourdough $5.50 x12
+  MLK Milk (sell by day 3) $1.89 x20
+  SOP Soap $4.25 x6
+  YOG Yogurt (sell by day 2) $0.99 x30
+stock value: $287.00
+rules: 10% off dairy; buy 2 get 1 free on BRD; $5.00 off orders over $50.00
+-- day 1 --
+  ! add: stock: unknown SKU XYZ
+  ! add: stock: only 6 of SOP available, 9 requested
+  shipped #101 to Ana:
+    7 x Apples (kg) @ $3.20 = $22.40
+    3 x Sourdough @ $5.50 = $16.50
+    2 x Milk @ $1.89 = $3.78
+      10% off dairy: -$0.37
+      buy 2 get 1 free on BRD: -$5.50
+    total $36.81
+  #102 placed, SOP available now 2
+-- day 2 --
+  ! add: stock: only 2 of SOP available, 3 requested
+  ! ship before placing: order #103 is open; cannot ship
+  ! cancel again: order #103 is cancelled; cannot cancel
+  ! add after cancel: order #103 is cancelled; cannot add items
+  SOP available after cancel: 2
+  ! place empty: order #104 has no lines
+-- day 3 --
+  shipped #102 to Ben:
+    4 x Soap @ $4.25 = $17.00
+    6 x Yogurt @ $0.99 = $5.94
+      10% off dairy: -$0.59
+      silver loyalty 3%: -$0.67
+    total $21.68
+  ! add: stock: YOG is past its sell-by day
+  shipped #105 to Ana:
+    7 x Sourdough @ $5.50 = $38.50
+    10 x Milk @ $0.94 = $9.40
+    20 x Apples (kg) @ $3.20 = $64.00
+      10% off dairy: -$0.94
+      buy 2 get 1 free on BRD: -$11.00
+      $5.00 off orders over $50.00: -$5.00
+    total $94.96
+-- day 4 --
+  ! add: stock: MLK is past its sell-by day
+  shipped #106 to Ben:
+    2 x Sourdough @ $5.50 = $11.00
+      silver loyalty 3%: -$0.33
+    total $10.67
+  ! ship twice: order #106 is shipped; cannot ship
+-- summary --
+  #101 Ana shipped lines=3 subtotal=$42.68
+  #102 Ben shipped lines=2 subtotal=$22.94
+  #103 Ana cancelled lines=1 subtotal=$1.96
+  #104 Ben open lines=0 subtotal=$0.00
+  #105 Ana shipped lines=3 subtotal=$111.90
+  #106 Ben shipped lines=1 subtotal=$11.00
+  Ana: spent $131.77, tier silver
+  Ben: spent $32.35, tier silver
+low stock (< 5): BRD=0, SOP=2
+stock value: $88.98
+movements: 26, last: ship 20 APL | reserve 2 BRD | ship 2 BRD
+  produce: $86.40
+  dairy: $19.12
+  bakery: $66.00
+  household: $17.00

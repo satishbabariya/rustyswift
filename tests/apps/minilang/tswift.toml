@@ -1,0 +1,4 @@
+# A small dynamically typed language: lexer, Pratt parser, tree-walking evaluator.
+[package]
+name = "minilang"
+type = "bin"

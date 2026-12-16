@@ -1,0 +1,4 @@
+# A text-adventure engine driven by a scripted list of commands.
+[package]
+name = "adventure"
+type = "bin"

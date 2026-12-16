@@ -1,0 +1,4 @@
+# A JSON library: values, a parser, a printer and path queries.
+[package]
+name = "JSONKit"
+type = "lib"
