@@ -134,6 +134,7 @@ pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
+pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
 pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};

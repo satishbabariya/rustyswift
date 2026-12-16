@@ -210,8 +210,27 @@ print(largest(3, 9), largest("apple", "pear"), indexOfMax([3, 9, 2])!)
 ```
 
 Every type parameter is implicitly `Clone` (it can be `copy`'d), mirroring Swift's implicit
-`Copyable`. This lets generic code copy values out of a collection. Same-type constraints
-(`where T == Int`) are not supported yet.
+`Copyable`. This lets generic code copy values out of a collection.
+
+A same-type constraint on an associated type works (`where S.Element == Int`,
+`where C.Item == String`). A constraint between type parameters or on a type parameter itself
+(`where T == U`, `where T == Int`) is not supported yet.
+
+```swift
+func sum<S: Sequence>(_ s: S) -> Int where S.Element == Int {
+    var total = 0
+    for x in s {
+        total += x
+    }
+    return total
+}
+
+print(sum([1, 2, 3]))
+```
+
+```output
+6
+```
 
 ## Generic types
 
@@ -251,8 +270,8 @@ with the bound). This works for generic structs, enums and classes. On a protoco
 `where` predicates become bounds on each default method, so the method exists only for conforming
 types that satisfy them. A conditional conformance to `Equatable` or `Hashable` with an empty body,
 `extension Pair: Equatable where A: Equatable, B: Equatable {}`, becomes a derive, which Rust
-already makes conditional on the type parameters. Other conditional conformances, and same-type
-requirements (`where T == U`), are not supported yet.
+already makes conditional on the type parameters. Other conditional conformances are not
+supported yet.
 
 ## Associated types
 

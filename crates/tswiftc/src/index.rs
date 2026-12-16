@@ -198,6 +198,8 @@ pub struct Index {
     pub inits: HashMap<String, Vec<FuncInfo>>,
     /// type (or protocol) name → property name → declared type (stored, computed, static)
     pub member_types: HashMap<String, HashMap<String, Type>>,
+    /// type name → `typealias` declared in it (`typealias Element = Int`) → target
+    pub member_aliases: HashMap<String, HashMap<String, Type>>,
     /// type name → protocols it conforms to (declaration and extensions); protocol → inherited protocols
     pub conformances: HashMap<String, Vec<String>>,
     /// non-generic `typealias A = T` → T
@@ -576,6 +578,11 @@ impl Index {
                 }
             }
             ItemKind::TypeAlias(t) => {
+                if let Some(o) = owner
+                    && t.generics.params.is_empty()
+                {
+                    self.member_aliases.entry(o.to_string()).or_default().insert(t.name.name.clone(), t.ty.clone());
+                }
                 self.types.insert(t.name.name.clone());
                 self.typealiases.insert(t.name.name.clone());
                 if t.generics.params.is_empty() {

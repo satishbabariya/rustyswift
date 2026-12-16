@@ -1139,8 +1139,9 @@ condition.
 **Deviations.**
 - A conditional default for a protocol requirement is an error (Rust has no specialization). A
   conditional `Equatable`/`Hashable` conformance requires every type parameter to conform, not
-  only those the `where` clause names. Same-type requirements (`where Element == String`) are not
-  supported.
+  only those the `where` clause names. Same-type requirements are supported only on an
+  associated type of a constrained parameter (`where C.Item == Int`, as `C: P<Item = i64>`).
+  `where Element == String` on a type parameter is not supported.
 - `Sequence`/`Collection` extension members reach Arrays and Strings only, not Sets,
   Dictionaries or ranges. The String impl is omitted when a member is `mutating`, returns `Self`,
   or has a non-identifier parameter pattern.
@@ -1776,12 +1777,60 @@ executor and its deadlock trap apply as they are.
   ```
   The conformance is checked by shape, as Swift's `for await` does: whatever has
   `makeAsyncIterator()` and an async `next() -> Element?` can be iterated.
-  - `AsyncSequence` and `AsyncIteratorProtocol` in a conformance list are accepted, with no
-    trait impl (like `Sendable`). The iterator is usually a nested `AsyncIterator` type
-    (§ Nested types); a top-level one is named by `typealias AsyncIterator = …`.
+  - The iterator is usually a nested `AsyncIterator` type (§ Nested types); a top-level one is
+    named by `typealias AsyncIterator = …`.
   - A throwing `next() async throws -> Element?` is read with `for try await`.
-  - A generic constraint `S: AsyncSequence` is not supported yet. It needs runtime traits with
-    associated `Element`/`AsyncIterator` types and forwarding impls.
+- **`S: AsyncSequence` as a generic constraint** (#289). These are runtime traits in
+  `task::stream`, re-exported as `::tswift_rt::AsyncSequence` / `AsyncIteratorProtocol`:
+  ```
+  trait AsyncIteratorProtocol { type Element;
+      fn next(&mut self) -> impl Future<Output = Result<Option<Self::Element>, Box<dyn Error>>>; }
+  trait AsyncSequence { type Element; type AsyncIterator: AsyncIteratorProtocol<Element = Self::Element>;
+      fn makeAsyncIterator(&self) -> Self::AsyncIterator; }
+  ```
+  - **Forwarding impls.** A struct, enum or class that declares the conformance gets an impl
+    (`stream.rs`, `async_conformance_impls`) that forwards to its own method:
+    - `Self::next(self)` (wrapped in `Ok`, or with `map_err(Into::into)` for a throwing one);
+    - `Self::makeAsyncIterator(self)` (a copy for a `consuming` one).
+
+    A `Type::f` path picks the inherent method, so the impl does not call itself. Concrete code
+    keeps calling the type's own methods, so a non-throwing `next()` stays non-throwing there.
+    - A class conforms through its storage struct. The runtime forwards `Rc<C>` to it.
+    - A sequence whose `makeAsyncIterator()` returns an iterator of this file that does not
+      declare `AsyncIteratorProtocol` gets no impl. `for await` still works over it, but a
+      generic call is rustc's "does not conform".
+    - Streams implement the traits in the runtime.
+  - **Throwing.** A generic iterator's `next()` always throws, as in Swift 5, where `Failure`
+    is not known. So `for await` over a generic `S` (or `some AsyncSequence`) is an error that
+    asks for `for try await`.
+  - **Calls.** `stream.rs` (`generic_async_part`) recognizes the following receivers by their
+    Swift type:
+    - `S` with `S: AsyncSequence`, and `some AsyncSequence`;
+    - `S.AsyncIterator`;
+    - `I` with `I: AsyncIteratorProtocol`.
+
+    On these, it lowers `makeAsyncIterator()`, and `next()` with `.await` and `?`. The type
+    environment gives these calls the types `S.AsyncIterator` and `S.Element?`.
+  - **Scope.** A method of a bound on an associated type (`it.next()` on `S.AsyncIterator`)
+    needs its trait in scope. A file that lowers such a constraint imports
+    `AsyncIteratorProtocol as _`. It does not import `AsyncSequence`.
+    - Method lookup takes a by-value receiver before an autoref one. So an in-scope
+      `makeAsyncIterator(&self)` could shadow a type's own `consuming` method.
+    - An imported `next(&mut self)` loses to a type's own `mutating func next()`, which has the
+      same receiver.
+  - **Same-type requirements.** `where S.Element == Int` becomes
+    `S: AsyncSequence<Element = i64>`. The same lowering works for an associated type of
+    `Sequence` or of a crate protocol (`where C.Item == Int`).
+  - **Nested types.** A nested iterator that captures `Base` also takes the outer type's
+    requirements on `Base` (`where Base.Element == Int`).
+  - **`Element: Clone`.** Both traits require it: Swift elements are copyable, and generic code
+    copies them (`copy x`). Stream conformances require `T: Clone`.
+  - **Closure fields.** In a memberwise init of a generic adapter,
+    `Filtered(base: words, isIncluded: { $0.count > 3 })`, the closure's type
+    `(Base.Element) -> Bool` needs `Base`. It is taken from the argument of a field typed
+    `Base`. `Element` is then read from that type's own `typealias Element` (indexed as
+    `member_aliases`) or from its stream type. If it cannot be found, it is left to inference.
+  - `any AsyncSequence` is an error, as for other protocols with async requirements.
 - **`AsyncStream<T>` / `AsyncThrowingStream<T, Error>`** (runtime `task::stream`).
   - A stream and its continuations share `Rc<RefCell<StreamState<T>>>`, which holds:
     - an unbounded `VecDeque` buffer (Swift's default `.unbounded` policy);
@@ -1955,7 +2004,7 @@ print(await c.increment())
    - Book chapter "Concurrency" and differences entries.
 
 **Deferred:**
-- `AsyncSequence` as a generic constraint; stream buffering policies, `onTermination`,
+- stream buffering policies, `onTermination`,
   `yield`'s result, `resume(with:)` (the rest of `AsyncSequence`, `AsyncStream` and
   continuations is v1.1, §1.6);
 - task-local values, priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;

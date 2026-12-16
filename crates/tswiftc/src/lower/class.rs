@@ -1283,6 +1283,9 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // `S: AsyncSequence` (on the storage; the runtime forwards `Rc<C>` to it)
+        let async_impls = self.async_conformance_impls(&conformances, &all_members, &g, &self_ty, sp);
+        out.extend(async_impls);
         if custom {
             out.push(self.display_impl(&g, &self_ty, true, sp));
         }

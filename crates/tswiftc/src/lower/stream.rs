@@ -92,6 +92,37 @@ impl<'a> Lcx<'a> {
         Some((part, throwing, elem))
     }
 
+    /// A generic async sequence or iterator: `S` with `S: AsyncSequence` (`Stream`), `S.AsyncIterator`
+    /// or `I: AsyncIteratorProtocol` (`Iterator`), `some AsyncSequence`; with the element type
+    /// (`S.Element`) when it can be named. Its iterator's `next()` always throws (a generic
+    /// sequence may throw, as in Swift 5).
+    pub fn generic_async_part(&self, t: &Type) -> Option<(StreamPart, Option<Type>)> {
+        let protos = |n: &str| if self.is_generic_name(n) { self.generic_protocols(n) } else { vec![] };
+        let elem = |n: &str| Some(path_ty(vec![seg(n, vec![]), seg("Element", vec![])]));
+        match &t.kind {
+            TypeKind::Path(segs) => match segs.as_slice() {
+                [s] if s.generic_args.is_empty() => {
+                    let ps = protos(&s.name.name);
+                    if ps.iter().any(|p| p == "AsyncSequence") {
+                        Some((StreamPart::Stream, elem(&s.name.name)))
+                    } else if ps.iter().any(|p| p == "AsyncIteratorProtocol") {
+                        Some((StreamPart::Iterator, elem(&s.name.name)))
+                    } else {
+                        None
+                    }
+                }
+                [s, i] if s.generic_args.is_empty() && i.name.name == "AsyncIterator" && protos(&s.name.name).iter().any(|p| p == "AsyncSequence") => {
+                    Some((StreamPart::Iterator, elem(&s.name.name)))
+                }
+                _ => None,
+            },
+            TypeKind::Some(ps) if ps.iter().any(|p| crate::index::type_head_name(p).as_deref() == Some("AsyncSequence")) => Some((StreamPart::Stream, None)),
+            // the iterator of a `some AsyncSequence`
+            TypeKind::Some(ps) if ps.iter().any(|p| crate::index::type_head_name(p).as_deref() == Some("AsyncIteratorProtocol")) => Some((StreamPart::Iterator, None)),
+            _ => None,
+        }
+    }
+
     /// `Some(throwing)` when `t` is `CheckedContinuation<T, E>` / `UnsafeContinuation<T, E>`.
     pub fn checked_part(&self, t: &Type) -> Option<bool> {
         let TypeKind::Path(segs) = &t.kind else { return None };
@@ -187,7 +218,18 @@ impl<'a> Lcx<'a> {
             return Some(Type { kind: TypeKind::Tuple(vec![s, c], vec![Some("stream".into()), Some("continuation".into())]), span: Span::DUMMY });
         }
         let ExprKind::Member(b, n) = &callee.kind else { return None };
-        let (part, throwing, elem) = self.stream_part(&self.type_of(b)?)?;
+        let bt = self.type_of(b)?;
+        if let Some((part, elem)) = self.generic_async_part(&bt) {
+            return match (part, n.name.as_str()) {
+                (StreamPart::Stream, "makeAsyncIterator") => Some(match &bt.kind {
+                    TypeKind::Path(segs) => path_ty(vec![segs[0].clone(), seg("AsyncIterator", vec![])]),
+                    _ => Type { kind: TypeKind::Some(vec![path_ty(vec![seg("AsyncIteratorProtocol", vec![])])]), span: Span::DUMMY },
+                }),
+                (StreamPart::Iterator, "next") => Some(Type { kind: TypeKind::Optional(Box::new(elem.unwrap_or_else(super::tyenv::infer_ty))), span: Span::DUMMY }),
+                _ => None,
+            };
+        }
+        let (part, throwing, elem) = self.stream_part(&bt)?;
         match (part, n.name.as_str()) {
             (StreamPart::Stream, "makeAsyncIterator") => Some(stream_ty(StreamPart::Iterator, throwing, elem)),
             (StreamPart::Iterator, "next") => Some(Type { kind: TypeKind::Optional(Box::new(elem?)), span: Span::DUMMY }),
@@ -202,7 +244,10 @@ impl<'a> Lcx<'a> {
             return t;
         }
         matches!(&callee.kind, ExprKind::Member(b, n) if n.name == "next"
-            && self.type_of(b).and_then(|t| self.stream_part(&t)).is_some_and(|(p, t, _)| p == StreamPart::Iterator && t))
+            && self.type_of(b).is_some_and(|t| {
+                self.stream_part(&t).is_some_and(|(p, t, _)| p == StreamPart::Iterator && t)
+                    || self.generic_async_part(&t).is_some_and(|(p, _)| p == StreamPart::Iterator)
+            }))
     }
 
     /// Calls on streams and continuations.
@@ -246,6 +291,22 @@ impl<'a> Lcx<'a> {
         let nsp = self.sp(name.span);
         if let Some(throwing) = self.checked_part(&bt) {
             return Some(self.resume_call(base, name, args, throwing, sp));
+        }
+        // `s.makeAsyncIterator()` / `try await it.next()` through the runtime traits
+        if let Some((part, _)) = self.generic_async_part(&bt) {
+            return match (part, name.name.as_str(), args.len()) {
+                (StreamPart::Stream, "makeAsyncIterator", 0) => {
+                    let b = self.expr(base);
+                    Some(self.rb.method(b, "makeAsyncIterator", nsp, ThinVec::new(), sp))
+                }
+                (StreamPart::Iterator, "next", 0) => {
+                    let b = self.expr(base);
+                    let c = self.rb.method(b, "next", nsp, ThinVec::new(), sp);
+                    let c = self.awaited(c, true, sp);
+                    Some(self.stream_try(c, true, sp))
+                }
+                _ => None,
+            };
         }
         let (part, throwing, elem) = self.stream_part(&bt)?;
         let label = |i: usize| args.get(i).and_then(|a| a.label.as_ref()).map(|l| l.name.as_str());
@@ -326,5 +387,106 @@ impl<'a> Lcx<'a> {
     /// The `try` of a throwing stream operation, when the enclosing `try` targets each call.
     fn stream_try(&mut self, v: Box<r::Expr>, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
         if throws && self.fns.last().is_some_and(|f| f.known_try > 0) { self.apply_try_inner(v, sp) } else { v }
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// `impl ::tswift_rt::AsyncIteratorProtocol` / `AsyncSequence` for a struct or enum that
+    /// declares the conformance, so it can be used where `S: AsyncSequence` is required. Each
+    /// forwards to the type's own `next()` / `makeAsyncIterator()` through `Self::f`, which
+    /// resolves to the inherent method.
+    pub fn async_conformance_impls(&mut self, conformances: &[&Type], members: &[&Item], g: &r::Generics, self_ty: &r::Ty, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let mut out = vec![];
+        let tname = self.self_type_name().unwrap_or_default();
+        for c in conformances {
+            let Some(cname) = crate::index::type_head_name(c) else { continue };
+            if !matches!(cname.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") || self.ix.protocols.contains_key(&cname) || self.ix.types.contains(&cname) {
+                continue;
+            }
+            let func = |name: &str| {
+                members.iter().find_map(|m| match &m.kind {
+                    ItemKind::Func(f) if f.name.name == name && f.params.is_empty() && !m.mods.is_static => Some((*m, f)),
+                    _ => None,
+                })
+            };
+            let shown = crate::nested::qualified_name(&tname);
+            if cname == "AsyncIteratorProtocol" {
+                let Some((_, f)) = func("next").filter(|(_, f)| f.effects.is_async) else {
+                    self.err_with_note(c.span, format!("type '{shown}' does not conform to protocol 'AsyncIteratorProtocol'"), "add `mutating func next() async -> Element?`");
+                    continue;
+                };
+                let Some(TypeKind::Optional(elem)) = f.ret.as_ref().map(|t| self.norm_ty(t).kind) else {
+                    self.err(f.name.span, "an `AsyncIteratorProtocol`'s `next()` returns an optional (`Element?`)");
+                    continue;
+                };
+                let body = if f.effects.throws.is_some() { "Self::next(self).await.map_err(::std::convert::Into::into)" } else { "::std::result::Result::Ok(Self::next(self).await)" };
+                let src = format!(
+                    "impl ::tswift_rt::AsyncIteratorProtocol for __TsSelf {{ type Element = (); \
+                     async fn next(&mut self) -> ::std::result::Result<::std::option::Option<Self::Element>, ::std::boxed::Box<dyn ::std::error::Error>> {{ {body} }} }}"
+                );
+                let elem = self.ty(&elem, super::ty::TyPos::Other);
+                out.extend(self.glue_impl(&src, g, self_ty, |_, ty| **ty = (*elem).clone(), sp));
+            } else {
+                let Some((m, f)) = func("makeAsyncIterator") else {
+                    self.err_with_note(c.span, format!("type '{shown}' does not conform to protocol 'AsyncSequence'"), "add `func makeAsyncIterator() -> AsyncIterator`");
+                    continue;
+                };
+                let Some(ret) = f.ret.clone() else { continue };
+                // an iterator of this file that does not declare `AsyncIteratorProtocol` still
+                // works with `for await` (checked by shape), so it gets no generic conformance
+                let rn = self.norm_ty(&ret);
+                if let Some(h) = crate::index::type_head_name(&rn)
+                    && self.ix.is_local_type(&h)
+                    && !self.ix.conformances.get(&h).is_some_and(|ps| ps.iter().any(|p| p == "AsyncIteratorProtocol"))
+                {
+                    continue;
+                }
+                // the trait borrows; a `consuming` or `mutating` method gets a copy
+                let arg = if m.mods.is_consuming {
+                    "::std::clone::Clone::clone(self)"
+                } else if m.mods.is_mutating {
+                    "&mut ::std::clone::Clone::clone(self)"
+                } else {
+                    "self"
+                };
+                let src = format!(
+                    "impl ::tswift_rt::AsyncSequence for __TsSelf {{ type Element = <() as ::tswift_rt::AsyncIteratorProtocol>::Element; type AsyncIterator = (); \
+                     fn makeAsyncIterator(&self) -> Self::AsyncIterator {{ Self::makeAsyncIterator({arg}) }} }}"
+                );
+                let it = self.ty(&ret, super::ty::TyPos::Other);
+                out.extend(self.glue_impl(&src, g, self_ty, |name, ty| match name {
+                    "AsyncIterator" => **ty = (*it).clone(),
+                    // `<It as AsyncIteratorProtocol>::Element`
+                    _ => {
+                        if let r::TyKind::Path(Some(q), _) = &mut ty.kind {
+                            q.ty = it.clone();
+                        }
+                    }
+                }, sp));
+            }
+        }
+        out
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// Parse a Rust `impl … for __TsSelf` and give it the type's generics and self type; `assoc`
+    /// fills in each associated type (`type Element = …`) by name.
+    fn glue_impl(&mut self, src: &str, g: &r::Generics, self_ty: &r::Ty, mut assoc: impl FnMut(&str, &mut Box<r::Ty>), sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let mut items = crate::tokens::parse_items(&self.sess.psess, src, sp);
+        for item in items.iter_mut() {
+            if let r::ItemKind::Impl(imp) = &mut item.kind {
+                imp.generics = g.clone();
+                imp.self_ty = Box::new(self_ty.clone());
+                for a in imp.items.iter_mut() {
+                    if let r::AssocItemKind::Type(t) = &mut a.kind
+                        && let Some(ty) = t.ty.as_mut()
+                    {
+                        assoc(t.ident.name.as_str(), ty);
+                    }
+                }
+            }
+        }
+        items
     }
 }

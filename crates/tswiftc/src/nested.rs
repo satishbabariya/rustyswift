@@ -83,6 +83,15 @@ fn generics_mut(it: &mut Item) -> Option<&mut Generics> {
     }
 }
 
+/// The `where` requirements of a type's own declaration.
+fn own_where(it: &Item) -> Vec<Requirement> {
+    match &it.kind {
+        ItemKind::Struct(s) | ItemKind::Class(s) => s.generics.where_clause.clone(),
+        ItemKind::Enum(e) => e.generics.where_clause.clone(),
+        _ => vec![],
+    }
+}
+
 fn own_generics(it: &Item) -> Vec<GenericParam> {
     match &it.kind {
         ItemKind::Struct(s) | ItemKind::Class(s) => s.generics.params.clone(),
@@ -124,6 +133,9 @@ struct Tables {
     nested: HashMap<Vec<String>, Info>,
     /// the own generic parameters of every type (top-level or nested), by qualified name
     generics: HashMap<Vec<String>, Vec<GenericParam>>,
+    /// the `where` requirements of every type, by qualified name (a nested type that captures a
+    /// parameter takes the requirements on it: `where Base.Element == Int`)
+    wheres: HashMap<Vec<String>, Vec<Requirement>>,
     /// top-level type names that have nested types
     roots: HashSet<String>,
 }
@@ -133,26 +145,29 @@ pub fn hoist(units: &mut [Unit]) -> Vec<Diagnostic> {
     // 1. collect: qualified names, generics, access
     let mut nested: HashMap<Vec<String>, (Visibility, HashSet<String>)> = HashMap::new();
     let mut generics: HashMap<Vec<String>, Vec<GenericParam>> = HashMap::new();
-    fn walk(items: &[Item], parent: &[String], parent_vis: Visibility, nested: &mut HashMap<Vec<String>, (Visibility, HashSet<String>)>, generics: &mut HashMap<Vec<String>, Vec<GenericParam>>) {
+    let mut wheres: HashMap<Vec<String>, Vec<Requirement>> = HashMap::new();
+    type Wheres = HashMap<Vec<String>, Vec<Requirement>>;
+    fn walk(items: &[Item], parent: &[String], parent_vis: Visibility, nested: &mut HashMap<Vec<String>, (Visibility, HashSet<String>)>, generics: &mut HashMap<Vec<String>, Vec<GenericParam>>, wheres: &mut Wheres) {
         for it in items {
             if let Some(name) = type_name(it) {
                 let mut q = parent.to_vec();
                 q.push(name.to_string());
                 generics.insert(q.clone(), own_generics(it));
+                wheres.insert(q.clone(), own_where(it));
                 let vis = if it.vis == Visibility::Default && matches!(parent_vis, Visibility::Private | Visibility::FilePrivate) { parent_vis } else { it.vis };
                 if !parent.is_empty() {
                     nested.insert(q.clone(), (vis, mentioned(it)));
                 }
-                walk(members(it), &q, vis, nested, generics);
+                walk(members(it), &q, vis, nested, generics, wheres);
             } else if parent.is_empty()
                 && let Some(q) = extension_qual(it)
             {
-                walk(members(it), &q, it.vis, nested, generics);
+                walk(members(it), &q, it.vis, nested, generics, wheres);
             }
         }
     }
     for u in units.iter() {
-        walk(&u.file.items, &[], Visibility::Default, &mut nested, &mut generics);
+        walk(&u.file.items, &[], Visibility::Default, &mut nested, &mut generics, &mut wheres);
     }
     if nested.is_empty() {
         return vec![];
@@ -194,6 +209,7 @@ pub fn hoist(units: &mut [Unit]) -> Vec<Diagnostic> {
         roots: nested.keys().map(|q| q[0].clone()).collect(),
         nested: nested.iter().map(|(q, (vis, _))| (q.clone(), Info { mangled: mangle(q), vis: *vis, captured: captured.get(q).cloned().unwrap_or_default() })).collect(),
         generics,
+        wheres,
     };
     // 3. associated types a nested type may bind
     let assoc: HashSet<String> = units
@@ -276,8 +292,25 @@ fn take_nested(it: &mut Item, q: &[String], t: &Tables, assoc: &HashSet<String>,
         }
         if let Some(g) = generics_mut(&mut m) {
             let mut lead: Vec<GenericParam> = info.captured.iter().filter_map(|(level, i)| t.generics.get(level).and_then(|ps| ps.get(*i)).cloned()).collect();
+            // the enclosing types' requirements on the captured parameters
+            let names: HashSet<String> = lead.iter().map(|p| p.name.name.clone()).collect();
+            let mut levels: Vec<&Vec<String>> = info.captured.iter().map(|(level, _)| level).collect();
+            levels.dedup();
+            let mut reqs: Vec<Requirement> = levels
+                .into_iter()
+                .flat_map(|level| t.wheres.get(level).into_iter().flatten())
+                .filter(|r| {
+                    let subject = match r {
+                        Requirement::Conforms(t, _) | Requirement::SameType(t, _) => t,
+                    };
+                    matches!(&subject.kind, TypeKind::Path(segs) if segs.first().is_some_and(|s| names.contains(&s.name.name)))
+                })
+                .cloned()
+                .collect();
             lead.append(&mut g.params);
             g.params = lead;
+            reqs.append(&mut g.where_clause);
+            g.where_clause = reqs;
         }
         out.push(m);
         out.extend(inner);

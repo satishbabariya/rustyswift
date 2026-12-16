@@ -328,7 +328,6 @@ captures, just like a `@Sendable` one.
 has an async `next() -> Element?`. That covers your own `AsyncSequence` conformances and
 `AsyncStream`. A `next()` that throws is read with `for try await`. The iterator is usually a
 nested type named `AsyncIterator`, which binds the associated type as in Swift.
-`AsyncSequence` as a generic constraint (`S: AsyncSequence`) is not supported yet.
 
 ```swift
 struct Countdown: AsyncSequence {
@@ -359,6 +358,53 @@ for await n in Countdown(start: 3) {
 3
 2
 1
+```
+
+A function can take any async sequence as a generic parameter (`S: AsyncSequence`, or
+`some AsyncSequence`). `S.Element` and `S.AsyncIterator` name its types, and
+`where S.Element == Int` constrains the element. Swift 5 does not know whether a generic
+sequence throws, so the loop over one is `for try await`, and `next()` on its iterator is
+`try await`. Wrappers over another sequence are written as in Swift, with a nested iterator
+over `Base.AsyncIterator`:
+
+```swift
+struct Doubled<Base: AsyncSequence>: AsyncSequence where Base.Element == Int {
+    typealias Element = Int
+    let base: Base
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var inner: Base.AsyncIterator
+
+        mutating func next() async throws -> Int? {
+            guard let x = try await inner.next() else { return nil }
+            return x * 2
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(inner: base.makeAsyncIterator())
+    }
+}
+
+func collect<S: AsyncSequence>(_ s: S) async throws -> [S.Element] {
+    var out: [S.Element] = []
+    for try await x in s {
+        out.append(x)
+    }
+    return out
+}
+
+let numbers = AsyncStream<Int> { continuation in
+    for n in 1...3 {
+        continuation.yield(n)
+    }
+    continuation.finish()
+}
+print(try await collect(Doubled(base: numbers)))
+```
+
+```output
+[2, 4, 6]
 ```
 
 An `AsyncStream` is fed through its continuation:

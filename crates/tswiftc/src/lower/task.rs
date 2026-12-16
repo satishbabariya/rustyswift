@@ -654,7 +654,24 @@ impl Lcx<'_> {
         // a value tswift knows is not an async sequence (`for await x in [1, 2]`)
         if let Some(t) = self.type_of(inner) {
             let t = self.norm_ty(&t);
-            let ok = self.stream_part(&t).is_some()
+            // a generic `S: AsyncSequence` (or `some AsyncSequence`): its iterator may throw, so
+            // Swift 5 requires `for try await`
+            let generic = match &t.kind {
+                TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => {
+                    Some(self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "AsyncSequence"))
+                }
+                TypeKind::Some(ps) | TypeKind::Any(ps) => Some(ps.iter().any(|p| crate::index::type_head_name(p).as_deref() == Some("AsyncSequence"))),
+                _ => None,
+            };
+            if generic == Some(true) && !tried {
+                self.err(
+                    inner.span,
+                    "call can throw, but it is not marked with 'try' and the error is not handled; the iterator of a generic `AsyncSequence` may throw: use `for try await`",
+                );
+                return Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Error, span }), span };
+            }
+            let ok = generic == Some(true)
+                || self.stream_part(&t).is_some()
                 || crate::index::type_head_name(&t).is_some_and(|n| self.ix.is_local_type(&n) && self.method_on(&n, "makeAsyncIterator", &[]).is_some());
             if !ok {
                 self.err(

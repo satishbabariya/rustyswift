@@ -863,6 +863,9 @@ impl<'a> Lcx<'a> {
             };
             out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), assoc, sp));
         }
+        // `S: AsyncSequence` needs the runtime trait (`stream.rs`)
+        let async_impls = self.async_conformance_impls(&conformances, &all_members, &g, &self_ty, sp);
+        out.extend(async_impls);
         if display_from_description {
             out.push(self.display_impl(&g, &self_ty, true, sp));
         }
