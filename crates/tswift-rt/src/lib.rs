@@ -63,6 +63,7 @@ pub mod dictionary;
 pub mod functions;
 pub mod numeric;
 pub mod optional;
+pub mod convert;
 pub mod promote;
 pub mod sequence;
 pub mod string;
@@ -71,6 +72,7 @@ pub mod tuple;
 pub mod unref;
 
 pub use describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription};
+pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Unref, UnrefCopy, UnrefKeep};
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};

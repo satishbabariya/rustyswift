@@ -16,7 +16,20 @@ for f in tests/run/*.tswift; do
     echo "FAIL (compile) $name"; sed 's/^/    /' "$OUT/$name.stderr" | head -40
     fail=$((fail+1)); failed+=("$name"); continue
   fi
-  if ! diff -u "${f%.tswift}.out" <("$OUT/$name" 2>&1) > "$OUT/$name.diff"; then
+  # `// trap: <text>`: the program must stop with a runtime trap whose message contains <text>
+  trap_want=$(grep -oP '^// trap: \K.*' "$f" || true)
+  if [[ -n "$trap_want" ]]; then
+    "$OUT/$name" > "$OUT/$name.stdout" 2> "$OUT/$name.trap"; code=$?
+    if [[ $code == 0 ]] || ! grep -qF -- "$trap_want" "$OUT/$name.trap"; then
+      echo "FAIL (expected trap '$trap_want', exit $code) $name"; sed 's/^/    /' "$OUT/$name.trap" | head -10
+      fail=$((fail+1)); failed+=("$name"); continue
+    fi
+  fi
+  if [[ -n "$trap_want" ]] && ! diff -u "${f%.tswift}.out" "$OUT/$name.stdout" > "$OUT/$name.diff"; then
+    echo "FAIL (output) $name"; sed 's/^/    /' "$OUT/$name.diff"
+    fail=$((fail+1)); failed+=("$name"); continue
+  fi
+  if [[ -z "$trap_want" ]] && ! diff -u "${f%.tswift}.out" <("$OUT/$name" 2>&1) > "$OUT/$name.diff"; then
     echo "FAIL (output) $name"; sed 's/^/    /' "$OUT/$name.diff"
     fail=$((fail+1)); failed+=("$name"); continue
   fi

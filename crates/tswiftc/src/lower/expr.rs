@@ -775,11 +775,18 @@ impl<'a> Lcx<'a> {
         if let TypeRef::Builtin(b, _) = t {
             match (b.as_str(), args) {
                 (n, [a]) if is_primitive_numeric(n) && a.label.is_none() => {
+                    // Swift conversions trap when the value doesn't fit (never `as`)
                     let v = self.expr(&a.value);
-                    let p = self.rb.paren(v, sp);
                     let tp = self.type_ref_path(t, csp);
                     let ty = self.rb.ty_path(tp);
-                    return self.rb.cast(p, ty, sp);
+                    let infer = self.rb.ty_infer(csp);
+                    let mut path = self.rb.global_path(&["tswift_rt", "ts_convert"], csp);
+                    path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                        span: csp,
+                        args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
+                    })));
+                    let f = self.rb.expr_path(path);
+                    return self.rb.call(f, thin_vec![v], sp);
                 }
                 ("String", [a]) if a.label.is_none() || a.label.as_ref().is_some_and(|l| l.name == "describing") => {
                     return self.describe(&a.value);
