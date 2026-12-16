@@ -1373,6 +1373,10 @@ impl<'a> Lcx<'a> {
         let selfv = self.rb.expr_ident("self", sp);
         let rhsv = self.rb.expr_ident("__rhs", sp);
         let clone = |this: &mut Self, e: Box<r::Expr>| this.rb.method(e, "clone", sp, ThinVec::new(), sp);
+        // a `borrowing` operand: the body function takes `&V`; the trait method owns its operand
+        // (or, for `==`/`<`, already holds a `&V`), so it lends it (#211)
+        let borrowed = |i: usize| f.params.get(i).is_some_and(|p| p.mode == ParamMode::Borrowing);
+        let lend = |this: &mut Self, e: Box<r::Expr>, i: usize| if borrowed(i) { this.rb.addr_of(false, e, sp) } else { e };
         let mut trait_args: ThinVec<Box<r::Ty>> = ThinVec::new();
         let mut fn_params = ThinVec::new();
         let mut ret: Option<Box<r::Ty>> = None;
@@ -1398,7 +1402,8 @@ impl<'a> Lcx<'a> {
             OpKind::Prefix => {
                 fn_params.push(self.rb.self_param(r::SelfKind::Value(r::Mutability::Not), sp));
                 ret = Some(output(self, &mut extra));
-                self.rb.call(callee, thin_vec![selfv], sp)
+                let a = lend(self, selfv, 0);
+                self.rb.call(callee, thin_vec![a], sp)
             }
             OpKind::Binary | OpKind::Compound => {
                 let rhs = fix(&f.params[1].ty);
@@ -1413,7 +1418,9 @@ impl<'a> Lcx<'a> {
                 if !mutable {
                     ret = Some(output(self, &mut extra));
                 }
-                self.rb.call(callee, thin_vec![selfv, rhsv], sp)
+                let a = if mutable { selfv } else { lend(self, selfv, 0) };
+                let b = lend(self, rhsv, 1);
+                self.rb.call(callee, thin_vec![a, b], sp)
             }
             OpKind::Eq | OpKind::Lt => {
                 let rhs = fix(&f.params[1].ty);
@@ -1421,8 +1428,9 @@ impl<'a> Lcx<'a> {
                 trait_args.push(rty.clone());
                 fn_params.push(self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp));
                 fn_params.push(self.rb.param(self.rb.pat_ident("__rhs", false, sp), self.rb.ty_ref(false, rty, sp), sp));
-                let a = clone(self, selfv);
-                let b = clone(self, rhsv);
+                let operand = |this: &mut Self, e: Box<r::Expr>, i: usize| if borrowed(i) { e } else { clone(this, e) };
+                let a = operand(self, selfv, 0);
+                let b = operand(self, rhsv, 1);
                 if kind == OpKind::Eq {
                     ret = Some(self.rb.ty_name("bool", sp));
                     self.rb.call(callee, thin_vec![a, b], sp)
@@ -1433,7 +1441,8 @@ impl<'a> Lcx<'a> {
                         this.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![o], sp)
                     };
                     let lt_ab = self.rb.call(callee.clone(), thin_vec![a, b], sp);
-                    let (b2, a2) = (clone(self, self.rb.expr_ident("__rhs", sp)), clone(self, self.rb.expr_ident("self", sp)));
+                    let (rv, sv) = (self.rb.expr_ident("__rhs", sp), self.rb.expr_ident("self", sp));
+                    let (b2, a2) = (operand(self, rv, 0), operand(self, sv, 1));
                     let lt_ba = self.rb.call(callee, thin_vec![b2, a2], sp);
                     let less = ord(self, "Less");
                     let greater = ord(self, "Greater");

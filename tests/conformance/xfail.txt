@@ -2,6 +2,5 @@
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 160_strategy_closures #207 stored [(String, closure)] array fails derived Debug
-177_matrix_operators #211 borrowing params on static operator funcs
 179_optional_model #212 if let p = xs.last, let a = p.address: partial move
 180_inplace_algorithms #213 inout argument plus read of same array in another argument

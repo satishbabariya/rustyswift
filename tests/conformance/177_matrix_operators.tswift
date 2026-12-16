@@ -1,5 +1,7 @@
 // A small matrix type: a two-index subscript with get and set, static + and * operators taking
 // borrowed operands, an identity constructor, transpose, Equatable, and a description.
+// Ownership: the operators take `borrowing` operands and the transpose starts from `copy data`
+// (valid Swift 5.9+).
 struct Matrix: CustomStringConvertible, Equatable {
     let rows: Int
     let cols: Int
@@ -19,7 +21,7 @@ struct Matrix: CustomStringConvertible, Equatable {
     }
 
     var transposed: Matrix {
-        var out = Matrix(rows: cols, cols: rows, data: data)
+        var out = Matrix(rows: cols, cols: rows, data: copy data)
         for r in 0..<rows {
             for c in 0..<cols {
                 out[c, r] = self[r, c]
