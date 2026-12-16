@@ -206,7 +206,7 @@ impl<'a> Lcx<'a> {
             };
             return self.rb.ret(Some(val), sp);
         }
-        let val = v.map(|e| self.expr_expect(e, ret.as_ref()));
+        let val = v.map(|e| self.expr_unboxed(e, ret.as_ref()));
         let val = if throws {
             let inner = val.unwrap_or_else(|| self.rb.unit(sp));
             Some(self.ok(inner))

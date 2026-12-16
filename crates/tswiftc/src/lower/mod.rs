@@ -90,6 +90,9 @@ pub struct Lcx<'a> {
     pub generic_names: Vec<HashSet<String>>,
     /// swift label waiting for the next loop/switch (from `label: for …`)
     pub pending_label: Option<String>,
+    /// set right before lowering a value for an `impl Fn` slot (a parameter or a return
+    /// value): a closure there is not boxed. Consumed by the next `expr_with`.
+    pub unboxed_fn: bool,
 }
 
 impl<'a> Lcx<'a> {
@@ -104,6 +107,7 @@ impl<'a> Lcx<'a> {
             self_types: vec![],
             generic_names: vec![],
             pending_label: None,
+            unboxed_fn: false,
         }
     }
 
@@ -138,7 +142,10 @@ impl<'a> Lcx<'a> {
         let sp = whole;
         let mut items: ThinVec<Box<r::Item>> = ThinVec::new();
         // `use ::tswift_rt::prelude::*;`
-        items.push(self.rb.use_glob(&["tswift_rt", "prelude"], sp.shrink_to_lo()));
+        // unused in programs that need nothing from the runtime; that warning would point at line 1
+        let mut prelude = self.rb.use_glob(&["tswift_rt", "prelude"], sp.shrink_to_lo());
+        prelude.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
+        items.push(prelude);
 
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
@@ -176,6 +183,19 @@ impl<'a> Lcx<'a> {
             let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), body_sp.shrink_to_lo());
             let f = self.rb.fn_(name, generics, ThinVec::new(), None, Some(body), false, body_sp);
             items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, body_sp));
+        }
+
+        // A file with only declarations still builds as a program: synthesize an empty `main`
+        // (unless rustc was asked for library crate types only, e.g. `--crate-type lib`).
+        let types = &self.sess.opts.crate_types;
+        let wants_bin = types.is_empty() || types.iter().any(|t| format!("{t:?}") == "Executable");
+        if top_stmts.is_empty() && !has_main_fn && wants_bin {
+            let msp = sp.shrink_to_hi();
+            let body = self.rb.block(ThinVec::new(), msp);
+            let name = self.rb.ident("main", msp);
+            let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
+            let f = self.rb.fn_(name, generics, ThinVec::new(), None, Some(body), false, msp);
+            items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, msp));
         }
 
         let attrs = self.crate_attrs(sp);

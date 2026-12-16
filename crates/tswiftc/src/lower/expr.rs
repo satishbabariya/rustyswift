@@ -29,6 +29,7 @@ pub const METHOD_RENAMES: &[(&str, &str)] = &[
     ("keys", "ts_keys"),
     ("values", "ts_values"),
     ("capacity", "ts_capacity"),
+    ("remove", "ts_remove"),
 ];
 
 /// Swift default arguments in the runtime become overloads by arity: (method, argc) → name.
@@ -72,7 +73,14 @@ impl<'a> Lcx<'a> {
         self.expr_with(e, expected)
     }
 
+    /// Lower a value for an `impl Fn` slot (parameter, return value): closures stay unboxed.
+    pub fn expr_unboxed(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        self.unboxed_fn = true;
+        self.expr_with(e, expected)
+    }
+
     fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        let unboxed = std::mem::take(&mut self.unboxed_fn);
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
         let expected = norm.as_ref();
@@ -250,6 +258,7 @@ impl<'a> Lcx<'a> {
                 self.rb.tuple(es, sp)
             }
             ExprKind::Paren(inner) => {
+                self.unboxed_fn = unboxed;
                 let i = self.expr_with(inner, expected);
                 self.rb.paren(i, sp)
             }
@@ -267,12 +276,20 @@ impl<'a> Lcx<'a> {
                     (None, Some(TypeKind::Array(t))) => Some(&**t),
                     (et, _) => et,
                 };
+                // an annotated `Set<T>` (or a Dictionary, for `[]`) builds that collection
+                let coll: &[&str] = match expected.map(|t| &t.kind) {
+                    Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "Set" => &["std", "collections", "HashSet"],
+                    Some(TypeKind::Dictionary(..)) if elems.is_empty() => &["std", "collections", "HashMap"],
+                    _ => &["std", "vec", "Vec"],
+                };
                 if elems.is_empty() {
-                    return self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), sp);
+                    let path: Vec<&str> = coll.iter().copied().chain(["new"]).collect();
+                    return self.rb.call_global(&path, ThinVec::new(), sp);
                 }
                 let es: ThinVec<_> = elems.iter().map(|x| self.expr_with(x, et)).collect();
                 let arr = self.rb.array(es, sp);
-                self.rb.call_global(&["std", "vec", "Vec", "from"], thin_vec![arr], sp)
+                let path: Vec<&str> = coll.iter().copied().chain(["from"]).collect();
+                self.rb.call_global(&path, thin_vec![arr], sp)
             }
             ExprKind::Dictionary(pairs) => {
                 let (kt, vt) = match expected.map(|t| &t.kind) {
@@ -295,7 +312,19 @@ impl<'a> Lcx<'a> {
                 let arr = self.rb.array(es, sp);
                 self.rb.call_global(&["std", "collections", "HashMap", "from"], thin_vec![arr], sp)
             }
-            ExprKind::Closure(c) => self.closure(c, expected, sp),
+            ExprKind::Closure(c) => {
+                // a closure stored in a function-typed variable, field, element or payload is a
+                // `Box<dyn Fn>`: box it, with its parameter types spelled out
+                let boxed = !unboxed && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }));
+                let v = self.closure(c, expected, boxed, sp);
+                if !boxed {
+                    return v;
+                }
+                let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
+                let t = self.ty(expected.expect("function type"), TyPos::Other);
+                let c = self.rb.cast(b, t, sp);
+                self.rb.paren(c, sp)
+            }
             ExprKind::If(i) => self.if_expr(i, true, expected, sp),
             ExprKind::Switch(s) => self.switch(s, true, expected, None, sp),
             ExprKind::Range(lo, hi, closed) => {
@@ -859,6 +888,17 @@ impl<'a> Lcx<'a> {
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
                     return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
+                // a function-typed stored property: `(s.op)(x)`
+                if self.is_fn_field(base, &name.name) {
+                    let ptys = match self.type_of(callee).map(|t| t.kind) {
+                        Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
+                        _ => vec![Some(infer_ty()); args.len()],
+                    };
+                    let f = self.place(callee, false);
+                    let f = self.rb.paren(f, self.sp(callee.span));
+                    let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
+                    return self.rb.call(f, a, sp);
+                }
                 // instance method: resolved against the receiver's type when it is known
                 let recv_ty = self.type_of(base);
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
@@ -881,9 +921,24 @@ impl<'a> Lcx<'a> {
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
             _ => {
-                let f = self.expr(callee);
+                // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out)
+                let f = if matches!(callee.kind, ExprKind::Subscript(..)) { self.place(callee, false) } else { self.expr(callee) };
                 let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
                 self.rb.call(f, a, sp)
+            }
+        }
+    }
+
+    /// Is `base.name` a stored property of function type (called as `(base.name)(…)`)?
+    fn is_fn_field(&self, base: &Expr, name: &str) -> bool {
+        if self.type_ref_of(base).is_some() || !self.is_field_access(base, name) {
+            return false;
+        }
+        match self.type_of(base) {
+            Some(bt) => matches!(self.member_type(&bt, name).map(|t| t.kind), Some(TypeKind::Function { .. })),
+            None => {
+                !self.ix.methods_by_base.contains_key(name)
+                    && self.ix.structs.values().any(|s| s.fields.iter().any(|(f, t)| f == name && matches!(t.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }))))
             }
         }
     }
@@ -924,7 +979,7 @@ impl<'a> Lcx<'a> {
                         Some(i) => self.arg_for_param(&args[i], p),
                         None => {
                             let d = p.default.as_ref().expect("default");
-                            self.expr_expect(d, Some(&p.ty))
+                            self.expr_unboxed(d, Some(&p.ty))
                         }
                     };
                     out.push(v);
@@ -998,7 +1053,7 @@ impl<'a> Lcx<'a> {
                 }
             },
             ParamMode::Owned | ParamMode::Consuming if generic => self.index_value(&a.value),
-            ParamMode::Owned | ParamMode::Consuming => self.expr_expect(&a.value, expect),
+            ParamMode::Owned | ParamMode::Consuming => self.expr_unboxed(&a.value, expect),
         }
     }
 
@@ -1250,7 +1305,7 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── closures
 
-    fn closure(&mut self, c: &Closure, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+    fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
             && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(r.kind, TypeKind::Function { .. }));
@@ -1296,7 +1351,8 @@ impl<'a> Lcx<'a> {
         let body = if c.body.stmts.len() == 1
             && let StmtKind::Expr(e) = &c.body.stmts[0].kind
         {
-            let v = self.expr_expect(e, ret_swift.as_ref().filter(|t| !is_void(Some(t))));
+            let rt = ret_swift.as_ref().filter(|t| !is_void(Some(t)));
+            let v = if c.ret.is_none() { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
             if c.effects.throws.is_some() { self.ok(v) } else { v }
         } else {
             let b = self.fn_body(&c.body, ret_swift.as_ref(), c.effects.throws.is_some());
@@ -1307,7 +1363,7 @@ impl<'a> Lcx<'a> {
         let mut params = ThinVec::new();
         match &c.params {
             Some(ps) => {
-                for p in ps {
+                for (i, p) in ps.iter().enumerate() {
                     let psp = self.sp(p.span);
                     let ty = match &p.ty {
                         Some(t) => {
@@ -1318,19 +1374,28 @@ impl<'a> Lcx<'a> {
                                 _ => t,
                             }
                         }
-                        None => self.rb.ty_infer(psp),
+                        None => match expected_params.get(i).filter(|_| boxed && expected_params.len() == ps.len()) {
+                            Some(t) => self.ty(t, TyPos::Other),
+                            None => self.rb.ty_infer(psp),
+                        },
                     };
                     let pat = match &p.name {
                         Some(n) => self.rb.pat_ident(&n.name, false, self.sp(n.span)),
                         None => self.rb.pat_wild(psp),
                     };
-                    params.push(self.rb.param(pat, ty, psp));
+                    let mut param = self.rb.param(pat, ty, psp);
+                    param.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_variables"], false, psp));
+                    params.push(param);
                 }
             }
             None => {
                 if let Some(max) = dollar {
                     for i in 0..=max {
-                        params.push(self.rb.param(self.rb.pat_ident(&format!("__dollar{i}"), false, sp), self.rb.ty_infer(sp), sp));
+                        let ty = match expected_params.get(i as usize).filter(|_| boxed) {
+                            Some(t) => self.ty(t, TyPos::Other),
+                            None => self.rb.ty_infer(sp),
+                        };
+                        params.push(self.rb.param(self.rb.pat_ident(&format!("__dollar{i}"), false, sp), ty, sp));
                     }
                 }
             }
@@ -1340,7 +1405,14 @@ impl<'a> Lcx<'a> {
             (Some(t), true) => Some(self.result_ty(t, &c.effects, sp)),
             (r, _) => r,
         };
-        self.rb.closure(params, ret, body, escapes || !c.captures.is_empty(), sp)
+        let ret = ret.or_else(|| match expected.map(|t| &t.kind) {
+            Some(TypeKind::Function { ret: r, effects, .. }) if boxed && !is_void(Some(r)) => {
+                let t = self.ty(r, TyPos::Other);
+                Some(if effects.throws.is_some() { self.result_ty(t, effects, sp) } else { t })
+            }
+            _ => None,
+        });
+        self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty(), sp)
     }
 
     // ───────────────────────────────────────────── if / switch

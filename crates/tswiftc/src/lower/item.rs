@@ -182,7 +182,10 @@ impl<'a> Lcx<'a> {
                 }
                 None => self.rb.pat_wild(psp),
             };
-            out.push(self.rb.param(pat, ty, psp));
+            let mut param = self.rb.param(pat, ty, psp);
+            // Swift does not warn about unused parameters
+            param.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_variables"], false, psp));
+            out.push(param);
         }
         deref
     }
@@ -204,7 +207,7 @@ impl<'a> Lcx<'a> {
         let single_expr = !is_void(ret) && b.stmts.len() == 1 && matches!(b.stmts[0].kind, StmtKind::Expr(_));
         if single_expr {
             let StmtKind::Expr(e) = &b.stmts[0].kind else { unreachable!() };
-            let v = self.expr_expect(e, ret);
+            let v = self.expr_unboxed(e, ret);
             let v = if throws { self.ok(v) } else { v };
             stmts.push(self.rb.tail(v));
         } else {

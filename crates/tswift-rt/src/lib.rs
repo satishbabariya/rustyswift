@@ -75,6 +75,7 @@ pub mod optional;
 pub mod convert;
 pub mod promote;
 pub mod sequence;
+pub mod set;
 pub mod string;
 pub mod subscript;
 pub mod tuple;
@@ -114,4 +115,5 @@ pub mod prelude {
         Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,
     };
     pub use crate::tuple::SwiftPair as _;
+    pub use crate::set::{SwiftSet as _, SwiftSetSequence as _};
 }

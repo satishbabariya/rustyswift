@@ -87,7 +87,8 @@ Types
 - `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `char` (moving to `::tswift_rt::Character`, see [Unicode strings](#unicode-strings))
 - `Void` → `()`, `Never` → `!`
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
-- `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Box<dyn Fn(A) -> B>`
+- `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Box<dyn Fn(A) -> B>`. A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Box::new(move |a: A| …) as Box<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)` (a box cannot be copied out).
+- `Set<T>` → `std::collections::HashSet<T>`. An array literal (or `[]`) whose expected type is a `Set` builds a `HashSet`; `[]` against a Dictionary builds a `HashMap`.
 - `some P` → `impl P`; `any P` → `Box<dyn P>`
 - Generic `T.Assoc` → `T::Assoc`
 
@@ -150,6 +151,10 @@ Errors
 
 Not in v0
 - classes/ARC, optional chaining `a?.b`, `defer`, `fallthrough`, custom operators, macros, key paths, `async` runtime, string `switch`.
+
+Program shape
+- Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.
+- A file with only declarations gets an empty `fn main() {}`, unless rustc was asked only for library crate types (`--crate-type lib`), in which case none is synthesized.
 
 ## Rejected alternatives
 
