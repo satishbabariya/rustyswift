@@ -20,7 +20,7 @@ use tswift_syntax::ast::*;
 use super::item::{FnKind, is_operator_name};
 use super::ty::TyPos;
 use super::{ClassSelf, FnCtx, InitCtx, Lcx};
-use crate::index::{ClassProp, PropKind, mangle, param_labels, type_head_name};
+use crate::index::{ClassProp, PropKind, type_head_name};
 use crate::rb::PExpr;
 
 fn mk(kind: ExprKind, span: tswift_syntax::Span) -> Expr {
@@ -1201,7 +1201,7 @@ impl<'a> Lcx<'a> {
         let mut assoc = ThinVec::new();
         let has_init = all_members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
         if info.default_init {
-            let decl = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: Some(Block { stmts: vec![], span: name.span }), kw_span: name.span };
+            let decl = InitDecl { failable: false, generics: Generics::default(), params: vec![], effects: Effects::default(), body: Some(Block { stmts: vec![], span: name.span }), kw_span: name.span, rust_base: None };
             let m = Item { attrs: vec![], vis: it.vis, mods: Modifiers::default(), kind: ItemKind::Init(decl.clone()), span: name.span };
             if let Some(f) = self.class_init(&m, &decl) {
                 assoc.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, nsp));
@@ -1352,7 +1352,7 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(m.span);
         let cname = self.self_type_name()?;
         let info = self.ix.classes.get(&cname).cloned().unwrap_or_default();
-        let name = mangle("init", &param_labels(&init.params));
+        let name = crate::index::init_mangled(init);
         self.push_generics(&init.generics);
         let generics = self.generics(&init.generics, vec![]);
         let mut params = ThinVec::new();

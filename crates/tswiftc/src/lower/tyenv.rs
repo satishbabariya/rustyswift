@@ -1108,6 +1108,10 @@ impl<'a> Lcx<'a> {
                     if name.name == "init" {
                         return self.construct_type(&t, args);
                     }
+                    // `T.init_ts…(…)`: the initializer overload resolution chose (#326)
+                    if super::expr::is_init_overload(&name.name) {
+                        return self.construct_type_with(&t, args, Some(&name.name));
+                    }
                     // `Double.random(in: 0..<1)`, `Bool.random()`
                     if let TypeRef::Builtin(b, _) = &t
                         && name.name == "random"
@@ -1226,6 +1230,19 @@ impl<'a> Lcx<'a> {
     }
 
     fn construct_type(&self, t: &TypeRef, args: &[Arg]) -> Option<Type> {
+        self.construct_type_with(t, args, None)
+    }
+
+    /// The initializer of `n` a construction with `args` calls: the one named `pick` (an
+    /// overload's `init_ts…`, #326), else the one its labels choose.
+    fn init_for(&self, n: &str, args: &[Arg], pick: Option<&str>) -> Option<FuncInfo> {
+        match pick {
+            Some(p) => self.ix.inits.get(n)?.iter().find(|f| f.mangled == crate::index::mangle(p, &f.labels)).cloned(),
+            None => self.method_on(n, "init", args),
+        }
+    }
+
+    fn construct_type_with(&self, t: &TypeRef, args: &[Arg], pick: Option<&str>) -> Option<Type> {
         let (n, gargs) = match t {
             TypeRef::Named(n, g) | TypeRef::Builtin(n, g) => (n.clone(), g.clone()),
             TypeRef::SelfType => (self.self_type_name()?, vec![]),
@@ -1273,14 +1290,14 @@ impl<'a> Lcx<'a> {
         }
         let ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.clone(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY };
         if self.ix.enums.contains_key(&n)
-            && let Some(f) = self.method_on(&n, "init", args).filter(|f| f.failable)
+            && let Some(f) = self.init_for(&n, args, pick).filter(|f| f.failable)
         {
             // `E(rawValue: v)`
             let _ = f;
             return Some(mk(TypeKind::Optional(Box::new(ty))));
         }
         if self.ix.structs.contains_key(&n) {
-            if let Some(f) = self.method_on(&n, "init", args).filter(|f| f.is_static && self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.mangled == f.mangled))) {
+            if let Some(f) = self.init_for(&n, args, pick).filter(|f| f.is_static && self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.mangled == f.mangled))) {
                 let ty = self.infer_init_args(&n, ty, &f, args);
                 return Some(if f.failable { mk(TypeKind::Optional(Box::new(ty))) } else { ty });
             }

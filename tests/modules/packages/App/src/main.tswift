@@ -29,3 +29,5 @@ print(Geometry.origin() == Point(x: 0, y: 0), q.x, totalArea(qs), Swift.max(q.x,
 print(describe(Shape.circle(radius: 1)), describe(copy p), describe(q, precise: true), describe(Ruler()))
 print(sum(1, 2, 3), sum(Shape.circle(radius: 1), Shape.rectangle(width: 1, height: 2)))
 print(Shape.circle(radius: 1).scaled(by: 2).area, Shape.circle(radius: 1).scaled(by: 2.6).area)
+// the library's initializers overloaded by parameter type (#326)
+print(Shape(3).area, Shape(2.0).area)

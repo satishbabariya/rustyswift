@@ -767,7 +767,7 @@ impl<'a> Parser<'a> {
             generics.where_clause = self.parse_where_clause();
         }
         let body = if self.at(&TokenKind::LBrace) { Some(self.parse_block()) } else { None };
-        InitDecl { failable, generics, params, effects, body, kw_span }
+        InitDecl { failable, generics, params, effects, body, kw_span, rust_base: None }
     }
 
     /// `( [label] name: [mode] Type [= default], ... )`

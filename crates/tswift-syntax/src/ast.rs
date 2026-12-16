@@ -193,6 +193,9 @@ pub struct InitDecl {
     pub body: Option<Block>,
     /// span of the `init` keyword
     pub kw_span: Span,
+    /// the base of the Rust name when initializers of one type are overloaded by parameter type
+    /// (`init_ts` + a hash, set by tswiftc's overload pass, #326); `init` otherwise
+    pub rust_base: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -57,6 +57,40 @@ impl Lcx<'_> {
             }
             None
         };
+        // a construction with initializers overloaded by parameter type (#326): `T(…)`,
+        // `Self(…)`, `T.init(…)`, `self.init(…)`; rebuilt as `T.init_ts…(…)`, which the lowering
+        // constructs with that initializer
+        let ctor_owner = match &callee.kind {
+            ExprKind::Ident(id, g) if !self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => match self.type_ref_of_ident(id, g) {
+                Some(TypeRef::Named(t, _)) => Some(t),
+                _ => None,
+            },
+            ExprKind::SelfType => self.self_type_name(),
+            ExprKind::Member(b, n) if n.name == "init" => match self.type_ref_of(b) {
+                Some(TypeRef::Named(t, _)) => Some(t),
+                Some(TypeRef::SelfType) => self.self_type_name(),
+                Some(TypeRef::Builtin(..)) => None,
+                None if matches!(b.kind, ExprKind::SelfValue) => self.self_type_name(),
+                None => None,
+            },
+            _ => None,
+        };
+        if let Some(owner) = ctor_owner {
+            let (set, exact) = gather(&[(Some(owner.clone()), true)], "init")?;
+            let c = callee.clone();
+            return Some((
+                set,
+                exact,
+                format!("{owner}.{}", signature("init", &labels)),
+                Box::new(move |name: &str| {
+                    let base = match &c.kind {
+                        ExprKind::Member(b, _) => (**b).clone(),
+                        _ => c.clone(),
+                    };
+                    Expr { kind: ExprKind::Member(Box::new(base), Ident { name: name.to_string(), span: c.span }), span }
+                }),
+            ));
+        }
         match &callee.kind {
             // a local (or parameter) of the name shadows the functions (#317)
             ExprKind::Ident(id, g) if g.is_empty() && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) && self.var_type(&id.name).is_none() => {

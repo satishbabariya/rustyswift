@@ -23,6 +23,11 @@ pub fn mangle(base: &str, labels: &[Option<String>]) -> String {
     format!("{base}__{}", parts.join("_"))
 }
 
+/// The Rust name of an initializer: `init` and its labels, or its overload name (#326).
+pub fn init_mangled(i: &InitDecl) -> String {
+    mangle(i.rust_base.as_deref().unwrap_or("init"), &param_labels(&i.params))
+}
+
 /// Builtin types an enum can take raw values of (`enum E: Int`).
 pub const RAW_TYPES: &[&str] = &["Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "String", "Character", "Double", "Float"];
 
@@ -382,6 +387,7 @@ impl Index {
             }
             ItemKind::Init(init) => {
                 let mut info = Self::func_info("init", &init.params, &init.effects, None, true);
+                info.mangled = init_mangled(init);
                 info.failable = init.failable;
                 info.generics = init.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 let name = info.mangled.clone();
@@ -429,7 +435,7 @@ impl Index {
                         }
                         ItemKind::Deinit(_) => info.has_deinit = true,
                         ItemKind::Init(i) if m.mods.is_convenience => {
-                            info.convenience.insert(mangle("init", &param_labels(&i.params)));
+                            info.convenience.insert(init_mangled(i));
                         }
                         _ => {}
                     }

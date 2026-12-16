@@ -2289,6 +2289,10 @@ impl<'a> Lcx<'a> {
                     if matches!(&t, TypeRef::Builtin(..)) && name.name == "init" {
                         return self.construct(&t, args, callee.span, sp);
                     }
+                    // `T.init_ts…(…)`: a construction with the initializer overload resolution chose (#326)
+                    if is_init_overload(&name.name) {
+                        return self.construct_with(&t, &name.name, args, callee.span, sp);
+                    }
                     // `Result<Int, NetError>.success(99)` → `Result::<i64, NetError>::Ok(99)` (#130)
                     if let TypeRef::Builtin(b, g) = &t
                         && b == "Result"
@@ -2442,13 +2446,14 @@ impl<'a> Lcx<'a> {
     /// delegate that fails ends this initializer with `nil`.
     fn init_delegation(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> Option<PExpr> {
         let ExprKind::Member(b, n) = &callee.kind else { return None };
-        if n.name != "init" || !matches!(b.kind, ExprKind::SelfValue) {
+        if !(n.name == "init" || is_init_overload(&n.name)) || !matches!(b.kind, ExprKind::SelfValue) {
             return None;
         }
         let target = self.fns.last().and_then(|f| f.init_value.clone())?;
-        let c = self.construct(&TypeRef::SelfType, args, callee.span, sp);
+        let base = if n.name == "init" { "init" } else { n.name.as_str() };
+        let c = self.construct_with(&TypeRef::SelfType, base, args, callee.span, sp);
         let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
-        let mangled = mangle("init", &labels);
+        let mangled = mangle(base, &labels);
         let failable = self
             .self_type_name()
             .and_then(|t| self.ix.inits.get(&t))
@@ -2668,6 +2673,14 @@ impl<'a> Lcx<'a> {
         self.ix.owners_for(owner).iter().all(|o| self.ix.types.contains(o) || self.ix.protocols.contains_key(o) || self.ix.classes.contains_key(o))
     }
 
+    /// `construct` with the initializer named `base` (`init`, or an overload's `init_ts…`, #326).
+    fn construct_with(&mut self, t: &TypeRef, base: &str, args: &[Arg], callee_span: tswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
+        let saved = std::mem::replace(&mut self.init_pick, (base != "init").then(|| base.to_string()));
+        let v = self.construct(t, args, callee_span, sp);
+        self.init_pick = saved;
+        v
+    }
+
     fn plain_args(&mut self, args: &[Arg]) -> ThinVec<PExpr> {
         args.iter().map(|a| self.expr(&a.value)).collect()
     }
@@ -2694,6 +2707,12 @@ impl<'a> Lcx<'a> {
             Callee::Method(Recv::Builtin(owner), _) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
             Callee::Method(Recv::Unknown, _) => all(self),
         };
+        // the initializer overload resolution chose (#326)
+        if base == "init"
+            && let Some(p) = self.init_pick.take()
+        {
+            cands.retain(|f| f.mangled == mangle(&p, &f.labels));
+        }
         // exact label match first
         cands.sort_by_key(|f| f.labels != call_labels);
         let generic_expected = self.generic_call_expected.take();
@@ -3212,14 +3231,15 @@ impl<'a> Lcx<'a> {
         if let Some(info) = self.ix.structs.get(&tname).cloned() {
             // inits declared only in extensions keep the memberwise initializer (#53)
             let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
-            let explicit = info.inits.contains(&crate::index::mangle("init", &labels));
+            let explicit = self.ix.inits.get(&tname).is_some_and(|fs| fs.iter().any(|f| f.labels == labels));
             if info.inits.is_empty() || (!info.body_init && !explicit) {
                 return self.memberwise(t, &tname, &info, args, csp, sp);
             }
             let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(tname.clone()));
             if !info.inits.contains(&mname) {
                 let labels: String = args.iter().map(|a| format!("{}:", a.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
-                let available: Vec<String> = info.inits.iter().map(|i| crate::diagnostics::text::demangle(i)).collect();
+                let mut available: Vec<String> = self.ix.inits.get(&tname).into_iter().flatten().map(|f| crate::overloads::signature("init", &f.labels)).collect();
+                available.dedup();
                 self.err_with_note(
                     callee_span,
                     format!("no initializer `{tname}({labels})` matches this call"),
@@ -4965,6 +4985,11 @@ impl<'a> Lcx<'a> {
             t => Some(Type { kind: t, span: e.span }),
         }
     }
+}
+
+/// `init_ts1a2b3c4d`: an initializer renamed by the overload pass (#326).
+pub fn is_init_overload(n: &str) -> bool {
+    n.len() == 15 && n.starts_with("init_ts") && n[7..].bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Free functions of Swift's standard library (never members reached through implicit `self`).
