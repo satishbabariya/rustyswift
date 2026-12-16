@@ -3,12 +3,10 @@
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
 008_characters                       #30                    String/Character API
 014_optional_chaining                #45                    optional chaining
-021_closures                         #40                    Fn/FnMut choice
 023_protocols                        #51,#52                stored property witness; [any P] literals
 024_extensions                       #53,#43                extension init; implicit self in std extensions
 027_rethrows                         #47                    rethrows/throwing closures
 053_caesar_cipher                    #30                    String/Character API
-061_closure_capture                  #40                    Fn/FnMut choice
 062_generic_constraints              #43                    implicit self in std extensions
 064_string_indices                   #30                    String/Character API (string slicing by index ranges)
 066_print_formatting                 #30                    String/Character API (debugPrint)

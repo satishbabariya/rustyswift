@@ -235,7 +235,13 @@ impl<'a> Lcx<'a> {
                     _ => var_ty,
                 };
                 let init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
-                let pat = self.pat_irrefutable(&v.pattern, !v.is_let);
+                // `let f = makeCounter()` / `let inc = { n += 1 }`: an unannotated function value
+                // is a Rust closure (or `impl FnMut`), which is called through `&mut` (#40)
+                let fn_value = annot.is_none()
+                    && matches!(v.pattern.kind, PatternKind::Ident(_))
+                    && (matches!(var_ty.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }))
+                        || matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Closure(_))));
+                let pat = self.pat_irrefutable(&v.pattern, !v.is_let || fn_value);
                 self.unshadow(&v.pattern);
                 self.bind_pattern(&v.pattern, var_ty.as_ref());
                 if let (PatternKind::Ident(n), Some(Expr { kind: ExprKind::Tuple(args), .. })) = (&v.pattern.kind, v.init.as_ref()) {

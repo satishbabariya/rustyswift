@@ -143,6 +143,7 @@ impl<'a> Lcx<'a> {
                 vars,
                 is_static: it.mods.is_static,
                 self_ref: kind != FnKind::Free && !it.mods.is_static && !it.mods.is_consuming,
+                fn_params: f.params.iter().filter(|p| matches!(p.ty.kind, TypeKind::Function { .. })).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
                 ..Default::default()
             });
             let body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
@@ -153,6 +154,9 @@ impl<'a> Lcx<'a> {
         if body.is_none() && kind != FnKind::TraitItem {
             self.err(f.name.span, format!("function `{}` needs a body", f.name.name));
             return None;
+        }
+        if body.is_none() {
+            strip_param_mut(&mut params);
         }
         Some(self.rb.fn_(name_id, generics, params, ret, body, f.effects.is_async, sp))
     }
@@ -184,7 +188,9 @@ impl<'a> Lcx<'a> {
                     if matches!(p.mode, ParamMode::Inout | ParamMode::Borrowing) {
                         deref.insert(n.name.clone());
                     }
-                    self.rb.pat_ident(&n.name, p.mode == ParamMode::Consuming, self.sp(n.span))
+                    // an `impl FnMut` parameter is called through `&mut`
+                    let fn_param = p.mode == ParamMode::Owned && matches!(p.ty.kind, TypeKind::Function { .. });
+                    self.rb.pat_ident(&n.name, p.mode == ParamMode::Consuming || fn_param, self.sp(n.span))
                 }
                 None => self.rb.pat_wild(psp),
             };
@@ -1362,6 +1368,7 @@ impl<'a> Lcx<'a> {
                 ItemKind::Init(i) => {
                     let mut params = ThinVec::new();
                     self.lower_params(&i.params, &mut params);
+                    strip_param_mut(&mut params);
                     let self_ty = self.rb.ty_name("Self", msp);
                     let ret = if i.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![self_ty], msp) } else { self_ty };
                     let id = self.rb.ident(&mangle("init", &param_labels(&i.params)), self.sp(i.kw_span));
@@ -1454,6 +1461,7 @@ impl<'a> Lcx<'a> {
                     if let r::AssocItemKind::Fn(f) = &a.kind {
                         let mut sig = (**f).clone();
                         sig.body = None;
+                        strip_param_mut(&mut sig.sig.decl.inputs);
                         sigs.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(sig)), false, a.span));
                     } else {
                         self.err(m.span, "only methods and computed properties can be added to a type from another crate");
@@ -1627,4 +1635,13 @@ pub fn replace_self(t: &Type, with: &Type) -> Type {
         other => other.clone(),
     };
     Type { kind: k, span: t.span }
+}
+
+/// A declaration without a body (a protocol requirement) cannot have `mut` parameter patterns.
+fn strip_param_mut(params: &mut ThinVec<r::Param>) {
+    for p in params.iter_mut() {
+        if let r::PatKind::Ident(mode, ..) = &mut p.pat.kind {
+            mode.1 = r::Mutability::Not;
+        }
+    }
 }

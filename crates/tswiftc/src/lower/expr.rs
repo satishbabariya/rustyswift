@@ -128,6 +128,10 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
         let expected = norm.as_ref();
+        if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
+            self.unboxed_fn = true;
+            return self.expr_with(&w, expected);
+        }
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
             && (promotable(e, self) && !self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_))) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
         {
@@ -1193,7 +1197,15 @@ impl<'a> Lcx<'a> {
                         _ => vec![Some(infer_ty()); args.len()],
                     };
                     let f = self.expr(callee);
-                    let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
+                    let a: ThinVec<_> = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
+                    // `f(f(x))` on an `impl FnMut` parameter: the inner call finishes first
+                    let names = vec![id.name.clone()];
+                    if args.iter().any(|a| expr_mentions(&a.value, &names)) {
+                        let mut st = ThinVec::new();
+                        let vals = a.into_iter().map(|v| self.hoist(v, &mut st, sp)).collect();
+                        st.push(self.rb.tail(self.rb.call(f, vals, sp)));
+                        return self.rb.block_expr(self.rb.block(st, sp), None);
+                    }
                     return self.rb.call(f, a, sp);
                 }
                 let (name, lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
@@ -1507,8 +1519,11 @@ impl<'a> Lcx<'a> {
             }
             // `reduce(into: acc) { $0 += $1 }`: the accumulator is `&mut U`
             self.closure_inout_first = base == "reduce" && i == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "into") && matches!(a.value.kind, ExprKind::Closure(_));
-            self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(a.value.kind, ExprKind::Closure(_));
-            let v = self.expr_with(&a.value, ctx.as_ref());
+            // `xs.map(square)` with a stored function value: `xs.map { square($0) }`
+            let wrapped = if matches!(callee, Callee::Method(..)) { self.fn_value_wrapper(&a.value, None) } else { None };
+            let value = wrapped.as_ref().unwrap_or(&a.value);
+            self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(value.kind, ExprKind::Closure(_));
+            let v = self.expr_with(value, ctx.as_ref());
             let v = self.foreign_copy(&a.value, v);
             out.push(v);
             self.closure_inout_first = false;
@@ -2720,5 +2735,39 @@ pub fn binop_text(op: BinOp) -> &'static str {
         BinOp::WrapMul => "&*",
         BinOp::MaskShl => "&<<",
         BinOp::MaskShr => "&>>",
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// A stored function value (`let square: (Int) -> Int`, a field, an element, a parameter)
+    /// passed to an `impl FnMut` slot is an `Rc<dyn Fn>` or an `impl FnMut`, neither of which
+    /// fits directly: pass `{ square($0, …) }` instead, which calls it (#66).
+    fn fn_value_wrapper(&self, e: &Expr, expected: Option<&Type>) -> Option<Expr> {
+        let own = self.type_of(e);
+        let params = match (expected.map(|t| &t.kind), own.as_ref().map(|t| &t.kind)) {
+            (Some(TypeKind::Function { params, .. }), _) => params.len(),
+            // a standard-library method's closure argument (`xs.map(square)`)
+            (None | Some(TypeKind::Infer), Some(TypeKind::Function { params, .. })) => params.len(),
+            _ => return None,
+        };
+        let named = match &e.kind {
+            ExprKind::Ident(id, g) => {
+                g.is_empty()
+                    && self.fns.last().is_some_and(|f| (f.locals.contains(&id.name) || f.deref_names.contains(&id.name)) && !f.fn_params.contains(&id.name))
+            }
+            ExprKind::Member(..) | ExprKind::Subscript(..) => true,
+            _ => false,
+        };
+        if !named || !matches!(own.map(|t| t.kind), Some(TypeKind::Function { .. })) {
+            return None;
+        }
+        let sp = e.span;
+        let args = (0..params).map(|i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i as u32, sp), span: sp }, span: sp }).collect();
+        let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
+        let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
+        Some(Expr {
+            kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body })),
+            span: sp,
+        })
     }
 }

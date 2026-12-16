@@ -63,7 +63,7 @@ variable) is a compile-time error. Swift checks some of these statically and the
 
 A Swift closure captures variables by reference, through a shared box: changes are visible on both
 sides. A tswift closure borrows its captures (if it does not escape) or moves them into itself (if
-it is stored or returned). A closure that changes its captures must be stored in a `var`.
+it is stored or returned). A closure that changes its captures borrows them mutably while it is alive.
 
 **Why:** shared mutable boxes are reference-counted, mutable shared state, which Rust only allows
 through `Rc<RefCell<…>>`. Rust closures give the same expressiveness for the common cases without
@@ -173,10 +173,8 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | same-type constraints `where T == U` | planned | |
 | `rethrows`, throwing closure literals | planned | [#47](https://github.com/satishbabariya/rustyswift/issues/47) |
 | `switch` over a `borrowing` parameter | bug (workaround: `switch borrow x`) | [#65](https://github.com/satishbabariya/rustyswift/issues/65) |
-| passing a stored closure to a function parameter | bug | [#66](https://github.com/satishbabariya/rustyswift/issues/66) |
 | `W<Int>?` (a generic type followed by `?`) | bug (write `Optional<W<Int>>`) | [#67](https://github.com/satishbabariya/rustyswift/issues/67) |
 | top-level constants visible in functions; nested functions capturing locals | planned | [#68](https://github.com/satishbabariya/rustyswift/issues/68) |
-| returned closures that do not mutate, in a `let` | planned | [#40](https://github.com/satishbabariya/rustyswift/issues/40) |
 | overflow operators `&+`, `&-`, `&*` | planned | [#50](https://github.com/satishbabariya/rustyswift/issues/50) |
 | custom operators (`infix operator`) | not planned for v1 | |
 | `async`/`await` | `async func` lowers to a Rust `async fn`; no executor or top-level `await` yet | |

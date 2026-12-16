@@ -84,20 +84,35 @@ double 20
 7
 ```
 
-A named function can be passed to a function-typed parameter. A closure stored in a variable cannot
-be passed directly yet ([issue #66](https://github.com/satishbabariya/rustyswift/issues/66)); wrap
-it in a closure literal:
+A named function, a closure stored in a variable or field, and a function-typed parameter can all
+be passed to a function-typed parameter:
 
 ```swift
 func apply(_ f: (Int) -> Int, _ x: Int) -> Int { f(x) }
 func double(_ x: Int) -> Int { x * 2 }
 let square: (Int) -> Int = { $0 * $0 }
 
-print(apply(double, 5), apply({ square($0) }, 5))
+print(apply(double, 5), apply(square, 5), [1, 2, 3].map(square))
 ```
 
 ```output
-10 25
+10 25 [1, 4, 9]
+```
+
+A closure parameter may change what its caller's closure captured, as in Swift:
+
+```swift
+func runTwice(_ f: () -> Void) {
+    f()
+    f()
+}
+var hits = 0
+runTwice { hits += 1 }
+print(hits)
+```
+
+```output
+2
 ```
 
 ## Capturing
@@ -140,23 +155,13 @@ Capture a copy instead: `let n = copy name` before the closure, and use `n` insi
 
 ## Closures that change their captures
 
-A closure that changes a captured variable is a Rust `FnMut`. Calling it changes the closure
-itself, so it must be stored in a `var`:
-
-```swift,fail
-var count = 0
-let increment = { count += 1 }
-increment()
-```
-
-```error
-cannot mutate `increment`: it is a `let` constant
-change `let` to `var` to make it mutable
-```
+A closure that changes a captured variable is a Rust `FnMut`; calling it changes the closure
+itself. A `let` holding a closure (or a function's returned closure) is declared mutable behind the
+scenes, so `let` works as in Swift:
 
 ```swift
 var count = 0
-var increment = { count += 1 }
+let increment = { count += 1 }
 increment()
 increment()
 print(count)
@@ -179,20 +184,10 @@ func makeCounter(start: Int) -> () -> Int {
     }
 }
 
-var a = makeCounter(start: 0)
-var b = makeCounter(start: 10)
+let a = makeCounter(start: 0)
+let b = makeCounter(start: 10)
 print(a(), a(), b(), a())
-```
 
-```output
-1 2 11 3
-```
-
-Today the closure trait is chosen by position, not by use, so a returned closure is always
-`FnMut` and must be stored in a `var` even when it does not change anything
-([issue #40](https://github.com/satishbabariya/rustyswift/issues/40)):
-
-```swift,fail
 func makeGreeter(_ name: String) -> () -> String {
     return { "hi \(name)" }
 }
@@ -200,16 +195,21 @@ let greet = makeGreeter("ann")
 print(greet())
 ```
 
-```error
-cannot mutate `greet`: it is a `let` constant
+```output
+1 2 11 3
+hi ann
 ```
+
+While a closure that changes `count` is alive, `count` itself is borrowed by it: reading `count`
+between two calls of `increment` is a borrow error, because Rust closures do not share a box with
+the enclosing scope.
 
 ## How this differs from Swift
 
 - Swift closures are reference types that share captured variables through heap boxes; changes
   made by the closure are visible outside it, and the other way round. tswift closures own or
   borrow their captures as Rust closures do, and there is no shared box.
-- A closure that mutates its captures must be stored in a `var`.
+- A closure that mutates its captures borrows them mutably while it is alive.
 - An escaping closure moves the non-`Copyable` values it uses.
 - Capture lists (`[weak self]`, `[x]`) are not supported; there are no classes to be weak to.
 - Throwing closure literals and `rethrows` are not supported yet
