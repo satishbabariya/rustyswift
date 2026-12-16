@@ -1759,8 +1759,30 @@ impl<'a> Lcx<'a> {
             items.extend(lowered);
         }
         self.self_types.pop();
+        // `[any P]` is `Vec<Box<dyn P>>`: Swift copies such values, so `Box<dyn P>` is `Clone`
+        // through a hidden supertrait every conformer gets from a blanket impl (#123)
+        let clone_glue = !class_proto && forwardable && self.existential_clone_ok(p);
+        let mut bounds = bounds;
+        let pub_ = if it.vis == Visibility::Public { "pub " } else { "" };
+        let glue_name = format!("__TsClone_{}", p.name.name);
+        if clone_glue {
+            bounds.push(self.rb.trait_bound(self.rb.path(&[&glue_name], sp), false));
+        }
         let name = self.ident(&p.name);
         let mut out = thin_vec![self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)];
+        if clone_glue {
+            let pn = &p.name.name;
+            let src = format!(
+                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}>; }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone + 'static> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} }}\n\
+                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n"
+            );
+            let glue = crate::tokens::parse_items(&self.sess.psess, &src, sp);
+            if glue.len() != 3 {
+                self.err(p.name.span, "internal error: could not build the copy support for `any` values of this protocol");
+            }
+            out.extend(glue);
+        }
         let class_conforms = self.ix.classes.keys().any(|c| self.ix.owners_for(c).contains(&p.name.name));
         if !class_proto && class_conforms && forwardable {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
@@ -1777,6 +1799,54 @@ impl<'a> Lcx<'a> {
             }
         }
         out
+    }
+
+    /// Can `Box<dyn P>` be `Clone` (#123)? The protocol is used through `any P` (dyn-compatible:
+    /// no `Self` in its requirements, no refined protocols), and every type that conforms is a
+    /// non-generic struct or enum that derives `Clone`.
+    fn existential_clone_ok(&self, p: &ProtocolDecl) -> bool {
+        if !p.inherits.is_empty() {
+            return false;
+        }
+        let mentions_self = |t: &Type| format!("{t:?}").contains("SelfType") || format!("{t:?}").contains("name: \"Self\"");
+        for m in &p.members {
+            match &m.kind {
+                ItemKind::Func(f) => {
+                    if f.params.iter().any(|q| mentions_self(&q.ty)) || f.ret.as_ref().is_some_and(mentions_self) {
+                        return false;
+                    }
+                }
+                ItemKind::Var(v) => {
+                    if v.ty.as_ref().is_some_and(mentions_self) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        let name = &p.name.name;
+        let mut any = false;
+        for t in self.ix.conformances.keys() {
+            if t == name || self.ix.protocols.contains_key(t) || !self.ix.owners_for(t).contains(name) {
+                continue;
+            }
+            any = true;
+            if self.ix.classes.contains_key(t) {
+                return false;
+            }
+            if let Some(s) = self.ix.structs.get(t) {
+                if !s.generic_params.is_empty() || s.fields.iter().any(|(_, ft)| ft.as_ref().is_some_and(underivable_ty)) {
+                    return false;
+                }
+            } else if let Some(cases) = self.ix.enums.get(t) {
+                if cases.iter().any(|(_, c)| c.payload_types.iter().any(Option::is_none) || c.declared_payload_types.iter().any(underivable_ty)) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        any
     }
 
     /// `extension Int { … }` → private extension trait + impl (orphan rule).

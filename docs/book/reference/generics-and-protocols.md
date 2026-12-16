@@ -360,9 +360,31 @@ for s in borrow shapes {
 3.0
 ```
 
-A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value is not copyable
-and cannot be printed or compared, so a struct holding one gets no automatic `Clone`, `Debug` or
-`Equatable`.
+A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value cannot be printed
+or compared, so a struct holding one gets no automatic `Clone`, `Debug` or `Equatable`.
+
+An `any P` value can be copied when every type conforming to `P` is a non-generic struct or enum
+in the same module whose stored values can be copied, and `P` inherits no protocol and has no
+`Self` requirements. Then `[any P]` supports the operations that copy elements: `map`,
+`forEach`, `filter`, `reduce`, `removeAll(where:)`, reading `xs[i]`, and dictionary lookups on
+`[K: any P]`. Otherwise those operations do not compile, and `for x in borrow xs` is the way to
+read the elements.
+
+```swift
+protocol Shape { func area() -> Int }
+struct Square: Shape { var side: Int; func area() -> Int { side * side } }
+struct Rect: Shape { var w: Int; var h: Int; func area() -> Int { w * h } }
+
+var shapes: [any Shape] = [Square(side: 2), Rect(w: 2, h: 5), Square(side: 1)]
+print(shapes.map { $0.area() })
+shapes.removeAll { $0.area() < 2 }
+print(shapes[1].area())
+```
+
+```output
+[4, 10, 1]
+10
+```
 
 When the set of types is closed, an enum with one case per type is the alternative without boxing:
 

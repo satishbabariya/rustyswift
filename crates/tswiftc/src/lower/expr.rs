@@ -2226,6 +2226,9 @@ impl<'a> Lcx<'a> {
             // `reduce`'s initial value has the result's type when the call's context says it
             Callee::Method(..) if base == "reduce" && self.call_expected.is_some() => self.call_expected.take(),
             Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
+                // `shapes.reduce(0) { $0 + $1.area() }`: an existential element never types the
+                // initial value (#123)
+                TypeKind::Array(e) if base == "reduce" && matches!(self.norm_ty(&e).kind, TypeKind::Any(_)) => None,
                 TypeKind::Array(e) => Some(*e),
                 // `seen.contains(.bold)` on a `Set<Style>`
                 TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => {
