@@ -178,6 +178,8 @@ pub struct Index {
     /// `(type, name)` of static stored properties whose initializer is not a Rust constant
     /// expression (`static let names = ["a"]`): lowered to an associated function `names()`
     pub lazy_statics: HashSet<(String, String)>,
+    /// stored statics and their initializers, classified once the whole file is indexed
+    static_inits: Vec<(String, String, Expr)>,
     /// struct / enum / protocol / typealias names declared in the crate
     pub types: HashSet<String>,
     pub typealiases: HashSet<String>,
@@ -228,6 +230,13 @@ impl Index {
         for item in &file.items {
             ix.item(item, None);
         }
+        // a static needs lazy initialization unless its initializer is a Rust `const` (this
+        // needs every type's initializers, so it runs after indexing, #174)
+        for (owner, name, init) in std::mem::take(&mut ix.static_inits) {
+            if !ix.static_is_const(&init, &owner) {
+                ix.lazy_statics.insert((owner, name));
+            }
+        }
         // a protocol inheriting a class-constrained protocol is class-constrained too
         loop {
             let more: Vec<String> = ix
@@ -273,13 +282,23 @@ impl Index {
     /// Can a static's initializer be a Rust associated `const`? Numeric and Boolean literals, and
     /// calls of crate types (`Self(x: 1)`) with such arguments. Anything else (a `String`, an
     /// Array, a function call) is lowered to an associated function instead.
-    pub fn static_is_const(&self, e: &Expr) -> bool {
+    pub fn static_is_const(&self, e: &Expr, owner: &str) -> bool {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
-            ExprKind::Unary(_, x) | ExprKind::Paren(x) => self.static_is_const(x),
+            ExprKind::Unary(_, x) | ExprKind::Paren(x) => self.static_is_const(x, owner),
             ExprKind::Call(c, args) => {
-                (matches!(&c.kind, ExprKind::SelfType) || matches!(&c.kind, ExprKind::Ident(id, _) if self.types.contains(&id.name)))
-                    && args.iter().all(|a| self.static_is_const(&a.value))
+                let ty = match &c.kind {
+                    ExprKind::SelfType => owner,
+                    ExprKind::Ident(id, _) if self.types.contains(&id.name) => id.name.as_str(),
+                    _ => return false,
+                };
+                // a struct's memberwise initializer is a struct literal; a user-written `init`
+                // (`init(rawValue:)`) is a function call
+                let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                self.structs.contains_key(ty)
+                    && !self.classes.contains_key(ty)
+                    && !self.inits.get(ty).is_some_and(|fs| fs.iter().any(|f| f.labels == labels))
+                    && args.iter().all(|a| self.static_is_const(&a.value, owner))
             }
             _ => false,
         }
@@ -296,8 +315,10 @@ impl Index {
                     if let (Some(o), Some(t)) = (owner, ty.or_else(|| v.init.as_ref().and_then(swift_literal_type))) {
                         self.member_types.entry(o.to_string()).or_default().entry(n.clone()).or_insert(t);
                     }
-                    if item.mods.is_static && v.getter.is_none() && v.init.as_ref().is_some_and(|e| !self.static_is_const(e)) {
-                        self.lazy_statics.insert((owner.unwrap_or("").to_string(), n.clone()));
+                    if item.mods.is_static && v.getter.is_none()
+                        && let Some(e) = &v.init
+                    {
+                        self.static_inits.push((owner.unwrap_or("").to_string(), n.clone(), e.clone()));
                     }
                     let k = match (item.mods.is_static, v.getter.is_some() || v.init.is_none() && owner.is_some_and(|o| self.protocols.contains_key(o))) {
                         (true, _) => MemberKind::StaticVar,
