@@ -82,8 +82,16 @@ struct Session {
 }
 
 impl Session {
-    fn start(dir: &Path) -> Session {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tswift"))
+    fn start(dir: &Path, env: &[(String, String)]) -> Session {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tswift"));
+        cmd.env("TSWIFT_CACHE_DIR", dir.join(".cache"));
+        for (k, v) in env {
+            // a relative path is relative to the session directory
+            let v = if v.starts_with("./") { dir.join(v).to_string_lossy().into_owned() } else { v.clone() };
+            let v = v.replace("$TSWIFTC", &std::env::var("TSWIFTC").unwrap_or_default());
+            cmd.env(k, v);
+        }
+        let mut child = cmd
             .arg("lsp")
             .current_dir(dir)
             .stdin(Stdio::piped())
@@ -161,8 +169,43 @@ impl Drop for Session {
     }
 }
 
-fn play(dir: &Path, script: &str) -> Result<(), String> {
-    let mut s = Session::start(dir);
+/// Copy the session directory to a scratch directory, so a session can change its files.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+            #[cfg(unix)]
+            {
+                // keep the executable bit of scripts
+                let perm = std::fs::metadata(&p).unwrap().permissions();
+                std::fs::set_permissions(to.join(e.file_name()), perm).unwrap();
+            }
+        }
+    }
+}
+
+fn play(src: &Path, script: &str) -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("tswift-lsp-{}-{}", src.file_name().unwrap().to_string_lossy(), std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(src, &dir);
+    let r = play_in(&dir, script);
+    if r.is_ok() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    r
+}
+
+fn play_in(dir: &Path, script: &str) -> Result<(), String> {
+    let env: Vec<(String, String)> = script
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("# env "))
+        .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .collect();
+    let mut s = Session::start(dir, &env);
     for (n, raw) in script.lines().enumerate() {
         let line = raw.trim();
         let at = |e: String| format!("line {}: {e}", n + 1);
@@ -174,7 +217,19 @@ fn play(dir: &Path, script: &str) -> Result<(), String> {
             s.send(msg);
         } else if let Some(rest) = line.strip_prefix("<-") {
             let want = Json::parse(&expand(rest, dir)).map_err(|e| at(format!("bad JSON: {e}")))?;
-            s.expect(&want).map_err(at)?;
+            s.expect(&want).map_err(|e| at(format!("{e}\n     (received so far: {})", s.seen.join("\n       "))))?;
+        } else if let Some(rest) = line.strip_prefix("copy ") {
+            let (from, to) = rest.trim().split_once(' ').ok_or_else(|| at("`copy <from> <to>`".into()))?;
+            std::fs::copy(dir.join(from), dir.join(to.trim())).map_err(|e| at(format!("copy: {e}")))?;
+        } else if let Some(rest) = line.strip_prefix("sleep ") {
+            std::thread::sleep(Duration::from_millis(rest.trim().parse().map_err(|_| at("`sleep <ms>`".into()))?));
+        } else if let Some(rest) = line.strip_prefix("empty ") {
+            // the directory has no entries (or does not exist)
+            let d = dir.join(rest.trim());
+            let left: Vec<String> = std::fs::read_dir(&d).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+            if !left.is_empty() {
+                return Err(at(format!("{} is not empty: {left:?}", d.display())));
+            }
         } else if let Some(rest) = line.strip_prefix("exit ") {
             s.expect_exit(rest.trim().parse().map_err(|_| at("bad exit status".into()))?).map_err(at)?;
         } else {

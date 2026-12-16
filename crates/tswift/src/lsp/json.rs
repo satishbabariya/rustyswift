@@ -36,14 +36,12 @@ impl Json {
             _ => None,
         }
     }
-    #[allow(dead_code)] // used by the diagnostics and navigation requests (later changes)
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Json::Num(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => Some(*n as i64),
             _ => None,
         }
     }
-    #[allow(dead_code)] // used by the diagnostics and navigation requests (later changes)
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Json::Bool(b) => Some(*b),
