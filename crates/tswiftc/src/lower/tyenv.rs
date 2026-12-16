@@ -834,7 +834,9 @@ impl<'a> Lcx<'a> {
         if f.generics.iter().any(|g| !map.contains_key(g) && mentions(r, std::slice::from_ref(g))) {
             return None;
         }
-        Some(self.norm_ty(&subst(r, &map, None)))
+        // `C.Element` with `C` bound to a String: `Character` (#330)
+        let r = self.resolve_assoc_paths(&self.norm_ty(r), &map);
+        Some(self.norm_ty(&subst(&r, &map, None)))
     }
 
     /// The type of a single-expression closure's result, given its parameter types.

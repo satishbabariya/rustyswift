@@ -397,10 +397,22 @@ impl<'a> Lcx<'a> {
     /// resolves to the inherent method.
     pub fn async_conformance_impls(&mut self, conformances: &[&Type], members: &[&Item], g: &r::Generics, self_ty: &r::Ty, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
         let mut out = vec![];
+        let mut out_coll = false;
         let tname = self.self_type_name().unwrap_or_default();
         for c in conformances {
             let Some(cname) = crate::index::type_head_name(c) else { continue };
-            if !matches!(cname.as_str(), "AsyncSequence" | "AsyncIteratorProtocol" | "RandomNumberGenerator") || self.ix.protocols.contains_key(&cname) || self.ix.types.contains(&cname) {
+            if self.ix.protocols.contains_key(&cname) || self.ix.types.contains(&cname) {
+                continue;
+            }
+            if super::is_collection_protocol(&cname) {
+                // one set of impls however many of the collection protocols are named
+                if !out_coll {
+                    out_coll = true;
+                    out.extend(self.collection_conformance_impls(conformances, members, g, self_ty, sp));
+                }
+                continue;
+            }
+            if !matches!(cname.as_str(), "AsyncSequence" | "AsyncIteratorProtocol" | "RandomNumberGenerator") {
                 continue;
             }
             let func = |name: &str| {
@@ -502,5 +514,110 @@ impl<'a> Lcx<'a> {
             }
         }
         items
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// `struct Ring: Collection { var startIndex/endIndex; func index(after:); subscript(_:) }`
+    /// (#330): `impl ::tswift_rt::Collection` forwarding to those members, so the type passes
+    /// where `C: Collection` is required and gets the protocol's algorithms; `index(before:)`
+    /// adds `BidirectionalCollection`, a settable subscript `MutableCollection`, and
+    /// `IntoIterator` (an `IndexingIterator`) makes `for x in ring` work.
+    fn collection_conformance_impls(&mut self, conformances: &[&Type], members: &[&Item], g: &r::Generics, self_ty: &r::Ty, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let mut out = vec![];
+        let tname = self.self_type_name().unwrap_or_default();
+        let shown = crate::nested::qualified_name(&tname);
+        let named: Vec<(String, Span)> = conformances
+            .iter()
+            .filter_map(|c| crate::index::type_head_name(c).filter(|n| super::is_collection_protocol(n)).map(|n| (n, c.span)))
+            .collect();
+        let has = |p: &str| named.iter().any(|(n, _)| n == p);
+        let (_, cspan) = named[0].clone();
+        // `startIndex`/`endIndex`: a computed property is a method, a stored one a field
+        let prop = |name: &str| {
+            members.iter().find_map(|m| match &m.kind {
+                ItemKind::Var(v) if !m.mods.is_static => {
+                    let (id, ty) = match (&v.pattern.kind, &v.ty) {
+                        (PatternKind::Ident(id), t) => (id, t.clone()),
+                        (PatternKind::Typed(p, t), _) if let PatternKind::Ident(id) = &p.kind => (id, Some(t.clone())),
+                        _ => return None,
+                    };
+                    (id.name == name).then(|| (v.getter.is_some(), ty))
+                }
+                _ => None,
+            })
+        };
+        let method = |label: &str| {
+            members.iter().any(|m| {
+                matches!(&m.kind, ItemKind::Func(f) if f.name.name == "index" && !m.mods.is_static && f.params.len() == 1
+                    && f.params[0].label.as_ref().is_some_and(|l| l.name == label))
+            })
+        };
+        let subscript = members.iter().find_map(|m| match &m.kind {
+            ItemKind::Subscript(s) if !m.mods.is_static && s.params.len() == 1 && s.generics.params.is_empty() => Some(s),
+            _ => None,
+        });
+        let (Some((start_computed, start_ty)), Some((end_computed, _)), true, Some(sub)) = (prop("startIndex"), prop("endIndex"), method("after"), subscript) else {
+            self.err_with_note(
+                cspan,
+                format!("type '{shown}' does not conform to protocol 'Collection'"),
+                "add `startIndex`, `endIndex`, `func index(after:)` and a one-parameter `subscript`",
+            );
+            return out;
+        };
+        let bidi = method("before");
+        for p in ["BidirectionalCollection", "RandomAccessCollection"] {
+            if has(p) && !bidi {
+                let sp_ = named.iter().find(|(n, _)| n == p).map_or(cspan, |(_, s)| *s);
+                self.err_with_note(sp_, format!("type '{shown}' does not conform to protocol '{p}'"), "add `func index(before:)`");
+                return out;
+            }
+        }
+        if has("MutableCollection") && sub.setter.is_none() {
+            let sp_ = named.iter().find(|(n, _)| n == "MutableCollection").map_or(cspan, |(_, s)| *s);
+            self.err_with_note(sp_, format!("type '{shown}' does not conform to protocol 'MutableCollection'"), "give the subscript a `set`");
+            return out;
+        }
+        let get = |name: &str, computed: bool| {
+            if computed { format!("Self::{name}(self)") } else { format!("::std::clone::Clone::clone(&self.{name})") }
+        };
+        let n = self.subscript_index(sub);
+        let (start, end) = (get("startIndex", start_computed), get("endIndex", end_computed));
+        let src = format!(
+            "impl ::tswift_rt::Collection for __TsSelf {{ type Element = (); type Index = (); \
+             fn startIndex(&self) -> Self::Index {{ {start} }} \
+             fn endIndex(&self) -> Self::Index {{ {end} }} \
+             fn index__after(&self, i: Self::Index) -> Self::Index {{ Self::index__after(self, i) }} \
+             fn ts_subscript(&self, i: Self::Index) -> Self::Element {{ Self::ts_subscript_get{n}(self, i) }} }}"
+        );
+        let elem = self.ty(&sub.ret, super::ty::TyPos::Other);
+        let index = match start_ty {
+            Some(t) => self.ty(&t, super::ty::TyPos::Other),
+            None => self.ty(&sub.params[0].ty, super::ty::TyPos::Other),
+        };
+        out.extend(self.glue_impl(&src, g, self_ty, |name, ty| **ty = if name == "Element" { (*elem).clone() } else { (*index).clone() }, sp));
+        let mut more = String::from(
+            "impl ::std::iter::IntoIterator for __TsSelf { type Item = <Self as ::tswift_rt::Collection>::Element; \
+             type IntoIter = ::tswift_rt::IndexingIterator<Self>; fn into_iter(self) -> Self::IntoIter { ::tswift_rt::IndexingIterator::new(self) } } \
+             impl ::tswift_rt::ToSwiftArray for __TsSelf { type Element = <Self as ::tswift_rt::Collection>::Element; \
+             fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::tswift_rt::ts_collection_array(self) } }",
+        );
+        if bidi {
+            more.push_str(
+                " impl ::tswift_rt::BidirectionalCollection for __TsSelf { \
+                 fn index__before(&self, i: Self::Index) -> Self::Index { Self::index__before(self, i) } }",
+            );
+            if has("RandomAccessCollection") {
+                more.push_str(" impl ::tswift_rt::RandomAccessCollection for __TsSelf {}");
+            }
+        }
+        if has("MutableCollection") {
+            more.push_str(&format!(
+                " impl ::tswift_rt::MutableCollection for __TsSelf {{ \
+                 fn ts_subscript_set(&mut self, i: Self::Index, v: Self::Element) {{ Self::ts_subscript_set{n}(self, i, v) }} }}"
+            ));
+        }
+        out.extend(self.glue_impl(&more, g, self_ty, |_, _| {}, sp));
+        out
     }
 }

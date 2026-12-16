@@ -245,8 +245,8 @@ A conditional `Equatable`/`Hashable` conformance (`extension Box: Equatable wher
 requires every type parameter to conform, not only the ones the `where` clause names. A protocol
 extension with a `where` clause cannot give a default for a requirement of the protocol; it can add
 new members. **Why:** Rust derives bound every type parameter, and Rust has no specialization.
-`extension Sequence` and `extension Collection` members are available on Arrays and Strings, not on
-Sets, Dictionaries or ranges.
+`extension Sequence` members are available on Arrays and Strings, not on Sets, Dictionaries or
+ranges; `extension Collection` members are available on all of them and on your own collections.
 
 ### Conformers of a protocol must be copyable
 
@@ -277,6 +277,16 @@ String indices are character offsets, so an `Int` is accepted wherever Swift req
 index printable and comparable without a separate type. Text inside a tuple (`(name, n) < (other,
 m)`) and in generic code (`T: Comparable` with `T = String`) is compared byte for byte, not
 canonically.
+
+### Collection indices
+
+A `Set` or `Dictionary` index is an `Int`, the element's position in iteration order, and a
+`ClosedRange`'s index is its element. A collection's `Index` must be copyable; a struct of copyable
+values is. Your own type can declare `Collection`, `BidirectionalCollection`,
+`RandomAccessCollection` and `MutableCollection`, but not `RangeReplaceableCollection`. Algorithms
+such as `map`, `filter`, `reversed()` and `prefix(_:)` on a collection return an Array, not a lazy
+view or a `SubSequence`. **Why:** the runtime's `Collection` trait gives one index type per
+collection, and Arrays are the one result type the rest of the language already handles.
 
 ### Foundation is a small built-in subset
 

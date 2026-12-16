@@ -133,9 +133,15 @@ impl<'a> Lcx<'a> {
                 let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
                 let rl = self.loop_label(label.as_deref());
                 let elem = self.elem_type(seq);
-                let iter = self.expr(seq);
+                // a generic collection is iterated by its indices, not consumed (#330)
+                let generic_collection = self.is_generic_collection(seq);
+                let borrowed = self.borrowed_user_collection(seq);
+                let generic_collection = generic_collection || borrowed.is_some();
+                let iter = if generic_collection { self.collection_elems(borrowed.unwrap_or(seq), self.sp(seq.span)) } else { self.expr(seq) };
                 // Swift ranges are copied, not consumed: `for i in r` leaves `r` usable (#175)
-                let iter = if matches!(seq.kind, ExprKind::Ident(..))
+                let iter = if generic_collection {
+                    iter
+                } else if matches!(seq.kind, ExprKind::Ident(..))
                     && self.type_of(seq).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
                 {
                     let isp = iter.span;
@@ -149,7 +155,7 @@ impl<'a> Lcx<'a> {
                 } else {
                     iter
                 };
-                let iter = self.for_in_iter(iter);
+                let iter = if generic_collection { iter } else { self.for_in_iter(iter) };
                 let scope = self.scope_save();
                 let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
                 let pat = if *is_case {

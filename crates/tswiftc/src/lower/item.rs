@@ -50,6 +50,11 @@ const KNOWN_PROTOCOLS: &[&str] = &[
     "AsyncIteratorProtocol",
     // a `mutating func next() -> UInt64`, forwarded to by `impl tswift_rt::RandomNumberGenerator`
     "RandomNumberGenerator",
+    // `startIndex`/`endIndex`/`index(after:)`/`subscript`, forwarded to by `impl tswift_rt::Collection` (#330)
+    "Collection",
+    "BidirectionalCollection",
+    "RandomAccessCollection",
+    "MutableCollection",
 ];
 
 use crate::index::RAW_TYPES;
@@ -592,6 +597,7 @@ impl<'a> Lcx<'a> {
                 }
                 "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol" => {}
                 "RandomNumberGenerator" if !self.ix.protocols.contains_key("RandomNumberGenerator") => {}
+                p if super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p) => {}
                 _ => trait_impls.push((c, cname)),
             }
         }
@@ -1319,7 +1325,7 @@ impl<'a> Lcx<'a> {
         self.self_type_name().is_some_and(|n| self.ix.classes.contains_key(&n))
     }
 
-    fn subscript_index(&self, s: &SubscriptDecl) -> usize {
+    pub(super) fn subscript_index(&self, s: &SubscriptDecl) -> usize {
         let owner = self.self_type_name().unwrap_or_default();
         self.ix.subscripts.get(&owner).and_then(|v| v.iter().find(|i| i.kw_span == s.kw_span)).map_or(0, |i| i.index)
     }
@@ -2240,7 +2246,12 @@ impl<'a> Lcx<'a> {
         let head = type_head_name(&x.ty).unwrap_or_default();
         // `extension Sequence`/`extension Collection` (#120): the members extend Arrays, and
         // Strings by delegating to an Array of their Characters
-        let seq_ext = matches!(head.as_str(), "Sequence" | "Collection") && !self.ix.protocols.contains_key(&head);
+        let seq_ext = head == "Sequence" && !self.ix.protocols.contains_key(&head);
+        // `extension Collection` (and the refined collection protocols, #330): an extension trait
+        // implemented for every `__C: ::tswift_rt::Collection`, so it reaches Arrays, Strings,
+        // ranges, dictionaries, sets and the program's own collections alike
+        let coll_ext = (super::is_collection_protocol(&head) && !self.ix.protocols.contains_key(&head)).then(|| head.clone());
+        let seq_ext = seq_ext || coll_ext.is_some();
         let array_ty;
         let x_ty = if seq_ext {
             array_ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Array".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span };
@@ -2295,7 +2306,26 @@ impl<'a> Lcx<'a> {
         };
         let implicit: &[&str] = &free;
         self.self_types.push(head.clone());
-        let impl_generics = self.generics(&gens, vec![]);
+        let mut impl_generics = self.generics(&gens, vec![]);
+        let self_ty = match &coll_ext {
+            Some(proto) => {
+                // `impl<Element, __C: ::tswift_rt::Collection<Element = Element>> Ext<Element> for __C`
+                let elem = match subst.get("Element") {
+                    Some(t) => self.ty(t, TyPos::Other),
+                    None => self.rb.ty_name("Element", sp),
+                };
+                let mut cpath = self.rb.global_path(&["tswift_rt"], sp);
+                cpath.segments.push(self.rb.segment_with_constraints("Collection", sp, ThinVec::new(), vec![("Element".into(), elem)]));
+                let mut bounds = thin_vec![self.rb.trait_bound(cpath, false)];
+                if proto != "Collection" {
+                    bounds.push(self.rb.trait_bound(self.rb.global_path(&["tswift_rt", proto], sp), false));
+                }
+                impl_generics.params.push(self.rb.generic_param(self.rb.ident("__C", sp), bounds));
+                self.collection_self = true;
+                self.rb.ty_name("__C", sp)
+            }
+            None => self_ty,
+        };
 
         // conformances of a foreign type to crate protocols: `impl P for i64`
         for c in &x.inherits {
@@ -2357,16 +2387,17 @@ impl<'a> Lcx<'a> {
             let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
             out.push(self.rb.impl_(impl_generics, Some(tpath), self_ty, impls, sp));
             // a `Sequence` extension for one element type is not one for Strings (#304)
-            if seq_ext && subst.is_empty() && let Some(i) = self.string_seq_ext(&tname, &sig_fns, sp) {
+            if seq_ext && coll_ext.is_none() && subst.is_empty() && let Some(i) = self.string_seq_ext(&tname, &sig_fns, sp) {
                 out.push(i);
             }
         }
+        self.collection_self = false;
         self.self_types.pop();
         self.generic_names.pop();
         out
     }
 
-    /// The `String` impl of an `extension Sequence`/`Collection` trait (#120). Each method
+    /// The `String` impl of an `extension Sequence` trait (#120). Each method
     /// delegates to the Array impl on the String's Characters:
     /// `impl<Element> Ext<Element> for String where Vec<Element>: Ext<Element>, String: ToSwiftArray<Element = Element>`,
     /// with `fn m(&self, a: A) -> R { Ext::<Element>::m(&::tswift_rt::ts_array(self), a) }`.

@@ -179,10 +179,72 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 
 `Codable`, `Sendable` and `Identifiable` are accepted and have no effect yet.
 
-`Sequence` and `Collection` can be used as constraints (`func f<S: Sequence>(_ s: S) where
-S.Element: Shape`). They map to the runtime's `Sequence` trait, which every Rust `IntoIterator`
-(Arrays, Sets, ranges) satisfies, with its `Item` as `Element`. See also
+`Sequence` can be used as a constraint (`func f<S: Sequence>(_ s: S) where S.Element: Shape`). It
+maps to the runtime's `Sequence` trait, which every Rust `IntoIterator` (Arrays, Sets, ranges)
+satisfies, with its `Item` as `Element`. See also
 [extensions of `Sequence` and `Collection`](#extensions-of-built-in-types).
+
+### The collection protocols
+
+`Collection`, `BidirectionalCollection`, `RandomAccessCollection`, `MutableCollection` and
+`RangeReplaceableCollection` map to runtime traits of the same names, with `Element` and `Index`
+associated types. Arrays, array slices, Strings (of `Character`s), Sets, Dictionaries and integer
+ranges conform. Generic code walks a collection by index, as in Swift:
+
+```swift
+func middle<C: Collection>(_ c: C) -> C.Element? {
+    guard !c.isEmpty else { return nil }
+    return c[c.index(c.startIndex, offsetBy: c.count / 2)]
+}
+
+func lastTwo<C: BidirectionalCollection>(_ c: C) -> [C.Element] {
+    var out: [C.Element] = []
+    var i = c.endIndex
+    while i != c.startIndex && out.count < 2 {
+        i = c.index(before: i)
+        out.append(c[i])
+    }
+    return out
+}
+print(middle([1, 2, 3])!, middle("hello")!, middle(0..<10)!, lastTwo("swift"))
+```
+
+```output
+2 l 5 ["t", "f"]
+```
+
+Your own type conforms by providing `startIndex`, `endIndex`, `index(after:)` and a subscript
+taking an index; it then has the protocol's members (`count`, `first`, `map`, `contains`,
+`sorted()`, `firstIndex(of:)`, …), works with `for … in` and `Array(_:)`, and passes where a
+`Collection` is required. `index(before:)` makes it a `BidirectionalCollection` (with `last`), and
+a settable subscript a `MutableCollection` (with `swapAt`).
+
+```swift
+struct Countdown: Collection {
+    let n: Int
+    var startIndex: Int { 0 }
+    var endIndex: Int { n }
+    func index(after i: Int) -> Int { i + 1 }
+    subscript(i: Int) -> Int { n - i }
+}
+
+func total<C: Collection>(_ c: borrowing C) -> Int where C.Element == Int {
+    var t = 0
+    for x in c { t += x }
+    return t
+}
+
+let c = Countdown(n: 3)
+print(c.count, c.first!, c.map { $0 * 10 }, total(c))
+for x in c { print(x) }
+```
+
+```output
+3 3 [30, 20, 10] 6
+3
+2
+1
+```
 
 ## Generic functions
 
@@ -592,9 +654,9 @@ print(3.times("ab"), [7, 8, 9].second()!)
 ababab 8
 ```
 
-`extension Sequence` and `extension Collection` add their members to Arrays and Strings, with
-`Element` the element type (`Character` for a String). A String's methods run on an Array of its
-Characters, so they cannot be `mutating` there. `for x in self` iterates a copy, as in Swift.
+`extension Sequence` adds its members to Arrays and Strings, with `Element` the element type
+(`Character` for a String). A String's methods run on an Array of its Characters, so they cannot be
+`mutating` there. `for x in self` iterates a copy, as in Swift.
 
 ```swift
 extension Sequence where Element: Comparable {
@@ -612,6 +674,25 @@ print([1, 2, 5].isAscending(), [3, 1].isAscending(), "abc".isAscending())
 
 ```output
 true false true
+```
+
+`extension Collection` (or `BidirectionalCollection`, …) adds its members to every collection:
+Arrays, Strings, Sets, Dictionaries, ranges and your own [collections](#the-collection-protocols).
+A `where` clause constrains `Element`:
+
+```swift
+extension Collection where Element: Equatable {
+    func occurrences(of x: Element) -> Int {
+        var n = 0
+        for e in self where e == x { n += 1 }
+        return n
+    }
+}
+print([1, 2, 2].occurrences(of: 2), "hello".occurrences(of: "l"), (1...5).occurrences(of: 9))
+```
+
+```output
+2 2 0
 ```
 
 The built-in types can be extended for one element type, as in Swift. The members exist for that

@@ -230,6 +230,8 @@ pub struct Lcx<'a> {
     /// an `AsyncSequence`/`AsyncIteratorProtocol` constraint was lowered: the file imports
     /// `AsyncIteratorProtocol` so `it.next()` works on `S.AsyncIterator`
     pub async_sequence_bound: bool,
+    /// Inside an `extension Collection` (#330): `self` is a generic `C: ::tswift_rt::Collection`.
+    pub collection_self: bool,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -343,6 +345,7 @@ impl<'a> Lcx<'a> {
             actor_reported: HashSet::new(),
             async_protocols: HashSet::new(),
             async_sequence_bound: false,
+            collection_self: false,
             closure_annotate: false,
             generic_call_expected: None,
             init_pick: None,
@@ -637,4 +640,36 @@ fn bound_names(t: &Type) -> Vec<String> {
         TypeKind::Composition(ps) => ps.iter().flat_map(bound_names).collect(),
         _ => crate::index::type_head_name(t).into_iter().collect(),
     }
+}
+
+/// Swift's collection protocols, which lower to the runtime's traits of the same names (#330).
+pub fn is_collection_protocol(p: &str) -> bool {
+    matches!(p, "Collection" | "BidirectionalCollection" | "RandomAccessCollection" | "MutableCollection" | "RangeReplaceableCollection")
+}
+
+/// The runtime collection traits' methods (by their lowered names), each with the trait that
+/// provides it: a program's own collection type reaches them by path,
+/// `::tswift_rt::Collection::ts_count(&ring)`, since the traits are not in the prelude (#330).
+const COLLECTION_METHODS: &[(&str, &[&str])] = &[
+    (
+        "Collection",
+        &[
+            "allSatisfy", "compactMap", "contains__where", "count__where", "distance__from_to", "dropFirst", "dropLast", "drop__while",
+            "elementsEqual", "enumerated", "firstIndex__of", "firstIndex__where", "first__where", "flatMap", "forEach", "formIndex__after",
+            "index___offsetBy", "index___offsetBy_limitedBy", "indices", "isEmpty", "makeIterator", "max__by", "min__by", "prefix",
+            "prefix__while", "reduce__into_", "reversed", "sorted", "sorted__by", "starts__with", "suffix", "ts_contains", "ts_count",
+            "ts_dropFirst_1", "ts_dropLast_1", "ts_filter", "ts_first", "ts_map", "ts_max", "ts_min", "ts_reduce",
+        ],
+    ),
+    ("BidirectionalCollection", &["formIndex__before", "lastIndex__of", "lastIndex__where", "ts_last"]),
+    ("MutableCollection", &["swapAt"]),
+];
+
+/// The runtime trait providing `method` (a lowered name) when `owner`, a type of the program,
+/// declares a conformance to one of Swift's collection protocols (#330).
+pub fn user_collection_trait(ix: &crate::index::Index, owner: &str, method: &str) -> Option<&'static str> {
+    if !ix.conformances.get(owner).is_some_and(|ps| ps.iter().any(|p| is_collection_protocol(p) && !ix.protocols.contains_key(p))) {
+        return None;
+    }
+    COLLECTION_METHODS.iter().find(|(_, ms)| ms.contains(&method)).map(|(t, _)| *t)
 }

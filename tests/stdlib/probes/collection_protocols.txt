@@ -1,0 +1,219 @@
+# The collection protocols as generic constraints, user conformances and constrained
+# protocol extensions (#330).
+
+=== Collection | generic function over String
+func middle<C: Collection>(_ c: C) -> C.Element? {
+    guard !c.isEmpty else { return nil }
+    return c[c.index(c.startIndex, offsetBy: c.count / 2)]
+}
+print(middle("hello")!)
+---
+l
+
+=== Collection | generic function over a range
+func middle<C: Collection>(_ c: C) -> C.Element? {
+    guard !c.isEmpty else { return nil }
+    return c[c.index(c.startIndex, offsetBy: c.count / 2)]
+}
+print(middle(0..<10)!, middle(1...3)!)
+---
+5 2
+
+=== Collection | generic function over Set and Dictionary
+func size<C: Collection>(_ c: C) -> Int {
+    var n = 0
+    for _ in c { n += 1 }
+    return n
+}
+let s: Set<Int> = [1, 2, 3]
+print(size(s), size(["a": 1, "b": 2]))
+---
+3 2
+
+=== Collection | Index walked by index(after:)
+func positions<C: Collection>(_ c: C, of x: C.Element) -> [Int] where C.Element: Equatable {
+    var out: [Int] = []
+    var i = c.startIndex
+    var n = 0
+    while i != c.endIndex {
+        if c[i] == x { out.append(n) }
+        i = c.index(after: i)
+        n += 1
+    }
+    return out
+}
+print(positions([1, 2, 1], of: 1), positions("banana", of: "a"))
+---
+[0, 2] [1, 3, 5]
+
+=== Collection | algorithms on a generic Collection
+func describe<C: Collection>(_ c: C) -> String where C.Element == Int {
+    let doubled = c.map { $0 * 2 }
+    let evens = c.filter { $0 % 2 == 0 }
+    return "\(c.count) \(c.first!) \(doubled) \(evens) \(c.contains(3))"
+}
+print(describe([1, 2, 3, 4]))
+---
+4 1 [2, 4, 6, 8] [2, 4] true
+
+=== Collection | Array(_:) of a generic Collection
+func copy<C: Collection>(_ c: C) -> [C.Element] {
+    return Array(c)
+}
+print(copy("abc"), copy(1...3))
+---
+["a", "b", "c"] [1, 2, 3]
+
+=== Collection | user type conforming to Collection
+struct Countdown: Collection {
+    let n: Int
+    var startIndex: Int { 0 }
+    var endIndex: Int { n }
+    func index(after i: Int) -> Int { i + 1 }
+    subscript(i: Int) -> Int { n - i }
+}
+let c = Countdown(n: 3)
+print(c.count, c.first!, c.isEmpty, c[0], c.map { $0 * 10 }, Array(c))
+for x in c { print(x) }
+---
+3 3 false 3 [30, 20, 10] [3, 2, 1]
+3
+2
+1
+
+=== Collection | user collection passed to a generic function
+struct Squares: Collection {
+    let n: Int
+    var startIndex: Int { 0 }
+    var endIndex: Int { n }
+    func index(after i: Int) -> Int { i + 1 }
+    subscript(i: Int) -> Int { i * i }
+}
+func total<C: Collection>(_ c: C) -> Int where C.Element == Int {
+    var t = 0
+    for x in c { t += x }
+    return t
+}
+print(total(Squares(n: 4)))
+---
+14
+
+=== Collection | user collection searched and sorted
+struct Digits: Collection {
+    let value: [Int]
+    var startIndex: Int { 0 }
+    var endIndex: Int { value.count }
+    func index(after i: Int) -> Int { i + 1 }
+    subscript(i: Int) -> Int { value[i] }
+}
+let d = Digits(value: [3, 1, 2])
+print(d.sorted(), d.firstIndex(of: 2)!, d.contains { $0 > 2 }, d.min()!, d.reduce(0, +))
+---
+[1, 2, 3] 2 true 1 6
+
+=== Collection | conformance declared in an extension
+struct Pair {
+    var a: Int
+    var b: Int
+}
+extension Pair: Collection {
+    var startIndex: Int { 0 }
+    var endIndex: Int { 2 }
+    func index(after i: Int) -> Int { i + 1 }
+    subscript(i: Int) -> Int { i == 0 ? a : b }
+}
+print(Array(Pair(a: 4, b: 5)))
+---
+[4, 5]
+
+=== Collection | constrained extension where Element: Equatable
+extension Collection where Element: Equatable {
+    func occurrences(of x: Element) -> Int {
+        var n = 0
+        for e in self where e == x { n += 1 }
+        return n
+    }
+}
+print([1, 2, 2].occurrences(of: 2), "hello".occurrences(of: "l"), (1...5).occurrences(of: 9))
+---
+2 2 0
+
+=== Collection | constrained extension used by a user collection
+struct Letters: Collection {
+    let text: [Character]
+    var startIndex: Int { 0 }
+    var endIndex: Int { text.count }
+    func index(after i: Int) -> Int { i + 1 }
+    subscript(i: Int) -> Character { text[i] }
+}
+extension Collection where Element: Equatable {
+    func allEqual() -> Bool {
+        guard let f = first else { return true }
+        return allSatisfy { $0 == f }
+    }
+}
+print(Letters(text: ["a", "a"]).allEqual(), Letters(text: ["a", "b"]).allEqual())
+---
+true false
+
+=== Collection | extension Collection where Element == Int
+extension Collection where Element == Int {
+    func total() -> Int { reduce(0, +) }
+}
+print([1, 2, 3].total(), (1...4).total())
+---
+6 10
+
+=== BidirectionalCollection | generic last and index(before:)
+func lastTwo<C: BidirectionalCollection>(_ c: C) -> [C.Element] {
+    var out: [C.Element] = []
+    var i = c.endIndex
+    while i != c.startIndex && out.count < 2 {
+        i = c.index(before: i)
+        out.append(c[i])
+    }
+    return out
+}
+print(lastTwo([1, 2, 3]), lastTwo("swift"))
+---
+[3, 2] ["t", "f"]
+
+=== BidirectionalCollection | user type conforming
+struct Steps: BidirectionalCollection {
+    let n: Int
+    var startIndex: Int { 0 }
+    var endIndex: Int { n }
+    func index(after i: Int) -> Int { i + 1 }
+    func index(before i: Int) -> Int { i - 1 }
+    subscript(i: Int) -> Int { i * 10 }
+}
+let s = Steps(n: 3)
+print(s.last!, Array(s.reversed()), s.lastIndex(of: 10)!)
+---
+20 [20, 10, 0] 1
+
+=== MutableCollection | user type with a settable subscript
+struct Cells: MutableCollection {
+    var items: [Int]
+    var startIndex: Int { 0 }
+    var endIndex: Int { items.count }
+    func index(after i: Int) -> Int { i + 1 }
+    subscript(i: Int) -> Int {
+        get { items[i] }
+        set { items[i] = newValue }
+    }
+}
+var cells = Cells(items: [1, 2, 3])
+cells[0] = 9
+cells.swapAt(1, 2)
+print(Array(cells))
+---
+[9, 3, 2]
+
+=== RandomAccessCollection | generic constraint
+func at<C: RandomAccessCollection>(_ c: C, _ n: Int) -> C.Element {
+    return c[c.index(c.startIndex, offsetBy: n)]
+}
+print(at([5, 6, 7], 2), at(10..<20, 3))
+---
+7 13

@@ -1103,14 +1103,63 @@ type's member of the same name. A primary associated type (`protocol P<Element>`
 - A protocol extension with a `where` clause lowers its members as default methods with the
   clause's predicates (`Self::Item: Ord`) appended to each method's own `where` clause.
 
-**`Sequence` and `Collection`.** `S: Sequence` and `C: Collection` lower to the runtime trait
-`::tswift_rt::Sequence` (`trait Sequence: IntoIterator<Item = <Self as Sequence>::Element>`, with a
-blanket impl for every `IntoIterator`), so `S.Element` is `S::Element` and `for x in s` works.
-`extension Sequence { … }` and `extension Collection { … }` are lowered as an
-`extension Array { … }` (an extension trait generic over `Element`, implemented for
-`Vec<Element>`), plus a `String` impl whose methods delegate to the Array impl on the String's
+**`Sequence`.** `S: Sequence` lowers to the runtime trait `::tswift_rt::Sequence`
+(`trait Sequence: IntoIterator<Item = <Self as Sequence>::Element>`, with a blanket impl for every
+`IntoIterator`), so `S.Element` is `S::Element` and `for x in s` works. `extension Sequence { … }`
+is lowered as an `extension Array { … }` (an extension trait generic over `Element`, implemented
+for `Vec<Element>`), plus a `String` impl whose methods delegate to the Array impl on the String's
 Characters, where `Character` satisfies the extension's constraints. `for x in self` in a method
 that borrows `self` iterates a copy.
+
+**The collection protocols (#330).** `Collection`, `BidirectionalCollection`,
+`RandomAccessCollection`, `MutableCollection` and `RangeReplaceableCollection` lower to runtime
+traits of the same names (`crates/tswift-rt/src/collection.rs`):
+
+```rust
+pub trait Collection {
+    type Element: Clone + 'static;
+    type Index: Copy + PartialOrd + 'static;
+    fn startIndex(&self) -> Self::Index;
+    fn endIndex(&self) -> Self::Index;
+    fn index__after(&self, i: Self::Index) -> Self::Index;
+    fn ts_subscript(&self, i: Self::Index) -> Self::Element;
+    // provided: ts_elems, ts_count, isEmpty, ts_first, indices, index___offsetBy,
+    // distance__from_to, ts_map, ts_filter, ts_reduce, firstIndex__of, sorted, …
+}
+pub trait BidirectionalCollection: Collection { fn index__before(&self, i: Self::Index) -> Self::Index; … }
+pub trait RandomAccessCollection: BidirectionalCollection {}
+```
+
+- `Collection` is not a subtrait of `Sequence`: a `String` is not an `IntoIterator`. Generic code
+  iterates with `ts_elems()`, which walks the indices: `for x in c` with `C: Collection` is
+  `for x in ::tswift_rt::Collection::ts_elems(&c)`, and `c[i]` is
+  `::tswift_rt::Collection::ts_subscript(&c, i)`. `C.Element` and `C.Index` are
+  `<C as ::tswift_rt::Collection>::Element`/`Index`.
+- Impls: `Vec<T>` and `ArraySlice<T>` (Index `i64`, also `MutableCollection`, and
+  `RangeReplaceableCollection` for `Vec`); `String` (Element `Character`, Index the `i64`
+  Character offset); `HashMap<K, V>` (Element `(K, V)`) and `HashSet<T>` (Index the `i64` offset
+  in iteration order); `Range<T>` (Index the element) and `RangeInclusive<T>` (Index `i128`, so
+  `endIndex` can be one past `T::MAX`) for every integer type; and `&C` and `Rc<C>` for any
+  `C: Collection`, so a `borrowing c: C` parameter and a class's object are ones too.
+- `Index: Copy`: generic code uses an index many times, as Swift's copyable indices allow.
+- The traits are not in the prelude, so a concrete Array or String keeps its own extension
+  traits' methods (`ts_count`, `ts_map`, …) without ambiguity; generic code reaches the trait's
+  methods through the bound.
+- A program's own type declaring `Collection` (directly, or in an extension) gets
+  `impl ::tswift_rt::Collection` forwarding to its `startIndex`, `endIndex`, `index(after:)` and
+  one-parameter subscript (`stream.rs`, `collection_conformance_impls`), plus `IntoIterator`
+  (`IndexingIterator`) and `ToSwiftArray`. `index(before:)` adds `BidirectionalCollection` (and
+  `RandomAccessCollection` when declared); a settable subscript adds `MutableCollection`. A missing
+  requirement is an error naming it. Calls of the protocols' algorithms on such a value (`ring.count`,
+  `ring.map { … }`) are path calls, `::tswift_rt::Collection::ts_count(&ring)`, since the traits are
+  not imported; `for x in borrow ring` iterates `ts_elems(&ring)`.
+- `extension Collection { … }` (and the refined protocols) lowers to an extension trait
+  implemented for every `__C: ::tswift_rt::Collection<Element = Element>` (plus the refined
+  trait), with `self` as the `__C`. So its members reach every collection above and the program's
+  own, with `Element` the element type; a `where Element: Equatable` clause bounds `Element`.
+- `Array(c)` for a generic `C: Collection` is `ts_collection_array(&c)`.
+- The type environment knows the standard collections' `Element`/`Index` (`assoc_of`), so a
+  generic call's `C.Element` result or parameter is typed (`middle("abc")` is a `Character?`).
 
 **Existentials (`any P`).** `any P` is `Box<dyn P>`; a class-constrained protocol's existential is
 `Rc<dyn P>` (see `docs/design/classes.md`). Wherever the expected type is `any P` (an annotated
@@ -1188,9 +1237,9 @@ condition.
   - In a protocol extension, `where Item == Int` is `Self: P<Item = i64>` on each default method.
   - Not supported: a member's own `where` on its type's parameters
     (`func both() where First == Second`).
-- `Sequence`/`Collection` extension members reach Arrays and Strings only, not Sets,
-  Dictionaries or ranges. The String impl is omitted when a member is `mutating`, returns `Self`,
-  or has a non-identifier parameter pattern.
+- `Sequence` extension members reach Arrays and Strings only, not Sets, Dictionaries or ranges
+  (`extension Collection` reaches them all, #330). The String impl is omitted when a member is
+  `mutating`, returns `Self`, or has a non-identifier parameter pattern.
 - Every conformer of a protocol used as `any P` must be `Clone`; one holding an `any Error` or
   a composition `any P & Q` cannot conform (#201). Swift accepts it, since those are copyable there.
 - A shadowing extension member called on a receiver that tswift's type environment does not type

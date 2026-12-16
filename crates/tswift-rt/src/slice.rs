@@ -363,6 +363,11 @@ fn sub_offsets(start: i64, len: usize, lo: i64, hi: i64) -> Range<usize> {
     (lo - start) as usize..(hi - start) as usize
 }
 
+/// `(start index, elements)` of a slice, for the runtime's `Collection` impl.
+pub(crate) fn slice_parts<T>(s: &ArraySlice<T>) -> (i64, &[T]) {
+    (s.start, s.elems.as_slice())
+}
+
 /// `(start index, elements)` of a collection, for [`SwiftSliceOps`].
 trait SliceBase<T> {
     fn ts_base(&self) -> (i64, &[T]);

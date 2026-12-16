@@ -1390,6 +1390,18 @@ impl<'a> Lcx<'a> {
             return self.rb.call_global(&["std", "string", "ToString", "to_string"], thin_vec![r], sp);
         }
         let is_field = self.is_field_access(base, &name.name);
+        // `ring.count`, `ring.first`: a collection protocol's property on the program's own
+        // collection type (#330)
+        if !is_field
+            && let Some(Recv::Crate(owner)) = self.type_of(base).map(|t| self.recv_of(&t))
+            && self.ix.methods_on(&owner, &name.name).is_empty()
+            && !self.ix.member_types.get(&owner).is_some_and(|m| m.contains_key(&name.name))
+            && let Some(tr) = super::user_collection_trait(self.ix, &owner, rename_method(&name.name))
+        {
+            let b = self.place(base, false);
+            let r = self.rb.addr_of(false, b, sp);
+            return self.rb.call_global(&["tswift_rt", tr, rename_method(&name.name)], thin_vec![r], sp);
+        }
         let b = self.recv_value(base);
         if is_field {
             self.rb.field(b, &name.name, nsp, sp)
@@ -1637,6 +1649,12 @@ impl<'a> Lcx<'a> {
             let b = self.place(base, false);
             return self.rb.method(b, &subscript_accessor(&info, "get"), sp, a, sp);
         }
+        // `c[i]` on a generic collection: `::tswift_rt::Collection::ts_subscript(&c, i)` (#330)
+        if args.len() == 1 && args[0].label.is_none() && self.is_generic_collection(base) {
+            let idx = self.expr(&args[0].value);
+            let br = if matches!(base.kind, ExprKind::SelfValue) { self.rb.expr_ident("self", sp) } else { self.subscript_recv(base, false, sp) };
+            return self.rb.call_global(&["tswift_rt", "Collection", "ts_subscript"], thin_vec![br, idx], sp);
+        }
         let idx = self.index_arg_of(base, args, sp);
         let br = self.subscript_recv(base, false, sp);
         self.rb.call_global(&["tswift_rt", "SubscriptGet", "ts_get"], thin_vec![br, idx], sp)
@@ -1851,6 +1869,39 @@ impl<'a> Lcx<'a> {
                 self.rb.binary(bin_op(op), op_sp, a, b, sp)
             }
         }
+    }
+
+    /// Is `e` a value of a generic collection (`c` with `C: Collection`, or `self` in an
+    /// `extension Collection`)? Its subscript and `for … in` go through `::tswift_rt::Collection` (#330).
+    pub fn is_generic_collection(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::SelfValue => self.collection_self,
+            ExprKind::Paren(x) => self.is_generic_collection(x),
+            _ => self.type_of(e).is_some_and(|t| match &self.norm_ty(&t).kind {
+                TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => {
+                    self.generic_protocols(&segs[0].name.name).iter().any(|p| super::is_collection_protocol(p))
+                }
+                _ => false,
+            }),
+        }
+    }
+
+    /// `for x in borrow ring` over the program's own collection type (#330): iterated by its
+    /// indices through `::tswift_rt::Collection`, so the loop leaves it usable.
+    pub fn borrowed_user_collection<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Ownership(OwnershipOp::Borrow, x) = &e.kind else { return None };
+        let Some(Recv::Crate(owner)) = self.type_of(x).map(|t| self.recv_of(&t)) else { return None };
+        super::user_collection_trait(self.ix, &owner, "ts_count").map(|_| &**x)
+    }
+
+    /// `::tswift_rt::Collection::ts_elems(&c)`: a generic collection's elements, by value.
+    pub fn collection_elems(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        let b = if matches!(e.kind, ExprKind::SelfValue) { self.rb.expr_ident("self", sp) } else {
+            let p = self.place(e, false);
+            let psp = p.span;
+            self.rb.addr_of(false, p, psp)
+        };
+        self.rb.call_global(&["tswift_rt", "Collection", "ts_elems"], thin_vec![b], sp)
     }
 
     /// The sequence of a `for` loop (or of `Array(s)`): `::tswift_rt::ForIn::new(e).ts_iter()`.
@@ -2402,6 +2453,17 @@ impl<'a> Lcx<'a> {
                         mname
                     }
                 };
+                // a collection protocol's algorithm on the program's own collection type (#330)
+                if info.is_none()
+                    && let Recv::Crate(owner) = &recv
+                    && let Some(tr) = super::user_collection_trait(self.ix, owner, &mname)
+                {
+                    let mutable = tr == "MutableCollection";
+                    let b = self.place(base, mutable);
+                    let mut a = thin_vec![self.rb.addr_of(mutable, b, sp)];
+                    a.extend(lowered);
+                    return self.rb.call_global(&["tswift_rt", tr, &mname], a, sp);
+                }
                 // `a.swapAt(0, a.count - 1)`: the arguments are evaluated before the
                 // receiver's mutable borrow starts, as in Swift
                 let roots = place_roots(base);
@@ -2704,6 +2766,13 @@ impl<'a> Lcx<'a> {
                 let own: Vec<FuncInfo> = self.ix.methods_on(owner, base).into_iter().cloned().collect();
                 if own.is_empty() { all(self) } else { own }
             }
+            // a String's members include those of the program's `extension Collection` (#330)
+            Callee::Method(Recv::Builtin(owner), _) if owner == "String" || owner == "Substring" => ["String", "Collection", "BidirectionalCollection"]
+                .iter()
+                .filter(|o| **o == "String" || !self.ix.protocols.contains_key(**o))
+                .flat_map(|o| self.ix.methods_on(if *o == "String" { owner } else { o }, base))
+                .cloned()
+                .collect(),
             Callee::Method(Recv::Builtin(owner), _) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
             Callee::Method(Recv::Unknown, _) => all(self),
         };
@@ -2716,6 +2785,7 @@ impl<'a> Lcx<'a> {
         // exact label match first
         cands.sort_by_key(|f| f.labels != call_labels);
         let generic_expected = self.generic_call_expected.take();
+        let text_recv = matches!(&callee, Callee::Method(Recv::Builtin(o), _) if o == "String" || o == "Substring");
         for f in &cands {
             if let Some(mapping) = match_args(&f.params, args) {
                 // (a method's parameter types may also mention its owner's type parameters, which the
@@ -2745,6 +2815,23 @@ impl<'a> Lcx<'a> {
                                 self.closure_escaping = false;
                                 self.closure_annotate = false;
                                 v
+                            }
+                        }
+                        // an `extension Collection` member's `Element` is a String's `Character` (#330)
+                        ArgMap::Arg(i) if text_recv && !f.generics.iter().any(|g| g == "Element") && matches!(&p.ty.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Element" && s[0].generic_args.is_empty()) => {
+                            let mut p = p.clone();
+                            p.ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Character".into(), span: p.ty.span }, generic_args: vec![] }]), span: p.ty.span };
+                            self.arg_for_param(&args[i], &p)
+                        }
+                        // `x: C.Element` with `C` bound to a String: a `Character` (#330)
+                        ArgMap::Arg(i) if !gmap.is_empty() && super::tyenv::mentions(&p.ty, &f.generics) => {
+                            let t = super::tyenv::subst(&self.resolve_assoc_paths(&self.norm_ty(&p.ty), &gmap), &gmap, None);
+                            if super::tyenv::mentions(&t, &f.generics) || p.mode != ParamMode::Owned || has_assoc_path(&t) {
+                                self.arg_for_param(&args[i], p)
+                            } else {
+                                let mut p = p.clone();
+                                p.ty = t;
+                                self.arg_for_param(&args[i], &p)
                             }
                         }
                         ArgMap::Arg(i) => self.arg_for_param(&args[i], p),
@@ -3203,20 +3290,25 @@ impl<'a> Lcx<'a> {
                     if a.label.is_none()
                         && self.type_of(&a.value).is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
                             && self.is_generic_name(&segs[0].name.name)
-                            && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence" || p == "Collection"))) =>
+                            && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence" || super::is_collection_protocol(p)))) =>
                 {
+                    let coll = self.is_generic_collection(&a.value);
                     let v = self.place(&a.value, false);
                     let vsp = v.span;
                     let r = self.rb.addr_of(false, v, vsp);
-                    return self.rb.call_global(&["tswift_rt", "ts_sequence_array"], thin_vec![r], sp);
+                    // `Array(c)` with `C: Collection`: `::tswift_rt::ts_collection_array(&c)` (#330)
+                    let f = if coll { "ts_collection_array" } else { "ts_sequence_array" };
+                    return self.rb.call_global(&["tswift_rt", f], thin_vec![r], sp);
                 }
                 ("Array" | "Set", [a]) if a.label.is_none() => {
                     // `Array(seq)` / `Set(seq)` copy the elements: `::tswift_rt::ts_array(&seq)`
-                    // (a String gives its `Character`s)
+                    // (a String gives its `Character`s); `Array(ring)` of the program's own
+                    // collection (a class's object too) is `ts_collection_array(&ring)` (#330)
+                    let own = matches!(self.type_of(&a.value).map(|t| self.recv_of(&t)), Some(Recv::Crate(o)) if super::user_collection_trait(self.ix, &o, "ts_count").is_some());
                     let v = self.place(&a.value, false);
                     let vsp = v.span;
                     let r = self.rb.addr_of(false, v, vsp);
-                    let f = if b == "Set" { "ts_set" } else { "ts_array" };
+                    let f = if b == "Set" { "ts_set" } else if own { "ts_collection_array" } else { "ts_array" };
                     return self.rb.call_global(&["tswift_rt", f], thin_vec![r], sp);
                 }
                 (_, []) => {
@@ -5056,6 +5148,17 @@ impl Lcx<'_> {
     }
 }
 
+/// Does `t` still name an associated type through a path (`C.Element`)?
+fn has_assoc_path(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Path(segs) => segs.len() > 1 || segs.iter().any(|s| s.generic_args.iter().any(has_assoc_path)),
+        TypeKind::Array(e) | TypeKind::Optional(e) => has_assoc_path(e),
+        TypeKind::Dictionary(k, v) => has_assoc_path(k) || has_assoc_path(v),
+        TypeKind::Tuple(ts, _) => ts.iter().any(has_assoc_path),
+        _ => false,
+    }
+}
+
 pub fn place_root_of(e: &Expr) -> Option<String> {
     place_root(e)
 }
@@ -5104,7 +5207,7 @@ impl Lcx<'_> {
 
     /// `P.Element` with `P` bound in `map` to a type whose associated type is known: an
     /// `AsyncStream<Int>` (`Int`), a type declaring `typealias Element = String`.
-    fn resolve_assoc_paths(&self, t: &Type, map: &std::collections::HashMap<String, Type>) -> Type {
+    pub(super) fn resolve_assoc_paths(&self, t: &Type, map: &std::collections::HashMap<String, Type>) -> Type {
         let go = |t: &Type| self.resolve_assoc_paths(t, map);
         let mk = |kind| Type { kind, span: t.span };
         match &t.kind {
@@ -5127,6 +5230,26 @@ impl Lcx<'_> {
             && name == "Element"
         {
             return Some(elem);
+        }
+        // the standard collections' `Element` and `Index` (#330)
+        let named = |n: &str, ga: Vec<Type>| Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.into(), span: t.span }, generic_args: ga }]), span: t.span };
+        match (&t.kind, name) {
+            (TypeKind::Array(e), "Element") => return Some((**e).clone()),
+            (TypeKind::Array(_), "Index") => return Some(named("Int", vec![])),
+            (TypeKind::Dictionary(k, v), "Element") => {
+                return Some(Type { kind: TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())]), span: t.span });
+            }
+            (TypeKind::Path(segs), _) if segs.len() == 1 && !self.ix.types.contains(&segs[0].name.name) => {
+                let ga = &segs[0].generic_args;
+                match (segs[0].name.name.as_str(), name, ga.as_slice()) {
+                    ("String" | "Substring", "Element", []) => return Some(named("Character", vec![])),
+                    ("String" | "Substring" | "ArraySlice", "Index", _) => return Some(named("Int", vec![])),
+                    ("Set" | "ArraySlice" | "Range" | "ClosedRange", "Element", [e]) => return Some(e.clone()),
+                    ("Range", "Index", [e]) => return Some(e.clone()),
+                    _ => {}
+                }
+            }
+            _ => {}
         }
         let h = crate::index::type_head_name(&t)?;
         self.ix.member_aliases.get(&h)?.get(name).cloned().filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == name))
