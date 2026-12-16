@@ -122,7 +122,58 @@ impl<'a> Lcx<'a> {
 
     /// The subject of `switch` / `if case`: `self` behind a `&self` receiver stays the reference,
     /// so patterns bind by match ergonomics instead of moving payloads out of `*self`.
+    /// `match_subject` for a subject matched against `pats`: a value whose patterns look inside an
+    /// `indirect` payload (an `Rc`) and bind names there is matched through a reference, as a
+    /// name cannot be moved out of an `Rc`; those bindings are copies (`Unref`).
+    pub fn match_subject_for(&mut self, e: &Expr, pats: &[&Pattern]) -> PExpr {
+        let v = self.match_subject(e);
+        if self.last_subject_by_value && pats.iter().any(|p| self.binds_inside_rc(p, false)) {
+            for p in pats {
+                self.mark_owned_binds(p);
+            }
+            let sp = v.span;
+            return self.rb.addr_of(false, v, sp);
+        }
+        v
+    }
+
+    /// Does `p` bind a name inside an `indirect` payload stored in an `Rc` (beneath a deref
+    /// pattern)? `inside`: `p` is already beneath one.
+    pub(super) fn binds_inside_rc(&self, p: &Pattern, inside: bool) -> bool {
+        match &p.kind {
+            PatternKind::Ident(_) => inside,
+            PatternKind::Binding { inner, .. } => self.binds_inside_rc(inner, inside),
+            PatternKind::Tuple(ps) => ps.iter().any(|q| self.binds_inside_rc(q, inside)),
+            PatternKind::OptionalSome(q) | PatternKind::Typed(q, _) | PatternKind::Cast(q, _) => self.binds_inside_rc(q, inside),
+            PatternKind::EnumCase { case, payload: Some(args), .. } => {
+                let infos: Vec<&crate::index::CaseInfo> = self
+                    .ix
+                    .cases_by_name
+                    .get(&case.name)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|en| self.ix.case_in(en, &case.name).map(|(_, i)| i))
+                    .collect();
+                args.iter().enumerate().any(|(i, a)| {
+                    let plain = matches!(&a.pattern.kind, PatternKind::Wildcard | PatternKind::Ident(_))
+                        || matches!(&a.pattern.kind, PatternKind::Binding { inner, .. } if matches!(inner.kind, PatternKind::Ident(_)));
+                    let deref = !plain && infos.iter().any(|info| info.rc && info.is_boxed(i));
+                    self.binds_inside_rc(&a.pattern, inside || deref)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// The bindings of `p` are copies made from references (`Owned`).
+    pub(super) fn mark_owned_binds(&mut self, p: &Pattern) {
+        for (id, _) in bound_idents_mut(p, false) {
+            self.owned_binds.insert(id.span.lo);
+        }
+    }
+
     pub fn match_subject(&mut self, e: &Expr) -> PExpr {
+        self.last_subject_by_value = false;
         if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
             return self.rb.expr_ident("self", self.sp(e.span));
         }
@@ -156,7 +207,9 @@ impl<'a> Lcx<'a> {
                 .collect();
             return self.rb.tuple(vs, sp);
         }
-        self.expr(e)
+        let v = self.expr(e);
+        self.last_subject_by_value = true;
+        v
     }
 
     /// Is `e` a stored property of a value-type `self` behind the method's receiver (`state`
@@ -3084,9 +3137,11 @@ impl<'a> Lcx<'a> {
                             }
                             let pt = info.payload_types.get(vals.len()).cloned().flatten();
                             let mut v = self.expr_expect(&a.value, pt.as_ref());
-                            if info.indirect {
+                            if info.is_boxed(vals.len()) {
                                 let vsp = v.span;
-                                v = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], vsp);
+                                let mut path = info.pointer().to_vec();
+                                path.push("new");
+                                v = self.rb.call_global(&path, thin_vec![v], vsp);
                             }
                             vals.push(v);
                         }
@@ -3534,7 +3589,7 @@ impl<'a> Lcx<'a> {
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
                     let st = self.type_of(init);
-                    let init = self.match_subject(init);
+                    let init = self.match_subject_for(init, &[pattern]);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
                     let pg = self.take_pat_guard(csp);
                     let l = self.rb.let_expr(p, init, csp);
@@ -3585,7 +3640,12 @@ impl<'a> Lcx<'a> {
                 let n = &id.name;
                 let v = self.rb.expr_ident(n, sp);
                 let w = self.rb.call_global(&["tswift_rt", "Unref", "new"], thin_vec![v], sp);
-                let u = self.rb.method(w, "ts_unref", sp, ThinVec::new(), sp);
+                let mut u = self.rb.method(w, "ts_unref", sp, ThinVec::new(), sp);
+                // a binding of a match made through a reference is still a copy (`match_subject_for`)
+                if self.owned_binds.contains(&id.span.lo) {
+                    let w = self.rb.call_global(&["tswift_rt", "Owned", "new"], thin_vec![u], sp);
+                    u = self.rb.method(w, "ts_owned", sp, ThinVec::new(), sp);
+                }
                 let st = self.rb.local(self.rb.pat_ident(n, m, sp), None, Some(u), None, sp);
                 let used_elsewhere = elsewhere.as_deref().is_none_or(|d| dump_mentions(d, n));
                 self.allow_unused(st, used_elsewhere, sp)
@@ -3724,7 +3784,8 @@ impl<'a> Lcx<'a> {
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
         let subject_ty = self.type_of(&s.subject);
         let subject_ty = subject_ty.as_ref();
-        let subject = self.match_subject(&s.subject);
+        let pats: Vec<&Pattern> = s.cases.iter().flat_map(|c| c.items.iter().map(|i| &i.pattern)).collect();
+        let subject = self.match_subject_for(&s.subject, &pats);
         self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rust_label.clone(), kind: BreakKind::Switch });
         let mut arms = ThinVec::new();
         for (ci, c) in s.cases.iter().enumerate() {

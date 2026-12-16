@@ -280,6 +280,10 @@ pub struct Lcx<'a> {
     pub qualified: std::collections::HashSet<u32>,
     /// functions overloaded by parameter type, renamed by `crate::overloads` (#266)
     pub overloads: crate::overloads::Overloads,
+    /// the last `match_subject` lowered its subject by value (not through a reference)
+    pub last_subject_by_value: bool,
+    /// bindings (by span start) of matches made through a reference by `match_subject_for`
+    pub owned_binds: HashSet<u32>,
     /// the global cells declared with `let` (assigning them is an error)
     pub global_lets: HashSet<String>,
     /// global cells of an imported library: the library's static (`__tsG_Lib`) (#241)
@@ -350,6 +354,8 @@ impl<'a> Lcx<'a> {
             global_cells: HashMap::new(),
             main_file: None,
             qualified: Default::default(),
+            last_subject_by_value: false,
+            owned_binds: HashSet::new(),
             overloads: Default::default(),
             global_lets: HashSet::new(),
             cell_base: HashMap::new(),

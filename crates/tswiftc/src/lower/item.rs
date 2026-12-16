@@ -688,18 +688,19 @@ impl<'a> Lcx<'a> {
                 let mut variants = ThinVec::new();
                 for c in &e.cases {
                     let csp = self.sp(c.span);
-                    let indirect = c.indirect || it.mods.is_indirect;
+                    let info = self.ix.case_in(&name.name, &c.name.name).map(|(_, i)| i.clone());
                     let data = match &c.payload {
                         None => r::VariantData::Unit(r::DUMMY_NODE_ID),
                         Some(ps) => {
                             let all_labeled = !ps.is_empty() && ps.iter().all(|p| p.label.is_some());
                             let fields: ThinVec<_> = ps
                                 .iter()
-                                .map(|p| {
+                                .enumerate()
+                                .map(|(i, p)| {
                                     let psp = self.sp(p.ty.span);
                                     let mut ty = self.ty(&p.ty, TyPos::Other);
-                                    if indirect {
-                                        ty = self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec![ty], psp);
+                                    if let Some(info) = info.as_ref().filter(|info| info.is_boxed(i)) {
+                                        ty = self.rb.ty_global_generic(info.pointer(), thin_vec![ty], psp);
                                     }
                                     let id = if all_labeled { p.label.as_ref().map(|l| self.ident(l)) } else { None };
                                     self.rb.field_def(id, ty, false, psp)

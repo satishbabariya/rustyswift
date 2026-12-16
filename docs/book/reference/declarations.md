@@ -658,7 +658,8 @@ spades
 - An enum without associated values is `Equatable`, `Hashable` and `Copyable` automatically.
 - `CaseIterable` provides `allCases`.
 - A raw-value enum has `rawValue` and a failable `init(rawValue:)`.
-- `indirect case` (or `indirect enum`) allows recursive payloads; they are stored in a `Box`.
+- `indirect case` (or `indirect enum`) allows recursive payloads. A payload that could hold the
+  enum is stored in a shared `Rc`, so copying a tree is cheap; bindings are still copies.
 
 ```swift
 indirect enum Expr {

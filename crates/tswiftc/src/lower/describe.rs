@@ -336,9 +336,14 @@ impl<'a> Lcx<'a> {
                         Some(ps) => {
                             let all_labeled = !ps.is_empty() && ps.iter().all(|p| p.label.is_some());
                             let binds: Vec<String> = (0..ps.len()).map(|i| format!("__{i}")).collect();
-                            for (p, b) in ps.iter().zip(&binds) {
+                            let info = self.ix.case_in(&name.name, &c.name.name).map(|(_, i)| i.clone());
+                            for (i, (p, b)) in ps.iter().zip(&binds).enumerate() {
                                 let label = p.label.as_ref().map_or("", |l| l.name.as_str());
-                                let v = self.rb.expr_ident(b, sp);
+                                let mut v = self.rb.expr_ident(b, sp);
+                                // an `indirect` payload (`Rc<T>`): the value inside
+                                if info.as_ref().is_some_and(|i2| i2.is_boxed(i)) {
+                                    v = self.rb.addr_of(false, self.rb.deref(self.rb.deref(v, sp), sp), sp);
+                                }
                                 body.push(field(self, label, v));
                             }
                             if all_labeled {

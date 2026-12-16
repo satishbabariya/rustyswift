@@ -516,7 +516,7 @@ A struct with no stored properties emits only `m.ts_struct::<Self>();`, which pr
 **Enum** `enum Shape { case circle(radius: Double); case rectangle(width: Double, height: Double); case triangle(Double, Double, Double); case dot }`:
 - emit one arm per case, binding the payloads by reference (match ergonomics on `&self`);
 - a labeled payload passes its label, and an unlabeled one passes `""`;
-- `indirect` payloads (`Box<…>`) are passed as they are, because `Box` forwards;
+- `indirect` payloads (`Rc<…>`) are passed as the value inside (`&**x`);
 - raw-value enums are the same, because Swift prints the case name, not the raw value.
 
 ```rust
@@ -1387,10 +1387,14 @@ followed by a copy of the next case's body (which may not bind names, as in Swif
   in the arm body (`let x = Unref::new(x).ts_unref();`): `T: Copy` gives the value. A `where`
   guard cannot move a binding, so it rebinds each one from a borrow,
   `Unref::new(Unref::new(&w).ts_unref()).ts_unref().clone()`, a copy as a Swift binding is.
-- **`indirect` payloads.** A payload is stored as `Box<T>`. A plain binding of it is rebound to the
+- **`indirect` payloads.** A payload that could hold the enum is stored as `Rc<T>` (`Box<T>` for an
+  enum with an `any P` payload, which cannot be copied); scalars, strings and collections are
+  stored inline (#311). A plain binding of it is rebound to the
   payload by `Unref` (and typed with the payload type); a sub-pattern that looks inside it
-  (`.neg(.neg(let x))`, `.add(.num(0), let x)`) matches through the `Box` with a deref pattern,
-  `Expr::neg(deref!(Expr::neg(inner)))`. The generated crate enables
+  (`.neg(.neg(let x))`, `.add(.num(0), let x)`) matches through the `Rc` with a deref pattern,
+  `Expr::neg(deref!(Expr::neg(inner)))`. A by-value match that binds names beneath such a deref
+  matches through a reference instead, and its bindings are copied (`Owned`); see
+  `docs/design/decisions/311-indirect-payloads-rc.md`. The generated crate enables
   `#![feature(deref_patterns)]` (tswiftc drives a nightly rustc) and allows `incomplete_features`.
 - Inside a generic enum's own methods, a payload binding whose declared type mentions the enum's
   generic parameters is typed (`CaseInfo::declared_payload_types`).

@@ -71,6 +71,9 @@ impl<'a> Lcx<'a> {
                         f.deref_names.remove(&id.name);
                     }
                     self.bind_var(&id.name, expected.cloned());
+                    // a copy made from a reference (`Owned`) is made mutable by its rebinding; a
+                    // `mut` binding is not allowed while matching through a reference
+                    let m = m && !self.owned_binds.contains(&id.span.lo);
                     self.rb.pat_ident(&id.name, m, self.sp(id.span))
                 }
                 None => {
@@ -274,6 +277,15 @@ impl<'a> Lcx<'a> {
                                 }
                             }
                         }
+                        // an unboxed payload of an `indirect` case is still bound as a copy, as a
+                        // boxed one is (`Owned`): a by-reference match binds `&T` there
+                        if info.indirect {
+                            for (i, a) in args.iter().enumerate() {
+                                if !info.is_boxed(i) {
+                                    self.mark_owned_binds(&a.pattern);
+                                }
+                            }
+                        }
                         if info.is_struct_variant() {
                             let fields: Vec<_> = labels
                                 .iter()
@@ -281,14 +293,14 @@ impl<'a> Lcx<'a> {
                                 .enumerate()
                                 .map(|(i, (l, a))| {
                                     let id = self.rb.ident(l.as_deref().unwrap_or("_"), self.sp(a.pattern.span));
-                                    (id, if info.indirect && !is_plain_binding(&a.pattern, binding) { boxed(self, a, info.payload_types.get(i).and_then(Option::as_ref)) } else { sub(self, a, info.payload_types.get(i).and_then(Option::as_ref)) })
+                                    (id, if info.is_boxed(i) && !is_plain_binding(&a.pattern, binding) { boxed(self, a, info.payload_types.get(i).and_then(Option::as_ref)) } else { sub(self, a, info.payload_types.get(i).and_then(Option::as_ref)) })
                                 })
                                 .collect();
                             self.rb.pat_struct(path, fields, sp)
                         } else {
                             let ps: ThinVec<_> = args.iter().enumerate().map(|(i, a)| {
                                 let t = info.payload_types.get(i).and_then(Option::as_ref);
-                                if info.indirect && !is_plain_binding(&a.pattern, binding) { *boxed(self, a, t) } else { *sub(self, a, t) }
+                                if info.is_boxed(i) && !is_plain_binding(&a.pattern, binding) { *boxed(self, a, t) } else { *sub(self, a, t) }
                             })
                             .collect();
                             self.rb.pat_tuple_struct(path, ps, sp)

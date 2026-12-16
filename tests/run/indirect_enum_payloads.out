@@ -1,0 +1,7 @@
+10 ["t", "a&b", "a&b", "c"] node:t node
+t! 3
+true 4
+left leaf a 1
+left leaf d 7
+tagged x true
+node(main.Tree.leaf(name: "a", weight: 1), main.Tree.leaf(name: "b", weight: 2))

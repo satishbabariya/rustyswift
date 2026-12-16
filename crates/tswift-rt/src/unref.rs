@@ -44,6 +44,39 @@ impl<T> UnrefKeep<T> for Unref<T> {
     }
 }
 
+/// The owned value of a binding that a borrowed match made a reference (a match whose patterns
+/// look inside an `Rc` payload): `Owned::new(x).ts_owned()` is a copy of `*x` for `x: &T`, and `x`
+/// itself otherwise. Picked like [`Unref`]: [`OwnedRef`] by value first, then [`OwnedKeep`].
+pub struct Owned<T>(Cell<Option<T>>);
+
+impl<T> Owned<T> {
+    pub fn new(v: T) -> Self {
+        Owned(Cell::new(Some(v)))
+    }
+}
+
+/// `&T` → a copy of the `T`.
+pub trait OwnedRef<T> {
+    fn ts_owned(self) -> T;
+}
+impl<T: Clone> OwnedRef<T> for Owned<&T> {
+    #[inline]
+    fn ts_owned(self) -> T {
+        self.0.into_inner().expect("owned value").clone()
+    }
+}
+
+/// Anything else: unchanged.
+pub trait OwnedKeep<T> {
+    fn ts_owned(&self) -> T;
+}
+impl<T> OwnedKeep<T> for Owned<T> {
+    #[inline]
+    fn ts_owned(&self) -> T {
+        self.0.take().expect("owned value")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
