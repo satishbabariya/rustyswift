@@ -104,7 +104,7 @@ pub mod unicode;
 pub mod unref;
 pub mod unbox;
 
-pub use character::Character;
+pub use character::{Character, UnicodeScalarInit, ts_unicode_scalar};
 pub use class::{
     AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
     alloc, alloc_sendable, swift_type_name, ts_downcast, ts_identical, ts_strong,
@@ -113,8 +113,8 @@ pub use errors::{Catch, CatchDyn, CatchSame, ts_try_top, ts_uncatch, ts_unhandle
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters};
 pub use describe::{
-    CharacterSequence, Describe, DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit,
-    SwiftDescription, TypeName,
+    CharacterSequence, DebugDescribe, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
+    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName,
 };
 pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
 pub use numeric::{
@@ -132,14 +132,15 @@ pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet,
 /// [`Describe`] print hook, and the Swift free functions.
 pub mod prelude {
     pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
-    pub use crate::character::{Character, SwiftCharacter as _};
+    pub use crate::character::{Character, SwiftCharacter as _, SwiftUnicodeScalar as _};
     pub use crate::compare::{CmpTextEq as _, CmpTextOrd as _, CmpValueEq as _, CmpValueOrd as _};
     pub use crate::concat::{
         PlusAdd as _, PlusAssignAdd as _, PlusAssignConcat as _, PlusConcat as _, SwiftConcat as _,
         SwiftConcatAssign as _,
     };
     pub use crate::describe::{
-        Describe, DescribeDebug, DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
+        DebugDescribeDebug as _, DebugDescribeDisplay as _, DebugDescribeSwift as _, Describe, DescribeDebug,
+        DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
         StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
     };
     pub use crate::errors::{CatchDyn as _, CatchSame as _};
@@ -163,7 +164,9 @@ pub mod prelude {
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftSequence as _,
     };
     pub use crate::set::{SwiftSet as _, SwiftSetSequence as _};
-    pub use crate::string::{ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringMut as _};
+    pub use crate::string::{
+        ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringIndex as _, SwiftStringMut as _,
+    };
     pub use crate::subscript::{
         Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,
     };

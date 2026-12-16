@@ -860,3 +860,31 @@ matched structurally against the conforming type's member of the same name, and 
 the associated type's position is emitted as `type Item = T;`. An associated type gets an implicit
 `Clone` bound, like a generic parameter (Swift types are `Copyable`), so `items.first` and other
 copying runtime methods apply to `[Item]`.
+
+## String indices, Unicode scalars, `debugPrint`, printing ranges and `Result` (issues #30, #74)
+
+**`String.Index` is an `Int` character offset**, the value `firstIndex(of:)` already returned. The
+annotation `String.Index` (and `Substring.Index`) lowers to `i64`. The runtime
+(`SwiftStringIndex` on `str`) gives `startIndex` (0), `endIndex` (the character count),
+`index(after:)`, `index(before:)`, `index(_:offsetBy:)`, `index(_:offsetBy:limitedBy:)` and
+`distance(from:to:)`, trapping like Swift on an index outside the string. `SubscriptGet` on `str`
+reads `s[i]` (a `Character`) and `s[range]` for every range kind (a `String`: there is no
+`Substring`). `insert(_:at:)`, `insert(contentsOf:at:)`, `remove(at:)`, `removeFirst(_:)` and
+`removeLast(_:)` mutate a `String`. Each operation walks the grapheme clusters from the start,
+O(n); an opaque byte-offset index would be O(1) but would not print or compare like Swift's either,
+and the offset keeps `Int`-returning helpers working. The cost: an `Int` is accepted where Swift
+requires a `String.Index`.
+
+**`UnicodeScalar`** (`Unicode.Scalar`) is Rust's `char`, the type `unicodeScalars` already
+produced. `UnicodeScalar(v)` lowers to `::tswift_rt::ts_unicode_scalar(v)`, whose trait picks the
+result type from the argument: `UInt8` gives `char`, a wider integer `Option<char>` (Swift's
+failable initializer). `value` is the `SwiftUnicodeScalar` extension method.
+
+**`debugPrint`** is `print` with a second autoref-specialized hook, `DebugDescribe`:
+`SwiftDescription::debugDescription`, then `Display`, then `Debug`.
+
+**Ranges and `Result`** implement `SwiftDescription`: `Range`/`ClosedRange` print `0..<3`/`1...3`
+(`Range(0..<3)` as `debugDescription`), the partial ranges print through `Mirror` as Swift's
+structs (`PartialRangeFrom<Int>(lowerBound: 2)`), and `Result` through `Mirror` as an enum
+(`success(3)`, `Swift.Result<Swift.Int, main.E>.success(3)` qualified). A `Result` whose error is
+`Box<dyn Error>` (untyped `throws`) has no `SwiftDescription` and falls back to `Debug`.

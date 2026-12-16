@@ -173,8 +173,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes; operators, subscripts and observers declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
-| printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
 | nested type declarations | planned | |
 | `lazy` properties | not decided | |
 | same-type constraints `where T == U` | planned | |
@@ -190,5 +188,5 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | procedural-macro derives (serde) | planned | [#9](https://github.com/satishbabariya/rustyswift/issues/9) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
-| `Int.random(in:)`, `debugPrint`, `String(format:)` | planned | |
+| `Int.random(in:)`, `String(format:)` | planned | |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |

@@ -434,3 +434,52 @@ impl SwiftCharacter for Character {
         self.as_str().to_lowercase()
     }
 }
+
+/// Swift `Unicode.Scalar` is a Rust `char`; these are its members that
+/// [`SwiftCharacter`] does not already give.
+pub trait SwiftUnicodeScalar {
+    /// Swift `value`: the scalar's code point.
+    fn value(&self) -> u32;
+}
+impl SwiftUnicodeScalar for char {
+    fn value(&self) -> u32 {
+        *self as u32
+    }
+}
+
+/// The argument of Swift `Unicode.Scalar(_:)`: a `UInt8` always is a scalar,
+/// a wider integer may not be (the initializer is failable).
+pub trait UnicodeScalarInit {
+    /// `char` or `Option<char>`.
+    type Out;
+    /// The scalar for this value.
+    fn ts_unicode_scalar(self) -> Self::Out;
+}
+impl UnicodeScalarInit for u8 {
+    type Out = char;
+    fn ts_unicode_scalar(self) -> char {
+        char::from(self)
+    }
+}
+impl UnicodeScalarInit for char {
+    type Out = char;
+    fn ts_unicode_scalar(self) -> char {
+        self
+    }
+}
+macro_rules! scalar_init_failable {
+    ($($t:ty),*) => {$(
+        impl UnicodeScalarInit for $t {
+            type Out = Option<char>;
+            fn ts_unicode_scalar(self) -> Option<char> {
+                u32::try_from(self).ok().and_then(char::from_u32)
+            }
+        }
+    )*};
+}
+scalar_init_failable!(u16, u32, u64, i64);
+
+/// Swift `Unicode.Scalar(v)`.
+pub fn ts_unicode_scalar<T: UnicodeScalarInit>(v: T) -> T::Out {
+    v.ts_unicode_scalar()
+}

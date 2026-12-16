@@ -205,22 +205,30 @@ h o héo ["H", "É", "L", "L", "O"]
 
 ## Indices
 
-Swift's `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) is not available
-([issue #30](https://github.com/satishbabariya/rustyswift/issues/30)). Integer offsets work where
-the runtime provides them: `prefix(n)`, `dropFirst(n)`, and `firstIndex(of:)`, which returns an
-`Int` (a count of characters) instead of a `String.Index`. A string cannot be subscripted with an
-`Int`, as in Swift; use `Array(s)` when you need random access to characters.
+Swift's `String.Index` API works: `startIndex`, `endIndex`, `index(after:)`, `index(before:)`,
+`index(_:offsetBy:)` (and `limitedBy:`), `distance(from:to:)`, `firstIndex(of:)`,
+`lastIndex(of:)`, `s[i]` for a `Character`, `s[a..<b]`, `s[..<i]`, `s[i...]` for a substring,
+`insert(_:at:)`, `insert(contentsOf:at:)` and `remove(at:)`.
 
 ```swift
-let s = "hello"
-let i = s.firstIndex(of: "l")!
-let chars = Array(s)
-print(i, s.prefix(i), s.dropFirst(i), chars[1])
+let s = "Hello, Swift"
+let comma = s.firstIndex(of: ",")!
+let start: String.Index = s.index(comma, offsetBy: 2)
+print(s[..<comma], s[start...], s[s.index(after: s.startIndex)])
+var t = copy s
+t.insert("!", at: t.endIndex)
+print(t, t.distance(from: t.startIndex, to: t.endIndex))
 ```
 
 ```output
-2 he llo e
+Hello Swift e
+Hello, Swift! 13
 ```
+
+A `String.Index` is an `Int` counting characters from the start, so it prints and compares as a
+number, and an index of one string can be used with another. Each use walks the string from the
+start (O(n)); use `Array(s)` when you need many random accesses. A substring is a new `String`
+(there is no separate `Substring` type).
 
 ## Views
 
@@ -234,6 +242,20 @@ print("ab".utf8, "é".unicodeScalars.count, "e\u{301}".decomposedStringWithCanon
 
 ```output
 [97, 98] 1 1
+```
+
+A `UnicodeScalar` (`Unicode.Scalar`) is a Rust `char`. `UnicodeScalar(b)` with a `UInt8` always
+succeeds; with a wider integer it returns an optional (`nil` for a surrogate or a value past
+`0x10FFFF`). `value` is the code point, and `Character(scalar)` makes a character.
+
+```swift
+let c: Character = "a"
+let next = Character(UnicodeScalar(c.asciiValue! + 1))
+print(next, UnicodeScalar(UInt32(0x1F600))!, "é".unicodeScalars[0].value)
+```
+
+```output
+b 😀 233
 ```
 
 ## Rust's methods

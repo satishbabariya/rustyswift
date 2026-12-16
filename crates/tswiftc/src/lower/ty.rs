@@ -34,6 +34,8 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Bool" => &["bool"],
         "String" => &["{{root}}", "std", "string", "String"],
         "Character" => &["{{root}}", "tswift_rt", "Character"],
+        // Swift `Unicode.Scalar`
+        "UnicodeScalar" => &["char"],
         "Array" => &["{{root}}", "std", "vec", "Vec"],
         "Dictionary" => &["{{root}}", "std", "collections", "HashMap"],
         "Set" => &["{{root}}", "std", "collections", "HashSet"],
@@ -170,6 +172,23 @@ impl<'a> Lcx<'a> {
             && self.ix.owners_for(&owner).iter().any(|p| self.ix.protocols.get(p).is_some_and(|i| i.assoc_types.contains(&segs[0].name.name)))
         {
             return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
+        }
+        // nested standard types: `String.Index` is a character offset (`Int`), `Unicode.Scalar`
+        // is `UnicodeScalar` (`char`)
+        if let [a, b] = segs
+            && a.generic_args.is_empty()
+            && b.generic_args.is_empty()
+            && !self.ix.types.contains(&a.name.name)
+        {
+            let alias = match (a.name.name.as_str(), b.name.name.as_str()) {
+                ("String" | "Substring", "Index") => Some("Int"),
+                ("Unicode", "Scalar") => Some("UnicodeScalar"),
+                _ => None,
+            };
+            if let Some(n) = alias {
+                let seg = PathSegment { name: Ident { name: n.into(), span: b.name.span }, generic_args: vec![] };
+                return self.ty_path_segs(&[seg], sp);
+            }
         }
         let path = self.type_path(segs, sp);
         if segs.len() == 1 && segs[0].name.name == "Void" && segs[0].generic_args.is_empty() {

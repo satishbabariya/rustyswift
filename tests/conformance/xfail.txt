@@ -1,7 +1,3 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-008_characters                       #30                    String/Character API
-053_caesar_cipher                    #30                    String/Character API
-064_string_indices                   #30                    String/Character API (string slicing by index ranges)
-066_print_formatting                 #30                    String/Character API (debugPrint)

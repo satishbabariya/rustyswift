@@ -480,6 +480,16 @@ pub trait SwiftStringMut {
     fn popLast(&mut self) -> Option<Character>;
     /// Swift `removeAll()`.
     fn removeAll(&mut self);
+    /// Swift `removeFirst(_:)` (arity overload, renamed by the compiler).
+    fn ts_removeFirst_1(&mut self, k: i64);
+    /// Swift `removeLast(_:)` (arity overload, renamed by the compiler).
+    fn ts_removeLast_1(&mut self, k: i64);
+    /// Swift `insert(_:at:)`: inserts a `Character` at a `String.Index`.
+    fn insert___at<P: StrPiece>(&mut self, c: P, i: i64);
+    /// Swift `insert(contentsOf:at:)`.
+    fn insert__contentsOf_at<P: StrPiece>(&mut self, c: P, i: i64);
+    /// Swift `remove(at:)`: removes and returns the `Character` at a `String.Index`.
+    fn remove__at(&mut self, i: i64) -> Character;
 }
 
 impl SwiftStringMut for String {
@@ -515,6 +525,160 @@ impl SwiftStringMut for String {
     }
     fn removeAll(&mut self) {
         self.clear()
+    }
+    #[track_caller]
+    fn ts_removeFirst_1(&mut self, k: i64) {
+        let k = util::count(k, "remove");
+        if k > unicode::grapheme_count(self) {
+            panic!("Fatal error: Can't remove more items from a collection than it contains");
+        }
+        let end = skip_clusters(self, k);
+        self.drain(..end);
+    }
+    #[track_caller]
+    fn ts_removeLast_1(&mut self, k: i64) {
+        let k = util::count(k, "remove");
+        if k > unicode::grapheme_count(self) {
+            panic!("Fatal error: Can't remove more items from a collection than it contains");
+        }
+        let start = skip_clusters_back(self, k);
+        self.truncate(start);
+    }
+    #[track_caller]
+    fn insert___at<P: StrPiece>(&mut self, c: P, i: i64) {
+        let at = string_offset(self, i, true);
+        c.with_str(|c| self.insert_str(at, c))
+    }
+    #[track_caller]
+    fn insert__contentsOf_at<P: StrPiece>(&mut self, c: P, i: i64) {
+        self.insert___at(c, i)
+    }
+    #[track_caller]
+    fn remove__at(&mut self, i: i64) -> Character {
+        let start = string_offset(self, i, false);
+        let end = unicode::next_boundary(self, start);
+        let c = Character::from_cluster(&self[start..end]);
+        self.drain(start..end);
+        c
+    }
+}
+
+// ───────────────────────────── String.Index
+//
+// A Swift `String.Index` is lowered to the `Int` character offset (the same
+// value `firstIndex(of:)` returns), so indices compare, print and do arithmetic
+// like `Int`. Every use walks the grapheme clusters (O(n)).
+
+/// The byte offset of character offset `i` in `s`; `end_ok` admits `endIndex`.
+#[track_caller]
+fn string_offset(s: &str, i: i64, end_ok: bool) -> usize {
+    let n = unicode::grapheme_count(s);
+    match usize::try_from(i) {
+        Ok(u) if u < n || (end_ok && u == n) => skip_clusters(s, u),
+        _ => panic!("Fatal error: String index is out of bounds"),
+    }
+}
+
+/// Swift `String.Index` navigation, with indices as character offsets.
+pub trait SwiftStringIndex {
+    /// Swift `startIndex` (always 0).
+    fn startIndex(&self) -> i64;
+    /// Swift `endIndex` (the character count).
+    fn endIndex(&self) -> i64;
+    /// Swift `index(after:)`.
+    fn index__after(&self, i: i64) -> i64;
+    /// Swift `index(before:)`.
+    fn index__before(&self, i: i64) -> i64;
+    /// Swift `index(_:offsetBy:)`.
+    fn index___offsetBy(&self, i: i64, n: i64) -> i64;
+    /// Swift `index(_:offsetBy:limitedBy:)`: `nil` when the limit is passed.
+    fn index___offsetBy_limitedBy(&self, i: i64, n: i64, limit: i64) -> Option<i64>;
+    /// Swift `distance(from:to:)`.
+    fn distance__from_to(&self, a: i64, b: i64) -> i64;
+}
+impl SwiftStringIndex for str {
+    fn startIndex(&self) -> i64 {
+        0
+    }
+    fn endIndex(&self) -> i64 {
+        self.ts_count()
+    }
+    #[track_caller]
+    fn index__after(&self, i: i64) -> i64 {
+        if i < 0 || i >= self.ts_count() {
+            panic!("Fatal error: String index is out of bounds");
+        }
+        i + 1
+    }
+    #[track_caller]
+    fn index__before(&self, i: i64) -> i64 {
+        if i <= 0 || i > self.ts_count() {
+            panic!("Fatal error: String index is out of bounds");
+        }
+        i - 1
+    }
+    #[track_caller]
+    fn index___offsetBy(&self, i: i64, n: i64) -> i64 {
+        let j = i + n;
+        if i < 0 || j < 0 || j > self.ts_count() {
+            panic!("Fatal error: String index is out of bounds");
+        }
+        j
+    }
+    #[track_caller]
+    fn index___offsetBy_limitedBy(&self, i: i64, n: i64, limit: i64) -> Option<i64> {
+        let j = i + n;
+        if (n >= 0 && limit >= i && j > limit) || (n < 0 && limit <= i && j < limit) {
+            return None;
+        }
+        Some(self.index___offsetBy(i, n))
+    }
+    fn distance__from_to(&self, a: i64, b: i64) -> i64 {
+        b - a
+    }
+}
+
+macro_rules! string_range_get {
+    ($($R:ty),*) => {$(
+        /// `s[r]` with a range of `String.Index`es: the substring (a `String`).
+        impl crate::subscript::SubscriptGet<$R> for str {
+            type Value = String;
+            #[track_caller]
+            fn ts_get(&self, r: $R) -> String {
+                use crate::subscript::SliceRange;
+                let b = r.ts_bounds(unicode::grapheme_count(self));
+                let lo = skip_clusters(self, b.start);
+                let hi = lo + skip_clusters(&self[lo..], b.end - b.start);
+                self[lo..hi].to_string()
+            }
+        }
+    )*};
+}
+string_range_get!(
+    std::ops::Range<i64>,
+    std::ops::RangeInclusive<i64>,
+    std::ops::RangeFrom<i64>,
+    std::ops::RangeTo<i64>,
+    std::ops::RangeToInclusive<i64>,
+    std::ops::RangeFull
+);
+/// `s[i]` with a `String.Index`: the `Character` there.
+impl crate::subscript::SubscriptGet<i64> for str {
+    type Value = Character;
+    #[track_caller]
+    fn ts_get(&self, i: i64) -> Character {
+        let start = string_offset(self, i, false);
+        Character::from_cluster(&self[start..unicode::next_boundary(self, start)])
+    }
+}
+impl<I> crate::subscript::SubscriptGet<I> for String
+where
+    str: crate::subscript::SubscriptGet<I>,
+{
+    type Value = <str as crate::subscript::SubscriptGet<I>>::Value;
+    #[track_caller]
+    fn ts_get(&self, i: I) -> Self::Value {
+        self.as_str().ts_get(i)
     }
 }
 

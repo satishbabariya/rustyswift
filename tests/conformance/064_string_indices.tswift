@@ -10,7 +10,7 @@ print(s.dropLast(7))
 print(Array(s.utf8.prefix(3)))
 print(s.firstIndex(of: "z") == nil)
 print(s.distance(from: s.startIndex, to: s.lastIndex(of: "l")!))
-var t = s
+var t = copy s
 t.removeFirst()
 t.removeLast(2)
 print(t)

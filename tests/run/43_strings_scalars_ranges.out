@@ -1,0 +1,17 @@
+a 97 a
+😀
+true
+104
+233
+o Hell Hello
+12
+true
+t >> Hello, Swif
+Hello, Swif
+"a\tb" 1 [1, 2] Optional("x")
+"c"
+0..<3 1...5 [Range(0..<2)]
+PartialRangeFrom<Int>(lowerBound: 2)
+PartialRangeUpTo<Int>(upperBound: 4)
+success(3) failure(main.E.bad)
+[Swift.Result<Swift.Int, main.E>.success(3)]
