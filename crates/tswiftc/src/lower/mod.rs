@@ -11,6 +11,7 @@ mod attr;
 mod class;
 mod describe;
 mod dispatch;
+mod element_ref;
 mod expr;
 mod foundation;
 mod globals;
@@ -256,6 +257,12 @@ pub struct Lcx<'a> {
     /// set right before lowering a closure whose first parameter is `&mut` (`reduce(into:)`'s
     /// accumulator): its uses are lowered as `(*acc)`. Consumed by the next closure.
     pub closure_inout_first: bool,
+    /// the next closure's element parameter is lent (`&T`, uses lowered as `(*x)`): see
+    /// `element_ref.rs`. Consumed by the next closure.
+    pub closure_ref_param: Option<String>,
+    /// the last `foreign_args` lent an element closure's parameter: the call uses the runtime
+    /// method's borrowing form (`ts_filter_ref`). Read right after the arguments are lowered.
+    pub ref_closure_call: bool,
     /// operator body functions emitted so far, per owner (`V::ts_op_mul`): an overload of the
     /// same operator with other operand types gets a numbered name (#144)
     pub op_fn_names: HashMap<String, usize>,
@@ -354,6 +361,8 @@ impl<'a> Lcx<'a> {
             inherent_type_params: None,
             call_expected: None,
             closure_inout_first: false,
+            closure_ref_param: None,
+            ref_closure_call: false,
             op_fn_names: HashMap::new(),
             chain_labels: vec![],
             chain_tops: vec![],

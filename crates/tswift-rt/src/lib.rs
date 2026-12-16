@@ -94,6 +94,7 @@ pub mod compare;
 pub mod concat;
 pub mod describe;
 pub mod dictionary;
+pub mod element_ref;
 pub mod errors;
 pub mod foundation;
 pub mod functions;
@@ -158,6 +159,7 @@ pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet,
 /// anonymously, so the names do not pollute the user's namespace), the
 /// [`Describe`] print hook, and the Swift free functions.
 pub mod prelude {
+    pub use crate::element_ref::SwiftElementRef as _;
     pub use crate::task::CancellationError;
     pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
     pub use crate::character::{Character, SwiftCharacter as _, SwiftUnicodeScalar as _};

@@ -2423,7 +2423,9 @@ impl<'a> Lcx<'a> {
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
                 let ce = expected.filter(|t| self.numeric_of(t).is_some()).cloned();
                 let saved = std::mem::replace(&mut self.call_expected, ce);
+                self.ref_closure_call = false;
                 let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
+                let ref_call = std::mem::take(&mut self.ref_closure_call);
                 if info.is_none() {
                     self.label_mismatch(&name.name, args, &Callee::Method(recv.clone(), recv_ty), sp);
                 }
@@ -2457,6 +2459,11 @@ impl<'a> Lcx<'a> {
                         Some((_, _, r)) if recv != Recv::Unknown || !self.ix.methods.contains_key(&mname) => r.to_string(),
                         _ => rename_method(&mname).to_string(),
                     },
+                };
+                // an element closure that was lent its element: the borrowing form (`element_ref.rs`)
+                let mname = match super::element_ref::ref_method(&mname) {
+                    Some(r) if ref_call && info.is_none() => r.to_string(),
+                    _ => mname,
                 };
                 // a protocol-extension member another protocol's extension shadows: chosen by the
                 // receiver's static type (#198)
@@ -2962,6 +2969,7 @@ impl<'a> Lcx<'a> {
         // a function imported from a crate (`import serde_json.from_str`) most likely takes a
         // string literal as `&str`
         let imported = matches!(callee, Callee::Free) && self.ix.imported_items.contains(base) && !self.ix.funcs_by_base.contains_key(base);
+        let mut ref_call = false;
         for (i, a) in args.iter().enumerate() {
             if imported && let Some(text) = self.str_literal_text(&a.value) {
                 out.push(self.rb.str_lit(&text, self.sp(a.value.span)));
@@ -3034,7 +3042,19 @@ impl<'a> Lcx<'a> {
                 out.push(v);
                 continue;
             }
-            let wrapped = if matches!(callee, Callee::Method(..)) { self.fn_value_wrapper(&a.value, None) } else { None };
+            // an element closure that only reads its element is lent each element (`element_ref.rs`)
+            let lent = match callee {
+                Callee::Method(Recv::Builtin(_), Some(t)) => self.element_ref_closure(base, args, i, Some(t)),
+                _ => None,
+            };
+            let wrapped = if let Some(r) = &lent {
+                ref_call = true;
+                r.closure.clone()
+            } else if matches!(callee, Callee::Method(..)) {
+                self.fn_value_wrapper(&a.value, None)
+            } else {
+                None
+            };
             let value = wrapped.as_ref().unwrap_or(&a.value);
             self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(value.kind, ExprKind::Closure(_));
             // (also for elements of a crate value type: `path.map { $0 * $0 }` finds the type's
@@ -3064,7 +3084,9 @@ impl<'a> Lcx<'a> {
             };
             // the combining closure of a `reduce` over stored closures is passed as it is (#163)
             let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
+            self.closure_ref_param = lent.map(|r| r.param);
             let v = if fn_reduce { self.expr_unboxed(value, ctx.as_ref()) } else { self.expr_with(value, ctx.as_ref()) };
+            self.closure_ref_param = None;
             self.closure_param_hint = Vec::new();
             // `s.contains(x)` with `x: T` generic: the search only reads `x`, so lend it (#126)
             if matches!(callee, Callee::Method(..))
@@ -3084,6 +3106,7 @@ impl<'a> Lcx<'a> {
             self.closure_inout_first = false;
             self.closure_tuple_param = false;
         }
+        self.ref_closure_call = ref_call;
         out
     }
 
@@ -3811,6 +3834,12 @@ impl<'a> Lcx<'a> {
             }
         }
         let mut parent_deref = parent_deref;
+        // an element closure whose parameter is lent (`element_ref.rs`)
+        if let Some(n) = std::mem::take(&mut self.closure_ref_param)
+            && !n.is_empty()
+        {
+            parent_deref.insert(n);
+        }
         if inout_first {
             let first = match &c.params {
                 Some(ps) => ps.first().and_then(|p| p.name.as_ref()).map(|n| n.name.clone()),
