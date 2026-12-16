@@ -1,0 +1,336 @@
+//! Crate-wide declaration index: a pre-pass over the tswift AST that records what the
+//! lowering needs but cannot see locally (labels → mangled names, struct fields, enum
+//! cases, which functions throw, parameter conventions). It is a symbol table keyed by
+//! names visible in the syntax, not type inference.
+
+use std::collections::{HashMap, HashSet};
+
+use tswift_syntax::ast::*;
+
+/// `f(a:b:)` → `f__a_b`; unlabeled params contribute "" (`insert(_:at:)` → `insert___at`);
+/// all-unlabeled (or no params) keeps the base name.
+pub fn mangle(base: &str, labels: &[Option<String>]) -> String {
+    if labels.iter().all(|l| l.is_none()) {
+        return base.to_string();
+    }
+    let parts: Vec<&str> = labels.iter().map(|l| l.as_deref().unwrap_or("")).collect();
+    format!("{base}__{}", parts.join("_"))
+}
+
+pub fn param_labels(params: &[Param]) -> Vec<Option<String>> {
+    params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct FuncInfo {
+    pub base: String,
+    pub mangled: String,
+    pub labels: Vec<Option<String>>,
+    pub params: Vec<Param>,
+    pub is_static: bool,
+    pub throws: bool,
+    pub modes: Vec<ParamMode>,
+    pub param_types: Vec<Type>,
+    pub ret: Option<Type>,
+    /// labels of parameters that have default values, with their position
+    pub defaults: Vec<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StructInfo {
+    pub fields: Vec<(String, Option<Type>)>,
+    /// stored-property default values (`var x = 0`)
+    pub field_defaults: HashMap<String, Expr>,
+    /// mangled names of explicit `init`s
+    pub inits: Vec<String>,
+    pub generic_params: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CaseInfo {
+    pub enum_name: String,
+    /// `None` → no payload; `Some(labels)` per payload element
+    pub payload: Option<Vec<Option<String>>>,
+    pub indirect: bool,
+}
+
+impl CaseInfo {
+    pub fn is_struct_variant(&self) -> bool {
+        matches!(&self.payload, Some(ls) if !ls.is_empty() && ls.iter().all(|l| l.is_some()))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProtocolInfo {
+    /// mangled method names (requirements and default impls)
+    pub methods: HashSet<String>,
+    /// property requirements (`var x: T { get }`) → lowered as methods
+    pub properties: HashSet<String>,
+    pub assoc_types: HashSet<String>,
+}
+
+#[derive(Default, Debug)]
+pub struct Index {
+    /// free functions by mangled name
+    pub funcs: HashMap<String, FuncInfo>,
+    /// methods by mangled name (across all types)
+    pub methods: HashMap<String, Vec<FuncInfo>>,
+    /// free functions by base name
+    pub funcs_by_base: HashMap<String, Vec<FuncInfo>>,
+    /// methods (and inits, base "init") by base name, with owner type
+    pub methods_by_base: HashMap<String, Vec<(String, FuncInfo)>>,
+    pub structs: HashMap<String, StructInfo>,
+    /// enum name → case name → info
+    pub enums: HashMap<String, Vec<(String, CaseInfo)>>,
+    /// case name → enums declaring it
+    pub cases_by_name: HashMap<String, Vec<String>>,
+    pub protocols: HashMap<String, ProtocolInfo>,
+    /// every stored field name of every struct
+    pub stored_fields: HashSet<String>,
+    /// computed property names (structs, enums, extensions, protocols)
+    pub computed: HashSet<String>,
+    /// struct / enum / protocol / typealias names declared in the crate
+    pub types: HashSet<String>,
+    pub typealiases: HashSet<String>,
+    /// explicit initializers per type
+    pub inits: HashMap<String, Vec<FuncInfo>>,
+}
+
+impl Index {
+    pub fn build(file: &File) -> Index {
+        let mut ix = Index::default();
+        for item in &file.items {
+            ix.item(item, None);
+        }
+        ix
+    }
+
+    fn func_info(base: &str, f_params: &[Param], effects: &Effects, ret: Option<&Type>, is_static: bool) -> FuncInfo {
+        let labels = param_labels(f_params);
+        FuncInfo {
+            base: base.to_string(),
+            mangled: mangle(base, &labels),
+            labels,
+            params: f_params.to_vec(),
+            is_static,
+            throws: effects.throws.is_some(),
+            modes: f_params.iter().map(|p| p.mode).collect(),
+            param_types: f_params.iter().map(|p| p.ty.clone()).collect(),
+            ret: ret.cloned(),
+            defaults: f_params.iter().map(|p| p.default.is_some()).collect(),
+        }
+    }
+
+    fn item(&mut self, item: &Item, owner: Option<&str>) {
+        match &item.kind {
+            ItemKind::Func(f) => {
+                let info = Self::func_info(&f.name.name, &f.params, &f.effects, f.ret.as_ref(), item.mods.is_static);
+                let name = info.mangled.clone();
+                match owner {
+                    None => {
+                        self.funcs_by_base.entry(info.base.clone()).or_default().push(info.clone());
+                        self.funcs.insert(name, info);
+                    }
+                    Some(o) => {
+                        self.methods_by_base.entry(info.base.clone()).or_default().push((o.to_string(), info.clone()));
+                        self.methods.entry(name).or_default().push(info);
+                    }
+                }
+            }
+            ItemKind::Init(init) => {
+                let info = Self::func_info("init", &init.params, &init.effects, None, true);
+                let name = info.mangled.clone();
+                if let Some(owner) = owner {
+                    if let Some(s) = self.structs.get_mut(owner) {
+                        s.inits.push(name.clone());
+                    }
+                    self.inits.entry(owner.to_string()).or_default().push(info.clone());
+                    self.methods_by_base.entry("init".into()).or_default().push((owner.to_string(), info.clone()));
+                }
+                self.methods.entry(name).or_default().push(info);
+            }
+            ItemKind::Var(v) => {
+                if owner.is_some() {
+                    if v.getter.is_some() || (v.init.is_none() && v.ty.is_some() && self.protocols.contains_key(owner.unwrap_or(""))) {
+                        if let PatternKind::Ident(id) = &v.pattern.kind {
+                            self.computed.insert(id.name.clone());
+                        }
+                    }
+                }
+            }
+            ItemKind::Struct(s) => {
+                let name = s.name.name.clone();
+                self.types.insert(name.clone());
+                let mut info = StructInfo {
+                    generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
+                    ..Default::default()
+                };
+                for m in &s.members {
+                    if let ItemKind::Var(v) = &m.kind {
+                        if v.getter.is_none() && !m.mods.is_static {
+                            let names = stored_names(&v.pattern, v.ty.as_ref());
+                            if let (Some(init), [(n, _)]) = (&v.init, names.as_slice()) {
+                                info.field_defaults.insert(n.clone(), init.clone());
+                            }
+                            for (n, ty) in names {
+                                self.stored_fields.insert(n.clone());
+                                info.fields.push((n, ty));
+                            }
+                        }
+                    }
+                }
+                self.structs.insert(name.clone(), info);
+                for m in &s.members {
+                    self.item(m, Some(&name));
+                }
+            }
+            ItemKind::Enum(e) => {
+                let name = e.name.name.clone();
+                self.types.insert(name.clone());
+                let mut cases = vec![];
+                for c in &e.cases {
+                    let info = CaseInfo {
+                        enum_name: name.clone(),
+                        payload: c.payload.as_ref().map(|ps| ps.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect()),
+                        indirect: c.indirect || item.mods.is_indirect,
+                    };
+                    self.cases_by_name.entry(c.name.name.clone()).or_default().push(name.clone());
+                    cases.push((c.name.name.clone(), info));
+                }
+                self.enums.insert(name.clone(), cases);
+                for m in &e.members {
+                    self.item(m, Some(&name));
+                }
+            }
+            ItemKind::Protocol(p) => {
+                let name = p.name.name.clone();
+                self.types.insert(name.clone());
+                let mut info = ProtocolInfo::default();
+                for m in &p.members {
+                    match &m.kind {
+                        ItemKind::Func(f) => {
+                            info.methods.insert(mangle(&f.name.name, &param_labels(&f.params)));
+                        }
+                        ItemKind::Init(i) => {
+                            info.methods.insert(mangle("init", &param_labels(&i.params)));
+                        }
+                        ItemKind::Var(v) => {
+                            if let PatternKind::Ident(id) = &v.pattern.kind {
+                                info.properties.insert(id.name.clone());
+                                self.computed.insert(id.name.clone());
+                            }
+                        }
+                        ItemKind::AssociatedType(a) => {
+                            info.assoc_types.insert(a.name.name.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                self.protocols.insert(name.clone(), info);
+                for m in &p.members {
+                    self.item(m, Some(&name));
+                }
+            }
+            ItemKind::Extension(x) => {
+                let owner_name = type_head_name(&x.ty).unwrap_or_default();
+                for m in &x.members {
+                    self.item(m, Some(&owner_name));
+                }
+                // protocol extensions add default methods to the protocol's method set
+                if let Some(p) = self.protocols.get_mut(&owner_name) {
+                    for m in &x.members {
+                        if let ItemKind::Func(f) = &m.kind {
+                            p.methods.insert(mangle(&f.name.name, &param_labels(&f.params)));
+                        }
+                        if let ItemKind::Var(v) = &m.kind {
+                            if let PatternKind::Ident(id) = &v.pattern.kind {
+                                p.properties.insert(id.name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            ItemKind::TypeAlias(t) => {
+                self.types.insert(t.name.name.clone());
+                self.typealiases.insert(t.name.name.clone());
+            }
+            ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) => {}
+        }
+    }
+
+    /// Is a call with this mangled name (free function or method) known to throw?
+    pub fn throws(&self, mangled: &str, is_method: bool) -> bool {
+        if is_method {
+            self.methods.get(mangled).is_some_and(|v| v.iter().any(|f| f.throws))
+        } else {
+            self.funcs.get(mangled).is_some_and(|f| f.throws)
+        }
+    }
+
+    /// Parameter modes for a call, when unambiguous.
+    pub fn modes(&self, mangled: &str, is_method: bool) -> Option<Vec<ParamMode>> {
+        if is_method {
+            let infos = self.methods.get(mangled)?;
+            let first = infos.first()?;
+            infos.iter().all(|f| f.modes == first.modes).then(|| first.modes.clone())
+        } else {
+            self.funcs.get(mangled).map(|f| f.modes.clone())
+        }
+    }
+
+    /// Resolve a `.case` name to its enum, if unique across the crate.
+    pub fn resolve_case(&self, case: &str) -> Option<(&str, &CaseInfo)> {
+        let owners = self.cases_by_name.get(case)?;
+        if owners.len() != 1 {
+            return None;
+        }
+        self.case_in(&owners[0], case)
+    }
+
+    pub fn case_in(&self, enum_name: &str, case: &str) -> Option<(&str, &CaseInfo)> {
+        let (name, cases) = self.enums.get_key_value(enum_name)?;
+        cases.iter().find(|(n, _)| n == case).map(|(_, c)| (name.as_str(), c))
+    }
+
+    /// Candidates for a call by base name. Methods are filtered to non-static/static as asked.
+    pub fn candidates(&self, base: &str, method: bool) -> Vec<&FuncInfo> {
+        if method {
+            self.methods_by_base.get(base).map(|v| v.iter().map(|(_, f)| f).collect()).unwrap_or_default()
+        } else {
+            self.funcs_by_base.get(base).map(|v| v.iter().collect()).unwrap_or_default()
+        }
+    }
+
+    pub fn is_stored_field(&self, name: &str) -> bool {
+        self.stored_fields.contains(name)
+    }
+}
+
+/// Names (and declared types) bound by a stored-property pattern.
+pub fn stored_names(p: &Pattern, ty: Option<&Type>) -> Vec<(String, Option<Type>)> {
+    match &p.kind {
+        PatternKind::Ident(id) => vec![(id.name.clone(), ty.cloned())],
+        PatternKind::Typed(inner, t) => stored_names(inner, Some(t)),
+        PatternKind::Binding { inner, .. } => stored_names(inner, ty),
+        PatternKind::Tuple(ps) => {
+            let tys: Vec<Option<Type>> = match ty.map(|t| &t.kind) {
+                Some(TypeKind::Tuple(ts)) if ts.len() == ps.len() => ts.iter().cloned().map(Some).collect(),
+                _ => vec![None; ps.len()],
+            };
+            ps.iter().zip(tys).flat_map(|(p, t)| stored_names(p, t.as_ref())).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// `Foo<Int>` / `Foo` → "Foo"; `[Int]` → "Array"; `Int?` → "Optional"
+pub fn type_head_name(t: &Type) -> Option<String> {
+    match &t.kind {
+        TypeKind::Path(segs) => segs.last().map(|s| s.name.name.clone()),
+        TypeKind::Array(_) => Some("Array".into()),
+        TypeKind::Dictionary(..) => Some("Dictionary".into()),
+        TypeKind::Optional(_) => Some("Optional".into()),
+        TypeKind::SelfType => Some("Self".into()),
+        _ => None,
+    }
+}

@@ -1,0 +1,262 @@
+//! Types and bounds: tswift `Type` → `rustc_ast::Ty` / `GenericBound`.
+
+use rustc_ast as r;
+use thin_vec::ThinVec;
+use tswift_syntax::ast::*;
+
+use super::Lcx;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TyPos {
+    /// function parameter: function types become `impl Fn`
+    Param,
+    /// return type: `some P` becomes `impl P`
+    Return,
+    /// anywhere else
+    Other,
+}
+
+/// Swift builtin type name → Rust path segments.
+pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "Int" => &["i64"],
+        "Int8" => &["i8"],
+        "Int16" => &["i16"],
+        "Int32" => &["i32"],
+        "Int64" => &["i64"],
+        "UInt" => &["u64"],
+        "UInt8" => &["u8"],
+        "UInt16" => &["u16"],
+        "UInt32" => &["u32"],
+        "UInt64" => &["u64"],
+        "Double" | "Float64" => &["f64"],
+        "Float" | "Float32" => &["f32"],
+        "Bool" => &["bool"],
+        "String" => &["{{root}}", "std", "string", "String"],
+        "Character" => &["char"],
+        "Array" => &["{{root}}", "std", "vec", "Vec"],
+        "Dictionary" => &["{{root}}", "std", "collections", "HashMap"],
+        "Set" => &["{{root}}", "std", "collections", "HashSet"],
+        "Optional" => &["{{root}}", "std", "option", "Option"],
+        "Result" => &["{{root}}", "std", "result", "Result"],
+        _ => return None,
+    })
+}
+
+pub fn is_primitive_numeric(name: &str) -> bool {
+    matches!(
+        name,
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Double"
+            | "Float" | "Float32" | "Float64"
+    )
+}
+
+/// Swift standard protocol → Rust trait path(s) when used as a bound.
+pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]> {
+    Some(match name {
+        "Equatable" => &[&["{{root}}", "std", "cmp", "PartialEq"]],
+        "Hashable" => &[&["{{root}}", "std", "hash", "Hash"], &["{{root}}", "std", "cmp", "Eq"]],
+        "Comparable" => &[&["{{root}}", "std", "cmp", "PartialOrd"]],
+        "CustomStringConvertible" => &[&["{{root}}", "std", "fmt", "Display"]],
+        "CustomDebugStringConvertible" => &[&["{{root}}", "std", "fmt", "Debug"]],
+        "Error" => &[&["{{root}}", "std", "error", "Error"]],
+        "Copyable" => &[&["{{root}}", "std", "marker", "Copy"]],
+        "Sendable" => &[&["{{root}}", "std", "marker", "Send"]],
+        _ => return None,
+    })
+}
+
+impl<'a> Lcx<'a> {
+    pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
+        let sp = self.sp(t.span);
+        match &t.kind {
+            TypeKind::Path(segs) => self.ty_path_segs(segs, sp),
+            TypeKind::SelfType => self.rb.ty_name("Self", sp),
+            TypeKind::Array(e) => {
+                let e = self.ty(e, TyPos::Other);
+                self.rb.ty_global_generic(&["std", "vec", "Vec"], thin_vec::thin_vec![e], sp)
+            }
+            TypeKind::Dictionary(k, v) => {
+                let k = self.ty(k, TyPos::Other);
+                let v = self.ty(v, TyPos::Other);
+                self.rb.ty_global_generic(&["std", "collections", "HashMap"], thin_vec::thin_vec![k, v], sp)
+            }
+            TypeKind::Optional(inner) => {
+                let i = self.ty(inner, pos);
+                self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec::thin_vec![i], sp)
+            }
+            TypeKind::Tuple(ts) => {
+                let ts: ThinVec<_> = ts.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+                self.rb.ty_tuple(ts, sp)
+            }
+            TypeKind::Function { params, effects, ret } => {
+                let inputs: ThinVec<_> = params.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+                let ret_ty = self.ty(ret, TyPos::Other);
+                let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, effects, sp) } else { ret_ty };
+                let path = self.rb.fn_trait_path("Fn", inputs, Some(ret_ty), sp);
+                let bound = self.rb.trait_bound(path, false);
+                if pos == TyPos::Param {
+                    self.rb.ty_impl(thin_vec::thin_vec![bound], sp)
+                } else {
+                    let dynt = self.rb.ty_dyn(thin_vec::thin_vec![bound], sp);
+                    self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
+                }
+            }
+            TypeKind::Some(ps) => {
+                let bounds = self.bounds(ps);
+                if pos == TyPos::Other {
+                    self.err(t.span, "`some` types are only supported in parameter and return position");
+                }
+                self.rb.ty_impl(bounds, sp)
+            }
+            TypeKind::Any(ps) => {
+                let bounds = self.bounds(ps);
+                let dynt = self.rb.ty_dyn(bounds, sp);
+                self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
+            }
+            TypeKind::Composition(ps) => {
+                self.err(t.span, "protocol composition is only allowed as a constraint, or after `some`/`any`");
+                let bounds = self.bounds(ps);
+                self.rb.ty_impl(bounds, sp)
+            }
+            TypeKind::Suppressed(_) => {
+                self.err(t.span, "`~` constraints are only allowed in inheritance and generic constraints");
+                self.rb.ty_infer(sp)
+            }
+            TypeKind::Infer => self.rb.ty_infer(sp),
+        }
+    }
+
+    /// `Result<T, E>` for a throwing signature.
+    pub fn result_ty(&mut self, ok: Box<r::Ty>, effects: &Effects, sp: rustc_span::Span) -> Box<r::Ty> {
+        let err = match &effects.throws {
+            Some(Some(e)) => self.ty(e, TyPos::Other),
+            _ => self.any_error_ty(sp),
+        };
+        self.rb.ty_global_generic(&["std", "result", "Result"], thin_vec::thin_vec![ok, err], sp)
+    }
+
+    /// `Box<dyn std::error::Error>`
+    pub fn any_error_ty(&mut self, sp: rustc_span::Span) -> Box<r::Ty> {
+        let p = self.rb.global_path(&["std", "error", "Error"], sp);
+        let b = self.rb.trait_bound(p, false);
+        let dynt = self.rb.ty_dyn(thin_vec::thin_vec![b], sp);
+        self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
+    }
+
+    fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
+        let path = self.type_path(segs, sp);
+        if segs.len() == 1 && segs[0].name.name == "Void" && segs[0].generic_args.is_empty() {
+            return self.rb.ty_tuple(ThinVec::new(), sp);
+        }
+        if segs.len() == 1 && segs[0].name.name == "Never" {
+            return self.rb.ty_never(sp);
+        }
+        self.rb.ty_path(path)
+    }
+
+    /// A type path; the first segment may be a Swift builtin.
+    pub fn type_path(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> r::Path {
+        let mut out: ThinVec<r::PathSegment> = ThinVec::new();
+        for (i, seg) in segs.iter().enumerate() {
+            let ssp = self.sp(seg.name.span);
+            let args: ThinVec<_> = seg.generic_args.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+            let builtin = if i == 0 { builtin_type(&seg.name.name) } else { None };
+            match builtin {
+                Some(b) => {
+                    for (j, s) in b.iter().enumerate() {
+                        if *s == "{{root}}" {
+                            out.push(r::PathSegment::path_root(ssp));
+                        } else if j == b.len() - 1 {
+                            out.push(self.rb.segment(s, ssp, Some(args.clone())));
+                        } else {
+                            out.push(self.rb.segment(s, ssp, None));
+                        }
+                    }
+                }
+                None => out.push(self.rb.segment(&seg.name.name, ssp, Some(args))),
+            }
+        }
+        self.rb.path_from_segments(out, sp)
+    }
+
+    /// Bounds from a list of protocol types (`P & Q`, `~Copyable` dropped).
+    pub fn bounds(&mut self, ps: &[Type]) -> r::GenericBounds {
+        let mut out = ThinVec::new();
+        for p in ps {
+            self.bound_into(p, &mut out);
+        }
+        out
+    }
+
+    fn bound_into(&mut self, p: &Type, out: &mut r::GenericBounds) {
+        let sp = self.sp(p.span);
+        match &p.kind {
+            TypeKind::Composition(ps) => ps.iter().for_each(|p| self.bound_into(p, out)),
+            TypeKind::Suppressed(inner) => {
+                // `~Copyable`: Rust types are not Copy by default; nothing to emit.
+                let _ = inner;
+            }
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let name = &segs[0].name.name;
+                if let Some(paths) = builtin_protocol(name) {
+                    for segs in paths.iter() {
+                        let s: Vec<&str> = segs[1..].to_vec();
+                        let path = self.rb.global_path(&s, sp);
+                        out.push(self.rb.trait_bound(path, false));
+                    }
+                } else if name == "AnyObject" || name == "Any" || name == "Codable" {
+                    self.err(p.span, format!("`{name}` has no tswift equivalent"));
+                } else {
+                    let path = self.type_path(segs, sp);
+                    out.push(self.rb.trait_bound(path, false));
+                }
+            }
+            TypeKind::Path(segs) => {
+                let path = self.type_path(segs, sp);
+                out.push(self.rb.trait_bound(path, false));
+            }
+            TypeKind::Function { params, effects, ret } => {
+                let inputs: ThinVec<_> = params.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+                let ret_ty = self.ty(ret, TyPos::Other);
+                let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, effects, sp) } else { ret_ty };
+                let path = self.rb.fn_trait_path("Fn", inputs, Some(ret_ty), sp);
+                out.push(self.rb.trait_bound(path, false));
+            }
+            _ => self.err(p.span, "expected a protocol name in this constraint"),
+        }
+    }
+
+    pub fn generics(&mut self, g: &Generics, extra_preds: Vec<&Requirement>) -> r::Generics {
+        let sp = self.sp(g.span);
+        let params: ThinVec<_> = g
+            .params
+            .iter()
+            .map(|p| {
+                let b = self.bounds(&p.bounds);
+                let id = self.ident(&p.name);
+                self.rb.generic_param(id, b)
+            })
+            .collect();
+        let mut preds = ThinVec::new();
+        for req in g.where_clause.iter().chain(extra_preds) {
+            self.requirement(req, &mut preds);
+        }
+        self.rb.generics(params, preds, sp)
+    }
+
+    pub fn requirement(&mut self, req: &Requirement, preds: &mut ThinVec<r::WherePredicate>) {
+        match req {
+            Requirement::Conforms(t, ps) => {
+                let sp = self.sp(t.span);
+                let ty = self.ty(t, TyPos::Other);
+                let b = self.bounds(ps);
+                preds.push(self.rb.where_bound(ty, b, sp));
+            }
+            Requirement::SameType(a, _) => {
+                // `T.Item == X` needs the owning protocol (`T: P<Item = X>`); not inferred in v0.
+                self.err(a.span, "same-type requirements (`==`) are not supported yet; constrain the protocol directly");
+            }
+        }
+    }
+}

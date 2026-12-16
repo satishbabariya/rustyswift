@@ -1,0 +1,1040 @@
+//! Items: functions, structs, enums, protocols, extensions, conformances.
+
+use std::collections::{HashMap, HashSet};
+
+use rustc_ast as r;
+use thin_vec::{ThinVec, thin_vec};
+use tswift_syntax::ast::*;
+
+use super::ty::{TyPos, builtin_protocol, builtin_type};
+use super::{FnCtx, InitCtx, Lcx};
+use crate::index::{mangle, param_labels, type_head_name};
+
+/// What kind of callable is being lowered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FnKind {
+    Free,
+    /// method in an impl (`self_kind` from modifiers)
+    Method,
+    /// requirement or default method inside a trait
+    TraitItem,
+}
+
+pub fn is_void(t: Option<&Type>) -> bool {
+    match t.map(|t| &t.kind) {
+        None => true,
+        Some(TypeKind::Tuple(ts)) => ts.is_empty(),
+        Some(TypeKind::Path(segs)) => segs.len() == 1 && segs[0].name.name == "Void",
+        _ => false,
+    }
+}
+
+/// Built-in protocols that map to derives/impls instead of crate traits.
+const KNOWN_PROTOCOLS: &[&str] = &[
+    "Equatable",
+    "Hashable",
+    "Comparable",
+    "Copyable",
+    "CustomStringConvertible",
+    "CustomDebugStringConvertible",
+    "Error",
+    "CaseIterable",
+    "Sendable",
+    "Codable",
+    "Encodable",
+    "Decodable",
+    "Identifiable",
+];
+
+const RAW_TYPES: &[&str] = &["Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "String", "Character", "Double", "Float"];
+
+impl<'a> Lcx<'a> {
+    pub fn lower_items(&mut self, items: Vec<&Item>) -> ThinVec<Box<r::Item>> {
+        // group extensions by the type they extend
+        let mut ext_by_type: HashMap<String, Vec<&Item>> = HashMap::new();
+        for it in &items {
+            if let ItemKind::Extension(x) = &it.kind
+                && let Some(n) = type_head_name(&x.ty)
+                && matches!(x.ty.kind, TypeKind::Path(_))
+                && (self.ix.structs.contains_key(&n) || self.ix.enums.contains_key(&n) || self.ix.protocols.contains_key(&n))
+            {
+                ext_by_type.entry(n).or_default().push(it);
+            }
+        }
+        let mut out = ThinVec::new();
+        for it in items {
+            match &it.kind {
+                ItemKind::Import(_) => {}
+                ItemKind::Func(f) => {
+                    if let Some(i) = self.free_fn(it, f) {
+                        out.push(i);
+                    }
+                }
+                ItemKind::Struct(s) => {
+                    let exts = ext_by_type.remove(&s.name.name).unwrap_or_default();
+                    out.extend(self.nominal(it, Nominal::Struct(s), exts));
+                }
+                ItemKind::Enum(e) => {
+                    let exts = ext_by_type.remove(&e.name.name).unwrap_or_default();
+                    out.extend(self.nominal(it, Nominal::Enum(e), exts));
+                }
+                ItemKind::Protocol(p) => {
+                    let exts = ext_by_type.remove(&p.name.name).unwrap_or_default();
+                    out.push(self.protocol(it, p, exts));
+                }
+                ItemKind::Extension(x) => {
+                    let local = type_head_name(&x.ty)
+                        .filter(|n| matches!(x.ty.kind, TypeKind::Path(_)))
+                        .is_some_and(|n| self.ix.structs.contains_key(&n) || self.ix.enums.contains_key(&n) || self.ix.protocols.contains_key(&n));
+                    if !local {
+                        out.extend(self.foreign_extension(it, x));
+                    }
+                }
+                ItemKind::TypeAlias(t) => {
+                    let sp = self.sp(it.span);
+                    let g = self.generics(&t.generics, vec![]);
+                    let ty = self.ty(&t.ty, TyPos::Other);
+                    let name = self.ident(&t.name);
+                    out.push(self.rb.type_alias(name, g, ty, it.vis == Visibility::Public, sp));
+                }
+                ItemKind::Var(_) | ItemKind::Stmt(_) => {} // handled by lower_file (main)
+                ItemKind::Init(_) => self.err(it.span, "`init` is only allowed inside a type"),
+                ItemKind::AssociatedType(_) => self.err(it.span, "`associatedtype` is only allowed inside a protocol"),
+            }
+        }
+        out
+    }
+
+    // ───────────────────────────────────────────────── functions
+
+    fn free_fn(&mut self, it: &Item, f: &FuncDecl) -> Option<Box<r::Item>> {
+        let sp = self.sp(it.span);
+        let func = self.func(it, f, FnKind::Free)?;
+        Some(self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), it.vis == Visibility::Public, sp))
+    }
+
+    /// Lower a `func` declaration (free, method, or trait item).
+    pub fn func(&mut self, it: &Item, f: &FuncDecl, kind: FnKind) -> Option<Box<r::Fn>> {
+        let sp = self.sp(it.span);
+        let name = mangle(&f.name.name, &param_labels(&f.params));
+        let name_id = self.rb.ident(&name, self.sp(f.name.span));
+        self.generic_names.push(f.generics.params.iter().map(|p| p.name.name.clone()).collect());
+        let generics = self.generics(&f.generics, vec![]);
+        let mut params = ThinVec::new();
+        if kind != FnKind::Free && !it.mods.is_static {
+            params.push(self.receiver(it, sp));
+        }
+        let deref_names = self.lower_params(&f.params, &mut params);
+        let ret = self.ret_type(f.ret.as_ref(), &f.effects, sp);
+        let body = f.body.as_ref().map(|b| {
+            self.fns.push(FnCtx { throws: f.effects.throws.is_some(), ret: f.ret.clone(), deref_names, ..Default::default() });
+            let body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
+            self.fns.pop();
+            body
+        });
+        self.generic_names.pop();
+        if body.is_none() && kind != FnKind::TraitItem {
+            self.err(f.name.span, format!("function `{}` needs a body", f.name.name));
+            return None;
+        }
+        Some(self.rb.fn_(name_id, generics, params, ret, body, f.effects.is_async, sp))
+    }
+
+    fn receiver(&mut self, it: &Item, sp: rustc_span::Span) -> r::Param {
+        let kind = if it.mods.is_mutating {
+            r::SelfKind::Region(None, r::Mutability::Mut)
+        } else if it.mods.is_consuming {
+            r::SelfKind::Value(r::Mutability::Not)
+        } else {
+            r::SelfKind::Region(None, r::Mutability::Not)
+        };
+        self.rb.self_param(kind, sp.shrink_to_lo())
+    }
+
+    /// Lower parameters; returns names whose uses must be dereferenced (inout/borrowing).
+    fn lower_params(&mut self, ps: &[Param], out: &mut ThinVec<r::Param>) -> HashSet<String> {
+        let mut deref = HashSet::new();
+        for p in ps {
+            let psp = self.sp(p.span);
+            let ty = self.ty(&p.ty, TyPos::Param);
+            let ty = match p.mode {
+                ParamMode::Borrowing => self.rb.ty_ref(false, ty, psp),
+                ParamMode::Inout => self.rb.ty_ref(true, ty, psp),
+                ParamMode::Owned | ParamMode::Consuming => ty,
+            };
+            let pat = match &p.name {
+                Some(n) => {
+                    if matches!(p.mode, ParamMode::Inout | ParamMode::Borrowing) {
+                        deref.insert(n.name.clone());
+                    }
+                    self.rb.pat_ident(&n.name, p.mode == ParamMode::Consuming, self.sp(n.span))
+                }
+                None => self.rb.pat_wild(psp),
+            };
+            out.push(self.rb.param(pat, ty, psp));
+        }
+        deref
+    }
+
+    fn ret_type(&mut self, ret: Option<&Type>, effects: &Effects, sp: rustc_span::Span) -> Option<Box<r::Ty>> {
+        let ok = ret.map(|t| self.ty(t, TyPos::Return));
+        if effects.throws.is_some() {
+            let ok = ok.unwrap_or_else(|| self.rb.ty_tuple(ThinVec::new(), sp));
+            Some(self.result_ty(ok, effects, sp))
+        } else {
+            ok
+        }
+    }
+
+    /// Function body with Swift's implicit single-expression return and `throws` wrapping.
+    pub fn fn_body(&mut self, b: &Block, ret: Option<&Type>, throws: bool) -> Box<r::Block> {
+        let sp = self.sp(b.span);
+        let mut stmts = ThinVec::new();
+        let single_expr = !is_void(ret) && b.stmts.len() == 1 && matches!(b.stmts[0].kind, StmtKind::Expr(_));
+        if single_expr {
+            let StmtKind::Expr(e) = &b.stmts[0].kind else { unreachable!() };
+            let v = self.expr_expect(e, ret);
+            let v = if throws { self.ok(v) } else { v };
+            stmts.push(self.rb.tail(v));
+        } else {
+            for s in &b.stmts {
+                self.stmt_into(s, &mut stmts);
+            }
+            if throws && is_void(ret) {
+                let unit = self.rb.unit(sp.shrink_to_hi());
+                let ok = self.ok(unit);
+                stmts.push(self.rb.tail(ok));
+            }
+        }
+        self.rb.block(stmts, sp)
+    }
+
+    pub fn ok(&mut self, e: Box<r::Expr>) -> Box<r::Expr> {
+        let sp = e.span;
+        self.rb.call_global(&["std", "result", "Result", "Ok"], thin_vec![e], sp)
+    }
+
+    // ───────────────────────────────────────────────── structs & enums
+
+    fn nominal(&mut self, it: &Item, n: Nominal<'_>, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
+        let sp = self.sp(it.span);
+        let (name, generics, inherits, members) = match n {
+            Nominal::Struct(s) => (&s.name, &s.generics, &s.inherits, &s.members),
+            Nominal::Enum(e) => (&e.name, &e.generics, &e.inherits, &e.members),
+        };
+        let public = it.vis == Visibility::Public;
+        self.self_types.push(name.name.clone());
+        self.generic_names.push(generics.params.iter().map(|p| p.name.name.clone()).collect());
+
+        // all members and conformances (decl + extensions)
+        let mut all_members: Vec<&Item> = members.iter().collect();
+        let mut conformances: Vec<&Type> = inherits.iter().collect();
+        let mut ext_where: Vec<&Requirement> = vec![];
+        for x in &exts {
+            if let ItemKind::Extension(x) = &x.kind {
+                all_members.extend(x.members.iter());
+                conformances.extend(x.inherits.iter());
+                ext_where.extend(x.where_clause.iter());
+            }
+        }
+        if !ext_where.is_empty() {
+            self.err(exts[0].span, "`where` clauses on extensions are not supported yet");
+        }
+
+        // raw-value type for enums (`enum E: Int`)
+        let mut raw_type: Option<&Type> = None;
+        if let Nominal::Enum(_) = n
+            && let Some(first) = inherits.first()
+            && let TypeKind::Path(segs) = &first.kind
+            && segs.len() == 1
+            && RAW_TYPES.contains(&segs[0].name.name.as_str())
+        {
+            raw_type = Some(first);
+        }
+
+        // derives
+        let mut derives: Vec<&str> = vec![];
+        for a in &it.attrs {
+            if a.name.name == "derive" {
+                for arg in &a.args {
+                    derives.push(Box::leak(arg.name.clone().into_boxed_str()));
+                }
+            }
+        }
+        let mut add = |d: &'static str, derives: &mut Vec<&str>| {
+            if !derives.contains(&d) {
+                derives.push(d);
+            }
+        };
+        let mut display_from_description = false;
+        let mut is_error = false;
+        let mut case_iterable = false;
+        let mut trait_impls: Vec<(&Type, String)> = vec![]; // crate or foreign traits to impl
+        for c in &conformances {
+            if raw_type.is_some_and(|r| std::ptr::eq(r, *c)) {
+                continue;
+            }
+            let cname = type_head_name(c).unwrap_or_default();
+            match cname.as_str() {
+                "Equatable" => add("PartialEq", &mut derives),
+                "Hashable" => {
+                    add("PartialEq", &mut derives);
+                    add("Eq", &mut derives);
+                    add("Hash", &mut derives);
+                }
+                "Comparable" => {
+                    add("PartialEq", &mut derives);
+                    add("PartialOrd", &mut derives);
+                }
+                "Copyable" => {
+                    add("Clone", &mut derives);
+                    add("Copy", &mut derives);
+                }
+                "CustomStringConvertible" => display_from_description = true,
+                "Error" => is_error = true,
+                "CaseIterable" => case_iterable = true,
+                "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" => {}
+                _ => trait_impls.push((c, cname)),
+            }
+        }
+        let has_fn_field = members.iter().any(|m| {
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. })))
+        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| matches!(p.ty.kind, TypeKind::Function{..}))));
+        if !has_fn_field {
+            add("Debug", &mut derives);
+        }
+        if case_iterable || raw_type.is_some() {
+            add("Clone", &mut derives);
+        }
+
+        // generics for the type and its impls
+        let g = self.generics(generics, vec![]);
+        let self_ty = self.self_ty(name, generics);
+
+        let mut out = ThinVec::new();
+        let mut attrs = r::AttrVec::new();
+        if !derives.is_empty() {
+            attrs.push(self.rb.attr_list(self.sess, "derive", &derives, false, sp));
+        }
+        let type_item = match n {
+            Nominal::Struct(_) => {
+                let mut fields = ThinVec::new();
+                for m in members {
+                    if let ItemKind::Var(v) = &m.kind
+                        && v.getter.is_none()
+                        && !m.mods.is_static
+                    {
+                        for (fname, fty) in crate::index::stored_names(&v.pattern, v.ty.as_ref()) {
+                            let fsp = self.sp(m.span);
+                            let ty = match fty {
+                                Some(t) => self.ty(&t, TyPos::Other),
+                                None => match v.init.as_ref().and_then(literal_type) {
+                                    Some(t) => self.rb.ty_name(t, fsp),
+                                    None => {
+                                        self.err(m.span, format!("stored property `{fname}` needs a type annotation"));
+                                        self.rb.ty_infer(fsp)
+                                    }
+                                },
+                            };
+                            let id = self.rb.ident(&fname, fsp);
+                            fields.push(self.rb.field_def(Some(id), ty, m.vis == Visibility::Public || public, fsp));
+                        }
+                    }
+                }
+                r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No })
+            }
+            Nominal::Enum(e) => {
+                let mut variants = ThinVec::new();
+                for c in &e.cases {
+                    let csp = self.sp(c.span);
+                    let indirect = c.indirect || it.mods.is_indirect;
+                    let data = match &c.payload {
+                        None => r::VariantData::Unit(r::DUMMY_NODE_ID),
+                        Some(ps) => {
+                            let all_labeled = !ps.is_empty() && ps.iter().all(|p| p.label.is_some());
+                            let fields: ThinVec<_> = ps
+                                .iter()
+                                .map(|p| {
+                                    let psp = self.sp(p.ty.span);
+                                    let mut ty = self.ty(&p.ty, TyPos::Other);
+                                    if indirect {
+                                        ty = self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec![ty], psp);
+                                    }
+                                    let id = if all_labeled { p.label.as_ref().map(|l| self.ident(l)) } else { None };
+                                    self.rb.field_def(id, ty, false, psp)
+                                })
+                                .collect();
+                            if all_labeled {
+                                r::VariantData::Struct { fields, recovered: r::Recovered::No }
+                            } else {
+                                r::VariantData::Tuple(fields, r::DUMMY_NODE_ID)
+                            }
+                        }
+                    };
+                    let disr = None;
+                    variants.push(self.rb.variant(self.ident(&c.name), data, disr, csp));
+                }
+                r::ItemKind::Enum(self.ident(name), g.clone(), r::EnumDef { variants })
+            }
+        };
+        out.push(self.rb.item(type_item, attrs, public, sp));
+
+        // route members: crate-protocol conformances get their requirements
+        let mut routed: HashMap<usize, Vec<&Item>> = HashMap::new();
+        let mut inherent: Vec<&Item> = vec![];
+        for m in &all_members {
+            let key = member_key(m);
+            let target = key.as_ref().and_then(|k| {
+                trait_impls.iter().position(|(_, pname)| {
+                    self.ix.protocols.get(pname).is_some_and(|p| p.methods.contains(k) || p.properties.contains(k))
+                })
+            });
+            match target {
+                Some(i) => routed.entry(i).or_default().push(m),
+                None => inherent.push(m),
+            }
+        }
+
+        // inherent impl
+        let mut assoc = ThinVec::new();
+        for m in &inherent {
+            self.member_into(m, &mut assoc, FnKind::Method, matches!(n, Nominal::Struct(_)));
+        }
+        if let Nominal::Enum(e) = n {
+            if let Some(rt) = raw_type {
+                self.raw_value_members(e, rt, &mut assoc);
+            }
+            if case_iterable {
+                self.all_cases_member(e, &mut assoc);
+            }
+        }
+        if !assoc.is_empty() {
+            out.push(self.rb.impl_(g.clone(), None, self_ty.clone(), assoc, sp));
+        }
+        // protocol impls
+        for (i, (pty, pname)) in trait_impls.iter().enumerate() {
+            let mut assoc = ThinVec::new();
+            for m in routed.remove(&i).unwrap_or_default() {
+                self.member_into(m, &mut assoc, FnKind::Method, false);
+            }
+            // `typealias Element = Int` inside the type satisfies an associatedtype
+            if let Some(pinfo) = self.ix.protocols.get(pname) {
+                for m in &all_members {
+                    if let ItemKind::TypeAlias(t) = &m.kind
+                        && pinfo.assoc_types.contains(&t.name.name)
+                    {
+                        let tsp = self.sp(m.span);
+                        let ty = self.ty(&t.ty, TyPos::Other);
+                        let id = self.ident(&t.name);
+                        let a = self.rb.assoc(
+                            r::AssocItemKind::Type(Box::new(r::TyAlias {
+                                defaultness: r::Defaultness::Implicit,
+                                ident: id,
+                                generics: self.rb.generics(ThinVec::new(), ThinVec::new(), tsp),
+                                after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: tsp },
+                                bounds: ThinVec::new(),
+                                ty: Some(ty),
+                            })),
+                            false,
+                            tsp,
+                        );
+                        assoc.push(a);
+                    }
+                }
+            }
+            let psp = self.sp(pty.span);
+            let path = match &pty.kind {
+                TypeKind::Path(segs) => self.type_path(segs, psp),
+                _ => {
+                    self.err(pty.span, "expected a protocol name");
+                    continue;
+                }
+            };
+            out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), assoc, sp));
+        }
+        if display_from_description {
+            out.push(self.display_impl(&g, &self_ty, true, sp));
+        }
+        if is_error {
+            if !display_from_description {
+                out.push(self.display_impl(&g, &self_ty, false, sp));
+            }
+            let path = self.rb.global_path(&["std", "error", "Error"], sp);
+            out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), ThinVec::new(), sp));
+        }
+        self.generic_names.pop();
+        self.self_types.pop();
+        out
+    }
+
+    /// `Name<T, U>` as a type (for impl headers)
+    fn self_ty(&mut self, name: &Ident, generics: &Generics) -> Box<r::Ty> {
+        let nsp = self.sp(name.span);
+        let args: ThinVec<_> = generics.params.iter().map(|p| self.rb.ty_name(&p.name.name, self.sp(p.name.span))).collect();
+        let seg = self.rb.segment(&name.name, nsp, Some(args));
+        self.rb.ty_path(self.rb.path_from_segments(thin_vec![seg], nsp))
+    }
+
+    /// `impl Display for T` using `description` (or Debug when `from_description` is false).
+    fn display_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, from_description: bool, sp: rustc_span::Span) -> Box<r::Item> {
+        let f_param = {
+            let fmt_ty = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Formatter"], sp));
+            let ty = self.rb.ty_ref(true, fmt_ty, sp);
+            self.rb.param(self.rb.pat_ident("__f", false, sp), ty, sp)
+        };
+        let body_expr = if from_description {
+            let desc = self.rb.call(self.rb.expr_path(self.rb.path(&["Self", "description"], sp)), thin_vec![self.rb.expr_ident("self", sp)], sp);
+            let r = self.rb.addr_of(false, desc, sp);
+            self.rb.call_global(&["std", "fmt", "Formatter", "write_str"], thin_vec![self.rb.expr_ident("__f", sp), r], sp)
+        } else {
+            self.rb.call_global(&["std", "fmt", "Debug", "fmt"], thin_vec![self.rb.expr_ident("self", sp), self.rb.expr_ident("__f", sp)], sp)
+        };
+        let ret = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Result"], sp));
+        let f = self.rb.fn_(
+            self.rb.ident("fmt", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp), f_param],
+            Some(ret),
+            Some(self.rb.block_of_expr(body_expr)),
+            false,
+            sp,
+        );
+        let path = self.rb.global_path(&["std", "fmt", "Display"], sp);
+        self.rb.impl_(g.clone(), Some(path), self_ty.clone(), thin_vec![self.rb.assoc(r::AssocItemKind::Fn(f), false, sp)], sp)
+    }
+
+    /// Lower one member (method, computed/static property, init, nested type alias…) into an impl.
+    pub fn member_into(&mut self, m: &Item, out: &mut ThinVec<Box<r::AssocItem>>, kind: FnKind, in_struct: bool) {
+        let sp = self.sp(m.span);
+        let public = m.vis == Visibility::Public;
+        match &m.kind {
+            ItemKind::Func(f) => {
+                if let Some(func) = self.func(m, f, kind) {
+                    out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
+                }
+            }
+            ItemKind::Var(v) => {
+                if let Some(getter) = &v.getter {
+                    // computed property → method
+                    let PatternKind::Ident(id) = &v.pattern.kind else {
+                        self.err(v.pattern.span, "a computed property needs a simple name");
+                        return;
+                    };
+                    let Some(ty) = &v.ty else {
+                        self.err(v.pattern.span, "a computed property needs a type annotation");
+                        return;
+                    };
+                    let f = FuncDecl {
+                        name: id.clone(),
+                        generics: Generics::default(),
+                        params: vec![],
+                        effects: Effects::default(),
+                        ret: Some(ty.clone()),
+                        body: Some(getter.clone()),
+                    };
+                    if let Some(func) = self.func(m, &f, kind) {
+                        out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
+                    }
+                } else if m.mods.is_static {
+                    // static stored property → associated const
+                    let PatternKind::Ident(id) = &v.pattern.kind else {
+                        self.err(v.pattern.span, "a static property needs a simple name");
+                        return;
+                    };
+                    let ty = match (&v.ty, v.init.as_ref().and_then(literal_type)) {
+                        (Some(t), _) => self.ty(t, TyPos::Other),
+                        (None, Some(t)) => self.rb.ty_name(t, sp),
+                        (None, None) => {
+                            self.err(v.pattern.span, "a static property needs a type annotation");
+                            self.rb.ty_infer(sp)
+                        }
+                    };
+                    let Some(init) = &v.init else {
+                        self.err(v.pattern.span, "a static property needs an initial value");
+                        return;
+                    };
+                    if !v.is_let {
+                        self.err(v.pattern.span, "`static var` is not supported (Rust has no mutable statics without `unsafe`); use `static let`");
+                    }
+                    let body = self.expr_expect(init, v.ty.as_ref());
+                    let c = r::ConstItem {
+                        defaultness: r::Defaultness::Implicit,
+                        ident: self.ident(id),
+                        generics: self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+                        ty,
+                        body: Some(body),
+                        define_opaque: None,
+                    };
+                    out.push(self.rb.assoc(r::AssocItemKind::Const(Box::new(c)), public, sp));
+                } else if !in_struct && kind != FnKind::TraitItem {
+                    self.err(m.span, "stored properties are only allowed in structs");
+                }
+                // stored struct properties were emitted as fields
+            }
+            ItemKind::Init(init) => {
+                if let Some(func) = self.init(m, init) {
+                    out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public, sp));
+                }
+            }
+            ItemKind::TypeAlias(_) => {} // handled as associated type when matching a protocol
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) | ItemKind::Extension(_) => {
+                self.err(m.span, "nested type declarations are not supported yet; move it to the top level")
+            }
+            _ => self.err(m.span, "this declaration is not allowed inside a type"),
+        }
+    }
+
+    // ───────────────────────────────────────────────── initializers
+
+    /// `init(x: Int) { self.x = x }` → `fn init__x(x: i64) -> Self { let mut __self_x; …; Self { x: __self_x } }`
+    fn init(&mut self, m: &Item, init: &InitDecl) -> Option<Box<r::Fn>> {
+        let sp = self.sp(m.span);
+        let Some(self_name) = self.self_type_name() else {
+            self.err(init.kw_span, "`init` outside a type");
+            return None;
+        };
+        let Some(info) = self.ix.structs.get(&self_name).cloned() else {
+            self.err(init.kw_span, "initializers are only supported on structs (enums: use a `static func`)");
+            return None;
+        };
+        let name = mangle("init", &param_labels(&init.params));
+        self.generic_names.push(init.generics.params.iter().map(|p| p.name.name.clone()).collect());
+        let generics = self.generics(&init.generics, vec![]);
+        let mut params = ThinVec::new();
+        let deref_names = self.lower_params(&init.params, &mut params);
+        let throws = init.effects.throws.is_some();
+        let self_ty = self.rb.ty_name("Self", sp);
+        let ret = if init.failable {
+            self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![self_ty], sp)
+        } else {
+            self_ty
+        };
+        let ret = if throws { self.result_ty(ret, &init.effects, sp) } else { ret };
+        let body = init.body.as_ref()?;
+        let fields: Vec<String> = info.fields.iter().map(|(n, _)| n.clone()).collect();
+        self.fns.push(FnCtx {
+            throws,
+            deref_names,
+            init: Some(InitCtx { fields: fields.clone(), failable: init.failable, throws }),
+            ..Default::default()
+        });
+        let bsp = self.sp(body.span);
+        let mut stmts = ThinVec::new();
+        // declare field locals
+        for (fname, fty) in &info.fields {
+            let lsp = bsp.shrink_to_lo();
+            let ty = fty.as_ref().map(|t| self.ty(t, TyPos::Other));
+            let def = info.field_defaults.get(fname).map(|e| self.expr_expect(e, fty.as_ref()));
+            let pat = self.rb.pat_ident(&format!("__self_{fname}"), true, lsp);
+            stmts.push(self.rb.local(pat, ty, def, None, lsp));
+        }
+        for s in &body.stmts {
+            self.stmt_into(s, &mut stmts);
+        }
+        let end = self.init_result(bsp.shrink_to_hi());
+        stmts.push(self.rb.tail(end));
+        self.fns.pop();
+        self.generic_names.pop();
+        let block = self.rb.block(stmts, bsp);
+        let id = self.rb.ident(&name, self.sp(init.kw_span));
+        Some(self.rb.fn_(id, generics, params, Some(ret), Some(block), init.effects.is_async, sp))
+    }
+
+    /// `Self { f: __self_f, … }` wrapped in Some/Ok as the init requires.
+    pub fn init_result(&mut self, sp: rustc_span::Span) -> Box<r::Expr> {
+        let ctx = self.fcx().init.clone().expect("init context");
+        let fields: Vec<_> = ctx
+            .fields
+            .iter()
+            .map(|f| (self.rb.ident(f, sp), self.rb.expr_ident(&format!("__self_{f}"), sp)))
+            .collect();
+        let mut e = self.rb.struct_lit(self.rb.path(&["Self"], sp), fields, sp);
+        if ctx.failable {
+            e = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![e], sp);
+        }
+        if ctx.throws {
+            e = self.ok(e);
+        }
+        e
+    }
+
+    // ───────────────────────────────────────────────── enum extras
+
+    fn raw_value_members(&mut self, e: &EnumDecl, raw: &Type, out: &mut ThinVec<Box<r::AssocItem>>) {
+        let sp = self.sp(raw.span);
+        let raw_name = type_head_name(raw).unwrap_or_default();
+        let is_string = raw_name == "String";
+        let mut next_int: i128 = 0;
+        let mut values: Vec<(Ident, Box<r::Expr>, Box<r::Pat>)> = vec![];
+        for c in &e.cases {
+            if c.payload.is_some() {
+                self.err(c.span, "enums with raw values cannot have associated values");
+                return;
+            }
+            let csp = self.sp(c.span);
+            let (val, pat): (Box<r::Expr>, Box<r::Pat>) = match &c.raw_value {
+                Some(v) => {
+                    if let ExprKind::Int(t) = &v.kind
+                        && let Ok(n) = t.parse::<i128>()
+                    {
+                        next_int = n + 1;
+                    }
+                    let lit = self.expr_raw_literal(v);
+                    let pat_lit = if is_string { self.str_literal_text(v).map(|s| self.rb.str_lit(&s, csp)) } else { None };
+                    let pat_e = match pat_lit {
+                        Some(p) => p,
+                        None => self.expr_raw_literal(v),
+                    };
+                    let pat = self.rb.pat_expr(pat_e);
+                    let val = if is_string { self.to_string_call(lit, csp) } else { lit };
+                    (val, pat)
+                }
+                None if is_string => {
+                    let lit = self.rb.str_lit(&c.name.name, csp);
+                    (self.to_string_call(lit.clone(), csp), self.rb.pat_expr(lit))
+                }
+                None => {
+                    let n = next_int;
+                    next_int += 1;
+                    (self.rb.int(&n.to_string(), None, csp), self.rb.pat_expr(self.rb.int(&n.to_string(), None, csp)))
+                }
+            };
+            values.push((c.name.clone(), val, pat));
+        }
+        let raw_ty = self.ty(raw, TyPos::Other);
+        // fn rawValue(&self) -> R { match self { Self::a => v, … } }
+        let arms: ThinVec<_> = values
+            .iter()
+            .map(|(n, v, _)| {
+                let p = self.rb.pat_path(self.rb.path(&["Self", &n.name], sp));
+                self.rb.arm(p, None, v.clone(), sp)
+            })
+            .collect();
+        let m = self.rb.match_(self.rb.expr_ident("self", sp), arms, sp);
+        let f = self.rb.fn_(
+            self.rb.ident("rawValue", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp)],
+            Some(raw_ty.clone()),
+            Some(self.rb.block_of_expr(m)),
+            false,
+            sp,
+        );
+        out.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, sp));
+        // fn init__rawValue(rawValue: R) -> Option<Self>
+        let mut arms: ThinVec<_> = values
+            .iter()
+            .map(|(n, _, p)| {
+                let v = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![self.rb.expr_path(self.rb.path(&["Self", &n.name], sp))], sp);
+                self.rb.arm(p.clone(), None, v, sp)
+            })
+            .collect();
+        arms.push(self.rb.arm(self.rb.pat_wild(sp), None, self.rb.expr_global(&["std", "option", "Option", "None"], sp), sp));
+        let subject = if is_string {
+            self.rb.method(self.rb.expr_ident("rawValue", sp), "as_str", sp, ThinVec::new(), sp)
+        } else {
+            self.rb.expr_ident("rawValue", sp)
+        };
+        let m = self.rb.match_(subject, arms, sp);
+        let opt = self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![self.rb.ty_name("Self", sp)], sp);
+        let f = self.rb.fn_(
+            self.rb.ident("init__rawValue", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            thin_vec![self.rb.param(self.rb.pat_ident("rawValue", false, sp), raw_ty, sp)],
+            Some(opt),
+            Some(self.rb.block_of_expr(m)),
+            false,
+            sp,
+        );
+        out.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, sp));
+    }
+
+    fn all_cases_member(&mut self, e: &EnumDecl, out: &mut ThinVec<Box<r::AssocItem>>) {
+        let sp = self.sp(e.name.span);
+        if e.cases.iter().any(|c| c.payload.is_some()) {
+            self.err(e.name.span, "`CaseIterable` requires cases without associated values");
+            return;
+        }
+        let elems: ThinVec<_> = e.cases.iter().map(|c| self.rb.expr_path(self.rb.path(&["Self", &c.name.name], sp))).collect();
+        let arr = self.rb.array(elems, sp);
+        let v = self.rb.call_global(&["std", "vec", "Vec", "from"], thin_vec![arr], sp);
+        let ret = self.rb.ty_global_generic(&["std", "vec", "Vec"], thin_vec![self.rb.ty_name("Self", sp)], sp);
+        let f = self.rb.fn_(
+            self.rb.ident("allCases", sp),
+            self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
+            ThinVec::new(),
+            Some(ret),
+            Some(self.rb.block_of_expr(v)),
+            false,
+            sp,
+        );
+        out.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, sp));
+    }
+
+    // ───────────────────────────────────────────────── protocols & extensions
+
+    fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> Box<r::Item> {
+        let sp = self.sp(it.span);
+        self.self_types.push("Self".into());
+        let bounds = self.bounds(&p.inherits);
+        let mut preds = ThinVec::new();
+        for req in &p.where_clause {
+            self.requirement(req, &mut preds);
+        }
+        let generics = self.rb.generics(ThinVec::new(), preds, sp);
+        // default implementations from protocol extensions, keyed by member key
+        let mut defaults: HashMap<String, &Item> = HashMap::new();
+        let mut extra: Vec<&Item> = vec![];
+        for x in &exts {
+            if let ItemKind::Extension(x) = &x.kind {
+                if !x.inherits.is_empty() || !x.where_clause.is_empty() {
+                    self.err(x.ty.span, "protocol extensions with conformances or `where` clauses are not supported yet");
+                }
+                for m in &x.members {
+                    match member_key(m) {
+                        Some(k) if p.members.iter().any(|pm| member_key(pm).as_deref() == Some(&k)) => {
+                            defaults.insert(k, m);
+                        }
+                        _ => extra.push(m),
+                    }
+                }
+            }
+        }
+        let mut items = ThinVec::new();
+        for m in &p.members {
+            let msp = self.sp(m.span);
+            match &m.kind {
+                ItemKind::AssociatedType(a) => {
+                    let b = self.bounds(&a.bounds);
+                    let d = a.default.as_ref().map(|t| self.ty(t, TyPos::Other));
+                    let id = self.ident(&a.name);
+                    items.push(self.rb.assoc_type(id, b, d, msp));
+                }
+                ItemKind::Var(v) if v.getter.is_none() => {
+                    // property requirement `var x: T { get }` → `fn x(&self) -> T;`
+                    let (PatternKind::Ident(id), Some(ty)) = (&v.pattern.kind, &v.ty) else {
+                        self.err(m.span, "a property requirement needs a name and a type");
+                        continue;
+                    };
+                    let body = match member_key(m).and_then(|k| defaults.get(&k).copied()) {
+                        Some(d) => match &d.kind {
+                            ItemKind::Var(dv) => dv.getter.clone(),
+                            _ => None,
+                        },
+                        None => None,
+                    };
+                    let f = FuncDecl {
+                        name: id.clone(),
+                        generics: Generics::default(),
+                        params: vec![],
+                        effects: Effects::default(),
+                        ret: Some(ty.clone()),
+                        body,
+                    };
+                    if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                        items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
+                    }
+                }
+                ItemKind::Func(f) => {
+                    let mut f = f.clone();
+                    if f.body.is_none()
+                        && let Some(d) = member_key(m).and_then(|k| defaults.get(&k).copied())
+                        && let ItemKind::Func(df) = &d.kind
+                    {
+                        f.body = df.body.clone();
+                    }
+                    if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                        items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
+                    }
+                }
+                ItemKind::Init(i) => {
+                    let mut params = ThinVec::new();
+                    self.lower_params(&i.params, &mut params);
+                    let self_ty = self.rb.ty_name("Self", msp);
+                    let ret = if i.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![self_ty], msp) } else { self_ty };
+                    let id = self.rb.ident(&mangle("init", &param_labels(&i.params)), self.sp(i.kw_span));
+                    let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
+                    let f = self.rb.fn_(id, g, params, Some(ret), None, false, msp);
+                    items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, msp));
+                }
+                _ => self.err(m.span, "this declaration is not allowed in a protocol"),
+            }
+        }
+        for m in extra {
+            self.member_into(m, &mut items, FnKind::TraitItem, false);
+        }
+        self.self_types.pop();
+        let name = self.ident(&p.name);
+        self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)
+    }
+
+    /// `extension Int { … }` → private extension trait + impl (orphan rule).
+    fn foreign_extension(&mut self, it: &Item, x: &ExtensionDecl) -> ThinVec<Box<r::Item>> {
+        let sp = self.sp(it.span);
+        let mut out = ThinVec::new();
+        let head = type_head_name(&x.ty).unwrap_or_default();
+        // implicit generic parameters of std generic types
+        let implicit: &[&str] = match (&x.ty.kind, head.as_str()) {
+            (TypeKind::Path(segs), "Array" | "Set") if segs[0].generic_args.is_empty() => &["Element"],
+            (TypeKind::Path(segs), "Dictionary") if segs[0].generic_args.is_empty() => &["Key", "Value"],
+            (TypeKind::Path(segs), "Optional") if segs[0].generic_args.is_empty() => &["Wrapped"],
+            _ => &[],
+        };
+        let gen_params: Vec<GenericParam> = implicit
+            .iter()
+            .map(|n| GenericParam { name: Ident { name: n.to_string(), span: x.ty.span }, bounds: vec![] })
+            .collect();
+        let gens = Generics { params: gen_params, where_clause: x.where_clause.clone(), span: x.ty.span };
+        self.generic_names.push(implicit.iter().map(|s| s.to_string()).collect());
+        let self_ty = match (&x.ty.kind, implicit.is_empty()) {
+            (TypeKind::Path(segs), false) => {
+                let mut segs = segs.clone();
+                segs[0].generic_args = implicit
+                    .iter()
+                    .map(|n| Type {
+                        kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: x.ty.span }, generic_args: vec![] }]),
+                        span: x.ty.span,
+                    })
+                    .collect();
+                self.ty(&Type { kind: TypeKind::Path(segs), span: x.ty.span }, TyPos::Other)
+            }
+            _ => self.ty(&x.ty, TyPos::Other),
+        };
+        self.self_types.push(head.clone());
+        let impl_generics = self.generics(&gens, vec![]);
+
+        // conformances of a foreign type to crate protocols: `impl P for i64`
+        for c in &x.inherits {
+            let cname = type_head_name(c).unwrap_or_default();
+            if self.ix.protocols.contains_key(&cname) {
+                let pinfo = self.ix.protocols.get(&cname).cloned().unwrap_or_default();
+                let mut assoc = ThinVec::new();
+                for m in &x.members {
+                    if member_key(m).is_some_and(|k| pinfo.methods.contains(&k) || pinfo.properties.contains(&k)) {
+                        self.member_into(m, &mut assoc, FnKind::Method, false);
+                    }
+                }
+                let csp = self.sp(c.span);
+                let TypeKind::Path(segs) = &c.kind else { continue };
+                let path = self.type_path(segs, csp);
+                out.push(self.rb.impl_(impl_generics.clone(), Some(path), self_ty.clone(), assoc, sp));
+            } else if KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some() {
+                self.err(c.span, format!("cannot add conformance to `{cname}` for a type from another crate (Rust's orphan rule); wrap it in a struct"));
+            }
+        }
+        // remaining members → extension trait
+        let conform_keys: HashSet<String> = x
+            .inherits
+            .iter()
+            .filter_map(type_head_name)
+            .filter_map(|n| self.ix.protocols.get(&n).cloned())
+            .flat_map(|p| p.methods.into_iter().chain(p.properties))
+            .collect();
+        let members: Vec<&Item> = x.members.iter().filter(|m| !member_key(m).is_some_and(|k| conform_keys.contains(&k))).collect();
+        if !members.is_empty() {
+            let tname = self.gensym(&format!("Ext_{}_", sanitize(&head)));
+            let mut sigs = ThinVec::new();
+            let mut impls = ThinVec::new();
+            for m in &members {
+                let mut with_body = ThinVec::new();
+                self.member_into(m, &mut with_body, FnKind::Method, false);
+                for a in with_body {
+                    if let r::AssocItemKind::Fn(f) = &a.kind {
+                        let mut sig = (**f).clone();
+                        sig.body = None;
+                        sigs.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(sig)), false, a.span));
+                    } else {
+                        self.err(m.span, "only methods and computed properties can be added to a type from another crate");
+                    }
+                    let mut a = a;
+                    a.vis = self.rb.vis(false, a.span);
+                    impls.push(a);
+                }
+            }
+            let tid = self.rb.ident(&tname, sp);
+            let trait_params: ThinVec<_> = implicit.iter().map(|n| self.rb.generic_param(self.rb.ident(n, sp), ThinVec::new())).collect();
+            let trait_generics = self.rb.generics(trait_params, ThinVec::new(), sp);
+            out.push(self.rb.trait_(tid, trait_generics, ThinVec::new(), sigs, false, sp));
+            let targs: ThinVec<_> = implicit.iter().map(|n| self.rb.ty_name(n, sp)).collect();
+            let seg = self.rb.segment(&tname, sp, Some(targs));
+            let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
+            out.push(self.rb.impl_(impl_generics, Some(tpath), self_ty, impls, sp));
+        }
+        self.self_types.pop();
+        self.generic_names.pop();
+        out
+    }
+
+    // ───────────────────────────────────────────────── helpers
+
+    fn expr_raw_literal(&mut self, e: &Expr) -> Box<r::Expr> {
+        match &e.kind {
+            ExprKind::Str(_) => {
+                let s = self.str_literal_text(e).unwrap_or_default();
+                self.rb.str_lit(&s, self.sp(e.span))
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    pub fn str_literal_text(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Str(parts) => {
+                let mut s = String::new();
+                for p in parts {
+                    match p {
+                        StrPart::Lit(l) => s.push_str(l),
+                        StrPart::Interp(_) => return None,
+                    }
+                }
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn to_string_call(&mut self, e: Box<r::Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
+        self.rb.call_global(&["std", "string", "String", "from"], thin_vec![e], sp)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Nominal<'x> {
+    Struct(&'x StructDecl),
+    Enum(&'x EnumDecl),
+}
+
+/// Key used to match a member against protocol requirements: mangled func name or property name.
+pub fn member_key(m: &Item) -> Option<String> {
+    match &m.kind {
+        ItemKind::Func(f) => Some(mangle(&f.name.name, &param_labels(&f.params))),
+        ItemKind::Var(v) => match &v.pattern.kind {
+            PatternKind::Ident(id) => Some(id.name.clone()),
+            _ => None,
+        },
+        ItemKind::Init(i) => Some(mangle("init", &param_labels(&i.params))),
+        _ => None,
+    }
+}
+
+/// Rust type name for an unannotated literal initializer.
+pub fn literal_type(e: &Expr) -> Option<&'static str> {
+    match &e.kind {
+        ExprKind::Int(_) => Some("i64"),
+        ExprKind::Float(_) => Some("f64"),
+        ExprKind::Bool(_) => Some("bool"),
+        ExprKind::Char(_) => Some("char"),
+        ExprKind::Str(_) => Some("String"),
+        ExprKind::Unary(UnOp::Neg, inner) => literal_type(inner),
+        _ => None,
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect()
+}
+
+#[allow(dead_code)]
+fn is_builtin_type_name(n: &str) -> bool {
+    builtin_type(n).is_some()
+}

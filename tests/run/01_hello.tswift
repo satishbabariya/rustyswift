@@ -1,0 +1,5 @@
+// The smallest program: top-level statements form `main`.
+let name = "tswift"
+let year = 2026
+print("Hello from \(name) in \(year)!")
+print("sum:", 1 + 2 * 3)

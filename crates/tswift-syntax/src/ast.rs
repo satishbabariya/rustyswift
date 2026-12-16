@@ -125,7 +125,7 @@ pub struct Param {
 pub struct Effects {
     pub is_async: bool,
     /// `throws` → `Some(None)`, `throws(E)` → `Some(Some(E))`
-    pub throws: Option<Option<Type>>,
+    pub throws: Option<Option<Box<Type>>>,
 }
 
 #[derive(Clone, Debug, Default)]

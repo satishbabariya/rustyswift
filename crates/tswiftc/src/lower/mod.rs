@@ -1,0 +1,203 @@
+//! Lowering: tswift AST → `rustc_ast::Crate`.
+//!
+//! - `mod.rs`  – context, crate/item lowering
+//! - `ty.rs`   – types and bounds
+//! - `pat.rs`  – patterns
+//! - `expr.rs` – expressions (calls, literals, closures, operators)
+//! - `stmt.rs` – statements and control flow
+
+mod expr;
+mod item;
+mod pat;
+mod stmt;
+mod ty;
+
+use std::collections::HashSet;
+
+use rustc_ast as r;
+use rustc_session::Session;
+use thin_vec::ThinVec;
+use tswift_syntax::Diagnostic;
+use tswift_syntax::ast::*;
+
+use crate::index::Index;
+use crate::rb::Rb;
+
+/// Something `break`/`continue` can target.
+#[derive(Clone, Debug)]
+pub struct Breakable {
+    pub swift_label: Option<String>,
+    pub rust_label: String,
+    pub kind: BreakKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BreakKind {
+    Switch,
+    Loop,
+    /// `repeat { } while c`: `continue` = break out of the inner body block
+    Repeat { body_label: String },
+    /// labeled `if`/`do`
+    Block,
+}
+
+/// Per-function lowering state.
+#[derive(Default)]
+pub struct FnCtx {
+    pub throws: bool,
+    /// Swift return type (for Optional promotion of `return` values)
+    pub ret: Option<Type>,
+    pub breakables: Vec<Breakable>,
+    /// innermost enclosing `do` blocks: (rust label, typed errors) – `try`/`throw` target them
+    pub do_labels: Vec<(String, bool)>,
+    /// >0 while lowering a `try` operand that contains calls known to throw
+    pub known_try: u32,
+    /// inside an `init`: stored fields (lowered to locals `__self_<f>`)
+    pub init: Option<InitCtx>,
+    /// `$0`… closure context: highest index seen
+    pub dollar_max: Option<u32>,
+    /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
+    pub deref_names: HashSet<String>,
+}
+
+#[derive(Clone)]
+pub struct InitCtx {
+    pub fields: Vec<String>,
+    pub failable: bool,
+    pub throws: bool,
+}
+
+pub struct Lcx<'a> {
+    pub rb: Rb,
+    pub sess: &'a Session,
+    pub ix: &'a Index,
+    pub diags: Vec<Diagnostic>,
+    gensym: u32,
+    pub fns: Vec<FnCtx>,
+    /// name of the type whose members are being lowered (for `Self`, `.case`)
+    pub self_types: Vec<String>,
+    /// generic parameter names in scope (never treated as constructors)
+    pub generic_names: Vec<HashSet<String>>,
+    /// swift label waiting for the next loop/switch (from `label: for …`)
+    pub pending_label: Option<String>,
+}
+
+impl<'a> Lcx<'a> {
+    pub fn new(rb: Rb, sess: &'a Session, ix: &'a Index) -> Self {
+        Lcx {
+            rb,
+            sess,
+            ix,
+            diags: vec![],
+            gensym: 0,
+            fns: vec![FnCtx::default()],
+            self_types: vec![],
+            generic_names: vec![],
+            pending_label: None,
+        }
+    }
+
+    pub fn sp(&self, s: tswift_syntax::Span) -> rustc_span::Span {
+        self.rb.sp(s)
+    }
+    pub fn ident(&self, id: &Ident) -> rustc_span::Ident {
+        self.rb.ident(&id.name, self.sp(id.span))
+    }
+    pub fn err(&mut self, span: tswift_syntax::Span, msg: impl Into<String>) {
+        self.diags.push(Diagnostic::error(span, msg));
+    }
+    pub fn err_with_note(&mut self, span: tswift_syntax::Span, msg: impl Into<String>, note: impl Into<String>) {
+        self.diags.push(Diagnostic::error(span, msg).with_note(note));
+    }
+    pub fn gensym(&mut self, base: &str) -> String {
+        self.gensym += 1;
+        format!("__{base}{}", self.gensym)
+    }
+    pub fn fcx(&mut self) -> &mut FnCtx {
+        self.fns.last_mut().expect("function context")
+    }
+    pub fn self_type_name(&self) -> Option<String> {
+        self.self_types.last().cloned()
+    }
+    pub fn is_generic_name(&self, n: &str) -> bool {
+        self.generic_names.iter().any(|s| s.contains(n))
+    }
+
+    /// Lower a whole file to a crate.
+    pub fn lower_file(&mut self, file: &File, whole: rustc_span::Span) -> r::Crate {
+        let sp = whole;
+        let mut items: ThinVec<Box<r::Item>> = ThinVec::new();
+        // `use ::tswift_rt::prelude::*;`
+        items.push(self.rb.use_glob(&["tswift_rt", "prelude"], sp.shrink_to_lo()));
+
+        let mut top_stmts: Vec<&Stmt> = vec![];
+        let mut has_main_fn = false;
+        for item in &file.items {
+            match &item.kind {
+                ItemKind::Stmt(s) => top_stmts.push(s),
+                ItemKind::Func(f) if f.name.name == "main" && f.params.is_empty() => {
+                    has_main_fn = true;
+                }
+                _ => {}
+            }
+        }
+        // Top-level `let`/`var` become locals of the synthesized `main`.
+        // (Swift's main.swift globals; v0 does not support referencing them from functions.)
+        let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_))).collect());
+        items.append(&mut items_out);
+
+        if !top_stmts.is_empty() {
+            if has_main_fn {
+                self.err(top_stmts[0].span, "top-level statements cannot be combined with a `func main()`");
+            }
+            let first = top_stmts[0].span;
+            let last = top_stmts[top_stmts.len() - 1].span;
+            let body_sp = self.sp(first.to(last));
+            self.fns.push(FnCtx::default());
+            let mut stmts = ThinVec::new();
+            for s in &top_stmts {
+                self.stmt_into(s, &mut stmts);
+            }
+            self.fns.pop();
+            let body = self.rb.block(stmts, body_sp);
+            let name = self.rb.ident("main", body_sp.shrink_to_lo());
+            let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), body_sp.shrink_to_lo());
+            let f = self.rb.fn_(name, generics, ThinVec::new(), None, Some(body), false, body_sp);
+            items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, body_sp));
+        }
+
+        let attrs = self.crate_attrs(sp);
+        r::Crate {
+            id: r::DUMMY_NODE_ID,
+            attrs,
+            items,
+            spans: r::ModSpans { inner_span: whole, inject_use_span: whole.shrink_to_lo() },
+            is_placeholder: false,
+        }
+    }
+
+    fn crate_attrs(&mut self, sp: rustc_span::Span) -> r::AttrVec {
+        let sp = sp.shrink_to_lo();
+        let mut v = r::AttrVec::new();
+        v.push(self.rb.attr_list(
+            self.sess,
+            "allow",
+            &[
+                "non_snake_case",
+                "non_camel_case_types",
+                "non_upper_case_globals",
+                "dead_code",
+                "unused_parens",
+                "unused_mut",
+                "unused_labels",
+                "unreachable_code",
+                "unused_braces",
+                "redundant_semicolons",
+                "clippy::all",
+            ],
+            true,
+            sp,
+        ));
+        v
+    }
+}

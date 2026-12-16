@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# End-to-end tests: compile every tests/run/*.tswift, run it, diff stdout with the .out file;
+# every tests/fail/*.tswift must fail to compile with each `// error: <text>` in stderr.
+set -u
+cd "$(dirname "$0")/.."
+cargo build -q --workspace || exit 1
+TSWIFTC=target/debug/tswiftc
+OUT=tests/out
+mkdir -p "$OUT"
+pass=0; fail=0; failed=()
+filter="${1:-}"
+for f in tests/run/*.tswift; do
+  name=$(basename "$f" .tswift)
+  [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
+  if ! "$TSWIFTC" "$f" -o "$OUT/$name" 2> "$OUT/$name.stderr"; then
+    echo "FAIL (compile) $name"; sed 's/^/    /' "$OUT/$name.stderr" | head -40
+    fail=$((fail+1)); failed+=("$name"); continue
+  fi
+  if ! diff -u "${f%.tswift}.out" <("$OUT/$name" 2>&1) > "$OUT/$name.diff"; then
+    echo "FAIL (output) $name"; sed 's/^/    /' "$OUT/$name.diff"
+    fail=$((fail+1)); failed+=("$name"); continue
+  fi
+  pass=$((pass+1)); echo "ok   $name"
+done
+for f in tests/fail/*.tswift; do
+  name=$(basename "$f" .tswift)
+  [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
+  if "$TSWIFTC" "$f" -o "$OUT/fail_$name" 2> "$OUT/fail_$name.stderr"; then
+    echo "FAIL (compiled, expected error) $name"; fail=$((fail+1)); failed+=("$name"); continue
+  fi
+  ok=1
+  while IFS= read -r want; do
+    if ! grep -qF -- "$want" "$OUT/fail_$name.stderr"; then
+      echo "FAIL (missing diagnostic) $name: wanted '$want'"; sed 's/^/    /' "$OUT/fail_$name.stderr" | head -30; ok=0
+    fi
+  done < <(grep -oP '^// error: \K.*' "$f")
+  if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "ok   $name (expected error)"; else fail=$((fail+1)); failed+=("$name"); fi
+done
+echo "---- $pass passed, $fail failed ${failed[*]:-}"
+[[ $fail == 0 ]]
