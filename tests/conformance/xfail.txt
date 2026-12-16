@@ -14,5 +14,4 @@
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
 143_generic_bst #126 generic value moved into out.append(x), then compared
-110_inout_nested #116 $0 + $0 in a closure for a generic (T) -> T with T = String
 089_nested_do_catch #128 where guard on String binding
