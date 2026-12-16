@@ -707,6 +707,8 @@ impl<'a> Lcx<'a> {
             }
             let callee = self.rb.expr_path(self.rb.path(&[&name.name, f.ident.name.as_str()], fsp));
             let call = self.rb.call(callee, args, fsp);
+            // an `async` requirement forwards with `.await`
+            let call = if f.sig.header.coroutine_marker.is_some() { self.rb.await_(call, fsp) } else { call };
             f.body = Some(self.rb.block_of_expr(call));
             items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
         }

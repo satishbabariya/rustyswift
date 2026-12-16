@@ -244,8 +244,9 @@ declared `throws(E)` with the same `E`; a `throw` in the body makes it catch `an
 
 ### Async code runs on one thread, in a fixed order
 
-`async` functions, `await`, top-level `await` and `@main` with an `async` `main` work as in Swift.
-The program runs on a single-threaded executor that is part of the tswift runtime:
+`async` functions, `await`, tasks, `async let`, task groups and actors work as in Swift (see
+[Concurrency](reference/concurrency.md)). The program runs on a single-threaded executor that
+is part of the tswift runtime:
 
 - Ready tasks run in the order they became ready, and a task gives up the thread only at an
   `await` that suspends. Every run of a program therefore prints the same output. Swift makes
@@ -288,7 +289,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
-| `@MainActor` isolation checks, global actors, `AsyncSequence` (`for await` over anything but a task group) | designed in [docs/DESIGN.md](../DESIGN.md), "Concurrency"; `async`/`await`, top-level `await`, `@main`, `Task`, `async let`, task groups and actors work | |
+| `@MainActor` isolation checks, other global actors, `AsyncSequence`/`AsyncStream` (`for await` over anything but a task group), continuations, task-local values, stored or returned async closures, `any P` for a protocol with `async` requirements, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |

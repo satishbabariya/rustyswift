@@ -16,6 +16,7 @@ The reference describes each part of the language precisely, with its Rust meani
 | [Generics and protocols](generics-and-protocols.md) | protocols, extensions, generic functions and types, associated types |
 | [Errors](errors.md) | `throws`, typed throws, `try`, `do`/`catch`, `Result` |
 | [Closures](closures.md) | syntax, function types, capturing, `var` closures |
+| [Concurrency](concurrency.md) | `async`/`await`, `Task`, `async let`, task groups, cancellation, actors |
 | [Strings and characters](strings.md) | Unicode semantics, the `String` and `Character` API |
 | [Collections](collections.md) | `Array`, `Dictionary`, `Set` |
 | [Numerics](numerics.md) | integer and floating-point types, overflow, conversions |
