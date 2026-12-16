@@ -37,7 +37,7 @@ impl Lcx<'_> {
             _ => return false,
         };
         self.self_types.push(name);
-        self.generic_names.push(generics.params.iter().map(|p| p.name.name.clone()).collect());
+        self.push_generics(&generics);
         self.fns.push(FnCtx { is_static: true, ..FnCtx::default() });
         let mut changed = false;
         for m in members.iter_mut() {

@@ -928,7 +928,7 @@ impl<'a> Lcx<'a> {
         let public = it.vis == Visibility::Public;
         let info = self.ix.classes.get(&name.name).cloned().unwrap_or_default();
         self.self_types.push(name.name.clone());
-        self.generic_names.push(s.generics.params.iter().map(|p| p.name.name.clone()).collect());
+        self.push_generics(&s.generics);
 
         let mut all_members: Vec<&Item> = s.members.iter().collect();
         let mut conformances: Vec<&Type> = s.inherits.iter().collect();
@@ -1268,7 +1268,7 @@ impl<'a> Lcx<'a> {
         let cname = self.self_type_name()?;
         let info = self.ix.classes.get(&cname).cloned().unwrap_or_default();
         let name = mangle("init", &param_labels(&init.params));
-        self.generic_names.push(init.generics.params.iter().map(|p| p.name.name.clone()).collect());
+        self.push_generics(&init.generics);
         let generics = self.generics(&init.generics, vec![]);
         let mut params = ThinVec::new();
         let deref_names = self.lower_params(&init.params, &mut params);

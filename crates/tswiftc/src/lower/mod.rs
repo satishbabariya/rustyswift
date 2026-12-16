@@ -9,6 +9,7 @@
 mod attr;
 mod class;
 mod describe;
+mod dispatch;
 mod expr;
 mod globals;
 mod infer;
@@ -213,6 +214,9 @@ pub struct Lcx<'a> {
     /// that ancestor protocol: (refining protocol, member). They go into the ancestor's impl
     /// for each type conforming to the refining protocol.
     pub shadow_exts: HashMap<String, Vec<(String, Item)>>,
+    /// the protocols each generic parameter in scope is constrained to, by
+    /// (`generic_names` depth, name) (#198)
+    pub generic_bounds: HashMap<(usize, String), Vec<String>>,
 }
 
 impl<'a> Lcx<'a> {
@@ -247,6 +251,7 @@ impl<'a> Lcx<'a> {
             globals: HashMap::new(),
             depth_guard: Default::default(),
             shadow_exts: HashMap::new(),
+            generic_bounds: HashMap::new(),
         }
     }
 
@@ -272,6 +277,42 @@ impl<'a> Lcx<'a> {
     pub fn self_type_name(&self) -> Option<String> {
         self.self_types.last().cloned()
     }
+    /// Enter a scope declaring generic parameters (names only).
+    pub fn push_generic_names(&mut self, names: HashSet<String>) {
+        self.generic_names.push(names);
+        let d = self.generic_names.len();
+        self.generic_bounds.retain(|(depth, _), _| *depth < d);
+    }
+
+    /// Enter a scope declaring these generic parameters, remembering their protocol bounds.
+    pub fn push_generics(&mut self, g: &Generics) {
+        self.push_generic_names(g.params.iter().map(|p| p.name.name.clone()).collect());
+        let d = self.generic_names.len();
+        for p in &g.params {
+            let ps: Vec<String> = p.bounds.iter().flat_map(bound_names).collect();
+            self.generic_bounds.entry((d, p.name.name.clone())).or_default().extend(ps);
+        }
+        for req in &g.where_clause {
+            if let Requirement::Conforms(t, ps) = req
+                && let TypeKind::Path(segs) = &t.kind
+                && segs.len() == 1
+            {
+                let names: Vec<String> = ps.iter().flat_map(bound_names).collect();
+                self.generic_bounds.entry((d, segs[0].name.name.clone())).or_default().extend(names);
+            }
+        }
+    }
+
+    /// The protocols the generic parameter `n` in scope is constrained to (directly).
+    pub fn generic_protocols(&self, n: &str) -> Vec<String> {
+        for d in (1..=self.generic_names.len()).rev() {
+            if self.generic_names[d - 1].contains(n) {
+                return self.generic_bounds.get(&(d, n.to_string())).cloned().unwrap_or_default();
+            }
+        }
+        vec![]
+    }
+
     pub fn is_generic_name(&self, n: &str) -> bool {
         self.generic_names.iter().any(|s| s.contains(n))
     }
@@ -377,5 +418,13 @@ impl<'a> Lcx<'a> {
         v.push(self.rb.attr_list(self.sess, "feature", &["deref_patterns"], true, sp));
         v.push(self.rb.attr_list(self.sess, "allow", &["incomplete_features"], true, sp));
         v
+    }
+}
+
+/// The protocol names in a constraint (`P`, `P & Q`).
+fn bound_names(t: &Type) -> Vec<String> {
+    match &t.kind {
+        TypeKind::Composition(ps) => ps.iter().flat_map(bound_names).collect(),
+        _ => crate::index::type_head_name(t).into_iter().collect(),
     }
 }
