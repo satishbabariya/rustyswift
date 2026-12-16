@@ -34,7 +34,7 @@ Parse errors and lowering errors are reported through rustc's own diagnostic con
 
 Types
 - `Int` → `i64` (Swift's Int is 64-bit on every platform it ships on). `Int8..64`, `UInt` → `u64`, `UInt8..64`
-- `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `char`
+- `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `char` (moving to `::tswift_rt::Character`, see [Unicode strings](#unicode-strings))
 - `Void` → `()`, `Never` → `!`
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
 - `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Box<dyn Fn(A) -> B>`
@@ -143,6 +143,110 @@ The review's verdict is that this is a Rust dialect with Swift-flavoured syntax,
 1. **Untyped integer literals fall back to `i32`** (rustc). Plan: suffix every literal whose type the lowering cannot see as `i64`, *unless* a numeric annotation, parameter or field type is in reach. This needs a local type environment.
 2. **Name-based member resolution** (a field `count` shadowing `Array.count`, throws-by-name). Plan: route ambiguous cases through runtime traits that rustc resolves by type, and report a hard error instead of guessing.
 3. **Diagnostics speak Rust.** Plan: a wrapping emitter installed via `psess_created` / `set_emitter` that rewrites type names (`std::vec::Vec<i64>` → `[Int]`) and drops suggestions that are not tswift.
-4. **String semantics** (grapheme `count`, canonical `==`). This lives in the runtime only and is a contained change.
+4. **String semantics** (grapheme `count`, canonical `==`). The runtime side is done (see [Unicode strings](#unicode-strings)); the lowering follow-ups listed there remain.
 5. **Distribution** (pinned nightly + rustc-dev). Plan: a Kani-style `setup` installer. A proc-macro front end is the documented fallback if we ever need stable Rust.
 6. **Proc-macro derives** (serde) need token streams on items. Plan: attach `tokens` built by pretty-printing the lowered item.
+
+## Unicode strings
+
+Swift's `String` is a collection of `Character`s, and a `Character` is an **extended grapheme
+cluster** (UAX #29). Equality, ordering and hashing use **canonical equivalence** (UAX #15).
+tswift keeps Rust's `String` as the storage type (UTF-8, values move) and gets the Swift
+semantics from the runtime.
+
+**Decision: `Character` is a runtime type, `::tswift_rt::Character`, not `char`.**
+A `char` is one Unicode scalar, so `"🇨🇭"`, `"e\u{301}"` and `"👨‍👩‍👧"` could not be a `Character`,
+and `first`, `last`, `removeLast()` and iteration would have to split clusters or trap.
+The runtime type is:
+- a 24-byte `Copy` value, so it behaves like `char` under move semantics. Clusters up to 22 UTF-8
+  bytes are stored inline, which covers every single scalar, flags, skin tones, keycaps and most ZWJ
+  sequences. Longer clusters are interned once per process and leaked. Memory grows only with the
+  number of *distinct* long clusters ever made into a `Character`.
+- canonical in `==`/`<`/`Hash`, so `Set<Character>` and `[Character: V]` behave as in Swift.
+- interoperable with `char`: `From<char>` (`const fn Character::from_char`), `PartialEq`/`PartialOrd`
+  in both directions with `char`, `str`, `&str` and `String`, and `SwiftCharacter` (`isLetter`,
+  `asciiValue`, …) implemented on both. So `'x'` literals, `c == "x"` and the `char` lowering
+  keep compiling.
+
+**What the runtime does now** (`crates/tswift-rt/src/{unicode,string,character,compare}.rs`):
+- `count`, iteration (`ts_elems`, `forEach`, `map`, `enumerated`, …), `first`, `last`, `reversed()`,
+  `prefix`, `suffix`, `dropFirst`, `dropLast`, `removeFirst/Last`, `popLast`, `filter`,
+  `firstIndex(of:)` and `lastIndex(of:)` work in grapheme clusters. Elements are `Character`. Integer offsets count `Character`s.
+- `contains`, `hasPrefix`, `hasSuffix`, `split`, `components(separatedBy:)` and `replacingOccurrences`
+  match whole clusters under canonical equivalence. So `"cafe\u{301}".hasPrefix("cafe")` is false and
+  `.hasPrefix("caf\u{E9}")` is true, as in Swift.
+- `unicodeScalars`, `utf8` and `utf16` (as Arrays) are the escape hatches.
+  `precomposedStringWithCanonicalMapping` and `decomposedStringWithCanonicalMapping` give NFC and NFD.
+- Text with only scalars below U+0300 and no `\r` (all ASCII and Latin-1) takes byte-level fast
+  paths. Unit tests verify against the tables that these paths give the same answers.
+
+**Comparison lowering (to do in `lower/expr.rs`).** Rust's `==` on `String` is inherent and
+byte-wise, so the compiler must stop emitting Rust operators for Swift's comparison operators:
+
+```
+a == b  →  ::tswift_rt::Cmp(&a, &b).ts_eq()        a != b  →  ::tswift_rt::Cmp(&a, &b).ts_ne()
+a <  b  →  ::tswift_rt::Cmp(&a, &b).ts_lt()        a <= b  →  …ts_le()   a > b → …ts_gt()   a >= b → …ts_ge()
+```
+
+The prelude imports the four traits involved. Autoref specialization, as used by `Describe` and
+`Promote`, picks the canonical comparison when both static operand types are text (`String`,
+`str`, `Character`, `char`, references to them, and for `==` also `Option`/`Vec` of text).
+Otherwise it falls back to exactly `PartialEq`/`PartialOrd`, so numbers, user types and tuples are
+unchanged. Untyped literals work (`Cmp(&1, &1)` falls back). An operand whose type is still a bare
+inference variable at that point may need an annotation. `x == nil` keeps its current special
+case. Inside generic code (`T: Equatable` → `T: PartialEq`) the operands are not known to be text,
+so `T = String` compares bytes there.
+
+**Dictionary and Set keys.** `[String: V]` stays `HashMap<String, V>`, and `Set<String>` stays
+`HashSet<String>`. **String keys are byte-exact**: `"caf\u{E9}"` and `"cafe\u{301}"` are two
+different keys, as they are for derived `Equatable`/`Hashable` on structs with `String` fields.
+Reasons:
+- `HashMap` uses the key's own `Eq`/`Hash`, which a custom `BuildHasher` cannot change.
+- Normalizing keys at the runtime entry points would miss the other construction paths
+  (`HashMap::from` for literals, `insert`, `collect`). A literal key in NFD would then miss a
+  lookup with the very same bytes.
+- Wrapping every key type would change the element types users see.
+- NFD text is rare in practice: it comes from macOS file names and some input methods.
+
+Where it matters, a program can use `::tswift_rt::StringKey`. It wraps a `String` (deref to
+`String`), has canonical `Eq`/`Ord`/`Hash`, and keeps the original spelling. Or it can normalize
+explicitly with `precomposedStringWithCanonicalMapping`. `Character` keys are canonical. A future
+`[String: V]` → `HashMap<StringKey, V>` lowering is possible, but it would change the key types
+users see.
+
+**Other lowering follow-ups** (the runtime already supports all of them):
+1. Type `Character` → `::tswift_rt::Character`.
+2. A value flowing into a `Character`-typed slot (annotation, parameter, field, return, enum payload)
+   is wrapped as `::tswift_rt::Character::from(e)`. This accepts `char`, `&str`, `String` and
+   `Character`, and traps unless it is exactly one cluster. For a literal that is one scalar,
+   prefer the const form `::tswift_rt::Character::from_char('x')`. The compiler can also check at
+   compile time that a literal is one cluster with `tswift_rt::unicode::is_single_grapheme`, because
+   `tswift-rt` has no dependencies and can be a normal dependency of `tswiftc`.
+3. `for x in e` → `for x in ::tswift_rt::ForIn::new(e).ts_iter()`. A `String`, `&String` or `&str`
+   yields `Character`s, and everything else keeps `IntoIterator`. Today `for c in s` does not
+   compile, and code writes `s.chars()`, which yields scalars.
+4. Patterns with a string or char literal, or a range of them (`case "a":`, `case "a"..."z":`), become
+   guards: `x if ::tswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. This works on `char`,
+   `Character` and `String` subjects (string `switch` included), with canonical equivalence and
+   cluster order. A Rust range pattern on a `char` cannot match a `Character`.
+5. Once (1) lands, `tests/run/13_ex_errors.tswift` must iterate `text.enumerated()` (`Character`s)
+   instead of `text.chars().enumerated()` (`char`s). Otherwise wrap the argument as in (2).
+6. `String(cs)` for `cs: [Character]` → `String::from_iter(cs)` (`FromIterator<Character>`).
+
+**Unicode data.** The runtime is built as one dependency-free rlib, so the tables are vendored:
+- grapheme break properties from `unicode-segmentation` 1.14.0;
+- canonical combining classes, canonical decompositions, compositions and NFC quick-check from
+  `unicode-normalization` 0.1.26.
+
+Both crates are Unicode 18.0.0 and MIT/Apache-2.0. The tables are regenerated by
+`crates/tswift-rt/tools/vendor_unicode.py`, and attribution is in `NOTICE`. The segmentation and
+normalization algorithms are tswift's own. They pass every case of `GraphemeBreakTest.txt`,
+vendored as test data. NFC and NFD also matched Python's `unicodedata` for every assigned scalar and
+for 20,000 random combining sequences. That was a one-off check: the stability policy guarantees
+these results for scalars assigned before Unicode 15.1.
+
+Cost: about 75 KB of read-only tables and about 25 KB of code, linked only into programs that use
+the string operations. An optimized (`-C opt-level=2`), stripped binary using `count`, `reversed()`
+and `hasPrefix` grows from 348 KB to 449 KB. `print("hi")` grows by under 1 KB. The tables are
+`static`s, so they are stored once and are not copied into the rlib's metadata.
+

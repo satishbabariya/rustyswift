@@ -257,8 +257,8 @@ fn strings() {
     assert!(s.ts_contains('W'));
     assert!(!s.ts_contains("xyz"));
     assert!(s.starts__with("Hello"));
-    assert_eq!(s.ts_first(), Some('H'));
-    assert_eq!(s.ts_last(), Some('d'));
+    assert_eq!(s.ts_first(), Some(Character::from('H')));
+    assert_eq!(s.ts_last(), Some(Character::from('d')));
     assert_eq!(s.reversed(), "dlroW ,olleH");
     assert_eq!(s.prefix(5), "Hello");
     assert_eq!(s.suffix(5), "World");
@@ -269,7 +269,7 @@ fn strings() {
     assert_eq!(s.ts_filter(|__0| __0.isUppercase()), "HW");
     assert_eq!(s.ts_map(|__0| __0.isLetter()).ts_filter(|__0| __0).ts_count(), 10);
     assert_eq!(s.firstIndex__of('o'), Some(4));
-    assert_eq!(s.enumerated()[1], (1, 'e'));
+    assert_eq!(s.enumerated()[1], (1, Character::from('e')));
     assert_eq!("cab".to_string().sorted(), vec!['a', 'b', 'c']);
     assert_eq!("a b  c".to_string().split__separator(' '), strs(&["a", "b", "c"]));
     assert_eq!("a,b,,c".to_string().split__separator(String::from(",")), strs(&["a", "b", "c"]));
@@ -280,8 +280,9 @@ fn strings() {
     // a `str` receiver works too (no inherent `str::contains` interference)
     let r: &str = "abc";
     assert!(r.ts_contains(String::from("b")));
-    // Unicode: counts characters, not bytes
+    // Unicode: counts characters (grapheme clusters), not bytes or scalars
     assert_eq!("héllo".to_string().ts_count(), 5);
+    assert_eq!("he\u{301}llo".to_string().ts_count(), 5);
 }
 
 #[test]
@@ -293,7 +294,7 @@ fn string_mutation() {
     assert_eq!(s, "abcdefg");
     assert_eq!(s.removeLast(), 'g');
     assert_eq!(s.removeFirst(), 'a');
-    assert_eq!(s.popLast(), Some('f'));
+    assert_eq!(s.popLast(), Some(Character::from('f')));
     s.removeAll();
     assert!(s.isEmpty());
     assert_eq!(s.popLast(), None);

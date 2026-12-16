@@ -71,6 +71,14 @@ impl SwiftDescription for char {
         format!("\"{}\"", self.escape_debug())
     }
 }
+impl SwiftDescription for crate::character::Character {
+    fn description(&self) -> String {
+        self.as_str().to_string()
+    }
+    fn debugDescription(&self) -> String {
+        crate::character::Character::debugDescription(self)
+    }
+}
 impl SwiftDescription for str {
     fn description(&self) -> String {
         self.to_string()
