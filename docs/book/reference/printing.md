@@ -191,11 +191,30 @@ value: one
 value: one
 ```
 
-A method of a generic type cannot yet print a value of the type's own parameter. There, `T` needs a
-`CustomStringConvertible` constraint:
+A method of a generic type can print a value of the type's own parameter too. The method, and
+the type's methods that call it, get the same implied bound:
+
+```swift
+struct Box<T> {
+    var value: T
+    func show() { print("value: \(value)") }
+    func twice() { show(); show() }
+}
+Box(value: 1).twice()
+```
+
+```output
+value: 1
+value: 1
+```
+
+Implementations of protocol requirements are the exception: there the bound cannot be added. That
+includes `description` itself. Such a method of a generic type needs a `CustomStringConvertible`
+constraint on `T`:
 
 ```swift,fail
-struct Box<T> {
+protocol Shows { func show() }
+struct Box<T>: Shows {
     var value: T
     func show() { print("\(value)") }
 }

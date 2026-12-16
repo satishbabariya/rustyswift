@@ -208,6 +208,10 @@ pub struct Lcx<'a> {
     /// free generic functions → their type parameters that are printed, directly or by
     /// passing a parameter on to another such function (#216)
     pub describe_params: HashMap<String, HashSet<String>>,
+    /// while the inherent methods of a generic type are lowered: the type's own parameters (with
+    /// their protocols); a method that prints one gets a `SwiftDescription` bound of its own,
+    /// and so do the methods (by name) that `describe::describe_methods` finds calling it (#233)
+    pub inherent_type_params: Option<(HashMap<String, Vec<String>>, HashMap<String, HashSet<String>>)>,
     /// the expected type of the method call whose arguments are being lowered (types
     /// `reduce`'s initial value: `items.reduce(0) { … }` returning `Double`)
     pub call_expected: Option<Type>,
@@ -278,6 +282,7 @@ impl<'a> Lcx<'a> {
             generic_call_expected: None,
             printable: HashSet::new(),
             describe_params: HashMap::new(),
+            inherent_type_params: None,
             call_expected: None,
             closure_inout_first: false,
             op_fn_names: HashMap::new(),
