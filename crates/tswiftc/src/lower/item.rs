@@ -592,6 +592,11 @@ impl<'a> Lcx<'a> {
                 _ => trait_impls.push((c, cname)),
             }
         }
+        // `struct D: Named` with `protocol Named: CustomStringConvertible` prints its
+        // `description` too (#306)
+        display_from_description |= conformances.iter().any(|c| {
+            type_head_name(c).is_some_and(|n| self.ix.protocols.contains_key(&n) && self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible"))
+        });
         // `struct E: AppError` with `protocol AppError: Error` is an error too (#227)
         is_error |= conformances.iter().any(|c| {
             type_head_name(c).is_some_and(|n| self.ix.protocols.contains_key(&n) && self.ix.owners_for(&n).iter().any(|p| p == "Error"))

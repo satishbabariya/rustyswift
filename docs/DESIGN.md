@@ -204,7 +204,11 @@ Types and protocols
 - Built-in conformances:
   - `Equatable` → `derive(PartialEq)`; `Hashable` → `derive(PartialEq, Eq, Hash)`
   - `Copyable`/`Clone` → `derive(Clone, Copy)` / `derive(Clone)`
-  - `CustomStringConvertible` → `impl Display` using `description`
+  - `CustomStringConvertible` → `impl Display` using `description`. This also applies through a
+    crate protocol that refines it (`protocol Named: CustomStringConvertible`). On a value whose
+    type is a generic parameter or `some P` bound to it, `x.description` is
+    `ToString::to_string(&x)` (#306). A closure over the elements of a `[T]` (`xs.map { … }`)
+    gets `T` as its parameter type, so `$0.description` works there too.
   - `Error` → `derive(Debug)` + `Display` + `std::error::Error`
 
 Errors

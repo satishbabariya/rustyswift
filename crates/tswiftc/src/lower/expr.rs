@@ -1240,6 +1240,16 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.class_read_projection(base, name, sp) {
             return v;
         }
+        // `x.description` with `x: T`, `T: CustomStringConvertible` (`Display`):
+        // `ToString::to_string(&x)` (#306)
+        if name.name == "description"
+            && let Some(t) = self.type_of(base)
+            && self.generic_conforms(&t, "CustomStringConvertible")
+        {
+            let b = self.place(base, false);
+            let r = self.rb.addr_of(false, b, sp);
+            return self.rb.call_global(&["std", "string", "ToString", "to_string"], thin_vec![r], sp);
+        }
         let is_field = self.is_field_access(base, &name.name);
         let b = self.recv_value(base);
         if is_field {
@@ -1249,6 +1259,19 @@ impl<'a> Lcx<'a> {
             let mname = rename_method(&name.name);
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
         }
+    }
+
+    /// Is `t` a generic parameter (or `some P`) constrained to `proto`, directly or through a
+    /// crate protocol that inherits it?
+    pub fn generic_conforms(&self, t: &Type, proto: &str) -> bool {
+        let protos: Vec<String> = match &t.kind {
+            TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && self.is_generic_name(&segs[0].name.name) => {
+                self.generic_protocols(&segs[0].name.name)
+            }
+            TypeKind::Some(ps) => ps.iter().filter_map(crate::index::type_head_name).collect(),
+            _ => return false,
+        };
+        protos.iter().any(|p| p == proto || (self.ix.protocols.contains_key(p) && self.ix.owners_for(p).iter().any(|o| o == proto)))
     }
 
     /// `x.name` (no call): a stored-field access, or a computed property / zero-argument
@@ -2568,7 +2591,11 @@ impl<'a> Lcx<'a> {
                 },
                 _ => None,
             };
-            let crate_elem = recv_elem.as_ref().filter(|e| !matches!(self.recv_of(e), Recv::Unknown) && self.class_of_type(e).is_none());
+            // (and a generic parameter: `xs.map { $0.description }` with `T: CustomStringConvertible`, #306)
+            let crate_elem = recv_elem.as_ref().filter(|e| {
+                (!matches!(self.recv_of(e), Recv::Unknown) || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)))
+                    && self.class_of_type(e).is_none()
+            });
             self.closure_param_hint = match (class_elem.as_ref().or(crate_elem), &value.kind) {
                 (Some(e), ExprKind::Closure(_)) => class_elem_closure_params(base, e),
                 _ => Vec::new(),
