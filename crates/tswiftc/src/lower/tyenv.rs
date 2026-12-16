@@ -397,6 +397,10 @@ impl<'a> Lcx<'a> {
         if e.span.lo >= e.span.hi || !self.ty_overlay.borrow().is_empty() {
             return None;
         }
+        // a step of the optional chain being lowered has its unwrapped type there (below)
+        if !self.chain_tops.is_empty() && super::expr::chain_spine_has_optional(e) {
+            return None;
+        }
         let f = self.fns.last()?;
         Some(TyKey {
             addr: e as *const Expr as usize,
@@ -427,7 +431,11 @@ impl<'a> Lcx<'a> {
 
     fn type_of_unguarded(&self, e: &Expr) -> Option<Type> {
         // `a?.b.c`: the whole chain is optional (`T?` stays `T?`, not `T??`)
-        if !matches!(e.kind, ExprKind::OptionalChain(_)) && super::expr::chain_spine_has_optional(e) {
+        // (except while that chain is being lowered: there each step is the unwrapped value, #135)
+        if !matches!(e.kind, ExprKind::OptionalChain(_))
+            && super::expr::chain_spine_has_optional(e)
+            && !self.chain_tops.contains(&(e.span.lo, e.span.hi))
+        {
             let t = self.norm_ty(&self.type_of_plain(e)?);
             return Some(if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) });
         }
