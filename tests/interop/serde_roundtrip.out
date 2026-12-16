@@ -1,0 +1,9 @@
+{"x":1,"y":2}
+1 2 true
+{"title":"demo","tags":["a","b"],"author":null,"shapes":[{"circle":{"center":{"x":1,"y":2},"radius":1.5}},{"polygon":[{"x":1,"y":2},{"x":3,"y":4}]},"empty"]}
+demo 2 3
+{
+  "first": 1,
+  "second": 2
+}
+error: missing field `y` at line 1 column 8

@@ -4,3 +4,4 @@ target/
 /.claude/
 dist/
 /tests/docs/out/
+/tests/interop/out/
