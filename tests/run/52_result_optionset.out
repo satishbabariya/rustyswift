@@ -1,0 +1,17 @@
+success(1)
+err timeout
+success(99) failure(main.NetError.refused(7))
+failure(refused(3))
+got 4
+no value for -1
+Optional(10) nil
+true Style(rawValue: 0)
+true false 1
+7 true 4
+true true 4
+true true
+true true true
+2 true
+x = 0
+x = 5
+-1

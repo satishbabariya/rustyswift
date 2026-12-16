@@ -499,6 +499,18 @@ impl<T: SwiftDescription, E: SwiftDescription> SwiftDescription for Result<T, E>
         n.arg::<E>();
     }
 }
+/// `any Error` (`Box<dyn Error>`, untyped `throws`): the error's own text (its `Display`, which
+/// for a tswift error type is its Swift `description`). Swift would print the dynamic type's
+/// qualified `debugDescription` inside a container (`failure(main.E.bad)`); there is no runtime
+/// type information here, so it is `failure(bad)`.
+impl SwiftDescription for dyn std::error::Error {
+    fn description(&self) -> String {
+        self.to_string()
+    }
+    fn debugDescription(&self) -> String {
+        self.to_string()
+    }
+}
 /// `Box<T>` is how `indirect` enum payloads are stored: it is transparent.
 impl<T: SwiftDescription + ?Sized> SwiftDescription for Box<T> {
     fn description(&self) -> String {

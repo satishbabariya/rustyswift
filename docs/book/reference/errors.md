@@ -288,6 +288,34 @@ error odd
 Optional(3)
 ```
 
+`Result { try … }` (or `Result(catching:)`) runs a throwing closure and captures its outcome as a
+`Result<T, any Error>`. `Error` written as a type is `any Error`, so `Result<Int, Error>` holds any
+error. A failure that holds `any Error` prints the error's own description, without Swift's
+`main.` type prefix.
+
+```swift
+enum NetError: Error { case timeout }
+
+func load(_ ok: Bool) throws -> Int {
+    if ok { return 1 }
+    throw NetError.timeout
+}
+print(Result { try load(true) })
+let failed: Result<Int, Error> = .failure(NetError.timeout)
+print(failed)
+if case .failure(let e) = Result(catching: { try load(false) }) {
+    print("failed:", e)
+}
+print(Result<Int, NetError>.success(99))
+```
+
+```output
+success(1)
+failure(timeout)
+failed: timeout
+success(99)
+```
+
 ## Throwing closures and `rethrows`
 
 A closure passed for a throwing function type may throw. A function declared `rethrows` throws only

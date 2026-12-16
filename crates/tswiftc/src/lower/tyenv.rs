@@ -759,6 +759,15 @@ impl<'a> Lcx<'a> {
         if let Some(f) = self.method_on(&owner_name, name, args) {
             return self.ret_of(&f, Some(&o));
         }
+        // an `OptionSet`'s set algebra (#153)
+        if self.option_set_type(Some(&o)).is_some() {
+            match name {
+                "union" | "intersection" | "symmetricDifference" | "subtracting" => return Some(o.clone()),
+                "remove" | "update" => return Some(mk(TypeKind::Optional(Box::new(o.clone())))),
+                "isSubset" | "isSuperset" | "isDisjoint" => return Some(named_type("Bool")),
+                _ => {}
+            }
+        }
         let first = args.first().map(|a| &a.value);
         // `xs.map { … }` / `compactMap`: the closure's result type, when it is known
         if let (Some(el), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (self.seq_elem(&o), args)

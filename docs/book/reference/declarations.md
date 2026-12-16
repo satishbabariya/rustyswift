@@ -336,6 +336,36 @@ struct Stats {
 `static var` is not supported
 ```
 
+An implicit member expression (`.origin`, `.at(5)`) names a static property or static method of
+the type the context expects, for structs as well as enums.
+
+### Option sets
+
+A struct that conforms to `OptionSet` stores its bits in `rawValue`; its options are `static let`s.
+It gets Swift's set algebra (`contains`, `insert`, `remove`, `union`, `intersection`,
+`subtracting`, `formUnion`, `isSubset(of:)`, …), and an array literal of options is their union.
+An option set is `Copy`, `Equatable` and `Hashable`.
+
+```swift
+struct Permissions: OptionSet {
+    let rawValue: Int
+    static let read = Permissions(rawValue: 1)
+    static let write = Permissions(rawValue: 2)
+    static let execute = Permissions(rawValue: 4)
+}
+var p: Permissions = [.read]
+p.insert(.write)
+print(p.rawValue, p.contains(.read), p.contains(.execute))
+p.formUnion([.execute])
+p.remove(.read)
+print(p, p == [.write, .execute], p.isSubset(of: [.read, .write, .execute]))
+```
+
+```output
+3 true false
+Permissions(rawValue: 6) true true
+```
+
 ### Subscripts
 
 ```swift
