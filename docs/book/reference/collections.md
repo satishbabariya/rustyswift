@@ -294,3 +294,23 @@ print(visited.count, names[Point(x: 0, y: 0)]!)
 ```output
 2 origin
 ```
+
+A type can define equality and hashing itself, as in Swift: a `static func ==` replaces the derived
+comparison, and a `func hash(into hasher: inout Hasher)` replaces the derived hash. Combine the
+same properties that `==` compares:
+
+```swift
+struct Name: Hashable {
+    var first: String
+    var nick: String
+    static func == (a: Name, b: Name) -> Bool { a.first == b.first }
+    func hash(into hasher: inout Hasher) { hasher.combine(first) }
+}
+
+let names: Set = [Name(first: "Ada", nick: "a"), Name(first: "Ada", nick: "b")]
+print(names.count)
+```
+
+```output
+1
+```

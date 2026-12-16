@@ -46,6 +46,7 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Range" => &["{{root}}", "std", "ops", "Range"],
         "ClosedRange" => &["{{root}}", "std", "ops", "RangeInclusive"],
         "ObjectIdentifier" => &["{{root}}", "tswift_rt", "ObjectIdentifier"],
+        "Hasher" => &["{{root}}", "tswift_rt", "Hasher"],
         _ => return None,
     })
 }

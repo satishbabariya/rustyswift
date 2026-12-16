@@ -953,6 +953,14 @@ impl<'a> Lcx<'a> {
             }
         }
         let first = args.first().map(|a| &a.value);
+        // `s.reduce(into: [Character: Int]()) { … }`: the accumulator's type, on any sequence
+        if name == "reduce"
+            && let Some(a) = args.first()
+            && a.label.as_ref().is_some_and(|l| l.name == "into")
+            && let Some(t) = self.type_of(&a.value)
+        {
+            return Some(self.norm_ty(&t));
+        }
         // `xs.map { … }` / `compactMap`: the closure's result type, when it is known
         if let (Some(el), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (self.seq_elem(&o), args)
             && matches!(name, "map" | "compactMap")

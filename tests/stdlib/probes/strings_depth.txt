@@ -1,0 +1,218 @@
+# String, Substring and Character API depth (batch 2).
+
+=== String | split(separator:) on a Character
+print("a,b,,c".split(separator: ","))
+---
+["a", "b", "c"]
+
+=== String | split(whereSeparator:) on spaces
+print("one  two three".split(whereSeparator: { $0 == " " }))
+---
+["one", "two", "three"]
+
+=== String | split mapped to String
+let parts = "1 2 3".split(separator: " ").map { String($0) }
+print(parts)
+---
+["1", "2", "3"]
+
+=== String | split then Int conversion
+let nums = "10,20,30".split(separator: ",").compactMap { Int($0) }
+print(nums.reduce(0, +))
+---
+60
+
+=== String | firstIndex(of:) and prefix(upTo:)
+let s = "key=value"
+if let i = s.firstIndex(of: "=") {
+    print(s[..<i], s[s.index(after: i)...])
+}
+---
+key value
+
+=== String | lastIndex(of:)
+let s = "a/b/c"
+let i = s.lastIndex(of: "/")!
+print(s[s.index(after: i)...])
+---
+c
+
+=== String | replacingOccurrences(of:with:)
+print("a-b-c".replacingOccurrences(of: "-", with: "+"))
+---
+a+b+c
+
+=== String | contains(_:) substring and character
+print("hello".contains("ell"), "hello".contains(Character("z")))
+---
+true false
+
+=== String | hasPrefix and hasSuffix
+print("swift".hasPrefix("sw"), "swift".hasSuffix("ift"), "swift".hasPrefix("x"))
+---
+true true false
+
+=== String | uppercased and lowercased
+print("MiXeD".uppercased(), "MiXeD".lowercased())
+---
+MIXED mixed
+
+=== String | count of grapheme clusters
+print("café".count, "👍🏽".count)
+---
+4 1
+
+=== String | reversed into a String
+print(String("abc".reversed()))
+---
+cba
+
+=== String | filter characters
+print("a1b2".filter { $0.isLetter })
+---
+ab
+
+=== String | joined(separator:)
+print(["a", "b", "c"].joined(separator: ", "))
+---
+a, b, c
+
+=== String | joined() without separator
+print(["x", "y"].joined())
+---
+xy
+
+=== String | dropFirst and dropLast
+print("hello".dropFirst(), "hello".dropLast(2))
+---
+ello hel
+
+=== String | prefix and suffix
+print("hello".prefix(2), "hello".suffix(3))
+---
+he llo
+
+=== String | multiline literal
+let s = """
+    a
+      b
+    """
+print(s)
+---
+a
+  b
+
+=== String | interpolation of expressions
+let x = 3
+print("\(x) * 2 = \(x * 2)")
+---
+3 * 2 = 6
+
+=== String | comparison is lexicographic
+print("apple" < "banana", "Zebra" < "apple")
+---
+true true
+
+=== String | sorted strings
+print(["pear", "apple", "fig"].sorted())
+---
+["apple", "fig", "pear"]
+
+=== String | enumerated characters
+for (i, c) in "ab".enumerated() {
+    print(i, c)
+}
+---
+0 a
+1 b
+
+=== String | utf8 count
+print("é".utf8.count, "abc".utf8.count)
+---
+2 3
+
+=== String | append character and string
+var s = "a"
+s.append("b")
+s += "cd"
+s.append(Character("e"))
+print(s)
+---
+abcde
+
+=== String | isEmpty
+print("".isEmpty, " ".isEmpty)
+---
+true false
+
+=== String | first and last
+print("abc".first!, "abc".last!)
+---
+a c
+
+=== String | trimmingCharacters is Foundation, use drop(while:)
+let s = "   x"
+print(String(s.drop(while: { $0 == " " })))
+---
+x
+
+=== String | Int(_:) parsing failures
+print(Int("12")!, Int("1x") == nil, Int("") == nil, Int("-5")!)
+---
+12 true true -5
+
+=== String | String(_:radix:)
+print(String(255, radix: 16), String(5, radix: 2))
+---
+ff 101
+
+=== String | Int(_:radix:)
+print(Int("ff", radix: 16)!, Int("101", radix: 2)!)
+---
+255 5
+
+=== String | description of an Int
+print(42.description, String(42) == "42")
+---
+42 true
+
+=== Character | isUppercase and isLowercase
+print(Character("A").isUppercase, Character("a").isLowercase, Character("1").isUppercase)
+---
+true true false
+
+=== Character | uppercased and lowercased
+print(Character("a").uppercased(), Character("Q").lowercased())
+---
+A q
+
+=== Character | isHexDigit and hexDigitValue
+print(Character("f").isHexDigit, Character("f").hexDigitValue!, Character("g").isHexDigit)
+---
+true 15 false
+
+=== Character | init from a String of one character
+let c = Character("x")
+print(c, String(c) + "y")
+---
+x xy
+
+=== Substring | String(_:) of a slice
+let s = "hello world"
+let w = s.split(separator: " ")[1]
+print(String(w).uppercased())
+---
+WORLD
+
+=== Substring | count and isEmpty of a slice
+let s = "abcdef"
+let sub = s.dropFirst(2)
+print(sub.count, sub.isEmpty)
+---
+4 false
+
+=== Substring | hasPrefix on a slice
+let sub = "xxabc".dropFirst(2)
+print(sub.hasPrefix("ab"))
+---
+true

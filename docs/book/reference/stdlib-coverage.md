@@ -7,32 +7,33 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**348 of 350 probes pass.**
+**465 of 466 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
 | Array | 63 | 63 |
 | ArraySlice | 4 | 4 |
 | ContiguousArray | 2 | 2 |
-| Dictionary | 30 | 30 |
-| Set | 14 | 14 |
-| String | 62 | 62 |
-| Substring | 6 | 6 |
-| Character | 12 | 12 |
+| Dictionary | 45 | 45 |
+| Set | 24 | 24 |
+| String | 93 | 93 |
+| Substring | 9 | 9 |
+| Character | 16 | 16 |
 | Int | 23 | 23 |
 | Fixed-width integers | 9 | 9 |
 | Double | 24 | 24 |
 | Float | 3 | 3 |
 | Bool | 7 | 7 |
-| Optional | 14 | 14 |
-| Result | 5 | 5 |
+| Optional | 19 | 19 |
+| Result | 8 | 8 |
 | Range | 17 | 17 |
 | stride | 4 | 4 |
-| Sequence | 19 | 20 |
+| Sequence | 51 | 51 |
 | Collection | 9 | 10 |
 | BidirectionalCollection | 4 | 4 |
 | RangeReplaceableCollection | 4 | 4 |
 | MutableCollection | 5 | 5 |
+| Synthesized conformances | 14 | 14 |
 | Global functions | 8 | 8 |
 
 ## Array
@@ -123,6 +124,21 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 
 | member | status |
 |---|---|
+| `init(grouping:by:) on words` | yes |
+| `mapValues keeps keys` | yes |
+| `compactMapValues drops nil` | yes |
+| `merge(_:uniquingKeysWith:) keeps new` | yes |
+| `merging(_:uniquingKeysWith:) keeps old` | yes |
+| `reduce(into:) counting` | yes |
+| `subscript(_:default:) read` | yes |
+| `updateValue returns old value` | yes |
+| `filter returns a dictionary` | yes |
+| `sorted by key` | yes |
+| `init(uniqueKeysWithValues:) from zip` | yes |
+| `min(by:) on values` | yes |
+| `keys and values counts` | yes |
+| `isEmpty and removeAll` | yes |
+| `nested dictionary update` | yes |
 | `init() and subscript set` | yes |
 | `subscript get returns an optional` | yes |
 | `subscript(_:default:)` | yes |
@@ -158,6 +174,16 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 
 | member | status |
 |---|---|
+| `insert returns inserted flag` | yes |
+| `remove returns the member` | yes |
+| `union, intersection, subtracting sorted` | yes |
+| `symmetricDifference` | yes |
+| `isSubset, isSuperset, isDisjoint` | yes |
+| `formUnion mutates` | yes |
+| `filter and map` | yes |
+| `init from array removes duplicates` | yes |
+| `contains on a set of strings` | yes |
+| `equality ignores order` | yes |
 | `init from an array literal, contains` | yes |
 | `insert(_:)` | yes |
 | `remove(_:)` | yes |
@@ -239,6 +265,37 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `Character in a switch` | yes |
 | `trimPrefix(_:)` | yes |
 | `removeAll(keepingCapacity:)` | yes |
+| `split(separator:) on a Character` | yes |
+| `split(whereSeparator:) on spaces` | yes |
+| `split mapped to String` | yes |
+| `split then Int conversion` | yes |
+| `firstIndex(of:) and prefix(upTo:)` | yes |
+| `lastIndex(of:)` | yes |
+| `replacingOccurrences(of:with:)` | yes |
+| `contains(_:) substring and character` | yes |
+| `hasPrefix and hasSuffix` | yes |
+| `uppercased and lowercased` | yes |
+| `count of grapheme clusters` | yes |
+| `reversed into a String` | yes |
+| `filter characters` | yes |
+| `joined(separator:)` | yes |
+| `joined() without separator` | yes |
+| `dropFirst and dropLast` | yes |
+| `prefix and suffix` | yes |
+| `multiline literal` | yes |
+| `interpolation of expressions` | yes |
+| `comparison is lexicographic` | yes |
+| `sorted strings` | yes |
+| `enumerated characters` | yes |
+| `utf8 count` | yes |
+| `append character and string` | yes |
+| `isEmpty` | yes |
+| `first and last` | yes |
+| `trimmingCharacters is Foundation, use drop(while:)` | yes |
+| `Int(_:) parsing failures` | yes |
+| `String(_:radix:)` | yes |
+| `Int(_:radix:)` | yes |
+| `description of an Int` | yes |
 
 ## Substring
 
@@ -250,6 +307,9 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `elements of split are substrings` | yes |
 | `Int(_:) of a substring` | yes |
 | `substring of a substring` | yes |
+| `String(_:) of a slice` | yes |
+| `count and isEmpty of a slice` | yes |
+| `hasPrefix on a slice` | yes |
 
 ## Character
 
@@ -267,6 +327,10 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `init from a Unicode scalar` | yes |
 | `isNewline` | yes |
 | `isASCII` | yes |
+| `isUppercase and isLowercase` | yes |
+| `uppercased and lowercased` | yes |
+| `isHexDigit and hexDigitValue` | yes |
+| `init from a String of one character` | yes |
 
 ## Int
 
@@ -377,6 +441,11 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `optional binding with a condition` | yes |
 | `chained ??` | yes |
 | `compactMap over optionals` | yes |
+| `map and flatMap` | yes |
+| `nil coalescing chain` | yes |
+| `optional chaining on a method` | yes |
+| `guard let in a function` | yes |
+| `compare with a value` | yes |
 
 ## Result
 
@@ -387,6 +456,9 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `map, mapError` | yes |
 | `flatMap` | yes |
 | `init(catching:)` | yes |
+| `map and get` | yes |
+| `switch over failure` | yes |
+| `mapError` | yes |
 
 ## Range
 
@@ -432,7 +504,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `lexicographicallyPrecedes(_:)` | yes |
 | `min(), max() with a custom Comparable` | yes |
 | `split(maxSplits:whereSeparator:)` | yes |
-| `flatMap with optionals (compactMap)` | no: does not compile |
+| `flatMap with optionals (compactMap)` | yes |
 | `map with a function reference` | yes |
 | `sorted() of tuples by key` | yes |
 | `reduce into a string` | yes |
@@ -443,6 +515,37 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `split(omittingEmptySubsequences:whereSeparator:)` | yes |
 | `shuffled(using:) keeps the elements` | yes |
 | `same seed, same shuffle` | yes |
+| `zip of unequal lengths` | yes |
+| `zip with a range` | yes |
+| `enumerated with offset and element` | yes |
+| `enumerated().map` | yes |
+| `lazy filter map prefix` | yes |
+| `lazy compactMap` | yes |
+| `stride(from:to:by:)` | yes |
+| `stride(from:through:by:) backward` | yes |
+| `stride over Double` | yes |
+| `joined() of arrays` | yes |
+| `joined(separator:) of arrays` | yes |
+| `flatMap over nested arrays` | yes |
+| `reduce with a closure` | yes |
+| `reduce(into:) building an array` | yes |
+| `min() and max() of strings` | yes |
+| `sorted(by:) descending` | yes |
+| `sorted by a key path closure` | yes |
+| `first(where:) and contains(where:)` | yes |
+| `allSatisfy on empty` | yes |
+| `count(where:)` | yes |
+| `dropFirst and prefix(while:)` | yes |
+| `reversed().map` | yes |
+| `for-in over reversed range` | yes |
+| `map over a range` | yes |
+| `filter over a range then reduce` | yes |
+| `Array(repeating:count:) nested` | yes |
+| `sum of an array of Doubles` | yes |
+| `elementsEqual with a range` | yes |
+| `chunks of an array by slicing` | yes |
+| `Set of a mapped array` | yes |
+| `map(Int.init) and map(Double.init)` | yes |
 
 ## Collection
 
@@ -486,6 +589,25 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `sort() of strings in place` | yes |
 | `mutate through indices` | yes |
 | `partition(by:) on an empty array` | yes |
+
+## Synthesized conformances
+
+| member | status |
+|---|---|
+| `Equatable struct` | yes |
+| `Hashable struct in a Set` | yes |
+| `Hashable struct as a Dictionary key` | yes |
+| `Equatable enum with payloads` | yes |
+| `Hashable enum in a Set` | yes |
+| `Comparable enum orders by case` | yes |
+| `Comparable via custom operator` | yes |
+| `max() of Comparable structs` | yes |
+| `CaseIterable allCases` | yes |
+| `raw values` | yes |
+| `String raw values default to case names` | yes |
+| `Equatable arrays of structs` | yes |
+| `Hashable with a custom hash(into:)` | yes |
+| `Hasher combine and finalize are consistent` | yes |
 
 ## Global functions
 
