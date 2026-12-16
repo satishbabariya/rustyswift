@@ -222,6 +222,8 @@ impl<'a> Lcx<'a> {
             TypeKind::Array(e) => mk(TypeKind::Array(go(e))),
             TypeKind::Optional(e) => mk(TypeKind::Optional(go(e))),
             TypeKind::Dictionary(k, v) => mk(TypeKind::Dictionary(go(k), go(v))),
+            // `[(String, Rule)]` with `typealias Rule = (Int) -> Int` holds closures (#207)
+            TypeKind::Tuple(ts, ls) if depth < 16 => mk(TypeKind::Tuple(ts.iter().map(|x| *go(x)).collect(), ls.clone())),
             _ => t.clone(),
         }
     }

@@ -1,4 +1,3 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-160_strategy_closures #207 stored [(String, closure)] array fails derived Debug
