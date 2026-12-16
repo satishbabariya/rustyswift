@@ -253,7 +253,8 @@ impl<'a> Lcx<'a> {
                 let fn_value = annot.is_none()
                     && matches!(v.pattern.kind, PatternKind::Ident(_))
                     && (matches!(var_ty.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }))
-                        || matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Closure(_))));
+                        || matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Closure(_)))
+                        || v.init.as_ref().is_some_and(|e| self.returns_fn_type(e)));
                 let pat = self.pat_irrefutable(&v.pattern, !v.is_let || fn_value);
                 self.unshadow(&v.pattern);
                 self.bind_pattern(&v.pattern, var_ty.as_ref());
@@ -312,7 +313,9 @@ impl<'a> Lcx<'a> {
         // code runs, so a named value that a pending `defer` uses is copied, not moved (#132)
         let copied = v.filter(|e| self.defer_uses(e)).map(|e| Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(e.clone())), span: e.span });
         let v = copied.as_ref().or(v);
-        let val = v.map(|e| self.expr_unboxed(e, ret.as_ref()));
+        // `return { b in … }` from a closure whose result is a function type: an `Rc<dyn Fn>` (#142)
+        let boxed = self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }));
+        let val = v.map(|e| if boxed { self.expr_expect(e, ret.as_ref()) } else { self.expr_unboxed(e, ret.as_ref()) });
         let val = if throws {
             let inner = val.unwrap_or_else(|| self.rb.unit(sp));
             Some(self.ok(inner))
@@ -350,6 +353,19 @@ impl<'a> Lcx<'a> {
         let Some(f) = self.fns.last() else { return false };
         let needle = if name == "self" { "SelfValue".to_string() } else { format!("name: {name:?}") };
         f.defers.iter().any(|d| d.blocks.iter().any(|b| format!("{b:?}").contains(&needle)))
+    }
+
+    /// Is `e` a call of a crate function whose declared result is a function type (`compose(f, g)`
+    /// returning a generic `(A) -> C`, which the type environment cannot type)? (#143)
+    fn returns_fn_type(&self, e: &Expr) -> bool {
+        let ExprKind::Call(callee, _) = &e.kind else { return false };
+        let ExprKind::Ident(id, _) = &callee.kind else { return false };
+        if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
+            return false;
+        }
+        self.ix.funcs_by_base.get(&id.name).is_some_and(|fs| {
+            !fs.is_empty() && fs.iter().all(|f| matches!(f.ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. })))
+        })
     }
 
     fn ret_with_defers(&mut self, val: Option<Box<r::Expr>>, sp: rustc_span::Span) -> Box<r::Expr> {

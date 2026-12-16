@@ -26,9 +26,9 @@
 111_expr_evaluator #139 nested patterns inside indirect payloads
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 114_optional_patterns #135 counter? += 1 / counter! += 10
-115_enum_state_machine #124,#141 stored property inference; switch over (state, input)
+115_enum_state_machine #124 stored property inference
 116_escaping_closures #113 storing @escaping closure parameters
-117_composition_currying #142,#143,#113 curried closure literals; calling let closure from generic fn
+117_composition_currying #113 storing @escaping closure parameters; generic values captured by nested Fn closures move
 118_comparator_builders #113 stored closure passed to sorted(by:); generic Comparator typealias
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
@@ -40,7 +40,6 @@
 127_bank_errors #131 typed throws: catch error is any Error
 129_markdown_render #138,#103 Character literal argument; SILENT slice re-indexing
 131_stack_vm #124,#146,#147 stored property inference; if try f() == 0; memory[i] = try pop()
-133_sudoku #151 best!.field moves optional
 135_elevator_sim #124 var direction = Direction.idle
 137_capture_lists #152 [weak s] + guard let s
 142_option_set #153 OptionSet unsupported
