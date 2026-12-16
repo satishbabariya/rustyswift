@@ -1240,6 +1240,10 @@ impl<'a> Lcx<'a> {
             return;
         }
         let fname = operator_fn_name(op, prefix).unwrap_or_default();
+        // `static func * (V, Int)` and `static func * (Int, V)`: one body function each (#144)
+        let seen = self.op_fn_names.entry(format!("{}::{fname}", owner.map(|o| o.0).unwrap_or(""))).or_insert(0);
+        *seen += 1;
+        let fname = if *seen == 1 { fname } else { format!("{fname}_{}", *seen - 1) };
         // the body, as a static function with unlabeled parameters
         let mut body_fn = f.clone();
         body_fn.name = Ident { name: fname.clone(), span: f.name.span };

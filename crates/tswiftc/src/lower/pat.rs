@@ -255,6 +255,17 @@ impl<'a> Lcx<'a> {
                                 self.err(al.span, format!("expected label `{l}`, found `{}`", al.name));
                             }
                         }
+                        // inside the enum's own methods its generic parameters are in scope, so a
+                        // generic payload (`case let .node(l, x, r)` with `x: T`) has its type (#182)
+                        let own = self.self_type_name().as_deref() == Some(enum_name.as_str());
+                        let mut info = info.clone();
+                        if own {
+                            for (t, d) in info.payload_types.iter_mut().zip(&info.declared_payload_types) {
+                                if t.is_none() {
+                                    *t = Some(d.clone());
+                                }
+                            }
+                        }
                         if info.is_struct_variant() {
                             let fields: Vec<_> = labels
                                 .iter()

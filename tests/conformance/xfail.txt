@@ -6,7 +6,4 @@
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
 092_typed_throws #131 typed throws: catch error is any Error
-119_operators_vector #144 operator overloads by operand type collide
-126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
-143_generic_bst #126 generic value moved into out.append(x), then compared
