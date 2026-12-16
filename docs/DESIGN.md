@@ -2340,6 +2340,21 @@ no fit otherwise leaves the call to the ordinary label lookup.
 - *Not overloaded.* Local functions of one block with one base name and labels, and
   initializers that differ only in parameter types, are reported with Swift-worded errors
   instead of Rust's duplicate-definition errors.
+- *Type arguments of constructed values (#327).* `type_of` binds a generic type's parameters
+  from the arguments of the `init` a construction calls (`Node(1)` is `Node<Int>`, `Bag(1, 2)`
+  with `init(_ xs: T...)` is `Bag<Int>`) and a generic enum's from a case's payload
+  (`Tree.leaf(1)` is `Tree<Int>`), as it already did from memberwise labels. A parameter the
+  arguments do not bind leaves the type bare, as before. Overloads on `Node<Int>` and
+  `Node<String>` then resolve.
+- *Label and static-context wording (#327).* A call of a crate function or method whose labels
+  or argument count match none of its declarations is reported in `lower/expr.rs`
+  (`label_mismatch`) with Swift's messages: "missing argument label 'x:' in call",
+  "extraneous …", "incorrect argument label in call (have '_:', expected 'x:')", "missing
+  argument for parameter 'x' in call", "extra argument in call", or "no exact matches" with the
+  candidates when several declarations share the base name. Standard-library free functions,
+  imported names and receivers that conform to a standard protocol are left to the ordinary
+  lookup. A bare instance member named in a `static func` is "instance member 'x' cannot be
+  used on type 'T'".
 
 **Command help (#236).** `tswift run|build|test|setup` accept `-h`/`--help` (that command's usage,
 exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for before `--` and, for
