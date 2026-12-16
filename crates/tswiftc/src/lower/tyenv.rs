@@ -1099,8 +1099,11 @@ impl<'a> Lcx<'a> {
                         TypeRef::Named(n, _) | TypeRef::Builtin(n, _) => n.clone(),
                         TypeRef::SelfType => self.self_type_name()?,
                     };
-                    if self.ix.case_in(&tname, &name.name).is_some() {
-                        return Some(named_type(&tname));
+                    if let Some((_, c)) = self.ix.case_in(&tname, &name.name) {
+                        return Some(match &t {
+                            TypeRef::Named(n, g) if !g.is_empty() => Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.clone(), span: Span::DUMMY }, generic_args: g.clone() }]), span: Span::DUMMY },
+                            _ => self.infer_case_args(&tname, c, args),
+                        });
                     }
                     if name.name == "init" {
                         return self.construct_type(&t, args);
@@ -1171,6 +1174,57 @@ impl<'a> Lcx<'a> {
         Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: Span::DUMMY }, generic_args: found }]), span: Span::DUMMY }
     }
 
+    /// The type arguments of a generic type constructed through an explicit `init`, bound from
+    /// the arguments passed for parameters that mention them: `Node(1)` → `Node<Int>` (#327).
+    /// Left bare when a parameter is not bound by the arguments.
+    fn infer_init_args(&self, n: &str, ty: Type, f: &FuncInfo, args: &[Arg]) -> Type {
+        let Some(info) = self.ix.structs.get(n) else { return ty };
+        if info.generic_params.is_empty() || !matches!(&ty.kind, TypeKind::Path(segs) if segs[0].generic_args.is_empty()) {
+            return ty;
+        }
+        let Some(map) = match_args(&f.params, args) else { return ty };
+        let mut found = vec![];
+        for gp in &info.generic_params {
+            // an `init<T>` whose own parameter shadows the type's
+            if f.generics.contains(gp) {
+                return ty;
+            }
+            let t = f.params.iter().zip(&map).find_map(|(p, m)| {
+                let at = match m {
+                    super::expr::ArgMap::Arg(i) => self.type_of(&args[*i].value)?,
+                    super::expr::ArgMap::Variadic(ix) => mk(TypeKind::Array(Box::new(self.type_of(&args[*ix.first()?].value)?))),
+                    super::expr::ArgMap::Default => return None,
+                };
+                // a variadic parameter's type is already the array (`T...` is `[T]`)
+                super::item::bind_assoc(&p.ty, &self.norm_ty(&at), gp)
+            });
+            match t {
+                Some(t) => found.push(t),
+                None => return ty,
+            }
+        }
+        Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: Span::DUMMY }, generic_args: found }]), span: Span::DUMMY }
+    }
+
+    /// The type arguments of a generic enum built by a case with a payload, bound from the
+    /// payload values: `Tree.leaf(1)` → `Tree<Int>` (#327). Left bare when one is not bound.
+    fn infer_case_args(&self, n: &str, c: &crate::index::CaseInfo, args: &[Arg]) -> Type {
+        let bare = named_type(n);
+        let Some(gps) = self.ix.enum_generics.get(n) else { return bare };
+        if args.len() != c.declared_payload_types.len() {
+            return bare;
+        }
+        let mut found = vec![];
+        for gp in gps {
+            let t = c.declared_payload_types.iter().zip(args).find_map(|(pt, a)| super::item::bind_assoc(pt, &self.norm_ty(&self.type_of(&a.value)?), gp));
+            match t {
+                Some(t) => found.push(t),
+                None => return bare,
+            }
+        }
+        Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: Span::DUMMY }, generic_args: found }]), span: Span::DUMMY }
+    }
+
     fn construct_type(&self, t: &TypeRef, args: &[Arg]) -> Option<Type> {
         let (n, gargs) = match t {
             TypeRef::Named(n, g) | TypeRef::Builtin(n, g) => (n.clone(), g.clone()),
@@ -1227,6 +1281,7 @@ impl<'a> Lcx<'a> {
         }
         if self.ix.structs.contains_key(&n) {
             if let Some(f) = self.method_on(&n, "init", args).filter(|f| f.is_static && self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.mangled == f.mangled))) {
+                let ty = self.infer_init_args(&n, ty, &f, args);
                 return Some(if f.failable { mk(TypeKind::Optional(Box::new(ty))) } else { ty });
             }
             if self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.failable)) {

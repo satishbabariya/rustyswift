@@ -1115,6 +1115,29 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// A bare `name` in a `static func` that names an instance member of the type (and nothing
+    /// else in scope): Swift's "instance member 'x' cannot be used on type 'T'" (#327).
+    fn instance_in_static(&mut self, id: &Ident) -> bool {
+        let name = id.name.as_str();
+        let Some(f) = self.fns.last() else { return false };
+        if !f.is_static || f.locals.contains(name) || f.deref_names.contains(name) || self.qualified.contains(&id.span.lo) {
+            return false;
+        }
+        let Some(ty) = self.self_types.last().cloned() else { return false };
+        use crate::index::MemberKind as K;
+        let found = self.ix.owners_for(&ty).iter().find_map(|o| self.ix.type_members.get(o).and_then(|m| m.get(name)).copied());
+        if !matches!(found, Some(K::Field | K::Computed | K::Method))
+            || self.ix.funcs_by_base.contains_key(name)
+            || self.globals.contains_key(name)
+            || self.global_cells.contains_key(name)
+            || self.fns.iter().any(|f| f.local_fn_rets.contains_key(name))
+        {
+            return false;
+        }
+        self.err(id.span, format!("instance member '{name}' cannot be used on type '{ty}'"));
+        true
+    }
+
     fn implicit_base(&self, kind: crate::index::MemberKind, span: tswift_syntax::Span) -> Expr {
         use crate::index::MemberKind as K;
         let k = match kind {
@@ -1148,6 +1171,9 @@ impl<'a> Lcx<'a> {
         {
             let base = self.implicit_base(k, id.span);
             return self.member(&base, id, sp);
+        }
+        if gargs.is_empty() && self.instance_in_static(id) {
+            return self.rb.expr_ident(name, sp);
         }
         if gargs.is_empty() && self.fns.last().is_some_and(|f| f.deref_names.contains(name)) {
             let i = self.rb.expr_ident(name, sp);
@@ -2171,6 +2197,10 @@ impl<'a> Lcx<'a> {
                     let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
                     return self.call(&callee2, args, expected, sp);
                 }
+                if gargs.is_empty() && self.instance_in_static(id) {
+                    let f = self.rb.expr_ident(&id.name, sp);
+                    return self.rb.call(f, ThinVec::new(), sp);
+                }
                 if id.name == "ObjectIdentifier" && gargs.is_empty() && !self.ix.types.contains("ObjectIdentifier") {
                     return self.object_identifier(args, sp);
                 }
@@ -2207,6 +2237,9 @@ impl<'a> Lcx<'a> {
                 }
                 self.generic_call_expected = expected.cloned();
                 let (name, lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
+                if info.is_none() {
+                    self.label_mismatch(&id.name, args, &Callee::Free, sp);
+                }
                 self.generic_call_expected = None;
                 let name = if self.ix.funcs.contains_key(&name) {
                     name
@@ -2264,7 +2297,10 @@ impl<'a> Lcx<'a> {
                         return v;
                     }
                     // static method
-                    let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname));
+                    let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname.clone()));
+                    if info.is_none() {
+                        self.label_mismatch(&name.name, args, &Callee::Static(tname), sp);
+                    }
                     let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
                     let throws = info.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
                     let mname = rename_method(&mname).to_string();
@@ -2315,7 +2351,10 @@ impl<'a> Lcx<'a> {
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
                 let ce = expected.filter(|t| self.numeric_of(t).is_some()).cloned();
                 let saved = std::mem::replace(&mut self.call_expected, ce);
-                let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty));
+                let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
+                if info.is_none() {
+                    self.label_mismatch(&name.name, args, &Callee::Method(recv.clone(), recv_ty), sp);
+                }
                 self.call_expected = saved;
                 // a mutating call through a subscript (`a[i].append(x)`, `d[k, default: []].append(x)`)
                 // mutates the element in place, not a copy read by `ts_get`
@@ -2521,6 +2560,84 @@ impl<'a> Lcx<'a> {
                     && self.ix.structs.values().any(|s| s.fields.iter().any(|(f, t)| f == name && matches!(t.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }))))
             }
         }
+    }
+
+    /// A call of a crate function or method whose arguments match none of its declarations by
+    /// label or count: Swift's wording (`missing argument label 'x:' in call`) instead of the
+    /// "cannot find function" rustc would give for the unmatched mangled name (#327).
+    fn label_mismatch(&mut self, base: &str, args: &[Arg], callee: &Callee, sp: rustc_span::Span) {
+        let cands: Vec<FuncInfo> = match callee {
+            Callee::Free => {
+                if SWIFT_FREE_FUNCTIONS.contains(&base)
+                    || self.ix.imported_items.contains(base)
+                    || self.ix.methods_by_base.contains_key(base)
+                    || self.fns.iter().any(|f| f.local_fn_rets.contains_key(base))
+                {
+                    return;
+                }
+                self.ix.candidates(base, false).into_iter().cloned().collect()
+            }
+            Callee::Static(owner) if owner != "Self" && base != "init" => self.ix.methods_on(owner, base).into_iter().filter(|f| f.is_static).cloned().collect(),
+            Callee::Method(Recv::Crate(owner), _) if self.label_checked_owner(owner) => self.ix.methods_on(owner, base).into_iter().filter(|f| !f.is_static).cloned().collect(),
+            _ => return,
+        };
+        if cands.is_empty() || cands.iter().any(|f| match_args(&f.params, args).is_some()) {
+            return;
+        }
+        let span = self.tsp(sp);
+        let sig = |f: &FuncInfo| format!("{base}({})", f.params.iter().map(|p| format!("{}:", p.label.as_ref().map_or("_", |l| l.name.as_str()))).collect::<String>());
+        let [f] = cands.as_slice() else {
+            let d = cands.iter().fold(tswift_syntax::Diagnostic::error(span, format!("no exact matches in call to `{base}`")), |d, f| d.with_note(format!("found candidate `{}`", sig(f))));
+            self.diags.push(d);
+            return;
+        };
+        let have: Vec<Option<&str>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.as_str())).collect();
+        let want: Vec<Option<&str>> = f.params.iter().map(|p| p.label.as_ref().map(|l| l.name.as_str())).collect();
+        let text = |ls: &[Option<&str>]| ls.iter().map(|l| format!("{}:", l.unwrap_or("_"))).collect::<String>();
+        let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
+        let msg = if !f.params.iter().any(|p| p.variadic) && have.len() == want.len() {
+            let diff: Vec<usize> = (0..have.len()).filter(|&i| have[i] != want[i]).collect();
+            let picked = |ls: &[Option<&str>]| diff.iter().map(|&i| format!("{}:", ls[i].unwrap_or("_"))).collect::<String>();
+            if diff.iter().all(|&i| have[i].is_none()) {
+                format!("missing argument {} '{}' in call", plural(diff.len(), "label", "labels"), picked(&want))
+            } else if diff.iter().all(|&i| want[i].is_none()) {
+                format!("extraneous argument {} '{}' in call", plural(diff.len(), "label", "labels"), picked(&have))
+            } else {
+                format!("incorrect argument {} in call (have '{}', expected '{}')", plural(diff.len(), "label", "labels"), text(&have), text(&want))
+            }
+        } else {
+            // match the arguments to the parameters in order, by label
+            let mut ai = 0;
+            let mut missing = vec![];
+            for (pi, p) in f.params.iter().enumerate() {
+                if have.get(ai).is_some_and(|l| *l == want[pi]) {
+                    ai += 1;
+                    while p.variadic && have.get(ai).is_some_and(|l| l.is_none()) {
+                        ai += 1;
+                    }
+                } else if p.default.is_none() && !p.variadic {
+                    missing.push(want[pi].map_or(format!("#{}", pi + 1), |l| format!("'{l}'")));
+                }
+            }
+            if ai == have.len() && !missing.is_empty() {
+                format!("missing {} for {} {} in call", plural(missing.len(), "argument", "arguments"), plural(missing.len(), "parameter", "parameters"), missing.join(", "))
+            } else if ai < have.len() && missing.is_empty() {
+                match &have[ai..] {
+                    [Some(l)] => format!("extra argument '{l}' in call"),
+                    [None] => "extra argument in call".to_string(),
+                    extra => format!("extra arguments at positions {} in call", (ai..ai + extra.len()).map(|i| format!("#{}", i + 1)).collect::<Vec<_>>().join(", ")),
+                }
+            } else {
+                format!("no exact matches in call to `{}`", sig(f))
+            }
+        };
+        self.diags.push(tswift_syntax::Diagnostic::error(span, msg).with_note(format!("declared as `{}`", sig(f))));
+    }
+
+    /// Does a receiver of crate type `owner` see only its own methods (no standard-library
+    /// protocol whose methods share a name with them)?
+    fn label_checked_owner(&self, owner: &str) -> bool {
+        self.ix.owners_for(owner).iter().all(|o| self.ix.types.contains(o) || self.ix.protocols.contains_key(o) || self.ix.classes.contains_key(o))
     }
 
     fn plain_args(&mut self, args: &[Arg]) -> ThinVec<PExpr> {
