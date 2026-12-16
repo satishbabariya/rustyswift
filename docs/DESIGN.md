@@ -1299,9 +1299,10 @@ only `std`, so programs print the same output on every run and the tests are sta
 - **done:** the executor, top-level `await`, `@main` (sync and `async`, throwing or not),
   `try await`, `FuncInfo::is_async`; tasks (`Task {}`, `Task.detached`, `value`, `cancel`,
   `isCancelled`, `Task.sleep`/`yield`/`checkCancellation`) and `async let`; the diagnostics of
-  §7 for these;
-- **next:** task groups; actors; async protocol requirements and `AsyncFnMut` parameters, with
-  the book chapter.
+  §7 for these; task groups (`withTaskGroup`, `withThrowingTaskGroup`, `addTask`, `next`,
+  `for await` / `for try await` over a group, `waitForAll`, `cancelAll`, `isEmpty`);
+- **next:** actors; async protocol requirements and `AsyncFnMut` parameters, with the book
+  chapter.
 
 **Tasks as built** (`lower/task.rs`). A task body is lowered as an escaping closure (it owns
 its captures) and turned into `async move { … }`; a `copy x` in the body copies `x` when the
@@ -1313,6 +1314,16 @@ error out once, and a second read traps (an error is not copyable). `async let x
 of `x` awaits the value. When the scope ends, an `async let` that was not awaited is cancelled,
 but not waited for (Swift waits). A cancelled `Task.sleep` drops its timer, so it never delays
 the program. A program whose code starts a task anywhere runs `main` on the executor.
+
+**Task groups as built.** `withTaskGroup(of: T.self) { group in body }` is
+`with_task_group(async |group: TaskGroup<T>| body).await`: the body is an `async` closure that
+*borrows* what it captures (the group awaits it in place, so, unlike a task body, it may update
+the enclosing function's variables). `group.addTask { … }` lowers its closure like a task body.
+`for await v in group` is `while let v = await group.next()`, and `for try await` is the same
+with `try`; a `where` clause becomes a `guard … else { continue }`. `for await` over anything but
+a task group is an error until `AsyncSequence` is supported. A throwing group's first child
+error comes out of `next()`; when the body throws, the children are cancelled and awaited
+before the error propagates, and when it returns, children still running are awaited.
 
 **Rule: no cell borrow across a suspension point.** A class or actor property is never
 borrowed (`Field` read/modify closures, `get`/`set`) across an `.await`: the operand of

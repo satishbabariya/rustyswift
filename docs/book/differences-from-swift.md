@@ -261,6 +261,8 @@ The program runs on a single-threaded executor that is part of the tswift runtim
 - A throwing task's error can be read once (`try await task.value`); reading it again traps.
 - An `async let` that is never awaited is cancelled when its scope ends, but the scope does not
   wait for it to finish.
+- Task group results arrive in the order the children finish, which here is the same on every
+  run; in Swift it is not, so portable code should not depend on it.
 
 ### Exhaustiveness and other errors come from rustc
 
@@ -282,7 +284,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
-| task groups, actors, `@MainActor` isolation | designed in [docs/DESIGN.md](../DESIGN.md), "Concurrency"; `async`/`await`, top-level `await`, `@main`, `Task` and `async let` work | |
+| actors, `@MainActor` isolation, `AsyncSequence` (`for await` over anything but a task group) | designed in [docs/DESIGN.md](../DESIGN.md), "Concurrency"; `async`/`await`, top-level `await`, `@main`, `Task`, `async let` and task groups work | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | public global variables of a library (clients cannot use them); `static var` | planned | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |

@@ -39,6 +39,33 @@ fn stmt_throws(s: &Stmt) -> bool {
     }
 }
 
+/// Does a task body `return` a value somewhere (so it is not a `Void` body)?
+pub fn returns_value(stmts: &[Stmt]) -> bool {
+    fn in_expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::If(i) => {
+                returns_value(&i.then_block.stmts)
+                    || match &i.else_branch {
+                        Some(ElseBranch::If(x)) => in_expr(x),
+                        Some(ElseBranch::Block(b)) => returns_value(&b.stmts),
+                        None => false,
+                    }
+            }
+            ExprKind::Switch(s) => s.cases.iter().any(|c| returns_value(&c.body)),
+            _ => false,
+        }
+    }
+    stmts.iter().any(|s| match &s.kind {
+        StmtKind::Return(e) => e.is_some(),
+        StmtKind::Expr(e) => in_expr(e),
+        StmtKind::Guard { else_block, .. } => returns_value(&else_block.stmts),
+        StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::For { body, .. } => returns_value(&body.stmts),
+        StmtKind::Do { body, catches } => returns_value(&body.stmts) || catches.iter().any(|c| returns_value(&c.body.stmts)),
+        StmtKind::Labeled(_, s) => returns_value(std::slice::from_ref(&**s)),
+        _ => false,
+    })
+}
+
 /// `Task { … }`, `Task(priority: …) { … }`, `Task.detached { … }`
 pub fn is_task_ctor(callee: &Expr) -> bool {
     match &callee.kind {
@@ -164,7 +191,17 @@ impl Lcx<'_> {
             let fut = self.task_body(c, throws, sp);
             return Some(self.spawn_call("Task", "spawn", fut, throws, sp));
         }
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && matches!(id.name.as_str(), "withTaskGroup" | "withThrowingTaskGroup")
+            && !self.ix.funcs.contains_key(&id.name)
+        {
+            return Some(self.with_group(id, args, sp));
+        }
         let ExprKind::Member(base, name) = &callee.kind else { return None };
+        if let Some(throws) = self.group_handle_throws(base) {
+            return self.group_call(base, name, args, throws, sp);
+        }
         if is_task_ident(base) {
             return match name.name.as_str() {
                 "sleep" => {
@@ -233,6 +270,10 @@ impl Lcx<'_> {
                 "isCancelled" => Some(self.rb.call_global(&["tswift_rt", "task", "is_cancelled"], ThinVec::new(), sp)),
                 _ => None,
             };
+        }
+        if self.group_handle_throws(base).is_some() && matches!(name.name.as_str(), "isEmpty" | "isCancelled") {
+            let b = self.expr(base);
+            return Some(self.rb.method(b, &name.name, self.sp(name.span), ThinVec::new(), sp));
         }
         let throws = self.task_handle_throws(base)?;
         let nsp = self.sp(name.span);
@@ -446,5 +487,152 @@ impl Lcx<'_> {
             ExprKind::Member(b, n) if n.name == "value" => self.task_handle_throws(b).is_none(),
             _ => true,
         })
+    }
+
+    // ───────────────────────────────────────────── task groups
+
+    /// `Some(throws)` when `e` is a task group handle (the `group` of `withTaskGroup`).
+    pub fn group_handle_throws(&self, e: &Expr) -> Option<bool> {
+        if !self.task_free() {
+            return None;
+        }
+        let t = self.type_of(e)?;
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        match segs.as_slice() {
+            [seg] if seg.name.name == "TaskGroup" && !self.ix.types.contains("TaskGroup") => Some(false),
+            [seg] if seg.name.name == "ThrowingTaskGroup" && !self.ix.types.contains("ThrowingTaskGroup") => Some(true),
+            _ => None,
+        }
+    }
+
+    /// `withTaskGroup(of: T.self) { group in … }` →
+    /// `with_task_group(move |group: TaskGroup<T>| async move { … }).await`
+    fn with_group(&mut self, id: &Ident, args: &[Arg], sp: rustc_span::Span) -> Box<r::Expr> {
+        let throws = id.name == "withThrowingTaskGroup";
+        let Some(Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }) = args.last() else {
+            self.err(id.span, format!("`{}` takes its body as a trailing closure", id.name));
+            return self.rb.err_expr(sp);
+        };
+        // the child result type, from `of: T.self`
+        let elem = args.iter().find(|a| a.label.as_ref().is_some_and(|l| l.name == "of")).and_then(|a| match &a.value.kind {
+            ExprKind::Member(b, n) if n.name == "self" => super::expr::type_of_type_expr(b),
+            _ => None,
+        });
+        let group_name = if throws { "ThrowingTaskGroup" } else { "TaskGroup" };
+        let seg = |n: &str, g: Vec<Type>| PathSegment { name: Ident { name: n.into(), span: Span::DUMMY }, generic_args: g };
+        let group_ty = Type { kind: TypeKind::Path(vec![seg(group_name, vec![elem.clone().unwrap_or_else(super::tyenv::infer_ty)])]), span: Span::DUMMY };
+        if c.params.as_ref().is_none_or(|p| p.len() != 1) {
+            self.err(c.body.span, "a task group's body takes the group: `{ group in … }`");
+            return self.rb.err_expr(sp);
+        }
+        // the body runs in place (not concurrently): it may mutate what it captures
+        self.closure_scoped_async = true;
+        self.closure_force_throws = throws;
+        self.closure_param_hint = vec![Some(group_ty)];
+        let clo = self.closure(c, None, false, sp);
+        // the group parameter's Rust type: `TaskGroup<T>` / `ThrowingTaskGroup<T, Box<dyn Error>>`
+        let el = match &elem {
+            Some(t) => self.ty(t, super::ty::TyPos::Other),
+            None => self.rb.ty_infer(sp),
+        };
+        let mut gargs = thin_vec![el];
+        if throws {
+            gargs.push(self.any_error_ty(sp));
+        }
+        let gty = self.rb.ty_global_generic(&["tswift_rt", "task", group_name], gargs, sp);
+        let body = self.to_async_closure(clo, gty, sp);
+        let f = if throws { "with_throwing_task_group" } else { "with_task_group" };
+        let c = self.rb.call_global(&["tswift_rt", "task", f], thin_vec![body], sp);
+        let c = self.awaited(c, true, sp);
+        self.task_try(c, throws, sp)
+    }
+
+    /// `|g| body` (maybe inside `{ let x = …; … }`) → `async |g: ty| body`: an async closure
+    /// that borrows its captures, since the group awaits it in place
+    fn to_async_closure(&mut self, e: Box<r::Expr>, param_ty: Box<r::Ty>, sp: rustc_span::Span) -> Box<r::Expr> {
+        let mut e = e;
+        match &mut e.kind {
+            r::ExprKind::Closure(c) => {
+                c.coroutine_marker = Some(r::CoroutineMarker::new(r::CoroutineKind::Async, sp));
+                if let Some(p) = c.fn_decl.inputs.first_mut() {
+                    p.ty = param_ty;
+                }
+                e
+            }
+            r::ExprKind::Block(b, _) => {
+                if let Some(r::Stmt { kind: r::StmtKind::Expr(x), .. }) = b.stmts.last_mut() {
+                    let inner = std::mem::replace(x, self.rb.unit(sp));
+                    *x = self.to_async_closure(inner, param_ty, sp);
+                }
+                e
+            }
+            _ => e,
+        }
+    }
+
+    /// `group.addTask { … }`, `group.next()`, `group.waitForAll()`, `group.cancelAll()`
+    fn group_call(&mut self, base: &Expr, name: &Ident, args: &[Arg], throws: bool, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        let nsp = self.sp(name.span);
+        match name.name.as_str() {
+            "addTask" => {
+                let Some(Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }) = args.last() else {
+                    self.err(name.span, "`addTask` takes the child's body as a trailing closure");
+                    return Some(self.rb.err_expr(sp));
+                };
+                let fut = self.task_body(c, throws, sp);
+                let b = self.expr(base);
+                Some(self.rb.method(b, "addTask", nsp, thin_vec![fut], sp))
+            }
+            "next" | "waitForAll" if args.is_empty() => {
+                let b = self.expr(base);
+                let c = self.rb.method(b, &name.name, nsp, ThinVec::new(), sp);
+                let c = self.awaited(c, true, sp);
+                Some(self.task_try(c, throws, sp))
+            }
+            "cancelAll" if args.is_empty() => {
+                let b = self.expr(base);
+                Some(self.rb.method(b, "cancelAll", nsp, ThinVec::new(), sp))
+            }
+            _ => {
+                self.err(name.span, format!("`{}` is not supported on a task group (tswift has `addTask`, `next`, `waitForAll`, `cancelAll`, `isEmpty`, `isCancelled`)", name.name));
+                Some(self.rb.err_expr(sp))
+            }
+        }
+    }
+
+    /// `for await v in group { … }` / `for try await v in group { … }` as
+    /// `while let v = [try] await group.next() { … }`; `None` when `seq` is not `await …`.
+    pub fn for_await(&mut self, label: &Option<Ident>, pattern: &Pattern, seq: &Expr, where_clause: Option<&Expr>, body: &Block, span: Span) -> Option<Stmt> {
+        let (tried, inner) = match &seq.kind {
+            ExprKind::Await(i) => (false, i),
+            ExprKind::Try(TryKind::Plain, x) => match &x.kind {
+                ExprKind::Await(i) => (true, i),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        match self.group_handle_throws(inner) {
+            Some(throws) if throws && !tried => {
+                self.err(seq.span, "a throwing task group's results are read with `for try await`");
+            }
+            Some(_) => {}
+            None => {
+                self.err(inner.span, "`for await` works over task groups only (`AsyncSequence` is not supported yet)");
+                return Some(Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Error, span }), span });
+            }
+        }
+        // `where w` → `guard w else { continue }` at the top of the body
+        let mut body = body.clone();
+        if let Some(w) = where_clause {
+            let cont = Stmt { kind: StmtKind::Continue(None), span: w.span };
+            let guard = Stmt { kind: StmtKind::Guard { conds: vec![Condition::Expr(w.clone())], else_block: Block { stmts: vec![cont], span: w.span } }, span: w.span };
+            body.stmts.insert(0, guard);
+        }
+        let next = Expr { kind: ExprKind::Member(inner.clone(), Ident { name: "next".into(), span: inner.span }), span: inner.span };
+        let call = Expr { kind: ExprKind::Call(Box::new(next), vec![]), span: inner.span };
+        let awaited = Expr { kind: ExprKind::Await(Box::new(call)), span: seq.span };
+        let init = if tried { Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(awaited)), span: seq.span } } else { awaited };
+        let cond = Condition::OptionalBinding { is_let: true, pattern: pattern.clone(), ty: None, init: Some(init), span: seq.span };
+        Some(Stmt { kind: StmtKind::While { label: label.clone(), conds: vec![cond], body }, span })
     }
 }

@@ -200,6 +200,16 @@ impl<'a> Parser<'a> {
             let cond = if self.expect_kw(Keyword::While) { self.parse_expr_nc() } else { mk(ExprKind::Error, self.prev_span) };
             StmtKind::Repeat { label, body, cond }
         } else {
+            // `for await x in s` / `for try await x in s`: kept as `seq` = `await s` / `try await s`
+            let for_try = self.at_kw(Keyword::Try) && self.nth(1).is_contextual("await");
+            if for_try {
+                self.bump();
+            }
+            let for_await = self.at_contextual("await");
+            let await_span = self.span();
+            if for_await {
+                self.bump();
+            }
             let is_case = self.eat_kw(Keyword::Case);
             let mut pattern = if is_case { self.parse_pattern() } else { self.parse_irrefutable_pattern() };
             if self.eat(TokenKind::Colon) {
@@ -208,6 +218,13 @@ impl<'a> Parser<'a> {
                 pattern = Pattern { kind: PatternKind::Typed(Box::new(pattern), ty), span };
             }
             let seq = if self.expect_kw(Keyword::In) { self.parse_expr_nc() } else { mk(ExprKind::Error, self.prev_span) };
+            let seq = if for_await {
+                let sp = await_span.to(seq.span);
+                let awaited = mk(ExprKind::Await(Box::new(seq)), sp);
+                if for_try { mk(ExprKind::Try(TryKind::Plain, Box::new(awaited)), sp) } else { awaited }
+            } else {
+                seq
+            };
             let where_clause = if self.eat_kw(Keyword::Where) { Some(self.parse_expr_nc()) } else { None };
             let body = self.parse_block();
             StmtKind::For { label, is_case, pattern, seq, where_clause, body }

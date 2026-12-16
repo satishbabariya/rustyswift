@@ -3131,7 +3131,8 @@ impl<'a> Lcx<'a> {
     pub fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         let inout_first = std::mem::take(&mut self.closure_inout_first);
         // a task body (`task.rs`): the body of an `async move` block
-        let is_async = std::mem::take(&mut self.closure_async);
+        let escaping_async = std::mem::take(&mut self.closure_async);
+        let is_async = escaping_async || std::mem::take(&mut self.closure_scoped_async);
         let force_throws = std::mem::take(&mut self.closure_force_throws);
         // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
         let closure_throws = force_throws
@@ -3142,7 +3143,7 @@ impl<'a> Lcx<'a> {
         let annotate = std::mem::take(&mut self.closure_annotate);
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = std::mem::take(&mut self.closure_escaping)
-            || is_async
+            || escaping_async
             || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
                 && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }));
         let parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
@@ -3150,6 +3151,8 @@ impl<'a> Lcx<'a> {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
             _ => None,
         });
+        // a task body that returns a value: its type is rustc's to infer (no `Ok(())` tail)
+        let ret_swift = ret_swift.or_else(|| (is_async && c.body.stmts.len() > 1 && super::task::returns_value(&c.body.stmts)).then(super::tyenv::infer_ty));
         let (parent_locals, parent_static, mut vars) = self.fns.last().map(|f| (f.locals.clone(), f.is_static, f.vars.clone())).unwrap_or_default();
         let mut locals = parent_locals;
         // parameter types: written on the closure, or from the expected function type
@@ -3905,6 +3908,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
         // `Task.sleep`, `Task.checkCancellation()`, a throwing task's `value`, a throwing `async let`
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
         ExprKind::Member(b, n) if n.name == "value" && cx.task_handle_throws(b) == Some(true) => true,
+        ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(n.name.as_str(), "next" | "waitForAll") && cx.group_handle_throws(b) == Some(true)) => true,
+        ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == "withThrowingTaskGroup" && !cx.ix.funcs.contains_key("withThrowingTaskGroup")) => true,
         ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.async_lets.get(&id.name) == Some(&true)) => true,
         ExprKind::Call(callee, args) => match &callee.kind {
             // a local of a throwing function type (`f: (Int) throws -> Int`)
