@@ -1036,3 +1036,20 @@ seconds on long `else if` chains of assignments whose value is never read. Diagn
 parser and the lowering are capped at 200 per stage, so junk input cannot spend minutes printing
 errors. A long run of operator characters that is not an operator (`-----…`) is one token and one
 error.
+
+## Lifetimes: `consume`, capture lists, `f!()` (issues #108, #109, #110)
+
+- **`consume x` always moves.** `consume` of a place (a variable, property or element) lowers to
+  the block `{ x }`, not to `x`. Rust's `_ = x` and `let _ = x` only read a place, so
+  `_ = consume r` used to leave `r` alive until the end of the scope; the block forces the move,
+  and the value is dropped at the end of the statement, as in Swift.
+- **Capture-list entries are always captured.** `{ [r] in 42 }` binds `let r = r.clone();` before
+  the closure, and the closure body starts with `let _ = &r;` for every entry of its capture list
+  (including `__self`, `__weak_self`, `__unowned_self`). A `move` closure then owns the entry even
+  when the body never names it, so the object lives as long as the closure. This is the statement
+  rustc's own edition-2021 migration inserts for the same purpose.
+- **A forced optional in place position borrows.** `opt!` where `opt` is a place lowers, as a
+  place, to `(*opt.as_ref().unwrap())` (`as_mut` for a mutation), so it no longer moves the value
+  out of the optional. The callee of a call is such a place: `f!(x)` is
+  `(*f.as_ref().unwrap())(x)`, and the stored closure stays in `f`. `opt!` as a value (`let g = f!`)
+  still moves, as every value does.
