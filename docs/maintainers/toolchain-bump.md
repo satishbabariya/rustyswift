@@ -99,6 +99,7 @@ The full gate, in this order (each step needs the previous one to pass):
 4. `./tests/docs/run.sh`: every sample in the book, including the error and trap texts.
 5. `./tests/interop/run.sh`: Rust crates from crates.io (rustc changes can break their builds).
 6. `./tests/modules/run.sh`: multi-file modules, libraries and their interfaces, packages.
+7. `./tests/lsp/run.sh`: `tswift lsp` sessions, including check-only compiler runs.
 
 Also run these:
 - `tests/robustness/ice.sh`: no internal compiler errors on any program we have. A new rustc can

@@ -21,6 +21,7 @@ use std::time::SystemTime;
 
 mod deps;
 mod help;
+mod lsp;
 mod package;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -42,6 +43,7 @@ USAGE:
     tswift test [--release] [crates] [<file-or-dir>...]
                                                      run test programs (default: ./tests)
     tswift setup [--bundle <path-or-url>] [--force]  install the pinned toolchain and the compiler
+    tswift lsp                                       a language server for editors (stdin/stdout)
     tswift --version                                 print the version and the pinned toolchain
     tswift <file.tswift> [args...]                   same as `tswift run`
     tswift <command> --help                          the options of one command
@@ -83,7 +85,7 @@ fn main() -> ExitCode {
         }
         Some("-V" | "--version" | "version") => version(),
         // `tswift build --help`, `tswift test --version` (#236)
-        Some(cmd @ ("run" | "build" | "test" | "setup")) if let Some(m) = help::meta_flag(cmd, &args[1..]) => match m {
+        Some(cmd @ ("run" | "build" | "test" | "setup" | "lsp")) if let Some(m) = help::meta_flag(cmd, &args[1..]) => match m {
             help::Meta::Help => {
                 print!("{}", help::text(cmd));
                 Ok(ExitCode::SUCCESS)
@@ -94,6 +96,8 @@ fn main() -> ExitCode {
         Some("build") => build(&args[1..]),
         Some("test") => test(&args[1..]),
         Some("setup") => setup(&args[1..]),
+        Some("lsp") if args.len() == 1 => Ok(lsp::run()),
+        Some("lsp") => Err(format!("`tswift lsp` takes no arguments; see `tswift lsp --help`")),
         Some(a) if a.ends_with(".tswift") => run(&args),
         Some(other) => Err(format!("unknown command `{other}`; see `tswift --help`")),
     };
