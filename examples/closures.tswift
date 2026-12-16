@@ -50,7 +50,7 @@ while let top = stack.pop() {
 }
 
 let doubled = applyTwice(3) { $0 * 2 }
-let counter = makeCounter(start: 10, step: 5)
+var counter = makeCounter(start: 10, step: 5)
 print("doubled: \(doubled), counter: \(counter())")
 
 var ages: [String: Int] = [:]

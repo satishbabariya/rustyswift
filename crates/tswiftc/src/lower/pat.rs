@@ -73,8 +73,9 @@ impl<'a> Lcx<'a> {
                 self.rb.pat_expr(lit)
             }
             PatternKind::Range { lo, hi, closed } => {
-                let lo = lo.as_ref().map(|e| self.literal_for_pattern(e));
-                let hi = hi.as_ref().map(|e| self.literal_for_pattern(e));
+                // `"a"..."z"`: Swift Character ranges are written with string literals
+                let lo = lo.as_ref().map(|e| self.char_or_literal(e));
+                let hi = hi.as_ref().map(|e| self.char_or_literal(e));
                 self.rb.pat_range(lo, hi, *closed, sp)
             }
             PatternKind::EnumCase { ty, case, payload } => self.pat_enum_case(p, ty.as_deref(), case, payload.as_deref(), binding, expected_enum),
@@ -83,6 +84,16 @@ impl<'a> Lcx<'a> {
                 self.rb.pat_wild(sp)
             }
         }
+    }
+
+    fn char_or_literal(&mut self, e: &Expr) -> Box<r::Expr> {
+        if let Some(t) = self.str_literal_text(e) {
+            let mut cs = t.chars();
+            if let (Some(c), None) = (cs.next(), cs.next()) {
+                return self.rb.char_lit(c, self.sp(e.span));
+            }
+        }
+        self.literal_for_pattern(e)
     }
 
     fn literal_for_pattern(&mut self, e: &Expr) -> Box<r::Expr> {

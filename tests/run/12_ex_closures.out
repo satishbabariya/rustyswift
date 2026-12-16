@@ -1,0 +1,13 @@
+squares: [1, 4, 9, 16, 25, 36, 49, 64, 81, 100], even sum: 220, labels: 5
+popped 40
+popped 30
+popped 10
+popped 0
+doubled: 12, counter: 15
+ann is 31 (senior) — nested deep
+bob is 27 (junior) — nested deep
+cy is 0 (junior) — nested deep
+Report:
+  total = 220
+done
+a raw \string with "quotes" and 220 x 245 3 1

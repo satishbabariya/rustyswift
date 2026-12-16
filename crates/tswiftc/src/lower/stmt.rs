@@ -83,7 +83,7 @@ impl<'a> Lcx<'a> {
                 let pat = self.pat_irrefutable(pattern, false);
                 self.unshadow(pattern);
                 self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
-                let mut stmts = ThinVec::new();
+                let mut stmts: ThinVec<r::Stmt> = self.rebind_stmts(pattern, false).into_iter().collect();
                 if let Some(w) = where_clause {
                     let c = self.expr(w);
                     let csp = c.span;
@@ -160,6 +160,11 @@ impl<'a> Lcx<'a> {
                     }
                 });
                 self.unshadow(&v.pattern);
+                if let (PatternKind::Ident(n), Some(Expr { kind: ExprKind::Tuple(args), .. })) = (&v.pattern.kind, v.init.as_ref()) {
+                    let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                    let f = self.fcx();
+                    if labels.iter().any(Option::is_some) { f.tuple_labels.insert(n.name.clone(), labels); } else { f.tuple_labels.remove(&n.name); }
+                }
                 out.push(self.rb.local(pat, ty, init, None, sp));
             }
             ItemKind::Func(f) => {
@@ -302,6 +307,7 @@ impl<'a> Lcx<'a> {
                     let els = self.block(else_block);
                     self.unshadow(pattern);
                     out.push(self.rb.local(p, None, Some(init), Some(els), csp));
+                    out.extend(self.rebind_stmts(pattern, !*is_let));
                 }
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
@@ -309,6 +315,7 @@ impl<'a> Lcx<'a> {
                     let p = self.pat_refutable(pattern, None, None);
                     let els = self.block(else_block);
                     out.push(self.rb.local(p, None, Some(init), Some(els), csp));
+                    out.extend(self.rebind_stmts(pattern, false));
                 }
             }
         }

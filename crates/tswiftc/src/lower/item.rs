@@ -238,16 +238,17 @@ impl<'a> Lcx<'a> {
         // all members and conformances (decl + extensions)
         let mut all_members: Vec<&Item> = members.iter().collect();
         let mut conformances: Vec<&Type> = inherits.iter().collect();
-        let mut ext_where: Vec<&Requirement> = vec![];
+        // conditional extensions (`extension Stack where Element: Equatable`) get their own impls
+        let mut conditional: Vec<(&Item, &ExtensionDecl)> = vec![];
         for x in &exts {
-            if let ItemKind::Extension(x) = &x.kind {
-                all_members.extend(x.members.iter());
-                conformances.extend(x.inherits.iter());
-                ext_where.extend(x.where_clause.iter());
+            if let ItemKind::Extension(xd) = &x.kind {
+                if xd.where_clause.is_empty() {
+                    all_members.extend(xd.members.iter());
+                    conformances.extend(xd.inherits.iter());
+                } else {
+                    conditional.push((x, xd));
+                }
             }
-        }
-        if !ext_where.is_empty() {
-            self.err(exts[0].span, "`where` clauses on extensions are not supported yet");
         }
 
         // raw-value type for enums (`enum E: Int`)
@@ -310,7 +311,9 @@ impl<'a> Lcx<'a> {
             matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. })))
         }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| matches!(p.ty.kind, TypeKind::Function{..}))));
         if !has_fn_field {
+            // every value type can be printed and explicitly copied (`copy x`); moves stay the default
             add("Debug", &mut derives);
+            add("Clone", &mut derives);
         }
         if case_iterable || raw_type.is_some() {
             add("Clone", &mut derives);
@@ -470,6 +473,39 @@ impl<'a> Lcx<'a> {
             }
             let path = self.rb.global_path(&["std", "error", "Error"], sp);
             out.push(self.rb.impl_(g.clone(), Some(path), self_ty.clone(), ThinVec::new(), sp));
+        }
+        for (x_item, xd) in conditional {
+            let xsp = self.sp(x_item.span);
+            let cg = self.generics(generics, xd.where_clause.iter().collect());
+            let mut routed: HashMap<String, Vec<&Item>> = HashMap::new();
+            let mut inherent = ThinVec::new();
+            for m in &xd.members {
+                let key = member_key(m);
+                let target = key.as_ref().and_then(|k| {
+                    xd.inherits.iter().filter_map(type_head_name).find(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.methods.contains(k) || pi.properties.contains(k)))
+                });
+                match target {
+                    Some(p) => routed.entry(p).or_default().push(m),
+                    None => self.member_into(m, &mut inherent, FnKind::Method, false),
+                }
+            }
+            if !inherent.is_empty() {
+                out.push(self.rb.impl_(cg.clone(), None, self_ty.clone(), inherent, xsp));
+            }
+            for c in &xd.inherits {
+                let cname = type_head_name(c).unwrap_or_default();
+                let TypeKind::Path(segs) = &c.kind else { continue };
+                if KNOWN_PROTOCOLS.contains(&cname.as_str()) {
+                    self.err(c.span, format!("conditional conformance to `{cname}` is not supported yet; declare it on the type"));
+                    continue;
+                }
+                let mut assoc = ThinVec::new();
+                for m in routed.remove(&cname).unwrap_or_default() {
+                    self.member_into(m, &mut assoc, FnKind::Method, false);
+                }
+                let path = self.type_path(segs, self.sp(c.span));
+                out.push(self.rb.impl_(cg.clone(), Some(path), self_ty.clone(), assoc, xsp));
+            }
         }
         self.generic_names.pop();
         self.self_types.pop();

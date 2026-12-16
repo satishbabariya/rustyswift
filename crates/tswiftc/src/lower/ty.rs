@@ -93,9 +93,11 @@ impl<'a> Lcx<'a> {
                 let inputs: ThinVec<_> = params.iter().map(|t| self.ty(t, TyPos::Other)).collect();
                 let ret_ty = self.ty(ret, TyPos::Other);
                 let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, effects, sp) } else { ret_ty };
-                let path = self.rb.fn_trait_path("Fn", inputs, Some(ret_ty), sp);
+                // returned closures may mutate what they captured (`makeCounter`): FnMut, opaque
+                let tr = if pos == TyPos::Return { "FnMut" } else { "Fn" };
+                let path = self.rb.fn_trait_path(tr, inputs, Some(ret_ty), sp);
                 let bound = self.rb.trait_bound(path, false);
-                if pos == TyPos::Param {
+                if pos == TyPos::Param || pos == TyPos::Return {
                     self.rb.ty_impl(thin_vec::thin_vec![bound], sp)
                 } else {
                     let dynt = self.rb.ty_dyn(thin_vec::thin_vec![bound], sp);
@@ -233,7 +235,11 @@ impl<'a> Lcx<'a> {
             .params
             .iter()
             .map(|p| {
-                let b = self.bounds(&p.bounds);
+                let mut b = self.bounds(&p.bounds);
+                // Swift generic parameters are implicitly `Copyable`; tswift's copy is `Clone`
+                let psp = self.sp(p.name.span);
+                let clone = self.rb.global_path(&["std", "clone", "Clone"], psp);
+                b.push(self.rb.trait_bound(clone, false));
                 let id = self.ident(&p.name);
                 self.rb.generic_param(id, b)
             })

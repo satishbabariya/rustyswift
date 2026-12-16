@@ -12,7 +12,7 @@ mod pat;
 mod stmt;
 mod ty;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rustc_ast as r;
 use rustc_session::Session;
@@ -58,6 +58,8 @@ pub struct FnCtx {
     pub dollar_max: Option<u32>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
+    /// locals initialized from a labeled tuple literal: `t.second` → `t.1`
+    pub tuple_labels: HashMap<String, Vec<Option<String>>>,
     /// names bound in this function so far (params, lets, pattern bindings): they shadow
     /// members reached through Swift's implicit `self`
     pub locals: HashSet<String>,

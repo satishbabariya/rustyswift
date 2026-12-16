@@ -363,6 +363,13 @@ impl<'a> Lcx<'a> {
             let path = self.rb.expr_path(p);
             return if is_call { self.rb.call(path, ThinVec::new(), sp) } else { path };
         }
+        // labeled tuple element: `pair.first` → `pair.0`
+        if let ExprKind::Ident(id, _) = &base.kind
+            && let Some(i) = self.fns.last().and_then(|f| f.tuple_labels.get(&id.name)).and_then(|ls| ls.iter().position(|l| l.as_deref() == Some(name.name.as_str())))
+        {
+            let b = self.expr(base);
+            return self.rb.field(b, &i.to_string(), nsp, sp);
+        }
         // `self.x` inside an init → field local
         if let ExprKind::SelfValue = base.kind
             && let Some(init) = self.fns.last().and_then(|f| f.init.as_ref())
@@ -1001,6 +1008,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── closures
 
     fn closure(&mut self, c: &Closure, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
+        let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
+            && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(r.kind, TypeKind::Function { .. }));
         let parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
         let ret_swift = c.ret.clone().or_else(|| match expected.map(|t| &t.kind) {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
@@ -1068,7 +1078,7 @@ impl<'a> Lcx<'a> {
             (Some(t), true) => Some(self.result_ty(t, &c.effects, sp)),
             (r, _) => r,
         };
-        self.rb.closure(params, ret, body, !c.captures.is_empty(), sp)
+        self.rb.closure(params, ret, body, escapes || !c.captures.is_empty(), sp)
     }
 
     // ───────────────────────────────────────────── if / switch
@@ -1111,6 +1121,21 @@ impl<'a> Lcx<'a> {
         acc.unwrap_or_else(|| self.rb.bool_lit(true, sp))
     }
 
+    /// `let x = ::tswift_rt::Unref::new(x).ts_unref();` for each binding: Swift pattern
+    /// bindings are copies, Rust match ergonomics may bind `&T`.
+    pub fn rebind_stmts(&mut self, p: &Pattern, mutable: bool) -> Vec<r::Stmt> {
+        let sp = self.sp(p.span);
+        bound_names_mut(p, mutable)
+            .into_iter()
+            .map(|(n, m)| {
+                let v = self.rb.expr_ident(&n, sp);
+                let w = self.rb.call_global(&["tswift_rt", "Unref", "new"], thin_vec![v], sp);
+                let u = self.rb.method(w, "ts_unref", sp, ThinVec::new(), sp);
+                self.rb.local(self.rb.pat_ident(&n, m, sp), None, Some(u), None, sp)
+            })
+            .collect()
+    }
+
     /// Bound names shadow `inout`/`borrowing` parameters and implicit-`self` members.
     pub fn unshadow(&mut self, p: &Pattern) {
         for n in bound_names(p) {
@@ -1121,10 +1146,34 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `where` guard with the pattern's bindings rebound as copies: `{ let r = …; cond }`
+    fn guard_expr(&mut self, p: &Pattern, w: &Expr) -> PExpr {
+        let mut stmts: ThinVec<r::Stmt> = self.rebind_stmts(p, false).into_iter().collect();
+        let c = self.expr(w);
+        if stmts.is_empty() {
+            return c;
+        }
+        let csp = c.span;
+        stmts.push(self.rb.tail(c));
+        self.rb.block_expr(self.rb.block(stmts, csp), None)
+    }
+
     pub fn if_expr(&mut self, i: &IfExpr, as_value: bool, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let label = self.pending_label.take();
         let cond = self.conditions(&i.conds, sp);
-        let then = self.branch_block(&i.then_block, as_value, expected);
+        let mut then = self.branch_block(&i.then_block, as_value, expected);
+        let mut pre: ThinVec<r::Stmt> = ThinVec::new();
+        for c in &i.conds {
+            match c {
+                Condition::OptionalBinding { is_let, pattern, .. } => pre.extend(self.rebind_stmts(pattern, !*is_let)),
+                Condition::Case { pattern, .. } => pre.extend(self.rebind_stmts(pattern, false)),
+                Condition::Expr(_) => {}
+            }
+        }
+        if !pre.is_empty() {
+            pre.append(&mut then.stmts);
+            then.stmts = pre;
+        }
         let els = i.else_branch.as_ref().map(|b| match b {
             ElseBranch::If(e) => match &e.kind {
                 ExprKind::If(ie) => {
@@ -1177,8 +1226,8 @@ impl<'a> Lcx<'a> {
         let mut arms = ThinVec::new();
         for c in &s.cases {
             let csp = self.sp(c.span);
-            let body = |this: &mut Self| -> PExpr {
-                let mut stmts = ThinVec::new();
+            let body = |this: &mut Self, rebind: &Pattern| -> PExpr {
+                let mut stmts: ThinVec<r::Stmt> = this.rebind_stmts(rebind, false).into_iter().collect();
                 let only_break = c.body.len() == 1 && matches!(c.body[0].kind, StmtKind::Break(None));
                 if as_value
                     && c.body.len() == 1
@@ -1194,8 +1243,9 @@ impl<'a> Lcx<'a> {
                 let b = this.rb.block(stmts, csp);
                 this.rb.block_expr(b, None)
             };
+            let wild = Pattern { kind: PatternKind::Wildcard, span: c.span };
             if c.items.is_empty() {
-                let b = body(self);
+                let b = body(self, &wild);
                 arms.push(self.rb.arm(self.rb.pat_wild(csp), None, b, csp));
                 continue;
             }
@@ -1203,14 +1253,14 @@ impl<'a> Lcx<'a> {
             if !any_where || c.items.len() == 1 {
                 let pats: ThinVec<r::Pat> = c.items.iter().map(|i| *self.pat_refutable(&i.pattern, None, None)).collect();
                 let pat = if pats.len() == 1 { Box::new(pats.into_iter().next().expect("one")) } else { self.rb.pat(r::PatKind::Or(pats), csp) };
-                let guard = c.items[0].where_clause.as_ref().map(|w| self.expr(w));
-                let b = body(self);
+                let guard = c.items[0].where_clause.as_ref().map(|w| self.guard_expr(&c.items[0].pattern, w));
+                let b = body(self, &c.items[0].pattern);
                 arms.push(self.rb.arm(pat, guard, b, csp));
             } else {
                 for it in &c.items {
                     let pat = self.pat_refutable(&it.pattern, None, None);
-                    let guard = it.where_clause.as_ref().map(|w| self.expr(w));
-                    let b = body(self);
+                    let guard = it.where_clause.as_ref().map(|w| self.guard_expr(&it.pattern, w));
+                    let b = body(self, &it.pattern);
                     arms.push(self.rb.arm(pat, guard, b, csp));
                 }
             }
@@ -1220,6 +1270,23 @@ impl<'a> Lcx<'a> {
         let blk = self.rb.block(thin_vec![self.rb.tail(m)], sp);
         self.rb.block_expr(blk, Some(&rust_label))
     }
+}
+
+/// Every name a pattern binds, with whether it is mutable (`var`).
+pub fn bound_names_mut(p: &Pattern, mutable: bool) -> Vec<(String, bool)> {
+    let mut out = vec![];
+    fn go(p: &Pattern, m: bool, out: &mut Vec<(String, bool)>) {
+        match &p.kind {
+            PatternKind::Ident(id) => out.push((id.name.clone(), m)),
+            PatternKind::Binding { is_let, inner } => go(inner, !*is_let, out),
+            PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => go(inner, m, out),
+            PatternKind::Tuple(ps) => ps.iter().for_each(|p| go(p, m, out)),
+            PatternKind::EnumCase { payload: Some(args), .. } => args.iter().for_each(|a| go(&a.pattern, m, out)),
+            _ => {}
+        }
+    }
+    go(p, mutable, &mut out);
+    out
 }
 
 /// Every name a pattern binds.
