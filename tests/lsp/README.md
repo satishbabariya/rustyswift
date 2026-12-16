@@ -18,6 +18,14 @@ ones marked `# needs-compiler`; `tests/lsp/run.sh [filter]` builds `tswiftc` and
   element; `null` must be present as `null`. Notifications that do not match are skipped; a
   response that does not match fails the session.
 - `exit <status>` closes the server's input and expects it to exit with that status.
+- `copy <from> <to>` copies a file of the session (to change what is on disk before a save).
+- `sleep <ms>` waits.
+- `empty <dir>` checks that a directory of the session is empty or missing.
+- `# env NAME=value` (anywhere) sets an environment variable of the server; a value starting
+  with `./` is a path in the session directory, and `$TSWIFTC` is the runner's `TSWIFTC`.
+
+Each session runs in a scratch copy of its directory (kept when the session fails), with
+`TSWIFT_CACHE_DIR` set to `.cache` there.
 - `$ROOT` is the session directory as a `file://` URI, `$PATH` its path, and `$TEXT(name)` the
   contents of a file there, escaped for a JSON string.
 - `# needs-compiler` (a line of its own) marks a session that runs `tswiftc`.

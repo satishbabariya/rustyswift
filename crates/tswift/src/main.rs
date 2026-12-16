@@ -113,6 +113,7 @@ fn main() -> ExitCode {
 // ---------------------------------------------------------------------------------------------
 // Locating the compiler and the toolchain
 
+#[derive(Clone)]
 struct Install {
     tswiftc: PathBuf,
     /// The install root (`bin/..`), if tswiftc lives in an install layout or a cargo target dir.

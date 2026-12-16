@@ -134,7 +134,9 @@ otherwise "immutable value 'x'".
 **Editor support.** `tswift lsp` is a Language Server Protocol server in the CLI, designed in
 [`docs/design/lsp.md`](design/lsp.md). It never links rustc: outlines come from `tswift-syntax`
 in process, and diagnostics and navigation from a check-only `tswiftc` run per save
-(`--emit=metadata`), as a child process. JSON-RPC is handled with std only (`lsp/json.rs`,
+(`--emit=metadata --error-format=json`, whose JSON the Swift-terms emitter already rewrites), as
+a child process. A newer save of the module kills a running check; each check's directory is
+removed however it ends (`lsp/check.rs`). JSON-RPC is handled with std only (`lsp/json.rs`,
 `lsp/rpc.rs`). Scripted sessions in `tests/lsp` test it over stdin and stdout.
 
 ## Settled decisions (v0)

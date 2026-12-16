@@ -1,7 +1,8 @@
 # `tswift lsp`: a language server in the CLI (design)
 
 Status: approved, being implemented in four pull requests (section 8). Done so far: PR 1
-(JSON-RPC, lifecycle, document symbols, the session runner).
+(JSON-RPC, lifecycle, document symbols, the session runner) and PR 2 (diagnostics,
+`lsp/check.rs`).
 
 The review settled the open questions (section 10): `tswift-syntax` is the CLI's one dependency;
 `ide.rs` joins the rustc-API allow-list, with `--ide-facts` under 20% of a check's time; the VS
@@ -79,7 +80,8 @@ uses the same rules as `tswift build`:
   module for a file under `tests/`. The server uses `package::plan` for the flags. Dependencies
   must already be built: if a dependency's `lib<X>.rlib` and interface are missing or stale, the
   server builds them once with the normal build steps (with codegen, because clients need the
-  rlib), and reports progress through `window/workDoneProgress`.
+  rlib), and reports each with a `window/logMessage` ("Compiling Geo (…)"). A dependency that
+  does not build gives one diagnostic at the top of the saved file.
 - Outside a package, the module is the single file. A directory of loose files is not treated as
   a module. That would guess wrongly for folders of scripts, such as `tests/run`.
 
@@ -106,16 +108,19 @@ uses the same rules as `tswift build`:
 - Diagnostics are published for every file of the module, with an empty list for files that
   became clean.
 - Spans in another file (a library's source) go to that file's URI.
-- An ICE, a timeout (10 s) or a non-JSON exit yields one diagnostic at the start of the saved
-  file ("the compiler failed: …") instead of silence.
+- An ICE, a timeout (60 s, generous for loaded CI machines) or a non-JSON exit yields one
+  diagnostic at the start of the saved file ("the compiler failed: …", with the compiler's
+  non-JSON output) instead of silence.
+- A test program in a package's `tests/` is its own module, checked with the package's flags
+  and, for a library package, the library itself (built first), as `tswift test` does. A file
+  outside `src/` and `tests/` is checked alone.
 
 **Unsaved edits.** Diagnostics reflect the files on disk. The server works on saved files only,
 so a dirty buffer keeps its last published diagnostics.
 
-**Parse errors as you type.** These are cheap, because they come from the in-process parser
-(`tswift-syntax` returns `Diagnostic`s with spans). This is optional in v1. It is behind
-`initializationOptions.parseOnChange` and on by default if it costs less than 5 ms per change on
-the 2000-line file. Otherwise it is left for later.
+**Parse errors as you type.** Not in v1: mixing parser-only diagnostics of the buffer with the
+compiler's diagnostics of the saved file would show two disagreeing lists. Left for the
+unsaved-buffer checks of section 9.
 
 ## 3. JSON-RPC with std only
 

@@ -4,6 +4,7 @@
 //! The main thread reads messages and answers requests from in-memory state. Every message to
 //! the client goes through [`Out`], so other threads can send notifications too.
 
+mod check;
 pub mod json;
 pub mod rpc;
 mod symbols;
@@ -39,7 +40,6 @@ impl Out {
         // a closed stdout means the client went away; the read loop will see end of input
         let _ = rpc::write_message(&mut *w, &body);
     }
-    #[allow(dead_code)] // used by the diagnostics and navigation requests (later changes)
     pub fn notify(&self, method: &str, params: Json) {
         self.send(Json::obj([("jsonrpc", Json::str("2.0")), ("method", Json::str(method)), ("params", params)]));
     }
@@ -77,12 +77,14 @@ struct Server {
     phase: Phase,
     enc: Encoding,
     docs: HashMap<String, Doc>,
+    /// diagnostics: started by `initialize`, which fixes the position encoding
+    checker: Option<check::Checker>,
 }
 
 /// Run the server until `exit` or end of input. Exit status 0 after `shutdown`, 1 otherwise.
 pub fn run() -> ExitCode {
     let mut input = BufReader::new(io::stdin().lock());
-    let mut server = Server { out: Out::new(io::stdout()), phase: Phase::Uninitialized, enc: Encoding::Utf16, docs: HashMap::new() };
+    let mut server = Server { out: Out::new(io::stdout()), phase: Phase::Uninitialized, enc: Encoding::Utf16, docs: HashMap::new(), checker: None };
     loop {
         let body = match rpc::read_message(&mut input) {
             Ok(Some(b)) => b,
@@ -135,6 +137,7 @@ impl Server {
             "initialize" if self.phase == Phase::Uninitialized => {
                 let result = self.initialize(params);
                 self.phase = Phase::Running;
+                self.checker = Some(check::Checker::start(self.out.clone(), self.enc));
                 self.out.respond(id, result);
             }
             "initialize" => self.out.error(id, INVALID_REQUEST, "the server is already initialized"),
@@ -146,6 +149,7 @@ impl Server {
                 let doc = params.get("textDocument");
                 if let (Some(uri), Some(text)) = (doc.get("uri").as_str(), doc.get("text").as_str()) {
                     self.docs.insert(uri.to_string(), Doc { text: text.to_string() });
+                    self.check(uri);
                 }
             }
             "textDocument/didChange" => {
@@ -161,7 +165,11 @@ impl Server {
                     self.docs.remove(uri);
                 }
             }
-            "textDocument/didSave" => {}
+            "textDocument/didSave" => {
+                if let Some(uri) = params.at(&["textDocument", "uri"]).as_str() {
+                    self.check(uri);
+                }
+            }
             "textDocument/documentSymbol" => {
                 let Some(uri) = params.at(&["textDocument", "uri"]).as_str() else {
                     return self.out.error(id, INVALID_PARAMS, "missing textDocument.uri");
@@ -195,6 +203,16 @@ impl Server {
         let caps = Json::obj([("positionEncoding", Json::str(enc)), ("textDocumentSync", sync), ("documentSymbolProvider", Json::Bool(true))]);
         let info = Json::obj([("name", Json::str("tswift")), ("version", Json::str(crate::VERSION))]);
         Json::obj([("capabilities", caps), ("serverInfo", info)])
+    }
+
+    /// Check the module of `uri` (a `.tswift` file on disk) in the background.
+    fn check(&self, uri: &str) {
+        if let (Some(path), Some(c)) = (text::uri_to_path(uri), &self.checker)
+            && path.extension().is_some_and(|e| e == "tswift")
+            && path.is_file()
+        {
+            c.request(&path);
+        }
     }
 
     /// The text of `uri`: the editor's, if open, else the file on disk.

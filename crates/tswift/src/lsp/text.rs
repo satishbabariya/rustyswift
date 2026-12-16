@@ -97,7 +97,6 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 }
 
 /// `/a/b c.tswift` → `file:///a/b%20c.tswift`.
-#[allow(dead_code)] // used by the diagnostics and navigation requests (later changes)
 pub fn path_to_uri(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
     let mut out = String::from("file://");
