@@ -202,6 +202,7 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        self.check_actor_access(e);
         let unboxed = std::mem::take(&mut self.unboxed_fn);
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
@@ -1871,6 +1872,9 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.task_call(callee, args, sp) {
             return v;
         }
+        if let Some(v) = self.main_actor_run(callee, args, sp) {
+            return v;
+        }
         if let Some(v) = self.init_delegation(callee, args, sp) {
             return v;
         }
@@ -2988,7 +2992,8 @@ impl<'a> Lcx<'a> {
         if !is_async {
             return c;
         }
-        let (in_async, depth) = self.fns.last().map_or((false, 0), |f| (f.is_async, f.await_depth));
+        // top-level code may always `await` (it then runs on the executor)
+        let (in_async, depth) = self.fns.last().map_or((false, 0), |f| (f.is_async || f.top_level, f.await_depth));
         if !in_async {
             self.diags.push(
                 tswift_syntax::Diagnostic::error(self.tsp(sp), "'async' call in a function that does not support concurrency")

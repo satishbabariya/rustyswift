@@ -261,6 +261,10 @@ The program runs on a single-threaded executor that is part of the tswift runtim
 - A throwing task's error can be read once (`try await task.value`); reading it again traps.
 - An `async let` that is never awaited is cancelled when its scope ends, but the scope does not
   wait for it to finish.
+- An actor is shared between tasks like any class reference: `let a = copy account` before
+  `Task { await a.deposit(1) }`, because a task body owns what it captures.
+- `@MainActor` is accepted and has no effect, since every task runs on the main thread;
+  `MainActor.run { … }` runs its body.
 - Task group results arrive in the order the children finish, which here is the same on every
   run; in Swift it is not, so portable code should not depend on it.
 
@@ -284,7 +288,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
-| actors, `@MainActor` isolation, `AsyncSequence` (`for await` over anything but a task group) | designed in [docs/DESIGN.md](../DESIGN.md), "Concurrency"; `async`/`await`, top-level `await`, `@main`, `Task`, `async let` and task groups work | |
+| `@MainActor` isolation checks, global actors, `AsyncSequence` (`for await` over anything but a task group) | designed in [docs/DESIGN.md](../DESIGN.md), "Concurrency"; `async`/`await`, top-level `await`, `@main`, `Task`, `async let`, task groups and actors work | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
