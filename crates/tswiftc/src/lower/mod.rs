@@ -16,6 +16,7 @@ mod infer;
 mod item;
 mod pat;
 mod stmt;
+mod task;
 mod ty;
 mod tyenv;
 
@@ -124,6 +125,8 @@ pub struct FnCtx {
     pub is_async: bool,
     /// >0 while lowering the operand of `await`: each async call inside gets its `.await`
     pub await_depth: u32,
+    /// `async let` names → whether the child throws: a use awaits the child's value
+    pub async_lets: HashMap<String, bool>,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).
@@ -197,6 +200,11 @@ pub struct Lcx<'a> {
     /// set right before lowering a closure argument of an `@escaping` parameter: the closure is
     /// `move`. Consumed by the next closure.
     pub closure_escaping: bool,
+    /// set right before lowering a task body (`Task { … }`, `async let`): the closure is the
+    /// body of an `async move` block. Consumed by the next closure.
+    pub closure_async: bool,
+    /// set with `closure_async`: the body throws (Swift infers it from a `try` in the body)
+    pub closure_force_throws: bool,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -278,6 +286,8 @@ impl<'a> Lcx<'a> {
             closure_tuple_param: false,
             closure_param_hint: Vec::new(),
             closure_escaping: false,
+            closure_async: false,
+            closure_force_throws: false,
             closure_annotate: false,
             generic_call_expected: None,
             printable: HashSet::new(),
@@ -409,7 +419,9 @@ impl<'a> Lcx<'a> {
             let last = top_stmts[top_stmts.len() - 1].span;
             let body_sp = self.sp(first.to(last));
             // top-level code that awaits runs on the executor (`docs/DESIGN.md`, "Concurrency")
-            let is_async = top_owned.iter().any(|s| !class::walk_stmt(s, &mut |e| !matches!(e.kind, ExprKind::Await(_))));
+            // (or that starts tasks anywhere: a task needs the executor even from synchronous code)
+            let is_async = top_owned.iter().any(|s| task::starts_tasks(s) || !class::walk_stmt(s, &mut |e| !matches!(e.kind, ExprKind::Await(_))))
+                || task::file_starts_tasks(file);
             self.fns.push(FnCtx { top_level: true, is_async, ..FnCtx::default() });
             let mut stmts = ThinVec::new();
             self.stmts_into(&top_owned, &mut stmts);

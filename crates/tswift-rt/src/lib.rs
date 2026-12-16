@@ -141,6 +141,7 @@ pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet,
 /// anonymously, so the names do not pollute the user's namespace), the
 /// [`Describe`] print hook, and the Swift free functions.
 pub mod prelude {
+    pub use crate::task::CancellationError;
     pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
     pub use crate::character::{Character, SwiftCharacter as _, SwiftUnicodeScalar as _};
     pub use crate::compare::{CmpTextEq as _, CmpTextOrd as _, CmpValueEq as _, CmpValueOrd as _};

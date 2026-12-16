@@ -1296,9 +1296,22 @@ only `std`, so programs print the same output on every run and the tests are sta
 
 **Status.** Built in five steps (§6):
 - **done:** the executor, top-level `await`, `@main` (sync and `async`, throwing or not),
-  `try await`, `FuncInfo::is_async`, and the first three diagnostics of §7;
-- **next:** tasks and `async let`; task groups; actors; async protocol requirements and
-  `AsyncFnMut` parameters, with the book chapter.
+  `try await`, `FuncInfo::is_async`; tasks (`Task {}`, `Task.detached`, `value`, `cancel`,
+  `isCancelled`, `Task.sleep`/`yield`/`checkCancellation`) and `async let`; the diagnostics of
+  §7 for these;
+- **next:** task groups; actors; async protocol requirements and `AsyncFnMut` parameters, with
+  the book chapter.
+
+**Tasks as built** (`lower/task.rs`). A task body is lowered as an escaping closure (it owns
+its captures) and turned into `async move { … }`; a `copy x` in the body copies `x` when the
+task starts, so the enclosing scope keeps `x`. Swift infers `throws` from a `try` in the body;
+a throwing body is a `Task<Result<_, Box<dyn Error>>>`. `t.value` is `t.value().await`
+(`T: Clone`: every reader gets the value) or `t.try_value().await?`: a failed task hands its
+error out once, and a second read traps (an error is not copyable). `async let x = e` is
+`let x = AsyncLet::spawn(async move { [try] await e })`, a child of the current task; each use
+of `x` awaits the value. When the scope ends, an `async let` that was not awaited is cancelled,
+but not waited for (Swift waits). A cancelled `Task.sleep` drops its timer, so it never delays
+the program. A program whose code starts a task anywhere runs `main` on the executor.
 
 **Rule: no cell borrow across a suspension point.** A class or actor property is never
 borrowed (`Field` read/modify closures, `get`/`set`) across an `.await`: the operand of

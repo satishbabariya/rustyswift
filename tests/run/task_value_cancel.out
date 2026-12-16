@@ -1,0 +1,10 @@
+started
+49
+50
+invalid -2
+true
+cancelled before it ran
+interrupted: CancellationError()
+true
+detached done
+["first", "second"]

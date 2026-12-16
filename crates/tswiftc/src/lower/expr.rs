@@ -182,7 +182,7 @@ impl<'a> Lcx<'a> {
         v
     }
 
-    fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+    pub fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
         self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected))
     }
 
@@ -1007,6 +1007,11 @@ impl<'a> Lcx<'a> {
     }
 
     fn ident_expr(&mut self, id: &Ident, gargs: &[Type], sp: rustc_span::Span) -> PExpr {
+        if gargs.is_empty()
+            && let Some(v) = self.async_let_use(id, sp)
+        {
+            return v;
+        }
         let name = id.name.as_str();
         // a class init's parameter moved into a property: read the property
         if gargs.is_empty()
@@ -1114,6 +1119,9 @@ impl<'a> Lcx<'a> {
     }
 
     fn member(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span) -> PExpr {
+        if let Some(v) = self.task_member(base, name, sp) {
+            return v;
+        }
         let nsp = self.sp(name.span);
         // `std.f64.consts.PI`, `serde_json.Value.Null`: an item of a crate, by its path
         if let Some(mut path) = self.crate_path(base) {
@@ -1849,6 +1857,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if let Some(v) = self.task_call(callee, args, sp) {
+            return v;
+        }
         if let Some(v) = self.init_delegation(callee, args, sp) {
             return v;
         }
@@ -2975,7 +2986,7 @@ impl<'a> Lcx<'a> {
         } else if depth == 0 {
             self.diags.push(
                 tswift_syntax::Diagnostic::error(self.tsp(sp), "expression is 'async' but is not marked with 'await'")
-                    .with_note("call is 'async': write `await` before it"),
+                    .with_note("this is 'async': write `await` before it"),
             );
         }
         self.rb.await_(c, sp)
@@ -3117,16 +3128,21 @@ impl<'a> Lcx<'a> {
         out
     }
 
-    fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
+    pub fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         let inout_first = std::mem::take(&mut self.closure_inout_first);
+        // a task body (`task.rs`): the body of an `async move` block
+        let is_async = std::mem::take(&mut self.closure_async);
+        let force_throws = std::mem::take(&mut self.closure_force_throws);
         // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
-        let closure_throws = c.effects.throws.is_some()
+        let closure_throws = force_throws
+            || c.effects.throws.is_some()
             || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
         let tuple_param = std::mem::take(&mut self.closure_tuple_param);
         let param_hint = std::mem::take(&mut self.closure_param_hint);
         let annotate = std::mem::take(&mut self.closure_annotate);
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = std::mem::take(&mut self.closure_escaping)
+            || is_async
             || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
                 && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }));
         let parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
@@ -3207,8 +3223,9 @@ impl<'a> Lcx<'a> {
             locals,
             vars,
             is_static: parent_static,
-            boxed_ret: true,
+            boxed_ret: !is_async,
             clone_caps: nested_caps.iter().filter(|n| !vars_fn.contains(*n)).cloned().collect(),
+            is_async,
             ..Default::default()
         });
         let body = if c.body.stmts.len() == 1
@@ -3885,6 +3902,10 @@ pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
 /// Does `e` (outside closures) call a function the index knows throws?
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
     let here = match &e.kind {
+        // `Task.sleep`, `Task.checkCancellation()`, a throwing task's `value`, a throwing `async let`
+        ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
+        ExprKind::Member(b, n) if n.name == "value" && cx.task_handle_throws(b) == Some(true) => true,
+        ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.async_lets.get(&id.name) == Some(&true)) => true,
         ExprKind::Call(callee, args) => match &callee.kind {
             // a local of a throwing function type (`f: (Int) throws -> Int`)
             ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {
@@ -4493,6 +4514,14 @@ impl Lcx<'_> {
             _ => false,
         })
     }
+}
+
+pub fn place_root_of(e: &Expr) -> Option<String> {
+    place_root(e)
+}
+
+pub fn contains_known_throwing_pub(e: &Expr, cx: &Lcx<'_>) -> bool {
+    contains_known_throwing(e, cx)
 }
 
 /// The variable an `inout` argument's place starts from: `a`, `a[i]`, `a.x` → `a`.

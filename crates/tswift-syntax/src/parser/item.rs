@@ -21,7 +21,7 @@ pub(crate) enum DeclCtx {
 
 const CONTEXTUAL_MODIFIERS: &[&str] = &[
     "mutating", "consuming", "borrowing", "indirect", "prefix", "infix", "postfix", "final", "convenience", "weak", "unowned", "override",
-    "required", "open",
+    "required", "open", "async",
 ];
 const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "lazy", "package", "dynamic", "nonisolated", "optional"];
 
@@ -283,6 +283,7 @@ impl<'a> Parser<'a> {
                     Some("infix") => {}
                     Some("final") => mods.is_final = true,
                     Some("convenience") => mods.is_convenience = true,
+                    Some("async") => mods.is_async = true,
                     Some("weak") => mods.ownership = Some(RefOwnership::Weak),
                     Some("unowned") => {
                         mods.ownership = Some(RefOwnership::Unowned);

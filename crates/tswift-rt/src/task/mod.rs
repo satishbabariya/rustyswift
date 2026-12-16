@@ -121,6 +121,8 @@ struct Timer {
     at: Instant,
     seq: u64,
     waker: Waker,
+    /// the sleep is still waiting for this timer
+    live: Rc<Cell<bool>>,
 }
 
 impl PartialEq for Timer {
@@ -244,7 +246,12 @@ fn poll_task(ex: &Rc<Executor>, id: usize) {
 
 /// Fires the earliest timer, waiting until its deadline. `false` when there is none.
 fn fire_next_timer(ex: &Rc<Executor>) -> bool {
-    let Some(Reverse(t)) = ex.timers.borrow_mut().pop() else { return false };
+    let t = loop {
+        let Some(Reverse(t)) = ex.timers.borrow_mut().pop() else { return false };
+        if t.live.get() {
+            break t;
+        }
+    };
     let now = Instant::now();
     if t.at > now {
         std::thread::sleep(t.at - now);
@@ -256,18 +263,151 @@ fn fire_next_timer(ex: &Rc<Executor>) -> bool {
 /// Starts `f` as a new task of the running executor, a child of `parent` when given; returns
 /// its state. It first runs after the tasks that are ready now.
 pub fn spawn(f: impl Future<Output = ()> + 'static, parent: Option<&Rc<TaskState>>) -> Rc<TaskState> {
+    let state = Rc::new(TaskState::default());
+    spawn_with(f, state.clone(), parent);
+    state
+}
+
+fn spawn_with(f: impl Future<Output = ()> + 'static, state: Rc<TaskState>, parent: Option<&Rc<TaskState>>) {
     let ex = executor();
     let id = ex.next_id.get();
     ex.next_id.set(id + 1);
     let waker = Arc::new(TaskWaker { id, queue: ex.queue.clone(), queued: AtomicBool::new(true) });
-    let state = Rc::new(TaskState::default());
     *state.waker.borrow_mut() = Some(Waker::from(waker.clone()));
     if let Some(p) = parent {
         p.add_child(state.clone());
     }
-    ex.tasks.borrow_mut().insert(id, Slot { future: Some(Box::pin(f)), waker, state: state.clone() });
+    ex.tasks.borrow_mut().insert(id, Slot { future: Some(Box::pin(f)), waker, state });
     ex.queue.push(id);
-    state
+}
+
+/// A Swift `Task`: the handle of an unstructured task (`Task { … }`, `Task.detached { … }`) or of
+/// an `async let` child. Copies share the task. `T` is the body's result, a `Result` for a
+/// throwing body.
+pub struct Task<T> {
+    inner: Rc<TaskInner<T>>,
+}
+
+struct TaskInner<T> {
+    result: RefCell<Option<T>>,
+    finished: Cell<bool>,
+    /// tasks waiting for the result
+    waiters: RefCell<Vec<Waker>>,
+    state: Rc<TaskState>,
+}
+
+impl<T> Clone for Task<T> {
+    fn clone(&self) -> Self {
+        Task { inner: self.inner.clone() }
+    }
+}
+
+impl<T: 'static> Task<T> {
+    /// `Task { body }`: starts `body` as a new top-level task (not a child of the current task:
+    /// cancelling the current task does not cancel it, as in Swift).
+    pub fn spawn(body: impl Future<Output = T> + 'static) -> Task<T> {
+        Self::start(body, None)
+    }
+
+    /// `async let x = e`: starts `e` as a child of the current task; cancelling the current task
+    /// cancels it.
+    pub fn spawn_child(body: impl Future<Output = T> + 'static) -> Task<T> {
+        let parent = current_task();
+        Self::start(body, Some(&parent))
+    }
+
+    fn start(body: impl Future<Output = T> + 'static, parent: Option<&Rc<TaskState>>) -> Task<T> {
+        let state = Rc::new(TaskState::default());
+        let inner = Rc::new(TaskInner { result: RefCell::new(None), finished: Cell::new(false), waiters: RefCell::new(vec![]), state: state.clone() });
+        let done = inner.clone();
+        let wrapped = async move {
+            let v = body.await;
+            *done.result.borrow_mut() = Some(v);
+            done.finished.set(true);
+            let waiters = std::mem::take(&mut *done.waiters.borrow_mut());
+            for w in waiters {
+                w.wake();
+            }
+        };
+        spawn_with(wrapped, state, parent);
+        Task { inner }
+    }
+
+    /// Waits for the result and hands it to `read`.
+    fn wait<R>(&self, mut read: impl FnMut(&mut Option<T>) -> R) -> impl Future<Output = R> {
+        let inner = self.inner.clone();
+        std::future::poll_fn(move |cx| {
+            if inner.finished.get() {
+                return Poll::Ready(read(&mut inner.result.borrow_mut()));
+            }
+            inner.waiters.borrow_mut().push(cx.waker().clone());
+            Poll::Pending
+        })
+    }
+
+    /// `await t.value` for a non-throwing task. Every read gets the result (a copy).
+    pub fn value(&self) -> impl Future<Output = T>
+    where
+        T: Clone,
+    {
+        self.wait(|slot| slot.clone().expect("task result"))
+    }
+
+    /// `t.cancel()`: marks the task (and its children) cancelled. It keeps running until it
+    /// checks: cancellation is cooperative.
+    pub fn cancel(&self) {
+        self.inner.state.cancel();
+    }
+
+    /// `t.isCancelled`
+    pub fn isCancelled(&self) -> bool {
+        self.inner.state.is_cancelled()
+    }
+}
+
+impl<V: Clone + 'static, E: 'static> Task<Result<V, E>> {
+    /// `try await t.value` for a throwing task: the value (a copy), or the error it threw. The
+    /// error is handed out once (an error is not copyable); reading it again traps.
+    pub fn try_value(&self) -> impl Future<Output = Result<V, E>> {
+        self.wait(|slot| match slot {
+            Some(Ok(v)) => Ok(v.clone()),
+            Some(Err(_)) => slot.take().expect("task result"),
+            None => panic!("Fatal error: the error of a failed task was already read"),
+        })
+    }
+}
+
+/// An `async let` child task. When the scope that declared it ends, a child that was not
+/// awaited is cancelled (Swift also waits for it; here it finishes on its own, or is abandoned
+/// when the program ends).
+pub struct AsyncLet<T: 'static>(Task<T>);
+
+impl<T: 'static> AsyncLet<T> {
+    pub fn spawn(body: impl Future<Output = T> + 'static) -> AsyncLet<T> {
+        AsyncLet(Task::spawn_child(body))
+    }
+    /// `await x`
+    pub fn value(&self) -> impl Future<Output = T>
+    where
+        T: Clone,
+    {
+        self.0.value()
+    }
+}
+
+impl<V: Clone + 'static, E: 'static> AsyncLet<Result<V, E>> {
+    /// `try await x`
+    pub fn try_value(&self) -> impl Future<Output = Result<V, E>> {
+        self.0.try_value()
+    }
+}
+
+impl<T: 'static> Drop for AsyncLet<T> {
+    fn drop(&mut self) {
+        if !self.0.inner.finished.get() {
+            self.0.cancel();
+        }
+    }
 }
 
 /// Swift `CancellationError`: thrown by `Task.checkCancellation()` and by a cancelled
@@ -315,27 +455,48 @@ pub fn yield_now() -> impl Future<Output = ()> {
 
 /// `try await Task.sleep(nanoseconds: n)`: resumes after `n` nanoseconds; throws
 /// `CancellationError` (at once, or when cancelled while asleep) in a cancelled task.
-pub fn sleep_ns(nanoseconds: u64) -> impl Future<Output = Result<(), CancellationError>> {
-    let mut deadline: Option<Instant> = None;
-    std::future::poll_fn(move |cx| {
-        let task = current_task();
-        if task.is_cancelled() {
+pub fn sleep_ns(nanoseconds: u64) -> Sleep {
+    Sleep { nanoseconds, deadline: None, live: Rc::new(Cell::new(true)) }
+}
+
+/// The future of [`sleep_ns`]. Its timer is dropped from the executor's consideration once the
+/// sleep ends (or is cancelled), so a cancelled long sleep never delays the program.
+pub struct Sleep {
+    nanoseconds: u64,
+    deadline: Option<Instant>,
+    live: Rc<Cell<bool>>,
+}
+
+impl Future for Sleep {
+    type Output = Result<(), CancellationError>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if current_task().is_cancelled() {
+            self.live.set(false);
             return Poll::Ready(Err(CancellationError));
         }
-        match deadline {
-            Some(at) if Instant::now() >= at => Poll::Ready(Ok(())),
+        match self.deadline {
+            Some(at) if Instant::now() >= at => {
+                self.live.set(false);
+                Poll::Ready(Ok(()))
+            }
             Some(_) => Poll::Pending,
             None => {
-                let at = Instant::now() + Duration::from_nanos(nanoseconds);
-                deadline = Some(at);
+                let at = Instant::now() + Duration::from_nanos(self.nanoseconds);
+                self.deadline = Some(at);
                 let ex = executor();
                 let seq = ex.timer_seq.get();
                 ex.timer_seq.set(seq + 1);
-                ex.timers.borrow_mut().push(Reverse(Timer { at, seq, waker: cx.waker().clone() }));
+                ex.timers.borrow_mut().push(Reverse(Timer { at, seq, waker: cx.waker().clone(), live: self.live.clone() }));
                 Poll::Pending
             }
         }
-    })
+    }
+}
+
+impl Drop for Sleep {
+    fn drop(&mut self) {
+        self.live.set(false);
+    }
 }
 
 #[cfg(test)]
@@ -451,5 +612,67 @@ mod tests {
         assert!(l.borrow().is_empty());
         // and the executor is gone: a new one can start
         assert_eq!(block_on(async { 1 }), 1);
+    }
+
+    #[test]
+    fn task_value_is_shared_by_every_reader() {
+        let r = block_on(async {
+            let t = Task::spawn(async { yield_now().await; 7 });
+            let u = t.clone();
+            t.value().await + u.value().await + t.value().await
+        });
+        assert_eq!(r, 21);
+    }
+
+    #[test]
+    fn throwing_task_value_and_error() {
+        block_on(async {
+            let ok: Task<Result<i64, String>> = Task::spawn(async { Ok(1) });
+            let bad: Task<Result<i64, String>> = Task::spawn(async { Err("boom".to_string()) });
+            assert_eq!(ok.try_value().await, Ok(1));
+            assert_eq!(ok.try_value().await, Ok(1));
+            assert_eq!(bad.try_value().await, Err("boom".to_string()));
+        });
+    }
+
+    #[test]
+    fn cancelled_task_sees_the_flag_and_long_sleep_does_not_delay() {
+        let start = Instant::now();
+        let r = block_on(async {
+            let t = Task::spawn(async {
+                match sleep_ns(60_000_000_000).await {
+                    Ok(()) => "slept",
+                    Err(_) => if is_cancelled() { "cancelled" } else { "?" },
+                }
+            });
+            yield_now().await;
+            t.cancel();
+            assert!(t.isCancelled());
+            t.value().await
+        });
+        assert_eq!(r, "cancelled");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn children_are_cancelled_with_their_parent_but_unstructured_tasks_are_not() {
+        let r = block_on(async {
+            let outer = Task::spawn(async {
+                let child = Task::spawn_child(async {
+                    yield_now().await;
+                    is_cancelled()
+                });
+                let loose = Task::spawn(async {
+                    yield_now().await;
+                    is_cancelled()
+                });
+                yield_now().await;
+                (child.value().await, loose.value().await)
+            });
+            yield_now().await;
+            outer.cancel();
+            outer.value().await
+        });
+        assert_eq!(r, (true, false));
     }
 }

@@ -1,0 +1,450 @@
+//! Tasks (`docs/DESIGN.md`, "Concurrency"): `Task { … }`, `Task.detached { … }`, a task's
+//! `value` / `cancel()` / `isCancelled`, the `Task` statics (`sleep`, `yield`, `isCancelled`,
+//! `checkCancellation`) and `async let`. Everything lowers to calls of `::tswift_rt::task`.
+//!
+//! A task body is lowered like an escaping closure (it owns what it captures) and then turned
+//! into an `async move { … }` block. A body that throws makes a `Task<Result<T, any Error>>`,
+//! whose `value` is read with `try`.
+
+use rustc_ast as r;
+use thin_vec::{ThinVec, thin_vec};
+use tswift_syntax::Span;
+use tswift_syntax::ast::*;
+
+use super::Lcx;
+
+/// `Task<_, Never>` / `Task<_, Error>`: the Swift type the lowering gives a task handle.
+fn task_type(throws: bool) -> Type {
+    let err = if throws { "Error" } else { "Never" };
+    let seg = |n: &str, g: Vec<Type>| PathSegment { name: Ident { name: n.into(), span: Span::DUMMY }, generic_args: g };
+    let errt = Type { kind: TypeKind::Path(vec![seg(err, vec![])]), span: Span::DUMMY };
+    Type { kind: TypeKind::Path(vec![seg("Task", vec![super::tyenv::infer_ty(), errt])]), span: Span::DUMMY }
+}
+
+/// Does a task body throw (a `try` or `throw` outside a `do` that catches everything)? Swift
+/// infers a closure's `throws` from its body.
+pub fn body_throws(b: &Block) -> bool {
+    b.stmts.iter().any(stmt_throws)
+}
+
+fn stmt_throws(s: &Stmt) -> bool {
+    match &s.kind {
+        StmtKind::Throw(_) => true,
+        StmtKind::Do { body, catches } => {
+            let catch_all = catches.iter().any(|c| c.patterns.is_empty() && c.where_clause.is_none());
+            (!catch_all && body_throws(body)) || catches.iter().any(|c| body_throws(&c.body))
+        }
+        StmtKind::Labeled(_, s) => stmt_throws(s),
+        _ => !super::class::walk_stmt(s, &mut |e| !matches!(e.kind, ExprKind::Try(TryKind::Plain, _))),
+    }
+}
+
+/// `Task { … }`, `Task(priority: …) { … }`, `Task.detached { … }`
+pub fn is_task_ctor(callee: &Expr) -> bool {
+    match &callee.kind {
+        ExprKind::Ident(id, g) => id.name == "Task" && g.is_empty(),
+        ExprKind::Member(b, n) => n.name == "detached" && matches!(&b.kind, ExprKind::Ident(id, g) if id.name == "Task" && g.is_empty()),
+        _ => false,
+    }
+}
+
+fn is_task_ident(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Ident(id, g) if id.name == "Task" && g.is_empty())
+}
+
+/// Does this code start tasks (so `main` must run on the executor)?
+pub fn starts_tasks(s: &Stmt) -> bool {
+    if let StmtKind::Item(it) = &s.kind
+        && it.mods.is_async
+    {
+        return true;
+    }
+    !super::class::walk_stmt(s, &mut |e| !matches!(&e.kind, ExprKind::Call(c, _) if is_task_ctor(c)))
+}
+
+/// Does any function or method of the file start a task? (`main` then runs on the executor.)
+pub fn file_starts_tasks(file: &File) -> bool {
+    file.items.iter().any(item_starts_tasks)
+}
+
+fn item_starts_tasks(it: &Item) -> bool {
+    match &it.kind {
+        ItemKind::Func(f) => f.body.as_ref().is_some_and(|b| b.stmts.iter().any(starts_tasks)),
+        ItemKind::Init(i) => i.body.as_ref().is_some_and(|b| b.stmts.iter().any(starts_tasks)),
+        ItemKind::Struct(d) | ItemKind::Class(d) => d.members.iter().any(item_starts_tasks),
+        ItemKind::Enum(d) => d.members.iter().any(item_starts_tasks),
+        ItemKind::Extension(d) => d.members.iter().any(item_starts_tasks),
+        _ => false,
+    }
+}
+
+/// Names declared by `let`/`var` anywhere in a block (shadowing names of the enclosing scope).
+fn declared_names(b: &Block, out: &mut Vec<String>) {
+    for s in &b.stmts {
+        declared_in_stmt(s, out);
+    }
+}
+
+fn declared_in_stmt(s: &Stmt, out: &mut Vec<String>) {
+    match &s.kind {
+        StmtKind::Item(it) => {
+            if let ItemKind::Var(v) = &it.kind {
+                out.extend(super::expr::bound_names(&v.pattern));
+            }
+        }
+        StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::Defer(body) => declared_names(body, out),
+        StmtKind::For { pattern, body, .. } => {
+            out.extend(super::expr::bound_names(pattern));
+            declared_names(body, out);
+        }
+        StmtKind::Do { body, catches } => {
+            declared_names(body, out);
+            for c in catches {
+                declared_names(&c.body, out);
+            }
+        }
+        StmtKind::Guard { else_block, .. } => declared_names(else_block, out),
+        StmtKind::Labeled(_, s) => declared_in_stmt(s, out),
+        _ => {}
+    }
+}
+
+impl Lcx<'_> {
+    fn task_free(&self) -> bool {
+        !self.ix.types.contains("Task")
+    }
+
+    /// `Some(throws)` when `e` is a task handle (`let t = Task { … }`).
+    pub fn task_handle_throws(&self, e: &Expr) -> Option<bool> {
+        let t = self.type_of(e)?;
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        if seg.name.name != "Task" || !self.task_free() {
+            return None;
+        }
+        Some(!matches!(seg.generic_args.get(1).map(|t| &t.kind), Some(TypeKind::Path(s)) if s.len() == 1 && s[0].name.name == "Never"))
+    }
+
+    /// The Swift type of a task-related expression, for `type_of`.
+    pub fn task_expr_type(&self, e: &Expr) -> Option<Type> {
+        if !self.task_free() {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::Call(c, args) if is_task_ctor(c) => {
+                let c = match args.last().map(|a| &a.value.kind) {
+                    Some(ExprKind::Closure(c)) => c,
+                    _ => return None,
+                };
+                Some(task_type(c.effects.throws.is_some() || body_throws(&c.body)))
+            }
+            ExprKind::Member(b, n) if n.name == "isCancelled" && (is_task_ident(b) || self.task_handle_throws(b).is_some()) => {
+                Some(crate::index::named_type("Bool"))
+            }
+            _ => None,
+        }
+    }
+
+    /// The `try` of a throwing task operation, when the enclosing `try` targets each call.
+    fn task_try(&mut self, v: Box<r::Expr>, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
+        if throws && self.fns.last().is_some_and(|f| f.known_try > 0) { self.apply_try_inner(v, sp) } else { v }
+    }
+
+    /// `Task { … }` and the `Task` statics called as functions; `t.cancel()`.
+    pub fn task_call(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        if !self.task_free() {
+            return None;
+        }
+        if is_task_ctor(callee) {
+            let Some(Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }) = args.last() else {
+                self.err(callee.span, "`Task` takes its body as a trailing closure: `Task { … }`");
+                return Some(self.rb.err_expr(sp));
+            };
+            let throws = c.effects.throws.is_some() || body_throws(&c.body);
+            let fut = self.task_body(c, throws, sp);
+            return Some(self.spawn_call("Task", "spawn", fut, throws, sp));
+        }
+        let ExprKind::Member(base, name) = &callee.kind else { return None };
+        if is_task_ident(base) {
+            return match name.name.as_str() {
+                "sleep" => {
+                    let ns = self.sleep_nanoseconds(args, sp)?;
+                    let c = self.rb.call_global(&["tswift_rt", "task", "sleep_ns"], thin_vec![ns], sp);
+                    let c = self.awaited(c, true, sp);
+                    Some(self.task_try(c, true, sp))
+                }
+                "yield" if args.is_empty() => {
+                    let c = self.rb.call_global(&["tswift_rt", "task", "yield_now"], ThinVec::new(), sp);
+                    Some(self.awaited(c, true, sp))
+                }
+                "checkCancellation" if args.is_empty() => {
+                    let c = self.rb.call_global(&["tswift_rt", "task", "check_cancellation"], ThinVec::new(), sp);
+                    Some(self.task_try(c, true, sp))
+                }
+                _ => None,
+            };
+        }
+        if name.name == "cancel" && args.is_empty() && self.task_handle_throws(base).is_some() {
+            let b = self.expr(base);
+            return Some(self.rb.method(b, "cancel", self.sp(name.span), ThinVec::new(), sp));
+        }
+        None
+    }
+
+    /// `Task.sleep(nanoseconds: n)`, `Task.sleep(for: .milliseconds(n))`: the duration in
+    /// nanoseconds, as a `u64`.
+    fn sleep_nanoseconds(&mut self, args: &[Arg], sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        let [arg] = args else { return None };
+        let (value, scale): (&Expr, u64) = match (arg.label.as_ref().map(|l| l.name.as_str()), &arg.value.kind) {
+            (Some("nanoseconds"), _) => (&arg.value, 1),
+            (Some("for"), ExprKind::Call(c, inner)) if inner.len() == 1 && inner[0].label.is_none() => match &c.kind {
+                ExprKind::ImplicitMember(unit) => match unit.name.as_str() {
+                    "nanoseconds" => (&inner[0].value, 1),
+                    "microseconds" => (&inner[0].value, 1_000),
+                    "milliseconds" => (&inner[0].value, 1_000_000),
+                    "seconds" => (&inner[0].value, 1_000_000_000),
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            _ => {
+                self.err(arg.value.span, "`Task.sleep` takes `nanoseconds:` or `for: .milliseconds(n)` (`.seconds`, `.microseconds`, `.nanoseconds`)");
+                return Some(self.rb.err_expr(sp));
+            }
+        };
+        let v = self.expr_with(value, Some(&crate::index::named_type("Int")));
+        let u64t = self.rb.ty_name("u64", sp);
+        let v = self.rb.cast(self.rb.paren(v, sp), u64t, sp);
+        Some(if scale == 1 {
+            v
+        } else {
+            let k = self.rb.int(&scale.to_string(), Some("u64"), sp);
+            self.rb.binary(r::BinOpKind::Mul, sp, v, k, sp)
+        })
+    }
+
+    /// `Task.isCancelled`, `t.value`, `t.isCancelled`.
+    pub fn task_member(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        if !self.task_free() {
+            return None;
+        }
+        if is_task_ident(base) {
+            return match name.name.as_str() {
+                "isCancelled" => Some(self.rb.call_global(&["tswift_rt", "task", "is_cancelled"], ThinVec::new(), sp)),
+                _ => None,
+            };
+        }
+        let throws = self.task_handle_throws(base)?;
+        let nsp = self.sp(name.span);
+        match name.name.as_str() {
+            "value" => {
+                let b = self.expr(base);
+                let c = self.rb.method(b, if throws { "try_value" } else { "value" }, nsp, ThinVec::new(), sp);
+                let c = self.awaited(c, true, sp);
+                Some(self.task_try(c, throws, sp))
+            }
+            "isCancelled" => {
+                let b = self.expr(base);
+                Some(self.rb.method(b, "isCancelled", nsp, ThinVec::new(), sp))
+            }
+            _ => None,
+        }
+    }
+
+    /// A task body as an `async move { … }` block. Mutating a captured variable is an error, as
+    /// in Swift 6: the task has its own copy.
+    fn task_body(&mut self, c: &Closure, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
+        if c.params.as_ref().is_some_and(|p| !p.is_empty()) {
+            self.err(c.body.span, "a task body takes no parameters");
+        }
+        self.reject_captured_mutation(c);
+        // `copy x` in the body: the task gets its own copy, made when the task starts, and the
+        // enclosing scope keeps `x` (`{ let x = x.clone(); async move { … } }`)
+        let outer: std::collections::HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
+        let mut own: Vec<String> = vec![];
+        declared_names(&c.body, &mut own);
+        let mut copied: Vec<Ident> = vec![];
+        super::class::walk_block(&c.body, &mut |e| {
+            if let ExprKind::Ownership(OwnershipOp::Copy, x) = &e.kind
+                && let ExprKind::Ident(id, g) = &x.kind
+                && g.is_empty()
+                && outer.contains(&id.name)
+                && !own.contains(&id.name)
+                && !copied.iter().any(|c| c.name == id.name)
+            {
+                copied.push(id.clone());
+            }
+            true
+        });
+        let mut pre = ThinVec::new();
+        for id in &copied {
+            let isp = self.sp(id.span);
+            let v = self.expr(&Expr { kind: ExprKind::Ident(id.clone(), vec![]), span: id.span });
+            let r = self.rb.addr_of(false, v, isp);
+            let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp);
+            pre.push(self.rb.local(self.rb.pat_ident(&id.name, false, isp), None, Some(cl), None, isp));
+        }
+        let saved: Vec<(String, bool)> = copied.iter().map(|id| (id.name.clone(), self.fns.last().is_some_and(|f| f.deref_names.contains(&id.name)))).collect();
+        for (n, _) in &saved {
+            // the copy is a plain local, even when `x` is an `inout`/`borrowing` parameter
+            self.fcx().deref_names.remove(n);
+        }
+        self.closure_async = true;
+        self.closure_force_throws = throws;
+        let clo = self.closure(c, None, false, sp);
+        for (n, was) in saved {
+            if was {
+                self.fcx().deref_names.insert(n);
+            }
+        }
+        let fut = self.to_async_block(clo, sp);
+        if pre.is_empty() {
+            return fut;
+        }
+        pre.push(self.rb.tail(fut));
+        self.rb.block_expr(self.rb.block(pre, sp), None)
+    }
+
+    fn reject_captured_mutation(&mut self, c: &Closure) {
+        let outer: std::collections::HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
+        let mut own: Vec<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+        declared_names(&c.body, &mut own);
+        let mut bad: Vec<(String, Span)> = vec![];
+        super::class::walk_block(&c.body, &mut |e| {
+            let target = match &e.kind {
+                ExprKind::Assign(_, l, _) => Some(l),
+                ExprKind::InOut(l) => Some(l),
+                _ => None,
+            };
+            if let Some(l) = target
+                && let Some(root) = super::expr::place_root_of(l)
+                && outer.contains(&root)
+                && !own.contains(&root)
+                && !bad.iter().any(|(n, _)| *n == root)
+            {
+                bad.push((root, l.span));
+            }
+            true
+        });
+        for (n, span) in bad {
+            self.diags.push(
+                tswift_syntax::Diagnostic::error(span, format!("mutation of captured var '{n}' in concurrently-executing code"))
+                    .with_note("the task works on its own copy; return the new value from the task and read it with `await task.value`"),
+            );
+        }
+    }
+
+    /// The closure the lowering built (`move || body`, maybe inside `{ let x = …; move || body }`)
+    /// as an async block.
+    fn to_async_block(&mut self, e: Box<r::Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
+        let e = *e;
+        match e.kind {
+            r::ExprKind::Closure(c) => {
+                let body = self.rb.block_of_expr(c.body);
+                self.rb.async_block(body, true, sp)
+            }
+            r::ExprKind::Block(mut b, label) => {
+                if let Some(last) = b.stmts.pop() {
+                    let tail = match last.kind {
+                        r::StmtKind::Expr(x) => self.to_async_block(x, sp),
+                        other => {
+                            b.stmts.push(r::Stmt { kind: other, ..last });
+                            return self.rb.block_expr(b, label.map(|l| l.ident.as_str().to_string()).as_deref());
+                        }
+                    };
+                    b.stmts.push(self.rb.tail(tail));
+                }
+                self.rb.expr(r::ExprKind::Block(b, label), sp)
+            }
+            kind => self.rb.expr(kind, sp),
+        }
+    }
+
+    /// `::tswift_rt::task::<ty>::<f>(fut)`, with the error type spelled for a throwing body.
+    fn spawn_call(&mut self, ty: &str, f: &str, fut: Box<r::Expr>, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
+        let args = if throws {
+            let infer = self.rb.ty_infer(sp);
+            let res = self.result_ty(infer, &Effects { is_async: false, throws: Some(None), rethrows: false }, sp);
+            Some(thin_vec![res])
+        } else {
+            None
+        };
+        let segs = thin_vec![
+            r::PathSegment::path_root(sp),
+            self.rb.segment("tswift_rt", sp, None),
+            self.rb.segment("task", sp, None),
+            self.rb.segment(ty, sp, args),
+            self.rb.segment(f, sp, None),
+        ];
+        let p = self.rb.path_from_segments(segs, sp);
+        self.rb.call(self.rb.expr_path(p), thin_vec![fut], sp)
+    }
+
+    /// `async let x = e`: `let x = AsyncLet::spawn(async move { e })`; a later use of `x` awaits
+    /// the child's value.
+    pub fn async_let(&mut self, item: &Item, v: &VarDecl, out: &mut ThinVec<r::Stmt>) {
+        let sp = self.sp(item.span);
+        let (PatternKind::Ident(id), true, Some(init)) = (&v.pattern.kind, v.is_let, v.init.as_ref()) else {
+            self.err(item.span, "`async let` needs a name and a value: `async let x = f()`");
+            return;
+        };
+        if !self.fns.last().is_some_and(|f| f.is_async) {
+            self.err(item.span, "'async let' in a function that does not support concurrency");
+        }
+        // the initializer is in a throwing context of its own: its error surfaces at `try await x`
+        let throws = !matches!(init.kind, ExprKind::Try(..)) && super::expr::contains_known_throwing_pub(init, self)
+            || matches!(init.kind, ExprKind::Try(TryKind::Plain, _));
+        // `async let x = f()` awaits `f()` inside the child, and `try` covers it (`try await f()`)
+        let (tried, inner) = match &init.kind {
+            ExprKind::Try(TryKind::Plain, i) => (true, (**i).clone()),
+            _ => (false, init.clone()),
+        };
+        let inner = if matches!(inner.kind, ExprKind::Await(_)) || !self.has_async_call(&inner) {
+            inner
+        } else {
+            Expr { kind: ExprKind::Await(Box::new(inner)), span: init.span }
+        };
+        let body_expr = if throws || tried { Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(inner)), span: init.span } } else { inner };
+        let c = Closure {
+            captures: vec![],
+            params: None,
+            effects: Effects::default(),
+            ret: None,
+            body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(body_expr), span: init.span }], span: init.span },
+        };
+        let var_ty = self.type_of(init);
+        let fut = self.task_body(&c, throws, sp);
+        let spawn = self.spawn_call("AsyncLet", "spawn", fut, throws, sp);
+        self.unshadow(&v.pattern);
+        self.bind_pattern(&v.pattern, var_ty.as_ref());
+        self.fcx().async_lets.insert(id.name.clone(), throws);
+        out.push(self.rb.local(self.rb.pat_ident(&id.name, false, self.sp(id.span)), None, Some(spawn), None, sp));
+    }
+
+    /// A use of an `async let` name: the child's value, awaited.
+    pub fn async_let_use(&mut self, id: &Ident, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        let throws = *self.fns.last()?.async_lets.get(&id.name)?;
+        let v = self.rb.expr_ident(&id.name, sp);
+        let c = self.rb.method(v, if throws { "try_value" } else { "value" }, sp, ThinVec::new(), sp);
+        let c = self.awaited(c, true, sp);
+        Some(self.task_try(c, throws, sp))
+    }
+
+    /// Does `e` call a known `async` function (outside closures it may contain)?
+    fn has_async_call(&self, e: &Expr) -> bool {
+        !super::class::walk_expr(e, &mut |x| match &x.kind {
+            ExprKind::Call(c, args) => !match &c.kind {
+                ExprKind::Ident(id, _) => self.ix.candidates(&id.name, false).iter().any(|f| f.is_async),
+                ExprKind::Member(b, n) if is_task_ident(b) => matches!(n.name.as_str(), "sleep" | "yield"),
+                ExprKind::Member(_, n) => {
+                    let _ = args;
+                    self.ix.candidates(&n.name, true).iter().any(|f| f.is_async)
+                }
+                _ => false,
+            },
+            ExprKind::Ident(id, _) => !self.fns.last().is_some_and(|f| f.async_lets.contains_key(&id.name)),
+            ExprKind::Member(b, n) if n.name == "value" => self.task_handle_throws(b).is_none(),
+            _ => true,
+        })
+    }
+}

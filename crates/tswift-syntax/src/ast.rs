@@ -100,6 +100,8 @@ pub struct Modifiers {
     pub ownership: Option<RefOwnership>,
     /// `override` / `required` / `open` (rejected by the lowering: no subclassing), with its span
     pub subclassing: Option<(String, Span)>,
+    /// `async let` (a child task computes the value)
+    pub is_async: bool,
 }
 
 /// The reference ownership of a class-typed stored property or capture.
