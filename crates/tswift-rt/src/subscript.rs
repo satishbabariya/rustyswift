@@ -129,10 +129,11 @@ macro_rules! slice_range_impls {
             }
         }
         impl<T: Clone> SubscriptGet<$R> for [T] {
-            type Value = Vec<T>;
+            type Value = crate::slice::ArraySlice<T>;
             #[track_caller]
-            fn ts_get(&self, r: $R) -> Vec<T> {
-                self[r.ts_bounds(self.len())].to_vec()
+            fn ts_get(&self, r: $R) -> crate::slice::ArraySlice<T> {
+                let b = r.ts_bounds(self.len());
+                crate::slice::ArraySlice::ts_new(util::int(b.start), self[b].to_vec())
             }
         }
     )*};
@@ -227,7 +228,7 @@ impl<S: Subscript<I> + MutableSubscript + ?Sized, I> Subscript<I> for &mut S {
 /// a value (a `let` initializer, an argument, the left side of `??`, `if let`,
 /// a return value):
 /// * `[T]`/`Vec<T>`/`[T; N]` by `i64` → `T` (cloned), trapping when out of range.
-/// * the same by any range kind → `Vec<T>` (Swift `Array(a[r])`).
+/// * the same by any range kind → an [`ArraySlice`](crate::slice::ArraySlice) that keeps the indices.
 /// * `HashMap<K, V>` by `K` or `&K` → `Option<V>` (cloned). This is Swift's
 ///   `Optional`-returning dictionary subscript, so `dict[k] ?? 0`,
 ///   `if let v = dict[k]` and `dict[k]!` work.
@@ -334,6 +335,20 @@ impl<T> SubscriptSet<RangeInclusive<i64>, Vec<T>> for Vec<T> {
     fn ts_set(&mut self, r: RangeInclusive<i64>, v: Vec<T>) {
         let b = r.ts_bounds(self.len());
         self.splice(b, v);
+    }
+}
+impl<T> SubscriptSet<Range<i64>, crate::slice::ArraySlice<T>> for Vec<T> {
+    #[track_caller]
+    fn ts_set(&mut self, r: Range<i64>, v: crate::slice::ArraySlice<T>) {
+        let b = r.ts_bounds(self.len());
+        self.splice(b, v.ts_into_vec());
+    }
+}
+impl<T> SubscriptSet<RangeInclusive<i64>, crate::slice::ArraySlice<T>> for Vec<T> {
+    #[track_caller]
+    fn ts_set(&mut self, r: RangeInclusive<i64>, v: crate::slice::ArraySlice<T>) {
+        let b = r.ts_bounds(self.len());
+        self.splice(b, v.ts_into_vec());
     }
 }
 impl<K: Eq + Hash, V> SubscriptSet<K, V> for HashMap<K, V> {

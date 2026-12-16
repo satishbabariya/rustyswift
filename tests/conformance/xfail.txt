@@ -38,7 +38,7 @@
 125_text_adventure #133,#124 custom init on enum; stored property inference
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
-129_markdown_render #138,#103 Character literal argument; SILENT slice re-indexing
+129_markdown_render #138 Character literal argument
 131_stack_vm #124,#146,#147 stored property inference; if try f() == 0; memory[i] = try pop()
 135_elevator_sim #124 var direction = Direction.idle
 137_capture_lists #152 [weak s] + guard let s
