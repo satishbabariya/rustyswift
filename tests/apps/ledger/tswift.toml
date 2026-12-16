@@ -1,0 +1,4 @@
+# A bank ledger: accounts, transfers, typed errors, interest and statements.
+[package]
+name = "ledger"
+type = "bin"

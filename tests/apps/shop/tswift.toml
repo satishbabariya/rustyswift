@@ -1,0 +1,7 @@
+# A day-by-day simulation of a small shop on the Commerce library.
+[package]
+name = "shop"
+type = "bin"
+
+[dependencies]
+Commerce = { path = "../commerce" }

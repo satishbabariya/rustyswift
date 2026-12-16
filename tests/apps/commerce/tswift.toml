@@ -1,0 +1,4 @@
+# Products, stock, pricing rules and orders.
+[package]
+name = "Commerce"
+type = "lib"

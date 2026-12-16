@@ -1,0 +1,40 @@
+targets: 12, edges: 19
+build order: base crypto docs log util db net auth api cli web tests
+  layer 0: base, docs
+  layer 1: crypto, log, util
+  layer 2: db, net
+  layer 3: auth
+  layer 4: api
+  layer 5: cli, web
+  layer 6: tests
+api needs: auth base crypto db log net util
+crypto is used by: api auth cli tests web
+no such target: ghost
+dirty (7): api auth cli crypto db tests web
+critical path (clean build): 40s via base -> util -> db -> auth -> api -> web -> tests
+critical path (incremental): 33s via db -> auth -> api -> web -> tests
+serial clean build: 58s
+clean build with 1 worker(s): 58s
+clean build with 2 worker(s): 42s
+clean build with 3 worker(s): 40s
+clean build with 4 worker(s): 40s
+incremental build on 2 workers:
+  [0-8] w0 db     (8s)
+  [0-5] w1 crypto (5s)
+  [8-12] w0 auth   (4s)
+  [12-19] w0 api    (7s)
+  [19-24] w0 web    (5s)
+  [19-22] w1 cli    (3s)
+  [24-33] w0 tests  (9s)
+  w0 |DDDDDDDDAAAAAAAAAAAWWWWWTTTTTTTTT|
+  w1 |CCCCC..............CCC...........|
+clean build on 3 workers:
+  w0 |BBBBCCCCC......AAAAAAAAAAAWWWWWTTTTTTTTT|
+  w1 |DD..UUUDDDDDDDD...........CCC...........|
+  w2 |....LL.NNNNNN...........................|
+-- broken manifests --
+cycle: a -> b -> c -> a
+manifest error: a depends on unknown target b
+manifest error: target a is declared twice
+manifest error: line 1: bad cost 1
+manifest error: line 1: expected `:`

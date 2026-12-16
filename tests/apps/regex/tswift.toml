@@ -1,0 +1,4 @@
+# A regular-expression engine: parser, Thompson NFA, simulation, find/replace, a grep driver.
+[package]
+name = "regex"
+type = "bin"

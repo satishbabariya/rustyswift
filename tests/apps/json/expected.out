@@ -1,0 +1,121 @@
+
+## pretty (indent 2)
+{
+  "store": "North Branch",
+  "open": true,
+  "rating": 4.5,
+  "address": {
+    "street": "12 Elm St",
+    "city": "Springfield",
+    "zip": "01101"
+  },
+  "tags": ["books", "music", "games"],
+  "items": [
+    {
+      "sku": "B-100",
+      "name": "Atlas of Rivers",
+      "price": 24.99,
+      "qty": 3,
+      "kind": "book"
+    },
+    {
+      "sku": "M-220",
+      "name": "Night Songs",
+      "price": 12,
+      "qty": 0,
+      "kind": "music"
+    },
+    {
+      "sku": "G-310",
+      "name": "Tile Quest",
+      "price": 39.5,
+      "qty": 7,
+      "kind": "game"
+    },
+    {
+      "sku": "B-101",
+      "name": "The \"Quiet\" Sea",
+      "price": 18.25,
+      "qty": 12,
+      "kind": "book"
+    }
+  ],
+  "manager": null,
+  "hours": [
+    [9, 17],
+    [9, 17],
+    [10, 14]
+  ]
+}
+
+## pretty (indent 4, sorted keys)
+{
+    "debug": false,
+    "limits": {
+        "cpu": 0.75,
+        "memory": 2048,
+        "paths": {
+            "log": "/var/log/app",
+            "tmp": "/tmp"
+        }
+    },
+    "motd": "line one\nline two",
+    "servers": [
+        {
+            "host": "alpha",
+            "port": 8080,
+            "weights": [1, 2, 3]
+        },
+        {
+            "host": "beta",
+            "port": 8081,
+            "weights": []
+        }
+    ],
+    "version": 3
+}
+
+## compact
+{"version":3,"debug":false,"servers":[{"host":"alpha","port":8080,"weights":[1,2,3]},{"host":"beta","port":8081,"weights":[]}],"limits":{"cpu":0.75,"memory":2048,"paths":{"log":"/var/log/app","tmp":"/tmp"}},"motd":"line one\nline two"}
+
+## round trip
+inventory true true
+config true true
+
+## queries
+store              = "North Branch" (string)
+address.city       = "Springfield" (string)
+items[2].name      = "Tile Quest" (string)
+items[1].price     = 12 (number)
+hours[2][1]        = 14 (number)
+servers[0].port    = 8080 (number)
+items[9].name      missing at .items[9]
+address.country    missing at .address.country
+tags[1             error: syntax("tags[1")
+limits.paths.log   = "/var/log/app" (string)
+
+## shape
+inventory: 48 nodes, depth 4, 19 strings, 15 numbers, longest key 'address'
+config: 22 nodes, depth 5, 5 strings, 8 numbers, longest key 'version'
+config leaves (14): version debug servers[0].host servers[0].port servers[0].weights[0] servers[0].weights[1] servers[0].weights[2] servers[1].host servers[1].port limits.cpu limits.memory limits.paths.log limits.paths.tmp motd
+
+## errors
+{"a": 1,}                -> unexpected '}' at 1:9
+[1, 2                    -> unexpected end of input
+{"a" 1}                  -> unexpected '1' at 1:6
+[1, -]                   -> bad number '-' on line 1
+{"s": "bad \q escape"}   -> bad escape '\q' on line 1
+[true, false] extra      -> trailing characters at 1:15
+nul                      -> unexpected end of input
+
+## report
+== inventory report ==
+B-100  Atlas of Rivers   $24.99   3 in stock
+M-220  Night Songs       $12.00   out of stock
+G-310  Tile Quest        $39.50   7 in stock
+B-101  The "Quiet" Sea   $18.25   12 in stock
+stock value: $570.47
+  book: 15
+  game: 7
+  music: 0
+priciest: Tile Quest

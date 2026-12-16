@@ -1,0 +1,7 @@
+# A build planner: reads a project manifest, plans a build, simulates work on a few workers.
+[package]
+name = "planner"
+type = "bin"
+
+[dependencies]
+GraphKit = { path = "../graphkit" }

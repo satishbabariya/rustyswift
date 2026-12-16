@@ -1,0 +1,4 @@
+# A Markdown-to-HTML converter: block parser, inline parser, HTML renderer, table of contents.
+[package]
+name = "markdown"
+type = "bin"

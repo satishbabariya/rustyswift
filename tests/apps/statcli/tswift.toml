@@ -1,0 +1,7 @@
+# A small command interpreter over the Numerics library.
+[package]
+name = "statcli"
+type = "bin"
+
+[dependencies]
+Numerics = { path = "../numerics" }

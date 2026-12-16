@@ -1,0 +1,4 @@
+# Dense matrices, linear solving and descriptive statistics.
+[package]
+name = "Numerics"
+type = "lib"

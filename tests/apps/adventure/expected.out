@@ -1,0 +1,83 @@
+  [Iron Gate] A rusted gate stands open to the north.
+  You see: brass lamp
+  Exits: north
+> look
+  [Iron Gate] A rusted gate stands open to the north.
+  You see: brass lamp
+  Exits: north
+> take lamp
+  Taken: brass lamp.
+> north
+  [Courtyard] Weeds push through cracked flagstones.
+  You see: small key, heavy rock
+  Exits: north, south
+> pick up the small key
+  Taken: small key.
+> take heavy rock
+  The heavy rock is too heavy to carry with everything else.
+> i
+  You carry: brass lamp, small key (load 4/10)
+> drop lamp
+  Dropped: brass lamp.
+> take rock
+  The heavy rock is too heavy to carry with everything else.
+> drop rock
+  You don't have rock.
+> take lamp
+  Taken: brass lamp.
+> n
+  [Great Hall] Banners hang in tatters from the beams.
+  You see: silver cup
+  Exits: south, up, down
+> up
+  [Tower Top] Wind howls around the parapet.
+  You see: jeweled crown
+  Exits: down
+> take crown
+  Taken: jeweled crown.
+> score
+  Score 50 of 85 in 11 moves.
+> save
+  Saved at move 12.
+> down
+  [Great Hall] (again)
+  You see: silver cup
+  Exits: south, up, down
+> down
+  [Cellar] Barrels line the damp walls.
+  You see: gold coin
+  Exits: up
+> take coin
+  Taken: gold coin.
+> take cup
+  There is no cup here.
+> inventory
+  You carry: brass lamp, gold coin, jeweled crown, small key (load 9/10)
+> restore
+  Restored to move 12 in Tower Top.
+> i
+  You carry: brass lamp, jeweled crown, small key (load 8/10)
+> dance
+  I don't understand "dance".
+> go west
+  You can't go west.
+> d
+  [Great Hall] (again)
+  You see: silver cup
+  Exits: south, up, down
+> take gold coin
+  There is no gold coin here.
+> u
+  [Tower Top] (again)
+  Exits: down
+> take cup
+  There is no cup here.
+> score
+  Score 50 of 85 in 18 moves.
+> s
+  You can't go south.
+> s
+  You can't go south.
+> quit
+outcome: quit, moves 21, score 50, lines 49
+visited: ["cellar", "gate", "hall", "tower", "yard"]

@@ -1,0 +1,6 @@
+[package]
+name = "jsontool"
+type = "bin"
+
+[dependencies]
+JSONKit = { path = "../jsonkit" }

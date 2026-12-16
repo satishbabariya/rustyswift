@@ -1,0 +1,45 @@
+ok: deposit A1 1500.00
+ok: deposit A2 12345.67
+ok: deposit B1 80.25
+failed: deposit Z9 - no account Z9
+failed: deposit A1 0 - invalid amount $0.00
+failed: withdraw B1 100 - B1 has $80.25, needs $100.00
+ok: charge C1 1999.99
+failed: charge C1 0.02 - C1 would pass its limit of $2,000.00
+-- batch --
+done     A2->A1 $2,500.00
+done     A1->C1 $1,000.00
+rejected B1->A1 $500.00: B1 has $80.25, needs $500.00
+rejected A1->A1 $1.00: cannot transfer to the same account
+rejected A1->Q7 $10.00: no account Q7
+done     C1->B1 $900.50
+failed: A1 -> B1 frozen - B1 is frozen
+failed: B1 withdraw frozen - B1 is frozen
+
+== First Tswift Bank, day 34 ==
+A1    Ada     checking      $3,000.00
+A2    Ada     savings       $9,878.48
+B1    Bob     checking        $980.75
+C1    Cy      credit       -$1,932.14
+total: $11,927.09
+
+Statement for A1 (Ada, checking)
+  day  1  deposit                      $1,500.00    $1,500.00
+  day  4  from A2: rent                $2,500.00    $4,000.00
+  day  4  to C1: card payment         -$1,000.00    $3,000.00
+  day  4  to B1: gift                    -$50.00    $2,950.00
+  day  4  reversal                        $50.00    $3,000.00
+  closing balance: $3,000.00
+
+Statement for C1 (Cy, credit)
+  day  1  laptop                      -$1,999.99   -$1,999.99
+  day  4  from A1: card payment        $1,000.00     -$999.99
+  day  4  to B1: cash advance           -$900.50   -$1,900.49
+  day 31  interest                       -$31.65   -$1,932.14
+  closing balance: -$1,932.14
+
+failures recorded: 3
+  insufficientFunds: 1
+  noSuchAccount: 1
+  sameAccount: 1
+$1,234,567.08 -$42.05 $0.50

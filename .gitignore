@@ -7,3 +7,4 @@ dist/
 /tests/interop/out/
 /tests/modules/out/
 .build/
+/tests/apps/out/
