@@ -481,28 +481,70 @@ bit says yip, then woof (1 tricks)
   `[Animal]` (the nearest common superclass).
 - `x as? Puppy`, `as!` and `is` cast to a class without subclasses.
 
+Properties and subscripts are overridden like methods. A subclass can override a computed
+property, a subscript, or a stored property, either with observers or with a computed getter and
+setter. `super.p` and `super[i]` read and write the superclass's version:
+
+```swift
+class Thermostat {
+    var target = 20
+    var display: String { "\(target)°" }
+    init() {}
+    func warmer() { target += 1 }
+}
+
+class LoggingThermostat: Thermostat {
+    override var target: Int {
+        didSet { print("target: \(oldValue) -> \(target)") }
+    }
+    override var display: String { "[" + super.display + "]" }
+}
+
+let t: Thermostat = LoggingThermostat()
+t.warmer()
+print(t.display)
+```
+
+```output
+target: 20 -> 21
+[21°]
+```
+
+- The class that declares a stored property sets it directly in its own designated
+  initializers: a subclass's observers do not run there, as in Swift.
+- Static members are inherited: `LoggingThermostat.make()` calls `Thermostat`'s
+  `static func make()`. Overriding a `class func` or `class var` is an error (tswift has no
+  metatypes to dispatch on).
+- Changing part of an overridden stored property in place (`items.append(x)`, `items[i] = v`) is
+  not written back yet ([#366](https://github.com/satishbabariya/rustyswift/issues/366), which
+  affects every computed property with a setter). Assign the whole value instead.
+
 Class inheritance is being completed in steps
 ([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one
 saying so:
-- protocol conformances, subscripts and property observers in a hierarchy, and overriding a
-  stored property;
+- protocol conformances of a class in a hierarchy;
+- property observers on a class's own stored property (as for every class), as opposed to an
+  `override` with observers;
 - casts to a class that has subclasses (`x as? Animal`);
-- generic classes in a hierarchy;
+- generic classes in a hierarchy, and generic or static subscripts in one;
 - members of a hierarchy that are generic, `async`, take a closure or return a closure;
 - `open` (subclassing across modules).
 
 ```swift,fail
+protocol Named {
+    var name: String { get }
+}
+
 class Animal {
+    let name = "animal"
     init() {}
 }
 
-final class Dog: Animal {
-    subscript(i: Int) -> Int { i }
-}
+final class Dog: Animal, Named {}
 ```
 
 ```error
-subscripts of a class in a hierarchy are not supported in tswift yet
+protocol conformances of a class in a hierarchy are not supported in tswift yet
 ```
 
 ## How classes map to Rust

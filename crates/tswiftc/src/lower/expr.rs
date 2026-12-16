@@ -1289,9 +1289,17 @@ impl<'a> Lcx<'a> {
         true
     }
 
-    fn implicit_base(&self, kind: crate::index::MemberKind, span: tswift_syntax::Span) -> Expr {
+    fn implicit_base(&self, kind: crate::index::MemberKind, name: &str, span: tswift_syntax::Span) -> Expr {
         use crate::index::MemberKind as K;
         let k = match kind {
+            // a static member inherited from a superclass: `Base.make()`
+            K::StaticMethod | K::StaticVar
+                if let Some(c) = self.self_types.last()
+                    && !self.ix.type_members.get(c).is_some_and(|m| m.contains_key(name))
+                    && let Some(a) = self.ix.hierarchy.ancestors(c).into_iter().find(|a| self.ix.type_members.get(a).is_some_and(|m| m.contains_key(name))) =>
+            {
+                ExprKind::Ident(Ident { name: a, span: span.shrink_to_lo() }, vec![])
+            }
             K::StaticMethod | K::StaticVar => ExprKind::SelfType,
             _ => ExprKind::SelfValue,
         };
@@ -1320,7 +1328,7 @@ impl<'a> Lcx<'a> {
         if gargs.is_empty()
             && let Some(k) = self.implicit_member(name)
         {
-            let base = self.implicit_base(k, id.span);
+            let base = self.implicit_base(k, &id.name, id.span);
             return self.member(&base, id, sp);
         }
         if gargs.is_empty() && self.instance_in_static(id) {
@@ -2397,7 +2405,7 @@ impl<'a> Lcx<'a> {
                 if gargs.is_empty()
                     && let Some(k) = self.implicit_member_of(id)
                 {
-                    let base = self.implicit_base(k, id.span);
+                    let base = self.implicit_base(k, &id.name, id.span);
                     let callee2 = Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: callee.span };
                     return self.call(&callee2, args, expected, sp);
                 }
@@ -5503,7 +5511,15 @@ impl Lcx<'_> {
             _ => self.class_of_expr(base),
         };
         if class.is_some_and(|c| self.ix.subscripts.contains_key(&c)) {
-            let r = if self.is_class_recv(base) { self.class_recv(base) } else { self.place(base, false) };
+            // `self[i]` in a member of a dispatch class (a trait default): `self.__self_C()`
+            let dispatch_self = matches!(base.kind, ExprKind::SelfValue) && self.self_dispatch_class().is_some() && matches!(self.class_self(), Some(super::ClassSelf::Strong(n)) if n == "self");
+            let r = if dispatch_self {
+                self.class_self_value(sp).expect("self")
+            } else if self.is_class_recv(base) {
+                self.class_recv(base)
+            } else {
+                self.place(base, false)
+            };
             let rr = self.rb.addr_of(false, r, sp);
             let d = self.rb.call_global(&["std", "ops", "Deref", "deref"], thin_vec![rr], sp);
             return if mutable { self.rb.addr_of(true, d, sp) } else { d };

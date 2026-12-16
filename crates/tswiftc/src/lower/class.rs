@@ -321,6 +321,8 @@ impl<'a> Lcx<'a> {
         }
         // a file-private name renamed per file is shown as written (#240)
         let (class, prop) = (crate::file_private::source_name(class), crate::file_private::source_name(prop));
+        // the storage of an overridden stored property is shown as the property
+        let prop = prop.strip_prefix(crate::inherit::STORED_PREFIX).unwrap_or(prop);
         format!("{class}.{prop}")
     }
 
@@ -406,7 +408,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// Evaluate a value before an access begins: `let __hN = v;` (typed for later lookups).
-    fn hoist_value(&mut self, v: PExpr, ty: Option<Type>, st: &mut ThinVec<r::Stmt>, span: tswift_syntax::Span) -> Expr {
+    pub(super) fn hoist_value(&mut self, v: PExpr, ty: Option<Type>, st: &mut ThinVec<r::Stmt>, span: tswift_syntax::Span) -> Expr {
         let sp = v.span;
         let n = self.gensym("h");
         st.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(v), None, sp));

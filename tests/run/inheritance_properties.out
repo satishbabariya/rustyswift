@@ -1,0 +1,22 @@
+2x3 area 16
+2x10 area 30
+36
+2x32 area 222
+4
+30
+222
+audit: 10 -> 15
+audit: was 10
+15
+audit: 0 -> 1
+audit: was 0
+LOUD: 0 -> 1
+ANN! 1
+audit: 15 -> 14
+audit: was 15
+audit: 1 -> 0
+audit: was 1
+LOUD: 1 -> 0
+[14, 0]
+1u via u 2uu unit #1
+11 3u

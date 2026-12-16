@@ -473,7 +473,7 @@ Casts from a `Box<dyn P>` existential (a protocol that is not class-constrained)
 ## 14. Inheritance: not in v1
 
 *Superseded:* inheritance is being implemented in steps by
-[proposals/class-inheritance.md](proposals/class-inheritance.md) (steps 1 to 3 have landed).
+[proposals/class-inheritance.md](proposals/class-inheritance.md) (steps 1 to 4 have landed).
 This section records the v1 decision until step 8 replaces it.
 
 **Decision.** Single inheritance (`class Dog: Animal`, `override`, `super`, `open`, `required`) is
