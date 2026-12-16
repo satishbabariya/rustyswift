@@ -1,0 +1,455 @@
+//! Swift concurrency: a single-threaded, deterministic executor (`std` only, no `unsafe`).
+//!
+//! The compiler lowers `async func` to `async fn` and `await e` to `e.await`. Code that awaits at
+//! the top level, or an `@main` type with `static func main() async`, runs inside
+//! [`block_on`]. Generated code only calls the functions of this module, never an executor
+//! type, so another backend could provide the same entry points (`docs/DESIGN.md`,
+//! "Concurrency").
+//!
+//! **Scheduling.**
+//! - Ready tasks run in FIFO order on the calling thread.
+//! - A task gives up the thread only at an `.await` that returns `Pending`.
+//! - A timer (`Task.sleep`) fires only when no task is ready. Timers fire one at a time, in
+//!   `(deadline, registration order)` order. Before firing, the executor waits in real time
+//!   until the deadline if it is still in the future.
+//!
+//! So the interleaving of tasks never depends on how fast the machine is, and every run of a
+//! program prints the same output.
+//!
+//! **Deadlock.** If the main task is waiting while no task is ready and no timer is pending,
+//! nothing can ever resume it. Swift hangs in that case; tswift traps.
+//!
+//! **Wakers.** Each task has one `Arc<TaskWaker>` (`std::task::Wake`). Waking pushes the
+//! task's id onto the shared ready queue, once until the task is polled again. The futures
+//! themselves stay on this thread, in a thread-local table, so they need not be `Send`.
+
+#![forbid(unsafe_code)]
+
+use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
+
+type BoxFuture = Pin<Box<dyn Future<Output = ()>>>;
+
+/// The id of the future passed to [`block_on`].
+const MAIN: usize = usize::MAX;
+
+/// The ids of the tasks that are ready to run, in wake order.
+#[derive(Default)]
+struct ReadyQueue {
+    ids: Mutex<VecDeque<usize>>,
+}
+
+impl ReadyQueue {
+    fn push(&self, id: usize) {
+        self.ids.lock().unwrap_or_else(|e| e.into_inner()).push_back(id);
+    }
+    fn pop(&self) -> Option<usize> {
+        self.ids.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+    }
+}
+
+struct TaskWaker {
+    id: usize,
+    queue: Arc<ReadyQueue>,
+    /// already in the ready queue (cleared when the task is polled)
+    queued: AtomicBool,
+}
+
+impl Wake for TaskWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.queued.swap(true, Ordering::SeqCst) {
+            self.queue.push(self.id);
+        }
+    }
+}
+
+/// The state of a task visible to the code it runs: its cancellation flag, the waker that
+/// resumes it, and the child tasks a cancellation reaches.
+#[derive(Default)]
+pub struct TaskState {
+    cancelled: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+    children: RefCell<Vec<Rc<TaskState>>>,
+}
+
+impl TaskState {
+    /// Marks this task and its children cancelled, and wakes them so a sleeping one can throw.
+    pub fn cancel(&self) {
+        if self.cancelled.replace(true) {
+            return;
+        }
+        if let Some(w) = self.waker.borrow().as_ref() {
+            w.wake_by_ref();
+        }
+        let children: Vec<Rc<TaskState>> = self.children.borrow().clone();
+        for c in children {
+            c.cancel();
+        }
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.get()
+    }
+    /// Registers a child: cancelling this task cancels it. A child created after the
+    /// cancellation starts cancelled.
+    pub fn add_child(&self, child: Rc<TaskState>) {
+        if self.cancelled.get() {
+            child.cancelled.set(true);
+        }
+        self.children.borrow_mut().retain(|c| Rc::strong_count(c) > 1);
+        self.children.borrow_mut().push(child);
+    }
+}
+
+struct Slot {
+    future: Option<BoxFuture>,
+    waker: Arc<TaskWaker>,
+    state: Rc<TaskState>,
+}
+
+struct Timer {
+    at: Instant,
+    seq: u64,
+    waker: Waker,
+}
+
+impl PartialEq for Timer {
+    fn eq(&self, o: &Self) -> bool {
+        (self.at, self.seq) == (o.at, o.seq)
+    }
+}
+impl Eq for Timer {}
+impl PartialOrd for Timer {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Timer {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (self.at, self.seq).cmp(&(o.at, o.seq))
+    }
+}
+
+struct Executor {
+    queue: Arc<ReadyQueue>,
+    tasks: RefCell<HashMap<usize, Slot>>,
+    next_id: Cell<usize>,
+    timers: RefCell<BinaryHeap<Reverse<Timer>>>,
+    timer_seq: Cell<u64>,
+    /// the task being polled
+    current: RefCell<Option<Rc<TaskState>>>,
+}
+
+thread_local! {
+    static EXECUTOR: RefCell<Option<Rc<Executor>>> = const { RefCell::new(None) };
+}
+
+fn executor() -> Rc<Executor> {
+    EXECUTOR
+        .with(|e| e.borrow().clone())
+        .unwrap_or_else(|| panic!("Fatal error: concurrency is used outside an async context"))
+}
+
+/// The state of the task that is running now.
+pub fn current_task() -> Rc<TaskState> {
+    executor().current.borrow().clone().unwrap_or_default()
+}
+
+/// Runs `main` to completion on this thread, together with every task it starts. This is the
+/// `main` of a program with top-level `await`, or with an `async` `@main`.
+///
+/// Tasks still unfinished when `main` returns are abandoned without being dropped, as a Swift
+/// process exits without running them further (or their captures' `deinit`s).
+pub fn block_on<T>(main: impl Future<Output = T>) -> T {
+    let ex = Rc::new(Executor {
+        queue: Arc::new(ReadyQueue::default()),
+        tasks: RefCell::new(HashMap::new()),
+        next_id: Cell::new(0),
+        timers: RefCell::new(BinaryHeap::new()),
+        timer_seq: Cell::new(0),
+        current: RefCell::new(None),
+    });
+    let outer = EXECUTOR.with(|e| e.replace(Some(ex.clone())));
+    if outer.is_some() {
+        panic!("Fatal error: a nested executor cannot run inside an async context");
+    }
+    let main_waker = Arc::new(TaskWaker { id: MAIN, queue: ex.queue.clone(), queued: AtomicBool::new(true) });
+    let main_state = Rc::new(TaskState::default());
+    let waker = Waker::from(main_waker.clone());
+    *main_state.waker.borrow_mut() = Some(waker.clone());
+    ex.queue.push(MAIN);
+    let mut main = pin!(main);
+    let result = loop {
+        let Some(id) = ex.queue.pop() else {
+            if !fire_next_timer(&ex) {
+                panic!("Fatal error: all tasks are suspended; nothing can resume them");
+            }
+            continue;
+        };
+        if id == MAIN {
+            main_waker.queued.store(false, Ordering::SeqCst);
+            *ex.current.borrow_mut() = Some(main_state.clone());
+            let mut cx = Context::from_waker(&waker);
+            let r = main.as_mut().poll(&mut cx);
+            *ex.current.borrow_mut() = None;
+            if let Poll::Ready(v) = r {
+                break v;
+            }
+            continue;
+        }
+        poll_task(&ex, id);
+    };
+    let leftover: Vec<Slot> = ex.tasks.borrow_mut().drain().map(|(_, s)| s).collect();
+    EXECUTOR.with(|e| e.replace(None));
+    // a Swift program ends without finishing (or destroying) its other tasks
+    std::mem::forget(leftover);
+    result
+}
+
+fn poll_task(ex: &Rc<Executor>, id: usize) {
+    // take the future out, so the task can spawn while it is polled
+    let (future, waker, state) = {
+        let mut tasks = ex.tasks.borrow_mut();
+        let Some(slot) = tasks.get_mut(&id) else { return };
+        let Some(f) = slot.future.take() else { return };
+        (f, slot.waker.clone(), slot.state.clone())
+    };
+    waker.queued.store(false, Ordering::SeqCst);
+    let mut future = future;
+    let w = Waker::from(waker);
+    *ex.current.borrow_mut() = Some(state);
+    let r = future.as_mut().poll(&mut Context::from_waker(&w));
+    *ex.current.borrow_mut() = None;
+    match r {
+        Poll::Ready(()) => {
+            ex.tasks.borrow_mut().remove(&id);
+        }
+        Poll::Pending => {
+            if let Some(slot) = ex.tasks.borrow_mut().get_mut(&id) {
+                slot.future = Some(future);
+            }
+        }
+    }
+}
+
+/// Fires the earliest timer, waiting until its deadline. `false` when there is none.
+fn fire_next_timer(ex: &Rc<Executor>) -> bool {
+    let Some(Reverse(t)) = ex.timers.borrow_mut().pop() else { return false };
+    let now = Instant::now();
+    if t.at > now {
+        std::thread::sleep(t.at - now);
+    }
+    t.waker.wake();
+    true
+}
+
+/// Starts `f` as a new task of the running executor, a child of `parent` when given; returns
+/// its state. It first runs after the tasks that are ready now.
+pub fn spawn(f: impl Future<Output = ()> + 'static, parent: Option<&Rc<TaskState>>) -> Rc<TaskState> {
+    let ex = executor();
+    let id = ex.next_id.get();
+    ex.next_id.set(id + 1);
+    let waker = Arc::new(TaskWaker { id, queue: ex.queue.clone(), queued: AtomicBool::new(true) });
+    let state = Rc::new(TaskState::default());
+    *state.waker.borrow_mut() = Some(Waker::from(waker.clone()));
+    if let Some(p) = parent {
+        p.add_child(state.clone());
+    }
+    ex.tasks.borrow_mut().insert(id, Slot { future: Some(Box::pin(f)), waker, state: state.clone() });
+    ex.queue.push(id);
+    state
+}
+
+/// Swift `CancellationError`: thrown by `Task.checkCancellation()` and by a cancelled
+/// `Task.sleep`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CancellationError;
+
+impl std::fmt::Display for CancellationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CancellationError()")
+    }
+}
+
+impl std::error::Error for CancellationError {}
+
+impl crate::SwiftDescription for CancellationError {
+    fn description(&self) -> String {
+        "CancellationError()".into()
+    }
+}
+
+/// `Task.isCancelled`
+pub fn is_cancelled() -> bool {
+    current_task().is_cancelled()
+}
+
+/// `try Task.checkCancellation()`
+pub fn check_cancellation() -> Result<(), CancellationError> {
+    if is_cancelled() { Err(CancellationError) } else { Ok(()) }
+}
+
+/// `await Task.yield()`: lets every task that is ready now run first.
+pub fn yield_now() -> impl Future<Output = ()> {
+    let mut yielded = false;
+    std::future::poll_fn(move |cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+}
+
+/// `try await Task.sleep(nanoseconds: n)`: resumes after `n` nanoseconds; throws
+/// `CancellationError` (at once, or when cancelled while asleep) in a cancelled task.
+pub fn sleep_ns(nanoseconds: u64) -> impl Future<Output = Result<(), CancellationError>> {
+    let mut deadline: Option<Instant> = None;
+    std::future::poll_fn(move |cx| {
+        let task = current_task();
+        if task.is_cancelled() {
+            return Poll::Ready(Err(CancellationError));
+        }
+        match deadline {
+            Some(at) if Instant::now() >= at => Poll::Ready(Ok(())),
+            Some(_) => Poll::Pending,
+            None => {
+                let at = Instant::now() + Duration::from_nanos(nanoseconds);
+                deadline = Some(at);
+                let ex = executor();
+                let seq = ex.timer_seq.get();
+                ex.timer_seq.set(seq + 1);
+                ex.timers.borrow_mut().push(Reverse(Timer { at, seq, waker: cx.waker().clone() }));
+                Poll::Pending
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    fn log() -> Rc<RefCell<Vec<String>>> {
+        Rc::new(RefCell::new(vec![]))
+    }
+
+    #[test]
+    fn block_on_returns_the_value() {
+        assert_eq!(block_on(async { 6 * 7 }), 42);
+    }
+
+    #[test]
+    fn spawned_tasks_run_fifo_and_interleave_at_yields() {
+        let l = log();
+        let l2 = l.clone();
+        block_on(async move {
+            for name in ["a", "b"] {
+                let l = l2.clone();
+                spawn(
+                    async move {
+                        for i in 0..2 {
+                            l.borrow_mut().push(format!("{name}{i}"));
+                            yield_now().await;
+                        }
+                    },
+                    None,
+                );
+            }
+            l2.borrow_mut().push("main".into());
+            for _ in 0..4 {
+                yield_now().await;
+            }
+        });
+        assert_eq!(*l.borrow(), ["main", "a0", "b0", "a1", "b1"]);
+    }
+
+    #[test]
+    fn timers_fire_in_deadline_then_registration_order() {
+        let l = log();
+        let l2 = l.clone();
+        block_on(async move {
+            for (name, ms) in [("slow", 3u64), ("fast", 1), ("tie1", 2), ("tie2", 2)] {
+                let l = l2.clone();
+                spawn(
+                    async move {
+                        sleep_ns(ms * 1_000_000).await.unwrap();
+                        l.borrow_mut().push(name.into());
+                    },
+                    None,
+                );
+            }
+            sleep_ns(5_000_000).await.unwrap();
+        });
+        assert_eq!(*l.borrow(), ["fast", "tie1", "tie2", "slow"]);
+    }
+
+    #[test]
+    fn cancellation_reaches_children_and_wakes_sleepers() {
+        let l = log();
+        let l2 = l.clone();
+        block_on(async move {
+            let parent = Rc::new(TaskState::default());
+            let l3 = l2.clone();
+            let child = spawn(
+                async move {
+                    let r = sleep_ns(60_000_000_000).await;
+                    l3.borrow_mut().push(format!("{:?} {}", r, is_cancelled()));
+                },
+                Some(&parent),
+            );
+            yield_now().await;
+            parent.cancel();
+            assert!(child.is_cancelled());
+            yield_now().await;
+        });
+        assert_eq!(*l.borrow(), ["Err(CancellationError) true"]);
+    }
+
+    #[test]
+    fn cancelled_task_fails_check_and_sleep_at_once() {
+        block_on(async {
+            current_task().cancel();
+            assert_eq!(check_cancellation(), Err(CancellationError));
+            assert_eq!(sleep_ns(1).await, Err(CancellationError));
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "all tasks are suspended")]
+    fn waiting_forever_traps() {
+        block_on(std::future::pending::<()>());
+    }
+
+    #[test]
+    fn unfinished_tasks_are_abandoned_when_main_returns() {
+        let l = log();
+        let l2 = l.clone();
+        block_on(async move {
+            let l = l2.clone();
+            spawn(
+                async move {
+                    yield_now().await;
+                    l.borrow_mut().push("late".into());
+                },
+                None,
+            );
+        });
+        assert!(l.borrow().is_empty());
+        // and the executor is gone: a new one can start
+        assert_eq!(block_on(async { 1 }), 1);
+    }
+}

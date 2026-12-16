@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use rustc_ast as r;
 use rustc_session::Session;
-use thin_vec::ThinVec;
+use thin_vec::{ThinVec, thin_vec};
 use tswift_syntax::Diagnostic;
 use tswift_syntax::ast::*;
 
@@ -119,6 +119,11 @@ pub struct FnCtx {
     /// enclosing closure are copied in when it is created, and copied again where it uses them
     /// (an `Rc<dyn Fn>` can run many times, so it cannot give its captures away, #163)
     pub clone_caps: HashSet<String>,
+    /// an `async` function, or async top-level code (an executor runs it): async calls are
+    /// allowed (`docs/DESIGN.md`, "Concurrency")
+    pub is_async: bool,
+    /// >0 while lowering the operand of `await`: each async call inside gets its `.await`
+    pub await_depth: u32,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).
@@ -386,18 +391,32 @@ impl<'a> Lcx<'a> {
         let mut items_out = self.lower_items(file.items.iter().filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_))).collect());
         items.append(&mut items_out);
 
-        if !top_stmts.is_empty() {
+        let at_main = self.at_main_entry(file, !top_stmts.is_empty() || has_main_fn);
+        let has_at_main = at_main.is_some();
+        if let Some(item) = at_main {
+            items.push(item);
+        }
+        if !top_stmts.is_empty() && !has_at_main {
             if has_main_fn {
                 self.err(top_stmts[0].span, "top-level statements cannot be combined with a `func main()`");
             }
             let first = top_stmts[0].span;
             let last = top_stmts[top_stmts.len() - 1].span;
             let body_sp = self.sp(first.to(last));
-            self.fns.push(FnCtx { top_level: true, ..FnCtx::default() });
+            // top-level code that awaits runs on the executor (`docs/DESIGN.md`, "Concurrency")
+            let is_async = top_owned.iter().any(|s| !class::walk_stmt(s, &mut |e| !matches!(e.kind, ExprKind::Await(_))));
+            self.fns.push(FnCtx { top_level: true, is_async, ..FnCtx::default() });
             let mut stmts = ThinVec::new();
             self.stmts_into(&top_owned, &mut stmts);
             self.fns.pop();
             let body = self.rb.block(stmts, body_sp);
+            let body = if is_async {
+                let fut = self.rb.async_block(body, true, body_sp);
+                let run = self.rb.call_global(&["tswift_rt", "task", "block_on"], thin_vec![fut], body_sp);
+                self.rb.block(thin_vec![self.rb.semi(run)], body_sp)
+            } else {
+                body
+            };
             let name = self.rb.ident("main", body_sp.shrink_to_lo());
             let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), body_sp.shrink_to_lo());
             let f = self.rb.fn_(name, generics, ThinVec::new(), None, Some(body), false, body_sp);
@@ -408,7 +427,7 @@ impl<'a> Lcx<'a> {
         // (unless rustc was asked for library crate types only, e.g. `--crate-type lib`).
         let types = &self.sess.opts.crate_types;
         let wants_bin = types.is_empty() || types.iter().any(|t| format!("{t:?}") == "Executable");
-        if top_stmts.is_empty() && !has_main_fn && wants_bin {
+        if top_stmts.is_empty() && !has_main_fn && !has_at_main && wants_bin {
             let msp = sp.shrink_to_hi();
             let body = self.rb.block(ThinVec::new(), msp);
             let name = self.rb.ident("main", msp);
@@ -425,6 +444,47 @@ impl<'a> Lcx<'a> {
             spans: r::ModSpans { inner_span: whole, inject_use_span: whole.shrink_to_lo() },
             is_placeholder: false,
         }
+    }
+
+    /// `@main struct App { static func main() [async] [throws] }`: the program's `fn main`
+    /// calls `App::main()`, on the executor when it is `async`, ending the program on an
+    /// error when it `throws`.
+    fn at_main_entry(&mut self, file: &File, has_top_code: bool) -> Option<Box<r::Item>> {
+        let (item, name) = file.items.iter().find_map(|it| {
+            if !it.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "main") {
+                return None;
+            }
+            match &it.kind {
+                ItemKind::Struct(d) | ItemKind::Class(d) => Some((it, d.name.clone())),
+                ItemKind::Enum(d) => Some((it, d.name.clone())),
+                _ => None,
+            }
+        })?;
+        let sp = self.sp(item.span);
+        if has_top_code {
+            self.err(name.span, "'main' attribute cannot be used in a module that contains top-level code");
+            return None;
+        }
+        let Some(f) = self.method_on(&name.name, "main", &[]).filter(|f| f.is_static) else {
+            self.err(
+                name.span,
+                format!("'{}' is annotated with @main and must provide a main static function of type `() -> Void` or `() throws -> Void`", name.name),
+            );
+            return None;
+        };
+        let callee = self.rb.expr_path(self.rb.path(&[&name.name, expr::rename_method(&f.mangled)], sp));
+        let mut call = self.rb.call(callee, ThinVec::new(), sp);
+        if f.is_async {
+            call = self.rb.call_global(&["tswift_rt", "task", "block_on"], thin_vec![call], sp);
+        }
+        if f.throws {
+            call = self.rb.call_global(&["tswift_rt", "ts_try_top"], thin_vec![call], sp);
+        }
+        let body = self.rb.block(thin_vec![self.rb.semi(call)], sp);
+        let fname = self.rb.ident("main", sp);
+        let generics = self.rb.generics(ThinVec::new(), ThinVec::new(), sp);
+        let f = self.rb.fn_(fname, generics, ThinVec::new(), None, Some(body), false, sp);
+        Some(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, sp))
     }
 
     fn crate_attrs(&mut self, sp: rustc_span::Span) -> r::AttrVec {

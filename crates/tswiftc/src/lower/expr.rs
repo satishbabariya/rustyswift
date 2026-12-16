@@ -645,8 +645,14 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Try(kind, inner) => self.try_expr(*kind, inner, expected, sp),
             ExprKind::Await(inner) => {
-                let i = self.expr_with(inner, expected);
-                self.rb.await_(i, sp)
+                // `await` covers its whole operand: each async call inside gets `.await`
+                if let ExprKind::Try(..) = &inner.kind {
+                    self.err(inner.span, "'try' must precede 'await'");
+                }
+                self.fcx().await_depth += 1;
+                let v = self.expr_with(inner, expected);
+                self.fcx().await_depth -= 1;
+                v
             }
             ExprKind::Ownership(op, inner) => match op {
                 // a global (#220) is not a local binding: Swift rejects consuming it
@@ -1932,6 +1938,7 @@ impl<'a> Lcx<'a> {
                 let seg = self.rb.segment(&name, self.sp(id.span), Some(targs));
                 let f = self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], self.sp(id.span)));
                 let c = self.rb.call(f, lowered, sp);
+                let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
                 if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
             }
             ExprKind::SelfType => self.construct(&TypeRef::SelfType, args, callee.span, sp),
@@ -1984,6 +1991,7 @@ impl<'a> Lcx<'a> {
                     p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, self.sp(name.span))));
                     p.span = self.sp(callee.span);
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+                    let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
                     return if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                 }
                 // `(lo...hi).contains(v)` compares bounds; it does not iterate, so the bound type
@@ -2042,6 +2050,11 @@ impl<'a> Lcx<'a> {
                     (None, Recv::Unknown) => self.ix.throws(&mname, true),
                     (None, _) => false,
                 } && self.in_known_try();
+                let is_async = match (&info, &recv) {
+                    (Some(f), _) => f.is_async,
+                    (None, Recv::Unknown) => self.ix.candidates(&mname, true).iter().any(|f| f.is_async),
+                    (None, _) => false,
+                };
                 let mname = match &info {
                     Some(f) => rename_method(&f.mangled).to_string(),
                     None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
@@ -2075,11 +2088,13 @@ impl<'a> Lcx<'a> {
                         vals.push(if h { self.hoist(v, &mut st, sp) } else { v });
                     }
                     let c = self.rb.method(r, &mname, self.sp(name.span), vals, sp);
+                    let c = self.awaited(c, is_async, sp);
                     let c = if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                     st.push(self.rb.tail(c));
                     return self.rb.block_expr(self.rb.block(st, sp), None);
                 }
                 let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
+                let c = self.awaited(c, is_async, sp);
                 if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
             }
             // `[Int]()`, `[String: Int]()`: empty collections
@@ -2938,6 +2953,27 @@ impl<'a> Lcx<'a> {
     }
 
     // ───────────────────────────────────────────── try / throws
+
+    /// A call of an `async` function: `c.await` inside an `await` operand, in an async context.
+    /// Applied before the `try` (`f().await?`).
+    pub fn awaited(&mut self, c: PExpr, is_async: bool, sp: rustc_span::Span) -> PExpr {
+        if !is_async {
+            return c;
+        }
+        let (in_async, depth) = self.fns.last().map_or((false, 0), |f| (f.is_async, f.await_depth));
+        if !in_async {
+            self.diags.push(
+                tswift_syntax::Diagnostic::error(self.tsp(sp), "'async' call in a function that does not support concurrency")
+                    .with_note("mark the enclosing function `async`; top-level code may `await` directly"),
+            );
+        } else if depth == 0 {
+            self.diags.push(
+                tswift_syntax::Diagnostic::error(self.tsp(sp), "expression is 'async' but is not marked with 'await'")
+                    .with_note("call is 'async': write `await` before it"),
+            );
+        }
+        self.rb.await_(c, sp)
+    }
 
     fn in_known_try(&self) -> bool {
         self.fns.last().is_some_and(|f| f.known_try > 0)

@@ -1329,6 +1329,7 @@ impl<'a> Lcx<'a> {
             init: Some(InitCtx { fields, failable: init.failable, throws }),
             class_init: Some((init.failable, throws)),
             fn_params: self.fn_param_names(&init.params),
+            is_async: init.effects.is_async,
             ..Default::default()
         });
         let mut stmts = ThinVec::new();

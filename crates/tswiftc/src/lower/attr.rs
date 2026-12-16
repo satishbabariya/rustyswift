@@ -9,8 +9,8 @@
 //! | `@inline(__always)` / `@inlinable`      | `#[inline(always)]` / `#[inline]`         |
 //!
 //! A dotted name is a path, `label: value` is `label = value`, and literals keep their
-//! spelling. Swift attributes with no Rust meaning (`@discardableResult`, `@available`, `@main`,
-//! `@objc`, …) are accepted and ignored. Every other attribute is passed to rustc, which reports an
+//! spelling. Swift attributes with no Rust meaning (`@discardableResult`, `@available`,
+//! `@objc`, …) are accepted and ignored; `@main` marks the entry point (`lower_file`). Every other attribute is passed to rustc, which reports an
 //! unknown one ("cannot find attribute `x` in this scope"). Rust attributes go on functions,
 //! methods, structs, enums, enum cases and stored properties of structs; anywhere else they are an
 //! error, never silently dropped.
@@ -23,7 +23,7 @@ use tswift_syntax::ast::*;
 
 use super::Lcx;
 
-/// Swift attributes that are accepted and have no effect.
+/// Swift attributes that are accepted and are not Rust attributes (`main` is read by `lower_file`).
 const IGNORED: &[&str] = &[
     "discardableResult",
     "available",
