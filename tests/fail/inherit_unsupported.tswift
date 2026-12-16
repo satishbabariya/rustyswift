@@ -2,7 +2,6 @@
 // error: subscripts of a class in a hierarchy are not supported in tswift yet
 // error: a cast to 'Animal', a class with subclasses, is not supported in tswift yet
 // error: a member of a class in a hierarchy cannot be generic
-// error: class 'Puppy' has no initializers; inheriting the initializers of 'Dog' is not supported in tswift yet
 // not-error: __Class
 protocol Named {
     var name: String { get }

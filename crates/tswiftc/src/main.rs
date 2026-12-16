@@ -176,6 +176,10 @@ impl Callbacks for TswiftCallbacks {
         if emit(sess, &rb, &inherit::check(&file, &extern_files)) {
             return Compilation::Stop;
         }
+        // their initializer rules: inherited and implicit initializers, `required`
+        if emit(sess, &rb, &inherit::synthesize_inits(&mut file)) {
+            return Compilation::Stop;
+        }
         // functions that differ only in parameter types get one Rust name each (#266)
         let mut overload_diags = vec![];
         let mut overloads = overloads::rename_with(&mut file, &mut overload_diags, &extern_files);

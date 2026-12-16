@@ -214,7 +214,7 @@ passing `a` to a parameter that is not `borrowing`); `copy a` is a second refere
 object. Class objects are not `Sendable`.
 
 Single inheritance works for the common cases: a superclass, `override`, `super`, upcasts and
-dynamic dispatch. Inherited initializers, conformances and subscripts in a hierarchy, casts to a
+dynamic dispatch, with Swift's initializer rules. Conformances and subscripts in a hierarchy, casts to a
 class with subclasses, generic hierarchies and `open` are errors until the remaining steps land.
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`

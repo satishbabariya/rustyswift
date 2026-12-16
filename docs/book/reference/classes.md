@@ -470,7 +470,12 @@ bit says yip, then woof (1 tricks)
 - A method call dispatches to the override of the object's class, also from the superclass's
   own methods (`intro` calls `speak`) and from its `init` after `super.init`.
 - A designated `init` sets the class's own stored properties, then calls `super.init(…)`; after
-  that it can use `self` and the inherited properties (Swift's two-phase initialization).
+  that it can use `self` and the inherited properties (Swift's two-phase initialization). When
+  the superclass has a designated `init()`, the call is implicit at the end of the `init`.
+- Initializers are inherited by Swift's rules: a subclass that declares no designated `init` (and
+  gives its new stored properties initial values) inherits the superclass's designated inits, and
+  a subclass that has all of them, declared or inherited, also inherits its `convenience` inits. A
+  `required init` must be provided by every subclass, marked `required`.
 - A subclass value converts to its superclass type where one is expected: an annotated `let`, an
   argument, an element of `[Animal]`. Without an annotation, `[Dog(…), Cat(…)]` is an
   `[Animal]` (the nearest common superclass).
@@ -479,8 +484,6 @@ bit says yip, then woof (1 tricks)
 Class inheritance is being completed in steps
 ([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one
 saying so:
-- inheriting initializers (a subclass without an `init`), an implicit `super.init()`, and
-  `required` initializers checked across subclasses;
 - protocol conformances, subscripts and property observers in a hierarchy, and overriding a
   stored property;
 - casts to a class that has subclasses (`x as? Animal`);
@@ -494,11 +497,12 @@ class Animal {
 }
 
 final class Dog: Animal {
+    subscript(i: Int) -> Int { i }
 }
 ```
 
 ```error
-class 'Dog' has no initializers; inheriting the initializers of 'Animal' is not supported in tswift yet
+subscripts of a class in a hierarchy are not supported in tswift yet
 ```
 
 ## How classes map to Rust

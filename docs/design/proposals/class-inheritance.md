@@ -1,7 +1,7 @@
 # Proposal: class inheritance
 
-**Status:** approved (#346). Steps 1 and 2 are implemented; see
-[step 1](../decisions/346-inheritance-step1.md) and [step 2](../decisions/346-inheritance-step2.md),
+**Status:** approved (#346). Steps 1 to 3 are implemented; see
+[step 1](../decisions/346-inheritance-step1.md), [step 2](../decisions/346-inheritance-step2.md) and [step 3](../decisions/346-inheritance-step3.md),
 which also lists where the implementation differs from the text below. Step 8 replaces section 14
 of [classes.md](../classes.md) ("Inheritance: not in v1").
 

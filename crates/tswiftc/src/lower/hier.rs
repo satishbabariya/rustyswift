@@ -449,11 +449,14 @@ impl<'a> Lcx<'a> {
             }
         } else if !has_init {
             match &sup {
-                Some(sup) => self.err_with_note(
-                    name.span,
-                    format!("class '{cname}' has no initializers; inheriting the initializers of '{sup}' is not supported in tswift yet {IN_PROGRESS}"),
-                    "add a designated `init` that calls `super.init(…)`",
-                ),
+                Some(_) => {
+                    let missing: Vec<&str> = info.props.iter().filter(|p| p.default.is_none()).map(|p| p.name.as_str()).collect();
+                    self.err_with_note(
+                        name.span,
+                        format!("class '{cname}' has no initializers"),
+                        format!("stored property '{}' without initial value prevents synthesized initializers", missing.first().copied().unwrap_or("?")),
+                    );
+                }
                 None => {
                     let missing: Vec<&str> = info.props.iter().filter(|p| p.default.is_none()).map(|p| p.name.as_str()).collect();
                     self.err_with_note(
@@ -560,7 +563,7 @@ impl<'a> Lcx<'a> {
                 self.err_with_note(
                     init.kw_span,
                     "'super.init' isn't called on all paths before returning from initializer",
-                    format!("call `super.init(…)` after this class's stored properties are set; an implicit `super.init()` is not supported in tswift yet {IN_PROGRESS}"),
+                    "call `super.init(…)` after this class's stored properties are set (it is implicit only when the superclass has a designated `init()` that cannot fail or throw)",
                 );
                 return vec![];
             }
