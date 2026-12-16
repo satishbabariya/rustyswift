@@ -325,7 +325,7 @@ impl Index {
                     self.alias_targets.insert(t.name.name.clone(), t.ty.clone());
                 }
             }
-            ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) => {}
+            ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) | ItemKind::Subscript(_) => {}
         }
     }
 

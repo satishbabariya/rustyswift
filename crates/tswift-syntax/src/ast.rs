@@ -47,6 +47,8 @@ pub struct Modifiers {
     /// `borrowing func` (explicit, same as default)
     pub is_borrowing: bool,
     pub is_indirect: bool,
+    /// `prefix func -` (operator functions)
+    pub is_prefix: bool,
 }
 
 /// A top-level or member item. Top-level statements are allowed too (they form `main`).
@@ -75,6 +77,28 @@ pub enum ItemKind {
     AssociatedType(AssociatedTypeDecl),
     /// A top-level statement (only meaningful at file scope).
     Stmt(Stmt),
+    /// `subscript(i: Int) -> T { get { … } set { … } }`
+    Subscript(SubscriptDecl),
+}
+
+#[derive(Clone, Debug)]
+pub struct SubscriptDecl {
+    pub generics: Generics,
+    /// subscript parameters are unlabeled unless an explicit label is written
+    pub params: Vec<Param>,
+    pub ret: Type,
+    pub getter: Option<Block>,
+    pub setter: Option<Accessor>,
+    pub kw_span: Span,
+}
+
+/// `set(v) { … }`, `willSet { … }`, `didSet(old) { … }`
+#[derive(Clone, Debug)]
+pub struct Accessor {
+    /// the explicit parameter name, if written (`newValue` / `oldValue` otherwise)
+    pub param: Option<Ident>,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +142,8 @@ pub struct Param {
     pub mode: ParamMode,
     pub ty: Type,
     pub default: Option<Expr>,
+    /// `xs: Int...`: `ty` is already the array type `[Int]`
+    pub variadic: bool,
     pub span: Span,
 }
 
@@ -158,6 +184,11 @@ pub struct VarDecl {
     pub init: Option<Expr>,
     /// computed property body (`var area: Double { w * h }` or `{ get { … } }`)
     pub getter: Option<Block>,
+    /// computed property `set { … }`
+    pub setter: Option<Accessor>,
+    /// stored property observers
+    pub will_set: Option<Accessor>,
+    pub did_set: Option<Accessor>,
 }
 
 #[derive(Clone, Debug)]
@@ -198,6 +229,8 @@ pub struct CaseParam {
 #[derive(Clone, Debug)]
 pub struct ProtocolDecl {
     pub name: Ident,
+    /// primary associated types: `protocol Container<Item>`
+    pub primary: Vec<Ident>,
     pub inherits: Vec<Type>,
     pub where_clause: Vec<Requirement>,
     /// Func (body None or default), Init, Var (property requirement), AssociatedType
@@ -294,7 +327,10 @@ pub enum StmtKind {
     Guard { conds: Vec<Condition>, else_block: Block },
     While { label: Option<Ident>, conds: Vec<Condition>, body: Block },
     Repeat { label: Option<Ident>, body: Block, cond: Expr },
-    For { label: Option<Ident>, pattern: Pattern, seq: Expr, where_clause: Option<Expr>, body: Block },
+    /// `is_case`: `for case <refutable pattern> in seq` (non-matching elements are skipped)
+    For { label: Option<Ident>, is_case: bool, pattern: Pattern, seq: Expr, where_clause: Option<Expr>, body: Block },
+    /// `fallthrough` (the last statement of a `switch` case)
+    Fallthrough,
     Do { body: Block, catches: Vec<CatchClause> },
     /// `defer { }` (parsed; lowering may reject)
     Defer(Block),
@@ -304,8 +340,8 @@ pub enum StmtKind {
 
 #[derive(Clone, Debug)]
 pub struct CatchClause {
-    /// `catch` alone → None (binds `error`); `catch let e` / `catch .x` → Some
-    pub pattern: Option<Pattern>,
+    /// `catch` alone → empty (binds `error`); `catch let e`, `catch .x, .y` → the patterns
+    pub patterns: Vec<Pattern>,
     pub where_clause: Option<Expr>,
     pub body: Block,
     pub span: Span,
@@ -447,6 +483,8 @@ pub enum ExprKind {
     /// `[k: v]`; `[:]` is empty
     Dictionary(Vec<(Expr, Expr)>),
     Closure(Box<Closure>),
+    /// an operator used as a function value: `reduce(0, +)`, `sorted(by: <)`
+    OperatorRef(BinOp),
     /// `if` used as an expression (also the statement form)
     If(Box<IfExpr>),
     Switch(Box<SwitchExpr>),
@@ -544,8 +582,10 @@ pub enum PatternKind {
     OptionalSome(Box<Pattern>),
     /// type-annotated pattern in irrefutable position: `let (a, b): (Int, Int)`
     Typed(Box<Pattern>, Type),
-    /// `is T` (parsed, lowering rejects)
+    /// `is T`
     Is(Type),
+    /// `let e as T` (a downcast; only in `catch`)
+    Cast(Box<Pattern>, Type),
 }
 
 #[derive(Clone, Debug)]

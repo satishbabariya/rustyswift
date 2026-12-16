@@ -636,6 +636,10 @@ impl<'a> Lcx<'a> {
         if let TypeRef::Builtin(b, _) = t {
             return match b.as_str() {
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
+                // `Int("12")` is failable
+                _ if super::ty::is_primitive_numeric(b) && matches!(args, [a] if a.label.is_none() && (matches!(a.value.kind, ExprKind::Str(_)) || self.type_of(&a.value).is_some_and(|t| self.is_type_named(&t, "String")))) => {
+                    Some(mk(TypeKind::Optional(Box::new(named_type(b)))))
+                }
                 _ => Some(named_type(b)),
             };
         }

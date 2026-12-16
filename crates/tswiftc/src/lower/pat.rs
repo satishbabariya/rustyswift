@@ -90,6 +90,10 @@ impl<'a> Lcx<'a> {
                 self.rb.pat_range(lo, hi, *closed, sp)
             }
             PatternKind::EnumCase { ty, case, payload } => self.pat_enum_case(p, ty.as_deref(), case, payload.as_deref(), binding, expected),
+            PatternKind::Cast(..) => {
+                self.err(p.span, "`as` patterns are only supported in `catch` clauses");
+                self.rb.pat_wild(sp)
+            }
             PatternKind::Is(_) => {
                 self.err(p.span, "`is` patterns need dynamic casts, which tswift does not have");
                 self.rb.pat_wild(sp)

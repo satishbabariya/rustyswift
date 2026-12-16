@@ -99,6 +99,7 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Var(_) | ItemKind::Stmt(_) => {} // handled by lower_file (main)
                 ItemKind::Init(_) => self.err(it.span, "`init` is only allowed inside a type"),
+                ItemKind::Subscript(_) => self.err(it.span, "`subscript` is only allowed inside a type"),
                 ItemKind::AssociatedType(_) => self.err(it.span, "`associatedtype` is only allowed inside a protocol"),
             }
         }

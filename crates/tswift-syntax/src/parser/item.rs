@@ -18,7 +18,7 @@ pub(crate) enum DeclCtx {
     Extension,
 }
 
-const CONTEXTUAL_MODIFIERS: &[&str] = &["mutating", "consuming", "borrowing", "indirect"];
+const CONTEXTUAL_MODIFIERS: &[&str] = &["mutating", "consuming", "borrowing", "indirect", "prefix", "infix", "postfix"];
 const UNSUPPORTED_MODIFIERS: &[&str] =
     &["nonmutating", "final", "override", "lazy", "open", "package", "weak", "unowned", "convenience", "required", "dynamic", "nonisolated", "optional"];
 
@@ -162,6 +162,12 @@ impl<'a> Parser<'a> {
                     Some("consuming") => mods.is_consuming = true,
                     Some("borrowing") => mods.is_borrowing = true,
                     Some("indirect") => mods.is_indirect = true,
+                    Some("prefix") => mods.is_prefix = true,
+                    Some("infix") => {}
+                    Some("postfix") => {
+                        let d = Diagnostic::error(t.span, "postfix operator functions are not supported in tswift");
+                        self.emit(d);
+                    }
                     Some(other) => {
                         let d = Diagnostic::error(t.span, format!("`{other}` is not supported in tswift"))
                             .with_suggestion(Span::new(t.span.lo, self.span().lo), "", "remove it");
@@ -256,11 +262,14 @@ impl<'a> Parser<'a> {
                 }
                 vec![item(self, ItemKind::AssociatedType(AssociatedTypeDecl { name, bounds, default }), attrs, mods)]
             }
-            TokenKind::Keyword(kw @ (Keyword::Deinit | Keyword::Subscript | Keyword::Operator)) => {
+            TokenKind::Keyword(Keyword::Subscript) => {
+                let s = self.parse_subscript(ctx);
+                vec![item(self, ItemKind::Subscript(s), attrs, mods)]
+            }
+            TokenKind::Keyword(kw @ (Keyword::Deinit | Keyword::Operator)) => {
                 let what = match kw {
                     Keyword::Deinit => "`deinit` is not supported in tswift; implement `Drop` instead",
-                    Keyword::Subscript => "`subscript` declarations are not supported in tswift",
-                    _ => "operator declarations are not supported in tswift",
+                    _ => "new operator declarations are not supported in tswift; define functions for the existing operators",
                 };
                 self.error(tok.span, what);
                 self.skip_decl();
@@ -363,15 +372,20 @@ impl<'a> Parser<'a> {
             let pattern = self.parse_irrefutable_pattern();
             let ty = if self.eat(TokenKind::Colon) { Some(self.parse_type()) } else { None };
             let init = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-            let mut getter = None;
-            if init.is_none() && self.at(&TokenKind::LBrace) && !self.tok().at_line_start {
+            let mut acc = Accessors::default();
+            let observers_next = self.at(&TokenKind::LBrace) && (self.nth(1).is_contextual("willSet") || self.nth(1).is_contextual("didSet"));
+            if (init.is_none() || observers_next) && self.at(&TokenKind::LBrace) && !self.tok().at_line_start {
                 if is_let {
                     let sp = self.span();
                     self.error(sp, "computed properties must be declared with `var`");
                 }
-                getter = self.parse_accessor_block(ctx);
+                acc = self.parse_accessor_block(ctx);
+                if init.is_some() && (acc.getter.is_some() || acc.setter.is_some()) {
+                    self.error(pattern.span, "a property with an initial value cannot have `get`/`set` accessors");
+                }
             }
-            out.push((VarDecl { is_let, pattern, ty, init, getter }, self.prev_span));
+            let Accessors { getter, setter, will_set, did_set } = acc;
+            out.push((VarDecl { is_let, pattern, ty, init, getter, setter, will_set, did_set }, self.prev_span));
             if !self.eat(TokenKind::Comma) {
                 break;
             }
@@ -379,12 +393,14 @@ impl<'a> Parser<'a> {
         out
     }
 
-    /// `{ stmts }`, `{ get { ... } }` or (in protocols) `{ get }`.
-    fn parse_accessor_block(&mut self, ctx: DeclCtx) -> Option<Block> {
+    /// `{ stmts }`, `{ get { ... } set(v) { ... } }`, `{ willSet { ... } didSet { ... } }`
+    /// or (in protocols) `{ get set }`.
+    fn parse_accessor_block(&mut self, ctx: DeclCtx) -> Accessors {
         let open = self.bump().span;
         let accessor_names = ["get", "set", "willSet", "didSet", "_modify", "_read"];
         let is_accessor_form = accessor_names.iter().any(|n| self.at_contextual(n))
             && matches!(self.nth(1).kind, TokenKind::LBrace | TokenKind::RBrace | TokenKind::LParen | TokenKind::Ident { .. });
+        let mut acc = Accessors::default();
         if !is_accessor_form {
             let stmts = self.parse_stmt_list(super::stmt::ListEnd::Brace);
             if !self.expect_closing(TokenKind::RBrace, open) {
@@ -394,9 +410,9 @@ impl<'a> Parser<'a> {
             if ctx == DeclCtx::Protocol {
                 self.error(open.to(self.prev_span), "protocol property requirements cannot have a body; write `{ get }`");
             }
-            return Some(Block { stmts, span: open.to(self.prev_span) });
+            acc.getter = Some(Block { stmts, span: open.to(self.prev_span) });
+            return acc;
         }
-        let mut getter = None;
         loop {
             if self.at(&TokenKind::RBrace) || self.at_eof() {
                 break;
@@ -406,7 +422,7 @@ impl<'a> Parser<'a> {
             if t.is_contextual("get") {
                 self.bump();
                 if self.at(&TokenKind::LBrace) {
-                    getter = Some(self.parse_block());
+                    acc.getter = Some(self.parse_block());
                     if ctx == DeclCtx::Protocol {
                         self.error(t.span, "protocol property requirements cannot have a body; write `{ get }`");
                     }
@@ -414,16 +430,32 @@ impl<'a> Parser<'a> {
                     self.check(TokenKind::LBrace);
                     self.error_expected();
                 }
-            } else if accessor_names[1..].iter().any(|n| t.is_contextual(n)) {
+            } else if ["set", "willSet", "didSet"].iter().any(|n| t.is_contextual(n)) {
                 let name = t.ident_name().unwrap_or("set").to_string();
-                let d = Diagnostic::error(t.span, format!("`{name}` accessors are not supported in tswift; properties are read-only or stored"));
-                self.emit(d);
                 self.bump();
+                let mut param = None;
                 if self.at(&TokenKind::LParen) {
-                    self.bump();
-                    self.recover_to(&[TokenKind::RParen]);
-                    self.eat(TokenKind::RParen);
+                    let open = self.bump().span;
+                    param = self.parse_ident();
+                    if !self.expect_closing(TokenKind::RParen, open) {
+                        self.recover_to(&[TokenKind::RParen]);
+                        self.eat(TokenKind::RParen);
+                    }
                 }
+                if ctx == DeclCtx::Protocol && name == "set" && !self.at(&TokenKind::LBrace) {
+                    // `{ get set }` requirement: settable, lowered like `{ get }`
+                } else {
+                    let body = self.parse_block();
+                    let a = Some(Accessor { param, span: t.span.to(self.prev_span), body });
+                    match name.as_str() {
+                        "set" => acc.setter = a,
+                        "willSet" => acc.will_set = a,
+                        _ => acc.did_set = a,
+                    }
+                }
+            } else if t.is_contextual("_modify") || t.is_contextual("_read") {
+                self.error(t.span, "`_modify`/`_read` accessors are not supported in tswift");
+                self.bump();
                 if self.at(&TokenKind::LBrace) {
                     let _ = self.parse_block();
                 }
@@ -445,16 +477,52 @@ impl<'a> Parser<'a> {
             self.recover_to(&[TokenKind::RBrace]);
             self.eat(TokenKind::RBrace);
         }
-        getter
+        if (acc.will_set.is_some() || acc.did_set.is_some()) && (acc.getter.is_some() || acc.setter.is_some()) {
+            self.error(open, "`willSet`/`didSet` cannot be combined with `get`/`set`");
+        }
+        if acc.setter.is_some() && acc.getter.is_none() {
+            self.error(open, "a property with a setter must also have a getter");
+        }
+        acc
+    }
+
+    /// `subscript(params) -> T { get { … } set(v) { … } }` or `subscript(params) -> T { body }`
+    fn parse_subscript(&mut self, ctx: DeclCtx) -> SubscriptDecl {
+        let kw_span = self.bump().span;
+        let generics = self.parse_generic_params_opt(kw_span);
+        let mut params = self.parse_params();
+        // subscript parameters have no argument label unless one is written separately
+        for p in &mut params {
+            if let (Some(l), Some(n)) = (&p.label, &p.name)
+                && l.span == n.span
+            {
+                p.label = None;
+            }
+        }
+        let ret = if self.eat_op(Op::Arrow) {
+            self.parse_type()
+        } else {
+            self.error_expected();
+            Type { kind: TypeKind::Infer, span: self.prev_span }
+        };
+        let mut acc = Accessors::default();
+        if self.at(&TokenKind::LBrace) {
+            acc = self.parse_accessor_block(ctx);
+        } else if ctx != DeclCtx::Protocol {
+            self.check(TokenKind::LBrace);
+            self.error_expected();
+        }
+        if acc.will_set.is_some() || acc.did_set.is_some() {
+            self.error(kw_span, "subscripts cannot have `willSet`/`didSet`");
+        }
+        SubscriptDecl { generics, params, ret, getter: acc.getter, setter: acc.setter, kw_span }
     }
 
     fn parse_func(&mut self) -> FuncDecl {
         self.bump(); // func
         let name = if let TokenKind::Op(op, _) = self.tok().kind {
+            // operator function `static func + (lhs: V, rhs: V) -> V`
             let sp = self.span();
-            let d = Diagnostic::error(sp, format!("operator functions like `{}` are not supported in tswift", op.as_str()))
-                .with_note("conform to `Equatable`/`Hashable`/`Comparable` (derived) or implement the Rust operator trait instead");
-            self.emit(d);
             self.bump();
             Ident { name: op.as_str().to_string(), span: sp }
         } else {
@@ -579,13 +647,17 @@ impl<'a> Parser<'a> {
         }
         let mode = self.parse_param_mode();
         let ty = self.parse_type();
+        let mut ty = ty;
+        let mut variadic = false;
         if self.at_op(Op::Closed) {
-            let sp = self.span();
-            self.error(sp, "variadic parameters are not supported; take an array `[T]` instead");
-            self.bump();
+            // `xs: Int...` is an `[Int]` inside the function
+            let sp = self.bump().span;
+            variadic = true;
+            let span = ty.span.to(sp);
+            ty = Type { kind: TypeKind::Array(Box::new(ty)), span };
         }
         let default = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-        Some(Param { label, name, mode, ty, default, span: lo.to(self.prev_span) })
+        Some(Param { label, name, mode, ty, default, variadic, span: lo.to(self.prev_span) })
     }
 
     /// Optional `<T: P & Q, U>`.
@@ -765,16 +837,31 @@ impl<'a> Parser<'a> {
     fn parse_protocol(&mut self) -> ProtocolDecl {
         self.bump(); // protocol
         let name = self.parse_ident().unwrap_or_else(|| Ident { name: String::new(), span: self.span().shrink_to_lo() });
+        let mut primary = vec![];
         if self.at_op(Op::Lt) {
-            let sp = self.span();
-            self.error(sp, "primary associated types (`protocol P<T>`) are not supported");
             self.bump();
-            self.recover_to(&[TokenKind::LBrace, TokenKind::Colon]);
+            loop {
+                match self.parse_ident() {
+                    Some(id) => primary.push(id),
+                    None => {
+                        self.recover_to(&[TokenKind::LBrace, TokenKind::Colon]);
+                        break;
+                    }
+                }
+                if self.eat(TokenKind::Comma) {
+                    continue;
+                }
+                if !self.eat_gt() {
+                    self.error_expected();
+                    self.recover_to(&[TokenKind::LBrace, TokenKind::Colon]);
+                }
+                break;
+            }
         }
         let inherits = if self.eat(TokenKind::Colon) { self.parse_inheritance_list() } else { vec![] };
         let where_clause = if self.at_kw(Keyword::Where) { self.parse_where_clause() } else { vec![] };
         let members = self.parse_member_block(DeclCtx::Protocol);
-        ProtocolDecl { name, inherits, where_clause, members }
+        ProtocolDecl { name, primary, inherits, where_clause, members }
     }
 
     fn parse_extension(&mut self) -> ExtensionDecl {
@@ -799,4 +886,13 @@ impl<'a> Parser<'a> {
         };
         TypeAliasDecl { name, generics, ty }
     }
+}
+
+/// The accessors of a property or subscript body.
+#[derive(Default)]
+struct Accessors {
+    getter: Option<Block>,
+    setter: Option<Accessor>,
+    will_set: Option<Accessor>,
+    did_set: Option<Accessor>,
 }

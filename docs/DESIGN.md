@@ -173,6 +173,21 @@ deferred code is re-lowered at each exit, so a name shadowed between the `defer`
 refers to the new binding; a panic (trap) does not run deferred blocks; code size grows with the
 number of exits.
 
+**`fallthrough`** must be the last statement of a case. The case's arm gets its own body followed
+by a copy of the next case's body (and so on while that one falls through too). The next case may
+not bind names, as in Swift.
+
+**`for case P in seq [where c]`** → `for __el in seq { let P = __el else { continue }; … }`, so
+non-matching elements are skipped (`for case let x? in xs`, `for case .circle(let r) in shapes`).
+
+**`catch`**
+- `catch .a, .b` lowers to one `Err(…)` arm per pattern, each with a copy of the body.
+- `catch let e as T` and `catch is T` make the `do` untyped (`Box<dyn Error>`) and become
+  `Err(__e) if __e.is::<T>() => { let e = *__e.downcast::<T>().unwrap(); … }`. In such a `do`,
+  the other clauses can only be catch-alls (match the cases inside the `as` clause instead).
+
+**Failable numeric parsing:** `Int(s)` with a `String` argument is `s.parse::<i64>().ok()` (an `Int?`).
+
 ## Rejected alternatives
 
 - **Generating Rust source (transpiling)** was rejected by design. Errors would point at generated code, and reparsing loses information.

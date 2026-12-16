@@ -312,6 +312,20 @@ impl<'a> Lcx<'a> {
                 let arr = self.rb.array(es, sp);
                 self.rb.call_global(&["std", "collections", "HashMap", "from"], thin_vec![arr], sp)
             }
+            ExprKind::OperatorRef(op) => {
+                // `+` as a function value → `|a, b| a + b` (parameter types from the callee)
+                let a = self.rb.expr_ident("__lhs", sp);
+                let b = self.rb.expr_ident("__rhs", sp);
+                let body = match op {
+                    BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed => self.rb.err_expr(sp),
+                    _ => self.rb.binary(bin_op(*op), sp, a, b, sp),
+                };
+                let params = thin_vec![
+                    self.rb.param(self.rb.pat_ident("__lhs", false, sp), self.rb.ty_infer(sp), sp),
+                    self.rb.param(self.rb.pat_ident("__rhs", false, sp), self.rb.ty_infer(sp), sp)
+                ];
+                self.rb.closure(params, None, body, false, sp)
+            }
             ExprKind::Closure(c) => {
                 // a closure stored in a function-typed variable, field, element or payload is a
                 // `Box<dyn Fn>`: box it, with its parameter types spelled out
@@ -1067,6 +1081,14 @@ impl<'a> Lcx<'a> {
         // primitive conversions
         if let TypeRef::Builtin(b, _) = t {
             match (b.as_str(), args) {
+                (n, [a]) if is_primitive_numeric(n) && a.label.is_none() && self.is_string_operand(&a.value) => {
+                    // `Int("12")` is failable: `s.parse::<i64>().ok()`
+                    let v = self.expr(&a.value);
+                    let tp = self.type_ref_path(t, csp);
+                    let ty = self.rb.ty_path(tp);
+                    let p = self.method_turbofish(v, "parse", ty, ThinVec::new(), sp);
+                    return self.rb.method(p, "ok", sp, ThinVec::new(), sp);
+                }
                 (n, [a]) if is_primitive_numeric(n) && a.label.is_none() => {
                     // Swift conversions trap when the value doesn't fit (never `as`)
                     let v = self.expr(&a.value);
@@ -1522,7 +1544,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// `where` guard with the pattern's bindings rebound as copies: `{ let r = …; cond }`
-    fn guard_expr(&mut self, p: &Pattern, w: &Expr) -> PExpr {
+    pub fn guard_expr(&mut self, p: &Pattern, w: &Expr) -> PExpr {
         let mut stmts: ThinVec<r::Stmt> = self.rebind_stmts(p, false).into_iter().collect();
         let c = self.expr(w);
         if stmts.is_empty() {
@@ -1603,19 +1625,37 @@ impl<'a> Lcx<'a> {
         let subject = self.expr(&s.subject);
         self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rust_label.clone(), kind: BreakKind::Switch });
         let mut arms = ThinVec::new();
-        for c in &s.cases {
+        for (ci, c) in s.cases.iter().enumerate() {
             let csp = self.sp(c.span);
+            // `fallthrough` as the last statement: this case's body, then the next case's
+            // (whose patterns cannot bind names), repeated while the next one falls through too
+            let mut case_body: Vec<Stmt> = c.body.clone();
+            let mut next = ci + 1;
+            while let Some(Stmt { kind: StmtKind::Fallthrough, span }) = case_body.last().cloned() {
+                case_body.pop();
+                match s.cases.get(next) {
+                    Some(n) => {
+                        if n.items.iter().any(|i| !super::expr::bound_names(&i.pattern).is_empty()) {
+                            self.err(span, "`fallthrough` cannot transfer control to a case that binds names");
+                        }
+                        case_body.extend(n.body.iter().cloned());
+                        next += 1;
+                    }
+                    None => self.err(span, "`fallthrough` cannot transfer control out of the last `switch` case"),
+                }
+            }
+            let c_body = &case_body;
             let body = |this: &mut Self, rebind: &Pattern, scope: std::collections::HashMap<String, Type>| -> PExpr {
                 let mut stmts: ThinVec<r::Stmt> = this.rebind_stmts(rebind, false).into_iter().collect();
-                let only_break = c.body.len() == 1 && matches!(c.body[0].kind, StmtKind::Break(None));
+                let only_break = c_body.len() == 1 && matches!(c_body[0].kind, StmtKind::Break(None));
                 if as_value
-                    && c.body.len() == 1
-                    && let StmtKind::Expr(e) = &c.body[0].kind
+                    && c_body.len() == 1
+                    && let StmtKind::Expr(e) = &c_body[0].kind
                 {
                     let v = this.expr_expect(e, expected);
                     stmts.push(this.rb.tail(v));
                 } else if !only_break {
-                    this.stmts_into(&c.body, &mut stmts);
+                    this.stmts_into(c_body, &mut stmts);
                 }
                 this.scope_restore(scope);
                 let b = this.rb.block(stmts, csp);
