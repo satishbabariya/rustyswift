@@ -212,5 +212,6 @@ the enclosing scope.
 - A closure that mutates its captures borrows them mutably while it is alive.
 - An escaping closure moves the non-`Copyable` values it uses.
 - Capture lists (`[weak self]`, `[x]`) are not supported; there are no classes to be weak to.
-- Throwing closure literals and `rethrows` are not supported yet
-  ([issue #47](https://github.com/satishbabariya/rustyswift/issues/47)).
+- A closure passed to a standard-library method (`map`, `filter`, …) cannot throw; those methods
+  do not rethrow. Closures for your own throwing and `rethrows` functions can; see
+  [Errors](errors.md).

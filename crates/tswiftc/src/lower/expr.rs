@@ -1196,6 +1196,8 @@ impl<'a> Lcx<'a> {
                         Some(TypeKind::Function { params, .. }) if params.len() == args.len() => params.into_iter().map(Some).collect(),
                         _ => vec![Some(infer_ty()); args.len()],
                     };
+                    let throws = self.in_known_try()
+                        && matches!(self.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
                     let f = self.expr(callee);
                     let a: ThinVec<_> = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
                     // `f(f(x))` on an `impl FnMut` parameter: the inner call finishes first
@@ -1203,10 +1205,13 @@ impl<'a> Lcx<'a> {
                     if args.iter().any(|a| expr_mentions(&a.value, &names)) {
                         let mut st = ThinVec::new();
                         let vals = a.into_iter().map(|v| self.hoist(v, &mut st, sp)).collect();
-                        st.push(self.rb.tail(self.rb.call(f, vals, sp)));
+                        let c = self.rb.call(f, vals, sp);
+                        let c = if throws { self.apply_try_inner(c, sp) } else { c };
+                        st.push(self.rb.tail(c));
                         return self.rb.block_expr(self.rb.block(st, sp), None);
                     }
-                    return self.rb.call(f, a, sp);
+                    let c = self.rb.call(f, a, sp);
+                    return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
                 let (name, lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
                 let name = if self.ix.funcs.contains_key(&name) {
@@ -1214,12 +1219,13 @@ impl<'a> Lcx<'a> {
                 } else {
                     FREE_ARITY_RENAMES.iter().find(|(n, a, _)| *n == name && *a == args.len()).map_or(name, |(_, _, r)| r.to_string())
                 };
-                let throws = info.is_some_and(|f| f.throws) && self.in_known_try();
+                let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
+                let throws = info.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
                 let targs: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
                 let seg = self.rb.segment(&name, self.sp(id.span), Some(targs));
                 let f = self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], self.sp(id.span)));
                 let c = self.rb.call(f, lowered, sp);
-                if throws { self.apply_try_inner(c, sp) } else { c }
+                if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
             }
             ExprKind::SelfType => self.construct(&TypeRef::SelfType, args, callee.span, sp),
             ExprKind::ImplicitMember(name) => {
@@ -1239,13 +1245,14 @@ impl<'a> Lcx<'a> {
                     }
                     // static method
                     let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname));
-                    let throws = info.is_some_and(|f| f.throws) && self.in_known_try();
+                    let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
+                    let throws = info.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
                     let mname = rename_method(&mname).to_string();
                     let mut p = self.type_ref_path(&t, self.sp(base.span));
                     p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, self.sp(name.span))));
                     p.span = self.sp(callee.span);
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
-                    return if throws { self.apply_try_inner(c, sp) } else { c };
+                    return if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                 }
                 // a function-typed stored property: `(s.op)(x)`
                 if self.is_fn_field(base, &name.name) {
@@ -1273,6 +1280,7 @@ impl<'a> Lcx<'a> {
                     (None, _) => MUTATING_BUILTINS.contains(&name.name.as_str()),
                 };
                 let r = if mutating && through_subscript(base) { self.place(base, true) } else { self.index_value(base) };
+                let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
                 let throws = match (&info, &recv) {
                     (Some(f), _) => f.throws,
                     (None, Recv::Unknown) => self.ix.throws(&mname, true),
@@ -1300,12 +1308,12 @@ impl<'a> Lcx<'a> {
                         vals.push(if h { self.hoist(v, &mut st, sp) } else { v });
                     }
                     let c = self.rb.method(r, &mname, self.sp(name.span), vals, sp);
-                    let c = if throws { self.apply_try_inner(c, sp) } else { c };
+                    let c = if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                     st.push(self.rb.tail(c));
                     return self.rb.block_expr(self.rb.block(st, sp), None);
                 }
                 let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
-                if throws { self.apply_try_inner(c, sp) } else { c }
+                if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
             }
             // `[Int]()`, `[String: Int]()`: empty collections
             // `[Int]()`, `[Int](seq)`, `[String: Int]()`: the sugared type is the callee
@@ -1815,6 +1823,13 @@ impl<'a> Lcx<'a> {
     }
 
     fn try_expr(&mut self, kind: TryKind, inner: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        self.fcx().any_try += 1;
+        let v = self.try_expr_inner(kind, inner, expected, sp);
+        self.fcx().any_try -= 1;
+        v
+    }
+
+    fn try_expr_inner(&mut self, kind: TryKind, inner: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let known = contains_known_throwing(inner, self);
         if known && kind == TryKind::Plain {
             self.fcx().known_try += 1;
@@ -1923,6 +1938,9 @@ impl<'a> Lcx<'a> {
 
     fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         let inout_first = std::mem::take(&mut self.closure_inout_first);
+        // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
+        let closure_throws = c.effects.throws.is_some()
+            || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
         let tuple_param = std::mem::take(&mut self.closure_tuple_param);
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
@@ -1971,7 +1989,7 @@ impl<'a> Lcx<'a> {
         let self_ref = self.fns.last().is_some_and(|f| f.self_ref);
         self.fns.push(FnCtx {
             self_ref,
-            throws: c.effects.throws.is_some(),
+            throws: closure_throws,
             ret: ret_swift.clone(),
             deref_names: parent_deref,
             locals,
@@ -1984,9 +2002,9 @@ impl<'a> Lcx<'a> {
         {
             let rt = ret_swift.as_ref().filter(|t| !is_void(Some(t)));
             let v = if c.ret.is_none() { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
-            if c.effects.throws.is_some() { self.ok(v) } else { v }
+            if closure_throws { self.ok(v) } else { v }
         } else {
-            let b = self.fn_body(&c.body, ret_swift.as_ref(), c.effects.throws.is_some());
+            let b = self.fn_body(&c.body, ret_swift.as_ref(), closure_throws);
             self.rb.block_expr(b, None)
         };
         let dollar = self.fns.last().and_then(|f| f.dollar_max);
@@ -2040,7 +2058,7 @@ impl<'a> Lcx<'a> {
             params = thin_vec![param];
         }
         let ret = c.ret.as_ref().map(|t| self.ty(t, TyPos::Other));
-        let ret = match (ret, c.effects.throws.is_some()) {
+        let ret = match (ret, closure_throws) {
             (Some(t), true) => Some(self.result_ty(t, &c.effects, sp)),
             (r, _) => r,
         };
@@ -2487,6 +2505,10 @@ pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
     let here = match &e.kind {
         ExprKind::Call(callee, args) => match &callee.kind {
+            // a local of a throwing function type (`f: (Int) throws -> Int`)
+            ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {
+                matches!(cx.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some())
+            }
             ExprKind::Ident(id, _) => cx.ix.candidates(&id.name, false).iter().any(|f| f.throws),
             // by the receiver's type when known
             ExprKind::Member(b, n) if cx.type_ref_of(b).is_none() => match cx.type_of(b).map(|t| cx.recv_of(&t)) {
@@ -2750,6 +2772,18 @@ impl<'a> Lcx<'a> {
             (None | Some(TypeKind::Infer), Some(TypeKind::Function { params, .. })) => params.len(),
             _ => return None,
         };
+        // a non-throwing function for a throwing parameter (`apply(5, double)` with `rethrows`):
+        // `{ double($0) }` lowered against the throwing type wraps the result in `Ok`
+        let to_throwing = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
+        if to_throwing
+            && let ExprKind::Ident(id, g) = &e.kind
+            && g.is_empty()
+            && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name))
+            && let Some(fs) = self.ix.funcs_by_base.get(&id.name)
+            && fs.iter().all(|f| !f.throws)
+        {
+            return Some(call_wrapper(e, params));
+        }
         let named = match &e.kind {
             ExprKind::Ident(id, g) => {
                 g.is_empty()
@@ -2761,13 +2795,15 @@ impl<'a> Lcx<'a> {
         if !named || !matches!(own.map(|t| t.kind), Some(TypeKind::Function { .. })) {
             return None;
         }
-        let sp = e.span;
-        let args = (0..params).map(|i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i as u32, sp), span: sp }, span: sp }).collect();
-        let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
-        let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
-        Some(Expr {
-            kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body })),
-            span: sp,
-        })
+        Some(call_wrapper(e, params))
     }
+}
+
+/// `{ e($0, …) }` with `params` shorthand arguments.
+fn call_wrapper(e: &Expr, params: usize) -> Expr {
+    let sp = e.span;
+    let args = (0..params).map(|i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i as u32, sp), span: sp }, span: sp }).collect();
+    let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
+    let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
+    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body })), span: sp }
 }

@@ -45,6 +45,8 @@ pub struct FuncInfo {
     pub generics: Vec<String>,
     /// `mutating func`
     pub mutating: bool,
+    /// `rethrows`: a call without `try` is unwrapped (its closure arguments do not throw)
+    pub rethrows: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -174,6 +176,7 @@ impl Index {
             failable: false,
             generics: vec![],
             mutating: false,
+            rethrows: effects.rethrows,
         }
     }
 

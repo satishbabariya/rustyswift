@@ -152,6 +152,8 @@ pub struct Effects {
     pub is_async: bool,
     /// `throws` → `Some(None)`, `throws(E)` → `Some(Some(E))`
     pub throws: Option<Option<Box<Type>>>,
+    /// `rethrows`: `throws` is `Some(None)` too; a call without `try` cannot fail
+    pub rethrows: bool,
 }
 
 #[derive(Clone, Debug, Default)]
