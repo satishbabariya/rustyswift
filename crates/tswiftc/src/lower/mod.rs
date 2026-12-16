@@ -68,6 +68,17 @@ pub struct FnCtx {
     pub is_static: bool,
     /// local type environment: known Swift types of locals and parameters (see `tyenv.rs`)
     pub vars: HashMap<String, Type>,
+    /// statement-list scopes, innermost last, with the `defer` blocks registered so far
+    pub defers: Vec<DeferScope>,
+}
+
+/// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
+/// `do` blocks enclosed it (so an exit knows which scopes it leaves).
+#[derive(Clone, Default)]
+pub struct DeferScope {
+    pub blocks: Vec<Block>,
+    pub breakables: usize,
+    pub dos: usize,
 }
 
 #[derive(Clone)]
@@ -174,9 +185,7 @@ impl<'a> Lcx<'a> {
             let body_sp = self.sp(first.to(last));
             self.fns.push(FnCtx::default());
             let mut stmts = ThinVec::new();
-            for s in &top_stmts {
-                self.stmt_into(s, &mut stmts);
-            }
+            self.stmts_into(&top_owned, &mut stmts);
             self.fns.pop();
             let body = self.rb.block(stmts, body_sp);
             let name = self.rb.ident("main", body_sp.shrink_to_lo());

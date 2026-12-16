@@ -211,9 +211,7 @@ impl<'a> Lcx<'a> {
             let v = if throws { self.ok(v) } else { v };
             stmts.push(self.rb.tail(v));
         } else {
-            for s in &b.stmts {
-                self.stmt_into(s, &mut stmts);
-            }
+            self.stmts_into(&b.stmts, &mut stmts);
             if throws && is_void(ret) {
                 let unit = self.rb.unit(sp.shrink_to_hi());
                 let ok = self.ok(unit);
@@ -689,9 +687,7 @@ impl<'a> Lcx<'a> {
             let pat = self.rb.pat_ident(&format!("__self_{fname}"), true, lsp);
             stmts.push(self.rb.local(pat, ty, def, None, lsp));
         }
-        for s in &body.stmts {
-            self.stmt_into(s, &mut stmts);
-        }
+        self.stmts_into(&body.stmts, &mut stmts);
         let end = self.init_result(bsp.shrink_to_hi());
         stmts.push(self.rb.tail(end));
         self.fns.pop();

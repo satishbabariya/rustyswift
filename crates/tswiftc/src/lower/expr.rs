@@ -920,6 +920,9 @@ impl<'a> Lcx<'a> {
                 let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
                 if throws { self.apply_try_inner(c, sp) } else { c }
             }
+            // `[Int]()`, `[String: Int]()`: empty collections
+            ExprKind::Array(es) if args.is_empty() && es.len() == 1 => self.rb.call_global(&["std", "vec", "Vec", "new"], ThinVec::new(), sp),
+            ExprKind::Dictionary(ps) if args.is_empty() && ps.len() == 1 => self.rb.call_global(&["std", "collections", "HashMap", "new"], ThinVec::new(), sp),
             _ => {
                 // `ops[i](x)` calls the element in place (a `Box<dyn Fn>` cannot be copied out)
                 let f = if matches!(callee.kind, ExprKind::Subscript(..)) { self.place(callee, false) } else { self.expr(callee) };
@@ -1280,7 +1283,22 @@ impl<'a> Lcx<'a> {
                             .with_note("mark the enclosing function `throws`, or wrap the call in `do { … } catch { … }`"),
                     );
                 }
-                self.rb.try_q(e, sp)
+                let pending = self.fns.last().is_some_and(|f| f.defers.iter().any(|s| !s.blocks.is_empty()));
+                if !pending {
+                    return self.rb.try_q(e, sp);
+                }
+                // `?` with deferred blocks pending: run them before propagating the error
+                let v = self.gensym("v");
+                let er = self.gensym("e");
+                let ok_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "result", "Result", "Ok"], sp), thin_vec![*self.rb.pat_ident(&v, false, sp)], sp);
+                let err_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "result", "Result", "Err"], sp), thin_vec![*self.rb.pat_ident(&er, false, sp)], sp);
+                let conv = self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![self.rb.expr_ident(&er, sp)], sp);
+                let errv = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![conv], sp);
+                let pre = self.defer_stmts(|_| true);
+                let r = self.rb.ret(Some(errv), sp);
+                let exit = self.with_defers(pre, r, sp);
+                let arms = thin_vec![self.rb.arm(ok_pat, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(err_pat, None, exit, sp)];
+                self.rb.match_(e, arms, sp)
             }
             Some((label, typed)) => {
                 let v = self.gensym("v");
@@ -1291,6 +1309,9 @@ impl<'a> Lcx<'a> {
                 let err_val = if typed { err_val } else { self.rb.call_global(&["std", "convert", "From", "from"], thin_vec![err_val], sp) };
                 let errv = self.rb.call_global(&["std", "result", "Result", "Err"], thin_vec![err_val], sp);
                 let brk = self.rb.break_(Some(&label), Some(errv), sp);
+                let j = self.fcx().do_labels.len() - 1;
+                let pre = self.defer_stmts(|s| s.dos > j);
+                let brk = self.with_defers(pre, brk, sp);
                 let arms = thin_vec![self.rb.arm(ok_pat, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(err_pat, None, brk, sp)];
                 self.rb.match_(e, arms, sp)
             }
@@ -1562,9 +1583,7 @@ impl<'a> Lcx<'a> {
             let v = self.expr_expect(e, expected);
             stmts.push(self.rb.tail(v));
         } else {
-            for s in &b.stmts {
-                self.stmt_into(s, &mut stmts);
-            }
+            self.stmts_into(&b.stmts, &mut stmts);
         }
         self.scope_restore(scope);
         self.rb.block(stmts, sp)
@@ -1596,9 +1615,7 @@ impl<'a> Lcx<'a> {
                     let v = this.expr_expect(e, expected);
                     stmts.push(this.rb.tail(v));
                 } else if !only_break {
-                    for st in &c.body {
-                        this.stmt_into(st, &mut stmts);
-                    }
+                    this.stmts_into(&c.body, &mut stmts);
                 }
                 this.scope_restore(scope);
                 let b = this.rb.block(stmts, csp);

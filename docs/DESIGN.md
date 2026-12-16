@@ -150,11 +150,28 @@ Errors
 - `do { } catch { }` → labeled-block `Result` plus `if let Err(error) = …`.
 
 Not in v0
-- classes/ARC, optional chaining `a?.b`, `defer`, `fallthrough`, custom operators, macros, key paths, `async` runtime, string `switch`.
+- classes/ARC, optional chaining `a?.b`, custom operators (new operator declarations), macros, key paths, `async` runtime.
 
 Program shape
 - Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.
 - A file with only declarations gets an empty `fn main() {}`, unless rustc was asked only for library crate types (`--crate-type lib`), in which case none is synthesized.
+
+## Language gaps (issue #6)
+
+**`defer` is duplicated at every exit, not a `Drop` guard.** A guard holding a closure would
+borrow the locals the deferred block uses for the rest of the scope, so the common
+`defer { count += 1 }` next to code that also uses `count` would not borrow-check. Instead each
+statement list is a *defer scope* (`FnCtx::defers`). A `defer { B }` registers `B` with the
+innermost scope; from then on, `B` is lowered again (a fresh copy) at:
+- the end of the list (unless its last statement already left it);
+- `return v`: `{ let __ret = v; B…; return __ret }`, so the value is computed first, as in Swift;
+- `break`/`continue`: the scopes inside the targeted loop or `switch`;
+- `throw` and `try` (`?`): the scopes inside the targeted `do`, or all of them when the error
+  leaves the function. A `?` with pending defers becomes `match e { Ok(v) => v, Err(e) => { B…; return Err(From::from(e)) } }`.
+Blocks run innermost first and, within a scope, in reverse order of registration. Limits: the
+deferred code is re-lowered at each exit, so a name shadowed between the `defer` and the exit
+refers to the new binding; a panic (trap) does not run deferred blocks; code size grows with the
+number of exits.
 
 ## Rejected alternatives
 
