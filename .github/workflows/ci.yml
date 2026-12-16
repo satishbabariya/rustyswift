@@ -20,8 +20,8 @@ jobs:
             ~/.cargo/registry
             target
           key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      - name: Unit tests (parser + runtime)
-        run: cargo test -p tswift-syntax -p tswift-rt
+      - name: Unit tests (parser, runtime, diagnostics rewriting)
+        run: cargo test -p tswift-syntax -p tswift-rt -p tswiftc
       - name: End-to-end tests
         run: ./tests/run.sh
       - name: Conformance corpus

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end tests: compile every tests/run/*.tswift, run it, diff stdout with the .out file;
-# every tests/fail/*.tswift must fail to compile with each `// error: <text>` in stderr.
+# every tests/fail/*.tswift must fail to compile with each `// error: <text>` in stderr
+# and with no `// not-error: <text>` anywhere in stderr (e.g. a Rust spelling that leaked).
 set -u
 cd "$(dirname "$0")/.."
 cargo build -q --workspace || exit 1
@@ -47,6 +48,11 @@ for f in tests/fail/*.tswift; do
       echo "FAIL (missing diagnostic) $name: wanted '$want'"; sed 's/^/    /' "$OUT/fail_$name.stderr" | head -30; ok=0
     fi
   done < <(grep -oP '^// error: \K.*' "$f")
+  while IFS= read -r unwanted; do
+    if grep -qF -- "$unwanted" "$OUT/fail_$name.stderr"; then
+      echo "FAIL (unwanted diagnostic text) $name: '$unwanted'"; grep -nF -- "$unwanted" "$OUT/fail_$name.stderr" | head -5 | sed 's/^/    /'; ok=0
+    fi
+  done < <(grep -oP '^// not-error: \K.*' "$f")
   if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "ok   $name (expected error)"; else fail=$((fail+1)); failed+=("$name"); fi
 done
 echo "---- $pass passed, $fail failed ${failed[*]:-}"

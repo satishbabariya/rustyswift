@@ -12,10 +12,12 @@ extern crate rustc_ast_pretty;
 extern crate rustc_driver;
 extern crate rustc_errors;
 extern crate rustc_interface;
+extern crate rustc_lint_defs;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate thin_vec;
 
+mod diagnostics;
 mod index;
 mod lower;
 mod rb;
@@ -43,6 +45,15 @@ impl Callbacks for TswiftCallbacks {
             let stem = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
             let name: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
             config.opts.crate_name = Some(name);
+        }
+        // Render rustc's diagnostics in Swift terms (see `diagnostics/mod.rs`).
+        // `TSWIFT_RUST_DIAGNOSTICS=1` shows rustc's original output, for debugging the lowering.
+        if std::env::var_os("TSWIFT_RUST_DIAGNOSTICS").is_none_or(|v| v.is_empty() || v == "0") {
+            let opts = config.opts.clone();
+            config.psess_created = Some(Box::new(move |psess| {
+                let em = diagnostics::emitter(&opts, psess.clone_source_map());
+                psess.dcx().set_emitter(em);
+            }));
         }
     }
 
@@ -72,6 +83,13 @@ impl Callbacks for TswiftCallbacks {
         }
         let mut attrs = std::mem::take(&mut krate.attrs); // keep -Zcrate-attr injections
         *krate = k;
+        // The injected `use tswift_rt::prelude::*;` is unused in programs that need nothing
+        // from the runtime; that warning would point at the user's first line.
+        if let Some(first) = krate.items.first_mut()
+            && matches!(first.kind, rustc_ast::ItemKind::Use(_))
+        {
+            first.attrs.push(rb.attr_list(sess, "allow", &["unused_imports"], false, first.span));
+        }
         attrs.append(&mut krate.attrs);
         krate.attrs = attrs;
         if self.dump_ast {

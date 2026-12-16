@@ -1,0 +1,852 @@
+//! Pure string rewriting from Rust spellings to tswift (Swift) spellings.
+//!
+//! rustc hands diagnostics to the emitter with types already rendered as text
+//! (`std::vec::Vec<i64>`), so this is string surgery: code inside backticks is
+//! tokenized and re-parsed as a Rust type/path where possible and printed back in
+//! Swift form; anything that does not parse is passed through token by token, with
+//! identifiers demangled. A few whole phrases of prose are rewritten afterwards.
+
+/// Rewrite a whole diagnostic message: code spans (`` `…` ``) get [`rewrite_code`],
+/// then Rust-specific prose is rephrased.
+pub fn rewrite_message(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(open) = rest.find('`') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('`') {
+            Some(close) => {
+                out.push('`');
+                out.push_str(&rewrite_code(&after[..close]));
+                out.push('`');
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push_str(&rest[open..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    rewrite_prose(&out)
+}
+
+/// Rephrase Rust-only wording. Runs after code spans were rewritten.
+fn rewrite_prose(s: &str) -> String {
+    let mut s = s.to_string();
+    const REPLACE: &[(&str, &str)] = &[
+        (", which does not implement the `Copyable` trait", ", which is not `Copyable`"),
+        ("does not implement the `Copyable` trait", "is not `Copyable`"),
+        ("cannot assign twice to immutable variable", "cannot assign to a `let` constant"),
+        ("consider cloning the value if the performance cost is acceptable", "consider passing a copy if the performance cost is acceptable"),
+        ("consider cloning the value", "consider passing a copy"),
+        ("is not declared as mutable", "is declared with `let`"),
+        ("cannot borrow as mutable", "cannot mutate a `let` constant"),
+        ("this parameter takes ownership of the value", "this parameter consumes the value"),
+        ("call this trait object", "call this function value"),
+        ("trait object", "`any` value"),
+        ("`self` is a `&` reference, so it cannot be written to", "`self` is immutable in a method that is not `mutating`"),
+        ("is a `&` reference, so it cannot be written to", "is a `borrowing` value, so it cannot be written to"),
+        ("must implement `", "must conform to `"),
+        ("you must specify a type for this binding, like `Int32`", "you must specify a type for this binding, like `Int`"),
+        ("unsatisfied trait bound", "unsatisfied protocol requirement"),
+        ("required by a bound introduced by this call", "required by this call"),
+        ("this trait has no implementations, consider adding one", "no type conforms to this protocol yet"),
+    ];
+    for (from, to) in REPLACE {
+        if s.contains(from) {
+            s = s.replace(from, to);
+        }
+    }
+    // "consider changing this parameter type in function `f` to borrow instead if owning
+    // the value isn't necessary" → tswift's `borrowing` parameter mode.
+    if let Some(rest) = s.strip_prefix("consider changing this parameter type in ") {
+        let what = rest.split(" to borrow").next().unwrap_or("");
+        return format!("if {what} only reads it, consider declaring this parameter `borrowing`");
+    }
+    // "cannot assign to a `let` constant `x`" (the error's title) → Swift's wording.
+    if let Some(rest) = s.strip_prefix("cannot assign to a `let` constant `")
+        && let Some(name) = rest.strip_suffix('`')
+    {
+        return format!("cannot assign to value: `{name}` is a `let` constant");
+    }
+    // "cannot borrow `xs` as mutable, as it is declared with `let`"
+    if let Some(rest) = s.strip_prefix("cannot borrow `")
+        && let Some(name) = rest.strip_suffix("` as mutable, as it is declared with `let`")
+    {
+        return format!("cannot mutate `{name}`: it is a `let` constant");
+    }
+    // "cannot assign to `self.n`, which is behind a `&` reference"
+    if let Some(rest) = s.strip_prefix("cannot assign to `")
+        && let Some(place) = rest.strip_suffix("`, which is behind a `&` reference")
+    {
+        return if place.starts_with("self.") || place == "self" {
+            format!("cannot assign to `{place}`: `self` is immutable")
+        } else {
+            format!("cannot assign to `{place}`: it is a `borrowing` value")
+        };
+    }
+    // "an implementation of `Equatable` might be missing for `P`"
+    if let Some(rest) = s.strip_prefix("an implementation of `")
+        && let Some((proto, rest)) = rest.split_once("` might be missing for `")
+        && let Some(ty) = rest.strip_suffix('`')
+    {
+        return format!("`{ty}` might need to conform to `{proto}`");
+    }
+    // "the trait bound `T: P` is not satisfied"
+    if let Some(rest) = s.strip_prefix("the trait bound `")
+        && let Some(bound) = rest.strip_suffix("` is not satisfied")
+        && let Some((ty, proto)) = bound.split_once(": ")
+    {
+        return format!("type `{ty}` does not conform to protocol `{proto}`");
+    }
+    // "the trait `P` is not implemented for `T`" → "`T` does not conform to `P`"
+    if let Some(rest) = s.strip_prefix("the trait `")
+        && let Some((proto, rest)) = rest.split_once("` is not implemented for `")
+        && let Some(ty) = rest.strip_suffix('`')
+    {
+        return format!("type `{ty}` does not conform to protocol `{proto}`");
+    }
+    s = drop_kind_words(&s);
+    s
+}
+
+/// `expected struct `[Int]`` / `found enum `Int?`` → drop the Rust kind word, then
+/// realign the "expected/found" pair rustc pads to the kind words' width.
+fn drop_kind_words(s: &str) -> String {
+    const KINDS: &[&str] = &["struct ", "enum ", "type ", "union ", "trait "];
+    let mut out = s.to_string();
+    for lead in ["expected ", "found ", "for "] {
+        for kind in KINDS {
+            let from = format!("{lead}{kind}`");
+            if out.contains(&from) {
+                let to = if lead == "for " { "for type `".to_string() } else { format!("{lead}`") };
+                out = out.replace(&from, &to);
+            }
+        }
+    }
+    let lines: Vec<&str> = out.split('\n').collect();
+    if lines.len() == 2 {
+        let (a, b) = (lines[0].trim_start(), lines[1].trim_start());
+        if a.starts_with("expected `") && b.starts_with("found ") {
+            return format!("expected {}\n   found {}", &a["expected ".len()..], &b["found ".len()..]);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Code fragments
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Ident(String),
+    Lifetime(String),
+    /// `{integer}`, `{float}`, `{closure@…}`: kept as one token.
+    Opaque(String),
+    Punct(&'static str),
+    Space(String),
+    /// literals and anything else, passed through.
+    Other(String),
+}
+
+const PUNCTS: &[&str] = &[
+    "::", "->", "=>", "<", ">", "(", ")", "[", "]", "{", "}", ",", "&", ":", "+", ";", "=", ".", "*", "!", "?", "/", "|", "#", "-", "%", "^", "@", "$", "~",
+];
+
+fn tokenize(s: &str) -> Vec<Tok> {
+    let b = s.as_bytes();
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i..].chars().next().unwrap();
+        if c.is_whitespace() {
+            let start = i;
+            while i < s.len() && s[i..].chars().next().unwrap().is_whitespace() {
+                i += s[i..].chars().next().unwrap().len_utf8();
+            }
+            toks.push(Tok::Space(s[start..i].to_string()));
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < s.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            toks.push(Tok::Ident(s[start..i].to_string()));
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < s.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || (b[i] == b'.' && i + 1 < s.len() && b[i + 1].is_ascii_digit())) {
+                i += 1;
+            }
+            toks.push(Tok::Other(s[start..i].to_string()));
+        } else if c == '"' {
+            let start = i;
+            i += 1;
+            while i < s.len() && b[i] != b'"' {
+                if b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(s.len());
+            toks.push(Tok::Other(s[start..i].to_string()));
+        } else if c == '\'' {
+            // char literal `'a'` or lifetime `'a`
+            let rest = &s[i + 1..];
+            let mut it = rest.chars();
+            if let (Some(ch), Some('\'')) = (it.next(), it.next()) {
+                let len = 1 + ch.len_utf8() + 1;
+                toks.push(Tok::Other(s[i..i + len].to_string()));
+                i += len;
+            } else {
+                let start = i;
+                i += 1;
+                while i < s.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                toks.push(Tok::Lifetime(s[start..i].to_string()));
+            }
+        } else if c == '{' && let Some(len) = opaque_brace(&s[i..]) {
+            toks.push(Tok::Opaque(s[i..i + len].to_string()));
+            i += len;
+        } else if let Some(p) = PUNCTS.iter().find(|p| s[i..].starts_with(**p)) {
+            toks.push(Tok::Punct(p));
+            i += p.len();
+        } else {
+            toks.push(Tok::Other(c.to_string()));
+            i += c.len_utf8();
+        }
+    }
+    toks
+}
+
+/// Length of a rustc placeholder like `{integer}` or `{closure@file:1:2: 1:5}` at the start of `s`.
+fn opaque_brace(s: &str) -> Option<usize> {
+    for pre in ["{integer}", "{float}", "{unknown}", "{type error}"] {
+        if s.starts_with(pre) {
+            return Some(pre.len());
+        }
+    }
+    let inner = s.strip_prefix('{')?;
+    let word: String = inner.chars().take_while(|c| c.is_ascii_alphabetic() || *c == ' ').collect();
+    if inner[word.len()..].starts_with('@') {
+        let mut depth = 0;
+        for (i, ch) in s.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Ty {
+    /// `a::b::C<args>`; `args` belong to the last segment.
+    Path { segs: Vec<String>, args: Vec<Ty> },
+    /// `Fn(A, B) -> R` sugar (also `fn(A) -> R` pointers).
+    Func { params: Vec<Ty>, ret: Option<Box<Ty>> },
+    Ref { mutable: bool, inner: Box<Ty> },
+    Tuple(Vec<Ty>),
+    Paren(Box<Ty>),
+    Slice(Box<Ty>),
+    Dyn(Vec<Ty>),
+    Impl(Vec<Ty>),
+    Never,
+    Opaque(String),
+    /// `Item = T` binding inside generic args.
+    Binding(String, Box<Ty>),
+    /// A lifetime argument; printed as nothing.
+    Lifetime,
+}
+
+struct Parser<'a> {
+    toks: &'a [Tok],
+}
+
+impl Parser<'_> {
+    fn skip_ws(&self, mut i: usize) -> usize {
+        while matches!(self.toks.get(i), Some(Tok::Space(_))) {
+            i += 1;
+        }
+        i
+    }
+    fn punct(&self, i: usize, p: &str) -> Option<usize> {
+        let i = self.skip_ws(i);
+        match self.toks.get(i) {
+            Some(Tok::Punct(q)) if *q == p => Some(i + 1),
+            _ => None,
+        }
+    }
+    fn ident(&self, i: usize) -> Option<(String, usize)> {
+        let i = self.skip_ws(i);
+        match self.toks.get(i) {
+            Some(Tok::Ident(s)) => Some((s.clone(), i + 1)),
+            _ => None,
+        }
+    }
+
+    /// Parse one type starting at token `i`; returns the type and the next index.
+    fn ty(&self, i: usize, depth: usize) -> Option<(Ty, usize)> {
+        if depth > 32 {
+            return None;
+        }
+        let i = self.skip_ws(i);
+        match self.toks.get(i)? {
+            Tok::Punct("&") => {
+                let mut j = i + 1;
+                j = self.skip_ws(j);
+                if let Some(Tok::Lifetime(_)) = self.toks.get(j) {
+                    j += 1;
+                }
+                let mut mutable = false;
+                if let Some((w, k)) = self.ident(j)
+                    && w == "mut"
+                {
+                    mutable = true;
+                    j = k;
+                }
+                let (inner, j) = self.ty(j, depth + 1)?;
+                Some((Ty::Ref { mutable, inner: Box::new(inner) }, j))
+            }
+            Tok::Punct("[") => {
+                let (inner, mut j) = self.ty(i + 1, depth + 1)?;
+                if let Some(k) = self.punct(j, ";") {
+                    // `[T; N]`: skip the length
+                    let mut k = k;
+                    while !matches!(self.toks.get(k), Some(Tok::Punct("]")) | None) {
+                        k += 1;
+                    }
+                    j = k;
+                }
+                let j = self.punct(j, "]")?;
+                Some((Ty::Slice(Box::new(inner)), j))
+            }
+            Tok::Punct("(") => {
+                let (items, trailing_comma, j) = self.list(i + 1, ")", depth)?;
+                let t = match items.len() {
+                    0 => Ty::Tuple(vec![]),
+                    1 if !trailing_comma => Ty::Paren(Box::new(items.into_iter().next().unwrap())),
+                    _ => Ty::Tuple(items),
+                };
+                Some((t, j))
+            }
+            Tok::Punct("!") => Some((Ty::Never, i + 1)),
+            Tok::Opaque(s) => Some((Ty::Opaque(s.clone()), i + 1)),
+            Tok::Ident(w) if w == "dyn" || w == "impl" => {
+                let (bounds, j) = self.bounds(i + 1, depth)?;
+                Some((if w == "dyn" { Ty::Dyn(bounds) } else { Ty::Impl(bounds) }, j))
+            }
+            Tok::Ident(w) if w == "fn" => {
+                let j = self.punct(i + 1, "(")?;
+                let (params, _, j) = self.list(j, ")", depth)?;
+                let (ret, j) = self.ret(j, depth)?;
+                Some((Ty::Func { params, ret }, j))
+            }
+            Tok::Ident(_) | Tok::Punct("::") => self.path(i, depth),
+            _ => None,
+        }
+    }
+
+    /// Optional `-> T`.
+    fn ret(&self, j: usize, depth: usize) -> Option<(Option<Box<Ty>>, usize)> {
+        match self.punct(j, "->") {
+            Some(k) => {
+                let (r, k) = self.ty(k, depth + 1)?;
+                Some((Some(Box::new(r)), k))
+            }
+            None => Some((None, j)),
+        }
+    }
+
+    /// Comma-separated types up to `close`. Returns (items, had trailing comma, index after close).
+    fn list(&self, mut j: usize, close: &str, depth: usize) -> Option<(Vec<Ty>, bool, usize)> {
+        let mut items = vec![];
+        let mut trailing = false;
+        loop {
+            if let Some(k) = self.punct(j, close) {
+                return Some((items, trailing, k));
+            }
+            let (t, k) = self.arg(j, depth)?;
+            items.push(t);
+            j = k;
+            if let Some(k) = self.punct(j, ",") {
+                j = k;
+                trailing = true;
+            } else {
+                let k = self.punct(j, close)?;
+                return Some((items, false, k));
+            }
+        }
+    }
+
+    /// A generic argument: lifetime, `Name = T` binding, or a type.
+    fn arg(&self, j: usize, depth: usize) -> Option<(Ty, usize)> {
+        let j = self.skip_ws(j);
+        if let Some(Tok::Lifetime(_)) = self.toks.get(j) {
+            return Some((Ty::Lifetime, j + 1));
+        }
+        if let Some((name, k)) = self.ident(j)
+            && let Some(k) = self.punct(k, "=")
+        {
+            let (t, k) = self.ty(k, depth + 1)?;
+            return Some((Ty::Binding(name, Box::new(t)), k));
+        }
+        self.ty(j, depth + 1)
+    }
+
+    fn bounds(&self, j: usize, depth: usize) -> Option<(Vec<Ty>, usize)> {
+        let mut out = vec![];
+        let mut j = j;
+        loop {
+            let k = self.skip_ws(j);
+            let (b, k) = match self.toks.get(k) {
+                Some(Tok::Lifetime(_)) => (Ty::Lifetime, k + 1),
+                Some(Tok::Punct("?")) => {
+                    let (_, k) = self.path(k + 1, depth)?;
+                    (Ty::Lifetime, k) // `?Sized`: dropped like a lifetime
+                }
+                _ => self.path(k, depth)?,
+            };
+            out.push(b);
+            match self.punct(k, "+") {
+                Some(n) => j = n,
+                None => return Some((out, k)),
+            }
+        }
+    }
+
+    fn path(&self, i: usize, depth: usize) -> Option<(Ty, usize)> {
+        let mut j = self.skip_ws(i);
+        let mut segs = vec![];
+        if let Some(Tok::Punct("::")) = self.toks.get(j) {
+            j += 1;
+        }
+        let mut args = vec![];
+        loop {
+            let (name, k) = self.ident_at(j)?;
+            segs.push(name);
+            j = k;
+            args.clear();
+            // generic args directly after the segment (no whitespace), or `::<`
+            let mut gen_start = None;
+            if let Some(Tok::Punct("<")) = self.toks.get(j) {
+                gen_start = Some(j + 1);
+            } else if let (Some(Tok::Punct("::")), Some(Tok::Punct("<"))) = (self.toks.get(j), self.toks.get(j + 1)) {
+                gen_start = Some(j + 2);
+            }
+            if let Some(g) = gen_start
+                && let Some((a, _, k)) = self.list(g, ">", depth)
+            {
+                args = a;
+                j = k;
+            }
+            // Fn sugar
+            let last = segs.last().map(String::as_str);
+            if matches!(last, Some("Fn" | "FnMut" | "FnOnce"))
+                && args.is_empty()
+                && let Some(Tok::Punct("(")) = self.toks.get(j)
+            {
+                let (params, _, k) = self.list(j + 1, ")", depth)?;
+                let (ret, k) = self.ret(k, depth)?;
+                return Some((Ty::Func { params, ret }, k));
+            }
+            match (self.toks.get(j), self.toks.get(j + 1)) {
+                (Some(Tok::Punct("::")), Some(Tok::Ident(_))) => j += 1,
+                _ => break,
+            }
+        }
+        Some((Ty::Path { segs, args }, j))
+    }
+
+    fn ident_at(&self, j: usize) -> Option<(String, usize)> {
+        match self.toks.get(j) {
+            Some(Tok::Ident(s)) => Some((s.clone(), j + 1)),
+            _ => None,
+        }
+    }
+}
+
+/// If all of `s` is one Rust type (a label like `std::option::Option<i64>` with no
+/// backticks), its Swift spelling.
+pub fn rewrite_whole_type(s: &str) -> Option<String> {
+    let toks = tokenize(s.trim());
+    let p = Parser { toks: &toks };
+    let (ty, j) = p.ty(0, 0)?;
+    (p.skip_ws(j) == toks.len()).then(|| print_ty(&ty))
+}
+
+/// Rewrite one code fragment (the text between backticks, or a suggestion snippet).
+pub fn rewrite_code(s: &str) -> String {
+    let toks = tokenize(s);
+    let p = Parser { toks: &toks };
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let mut prev: Option<&Tok> = None; // previous non-space token
+    let whole_never = toks.iter().filter(|t| !matches!(t, Tok::Space(_))).count() == 1;
+    while i < toks.len() {
+        let t = &toks[i];
+        let starts_type = match t {
+            Tok::Ident(_) | Tok::Opaque(_) | Tok::Punct("&") | Tok::Punct("[") | Tok::Punct("::") => {
+                // `x.y`: a member name, not a type; and `a::b` was consumed as a path already
+                !matches!(prev, Some(Tok::Punct(".")))
+            }
+            // `(`: a call when it follows a name or a closing bracket
+            Tok::Punct("(") => !matches!(prev, Some(Tok::Ident(_) | Tok::Punct(")") | Tok::Punct("]") | Tok::Punct(">") | Tok::Punct("!"))),
+            Tok::Punct("!") => whole_never,
+            _ => false,
+        };
+        if starts_type
+            && let Some((ty, j)) = p.ty(i, 0)
+            && j > i
+        {
+            let printed = print_ty(&ty);
+            out.push_str(&printed);
+            // remember the last real token consumed
+            prev = toks[i..j].iter().rev().find(|t| !matches!(t, Tok::Space(_)));
+            i = j;
+            continue;
+        }
+        match t {
+            Tok::Ident(w) => out.push_str(&demangle(w)),
+            Tok::Lifetime(l) => out.push_str(l),
+            Tok::Opaque(o) => out.push_str(o),
+            Tok::Punct(q) => out.push_str(q),
+            Tok::Space(w) | Tok::Other(w) => out.push_str(w),
+        }
+        if !matches!(t, Tok::Space(_)) {
+            prev = Some(t);
+        }
+        i += 1;
+    }
+    out
+}
+
+const STRIP_ROOTS: &[&str] = &["std", "core", "alloc", "tswift_rt", "crate", "prelude"];
+
+fn primitive(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "i64" | "isize" => "Int",
+        "i8" => "Int8",
+        "i16" => "Int16",
+        "i32" => "Int32",
+        "u64" | "usize" => "UInt",
+        "u8" => "UInt8",
+        "u16" => "UInt16",
+        "u32" => "UInt32",
+        "f64" => "Double",
+        "f32" => "Float",
+        "bool" => "Bool",
+        "char" => "Character",
+        _ => return None,
+    })
+}
+
+/// Rust trait names with a different tswift protocol name.
+fn protocol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Copy" => "Copyable",
+        "PartialEq" | "Eq" => "Equatable",
+        "PartialOrd" | "Ord" => "Comparable",
+        "Hash" => "Hashable",
+        "Display" => "CustomStringConvertible",
+        _ => return None,
+    })
+}
+
+fn print_list(v: &[Ty]) -> String {
+    v.iter().filter(|t| **t != Ty::Lifetime).map(print_ty).collect::<Vec<_>>().join(", ")
+}
+
+/// Does `T?` need `(T)?`?
+fn needs_parens_for_postfix(t: &Ty) -> bool {
+    match t {
+        Ty::Func { .. } | Ty::Ref { .. } | Ty::Impl(_) | Ty::Dyn(_) => true,
+        Ty::Path { segs, args } if segs.last().map(String::as_str) == Some("Box") => args.first().is_some_and(needs_parens_for_postfix),
+        _ => false,
+    }
+}
+
+fn is_marker_bound(t: &Ty) -> bool {
+    match t {
+        Ty::Lifetime => true,
+        Ty::Path { segs, .. } => matches!(segs.last().map(String::as_str), Some("Send" | "Sync" | "Sized" | "Unpin")),
+        _ => false,
+    }
+}
+
+fn print_bounds(b: &[Ty], kw: &str) -> String {
+    let real: Vec<&Ty> = b.iter().filter(|t| !is_marker_bound(t)).collect();
+    match real.as_slice() {
+        [] => "Any".into(),
+        [f @ Ty::Func { .. }] => print_ty(f),
+        _ => format!("{kw} {}", real.iter().map(|t| print_ty(t)).collect::<Vec<_>>().join(" & ")),
+    }
+}
+
+fn print_ty(t: &Ty) -> String {
+    match t {
+        Ty::Lifetime => String::new(),
+        Ty::Never => "Never".into(),
+        Ty::Opaque(s) => match s.as_str() {
+            "{integer}" => "Int".into(),
+            "{float}" => "Double".into(),
+            _ => s.clone(),
+        },
+        Ty::Binding(n, t) => format!("{n} == {}", print_ty(t)),
+        Ty::Ref { mutable, inner } => {
+            let inner = match &**inner {
+                Ty::Path { segs, args } if args.is_empty() && segs.last().map(String::as_str) == Some("str") => return "String".to_string(),
+                other => print_ty(other),
+            };
+            format!("{} {inner}", if *mutable { "inout" } else { "borrowing" })
+        }
+        Ty::Tuple(v) if v.is_empty() => "Void".into(),
+        Ty::Tuple(v) => format!("({})", print_list(v)),
+        Ty::Paren(t) => format!("({})", print_ty(t)),
+        Ty::Slice(t) => format!("[{}]", print_ty(t)),
+        Ty::Dyn(b) => print_bounds(b, "any"),
+        Ty::Impl(b) => print_bounds(b, "some"),
+        Ty::Func { params, ret } => {
+            let r = match ret.as_deref() {
+                None => "Void".to_string(),
+                Some(r) => print_ty(r),
+            };
+            format!("({}) -> {r}", print_list(params))
+        }
+        Ty::Path { segs, args } => print_path(segs, args),
+    }
+}
+
+fn print_path(segs: &[String], args: &[Ty]) -> String {
+    let mut segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    // `std::vec::Vec`, `::tswift_rt::prelude::Promote` → last segment
+    if segs.len() > 1 && STRIP_ROOTS.contains(&segs[0]) {
+        segs = vec![*segs.last().unwrap()];
+    }
+    let args_nl: Vec<&Ty> = args.iter().filter(|a| **a != Ty::Lifetime).collect();
+    if segs.len() == 1 {
+        let name = segs[0];
+        if args_nl.is_empty()
+            && let Some(p) = primitive(name)
+        {
+            return p.into();
+        }
+        match (name, args_nl.as_slice()) {
+            ("Vec" | "VecDeque", [t]) => return format!("[{}]", print_ty(t)),
+            ("Option", [t]) => {
+                let inner = print_ty(t);
+                return if needs_parens_for_postfix(t) { format!("({inner})?") } else { format!("{inner}?") };
+            }
+            ("HashMap", [k, v]) => return format!("[{}: {}]", print_ty(k), print_ty(v)),
+            ("HashSet", [t]) => return format!("Set<{}>", print_ty(t)),
+            ("Box", [d @ Ty::Dyn(_)]) => return print_ty(d),
+            ("Vec", []) => return "Array".into(),
+            ("Option", []) => return "Optional".into(),
+            ("HashMap", []) => return "Dictionary".into(),
+            ("HashSet", []) => return "Set".into(),
+            _ => {}
+        }
+        if args_nl.is_empty()
+            && let Some(p) = protocol(name)
+        {
+            return p.into();
+        }
+    }
+    let mut out = segs.iter().map(|s| demangle(s)).collect::<Vec<_>>().join(".");
+    if !args_nl.is_empty() {
+        out.push('<');
+        out.push_str(&args_nl.iter().map(|t| print_ty(t)).collect::<Vec<_>>().join(", "));
+        out.push('>');
+    }
+    out
+}
+
+/// Undo the lowering's name mangling and runtime prefixes:
+/// `ts_count` → `count`, `ts_removeFirst_1` → `removeFirst`, `insert___at` → `insert(_:at:)`,
+/// `init__x_y` → `init(x:y:)`, `__dollar0` → `$0`, `__self_x` → `self.x`.
+pub fn demangle(id: &str) -> String {
+    if let Some(n) = id.strip_prefix("__dollar")
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("${n}");
+    }
+    if let Some(f) = id.strip_prefix("__self_")
+        && !f.is_empty()
+    {
+        return format!("self.{f}");
+    }
+    if let Some(rest) = id.strip_prefix("ts_")
+        && !rest.is_empty()
+    {
+        if matches!(rest, "at" | "at_mut" | "get" | "set" | "get_default" | "at_default") {
+            return "subscript".into();
+        }
+        // arity suffix `_1`
+        let base = match rest.rsplit_once('_') {
+            Some((b, n)) if !b.is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) => b,
+            _ => rest,
+        };
+        return demangle(base);
+    }
+    // `base__labels`: base must start with a letter (excludes `__gensym`)
+    if let Some((base, labels)) = id.split_once("__")
+        && base.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && !labels.is_empty()
+    {
+        let parts: Vec<&str> = labels.split('_').collect();
+        let mut s = format!("{base}(");
+        for p in parts {
+            s.push_str(if p.is_empty() { "_" } else { p });
+            s.push(':');
+        }
+        s.push(')');
+        return s;
+    }
+    id.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[track_caller]
+    fn code(from: &str, to: &str) {
+        assert_eq!(rewrite_code(from), to, "rewriting `{from}`");
+    }
+
+    #[test]
+    fn primitives() {
+        code("i64", "Int");
+        code("f64", "Double");
+        code("i32", "Int32");
+        code("u8", "UInt8");
+        code("char", "Character");
+        code("bool", "Bool");
+        code("()", "Void");
+        code("!", "Never");
+        code("{integer}", "Int");
+        code("{float}", "Double");
+        code("usize", "UInt");
+    }
+
+    #[test]
+    fn collections() {
+        code("std::vec::Vec<i64>", "[Int]");
+        code("Vec<i64>", "[Int]");
+        code("std::string::String", "String");
+        code("std::option::Option<i64>", "Int?");
+        code("Option<{integer}>", "Int?");
+        code("std::collections::HashMap<std::string::String, i64>", "[String: Int]");
+        code("HashSet<i64>", "Set<Int>");
+        code("Vec<Vec<Option<f64>>>", "[[Double?]]");
+        code("Option<Vec<i64>>", "[Int]?");
+        code("[i64]", "[Int]");
+        code("[u8; 4]", "[UInt8]");
+        code("(i64, std::string::String)", "(Int, String)");
+        code("Result<i64, Box<dyn std::error::Error>>", "Result<Int, any Error>");
+    }
+
+    #[test]
+    fn functions() {
+        code("Box<dyn Fn(i64) -> i64>", "(Int) -> Int");
+        code("std::boxed::Box<dyn std::ops::Fn(i64) -> i64>", "(Int) -> Int");
+        code("Box<dyn Fn() -> i64 + 'static>", "() -> Int");
+        code("impl FnMut(i64)", "(Int) -> Void");
+        code("fn(i64, bool) -> ()", "(Int, Bool) -> Void");
+        code("Option<Box<dyn Fn(i64) -> i64>>", "((Int) -> Int)?");
+        code("Box<dyn Shape>", "any Shape");
+        code("impl Shape + Clone", "some Shape & Clone");
+    }
+
+    #[test]
+    fn references_and_protocols() {
+        code("&Vec<i64>", "borrowing [Int]");
+        code("&mut i64", "inout Int");
+        code("&'static str", "String");
+        code("Copy", "Copyable");
+        code("std::fmt::Display", "CustomStringConvertible");
+        code("T: PartialEq", "T: Equatable");
+    }
+
+    #[test]
+    fn runtime_paths_and_demangling() {
+        code("::tswift_rt::Promote", "Promote");
+        code("tswift_rt::prelude::SwiftDescription", "SwiftDescription");
+        code("ts_count", "count");
+        code("xs.ts_count()", "xs.count()");
+        code("ts_removeFirst_1", "removeFirst");
+        code("tswift_rt::ts_convert", "convert");
+        code("insert___at", "insert(_:at:)");
+        code("move__from_to", "move(from:to:)");
+        code("Point::init__x_y", "Point.init(x:y:)");
+        code("__dollar0", "$0");
+        code("__self_count", "self.count");
+        code("Describe<'_, T>", "Describe<T>");
+    }
+
+    #[test]
+    fn expressions_pass_through() {
+        code("xs.clone()", "xs.clone()");
+        code("f(/* i64 */)", "f(/* Int */)");
+        code("i < n", "i < n");
+        code("a + b", "a + b");
+        code("i64 + std::string::String", "Int + String");
+        code("Some(5)", "Some(5)");
+        code("{closure@a.tswift:1:2: 1:5}", "{closure@a.tswift:1:2: 1:5}");
+        code("x", "x");
+        code("_x", "_x");
+        code("[Int]", "[Int]");
+        code("(Int) -> Int", "(Int) -> Int");
+        code(".purple", ".purple");
+    }
+
+    #[test]
+    fn messages() {
+        assert_eq!(rewrite_message("expected `String`, found `Vec<i64>`"), "expected `String`, found `[Int]`");
+        assert_eq!(
+            rewrite_message("expected struct `std::string::String`\n   found struct `std::vec::Vec<i64>`"),
+            "expected `String`\n   found `[Int]`"
+        );
+        assert_eq!(rewrite_message("expected type `i64`\n found enum `std::option::Option<i64>`"), "expected `Int`\n   found `Int?`");
+        assert_eq!(
+            rewrite_message("move occurs because `xs` has type `std::vec::Vec<i64>`, which does not implement the `Copy` trait"),
+            "move occurs because `xs` has type `[Int]`, which is not `Copyable`"
+        );
+        assert_eq!(rewrite_message("cannot assign twice to immutable variable `x`"), "cannot assign to value: `x` is a `let` constant");
+        assert_eq!(rewrite_message("cannot find function `insert___at` in this scope"), "cannot find function `insert(_:at:)` in this scope");
+        assert_eq!(rewrite_message("no method named `ts_foo` found for struct `Vec<i64>` in the current scope"), "no method named `foo` found for type `[Int]` in the current scope");
+        assert_eq!(rewrite_message("the trait `std::fmt::Display` is not implemented for `P`"), "type `P` does not conform to protocol `CustomStringConvertible`");
+        assert_eq!(
+            rewrite_message("consider changing this parameter type in function `sum` to borrow instead if owning the value isn't necessary"),
+            "if function `sum` only reads it, consider declaring this parameter `borrowing`"
+        );
+        assert_eq!(rewrite_message("unbalanced ` tick"), "unbalanced ` tick");
+        assert_eq!(rewrite_message("cannot borrow `xs` as mutable, as it is not declared as mutable"), "cannot mutate `xs`: it is a `let` constant");
+        assert_eq!(rewrite_message("cannot assign to `self.n`, which is behind a `&` reference"), "cannot assign to `self.n`: `self` is immutable");
+        assert_eq!(rewrite_message("the trait bound `Sq: Shape` is not satisfied"), "type `Sq` does not conform to protocol `Shape`");
+        assert_eq!(rewrite_message("an implementation of `PartialEq` might be missing for `P`"), "`P` might need to conform to `Equatable`");
+    }
+
+    #[test]
+    fn whole_type_labels() {
+        assert_eq!(rewrite_whole_type("std::option::Option<i64>").as_deref(), Some("Int?"));
+        assert_eq!(rewrite_whole_type("{integer}").as_deref(), Some("Int"));
+        assert_eq!(rewrite_whole_type("expected due to this"), None);
+    }
+
+    #[test]
+    fn swift_text_is_a_fixed_point() {
+        for s in ["expected `[Int]`, found `Int?`", "cannot find enum case `.purple`", "expected `)`", "`(Int) -> Int`", "`[String: Int]`"] {
+            assert_eq!(rewrite_message(s), s);
+        }
+    }
+}
