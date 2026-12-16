@@ -5,6 +5,31 @@
 Any expression can be a statement. Declarations (`let`, `var`, `func`, `struct`, …) are statements
 too. `_ = expr` evaluates an expression and discards its value.
 
+An assignment evaluates as Swift's does: the target's subscript indices first, then the value, and
+only then the write. So an index may read the collection it changes, and the value may call a
+`mutating` method of `self`:
+
+```swift
+struct VM {
+    var stack = [1, 2, 3]
+    var memory = [0, 0]
+    mutating func pop() -> Int { stack.removeLast() }
+    mutating func step() {
+        memory[0] = pop()
+        memory[memory.count - 1] += pop()
+    }
+}
+var vm = VM()
+vm.step()
+var counts = [[1, 2], [3]]
+counts[counts.count - 1][0] += 10
+print(vm.memory, vm.stack, counts)
+```
+
+```output
+[3, 2] [1] [[1, 2], [13]]
+```
+
 ## `if`
 
 ```swift
