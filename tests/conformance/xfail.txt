@@ -1,5 +1,3 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-084_any_heterogeneous #123 map/subscript/forEach on [any P]
-085_any_plugins #123 [any P] operations

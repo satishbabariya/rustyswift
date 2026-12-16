@@ -237,3 +237,23 @@ impl<'a> Visitor<'a> for Nodes {
         visit::walk_param_bound(self, b)
     }
 }
+
+/// Parse compiler-written Rust items (a fixed template with names filled in), every token spanned
+/// at `span`. Used for glue whose AST would be long to build by hand (#123). Returns no items if
+/// the text does not parse (a compiler bug, reported by the caller).
+pub fn parse_items(psess: &ParseSess, src: &str, span: Span) -> Vec<Box<ast::Item>> {
+    let Some(stream) = lex(psess, src, Some(span)) else { return vec![] };
+    let mut parser = Parser::new(psess, stream, None);
+    let mut out = vec![];
+    loop {
+        match parser.parse_item(ForceCollect::No, AllowConstBlockItems::Yes) {
+            Ok(Some(it)) => out.push(it),
+            Ok(None) if parser.token.kind == TokenKind::Eof => return out,
+            Ok(None) => return vec![],
+            Err(diag) => {
+                diag.cancel();
+                return vec![];
+            }
+        }
+    }
+}
