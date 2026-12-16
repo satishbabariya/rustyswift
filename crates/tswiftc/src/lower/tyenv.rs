@@ -34,6 +34,20 @@ pub fn infer_ty() -> Type {
     Type { kind: TypeKind::Infer, span: Span::DUMMY }
 }
 
+/// The lowering recurses once per level of an expression tree (`expr_with`, `type_of`). The
+/// parser bounds nesting (`MAX_DEPTH`) and chain length (`MAX_CHAIN`) separately, but a chain
+/// nested in a chain nested in … can still be deeper than the compiler thread's stack allows:
+/// past `MAX_EXPR_DEPTH` levels the lowering reports "expression is too complex" instead of
+/// overflowing (issue #84).
+pub const MAX_EXPR_DEPTH: u32 = 6000;
+
+#[derive(Default)]
+pub struct DepthGuard {
+    pub expr: u32,
+    pub ty: std::cell::Cell<u32>,
+    pub reported: bool,
+}
+
 /// Memoized `type_of` results of one function context, see `Lcx::type_of`.
 pub type TyCache = std::cell::RefCell<HashMap<TyKey, Option<Type>>>;
 
@@ -392,6 +406,18 @@ impl<'a> Lcx<'a> {
     }
 
     fn type_of_uncached(&self, e: &Expr) -> Option<Type> {
+        // too deep to look into: unknown (`expr_with` reports the expression, #84)
+        let d = &self.depth_guard.ty;
+        if d.get() >= MAX_EXPR_DEPTH {
+            return None;
+        }
+        d.set(d.get() + 1);
+        let t = self.type_of_unguarded(e);
+        d.set(d.get() - 1);
+        t
+    }
+
+    fn type_of_unguarded(&self, e: &Expr) -> Option<Type> {
         // `a?.b.c`: the whole chain is optional (`T?` stays `T?`, not `T??`)
         if !matches!(e.kind, ExprKind::OptionalChain(_)) && super::expr::chain_spine_has_optional(e) {
             let t = self.norm_ty(&self.type_of_plain(e)?);

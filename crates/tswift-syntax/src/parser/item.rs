@@ -457,6 +457,18 @@ impl<'a> Parser<'a> {
             return;
         }
         let open = self.bump().span;
+        // nested type declarations recurse through here (#81)
+        if !self.enter() {
+            self.leave();
+            self.recover_to(&[TokenKind::RBrace]);
+            self.eat(TokenKind::RBrace);
+            return;
+        }
+        self.parse_member_block_body(ctx, members, cases, open);
+        self.leave();
+    }
+
+    fn parse_member_block_body(&mut self, ctx: DeclCtx, members: &mut Vec<Item>, cases: &mut Vec<EnumCase>, open: Span) {
         loop {
             while self.eat(TokenKind::Semi) {}
             if self.at(&TokenKind::RBrace) || self.at_eof() {
@@ -552,6 +564,20 @@ impl<'a> Parser<'a> {
     /// `{ stmts }`, `{ get { ... } set(v) { ... } }`, `{ willSet { ... } didSet { ... } }`
     /// or (in protocols) `{ get set }`.
     fn parse_accessor_block(&mut self, ctx: DeclCtx) -> Accessors {
+        // `var x { var y { … } }` recurses through here (#81)
+        if !self.enter() {
+            self.leave();
+            let open = self.bump().span;
+            self.recover_to(&[TokenKind::RBrace]);
+            self.eat(TokenKind::RBrace);
+            return Accessors { getter: Some(Block { stmts: vec![], span: open.to(self.prev_span) }), ..Accessors::default() };
+        }
+        let acc = self.parse_accessor_block_inner(ctx);
+        self.leave();
+        acc
+    }
+
+    fn parse_accessor_block_inner(&mut self, ctx: DeclCtx) -> Accessors {
         let open = self.bump().span;
         let accessor_names = ["get", "set", "willSet", "didSet", "_modify", "_read"];
         let is_accessor_form = accessor_names.iter().any(|n| self.at_contextual(n))

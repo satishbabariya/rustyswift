@@ -149,11 +149,24 @@ impl Callbacks for TswiftCallbacks {
     }
 }
 
+/// Diagnostics shown from one stage (see `emit`).
+const MAX_DIAGNOSTICS: usize = 200;
+
 /// Render tswift diagnostics through rustc. Returns true if any error was emitted.
 fn emit(sess: &rustc_session::Session, rb: &rb::Rb, diags: &[tswift_syntax::Diagnostic]) -> bool {
     let dcx = sess.dcx();
     let mut errors = false;
-    for d in diags {
+    for (i, d) in diags.iter().enumerate() {
+        // Junk input can produce one error per token; past this many, the rest is noise and
+        // rendering it takes minutes.
+        if i == MAX_DIAGNOSTICS {
+            let rest = diags[i..].iter().filter(|d| d.level == Level::Error).count();
+            if rest > 0 {
+                errors = true;
+                dcx.err(format!("{rest} more errors not shown"));
+            }
+            break;
+        }
         let sp = rb.sp(d.span);
         let mut db = match d.level {
             Level::Error => {
@@ -261,6 +274,9 @@ fn split_args(args: &[String]) -> Result<(Vec<PathBuf>, String, Vec<String>), St
     Ok((sources, default_name, rustc))
 }
 
+/// Stack size of the compiler thread (see `main`).
+const COMPILER_STACK: usize = 256 << 20;
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
     let dump_ast = if let Some(i) = args.iter().position(|a| a == "--emit-ast-debug") {
@@ -295,6 +311,15 @@ fn main() -> ExitCode {
     let early = rustc_session::EarlyDiagCtxt::new(rustc_session::output::ErrorOutputType::default());
     rustc_driver::init_rustc_env_logger(&early);
     rustc_driver::install_ice_hook("https://github.com/tswift-lang/tswift/issues", |_| ());
+    // rustc runs the compiler (and so our parser and lowering) on a thread with an 8 MiB
+    // stack. tswift's lowering recurses once per link of an expression chain, and so do
+    // rustc's own passes on the AST it is given, so a long `a + b + …` chain overflowed it
+    // (issue #84). The parser bounds nesting and chain length (`MAX_DEPTH`, `MAX_CHAIN`);
+    // this stack covers those bounds with room to spare. Only touched pages are committed.
+    // `RUST_MIN_STACK` still overrides it.
+    if std::env::var_os("RUST_MIN_STACK").is_none() {
+        let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
+    }
     let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, interface: None };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
