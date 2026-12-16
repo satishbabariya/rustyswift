@@ -3612,8 +3612,21 @@ impl<'a> Lcx<'a> {
                 let v = self.expr_expect(&a.value, if generic { fn_ctx.as_ref() } else { fty.as_ref() });
                 fields.push((self.rb.ident(fname, self.sp(a.span)), v));
             } else if let Some(d) = info.field_defaults.get(fname) {
+                // the default is inlined at each construction; one that constructs its own
+                // struct without this field would expand forever (each level doubling)
+                let key = (tname.to_string(), fname.clone());
+                if self.inlining_defaults.contains(&key) {
+                    self.err_with_note(
+                        d.span,
+                        format!("the default value of `{tname}.{fname}` constructs `{tname}` without `{fname}:`, which needs this default again"),
+                        format!("pass `{fname}:` explicitly in the construction inside the default"),
+                    );
+                    return self.rb.err_expr(sp);
+                }
                 let d = d.clone();
+                self.inlining_defaults.push(key);
                 let v = self.expr_expect(&d, fty.as_ref());
+                self.inlining_defaults.pop();
                 fields.push((self.rb.ident(fname, csp), v));
             } else {
                 let found = args.get(ai).map_or("`)`".to_string(), |a| match &a.label {

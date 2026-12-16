@@ -1,0 +1,11 @@
+// error: the default value of `Version.supported` constructs `Version` without `supported:`
+// error: recursive_field_default.tswift:9
+// Found by tswift-fuzz: inlining this default at each memberwise construction used to
+// expand forever (two constructions per level) until tswiftc ran out of memory.
+struct Version: Comparable {
+    let major: Int
+    let minor: Int
+    static func < (a: Version, b: Version) -> Bool { (a.major, a.minor) < (b.major, b.minor) }
+    let supported = Version(major: 1, minor: 2)...Version(major: 2, minor: 0)
+}
+print(Version(major: 1, minor: 5).major)
