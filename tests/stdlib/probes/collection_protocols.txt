@@ -113,18 +113,18 @@ print(d.sorted(), d.firstIndex(of: 2)!, d.contains { $0 > 2 }, d.min()!, d.reduc
 
 === Collection | conformance declared in an extension
 struct Pair {
-    var a: Int
-    var b: Int
+    var a: String
+    var b: String
 }
 extension Pair: Collection {
     var startIndex: Int { 0 }
     var endIndex: Int { 2 }
     func index(after i: Int) -> Int { i + 1 }
-    subscript(i: Int) -> Int { i == 0 ? a : b }
+    subscript(i: Int) -> String { i == 0 ? a : b }
 }
-print(Array(Pair(a: 4, b: 5)))
+print(Array(Pair(a: "x", b: "y")))
 ---
-[4, 5]
+["x", "y"]
 
 === Collection | constrained extension where Element: Equatable
 extension Collection where Element: Equatable {
@@ -158,9 +158,9 @@ true false
 
 === Collection | extension Collection where Element == Int
 extension Collection where Element == Int {
-    func total() -> Int { reduce(0, +) }
+    func sum() -> Int { reduce(0, +) }
 }
-print([1, 2, 3].total(), (1...4).total())
+print([1, 2, 3].sum(), (1...4).sum())
 ---
 6 10
 

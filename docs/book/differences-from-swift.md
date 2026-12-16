@@ -15,7 +15,9 @@ The examples here are compiled by the doc tests, like every other chapter.
 ### Values move; copies are explicit
 
 `let b = a` moves `a` unless its type is `Copyable`; `copy a` makes a copy. Swift copies implicitly
-and uses copy-on-write to make that cheap.
+and uses copy-on-write to make that cheap. A getter, subscript or method that returns one of
+its own stored properties (`var title: String { name }`) returns a copy, as in Swift, since the
+property stays in the value.
 
 **Why:** tswift has no reference counting and no garbage collector, and every value has one owner.
 That is what lets rustc's borrow checker verify the program and compile it to the same code as

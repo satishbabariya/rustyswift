@@ -228,6 +228,89 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `ts_sum` when the program's extension of a standard type or protocol declares a method
+    /// `sum` (mangled), which Rust would otherwise resolve to a std method (#347).
+    pub fn foreign_ext_member(&self, mangled: &str) -> Option<String> {
+        if !super::STD_METHOD_NAMES.contains(&mangled) {
+            return None;
+        }
+        let base = mangled.split("__").next().unwrap_or(mangled);
+        let declared = self.ix.methods_by_base.get(base).is_some_and(|v| v.iter().any(|(o, f)| f.mangled == mangled && super::std_collision_name(self.ix, o, mangled).is_some()))
+            || self.ix.type_members.iter().any(|(o, ms)| ms.contains_key(mangled) && super::std_collision_name(self.ix, o, mangled).is_some());
+        declared.then(|| format!("ts_{mangled}"))
+    }
+
+    /// A result (`return e`, or a getter's single expression) that reads a stored property of a
+    /// borrowed `self`: `{ name }` in `var title: String { name }`, a subscript `{ i == 0 ? a : b }`.
+    /// The property cannot be moved out from behind the reference, so the result is a copy, as
+    /// in Swift (#348). Returns the rewritten expression, or `None` when nothing is copied.
+    pub fn copy_self_result(&self, e: &Expr) -> Option<Expr> {
+        let wrap = |e: &Expr| Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(e.clone())), span: e.span };
+        match &e.kind {
+            ExprKind::Paren(x) => self.copy_self_result(x).map(|x| Expr { kind: ExprKind::Paren(Box::new(x)), span: e.span }),
+            ExprKind::Ternary(c, a, b) => {
+                let (ra, rb) = (self.copy_self_result(a), self.copy_self_result(b));
+                if ra.is_none() && rb.is_none() {
+                    return None;
+                }
+                let a = ra.unwrap_or_else(|| (**a).clone());
+                let b = rb.unwrap_or_else(|| (**b).clone());
+                Some(Expr { kind: ExprKind::Ternary(c.clone(), Box::new(a), Box::new(b)), span: e.span })
+            }
+            // `if c { a } else { b }`, `switch k { case …: a … }` as the result: each branch's value
+            ExprKind::If(i) => {
+                let then_block = self.copy_self_tail(&i.then_block.stmts).map(|stmts| Block { stmts, ..i.then_block.clone() });
+                let else_branch = match &i.else_branch {
+                    Some(ElseBranch::If(x)) => self.copy_self_result(x).map(|x| ElseBranch::If(Box::new(x))),
+                    Some(ElseBranch::Block(b)) => self.copy_self_tail(&b.stmts).map(|stmts| ElseBranch::Block(Block { stmts, ..b.clone() })),
+                    None => None,
+                };
+                if then_block.is_none() && else_branch.is_none() {
+                    return None;
+                }
+                let x = IfExpr {
+                    conds: i.conds.clone(),
+                    then_block: then_block.unwrap_or_else(|| i.then_block.clone()),
+                    else_branch: else_branch.or_else(|| i.else_branch.clone()),
+                };
+                Some(Expr { kind: ExprKind::If(Box::new(x)), span: e.span })
+            }
+            ExprKind::Switch(sw) => {
+                let cases: Vec<Option<Vec<Stmt>>> = sw.cases.iter().map(|c| self.copy_self_tail(&c.body)).collect();
+                if cases.iter().all(Option::is_none) {
+                    return None;
+                }
+                let cases = sw.cases.iter().zip(cases).map(|(c, b)| SwitchCase { body: b.unwrap_or_else(|| c.body.clone()), ..c.clone() }).collect();
+                Some(Expr { kind: ExprKind::Switch(Box::new(SwitchExpr { subject: sw.subject.clone(), cases })), span: e.span })
+            }
+            _ if self.is_self_property_path(e)
+                && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_ty(&t), self)) =>
+            {
+                Some(wrap(e))
+            }
+            _ => None,
+        }
+    }
+
+    /// A branch of an `if`/`switch` expression whose value (its last statement) is copied.
+    fn copy_self_tail(&self, stmts: &[Stmt]) -> Option<Vec<Stmt>> {
+        let Some(Stmt { kind: StmtKind::Expr(last), span }) = stmts.last() else { return None };
+        let x = self.copy_self_result(last)?;
+        let mut out = stmts[..stmts.len() - 1].to_vec();
+        out.push(Stmt { kind: StmtKind::Expr(x), span: *span });
+        Some(out)
+    }
+
+    /// `name`, `self.name` or `self.inner.name`: a stored property of a borrowed value-type `self`.
+    fn is_self_property_path(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Member(b, n) if !matches!(b.kind, ExprKind::SelfValue) => {
+                self.is_self_property_path(b) && self.is_field_access(b, &n.name)
+            }
+            _ => self.is_self_property(e),
+        }
+    }
+
     /// `self` used as a whole value (`let c = self`, `return self`, an argument) behind a
     /// `&self` receiver is a copy, as in Swift: `(*self).clone()`.
     fn copy_self_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
@@ -1422,8 +1505,10 @@ impl<'a> Lcx<'a> {
         if is_field {
             self.rb.field(b, &name.name, nsp, sp)
         } else {
-            // computed property / zero-argument accessor
-            let mname = rename_method(&name.name);
+            // computed property / zero-argument accessor (`n.abs` of an `extension Int`, #347)
+            let own = matches!(self.type_of(base).map(|t| self.recv_of(&t)), Some(Recv::Crate(_)));
+            let renamed = if own { None } else { self.foreign_ext_member(&name.name) };
+            let mname = renamed.as_deref().unwrap_or(rename_method(&name.name));
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
         }
     }
@@ -2448,13 +2533,15 @@ impl<'a> Lcx<'a> {
                     (None, _) => false,
                 };
                 let mname = match &info {
-                    Some(f) => rename_method(&f.mangled).to_string(),
+                    Some(f) => super::std_collision_name(self.ix, &f.owner, &f.mangled).unwrap_or_else(|| rename_method(&f.mangled).to_string()),
                     None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
                         // `insert(x)` is the runtime's only on a known `Set` (a foreign Rust type
                         // such as `BTreeSet` keeps its own `insert`)
                         Some(("insert", _, _)) if recv != Recv::Builtin("Set".into()) => mname.clone(),
                         // a crate method of the same name only shadows the runtime's for unknown receivers
                         Some((_, _, r)) if recv != Recv::Unknown || !self.ix.methods.contains_key(&mname) => r.to_string(),
+                        // `(1...10).sum()` of the program's `extension Sequence` (#347)
+                        _ if !matches!(recv, Recv::Crate(_)) && let Some(n) = self.foreign_ext_member(&mname) => n,
                         _ => rename_method(&mname).to_string(),
                     },
                 };

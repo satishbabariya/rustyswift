@@ -60,6 +60,9 @@ pub struct FuncInfo {
     pub throws_ty: Option<Type>,
     /// `async func`: a call is awaited (`.await`) only when this is set
     pub is_async: bool,
+    /// the type or protocol whose declaration or extension declares the method (empty for a
+    /// free function)
+    pub owner: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -308,6 +311,7 @@ impl Index {
             rethrows: effects.rethrows,
             throws_ty: effects.throws.clone().flatten().map(|t| *t),
             is_async: effects.is_async,
+            owner: String::new(),
         }
     }
 
@@ -380,6 +384,7 @@ impl Index {
                         self.funcs.insert(name, info);
                     }
                     Some(o) => {
+                        info.owner = o.to_string();
                         self.methods_by_base.entry(info.base.clone()).or_default().push((o.to_string(), info.clone()));
                         self.methods.entry(name).or_default().push(info);
                     }

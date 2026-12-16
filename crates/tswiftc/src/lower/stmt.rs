@@ -396,6 +396,8 @@ impl<'a> Lcx<'a> {
         // `defer { log.append(…) }; return log`: Swift copies the returned value before the deferred
         // code runs, so a named value that a pending `defer` uses is copied, not moved (#132)
         let copied = v.filter(|e| self.defer_uses(e)).map(|e| Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(e.clone())), span: e.span });
+        // `return name` in a method that borrows `self`: a copy of the property (#348)
+        let copied = copied.or_else(|| v.and_then(|e| self.copy_self_result(e)));
         let v = copied.as_ref().or(v);
         // `return { b in … }` from a closure whose result is a function type: an `Rc<dyn Fn>` (#142)
         let boxed = self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }));

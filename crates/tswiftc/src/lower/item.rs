@@ -209,6 +209,12 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(it.span);
         let name = mangle(&f.name.name, &param_labels(&f.params));
         let name = if kind == FnKind::Free { name } else { super::expr::rename_method(&name).to_string() };
+        // a member of `extension Sequence` named like a Rust std method: `ts_sum` (#347)
+        let name = match (kind, self.foreign_ext_depth) {
+            (FnKind::Free, _) | (_, None) => name,
+            (_, Some(d)) if d != self.self_types.len() => name,
+            _ => super::STD_METHOD_NAMES.contains(&name.as_str()).then(|| format!("ts_{name}")).unwrap_or(name),
+        };
         let name_id = self.rb.ident(&name, self.sp(f.name.span));
         self.push_generics(&f.generics);
         let generics = self.generics(&f.generics, vec![]);
@@ -461,7 +467,9 @@ impl<'a> Lcx<'a> {
         let single_expr = !is_void(ret) && b.stmts.len() == 1 && matches!(b.stmts[0].kind, StmtKind::Expr(_));
         if single_expr {
             let StmtKind::Expr(e) = &b.stmts[0].kind else { unreachable!() };
-            let v = self.expr_unboxed(e, ret);
+            // `var title: String { name }`: a copy of the borrowed `self`'s property (#348)
+            let copied = self.copy_self_result(e);
+            let v = self.expr_unboxed(copied.as_ref().unwrap_or(e), ret);
             let v = if throws { self.ok(v) } else { v };
             stmts.push(self.rb.tail(v));
         } else {
@@ -2306,6 +2314,7 @@ impl<'a> Lcx<'a> {
         };
         let implicit: &[&str] = &free;
         self.self_types.push(head.clone());
+        let saved_foreign = self.foreign_ext_depth.replace(self.self_types.len());
         let mut impl_generics = self.generics(&gens, vec![]);
         let self_ty = match &coll_ext {
             Some(proto) => {
@@ -2392,6 +2401,7 @@ impl<'a> Lcx<'a> {
             }
         }
         self.collection_self = false;
+        self.foreign_ext_depth = saved_foreign;
         self.self_types.pop();
         self.generic_names.pop();
         out

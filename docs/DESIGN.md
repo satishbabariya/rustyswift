@@ -245,6 +245,7 @@ Program shape
 - **`Unref` rebinding:** pattern bindings in `if`/`guard`/`switch`/`for` that come out of match ergonomics as `&T` are re-bound by value when `T: Copy`, so Swift code that treats them as values works.
 - **Value subscripts:** reads go through `SubscriptGet::ts_get` (by value, cloned), writes through `ts_set`, and in-place mutation through `ts_at_mut`.
 - **Runtime method renames:** `count`, `first`, `map`, … become `ts_*`, so Swift names never collide with inherent Rust methods. `f(_:x:)` mangles to `f___x`.
+- **Extension members named like std methods (#347):** a program's member of an extension of a type or protocol it does not declare (`extension Collection`, `extension Array`, `extension Int`) whose name is a Rust std method on such types (`sum`, `product`, `find`, `any`, `len`, `rev`, `pow`, `abs`, …; `STD_METHOD_NAMES` in `lower/mod.rs`) is declared and called as `ts_<name>`. Otherwise Rust would pick `Iterator::sum` on a range, or `Vec::len`, over the extension trait. Calls on a receiver of a program type keep the name, since an inherent method wins there anyway; a call whose receiver type is unknown takes the `ts_` name when the program declares such a member.
 - **Copying is `Clone`:**
   - Every nominal type without function-typed fields derives `Clone`, so `copy x` works.
   - Every generic parameter gets an implicit `Clone` bound. This mirrors Swift's implicit `Copyable`, and it is what lets runtime algorithms hand elements out by value.
@@ -708,6 +709,10 @@ required emission is listed here and in a comment on the issue.
 work as on a value: `self == .red`, `0..<self`, `self.x`. Where Swift copies `self` as a whole
 (a `let`/`var` initialiser, a return value, an argument, an assignment's right side), the
 lowering emits `(*self).clone()`. A value type is `Clone`, so this is the Swift copy.
+A result that is a stored property of a borrowed `self` (`var title: String { name }`, a
+subscript `{ i == 0 ? a : b }`, `return self.inner.label`, a branch of an `if`/`switch`
+expression) is likewise `copy`, since it cannot move out from behind the reference (#348);
+values of `Copy` types are left as they are (`copy_self_result`).
 `self = …` in a `mutating` method assigns through the reference. Closures inherit this rule from
 the enclosing method, since they capture the same reference.
 
