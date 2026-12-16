@@ -39,6 +39,15 @@ jobs:
         run: ./editors/vscode/test.sh
       - name: Standard-library coverage probes
         run: ./tests/stdlib/run.sh
+      - name: Lowering identity (class-inheritance series)
+        # docs/design/proposals/class-inheritance.md, section 7: a program without inheritance
+        # lowers byte for byte as with the base revision. Run on the series' branches
+        # (`*inherit*`), whose changes must not touch any other program's lowering.
+        if: github.event_name == 'pull_request' && contains(github.head_ref, 'inherit')
+        # the PR is checked out merged into main: main's tip is the base
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          tests/lowering/same_as_base.sh FETCH_HEAD
       - name: Conformance corpus
         if: hashFiles('tests/conformance/run.sh') != ''
         run: ./tests/conformance/run.sh

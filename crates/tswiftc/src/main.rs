@@ -23,6 +23,7 @@ extern crate thin_vec;
 mod diagnostics;
 mod file_private;
 mod ide;
+mod inherit;
 mod index;
 mod lower;
 mod module;
@@ -170,9 +171,13 @@ impl Callbacks for TswiftCallbacks {
                 v.init = Some(tswift_syntax::ast::Expr { kind: tswift_syntax::ast::ExprKind::Nil, span });
             }
         }
+        let extern_files: Vec<&tswift_syntax::ast::File> = externals.iter().map(|u| &u.file).collect();
+        // class hierarchies: Swift's declaration errors (`docs/design/proposals/class-inheritance.md`)
+        if emit(sess, &rb, &inherit::check(&file, &extern_files)) {
+            return Compilation::Stop;
+        }
         // functions that differ only in parameter types get one Rust name each (#266)
         let mut overload_diags = vec![];
-        let extern_files: Vec<&tswift_syntax::ast::File> = externals.iter().map(|u| &u.file).collect();
         let mut overloads = overloads::rename_with(&mut file, &mut overload_diags, &extern_files);
         for (k, v) in extern_overloads {
             overloads.entry(k).or_default().extend(v);

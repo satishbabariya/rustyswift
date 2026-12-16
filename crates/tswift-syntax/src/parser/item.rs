@@ -306,7 +306,7 @@ impl<'a> Parser<'a> {
                             self.bump();
                         }
                     }
-                    Some(m @ ("override" | "required" | "open")) => mods.subclassing = Some((m.to_string(), t.span)),
+                    Some(m @ ("override" | "required" | "open")) => mods.subclassing.push((m.to_string(), t.span)),
                     Some("postfix") => {
                         let d = Diagnostic::error(t.span, "postfix operator functions are not supported in tswift");
                         self.emit(d);

@@ -92,20 +92,27 @@ pub struct Modifiers {
     pub is_indirect: bool,
     /// `prefix func -` (operator functions)
     pub is_prefix: bool,
-    /// `final` (classes: accepted, no effect, since tswift classes cannot be subclassed)
+    /// `final` (a class that cannot be subclassed, or a member that cannot be overridden)
     pub is_final: bool,
     /// `convenience init`
     pub is_convenience: bool,
     /// `weak` / `unowned` / `unowned(unsafe)` on a stored property
     pub ownership: Option<RefOwnership>,
-    /// `override` / `required` / `open` (rejected by the lowering: no subclassing), with its span
-    pub subclassing: Option<(String, Span)>,
+    /// `override` / `required` / `open`, each with its span, in source order
+    pub subclassing: Vec<(String, Span)>,
     /// `async let` (a child task computes the value)
     pub is_async: bool,
     /// `actor A { … }` (the item is a `Class`)
     pub is_actor: bool,
     /// `nonisolated func` / `nonisolated let` in an actor
     pub is_nonisolated: bool,
+}
+
+impl Modifiers {
+    /// The span of subclassing modifier `m` (`override`, `required`, `open`), if written.
+    pub fn subclassing_mod(&self, m: &str) -> Option<Span> {
+        self.subclassing.iter().find(|(n, _)| n == m).map(|(_, s)| *s)
+    }
 }
 
 /// The reference ownership of a class-typed stored property or capture.

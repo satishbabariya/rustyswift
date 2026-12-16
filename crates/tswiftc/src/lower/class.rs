@@ -1003,24 +1003,23 @@ impl<'a> Lcx<'a> {
                 conformances.extend(xd.inherits.iter());
             }
         }
-        if it.mods.subclassing.is_some() || it.attrs.iter().any(|a| a.name.name == "derive") {
-            if let Some((m, msp)) = &it.mods.subclassing {
-                self.err(*msp, format!("`{m}` is not supported in tswift (classes cannot be subclassed in tswift)"));
-            }
+        if let Some(msp) = it.mods.subclassing_mod("open") {
+            self.err(msp, "`open` is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)");
         }
-        // no subclassing: a class in the inheritance list is an error
-        for c in &conformances {
-            if let Some(n) = type_head_name(c).filter(|n| self.is_class(n)) {
-                self.err_with_note(
-                    c.span,
-                    format!("class inheritance is not supported in tswift; `{n}` is a class. Use a protocol (with an extension for shared behavior) and composition."),
-                    "see `docs/book/reference/classes.md`",
-                );
-            }
+        // a subclass (the hierarchy is checked by `inherit::check`); the inheritance lowering is
+        // not implemented yet
+        if self.ix.hierarchy.superclass.contains_key(&name.name) {
+            let sup = &self.ix.hierarchy.superclass[&name.name];
+            let at = s.inherits.iter().find(|t| type_head_name(t).as_deref() == Some(sup.as_str())).map_or(name.span, |t| t.span);
+            self.err_with_note(
+                at,
+                format!("class inheritance is not supported in tswift; `{sup}` is a class. Use a protocol (with an extension for shared behavior) and composition."),
+                "see `docs/book/reference/classes.md`",
+            );
         }
         for m in &all_members {
-            if let Some((what, msp)) = &m.mods.subclassing {
-                self.err(*msp, format!("`{what}` is not supported in tswift (classes cannot be subclassed in tswift)"));
+            if let Some(msp) = m.mods.subclassing_mod("open") {
+                self.err(msp, "`open` is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)");
             }
             match &m.kind {
                 ItemKind::Func(_) if m.mods.is_mutating => self.err(m.span, "'mutating' is not valid on instance methods in classes"),

@@ -720,7 +720,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Keyword(Keyword::Super) => {
                 self.bump();
-                self.error(lo, "`super` is not supported in tswift (classes cannot be subclassed in tswift)");
+                self.error(lo, "`super` is not supported in tswift yet (class inheritance is in progress)");
                 mk(ExprKind::Error, lo)
             }
             _ => {
