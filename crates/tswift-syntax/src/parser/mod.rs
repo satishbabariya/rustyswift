@@ -1,0 +1,576 @@
+//! Hand-written recursive-descent parser (Pratt for binary operators).
+//!
+//! Structure follows rustc's parser: a token cursor with `check`/`eat`/`expect`
+//! primitives that record the set of expected tokens (for "expected one of ..."
+//! messages), a restriction flag for condition positions (no trailing closures),
+//! speculative parsing via snapshots, and statement-level error recovery.
+//!
+//! Submodules: [`expr`] (expressions), [`stmt`] (statements, blocks),
+//! [`item`] (declarations), [`ty`] (types), [`pat`] (patterns).
+
+mod expr;
+mod item;
+mod pat;
+mod stmt;
+mod ty;
+
+use crate::ast::{File, Ident, Item, ItemKind, StmtKind};
+use crate::diag::Diagnostic;
+use crate::lexer::fixity_for;
+use crate::span::Span;
+use crate::token::{Keyword, Op, Token, TokenKind};
+
+/// Parse a token stream (from [`crate::lexer::lex`]) into a [`File`].
+pub fn parse(src: &str, tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
+    let mut p = Parser::new(src, tokens);
+    let file = p.parse_file();
+    (file, p.diags)
+}
+
+/// Maximum nesting of expressions / types / blocks before we give up.
+const MAX_DEPTH: u32 = 128;
+
+pub(crate) struct Parser<'a> {
+    src: &'a str,
+    toks: Vec<Token>,
+    pos: usize,
+    /// Remainder of the current token after splitting off a leading `>`.
+    split: Option<Token>,
+    prev_span: Span,
+    /// Descriptions of tokens tried at the current position (cleared on bump).
+    expected: Vec<String>,
+    /// Restriction: `{` after an expression is not a trailing closure (conditions).
+    no_trailing_closure: bool,
+    pub(crate) diags: Vec<Diagnostic>,
+    depth: u32,
+    /// Token position of the last "expected ..." error, to avoid duplicate reports.
+    last_err_pos: Option<(usize, u32)>,
+    /// > 0 while parsing speculatively.
+    speculating: u32,
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    pos: usize,
+    split: Option<Token>,
+    prev_span: Span,
+    ndiags: usize,
+    last_err_pos: Option<(usize, u32)>,
+}
+
+impl<'a> Parser<'a> {
+    pub(crate) fn new(src: &'a str, mut toks: Vec<Token>) -> Parser<'a> {
+        if !matches!(toks.last(), Some(t) if t.kind == TokenKind::Eof) {
+            let end = src.len() as u32;
+            toks.push(Token { kind: TokenKind::Eof, span: Span::new(end, end), at_line_start: true, left_bound: false, right_bound: false });
+        }
+        Parser {
+            src,
+            toks,
+            pos: 0,
+            split: None,
+            prev_span: Span::DUMMY,
+            expected: Vec::new(),
+            no_trailing_closure: false,
+            diags: Vec::new(),
+            depth: 0,
+            last_err_pos: None,
+            speculating: 0,
+        }
+    }
+
+    // ───────────────────────────────────────────────────────── cursor
+
+    pub(crate) fn tok(&self) -> &Token {
+        match &self.split {
+            Some(t) => t,
+            None => &self.toks[self.pos],
+        }
+    }
+
+    /// Lookahead: `nth(0)` is the current token.
+    pub(crate) fn nth(&self, n: usize) -> &Token {
+        if n == 0 {
+            return self.tok();
+        }
+        let i = (self.pos + n).min(self.toks.len() - 1);
+        &self.toks[i]
+    }
+
+    pub(crate) fn span(&self) -> Span {
+        self.tok().span
+    }
+
+    pub(crate) fn at_eof(&self) -> bool {
+        self.tok().kind == TokenKind::Eof
+    }
+
+    /// Consume the current token and return it.
+    pub(crate) fn bump(&mut self) -> Token {
+        let tok = match self.split.take() {
+            Some(t) => {
+                self.pos += 1;
+                t
+            }
+            None => {
+                let t = self.toks[self.pos].clone();
+                if t.kind != TokenKind::Eof {
+                    self.pos += 1;
+                }
+                t
+            }
+        };
+        self.prev_span = tok.span;
+        self.expected.clear();
+        tok
+    }
+
+    /// Position marker used for loop-progress checks.
+    pub(crate) fn progress_marker(&self) -> (usize, bool) {
+        (self.pos, self.split.is_some())
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { pos: self.pos, split: self.split.clone(), prev_span: self.prev_span, ndiags: self.diags.len(), last_err_pos: self.last_err_pos }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.pos = s.pos;
+        self.split = s.split;
+        self.prev_span = s.prev_span;
+        self.diags.truncate(s.ndiags);
+        self.last_err_pos = s.last_err_pos;
+        self.expected.clear();
+    }
+
+    pub(crate) fn with_ntc<T>(&mut self, ntc: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.no_trailing_closure;
+        self.no_trailing_closure = ntc;
+        let r = f(self);
+        self.no_trailing_closure = saved;
+        r
+    }
+
+    /// Enter a nesting level; returns false (after reporting) when nested too deeply.
+    pub(crate) fn enter(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            if self.depth == MAX_DEPTH + 1 {
+                let sp = self.span();
+                self.diags.push(Diagnostic::error(sp, "expression or block is nested too deeply"));
+            }
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    // ───────────────────────────────────────────────────────── check / eat / expect
+
+    fn record(&mut self, what: impl Into<String>) {
+        let what = what.into();
+        if !self.expected.contains(&what) {
+            self.expected.push(what);
+        }
+    }
+
+    /// Record an abstract expectation ("expression", "type", ...).
+    pub(crate) fn expect_thing(&mut self, what: &str) {
+        self.record(what);
+    }
+
+    pub(crate) fn at(&self, kind: &TokenKind) -> bool {
+        &self.tok().kind == kind
+    }
+
+    pub(crate) fn check(&mut self, kind: TokenKind) -> bool {
+        if self.tok().kind == kind {
+            true
+        } else {
+            self.record(kind.describe());
+            false
+        }
+    }
+
+    pub(crate) fn eat(&mut self, kind: TokenKind) -> bool {
+        if self.check(kind) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn at_kw(&self, kw: Keyword) -> bool {
+        self.tok().is_kw(kw)
+    }
+
+    pub(crate) fn check_kw(&mut self, kw: Keyword) -> bool {
+        if self.at_kw(kw) {
+            true
+        } else {
+            self.record(format!("`{}`", kw.as_str()));
+            false
+        }
+    }
+
+    pub(crate) fn eat_kw(&mut self, kw: Keyword) -> bool {
+        if self.check_kw(kw) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn at_op(&self, op: Op) -> bool {
+        self.tok().is_op(op)
+    }
+
+    pub(crate) fn check_op(&mut self, op: Op) -> bool {
+        if self.at_op(op) {
+            true
+        } else {
+            self.record(format!("`{}`", op.as_str()));
+            false
+        }
+    }
+
+    pub(crate) fn eat_op(&mut self, op: Op) -> bool {
+        if self.check_op(op) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn at_contextual(&self, text: &str) -> bool {
+        self.tok().is_contextual(text)
+    }
+
+    pub(crate) fn check_contextual(&mut self, text: &str) -> bool {
+        if self.at_contextual(text) {
+            true
+        } else {
+            self.record(format!("`{text}`"));
+            false
+        }
+    }
+
+    pub(crate) fn expect(&mut self, kind: TokenKind) -> bool {
+        if self.eat(kind) {
+            true
+        } else {
+            self.error_expected();
+            false
+        }
+    }
+
+    pub(crate) fn expect_kw(&mut self, kw: Keyword) -> bool {
+        if self.eat_kw(kw) {
+            true
+        } else {
+            self.error_expected();
+            false
+        }
+    }
+
+    /// Expect a closing delimiter, pointing at the opening one on failure.
+    pub(crate) fn expect_closing(&mut self, kind: TokenKind, open: Span) -> bool {
+        if self.eat(kind.clone()) {
+            return true;
+        }
+        if let Some(d) = self.build_expected_error() {
+            let open_text = match kind {
+                TokenKind::RParen => "(",
+                TokenKind::RBracket => "[",
+                _ => "{",
+            };
+            let d = d.with_label(open, format!("unclosed `{open_text}` starts here"));
+            self.emit(d);
+        }
+        false
+    }
+
+    /// `>` that closes a generic argument/parameter list; splits `>>`, `>=`, `>>=`.
+    pub(crate) fn eat_gt(&mut self) -> bool {
+        let tok = self.tok().clone();
+        let TokenKind::Op(op, _) = tok.kind else {
+            self.record("`>`");
+            return false;
+        };
+        let rest = match op {
+            Op::Gt => {
+                self.bump();
+                return true;
+            }
+            Op::Shr => Op::Gt,
+            Op::Ge => Op::Assign,
+            Op::ShrEq => Op::Ge,
+            _ => {
+                self.record("`>`");
+                return false;
+            }
+        };
+        let gt_span = Span::new(tok.span.lo, tok.span.lo + 1);
+        let rem = Token {
+            kind: TokenKind::Op(rest, fixity_for(rest, true, tok.right_bound)),
+            span: Span::new(tok.span.lo + 1, tok.span.hi),
+            at_line_start: false,
+            left_bound: true,
+            right_bound: tok.right_bound,
+        };
+        // Replace the current token by its remainder without advancing.
+        self.split = Some(rem);
+        self.prev_span = gt_span;
+        self.expected.clear();
+        true
+    }
+
+    // ───────────────────────────────────────────────────────── diagnostics
+
+    pub(crate) fn emit(&mut self, d: Diagnostic) {
+        self.diags.push(d);
+    }
+
+    pub(crate) fn error(&mut self, span: Span, msg: impl Into<String>) {
+        self.diags.push(Diagnostic::error(span, msg));
+    }
+
+    pub(crate) fn token_text(&self, tok: &Token) -> &'a str {
+        let lo = tok.span.lo as usize;
+        let hi = (tok.span.hi as usize).min(self.src.len());
+        self.src.get(lo..hi).unwrap_or("")
+    }
+
+    /// Describe the current token for "found X".
+    fn found_desc(&self) -> String {
+        let tok = self.tok();
+        match &tok.kind {
+            TokenKind::Ident { .. } | TokenKind::Keyword(_) | TokenKind::Op(..) | TokenKind::Unknown => {
+                let text = self.token_text(tok);
+                if matches!(tok.kind, TokenKind::Keyword(_)) {
+                    format!("keyword `{text}`")
+                } else if text.is_empty() {
+                    tok.kind.describe()
+                } else {
+                    format!("`{text}`")
+                }
+            }
+            other => other.describe(),
+        }
+    }
+
+    fn build_expected_error(&mut self) -> Option<Diagnostic> {
+        let key = (self.pos, self.span().lo);
+        if self.last_err_pos == Some(key) {
+            return None;
+        }
+        self.last_err_pos = Some(key);
+        let mut exp = std::mem::take(&mut self.expected);
+        exp.dedup();
+        let found = self.found_desc();
+        let list = |v: &[String]| -> String {
+            match v.len() {
+                0 => String::new(),
+                1 => v[0].clone(),
+                2 => format!("{} or {}", v[0], v[1]),
+                n => format!("{}, or {}", v[..n - 1].join(", "), v[n - 1]),
+            }
+        };
+        let (msg, label) = match exp.len() {
+            0 => (format!("unexpected {found}"), "unexpected token".to_string()),
+            1 => (format!("expected {}, found {found}", exp[0]), format!("expected {}", exp[0])),
+            n => (
+                format!("expected one of {}, found {found}", list(&exp)),
+                if n > 6 { format!("expected one of {n} possible tokens") } else { format!("expected one of {}", list(&exp)) },
+            ),
+        };
+        let tok = self.tok().clone();
+        let mut d = Diagnostic::error(tok.span, msg);
+        if (tok.at_line_start || tok.kind == TokenKind::Eof) && self.prev_span != Span::DUMMY {
+            d = d.with_label(self.prev_span.shrink_to_hi(), label).with_label(tok.span, "unexpected token");
+        } else {
+            d = d.with_label(tok.span, label);
+        }
+        Some(d)
+    }
+
+    /// Report "expected one of ..., found ..." at the current token.
+    pub(crate) fn error_expected(&mut self) {
+        if let Some(d) = self.build_expected_error() {
+            self.emit(d);
+        }
+    }
+
+    /// Report a generic error at the current token unless one was already reported there.
+    pub(crate) fn error_here(&mut self, msg: impl Into<String>) {
+        let key = (self.pos, self.span().lo);
+        if self.last_err_pos == Some(key) {
+            return;
+        }
+        self.last_err_pos = Some(key);
+        let sp = self.span();
+        self.error(sp, msg);
+    }
+
+    // ───────────────────────────────────────────────────────── recovery
+
+    /// Skip to the end of the current statement: a `;`, a `}` closing the enclosing
+    /// block, EOF, or a token starting a new line (outside of nested delimiters).
+    pub(crate) fn recover_to_stmt_end(&mut self) {
+        let mut depth = 0u32;
+        loop {
+            let t = self.tok();
+            match t.kind {
+                TokenKind::Eof => return,
+                TokenKind::Semi | TokenKind::RBrace if depth == 0 => return,
+                _ if depth == 0 && t.at_line_start => return,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// Skip tokens until (not including) one of `stops` at nesting depth 0, or a `}`
+    /// that would close an enclosing block, or EOF.
+    pub(crate) fn recover_to(&mut self, stops: &[TokenKind]) {
+        let mut depth = 0u32;
+        loop {
+            let t = self.tok();
+            if t.kind == TokenKind::Eof {
+                return;
+            }
+            if depth == 0 && stops.contains(&t.kind) {
+                return;
+            }
+            // Never skip past the start of a new declaration, or (at depth 0) of a new
+            // statement on its own line: the error is local to the current construct.
+            if t.at_line_start && (starts_decl(t) || (depth == 0 && starts_stmt(t))) {
+                return;
+            }
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => {
+                    if depth == 0 {
+                        // unbalanced closer of another kind: stop here
+                        return;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::RBrace => {
+                    if depth == 0 {
+                        return;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    // ───────────────────────────────────────────────────────── helpers
+
+    /// Identifier (escaped or not) at the current position.
+    pub(crate) fn at_ident(&self) -> bool {
+        matches!(self.tok().kind, TokenKind::Ident { .. })
+    }
+
+    /// Parse an identifier, reporting "expected identifier" on failure.
+    pub(crate) fn parse_ident(&mut self) -> Option<Ident> {
+        if let TokenKind::Ident { name, .. } = &self.tok().kind {
+            let id = Ident { name: name.clone(), span: self.span() };
+            self.bump();
+            Some(id)
+        } else {
+            self.record("identifier");
+            if let TokenKind::Keyword(kw) = self.tok().kind {
+                if let Some(d) = self.build_expected_error() {
+                    let sp = self.span();
+                    let d = d.with_suggestion(sp, format!("`{}`", kw.as_str()), "escape the keyword with backticks to use it as an identifier");
+                    self.emit(d);
+                }
+            } else {
+                self.error_expected();
+            }
+            None
+        }
+    }
+
+    /// A name after `.` or as an argument label: identifiers and any keyword.
+    pub(crate) fn at_name_like(&self) -> bool {
+        matches!(self.tok().kind, TokenKind::Ident { .. } | TokenKind::Keyword(_))
+    }
+
+    pub(crate) fn bump_name(&mut self) -> Ident {
+        let t = self.bump();
+        let name = match &t.kind {
+            TokenKind::Ident { name, .. } => name.clone(),
+            TokenKind::Keyword(k) => k.as_str().to_string(),
+            _ => self.token_text(&t).to_string(),
+        };
+        Ident { name, span: t.span }
+    }
+
+    // ───────────────────────────────────────────────────────── file
+
+    fn parse_file(&mut self) -> File {
+        let stmts = self.parse_stmt_list(stmt::ListEnd::Eof);
+        let items = stmts
+            .into_iter()
+            .map(|s| match s.kind {
+                StmtKind::Item(item) => *item,
+                kind => {
+                    let span = s.span;
+                    Item {
+                        attrs: vec![],
+                        vis: crate::ast::Visibility::Default,
+                        mods: Default::default(),
+                        kind: ItemKind::Stmt(crate::ast::Stmt { kind, span }),
+                        span,
+                    }
+                }
+            })
+            .collect();
+        File { items, span: Span::new(0, self.src.len() as u32) }
+    }
+}
+
+/// Tokens that (at line start) begin a type-level or top-level declaration.
+fn starts_decl(t: &Token) -> bool {
+    matches!(
+        t.kind,
+        TokenKind::Keyword(Keyword::Func | Keyword::Struct | Keyword::Enum | Keyword::Protocol | Keyword::Extension | Keyword::Import | Keyword::Typealias)
+    )
+}
+
+/// Tokens that (at line start) begin a statement.
+fn starts_stmt(t: &Token) -> bool {
+    matches!(
+        t.kind,
+        TokenKind::Keyword(
+            Keyword::Let
+                | Keyword::Var
+                | Keyword::Return
+                | Keyword::If
+                | Keyword::Guard
+                | Keyword::While
+                | Keyword::For
+                | Keyword::Switch
+                | Keyword::Do
+                | Keyword::Repeat
+                | Keyword::Throw
+                | Keyword::Defer
+                | Keyword::Case
+                | Keyword::Default
+                | Keyword::Init
+        ) | TokenKind::At
+    )
+}

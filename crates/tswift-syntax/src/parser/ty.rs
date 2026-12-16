@@ -1,0 +1,256 @@
+//! Types.
+
+use super::Parser;
+use crate::ast::*;
+use crate::diag::Diagnostic;
+use crate::span::Span;
+use crate::token::{Fixity, Keyword, Op, TokenKind};
+
+impl<'a> Parser<'a> {
+    /// A full type, including `P & Q` compositions and function types.
+    pub(crate) fn parse_type(&mut self) -> Type {
+        if !self.enter() {
+            let sp = self.span();
+            self.leave();
+            return Type { kind: TypeKind::Infer, span: sp };
+        }
+        let t = self.parse_type_inner();
+        self.leave();
+        t
+    }
+
+    fn parse_type_inner(&mut self) -> Type {
+        let first = self.parse_type_postfix();
+        let lo = first.span;
+        if !self.at_op(Op::Amp) {
+            return self.maybe_unparenthesized_fn(first);
+        }
+        let mut elems = vec![first];
+        while self.at_op(Op::Amp) {
+            self.bump();
+            elems.push(self.parse_type_postfix());
+        }
+        Type { kind: TypeKind::Composition(elems), span: lo.to(self.prev_span) }
+    }
+
+    /// `Int -> Int` is not valid: diagnose and recover as `(Int) -> Int`.
+    fn maybe_unparenthesized_fn(&mut self, param: Type) -> Type {
+        if !self.at_op(Op::Arrow) || matches!(param.kind, TypeKind::Function { .. }) {
+            return param;
+        }
+        let arrow = self.span();
+        let src_text = self.src.get(param.span.lo as usize..param.span.hi as usize).unwrap_or("").to_string();
+        let d = Diagnostic::error(param.span, "single argument function types require parentheses")
+            .with_label(arrow, "function type arrow")
+            .with_suggestion(param.span, format!("({src_text})"), "add parentheses");
+        self.emit(d);
+        self.bump();
+        let ret = self.parse_type();
+        let span = param.span.to(ret.span);
+        Type { kind: TypeKind::Function { params: vec![param], effects: Effects::default(), ret: Box::new(ret) }, span }
+    }
+
+    /// `some P`, `any P`, a simple type, then `?` suffixes.
+    fn parse_type_postfix(&mut self) -> Type {
+        let lo = self.span();
+        let some_any = (self.at_contextual("some") || self.at_contextual("any")) && !self.nth(1).at_line_start && {
+            let n = self.nth(1);
+            matches!(n.kind, TokenKind::Ident { .. } | TokenKind::Keyword(Keyword::SelfType) | TokenKind::LParen | TokenKind::Op(Op::Tilde, _))
+        };
+        if some_any {
+            let is_some = self.bump().is_contextual("some");
+            let mut elems = vec![self.parse_type_postfix()];
+            while self.at_op(Op::Amp) {
+                self.bump();
+                elems.push(self.parse_type_postfix());
+            }
+            let kind = if is_some { TypeKind::Some(elems) } else { TypeKind::Any(elems) };
+            return Type { kind, span: lo.to(self.prev_span) };
+        }
+        let mut ty = self.parse_type_simple();
+        loop {
+            match self.tok().kind {
+                TokenKind::Op(Op::Question, Fixity::Postfix) => {
+                    self.bump();
+                    ty = Type { kind: TypeKind::Optional(Box::new(ty)), span: lo.to(self.prev_span) };
+                }
+                TokenKind::Op(Op::Bang, Fixity::Postfix) => {
+                    let sp = self.span();
+                    let d = Diagnostic::error(sp, "implicitly unwrapped optionals are not supported")
+                        .with_suggestion(sp, "?", "use an optional");
+                    self.emit(d);
+                    self.bump();
+                    ty = Type { kind: TypeKind::Optional(Box::new(ty)), span: lo.to(self.prev_span) };
+                }
+                _ => break,
+            }
+        }
+        ty
+    }
+
+    fn parse_type_simple(&mut self) -> Type {
+        let tok = self.tok().clone();
+        let lo = tok.span;
+        match &tok.kind {
+            TokenKind::Op(Op::Tilde, _) => {
+                self.bump();
+                let inner = self.parse_type_simple();
+                Type { kind: TypeKind::Suppressed(Box::new(inner)), span: lo.to(self.prev_span) }
+            }
+            TokenKind::Keyword(Keyword::SelfType) => {
+                self.bump();
+                if self.at(&TokenKind::Period) && matches!(self.nth(1).kind, TokenKind::Ident { .. }) {
+                    let first = PathSegment { name: Ident { name: "Self".into(), span: lo }, generic_args: vec![] };
+                    return self.parse_type_path_rest(vec![first], lo);
+                }
+                Type { kind: TypeKind::SelfType, span: lo }
+            }
+            TokenKind::Ident { name, .. } => {
+                self.bump();
+                let generic_args = self.parse_type_generic_args_opt();
+                let first = PathSegment { name: Ident { name: name.clone(), span: lo }, generic_args };
+                self.parse_type_path_rest(vec![first], lo)
+            }
+            TokenKind::Underscore => {
+                self.bump();
+                Type { kind: TypeKind::Infer, span: lo }
+            }
+            TokenKind::LBracket => {
+                let open = self.bump().span;
+                let elem = self.parse_type();
+                let kind = if self.eat(TokenKind::Colon) {
+                    let v = self.parse_type();
+                    TypeKind::Dictionary(Box::new(elem), Box::new(v))
+                } else {
+                    TypeKind::Array(Box::new(elem))
+                };
+                if !self.expect_closing(TokenKind::RBracket, open) {
+                    self.recover_to(&[TokenKind::RBracket]);
+                    self.eat(TokenKind::RBracket);
+                }
+                Type { kind, span: open.to(self.prev_span) }
+            }
+            TokenKind::LParen => self.parse_tuple_or_fn_type(),
+            _ => {
+                self.expect_thing("type");
+                self.error_expected();
+                Type { kind: TypeKind::Infer, span: lo.shrink_to_lo() }
+            }
+        }
+    }
+
+    /// `.Name<Args>` continuations of a type path.
+    fn parse_type_path_rest(&mut self, mut segs: Vec<PathSegment>, lo: Span) -> Type {
+        while self.at(&TokenKind::Period) && matches!(self.nth(1).kind, TokenKind::Ident { .. }) {
+            self.bump();
+            let t = self.bump();
+            let name = Ident { name: t.ident_name().unwrap_or_default().to_string(), span: t.span };
+            let generic_args = self.parse_type_generic_args_opt();
+            segs.push(PathSegment { name, generic_args });
+        }
+        Type { kind: TypeKind::Path(segs), span: lo.to(self.prev_span) }
+    }
+
+    /// In type context `<` after a name always starts generic arguments.
+    fn parse_type_generic_args_opt(&mut self) -> Vec<Type> {
+        if !self.at_op(Op::Lt) {
+            return vec![];
+        }
+        let open = self.bump().span;
+        let mut args = Vec::new();
+        loop {
+            if self.eat_gt() {
+                break;
+            }
+            let mark = self.progress_marker();
+            args.push(self.parse_type());
+            if self.eat(TokenKind::Comma) {
+                continue;
+            }
+            if !self.eat_gt() {
+                if let Some(d) = self.build_expected_error() {
+                    let d = d.with_label(open, "generic argument list starts here");
+                    self.emit(d);
+                }
+                if self.progress_marker() == mark {
+                    break;
+                }
+            }
+            break;
+        }
+        args
+    }
+
+    /// `(A, B)`, `(A) -> R`, `(x: Int) async throws -> R`, `()`
+    fn parse_tuple_or_fn_type(&mut self) -> Type {
+        let open = self.bump().span;
+        let mut elems = Vec::new();
+        let mut trailing_comma = false;
+        let mut had_label = false;
+        loop {
+            if self.eat(TokenKind::RParen) {
+                break;
+            }
+            let mark = self.progress_marker();
+            // element labels `(x: Int, y: Int)` (dropped), also `_ x: Int`
+            if matches!(self.tok().kind, TokenKind::Ident { .. } | TokenKind::Underscore) && self.nth(1).kind == TokenKind::Colon {
+                self.bump();
+                self.bump();
+                had_label = true;
+            } else if matches!(self.tok().kind, TokenKind::Ident { .. } | TokenKind::Underscore)
+                && matches!(self.nth(1).kind, TokenKind::Ident { .. })
+                && self.nth(2).kind == TokenKind::Colon
+            {
+                self.bump();
+                self.bump();
+                self.bump();
+                had_label = true;
+            }
+            let mode_tok = self.tok().clone();
+            let mode = self.parse_param_mode();
+            if mode != ParamMode::Owned {
+                self.error(
+                    mode_tok.span,
+                    format!("`{}` in function types is not supported in tswift", self.token_text(&mode_tok)),
+                );
+            }
+            elems.push(self.parse_type());
+            if self.eat(TokenKind::Comma) {
+                trailing_comma = true;
+                continue;
+            }
+            trailing_comma = false;
+            if !self.expect_closing(TokenKind::RParen, open) {
+                self.recover_to(&[TokenKind::RParen]);
+                self.eat(TokenKind::RParen);
+            }
+            if self.progress_marker() == mark {
+                break;
+            }
+            break;
+        }
+        let paren_span = open.to(self.prev_span);
+        let is_fn = self.at_op(Op::Arrow)
+            || self.at_kw(Keyword::Throws)
+            || self.at_kw(Keyword::Rethrows)
+            || (self.at_contextual("async") && (self.nth(1).is_op(Op::Arrow) || self.nth(1).is_kw(Keyword::Throws)));
+        if is_fn {
+            let effects = self.parse_effects();
+            let ret = if self.check_op(Op::Arrow) {
+                self.bump();
+                self.parse_type()
+            } else {
+                self.error_expected();
+                Type { kind: TypeKind::Tuple(vec![]), span: self.span().shrink_to_lo() }
+            };
+            let span = open.to(self.prev_span);
+            return Type { kind: TypeKind::Function { params: elems, effects, ret: Box::new(ret) }, span };
+        }
+        if elems.len() == 1 && !trailing_comma && !had_label
+            && let Some(mut t) = elems.pop() {
+                t.span = paren_span;
+                return t;
+            }
+        Type { kind: TypeKind::Tuple(elems), span: paren_span }
+    }
+}
