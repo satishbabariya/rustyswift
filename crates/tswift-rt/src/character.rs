@@ -83,6 +83,7 @@ impl Character {
     }
 
     /// Wraps a string already known to be one grapheme cluster.
+    #[inline]
     pub(crate) fn from_cluster(s: &str) -> Character {
         debug_assert!(unicode::is_single_grapheme(s));
         if s.len() <= Self::INLINE_CAPACITY {
@@ -122,6 +123,7 @@ impl Character {
     }
 
     /// The first scalar (a cluster is never empty).
+    #[inline]
     pub fn first_scalar(&self) -> char {
         self.as_str().chars().next().unwrap_or('\0')
     }
@@ -380,15 +382,19 @@ impl SwiftCharacter for char {
 /// first scalar (`"e\u{301}"` is a letter), `"\r\n"` is ASCII with
 /// `asciiValue` 10, and numeric values need a single scalar.
 impl SwiftCharacter for Character {
+    #[inline]
     fn isNumber(&self) -> bool {
         self.first_scalar().isNumber()
     }
+    #[inline]
     fn isLetter(&self) -> bool {
         self.first_scalar().isLetter()
     }
+    #[inline]
     fn isWhitespace(&self) -> bool {
         self.first_scalar().isWhitespace()
     }
+    #[inline]
     fn isNewline(&self) -> bool {
         self.first_scalar().isNewline()
     }
