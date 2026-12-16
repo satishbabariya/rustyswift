@@ -242,7 +242,9 @@ impl<'a> Lcx<'a> {
             && self.impl_fn_value(e)
         {
             let n = params.len();
-            let v = self.expr_unboxed(e, expected);
+            // a call keeps the expected type (it infers a generic callee's type parameters); a
+            // parameter or local moves in as it is
+            let v = if matches!(e.kind, ExprKind::Call(..)) { self.expr_unboxed(e, expected) } else { self.expr_with(e, None) };
             return self.rb.call_global(&["tswift_rt", &format!("ts_shared_fn{n}")], thin_vec![v], sp);
         }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
@@ -2029,7 +2031,9 @@ impl<'a> Lcx<'a> {
             }
             // `xs.map(square)` with a stored function value: `xs.map { square($0) }`
             // a function-typed parameter passed to a standard-library method: `&mut f` (#129)
+            // (not when it is stored: `handlers.append(h)` takes the closure value itself)
             if matches!(callee, Callee::Method(..))
+                && !ctx.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))
                 && let Some(v) = self.lend_fn_param(&a.value, false, self.sp(a.value.span))
             {
                 out.push(v);
