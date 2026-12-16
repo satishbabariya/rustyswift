@@ -805,7 +805,7 @@ pub fn demangle(id: &str) -> String {
         return demangle(plain);
     }
     // `Outer__nested__Inner`: a nested type hoisted to the top level (#280)
-    if id.contains("__nested__") {
+    if id.contains("__nested__") || crate::local_types::is_local(id) {
         return crate::nested::qualified_name(id);
     }
     if let Some(n) = id.strip_prefix("__dollar")

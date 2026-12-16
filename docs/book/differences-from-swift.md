@@ -248,6 +248,12 @@ an exclusivity message. A value that cannot be copied (one holding an `any Error
 captured by a closure that is created inside another closure and stored. **Why:** a stored closure is shared, and it is called
 through a `RefCell`; its captures are copied each time the inner closure is created.
 
+### Local types
+
+A type declared inside a function prints its qualified name as `main.Shape.Kind`. Swift prints
+`main.(unknown context at $…).Shape.Kind`. A local type that uses a local variable of its function
+gets rustc's "cannot find value" error; Swift says the declaration cannot close over the value.
+
 ### `String.Index` is an `Int`
 
 String indices are character offsets, so an `Int` is accepted wherever Swift requires a
@@ -332,7 +338,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes; operators and observers declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| types declared inside a function body (local types) | planned | |
 | `lazy` properties | not decided | |
 | same-type constraints on the type parameters of a type or an extension (`extension Box where T == String`, `extension Array where Element == Int`); on a function's parameters and on associated types they work | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |

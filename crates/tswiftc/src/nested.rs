@@ -29,8 +29,9 @@ use crate::module::Unit;
 const SEP: &str = "__nested__";
 
 /// `Outer__nested__Inner` → `Outer.Inner` (diagnostics, a class's qualified name).
+/// A local type's `__local__N` suffix (#294) is dropped too.
 pub fn qualified_name(n: &str) -> String {
-    n.replace(SEP, ".")
+    crate::local_types::source_name(n).replace(SEP, ".")
 }
 
 /// A hoisted nested type's name (its text is already in its enclosing declaration's).

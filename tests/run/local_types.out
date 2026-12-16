@@ -1,0 +1,9 @@
+Rect(w: 3, h: 4)
+12
+negative=1 zero=1 positive=2
+5
+square [main.Shape.Kind.square]
+3
+5
+[#1, #2, #3]
+7

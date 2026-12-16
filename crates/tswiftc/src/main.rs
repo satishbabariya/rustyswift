@@ -26,6 +26,7 @@ mod ide;
 mod index;
 mod lower;
 mod module;
+mod local_types;
 mod nested;
 mod same_type;
 mod overloads;
@@ -108,6 +109,17 @@ impl Callbacks for TswiftCallbacks {
             .collect();
         // nested types become top-level types (#280), the libraries' too (#295)
         diags.extend(nested::hoist(&mut units, &mut externals, &libraries));
+        // so do types declared in function bodies (#294); their own nested types are hoisted by
+        // a second pass
+        let (local_diags, local_nested) = local_types::hoist(&mut units);
+        diags.extend(local_diags);
+        if local_nested {
+            for d in nested::hoist(&mut units, &mut vec![], &libraries) {
+                if !diags.iter().any(|x| x.span == d.span && x.message == d.message) {
+                    diags.push(d);
+                }
+            }
+        }
         // `where T == U`: one parameter replaces the other (#296)
         same_type::rewrite(&mut units);
         same_type::rewrite(&mut externals);

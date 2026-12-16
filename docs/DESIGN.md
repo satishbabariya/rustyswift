@@ -2170,8 +2170,6 @@ or modules lower.
   `__phantom: PhantomData<fn() -> (T, …)>`, which the memberwise initializer and `init` fill in.
   `fn() -> …` keeps the struct `Send`/`Sync` and covariant whatever the parameters are. This
   also fixes a plain `struct P<T> { let x: Int }`.
-- **Not covered.** Types declared inside function bodies (local types) are still an error. So
-  are protocols nested in generic types, which Swift also rejects.
 - **Across modules (#295).** A library's interface is sliced from its source, so a nested type
   is written once, inside its enclosing declaration; the hoisted copies are left out. The
   importing module hoists the interfaces together with its own files (`hoist(units, externals,
@@ -2179,6 +2177,28 @@ or modules lower.
   `Outer__nested__Inner` the library compiled. A client may name only the `public` ones; any
   other is "'Inner' is inaccessible due to 'internal' protection level". The interfaces are
   therefore loaded before hoisting; their `import`s are found in the files' items.
+- **Local types (#294).** `local_types.rs` runs after the nested-types pass. It handles a
+  struct, class or enum declared in any block: a function, method, initializer, accessor or
+  closure body, or a nested block.
+  - The type is hoisted to the top level. It keeps its name when no top-level declaration
+    and no other local type has it, so a derive macro or a rustc message shows `Point`.
+    Otherwise it becomes `Name__local__N`, with `N` counting across the program. A first,
+    counting pass over a copy of the AST finds those names.
+  - The block is renamed with `file_private`'s renamer (`rename_scoped`). This covers its
+    statements, nested blocks and closures, and the other local types hoisted with it.
+    Blocks are handled innermost first, so an inner redeclaration shadows an outer one.
+  - Because the nested pass runs first, a local type inside a method has already resolved
+    the method's enclosing nested types (`Token` in `Parser`). If a local type declares nested
+    types of its own, the nested pass runs a second time.
+  - Printing and diagnostics drop the suffix. A qualified print shows `main.Shape.Kind`, where
+    Swift shows `main.(unknown context at $…).Shape.Kind`.
+  - Some declarations are errors, worded as Swift's:
+    - a local type in a generic context (a generic function, a member of a generic type):
+      "type 'X' cannot be nested in generic function 'f'";
+    - a local protocol: "protocol 'P' cannot be nested inside another declaration".
+  - A local type that uses a local variable of its function is rustc's "cannot find value".
+    Swift says that the declaration cannot close over the value.
+- **Not covered.** Protocols nested in generic types are an error, which Swift also gives.
 
 ## Modules, access control, libraries and packages (issue #10)
 

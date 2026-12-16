@@ -377,8 +377,6 @@ tswift is a research prototype. Some Swift features are missing, and some never 
 The ones you are most likely to hit:
 
 - **Classes** have no inheritance; use protocols and composition. See [Classes](reference/classes.md).
-- **Local types** (a struct declared inside a function) are not supported yet. Types nested
-  in other types work.
 
 [Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.
 
