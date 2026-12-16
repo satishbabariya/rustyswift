@@ -111,3 +111,38 @@ Not in v0
 - Nightly `rustc_private` APIs drift. Mitigation: a pinned toolchain (`rust-toolchain.toml`) and all rustc AST construction kept in `tswiftc/src/lower/build.rs`, so a toolchain bump touches one file.
 - Some diagnostics will speak Rust (for example a suggestion to write `x.to_string()`). Later: a diagnostic rewriter.
 - Proc-macro derives need token streams, and we emit `tokens: None`. Only built-in derives are supported in v0.
+
+## Decisions made while building the lowering
+
+- **The runtime is built by `tswiftc`'s build script.** It uses the same rustc and the same flags, and the path is baked in. The fallbacks are `TSWIFT_RT_DIR`, then next to the exe, then `../lib/tswift`. Cargo no longer puts rlibs in `target/debug`.
+- **Implicit `self`:** a bare name that is a member of the enclosing type and not a local becomes `self.name`.
+- **Optional promotion** (`T` → `T?`): a value whose type is not known statically goes through `::tswift_rt::Promote` (autoref specialisation). If it is already an `Option`, it passes through; anything else gets wrapped in `Some`. Literals get `Some(..)` directly.
+- **`Unref` rebinding:** pattern bindings in `if`/`guard`/`switch`/`for` that come out of match ergonomics as `&T` are re-bound by value when `T: Copy`, so Swift code that treats them as values works.
+- **Value subscripts:** reads go through `SubscriptGet::ts_get` (by value, cloned), writes through `ts_set`, and in-place mutation through `ts_at_mut`.
+- **Runtime method renames:** `count`, `first`, `map`, … become `ts_*`, so Swift names never collide with inherent Rust methods. `f(_:x:)` mangles to `f___x`.
+- **Copying is `Clone`:**
+  - Every nominal type without function-typed fields derives `Clone`, so `copy x` works.
+  - Every generic parameter gets an implicit `Clone` bound. This mirrors Swift's implicit `Copyable`, and it is what lets runtime algorithms hand elements out by value.
+  - A plain assignment still **moves** (Rust core).
+- **Conditional extensions** (`extension T where …`) become separate `impl` blocks that carry the predicates.
+- **Escaping closures:** a returned function type becomes `impl FnMut(..)`, and the returned closure becomes `move`. A closure that mutates its captures must be stored in a `var`. Swift's shared capture boxes do not exist, which is deliberate.
+- **Numeric conversions trap** (`ts_convert`, `#[track_caller]`) and never use `as`. `as` is reserved for the explicit `x as T`.
+- **Labeled tuples:** `t.label` resolves to `t.N` for locals initialised from a labeled tuple literal.
+
+## Response to docs/REVIEW.md
+
+The review's verdict is that this is a Rust dialect with Swift-flavoured syntax, not Swift. That **matches the premise**: the goal was always a "Rust core with Swift syntax". So we keep the positioning and drop any implied promise of Swift source compatibility.
+
+**Fixed:**
+- Fresh checkouts could not find the runtime (build.rs now builds it). A fresh clone passes all tests.
+- Numeric conversions silently wrapped or saturated. They now trap.
+- An escaping closure needed `Box` and could not capture locals.
+- Generic code could not use element-by-value algorithms.
+
+**Accepted as open problems, in priority order:**
+1. **Untyped integer literals fall back to `i32`** (rustc). Plan: suffix every literal whose type the lowering cannot see as `i64`, *unless* a numeric annotation, parameter or field type is in reach. This needs a local type environment.
+2. **Name-based member resolution** (a field `count` shadowing `Array.count`, throws-by-name). Plan: route ambiguous cases through runtime traits that rustc resolves by type, and report a hard error instead of guessing.
+3. **Diagnostics speak Rust.** Plan: a wrapping emitter installed via `psess_created` / `set_emitter` that rewrites type names (`std::vec::Vec<i64>` → `[Int]`) and drops suggestions that are not tswift.
+4. **String semantics** (grapheme `count`, canonical `==`). This lives in the runtime only and is a contained change.
+5. **Distribution** (pinned nightly + rustc-dev). Plan: a Kani-style `setup` installer. A proc-macro front end is the documented fallback if we ever need stable Rust.
+6. **Proc-macro derives** (serde) need token streams on items. Plan: attach `tokens` built by pretty-printing the lowered item.
