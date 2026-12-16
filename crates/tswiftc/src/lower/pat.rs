@@ -197,6 +197,16 @@ impl<'a> Lcx<'a> {
             return self.rb.pat_wild(sp);
         };
         let sub = |this: &mut Self, a: &PatternArg, t: Option<&Type>| this.pat_refutable(&a.pattern, binding, t);
+        // an `indirect` payload is a `Box<T>`: a sub-pattern that looks inside it (anything but a
+        // plain name, which `Unref` rebinds, or `_`) matches through a deref pattern (#139)
+        let boxed = |this: &mut Self, a: &PatternArg, t: Option<&Type>| {
+            let inner = this.pat_refutable(&a.pattern, binding, t);
+            if matches!(inner.kind, r::PatKind::Wild | r::PatKind::Ident(..)) {
+                return inner;
+            }
+            let sp = inner.span;
+            this.rb.pat(r::PatKind::Deref(inner), sp)
+        };
         match target {
             CaseTarget::Builtin(path_segs, has_payload) => {
                 let path = self.rb.global_path(path_segs, self.sp(case.span));
@@ -252,12 +262,16 @@ impl<'a> Lcx<'a> {
                                 .enumerate()
                                 .map(|(i, (l, a))| {
                                     let id = self.rb.ident(l.as_deref().unwrap_or("_"), self.sp(a.pattern.span));
-                                    (id, sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect || is_plain_binding(&a.pattern, binding))))
+                                    (id, if info.indirect && !is_plain_binding(&a.pattern, binding) { boxed(self, a, info.payload_types.get(i).and_then(Option::as_ref)) } else { sub(self, a, info.payload_types.get(i).and_then(Option::as_ref)) })
                                 })
                                 .collect();
                             self.rb.pat_struct(path, fields, sp)
                         } else {
-                            let ps: ThinVec<_> = args.iter().enumerate().map(|(i, a)| *sub(self, a, info.payload_types.get(i).and_then(Option::as_ref).filter(|_| !info.indirect || is_plain_binding(&a.pattern, binding)))).collect();
+                            let ps: ThinVec<_> = args.iter().enumerate().map(|(i, a)| {
+                                let t = info.payload_types.get(i).and_then(Option::as_ref);
+                                if info.indirect && !is_plain_binding(&a.pattern, binding) { *boxed(self, a, t) } else { *sub(self, a, t) }
+                            })
+                            .collect();
                             self.rb.pat_tuple_struct(path, ps, sp)
                         }
                     }
