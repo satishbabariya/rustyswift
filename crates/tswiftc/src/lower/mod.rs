@@ -163,6 +163,9 @@ pub struct Lcx<'a> {
     /// are constrained to), and the types rooted in
     /// them (`T`, `C.Item`) that are printed or interpolated in its body; each gets an
     /// implied `: ::tswift_rt::SwiftDescription` bound (#216)
+    /// per call being lowered: arguments hoisted out of it because an `inout` argument of the
+    /// same call borrows a variable they read (#213)
+    pub arg_preludes: Vec<Vec<(String, Box<r::Expr>)>>,
     pub describe_needs: Vec<(HashMap<String, Vec<String>>, Vec<Type>)>,
     /// swift label waiting for the next loop/switch (from `label: for …`)
     pub pending_label: Option<String>,
@@ -250,6 +253,7 @@ impl<'a> Lcx<'a> {
             self_types: vec![],
             generic_names: vec![],
             describe_needs: vec![],
+            arg_preludes: vec![],
             pending_label: None,
             unboxed_fn: false,
             observing: None,
