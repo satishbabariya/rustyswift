@@ -532,6 +532,8 @@ pub trait SwiftStringMut {
     /// Swift `replaceSubrange(_:with:)`: replaces the characters in a range of
     /// `String.Index`es (any range kind) with a string or `Character`.
     fn replaceSubrange___with<R: crate::subscript::SliceRange, P: StrPiece>(&mut self, r: R, with: P);
+    /// Swift `removeSubrange(_:)`: removes the characters in a range of `String.Index`es.
+    fn removeSubrange<R: crate::subscript::SliceRange>(&mut self, r: R);
     /// Swift `replace(_:with:)`: replaces every match in place.
     fn replace___with<P: StrPiece, Q: StrPiece>(&mut self, of: P, with: Q);
 }
@@ -611,6 +613,10 @@ impl SwiftStringMut for String {
         let lo = skip_clusters(self, b.start);
         let hi = lo + skip_clusters(&self[lo..], b.end - b.start);
         with.with_str(|w| self.replace_range(lo..hi, w))
+    }
+    #[track_caller]
+    fn removeSubrange<R: crate::subscript::SliceRange>(&mut self, r: R) {
+        self.replaceSubrange___with(r, "")
     }
     fn replace___with<P: StrPiece, Q: StrPiece>(&mut self, of: P, with: Q) {
         *self = replace_matches(self, of, with, usize::MAX);
