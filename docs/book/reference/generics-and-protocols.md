@@ -133,8 +133,12 @@ print(Dog(name: "rex").intro(), Cow(name: "bess").intro())
 pet rex animal bess
 ```
 
-This version also replaces the parent's for that type when it is used as the parent
-(`T: Animal`, `any Animal`), where Swift would pick the parent's extension.
+As in Swift, the choice is static: it follows the type the code sees, not the value. A `Dog`
+used as a `T: Animal` or an `any Animal` gets `Animal`'s `intro`. A member that is a
+*requirement* of the parent (declared in `protocol Animal { … }`) is different: the most
+specific default becomes the type's implementation, and every call uses it. When tswift
+cannot tell the static type of a receiver, it reports `ambiguous use of 'intro'`; adding a
+type annotation fixes that.
 
 ### Static requirements and `Self`
 

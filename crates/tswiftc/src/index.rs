@@ -621,6 +621,13 @@ impl Index {
             })
     }
 
+    /// Is the parent member a shadowing extension member of `proto` replaces a requirement?
+    /// Then the shadowing member is a witness, dispatched dynamically (#121); otherwise both are
+    /// extension members, dispatched statically (#198).
+    pub fn shadows_requirement(&self, proto: &str, key: &str) -> bool {
+        self.shadowed_by_ext(proto, key).is_some_and(|a| self.protocols.get(&a).is_some_and(|p| p.is_witness(key)))
+    }
+
     /// Methods named `base` declared on `name` or on a protocol it conforms to.
     pub fn methods_on(&self, name: &str, base: &str) -> Vec<&FuncInfo> {
         let owners = self.owners_for(name);

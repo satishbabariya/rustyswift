@@ -182,13 +182,13 @@ Swift. Reading one (`Array(seq)`, `first(where:)`, `for … in`) consumes it, an
 time traps. To read the elements more than once, copy them into an Array first. **Why:** the
 closures may capture mutable state, so the sequence cannot be copied.
 
-### Protocol extension members of a refined protocol win
+### Shadowing protocol extension members need a known receiver type
 
-A member declared in an extension of `Pet: Animal` that `Animal` also has (not as a requirement of
-`Pet`) is used for every `Pet` type, also when the value is used as `T: Animal` or `any Animal`.
-Swift dispatches such members statically and would use `Animal`'s version there. **Why:** Rust
-cannot have two applicable trait methods of one name, so the refined member overrides the parent's
-default in the type's `impl Animal`.
+When an extension of `Pet: Animal` and an extension of `Animal` both declare a member such as
+`intro()`, the call is resolved statically from the receiver's type, as in Swift. When tswift cannot
+tell that type (a destructured `zip` element, the parameter of an `Optional.map` closure), it reports
+`ambiguous use of 'intro'` instead of guessing; annotate the value's type. **Why:** the two members
+are distinct Rust methods, and the choice must be made while lowering.
 
 ### Conditional conformances and defaults
 

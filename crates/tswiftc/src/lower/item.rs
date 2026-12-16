@@ -200,7 +200,7 @@ impl<'a> Lcx<'a> {
         let name = mangle(&f.name.name, &param_labels(&f.params));
         let name = if kind == FnKind::Free { name } else { super::expr::rename_method(&name).to_string() };
         let name_id = self.rb.ident(&name, self.sp(f.name.span));
-        self.generic_names.push(f.generics.params.iter().map(|p| p.name.name.clone()).collect());
+        self.push_generics(&f.generics);
         let generics = self.generics(&f.generics, vec![]);
         let mut params = ThinVec::new();
         if kind != FnKind::Free && !it.mods.is_static {
@@ -376,7 +376,7 @@ impl<'a> Lcx<'a> {
         };
         let public = it.vis == Visibility::Public;
         self.self_types.push(name.name.clone());
-        self.generic_names.push(generics.params.iter().map(|p| p.name.name.clone()).collect());
+        self.push_generics(&generics);
 
         // all members and conformances (decl + extensions)
         let mut all_members: Vec<&Item> = members.iter().collect();
@@ -1298,7 +1298,7 @@ impl<'a> Lcx<'a> {
             Some((oname, g, oty)) if type_head_name(&lhs).as_deref() == Some(oname) => (g.clone(), (*oty).clone()),
             Some((_, g, _)) => (g.clone(), self.ty(&lhs, TyPos::Other)),
             None => {
-                self.generic_names.push(f.generics.params.iter().map(|p| p.name.name.clone()).collect());
+                self.push_generics(&f.generics);
                 let g = self.generics(&f.generics, vec![]);
                 let t = self.ty(&lhs, TyPos::Other);
                 self.generic_names.pop();
@@ -1424,7 +1424,7 @@ impl<'a> Lcx<'a> {
             }
         };
         let name = mangle("init", &param_labels(&init.params));
-        self.generic_names.push(init.generics.params.iter().map(|p| p.name.name.clone()).collect());
+        self.push_generics(&init.generics);
         let generics = self.generics(&init.generics, vec![]);
         let mut params = ThinVec::new();
         let deref_names = self.lower_params(&init.params, &mut params);
@@ -1647,6 +1647,8 @@ impl<'a> Lcx<'a> {
         // default implementations from protocol extensions, keyed by member key
         let mut defaults: HashMap<String, &Item> = HashMap::new();
         let mut extra: Vec<(&Item, &Vec<_>)> = vec![];
+        // members shadowing a parent protocol's member of the same name (#121, #198)
+        let mut shadowing: Vec<&Item> = vec![];
         for x in &exts {
             if let ItemKind::Extension(x) = &x.kind {
                 if !x.inherits.is_empty() {
@@ -1660,8 +1662,10 @@ impl<'a> Lcx<'a> {
                             }
                             defaults.insert(k, m);
                         }
-                        // delivered through the parent protocol's impls instead (#121)
-                        Some(k) if x.where_clause.is_empty() && self.ix.shadowed_by_ext(&p.name.name, &k).is_some() => {}
+                        // a more specific default for a parent's requirement: goes into the parent's
+                        // impls (#121)
+                        Some(k) if x.where_clause.is_empty() && self.ix.shadows_requirement(&p.name.name, &k) => {}
+                        Some(k) if x.where_clause.is_empty() && self.ix.shadowed_by_ext(&p.name.name, &k).is_some() => shadowing.push(m),
                         _ => extra.push((m, &x.where_clause)),
                     }
                 }
@@ -1741,15 +1745,21 @@ impl<'a> Lcx<'a> {
                 _ => self.err(m.span, "this declaration is not allowed in a protocol"),
             }
         }
-        // extension methods a refining protocol's extension replaces in some impls (#121) are
-        // forwarded by `Rc<C>` too
-        let shadowed: HashSet<String> = self
-            .shadow_exts
-            .get(&p.name.name)
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, m)| if let ItemKind::Func(f) = &m.kind { Some(mangle(&f.name.name, &param_labels(&f.params))) } else { None })
-            .collect();
+        // a member shadowing the parent protocol's gets its own name (`ts_ext__Pet__intro`), so
+        // both can be called; a call picks one by the receiver's static type (#198)
+        for m in shadowing {
+            let mut m = m.clone();
+            match &mut m.kind {
+                ItemKind::Func(f) => f.name.name = ext_member_name(&p.name.name, &f.name.name),
+                ItemKind::Var(v) => {
+                    if let PatternKind::Ident(id) = &mut v.pattern.kind {
+                        id.name = ext_member_name(&p.name.name, &id.name);
+                    }
+                }
+                _ => {}
+            }
+            self.member_into(&m, &mut items, FnKind::TraitItem, false);
+        }
         for (m, wc) in extra {
             // `extension Container where Item: Comparable { func smallest() … }`: a default
             // method whose own where-clause carries the extension's predicates
@@ -1764,17 +1774,6 @@ impl<'a> Lcx<'a> {
                     if let r::AssocItemKind::Fn(f) = &mut a.kind {
                         f.generics.where_clause.predicates.extend(preds.iter().cloned());
                         f.generics.where_clause.has_where_token = true;
-                    }
-                }
-            } else if let ItemKind::Func(f) = &m.kind
-                && shadowed.contains(&mangle(&f.name.name, &param_labels(&f.params)))
-            {
-                for a in &lowered {
-                    if let r::AssocItemKind::Fn(func) = &a.kind {
-                        if m.mods.is_static || !f.generics.params.is_empty() {
-                            forwardable = false;
-                        }
-                        forward.push(func.clone());
                     }
                 }
             }
@@ -1899,7 +1898,7 @@ impl<'a> Lcx<'a> {
             .map(|n| GenericParam { name: Ident { name: n.to_string(), span: x.ty.span }, bounds: vec![] })
             .collect();
         let gens = Generics { params: gen_params, where_clause: x.where_clause.clone(), span: x.ty.span };
-        self.generic_names.push(implicit.iter().map(|s| s.to_string()).collect());
+        self.push_generic_names(implicit.iter().map(|s| s.to_string()).collect());
         let self_ty = match (&x_ty.kind, implicit.is_empty()) {
             (TypeKind::Path(segs), false) => {
                 let mut segs = segs.clone();
@@ -2070,10 +2069,16 @@ enum Nominal<'x> {
 }
 
 /// Key used to match a member against protocol requirements: mangled func name or property name.
+/// The Rust name of protocol `proto`'s extension member `name` that shadows a parent
+/// protocol's member of the same name (#198). The diagnostics show it as `name`.
+pub fn ext_member_name(proto: &str, name: &str) -> String {
+    format!("ts_ext__{proto}__{name}")
+}
+
 impl<'a> Lcx<'a> {
-    /// The members of a refined protocol's extension that replace protocol `proto`'s member of
-    /// the same name in `ty`'s impl of `proto` (#121): Swift picks the most specific extension.
-    /// A member `ty` declares itself wins over both.
+    /// The defaults from a refined protocol's extension that implement protocol `proto`'s
+    /// requirement of the same name in `ty`'s impl of `proto` (#121): Swift picks the most
+    /// specific default as the witness. A member `ty` declares itself wins over both.
     pub(super) fn shadowing_members(&self, proto: &str, ty: &str, own: &[&Item]) -> Vec<Item> {
         let Some(cands) = self.shadow_exts.get(proto) else { return vec![] };
         let owners = self.ix.owners_for(ty);
@@ -2081,7 +2086,7 @@ impl<'a> Lcx<'a> {
         let mut out: Vec<(String, Item)> = vec![];
         for (p, m) in cands {
             let Some(k) = member_key(m) else { continue };
-            if !owners.contains(p) || own_keys.contains(&k) {
+            if !owners.contains(p) || own_keys.contains(&k) || !self.ix.shadows_requirement(p, &k) {
                 continue;
             }
             match out.iter().position(|(_, o)| member_key(o).as_deref() == Some(&k)) {

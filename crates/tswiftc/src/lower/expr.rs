@@ -1954,6 +1954,17 @@ impl<'a> Lcx<'a> {
                         _ => rename_method(&mname).to_string(),
                     },
                 };
+                // a protocol-extension member another protocol's extension shadows: chosen by the
+                // receiver's static type (#198)
+                let key = info.as_ref().map_or_else(|| crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>()), |f| f.mangled.clone());
+                let mname = match self.ext_dispatch(Some(base), &key, &name.name) {
+                    super::dispatch::ExtPick::Root => mname,
+                    super::dispatch::ExtPick::Named(n) => n,
+                    super::dispatch::ExtPick::Ambiguous => {
+                        self.err_with_note(name.span, format!("ambiguous use of '{}'", name.name), "add a type annotation to the receiver");
+                        mname
+                    }
+                };
                 // `a.swapAt(0, a.count - 1)`: the arguments are evaluated before the
                 // receiver's mutable borrow starts, as in Swift
                 let roots = place_roots(base);
@@ -2242,7 +2253,8 @@ impl<'a> Lcx<'a> {
         let class_elem = match callee {
             Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                 // and labeled tuples: `rows.map { $0.name }`
-                TypeKind::Array(e) if self.class_of_type(&e).is_some() || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty()) => Some(*e),
+                // and existentials: `animals.map { $0.intro() }` (#198)
+                TypeKind::Array(e) if self.class_of_type(&e).is_some() || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty()) || matches!(self.norm_ty(&e).kind, TypeKind::Any(_)) => Some(*e),
                 _ => None,
             },
             _ => None,

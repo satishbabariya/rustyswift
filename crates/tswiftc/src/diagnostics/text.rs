@@ -810,6 +810,13 @@ pub fn demangle(id: &str) -> String {
     {
         return format!("self.{f}");
     }
+    // `ts_ext__Pet__intro`: a protocol extension's shadowing member (#198) is `intro`
+    if let Some(rest) = id.strip_prefix("ts_ext__")
+        && let Some((_, member)) = rest.split_once("__")
+        && !member.is_empty()
+    {
+        return demangle(member);
+    }
     if let Some(rest) = id.strip_prefix("ts_")
         && !rest.is_empty()
     {
@@ -941,6 +948,8 @@ mod tests {
         code("ts_count", "count");
         code("xs.ts_count()", "xs.count()");
         code("ts_removeFirst_1", "removeFirst");
+        code("ts_ext__Pet__intro", "intro");
+        code("ts_ext__Pet__greet__to", "greet(to:)");
         code("tswift_rt::ts_convert", "convert");
         code("insert___at", "insert(_:at:)");
         code("move__from_to", "move(from:to:)");
