@@ -87,7 +87,7 @@ More rewrites:
   own name are emitted in shorthand, and the compiler's rebindings of pattern bindings
   (`Unref` rebinds in arm, `if` and `guard` bodies, the copies in `where` guards) carry
   `#[allow(unused_mut)]`, and `#[allow(unused_variables)]` only where the binding is read outside
-  the body (see `docs/design/decisions/202-unused-pattern-bindings.md`);
+  the body (#202, below);
 - the warnings rustc still gives about the user's own code are worded as Swift words them:
   ``unused variable: `x` `` becomes "immutable value 'x' was never used; consider replacing with
   '_' or removing it" ("variable 'x'" when it is declared with `var`, #228), and ``variable `x` is assigned to, but never used`` becomes "variable 'x' was
@@ -95,6 +95,32 @@ More rewrites:
 - `tests/conformance/run.sh` fails a program that compiles with a warning unless it contains
   `// expect-warning`.
 
+
+**Unused pattern bindings (#202).** A pattern binding that nothing reads (`if let x`,
+`guard let q`, `case .one(let z)`, `case let .pow(a, n) where n == 0` with `a` unused,
+`for case .one(let w) in xs`) gets Swift's unused-value warning at the binding's name. A binding
+read only outside the body (by the case's `where` guard, or by a later condition of the same
+`if`/`guard`) counts as used, as in Swift. Each binding is rebound in the body
+(`let x = Unref::new(x).ts_unref();`) with the binding's own span, so rustc's `unused_variables`
+fires on the rebinding when the body does not read it. `Lcx::rebind_in` gives `rebind_stmts` the
+other parts of the construct (the `where` clauses of the `switch` case, of a `for case` or a
+`catch`; the other conditions of an `if` or `guard`); the lint is allowed only when the name occurs
+there as an identifier (`dump_mentions` over the `Debug` dump). `unused_mut` stays allowed. The
+copies made for a `where` guard (`guard_expr`) keep both allows, so the arm's rebinding reports the
+binding once.
+
+**"immutable value" or "variable" (#228).** rustc's lint does not say whether the binding was a
+`let` or a `var`, so the diagnostics layer reads the source just before the binding's span: after
+the word `var` (`var b = 2`, `if var y`, `case .some(var z)`) the warning says "variable 'b'",
+otherwise "immutable value 'x'".
+
+**Deviations.**
+- The read-elsewhere check (#202) is syntactic: a shorthand `if let x` in another condition, or a
+  name shadowed inside a later condition's closure, counts as a read, so no warning is given.
+- A binding inside a `var` tuple pattern (`var (p, q) = t`) is called an "immutable value". For a
+  `let` declaration with an initializer Swift says "initialization of immutable value 'x' was never
+  used; consider replacing with assignment to '_' or removing it"; tswift uses the shorter
+  pattern-binding wording for all bindings.
 
 ## Crates
 
@@ -536,6 +562,39 @@ printable:
 An `any P` field, a class reference or an unknown foreign type means no impl, and the `Debug`
 fallback stays. `Error` enums get the impl too, so `print(error)` shows the case as Swift does.
 
+**Errors held as `any Error` (#193).** An error type without its own `description` gets
+`impl Display` = `::tswift_rt::SwiftDescription::description(self)` (it used Rust `Debug` before),
+so `print(error)` shows `Oops(code: 1, msg: "x")` like Swift. Types that cannot have a
+`SwiftDescription` impl keep the `Debug` text; `CustomStringConvertible` errors use their
+`description`.
+
+**Printing a generic value (#216, #233).** Swift prints any value; a Rust generic `T` only has the
+methods its bounds give it. So a generic function that prints or interpolates a value whose type is
+rooted in one of its own parameters (`T`, `[T]`, `T?`, or the associated type `C.Item` of a
+requirement called on `c: C`, as in `c.item(at: i)` or `c.first`) gets the implied bound
+`where T: ::tswift_rt::SwiftDescription`, which every printable std and user type implements. Each
+printed expression is typed while the function is lowered.
+- A pre-pass over the free generic functions finds the parameters printed directly, then follows
+  calls that pass such a parameter on by name (`func twice<T>(_ x: T) { show(x) }`) to a fixpoint,
+  so callers get the bound too.
+- In the inherent impl of a generic struct or enum (#233), `Lcx::inherent_type_params` holds the
+  type's parameters without a `CustomStringConvertible` constraint, and `func` adds them to the
+  method's `own` set, so the bound goes on the method, not the impl (`Box<SomeClosure>` keeps its
+  other methods). The syntactic pre-pass `describe::describe_methods` finds the methods that print a
+  stored property or parameter rooted in `T`, and iterates over their callers (`show()`,
+  `self.show()`) to a fixpoint.
+- A parameter already constrained to `CustomStringConvertible` is left alone and uses `Display`.
+
+**Deviations (printing generic values).**
+- Implementations of protocol requirements cannot add bounds (a Rust trait impl method cannot be
+  stricter than the trait), and `description` is excluded because the generated
+  `Display`/`SwiftDescription` impls call it. Both still need `T: CustomStringConvertible`; the
+  diagnostic says so.
+- A method that calls only a printer the syntactic pre-pass did not find does not inherit the
+  bound. Propagation through free functions covers parameters passed on by name.
+- A type with no `SwiftDescription` impl (a struct with a function-typed field) cannot be passed to
+  a generic function that prints its parameter.
+
 **Caveat.** A user protocol with a `description`, `debugDescription`, `ts_reflect` or
 `ts_type_name` requirement makes `x.description` ambiguous on a type that implements both traits,
 unless the method is inherent. This is the same rule as for every runtime trait method name.
@@ -566,6 +625,21 @@ required emission is listed here and in a comment on the issue.
 | `s + t`, `s += t` (String, `t` not a literal) | as above, or `a + &t` / `a += &t` | works |
 | `String(chars)` | `(&&&::tswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
 | `print(p)` for user types | the generated impl above (`lower/describe.rs`) | works |
+
+**Later additions.**
+- `SwiftArray::removeSubrange` (`Vec::drain`) and `replaceSubrange___with` (`Vec::splice`) take any
+  `Range`/`ClosedRange`/one-sided range of indices; a range outside the array traps with
+  `Fatal error: Array index is out of range` (#195). `String.removeSubrange(_:)` is a
+  `SwiftStringMut` method on any range of character offsets, implemented as
+  `replaceSubrange(r, with: "")`, and traps as that does (#210).
+- `abs` on a borrowed value (#208): `SwiftAbs` has an associated `Output`, and
+  `abs<T: SwiftAbs>(x: T) -> T::Output`. A blanket `impl SwiftAbs for &T` (`T: Copy`) returns the
+  referent's `Output`, so `abs($0)` on the `borrowing Int` parameters of a `sort(by:)` comparator
+  is an `Int`. Value impls keep `Output = Self`, so `abs(-7)` is still an `Int`.
+- `nonzeroBitCount`, `leadingZeroBitCount`, `trailingZeroBitCount` (#214) are `SwiftInteger`
+  methods on every integer type (`count_ones`, `leading_zeros`, `trailing_zeros`), returning `Int`;
+  an unknown property of a builtin type already lowers as a method call. For zero,
+  `trailingZeroBitCount` is the bit width, as in Swift.
 
 ## Values, copies and places
 
@@ -688,6 +762,15 @@ some autoref method calls (not calls through `DerefMut` such as `Vec` → `[T]`,
   the deferred code sees the variable, as in Swift (which returns a copy). The check is a
   syntactic over-approximation; an extra copy is never observable.
 
+- **An `inout` argument and a read of the same variable in one call (#213).** Swift evaluates
+  every argument before any `inout` access begins, so `reverse(&a, 1, a.count - 1)` is legal; Rust
+  takes `&mut a` first and keeps it while the later arguments run. When a call has an `inout`
+  argument rooted at `a`, every other argument that reads `a` (and is not a closure) is hoisted:
+  `match (a.count - 1,) { (__arg0_2,) => reverse(&mut a, 1, __arg0_2) }`. The `match` keeps
+  temporaries alive for the whole call; nested calls hoist into their own `match`. The hoisted
+  arguments run before earlier non-hoisted ones, but they only read the variable, so nothing
+  visible changes.
+
 ## Closures and captures
 
 **Two representations.** A function type in parameter or return position is an
@@ -804,6 +887,40 @@ crate type with a `callAsFunction` member (its own or a protocol's), lowers as t
 `impl FnMut`, like the type it names. The `type_alias_bounds` lint is allowed, because aliases carry
 the implicit `Clone` bounds.
 
+**Closure parameter types from the receiver (#197, #209).** The parameter-type hint for closures
+passed to element-wise standard-library methods (`map`, `filter`, `sorted`, `reduce`, …) covers
+every known element type, so `["q"].map { $0 + $0 }` knows `$0: String` and `+` concatenates. A
+`String` receiver hints `Character` (`w.map { $0.isLetter ? $0 : " " }`); the emitted parameters
+stay `_`. Closures over an Array of existentials (`animals.map { $0.intro() }`) know their
+parameter's type too (#198).
+
+**Closures inside tuples (#207).** `norm_ty` normalizes tuple elements, so a function-type alias
+inside a tuple (`[(String, Rule)]`) is a closure. A struct with such a field derives only `Clone`,
+like one with a closure field. Calling a tuple element that holds a closure (`r.1(x)`, or
+`r.apply(x)` on a `(name: String, apply: Rule)`) is `(r.1)(x)`, since Rust would read `r.1(x)` as a
+method call.
+
+**Initializers storing a closure parameter (#215).** A function-typed parameter of a method is an
+`impl FnMut` listed in `FnCtx::fn_params`, so storing it (`self.f = f`, `handlers.append(f)`) wraps
+it with `ts_shared_fn<N>` into the stored `Rc<dyn Fn>`. Struct, enum and class initializers now fill
+that list too.
+
+**Closure fields over a struct's parameter (#234).** In the memberwise initializer, a
+function-typed field that mentions the struct's parameters (`f: (K) -> Int`) is lowered against the
+field type with the parameters substituted by the explicit arguments (`S<String>(f:)`) or `_`. The
+closure is wrapped as a stored closure, and rustc infers `K` from an annotated closure
+(`S(f: { (x: Int) in … })`).
+
+**Returning different closures (#218).** A function whose result is a function type returns
+`impl FnMut(A) -> R`, one opaque type, but Swift lets each `return` hand back a different closure.
+When the body has more than one `return`, each returned value is
+`Box::new(v) as Box<dyn FnMut(A) -> R + '_>`: one type that still implements `FnMut`, so the
+signature and callers are unchanged. A body with one `return` or one expression allocates nothing.
+As for a shared closure parameter (#163), the function's own type parameters get a `'static` bound,
+since a boxed closure owns its captures; the `'_` lets a method's closure keep the receiver's
+lifetime. `return` sites are counted syntactically: closures and nested functions are not counted;
+`if`, `switch`, `guard`, loops and `do`/`catch` are.
+
 **Deviations.**
 - Captured variables are not shared between the closure and its context; a closure that mutates
   its captures borrows them mutably while it is alive.
@@ -868,6 +985,16 @@ against an expected `Result<T, E>` lower their payload against `T` or `E`, so wi
 a concrete error is boxed. The runtime implements `SwiftDescription` for `dyn Error` using
 `Display`, so a `Result<T, any Error>` prints.
 
+**`try` over a throwing initializer's member chain (#192).** A call of a type whose initializer
+with the call's labels throws is a known throwing call. `try`/`try!`/`try?` over an expression that
+contains one marks that call (`?`, `.unwrap()`, or a labeled block yielding `nil`), not the whole
+expression, so `try! Name(parsing: s).text` unwraps the initializer's result, then reads `.text`.
+
+**Protocols that refine `Error` (#227).** A struct or enum conforms to `Error` when any protocol it
+conforms to has `Error` among its transitive conformances (`owners_for`), as with
+`struct NotFound: HTTPError`, `protocol HTTPError: AppError`, `protocol AppError: Error`. It then
+gets the `Debug`/`Display`/`std::error::Error` impls, as with a direct `: Error`.
+
 **Deviations.**
 - A boxed error prints its description, `failure(timeout)`; Swift prints the dynamic type,
   `failure(main.NetError.timeout)`.
@@ -895,9 +1022,27 @@ impl and shadows the extension's on the concrete type (`Pirate().farewell()`), w
 `g.farewell()` on `any Greeter` or a `G: Greeter` runs the extension's body. A requirement with a
 default in the extension is dynamic, as before.
 
+**Shadowing extension members (#198).** With `protocol Pet: Animal`, both `extension Animal` and
+`extension Pet` may declare `func intro()`. Decided per member key:
+- *The parent member is a requirement* (declared in `protocol Animal { … }`): the refined
+  extension's member is a more specific default, which Swift uses as the witness. It goes into
+  `impl Animal for T` for each `T: Pet`, as below.
+- *Both are extension-only members:* dispatch is static. `Animal`'s `intro` stays a default method
+  of `trait Animal`; `Pet`'s is declared in `trait Pet` as `ts_ext__Pet__intro`
+  (`item::ext_member_name`) and never injected into impls. At a call `recv.intro(…)` (implicit
+  `self` too), `lower/dispatch.rs` takes the receiver's static type and the protocols it is known to
+  conform to, transitively: a concrete type's conformances, a generic parameter's bounds (tracked
+  by `Lcx::push_generics`), `any P` / `some P`, or `Self`/`self` inside a type or protocol
+  extension. Among the protocols that declare a shadowing member it calls the most refined one's
+  renamed member; if none applies, the root's. A type that declares `intro` itself keeps its own.
+  If the receiver's type cannot be told, or two applicable protocols do not refine each other, the
+  call is an error, `ambiguous use of 'intro'`, with a note to add a type annotation (a
+  non-protocol type with a method of that name leaves the call to rustc). Diagnostics show
+  `ts_ext__P__name` as `name` (`diagnostics::text::demangle`).
+
 **Refined protocols.** A member declared in an unconditional extension of `Pet: Animal`, not a
-requirement of `Pet`, that `Animal` also has, is not emitted in `trait Pet` (Rust would report both
-as applicable). It is emitted in `impl Animal for T` for every type conforming to `Pet`,
+requirement of `Pet`, that is a requirement of `Animal`, is not emitted in `trait Pet` (Rust would
+report both as applicable). It is emitted in `impl Animal for T` for every type conforming to `Pet`,
 overriding `Animal`'s default. With several refining protocols, the most refined one wins; a
 member the type declares itself wins over all. `Rc<C>` forwarders forward such members too.
 
@@ -960,12 +1105,31 @@ impl Clone for Box<dyn P> { fn clone(&self) -> Self { (**self).__ts_clone_P() } 
 ```
 
 These items are parsed from source text (`tokens::parse_items`), since they hold nothing from the
-program but the protocol's name. Which protocols qualify, and how classes and other modules take
-part, is in `docs/design/decisions/201-any-p-copies.md` (to be folded here).
+program but the protocol's name. The method carries `where Self: 'static` (not a `'static` bound on
+the blanket impl), so generic conformers (`struct W<T>: P`, whose impl has no `'static` bounds)
+implement it.
+
+Since #201, `Box<dyn P>` is `Clone` for every protocol `P` that `any P` can be formed from, whatever
+its conformers: Swift requires every conformer to be `Copyable`, so tswift requires it to be
+`Clone`, which every struct, enum and class reference is. This replaced #123's whole-module
+condition.
+- *Which protocols* (`Lcx::compute_clone_protocols`, a fixed point over the module and the
+  interfaces it imports): not class-constrained (that existential is an `Rc`, already `Clone`); no
+  `Self`, static, generic or associated-type requirements, in the protocol or its unconditional
+  extensions; no primary associated types or `where` clause; refining only such protocols, or
+  `Error`, `CustomStringConvertible`, `CustomDebugStringConvertible`, `Sendable`. The answer depends
+  only on declarations, so a library and its clients compute the same set.
+- *Classes.* The object type `C` implements `P` and is not `Clone`, so the class lowering adds
+  `impl __TsClone_P for C` (with the class's generics) whose method is `unreachable!()`. An `any P`
+  holds the `Rc<C>`, which the forwarder `impl<T: P + Class> P for Rc<T>` makes a `P` and the blanket
+  impl covers. A public protocol always gets that forwarder, so a client module's classes can
+  conform and be used as `any P`.
+- *Derives.* A struct or enum holding an `any P` of such a protocol (or of a class protocol) derives
+  `Clone`, still no `Debug`.
+- The hidden trait is a Rust item like the others, so the module splitter imports it into the other
+  files of a module, and a library's glob import gives it to clients.
 
 **Deviations.**
-- A refined protocol's extension member is dispatched as described above: a `Dog: Pet` used as
-  `T: Animal` or `any Animal` gets `Pet`'s version; Swift gives `Animal`'s.
 - A conditional default for a protocol requirement is an error (Rust has no specialization). A
   conditional `Equatable`/`Hashable` conformance requires every type parameter to conform, not
   only those the `where` clause names. Same-type requirements (`where Element == String`) are not
@@ -974,7 +1138,10 @@ part, is in `docs/design/decisions/201-any-p-copies.md` (to be folded here).
   Dictionaries or ranges. The String impl is omitted when a member is `mutating`, returns `Self`,
   or has a non-identifier parameter pattern.
 - Every conformer of a protocol used as `any P` must be `Clone`; one holding an `any Error` or
-  a composition cannot conform (#201).
+  a composition `any P & Q` cannot conform (#201). Swift accepts it, since those are copyable there.
+- A shadowing extension member called on a receiver that tswift's type environment does not type
+  (a destructured `zip` element, an `Optional.map` closure's parameter) is an ambiguity error where
+  Swift compiles (#198).
 
 ## Initializers and stored properties
 
@@ -1012,6 +1179,11 @@ mutators, `isSubset(of:)`, …). An array literal against an option set is
 `SwiftOptionSet::ts_from_elems([..])`, and the arguments of the algebra methods are lowered
 against the receiver's type. An implicit member expression whose expected type is a struct or
 class names a static property (`.read`) or static method call (`.at(5)`) of that type.
+
+**Unannotated statics (#194).** The stored-property inference pass (#124) also annotates stored
+statics on structs, classes, enums and extensions whose type the environment can tell
+(`static let fav = Color(rawValue: 2)` → `Color?`), so they are typed wherever they are read and
+`Color.fav == .green` resolves its implicit member as for locals.
 
 ## Statics and top-level constants
 
@@ -1101,8 +1273,14 @@ of `main` and costs nothing.
   static, which the crate root re-exports. The interface lists each one as `public var x: T`,
   with the type the library inferred (`type_source`). The client registers the interface's public
   globals and `public static var`s as cells whose base is the library's static
-  (`Lcx::cell_base`), reached through the `use ::Lib::*` import. Only the defining crate enables
-  `#![feature(thread_local)]`.
+  (`Lcx::cell_base`), reached through the `use ::Lib::*` import. Rust allows a `#[thread_local]`
+  static to be used from another crate, and only the defining crate enables
+  `#![feature(thread_local)]`. The initializer is not exported; it runs in the library, on first
+  use. Exclusivity and the main-thread rule hold across crates (one `tswift_rt`, one main thread).
+  Rejected: accessor functions (`pub fn __tsx_name() -> &'static Global<T>` cannot return a
+  reference to a thread-local, and a closure-taking accessor would change every lowering path),
+  and exporting a library's pure `let`s as `__g_x()` functions (the client would have to make the
+  purity decision from the interface alone).
 - *Selection* is per module: names are found as for #68, and only globals a declaration names
   become cells, so programs without such globals are unchanged. Measured on the `tests/run` and
   conformance programs when this landed: no change in total run time.
@@ -1112,6 +1290,11 @@ each access, which is the same for a pure initializer. Using a
 global before its declaration ran, or from another thread, traps (see above). A top-level
 variable that no declaration uses is a local of `main` and is destroyed when `main` returns;
 Swift never destroys globals.
+In a library, a `public let` built from literals is a cell rather than a constant, so each access
+is checked like a variable's. A library type's `public static var` that a client uses needs a type
+the client can infer from the initializer as the interface writes it (a literal, a type's
+initializer, or an annotation); otherwise clients cannot use it. It is not an error at import,
+which would also stop clients that never use it.
 
 ## Statements and patterns
 
@@ -1154,6 +1337,12 @@ followed by a copy of the next case's body (which may not bind names, as in Swif
   `#![feature(deref_patterns)]` (tswiftc drives a nightly rustc) and allows `incomplete_features`.
 - Inside a generic enum's own methods, a payload binding whose declared type mentions the enum's
   generic parameters is typed (`CaseInfo::declared_payload_types`).
+
+- **`if let p = …, let a = p.address` (#212).** An optional binding whose initializer is a part (a
+  member or subscript place) of a name bound earlier in the same condition chain is copied
+  (`p.address.clone()`), as an `if let` binding is in Swift. Moving it out left `p` partly moved,
+  and the body's rebinding of `p` failed. A part of a binding from outside the chain is moved or
+  borrowed as before.
 
 ## Enums, operators and subscripts
 
@@ -1202,6 +1391,42 @@ arguments into `Vec::from([…])`.
 
 **Accepted and ignored:** `@Sendable` on a parameter type, and `private(set)` /
 `fileprivate(set)` (Rust has no per-accessor visibility).
+
+**`borrowing` operands of operator functions (#211).** An operator's body is a static `ts_op_*`
+function with the Swift parameter modes, so a `borrowing` operand is `&V`. The `std::ops` forwarder
+lends it (`V::ts_op_add(&self, &__rhs)`); for `==` and `<` the trait already holds `&V`, which is
+passed instead of a clone. Call sites already copy a named operand (`a + a` →
+`a.clone() + a.clone()`), so operands are never consumed, as in Swift.
+
+**Subscript requirements (#206).** A concrete subscript lowers to inherent accessors plus
+`impl ::tswift_rt::SubscriptGet<I>` (and `SubscriptSet<I, R>`), and `x[i]` calls those traits. A
+protocol requirement `subscript(i: I) -> R { get }` is therefore a supertrait,
+`trait P: SubscriptGet<I, Value = R>`; `{ get set }` (`SubscriptDecl::settable_requirement`) adds
+`SubscriptSet<I, R>`. An associated type in `R` is `Self::Element`. `c[i]` with `C: P` resolves
+through the bound and every conformer's own impl satisfies it, with no forwarding methods.
+Associated-type inference also matches a conformer's subscript; `Box<dyn P>` gets forwarding
+`SubscriptGet`/`SubscriptSet` impls, so `items[0][i]` works on existentials.
+
+**Generic, class and multi-index subscripts (#235).**
+- `Lcx::user_subscript` resolves `m[r, c]` on a generic parameter, `some P` or `any P` through the
+  protocol's requirement (`dispatch::static_protocols`, transitively); the indices form the tuple
+  index type of `SubscriptGet<(I, J)>`.
+- `Index::subscript_on` matches index labels, so `s[key: k]` and `s[i]` coexist; it falls back to
+  the first subscript with that many indices, keeping the "expected label" diagnostic. The trait
+  impls call the accessor by its mangled name (`ts_subscript_get2__key`).
+- A generic subscript (`subscript<K: Hashable>(_ k: K) -> Int`) gets no trait impls, since blanket
+  impls for two would overlap. Call sites call the accessors (`s.ts_subscript_get0(k)`,
+  `s.ts_subscript_set0(k, v)` for an assignment or compound assignment). An index whose parameter
+  type mentions the subscript's own parameters is lowered without context.
+- In a class, the accessors and computed-property setters take `&self`, because the fields are
+  cells. The runtime traits are implemented for `C`, and `SubscriptSet` also for `&C`; an object
+  receiver is reached as `Deref::deref(&obj)` (`&mut Deref::deref(&obj)` for a set), so
+  `g[1, 2] = 5` and `self[i, i] = v` work.
+
+**Deviations (subscripts).** A protocol cannot require a generic subscript ("a protocol cannot
+require a generic subscript yet"), and a generic subscript cannot witness a requirement. Two
+non-generic subscripts with the same index types but different labels would need distinct trait
+impls and are not supported.
 
 ## Collections and sequences
 
@@ -1301,6 +1526,17 @@ are not printed yet.
 compares element pairs that are places on both sides through borrows:
 `Cmp(&(&a.team, a.n), &(&b.team, b.n))`. Swift compares copies; Rust's tuple `PartialOrd` over
 `&String` gives the same order without moving out of a borrowed closure parameter.
+
+**Character literals by context (#196, #209).** A double-quoted literal passed to a `Character`
+parameter takes the parameter's type (free functions, methods, static and class methods, defaults,
+extensions). A ternary with no expected type whose one branch is a string literal and the other a
+non-literal `Character` (`c ? "." : ch`) lowers the literal as a `Character`, like
+`let c: Character = "."`; two literal branches stay `String`.
+
+**Element-typed arguments (#217).** `contains`, `firstIndex` and `lastIndex` give their first
+argument the receiver's element type, so `ys.contains(nil)` over `[Int?]` types `nil` and
+`xs.contains(1)` over `[UInt8]` types the literal. A closure argument (the `where:` predicate) is not
+given that type; before, `ys.contains { $0 == nil }` wrapped the closure in `Some(...)`.
 
 **Deviations.** An `Int` is accepted where Swift requires a `String.Index`. `wholeNumberValue`
 follows the UCD data of the generator's Python. Text inside a tuple is compared byte-wise.
@@ -1777,6 +2013,35 @@ spelled that way.
   the dependencies' Cargo crates). A step is skipped when its output is newer than its sources,
   its manifest, its dependencies' outputs and `tswiftc`. The CLI has no dependencies, so it reads
   a small TOML subset by hand.
+
+**File-private names shared by several files (#240).** When a top-level declaration is `private`
+or `fileprivate` and another file of the module declares the same top-level name, the declaration
+is renamed `name__fileN` (the file's index) before the files are combined
+(`crates/tswiftc/src/file_private.rs`): constants, global variables, functions, structs, classes,
+enums, protocols and type aliases, with every use in that file. Swift allows such pairs; tswift
+used to report an "invalid redeclaration", or merge two types' members.
+- *Why before indexing.* Each file is its own Rust module, but the index and the lowering see one
+  combined file keyed by name (type tables, hoisted constants `__g_name`, the fields of
+  `__TsGlobals`). A source rename keeps all of them unchanged. Keying every table by (file, name)
+  would touch every lookup; renaming tokens fails because the parser reads identifier text back
+  from the source by span.
+- *What is renamed.* Every identifier with the name in a value or type position: the declaration,
+  expressions, type paths (first segment), pattern bindings, parameter and closure-parameter names,
+  captures, generic parameters, nested declarations, and local bindings (so shadowing keeps its
+  meaning). Not member names (`x.name`, member declarations, `.name`), argument labels, enum cases,
+  or the bodies of a type (and its extensions) that has a member with the name, where a bare `name`
+  is `self.name`.
+- *What the user sees.* The suffix is removed wherever a name reaches the user: the printed type
+  name (`describe.rs`), trap labels (`prop_label`, `global_cell_decl`), the qualified class name,
+  and rustc's diagnostics (`diagnostics::text::demangle`).
+- *Deviation.* An internal declaration and a `private` one with the same name in different files
+  resolve per file. Swift may report an ambiguous use in the private one's file; tswift picks the
+  file's own declaration.
+
+**Command help (#236).** `tswift run|build|test|setup` accept `-h`/`--help` (that command's usage,
+exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for before `--` and, for
+`run`, before the program, since later arguments belong to the program; in package mode
+`tswift run -- --help` passes `--help` to the program. The texts are in `crates/tswift/src/help.rs`.
 
 ## Rust attributes, crate paths in expressions, borrows for Rust functions (issue #87)
 
