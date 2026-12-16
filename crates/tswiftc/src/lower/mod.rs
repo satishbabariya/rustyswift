@@ -205,6 +205,9 @@ pub struct Lcx<'a> {
     pub closure_async: bool,
     /// set with `closure_async`: the body throws (Swift infers it from a `try` in the body)
     pub closure_force_throws: bool,
+    /// set right before lowering a task group's body: an `async` closure that borrows what it
+    /// captures (the group awaits it in place). Consumed by the next closure.
+    pub closure_scoped_async: bool,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -290,6 +293,7 @@ impl<'a> Lcx<'a> {
             closure_escaping: false,
             closure_async: false,
             closure_force_throws: false,
+            closure_scoped_async: false,
             closure_annotate: false,
             generic_call_expected: None,
             printable: HashSet::new(),

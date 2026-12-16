@@ -410,6 +410,187 @@ impl<T: 'static> Drop for AsyncLet<T> {
     }
 }
 
+/// The state shared by a task group's handles and its children.
+struct GroupInner<T> {
+    /// children still running
+    running: Cell<usize>,
+    /// finished children's results, in completion order
+    done: RefCell<VecDeque<T>>,
+    /// the task waiting in `next()`
+    waiter: RefCell<Option<Waker>>,
+    children: RefCell<Vec<Rc<TaskState>>>,
+    cancelled: Cell<bool>,
+}
+
+impl<T: 'static> GroupInner<T> {
+    fn new() -> Rc<Self> {
+        Rc::new(GroupInner {
+            running: Cell::new(0),
+            done: RefCell::new(VecDeque::new()),
+            waiter: RefCell::new(None),
+            children: RefCell::new(vec![]),
+            cancelled: Cell::new(false),
+        })
+    }
+
+    /// Starts a child of the current task (the one running the group's body).
+    fn add(self: &Rc<Self>, body: impl Future<Output = T> + 'static) {
+        let state = Rc::new(TaskState::default());
+        if self.cancelled.get() {
+            state.cancelled.set(true);
+        }
+        self.children.borrow_mut().push(state.clone());
+        self.running.set(self.running.get() + 1);
+        let group = self.clone();
+        let parent = current_task();
+        spawn_with(
+            async move {
+                let v = body.await;
+                group.running.set(group.running.get() - 1);
+                group.done.borrow_mut().push_back(v);
+                if let Some(w) = group.waiter.borrow_mut().take() {
+                    w.wake();
+                }
+            },
+            state,
+            Some(&parent),
+        );
+    }
+
+    /// The next result in completion order; `None` when no child is left.
+    fn next(self: &Rc<Self>) -> impl Future<Output = Option<T>> + use<T> {
+        let group = self.clone();
+        std::future::poll_fn(move |cx| {
+            if let Some(v) = group.done.borrow_mut().pop_front() {
+                return Poll::Ready(Some(v));
+            }
+            if group.running.get() == 0 {
+                return Poll::Ready(None);
+            }
+            *group.waiter.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+    }
+
+    fn cancel_all(&self) {
+        self.cancelled.set(true);
+        let children: Vec<Rc<TaskState>> = self.children.borrow().clone();
+        for c in children {
+            c.cancel();
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.running.get() == 0 && self.done.borrow().is_empty()
+    }
+}
+
+/// `withTaskGroup(of: T.self) { group in … }`: the group's handle (copies share the group).
+pub struct TaskGroup<T: 'static> {
+    inner: Rc<GroupInner<T>>,
+}
+
+impl<T: 'static> Clone for TaskGroup<T> {
+    fn clone(&self) -> Self {
+        TaskGroup { inner: self.inner.clone() }
+    }
+}
+
+impl<T: 'static> TaskGroup<T> {
+    /// `group.addTask { … }`
+    pub fn addTask(&self, body: impl Future<Output = T> + 'static) {
+        self.inner.add(body);
+    }
+    /// `await group.next()`, `for await v in group`: results in completion order.
+    pub fn next(&self) -> impl Future<Output = Option<T>> + use<T> {
+        self.inner.next()
+    }
+    /// `await group.waitForAll()`
+    pub async fn waitForAll(&self) {
+        while self.inner.next().await.is_some() {}
+    }
+    /// `group.cancelAll()`: cancels the running children and every child added later.
+    pub fn cancelAll(&self) {
+        self.inner.cancel_all();
+    }
+    /// `group.isEmpty`: no child is running and every result has been read.
+    pub fn isEmpty(&self) -> bool {
+        self.inner.is_empty()
+    }
+    /// `group.isCancelled`
+    pub fn isCancelled(&self) -> bool {
+        self.inner.cancelled.get() || is_cancelled()
+    }
+}
+
+/// `await withTaskGroup(of: T.self) { group in body }`. When the body returns, the children
+/// still running are awaited (their results are dropped), as in Swift.
+pub async fn with_task_group<T: 'static, R>(body: impl AsyncFnOnce(TaskGroup<T>) -> R) -> R {
+    let group = TaskGroup { inner: GroupInner::new() };
+    let r = body(group.clone()).await;
+    group.waitForAll().await;
+    r
+}
+
+/// `withThrowingTaskGroup(of: T.self) { group in … }`: the group's handle. A child's error
+/// comes out of `next()`.
+pub struct ThrowingTaskGroup<T: 'static, E: 'static> {
+    inner: Rc<GroupInner<Result<T, E>>>,
+}
+
+impl<T: 'static, E: 'static> Clone for ThrowingTaskGroup<T, E> {
+    fn clone(&self) -> Self {
+        ThrowingTaskGroup { inner: self.inner.clone() }
+    }
+}
+
+impl<T: 'static, E: 'static> ThrowingTaskGroup<T, E> {
+    /// `group.addTask { … }` (a throwing body)
+    pub fn addTask(&self, body: impl Future<Output = Result<T, E>> + 'static) {
+        self.inner.add(body);
+    }
+    /// `try await group.next()`, `for try await v in group`: the next result in completion
+    /// order, or the error a child threw.
+    pub fn next(&self) -> impl Future<Output = Result<Option<T>, E>> + use<T, E> {
+        let f = self.inner.next();
+        async move { f.await.transpose() }
+    }
+    /// `try await group.waitForAll()`: the first error a child threw.
+    pub async fn waitForAll(&self) -> Result<(), E> {
+        while let Some(r) = self.inner.next().await {
+            r?;
+        }
+        Ok(())
+    }
+    /// `group.cancelAll()`
+    pub fn cancelAll(&self) {
+        self.inner.cancel_all();
+    }
+    /// `group.isEmpty`
+    pub fn isEmpty(&self) -> bool {
+        self.inner.is_empty()
+    }
+    /// `group.isCancelled`
+    pub fn isCancelled(&self) -> bool {
+        self.inner.cancelled.get() || is_cancelled()
+    }
+}
+
+/// `try await withThrowingTaskGroup(of: T.self) { group in body }`. When the body throws, the
+/// children are cancelled, awaited, and the error is rethrown; when it returns, the children
+/// still running are awaited and their errors dropped, as in Swift.
+pub async fn with_throwing_task_group<T: 'static, E: 'static, R>(
+    body: impl AsyncFnOnce(ThrowingTaskGroup<T, E>) -> Result<R, E>,
+) -> Result<R, E> {
+    let group = ThrowingTaskGroup { inner: GroupInner::new() };
+    let r = body(group.clone()).await;
+    if r.is_err() {
+        group.cancelAll();
+    }
+    while group.inner.next().await.is_some() {}
+    r
+}
+
 /// Swift `CancellationError`: thrown by `Task.checkCancellation()` and by a cancelled
 /// `Task.sleep`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -674,5 +855,73 @@ mod tests {
             outer.value().await
         });
         assert_eq!(r, (true, false));
+    }
+
+    #[test]
+    fn group_results_arrive_in_completion_order_and_the_body_waits_for_children() {
+        let (order, sum) = block_on(async {
+            with_task_group(async |group: TaskGroup<i64>| {
+                for (n, ms) in [(1i64, 3u64), (2, 1), (3, 2)] {
+                    group.addTask(async move {
+                        sleep_ns(ms * 1_000_000).await.unwrap();
+                        n
+                    });
+                }
+                let first = group.next().await;
+                group.addTask(async { 10 });
+                let mut rest = vec![];
+                while let Some(v) = group.next().await {
+                    rest.push(v);
+                }
+                assert!(group.isEmpty());
+                (first, rest.iter().sum::<i64>())
+            })
+            .await
+        });
+        assert_eq!(order, Some(2));
+        assert_eq!(sum, 14);
+    }
+
+    #[test]
+    fn throwing_group_error_cancels_the_other_children() {
+        let r: Result<i64, String> = block_on(async {
+            with_throwing_task_group(async |group: ThrowingTaskGroup<i64, String>| {
+                group.addTask(async {
+                    match sleep_ns(60_000_000_000).await {
+                        Ok(()) => Ok(1),
+                        Err(_) => Ok(-1),
+                    }
+                });
+                group.addTask(async { Err("bad".to_string()) });
+                let mut total = 0;
+                while let Some(v) = group.next().await? {
+                    total += v;
+                }
+                Ok(total)
+            })
+            .await
+        });
+        assert_eq!(r, Err("bad".to_string()));
+    }
+
+    #[test]
+    fn cancel_all_reaches_running_and_later_children() {
+        let r = block_on(async {
+            with_task_group(async |group: TaskGroup<bool>| {
+                group.addTask(async {
+                    yield_now().await;
+                    is_cancelled()
+                });
+                group.cancelAll();
+                group.addTask(async { is_cancelled() });
+                let mut all = vec![];
+                while let Some(v) = group.next().await {
+                    all.push(v);
+                }
+                all
+            })
+            .await
+        });
+        assert_eq!(r, vec![true, true]);
     }
 }
