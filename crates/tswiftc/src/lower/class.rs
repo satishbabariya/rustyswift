@@ -1062,7 +1062,7 @@ impl<'a> Lcx<'a> {
             }
             let key = super::item::member_key(m);
             let target = key.as_ref().and_then(|k| {
-                trait_impls.iter().position(|(_, pname)| self.ix.protocols.get(pname).is_some_and(|p| p.methods.contains(k) || p.properties.contains(k)))
+                trait_impls.iter().position(|(_, pname)| self.ix.protocols.get(pname).is_some_and(|p| p.is_witness(k)))
             });
             match target {
                 Some(i) => routed[i].push(m),

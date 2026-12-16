@@ -49,7 +49,6 @@
 133_sudoku #118,#151 Set.insert tuple result; best!.field moves optional
 135_elevator_sim #124 var direction = Direction.idle
 137_capture_lists #152 [weak s] + guard let s
-138_protocol_dispatch #104 SILENT: extension-only protocol methods dispatched dynamically
 142_option_set #153 OptionSet unsupported
 143_generic_bst #145 ClosedRange<T> as a parameter type
 144_polynomial #154 callAsFunction

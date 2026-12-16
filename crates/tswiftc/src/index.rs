@@ -129,6 +129,18 @@ pub struct ProtocolInfo {
     pub assoc_types: HashSet<String>,
     /// primary associated types, in order (`protocol P<Element>`)
     pub primary: Vec<String>,
+    /// methods and properties declared only in a protocol extension (not requirements): Swift
+    /// dispatches them statically, so a conforming type's member of the same name does not
+    /// replace them (#104)
+    pub ext_only: HashSet<String>,
+}
+
+impl ProtocolInfo {
+    /// Whether a conforming type's member with this key implements the protocol (goes into its
+    /// `impl P for T`): a requirement, not an extension-only method.
+    pub fn is_witness(&self, key: &str) -> bool {
+        (self.methods.contains(key) || self.properties.contains(key)) && !self.ext_only.contains(key)
+    }
 }
 
 /// What an unqualified name inside a type's body can refer to (Swift's implicit `self`).
@@ -499,10 +511,17 @@ impl Index {
                 if let Some(p) = self.protocols.get_mut(&owner_name) {
                     for m in &x.members {
                         if let ItemKind::Func(f) = &m.kind {
-                            p.methods.insert(mangle(&f.name.name, &param_labels(&f.params)));
+                            let k = mangle(&f.name.name, &param_labels(&f.params));
+                            if !p.methods.contains(&k) {
+                                p.ext_only.insert(k.clone());
+                            }
+                            p.methods.insert(k);
                         }
                         if let ItemKind::Var(v) = &m.kind {
                             if let PatternKind::Ident(id) = &v.pattern.kind {
+                                if !p.properties.contains(&id.name) {
+                                    p.ext_only.insert(id.name.clone());
+                                }
                                 p.properties.insert(id.name.clone());
                             }
                         }

@@ -79,6 +79,10 @@ print(Dog().shout(), Rock().shout())
 A DOG! SOMETHING!
 ```
 
+A method that is *not* a requirement (`shout` above) is dispatched statically, as in Swift: if a
+conforming type declares its own `shout`, calling it on that type runs the type's version, but
+calling it through `any Describable` or a generic `T: Describable` runs the extension's.
+
 ### Protocol inheritance
 
 A protocol can refine another (`protocol Greeter: Named`). Conforming to `Greeter` conforms to
