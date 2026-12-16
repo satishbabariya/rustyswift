@@ -1151,9 +1151,22 @@ condition.
 **Deviations.**
 - A conditional default for a protocol requirement is an error (Rust has no specialization). A
   conditional `Equatable`/`Hashable` conformance requires every type parameter to conform, not
-  only those the `where` clause names. Same-type requirements are supported only on an
-  associated type of a constrained parameter (`where C.Item == Int`, as `C: P<Item = i64>`).
-  `where Element == String` on a type parameter is not supported.
+  only those the `where` clause names.
+- *Same-type requirements.*
+  - On an associated type of a constrained parameter: `where C.Item == Int` becomes
+    `C: P<Item = i64>`.
+    - Either side may be the associated type (`where T == S.Element`).
+    - Both sides may be associated types: `where A.Element == B.Element` becomes
+      `A: Sequence<Element = B::Element>` (#296).
+  - On a function's own type parameter, `where T == U` and `where T == Int` are removed before
+    indexing (`same_type.rs`, #296). Rust has no type-equality bound, so:
+    - the later parameter is replaced by the other side throughout the function: its
+      signature, its `where` clause and its body;
+    - its bounds move to the parameter that replaces it.
+
+    Only a simple name can replace a parameter. `where T == [Int]` is not supported.
+  - Not supported: same-type requirements on the parameters of a type or an extension
+    (`extension Box where T == String`).
 - `Sequence`/`Collection` extension members reach Arrays and Strings only, not Sets,
   Dictionaries or ranges. The String impl is omitted when a member is `mutating`, returns `Self`,
   or has a non-identifier parameter pattern.

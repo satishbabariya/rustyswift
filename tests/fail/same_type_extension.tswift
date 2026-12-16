@@ -1,0 +1,11 @@
+// error: this same-type requirement is not supported yet
+struct Pair<First, Second> {
+    var first: First
+    var second: Second
+}
+
+extension Pair where First == Second {
+    func both() -> [First] { return [first, second] }
+}
+
+print(Pair(first: 1, second: 2).both())
