@@ -16,12 +16,82 @@ use tswift_syntax::ast::*;
 use super::ty::TyPos;
 use super::{FnCtx, Lcx};
 
-/// The thread-local static that holds the global cells (#220).
-pub const CELLS: &str = "__tsG";
+/// The prefix of the thread-local static that holds a crate's global cells (#220):
+/// `__tsG_<crate>`, so a library's (#241) and its client's do not collide.
+pub const CELLS: &str = "__tsG_";
 
-/// Is `e` the marker base of a global cell (`__tsG` in `__tsG.x`)?
+/// Is `e` the marker base of a global cell (`__tsG_app` in `__tsG_app.x`)?
 pub fn is_cell_marker(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name == CELLS)
+    matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name.starts_with(CELLS))
+}
+
+/// The cell field of `static var name` on `ty` (#241).
+pub fn static_field(ty: &str, name: &str) -> String {
+    format!("{ty}__static__{name}")
+}
+
+/// How a cell is named to the user: `count`, `Config.count` (a `static var`), without a
+/// file-private suffix (#240).
+pub fn cell_label(field: &str) -> String {
+    let field = crate::file_private::source_name(field);
+    match field.split_once("__static__") {
+        Some((ty, name)) => format!("{}.{name}", crate::file_private::source_name(ty)),
+        None => field.to_string(),
+    }
+}
+
+/// A type as Swift source (for a library's interface, #241).
+pub fn type_source(t: &Type) -> String {
+    let list = |ts: &[Type], sep: &str| ts.iter().map(type_source).collect::<Vec<_>>().join(sep);
+    match &t.kind {
+        TypeKind::Path(segs) => segs
+            .iter()
+            .map(|s| if s.generic_args.is_empty() { s.name.name.clone() } else { format!("{}<{}>", s.name.name, list(&s.generic_args, ", ")) })
+            .collect::<Vec<_>>()
+            .join("."),
+        TypeKind::SelfType => "Self".into(),
+        TypeKind::Array(a) => format!("[{}]", type_source(a)),
+        TypeKind::Dictionary(k, v) => format!("[{}: {}]", type_source(k), type_source(v)),
+        TypeKind::Optional(a) => format!("{}?", type_source(a)),
+        TypeKind::Tuple(ts, labels) => {
+            let parts: Vec<String> =
+                ts.iter().zip(labels.iter().chain(std::iter::repeat(&None))).map(|(t, l)| match l {
+                    Some(l) => format!("{l}: {}", type_source(t)),
+                    None => type_source(t),
+                }).collect();
+            format!("({})", parts.join(", "))
+        }
+        TypeKind::Function { params, effects, ret } => {
+            let throws = match &effects.throws {
+                Some(Some(e)) => format!(" throws({})", type_source(e)),
+                Some(None) => " throws".into(),
+                None => String::new(),
+            };
+            format!("({}){}{throws} -> {}", list(params, ", "), if effects.is_async { " async" } else { "" }, type_source(ret))
+        }
+        TypeKind::Some(ts) => format!("some {}", list(ts, " & ")),
+        TypeKind::Any(ts) => format!("any {}", list(ts, " & ")),
+        TypeKind::Composition(ts) => list(ts, " & "),
+        TypeKind::Suppressed(a) => format!("~{}", type_source(a)),
+        TypeKind::Infer => "_".into(),
+    }
+}
+
+/// One global cell to declare: a top-level variable, or a type's `static var` (#241).
+pub struct CellSpec<'a> {
+    /// the field of the cells struct (the name, or `Type__static__name`)
+    pub field: String,
+    pub span: tswift_syntax::Span,
+    pub decl: &'a VarDecl,
+    /// the type a `static var` belongs to (its initializer's `Self`)
+    pub owner: Option<String>,
+    /// visible to the clients of a library
+    pub public: bool,
+}
+
+/// Does this compilation produce a library (so public globals are exported)?
+pub fn makes_library(sess: &rustc_session::Session) -> bool {
+    sess.opts.crate_types.iter().any(|t| matches!(format!("{t:?}").as_str(), "Rlib" | "Dylib" | "Lib"))
 }
 
 /// The Rust name of the function a hoisted top-level `let` lowers to.
@@ -56,6 +126,9 @@ impl Lcx<'_> {
         let mut out = ThinVec::new();
         // candidates, in source order
         let mut cands: Vec<(&Ident, &VarDecl)> = vec![];
+        // a library's public globals are cells whether or not its own functions use them (#241)
+        let exported = makes_library(self.sess);
+        let mut public: HashSet<String> = HashSet::new();
         for item in &file.items {
             if let ItemKind::Var(v) = &item.kind
                 && v.getter.is_none()
@@ -63,9 +136,15 @@ impl Lcx<'_> {
                 && let Some(id) = simple_binding(&v.pattern)
             {
                 cands.push((id, v));
+                if exported && item.vis == Visibility::Public {
+                    public.insert(id.name.clone());
+                }
             }
         }
+        let statics = self.static_cell_specs(file);
+        self.register_extern_cells();
         if cands.is_empty() {
+            out.extend(self.global_cells_items(statics, file));
             return out;
         }
         // names a declaration (function, type, extension) uses without binding them itself
@@ -100,15 +179,16 @@ impl Lcx<'_> {
         let used = |n: &str| dumps.iter().any(|(ty, d)| !shadows(*ty, n) && used_before_bound(d, n));
         let cand_names: HashSet<&str> = cands.iter().map(|(id, _)| id.name.as_str()).collect();
         // the wanted set: used by a declaration, plus what their initializers need
-        let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name)).map(|(id, _)| id.name.clone()).collect();
+        let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name) || public.contains(&id.name)).map(|(id, _)| id.name.clone()).collect();
         if wanted.is_empty() {
+            out.extend(self.global_cells_items(statics, file));
             return out;
         }
         let mut deps: HashMap<String, Vec<String>> = HashMap::new();
         let mut pure: HashSet<String> = HashSet::new();
         for (id, v) in &cands {
             let mut names = vec![];
-            if v.is_let && self.pure_init(v.init.as_ref().expect("init"), &mut names) && names.iter().all(|n| cand_names.contains(n.as_str())) {
+            if v.is_let && !public.contains(&id.name) && self.pure_init(v.init.as_ref().expect("init"), &mut names) && names.iter().all(|n| cand_names.contains(n.as_str())) {
                 pure.insert(id.name.clone());
             }
             deps.insert(id.name.clone(), names);
@@ -159,16 +239,21 @@ impl Lcx<'_> {
         }
         self.fns.pop();
         // every other top-level variable a declaration uses is a global cell (#220)
-        let cells: Vec<(&Ident, &VarDecl)> =
-            cands.iter().filter(|(id, _)| used_by_decls.contains(&id.name) && !self.globals.contains_key(&id.name)).copied().collect();
-        out.extend(self.global_cells_items(&cells, file));
+        let mut cells: Vec<CellSpec> = cands
+            .iter()
+            .filter(|(id, _)| used_by_decls.contains(&id.name) && !self.globals.contains_key(&id.name))
+            .map(|(id, v)| CellSpec { field: id.name.clone(), span: id.span, decl: v, owner: None, public: public.contains(&id.name) })
+            .collect();
+        cells.extend(statics);
+        out.extend(self.global_cells_items(cells, file));
         out
     }
 
     /// The thread-local globals of a module (#220): `struct __TsGlobals { x: Global<T>, … }`
-    /// and `#[thread_local] static __tsG: __TsGlobals`, with an initializer function
-    /// `__gi_x()` for each lazy one (declared outside `main.tswift`).
-    fn global_cells_items(&mut self, cells: &[(&Ident, &VarDecl)], file: &File) -> ThinVec<Box<r::Item>> {
+    /// and `#[thread_local] static __tsG_<crate>: __TsGlobals`, with an initializer function
+    /// `__gi_x()` for each lazy one (declared outside `main.tswift`, in a library, or a
+    /// `static var`). A library's public globals are `pub` fields of a `pub` static (#241).
+    fn global_cells_items(&mut self, cells: Vec<CellSpec>, file: &File) -> ThinVec<Box<r::Item>> {
         let mut out = ThinVec::new();
         if cells.is_empty() {
             return out;
@@ -181,13 +266,15 @@ impl Lcx<'_> {
         let mut sp0 = None;
         // first the cells (their types are needed by the lazy initializers' bodies)
         let mut typed = vec![];
-        let mut seen: HashMap<&str, tswift_syntax::Span> = HashMap::new();
-        for (id, v) in cells {
+        let mut seen: HashMap<String, tswift_syntax::Span> = HashMap::new();
+        for c in cells {
+            let v = c.decl;
+            let shown = cell_label(&c.field);
             // two files' internal `var x` (`private` ones were renamed per file, #240)
-            if let Some(prev) = seen.insert(id.name.as_str(), id.span) {
+            if let Some(prev) = seen.insert(c.field.clone(), c.span) {
                 self.diags.push(
-                    tswift_syntax::Diagnostic::error(id.span, format!("invalid redeclaration of `{}`", id.name))
-                        .with_label(prev, format!("`{}` previously declared here", id.name)),
+                    tswift_syntax::Diagnostic::error(c.span, format!("invalid redeclaration of `{shown}`"))
+                        .with_label(prev, format!("`{shown}` previously declared here")),
                 );
                 continue;
             }
@@ -195,47 +282,73 @@ impl Lcx<'_> {
                 PatternKind::Typed(_, t) => Some(t),
                 _ => None,
             });
-            self.fns.push(FnCtx { top_level: true, ..FnCtx::default() });
+            self.fns.push(FnCtx { top_level: c.owner.is_none(), is_static: c.owner.is_some(), ..FnCtx::default() });
+            if let Some(o) = &c.owner {
+                self.self_types.push(o.clone());
+            }
             let ty = annot.cloned().or_else(|| self.type_of(v.init.as_ref().expect("init")));
+            if c.owner.is_some() {
+                self.self_types.pop();
+            }
             self.fns.pop();
             let Some(ty) = ty.filter(|t| !matches!(t.kind, TypeKind::Infer)) else {
+                let what = if c.owner.is_some() { "static property" } else { "global variable" };
+                let name = crate::file_private::source_name(simple_binding(&v.pattern).map_or("", |i| i.name.as_str())).to_string();
                 self.err_with_note(
-                    id.span,
-                    format!("cannot infer the type of global variable `{}`, which functions use", id.name),
-                    format!("add a type annotation: `{} {}: <Type> = …`", if v.is_let { "let" } else { "var" }, id.name),
+                    c.span,
+                    format!("cannot infer the type of {what} `{shown}`"),
+                    format!("add a type annotation: `{}{} {name}: <Type> = …`", if c.owner.is_some() { "static " } else { "" }, if v.is_let { "let" } else { "var" }),
                 );
                 continue;
             };
             let in_main = match self.main_file {
-                Some((lo, hi)) => id.span.lo >= lo && id.span.hi <= hi,
+                Some((lo, hi)) => c.span.lo >= lo && c.span.hi <= hi,
                 None => true,
             };
-            let eager = wants_bin && has_top_code && in_main;
+            let eager = c.owner.is_none() && !c.public && wants_bin && has_top_code && in_main;
             // every cell has the storage of a `var` property; `let`-ness only forbids writes
-            let kind = crate::index::PropKind::Var;
             if v.is_let {
-                self.global_lets.insert(id.name.clone());
+                self.global_lets.insert(c.field.clone());
             }
             self.global_cells.insert(
-                id.name.clone(),
-                crate::index::ClassProp { name: id.name.clone(), kind, ty: Some(ty.clone()), default: if eager { None } else { v.init.clone() }, span: id.span },
+                c.field.clone(),
+                crate::index::ClassProp {
+                    name: c.field.clone(),
+                    kind: crate::index::PropKind::Var,
+                    ty: Some(ty.clone()),
+                    default: if eager { None } else { v.init.clone() },
+                    span: c.span,
+                },
             );
-            typed.push((*id, *v, ty, eager));
+            self.cell_base.remove(&c.field);
+            if c.public && c.owner.is_none() {
+                self.public_globals.push(format!("public {} {}: {}", if v.is_let { "let" } else { "var" }, c.field, type_source(&ty)));
+            }
+            typed.push((c, ty, eager));
         }
-        for (id, v, ty, eager) in typed {
-            let sp = self.sp(id.span);
+        let own = self.cells_static();
+        let any_public = typed.iter().any(|(c, _, _)| c.public);
+        for (c, ty, eager) in typed {
+            let sp = self.sp(c.span);
             sp0.get_or_insert(sp);
             let rty = self.ty(&ty, TyPos::Other);
             let tys = rustc_ast_pretty::pprust::ty_to_string(&rty);
+            let vis = if c.public { "pub" } else { "pub(crate)" };
             // raw identifiers: a global can have a Rust keyword's name (`var gen`)
-            fields.push_str(&format!("r#{}: ::tswift_rt::Global<{tys}>, ", id.name));
+            fields.push_str(&format!("{vis} r#{}: ::tswift_rt::Global<{tys}>, ", c.field));
             if eager {
-                inits.push_str(&format!("r#{}: ::tswift_rt::Global::new(), ", id.name));
+                inits.push_str(&format!("r#{}: ::tswift_rt::Global::new(), ", c.field));
             } else {
-                let f = format!("__gi_{}", id.name);
-                inits.push_str(&format!("r#{}: ::tswift_rt::Global::lazy({f}), ", id.name));
-                self.fns.push(FnCtx { top_level: true, ..FnCtx::default() });
-                let body = self.expr_expect(v.init.as_ref().expect("init"), Some(&ty));
+                let f = format!("__gi_{}", c.field);
+                inits.push_str(&format!("r#{}: ::tswift_rt::Global::lazy({f}), ", c.field));
+                self.fns.push(FnCtx { top_level: c.owner.is_none(), is_static: c.owner.is_some(), ..FnCtx::default() });
+                if let Some(o) = &c.owner {
+                    self.self_types.push(o.clone());
+                }
+                let body = self.expr_expect(c.decl.init.as_ref().expect("init"), Some(&ty));
+                if c.owner.is_some() {
+                    self.self_types.pop();
+                }
                 self.fns.pop();
                 let block = self.rb.block(thin_vec![self.rb.tail(body)], sp);
                 let rty = self.ty(&ty, TyPos::Return);
@@ -245,16 +358,23 @@ impl Lcx<'_> {
             }
         }
         let Some(sp) = sp0 else { return out };
+        let vis = if any_public { "pub" } else { "pub(crate)" };
         let src = format!(
-            "#[doc(hidden)] pub(crate) struct __TsGlobals {{ {fields} }}\n\
-             #[doc(hidden)] #[thread_local] pub(crate) static {CELLS}: __TsGlobals = __TsGlobals {{ {inits} }};\n"
+            "#[doc(hidden)] {vis} struct __TsGlobals {{ {fields} }}\n\
+             #[doc(hidden)] #[thread_local] {vis} static {own}: __TsGlobals = __TsGlobals {{ {inits} }};\n"
         );
         let items = crate::tokens::parse_items(&self.sess.psess, &src, sp);
         if items.len() != 2 {
-            self.err(cells[0].0.span, "internal error: could not build the storage of the global variables");
+            self.err(file.span, "internal error: could not build the storage of the global variables");
         }
+        self.own_cells = true;
         out.extend(items);
         out
+    }
+
+    /// `__tsG_<crate>`: this crate's static of global cells.
+    pub fn cells_static(&self) -> String {
+        format!("{CELLS}{}", self.module_name())
     }
 
     /// Is `name`, here, a global cell (not shadowed by a local or parameter)?
@@ -267,7 +387,9 @@ impl Lcx<'_> {
     /// A global cell named as the marker member `__tsG.name`, so the class-property lowering
     /// (reads, `modify`, `inout`, mutating calls) applies unchanged.
     pub fn cell_member(&self, id: &Ident) -> Expr {
-        let base = Expr { kind: ExprKind::Ident(Ident { name: CELLS.into(), span: id.span.shrink_to_lo() }, vec![]), span: id.span.shrink_to_lo() };
+        // a library's public global lives in the library's static (#241)
+        let base_name = self.cell_base.get(&id.name).cloned().unwrap_or_else(|| self.cells_static());
+        let base = Expr { kind: ExprKind::Ident(Ident { name: base_name, span: id.span.shrink_to_lo() }, vec![]), span: id.span.shrink_to_lo() };
         Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: id.span }
     }
 
@@ -288,10 +410,125 @@ impl Lcx<'_> {
             f.locals.remove(&id.name);
             f.deref_names.remove(&id.name);
         }
-        let recv = self.rb.expr_ident(CELLS, sp);
+        let recv = self.rb.expr_ident(&self.cells_static(), sp);
         let f = self.rb.field(recv, &id.name, sp, sp);
         let label = self.rb.str_lit(crate::file_private::source_name(&id.name), sp);
         Some(self.rb.method(f, "init", sp, thin_vec![label, val], sp))
+    }
+
+    /// The `static var`s of the module's types: lazy global cells (#241). Generic types cannot
+    /// have them, as in Swift.
+    fn static_cell_specs<'f>(&mut self, file: &'f File) -> Vec<CellSpec<'f>> {
+        let exported = makes_library(self.sess);
+        let mut out = vec![];
+        for item in &file.items {
+            let (owner, generic, members, type_public) = match &item.kind {
+                ItemKind::Struct(s) | ItemKind::Class(s) => (s.name.name.clone(), !s.generics.params.is_empty(), &s.members, item.vis == Visibility::Public),
+                ItemKind::Enum(e) => (e.name.name.clone(), !e.generics.params.is_empty(), &e.members, item.vis == Visibility::Public),
+                ItemKind::Extension(x) => match &x.ty.kind {
+                    TypeKind::Path(segs) if segs.len() == 1 => {
+                        let n = segs[0].name.name.clone();
+                        let decl = file.items.iter().find_map(|i| match &i.kind {
+                            ItemKind::Struct(s) | ItemKind::Class(s) if s.name.name == n => Some((!s.generics.params.is_empty(), i.vis == Visibility::Public)),
+                            ItemKind::Enum(e) if e.name.name == n => Some((!e.generics.params.is_empty(), i.vis == Visibility::Public)),
+                            _ => None,
+                        });
+                        let (generic, public) = decl.unwrap_or((false, false));
+                        (n, generic, &x.members, public)
+                    }
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            for m in members {
+                let ItemKind::Var(v) = &m.kind else { continue };
+                if !m.mods.is_static || v.is_let || v.getter.is_some() {
+                    continue;
+                }
+                let Some(id) = simple_binding(&v.pattern) else { continue };
+                if generic {
+                    self.err(id.span, "static stored properties not supported in generic types");
+                    continue;
+                }
+                if v.init.is_none() {
+                    self.err(id.span, "a static property needs an initial value");
+                    continue;
+                }
+                let field = static_field(&owner, &id.name);
+                self.static_cells.insert((owner.clone(), id.name.clone()), field.clone());
+                out.push(CellSpec { field, span: id.span, decl: v, owner: Some(owner.clone()), public: exported && type_public && m.vis == Visibility::Public });
+            }
+        }
+        out
+    }
+
+    /// The public globals and `static var`s of the imported tswift libraries (#241): cells in
+    /// the library's static `__tsG_<lib>`, reached through the `use ::Lib::*` import.
+    fn register_extern_cells(&mut self) {
+        let items = std::mem::take(&mut self.extern_items);
+        let crates = std::mem::take(&mut self.extern_crates);
+        for (i, item) in items.iter().enumerate() {
+            let Some(krate) = crates.get(i).cloned() else { continue };
+            let base = format!("{CELLS}{krate}");
+            let add = |this: &mut Self, field: String, v: &VarDecl, owner: Option<&str>| {
+                let annot = v.ty.as_ref().or(match &v.pattern.kind {
+                    PatternKind::Typed(_, t) => Some(t),
+                    _ => None,
+                });
+                if let Some(o) = owner {
+                    this.self_types.push(o.to_string());
+                }
+                this.fns.push(FnCtx { is_static: owner.is_some(), ..FnCtx::default() });
+                let ty = annot.cloned().or_else(|| v.init.as_ref().and_then(|e| this.type_of(e)));
+                this.fns.pop();
+                if owner.is_some() {
+                    this.self_types.pop();
+                }
+                let span = simple_binding(&v.pattern).map_or(v.pattern.span, |i| i.span);
+                // (a static whose type the interface does not show is left out: an error here would
+                // stop clients that never use it)
+                let Some(ty) = ty else { return };
+                if v.is_let {
+                    this.global_lets.insert(field.clone());
+                }
+                this.cell_base.insert(field.clone(), base.clone());
+                this.global_cells.insert(field.clone(), crate::index::ClassProp { name: field, kind: crate::index::PropKind::Var, ty: Some(ty), default: None, span });
+            };
+            if item.vis != Visibility::Public {
+                continue;
+            }
+            match &item.kind {
+                ItemKind::Var(v) if v.getter.is_none() => {
+                    if let Some(id) = simple_binding(&v.pattern) {
+                        add(self, id.name.clone(), v, None);
+                    }
+                }
+                ItemKind::Struct(s) | ItemKind::Class(s) if s.generics.params.is_empty() => {
+                    for m in &s.members {
+                        if let ItemKind::Var(v) = &m.kind
+                            && m.mods.is_static
+                            && !v.is_let
+                            && v.getter.is_none()
+                            && m.vis == Visibility::Public
+                            && let Some(id) = simple_binding(&v.pattern)
+                        {
+                            let field = static_field(&s.name.name, &id.name);
+                            self.static_cells.insert((s.name.name.clone(), id.name.clone()), field.clone());
+                            add(self, field, v, Some(&s.name.name));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.extern_items = items;
+        self.extern_crates = crates;
+    }
+
+    /// `Type.name` / `Self.name` / an implicit `name` in `Type`'s members, when it is a
+    /// `static var` cell: its field (#241).
+    pub fn static_cell(&self, ty: &str, name: &str) -> Option<String> {
+        self.static_cells.get(&(ty.to_string(), name.to_string())).cloned()
     }
 
     /// Is `e` a value built from literals, operators, value-type initializers and names (pushed

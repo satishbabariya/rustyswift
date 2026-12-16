@@ -1109,7 +1109,7 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn type_ref_name(&self, t: &TypeRef) -> String {
+    pub fn type_ref_name(&self, t: &TypeRef) -> String {
         match t {
             TypeRef::Named(n, _) | TypeRef::Builtin(n, _) => n.clone(),
             TypeRef::SelfType => self.self_type_name().unwrap_or_else(|| "Self".into()),
@@ -1128,6 +1128,11 @@ impl<'a> Lcx<'a> {
         }
         // static member / enum case on a type
         if let Some(t) = self.type_ref_of(base) {
+            // a `static var`: a global cell (#241)
+            if let Some(field) = self.static_cell(&self.type_ref_name(&t), &name.name) {
+                let m = self.cell_member(&Ident { name: field, span: name.span });
+                return self.expr(&m);
+            }
             // `UTF8.self`: a metatype argument is the type's (unit) value; the runtime's codecs
             // (`UTF8`, `UTF16`, `UTF32`) are unit structs
             if name.name == "self" {

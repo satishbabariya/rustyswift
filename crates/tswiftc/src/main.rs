@@ -129,6 +129,15 @@ impl Callbacks for TswiftCallbacks {
             lcx.main_file = Some((main.lo, main.hi()));
         }
         lcx.extern_items = externals.iter().flat_map(|u| u.file.items.iter().cloned()).collect();
+        // each interface item's crate (`libGeometry.tswiftmodule` → `Geometry`), for its globals
+        lcx.extern_crates = externals
+            .iter()
+            .flat_map(|u| {
+                let stem = u.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                let name = stem.strip_prefix("lib").unwrap_or(stem).to_string();
+                std::iter::repeat_n(name, u.file.items.len())
+            })
+            .collect();
         let k = lcx.lower_file(&file, whole);
         if emit(sess, &rb, &lcx.diags) {
             return Compilation::Stop;
@@ -150,7 +159,7 @@ impl Callbacks for TswiftCallbacks {
         }
         if types.iter().any(|t| matches!(format!("{t:?}").as_str(), "Rlib" | "Dylib")) {
             let name = sess.opts.crate_name.clone().unwrap_or_else(|| self.default_name.clone());
-            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name)));
+            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &lcx.public_globals)));
         }
         Compilation::Continue
     }

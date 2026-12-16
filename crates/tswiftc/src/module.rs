@@ -127,7 +127,7 @@ pub const INTERFACE_EXT: &str = "tswiftmodule";
 
 /// The module's interface: its `public` declarations, plus extensions of its public types,
 /// sliced from the source.
-pub fn interface(units: &[Unit], crate_name: &str) -> String {
+pub fn interface(units: &[Unit], crate_name: &str, globals: &[String]) -> String {
     let public_types: HashSet<String> = units
         .iter()
         .flat_map(|u| &u.file.items)
@@ -159,6 +159,14 @@ pub fn interface(units: &[Unit], crate_name: &str) -> String {
                 out.push_str(u.text(it.span));
                 out.push('\n');
             }
+        }
+    }
+    // public global variables, with their types (their initializers stay in the library, #241)
+    if !globals.is_empty() {
+        out.push_str("\n// global variables\n");
+        for g in globals {
+            out.push_str(g);
+            out.push('\n');
         }
     }
     out

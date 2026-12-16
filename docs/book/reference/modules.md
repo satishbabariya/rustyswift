@@ -180,7 +180,14 @@ $ tswiftc main.tswift --extern Geometry=build/libGeometry.rlib -o app
 `import Geometry` brings every public name of the library into the importing file (Swift's
 `import` is per file too) and reads its interface, so calls get their argument labels, stored
 properties are fields, and `try` knows which functions throw. The library's internal declarations
-are not visible:
+are not visible.
+
+A library's `public` global variables and constants, and the `public static var`s of its public
+types, are shared with its clients: a client reads and writes the library's own variable, with
+the same run-time checks. The interface lists each global with its type (`public var unitCount:
+Int`). Its initializer stays in the library, which runs it the first time the variable is used.
+
+The internal declarations of a library are not visible to a client:
 
 ```text
 error[E0616]: property `label` of `Geometry.Point` is inaccessible due to its protection level
@@ -240,7 +247,6 @@ files change.
 
 - A `private` member declared in an extension in another file than its type is lowered into the
   type's `impl`, so it is visible in both files (looser than Swift).
-- A library's public global variables are not exported: its clients cannot use them.
 - Public extensions of types from other crates (`extension Int { public func … }`) are not
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary

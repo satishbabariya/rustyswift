@@ -284,7 +284,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | custom operators (`infix operator`) | not planned for v1 | |
 | task groups, actors, `@MainActor` isolation | designed in [docs/DESIGN.md](../DESIGN.md), "Concurrency"; `async`/`await`, top-level `await`, `@main`, `Task` and `async let` work | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
-| public global variables of a library (clients cannot use them); `static var` | planned | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
