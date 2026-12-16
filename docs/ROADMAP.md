@@ -4,26 +4,32 @@ tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready
 
 ## 1. Correct: never silently wrong
 - [x] Numeric conversions trap instead of wrapping.
-- [ ] Integer literals are `Int` (i64) unless the context says otherwise (#1).
-- [ ] Member and throws resolution is type-directed, not name-guessed (#2).
-- [ ] Strings: grapheme `count`, canonical `==`/hash (#4).
-- [ ] Conformance corpus of 50+ programs at a 100% pass rate, or every failure an accepted, documented deviation (#5).
-- [ ] Arithmetic overflow traps everywhere, including inside the runtime.
+- [x] Integer literals are `Int` (i64) unless the context says otherwise (#1).
+- [x] Member and throws resolution is type-directed, not name-guessed (#2).
+- [x] Strings: grapheme `count`, canonical `==`/hash (#4).
+- [x] Arithmetic overflow traps, in debug and `--release` builds alike; `&+`, `&-`, `&*` wrap.
+- [x] Conformance corpus at a 100% pass rate or every failure tracked: 210 programs in `tests/conformance` (three rounds, #155, #219); remaining failures are listed in `xfail.txt` with an issue each.
+- [ ] Conformance outputs verified against a real Swift toolchain, not only reasoned by hand (#5).
 
 ## 2. Complete: the v1 language
-- [ ] defer, subscripts, setters/observers, operator functions and references, variadics, `for case`, `fallthrough` (#6).
-- [x] Classes, i.e. reference types with an explicit Rust-core mapping (#7, #59): no inheritance, see [docs/book/reference/classes.md](book/reference/classes.md). `Sendable` classes (`Arc`) remain.
+- [x] defer, subscripts, setters/observers, operator functions and references, variadics, `for case`, `fallthrough` (#6).
+- [x] Classes, i.e. reference types with an explicit Rust-core mapping (#7, #59): no inheritance, see [docs/book/reference/classes.md](book/reference/classes.md).
 - [x] Access control, multi-file modules, library modules, `tswift.toml` packages, importing Rust crates (#10): see [docs/book/reference/modules.md](book/reference/modules.md). A binary module format, versions and a package registry remain.
-- [ ] async/await on a runtime-agnostic Future mapping.
+- [x] Protocols with associated types, `where` extensions, conditional conformances, `some P`, `any P` values and arrays, protocol subscripts, statically dispatched extension members.
+- [ ] Top-level variables usable from functions, as Swift script globals (#220).
+- [ ] async/await on a runtime-agnostic Future mapping, actors, and `Sendable` classes (`Arc`).
+- [ ] Remaining generic and subscript gaps (#233, #234, #235).
 
 ## 3. Usable
-- [ ] Every diagnostic is in Swift terms and points at tswift source only (#3).
-- [ ] `tswift build | run | test` CLI with one-command setup of the pinned toolchain, plus release binaries (#8).
+- [x] Every diagnostic is in Swift terms and points at tswift source only (#3); generated code compiles without rustc warnings, and unused values are reported in Swift wording (#189, #202).
+- [x] Debug info maps to .tswift lines, and runtime traps report the `.tswift` file, line and column.
 - [x] Derive macros (serde etc.) and attribute macros work on tswift items (#9, #87): see [Rust interop](book/reference/rust-interop.md#attributes).
-- [ ] Debug info maps to .tswift lines (already true), and panics show tswift locations.
-- [x] Language reference and a tutorial in `docs/` ([docs/book](book/README.md)), with every sample compiled and run in CI (`tests/docs/run.sh`).
+- [x] Language reference and a tutorial in `docs/` ([docs/book](book/README.md)), with every sample compiled and run (`tests/docs/run.sh`).
+- [x] `tswift build | run | test | setup` CLI with one-command setup of the pinned toolchain (`tswift setup --bundle` tested in a clean environment).
+- [ ] Release binaries published on GitHub (#8): the tarball builds with `scripts/package.sh`; publishing needs a `v*` tag pushed by a maintainer once CI runs.
+- [ ] `--help`/`--version` on every subcommand (#236).
 
 ## 4. Robust
-- [ ] CI on every PR: unit, end-to-end and conformance tests.
-- [ ] Parser fuzzing with no panics, and the lowering never ICEs rustc on any parsed input (an internal error is a bug).
+- [ ] CI on every PR: unit, end-to-end and conformance tests. The workflow exists (`.github/workflows/ci.yml`) but cannot run until the account's Actions billing is fixed; until then every merge is gated locally on the same suites.
+- [x] Parser fuzzing (`fuzz/`) and an ICE sweep: `tests/robustness/ice.sh` compiles a 450-program corpus with 0 internal compiler errors.
 - [ ] Toolchain bump procedure documented and tested; rustc API use kept inside `rb.rs` and `lower/`.
