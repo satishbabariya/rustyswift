@@ -128,21 +128,36 @@ impl BreakState {
 
 /// The end of the grapheme cluster that starts at byte `start` of `s`.
 /// `start` must be a cluster boundary below `s.len()`.
+///
+/// Fast path, inlined: a scalar below U+0300 (UTF-8 lead byte `< 0xCC`) followed by another one
+/// is a cluster of its own, except CR LF. No scalar below U+0300 is Prepend, Extend, SpacingMark,
+/// ZWJ, Regional_Indicator or Hangul (see [`is_trivial`]), and every rule that joins two scalars
+/// or looks further back (GB9–GB13) needs one of those. So ASCII and Latin-1 text never reaches
+/// the state machine.
+#[inline]
 pub fn next_boundary(s: &str, start: usize) -> usize {
     let b = s.as_bytes();
     debug_assert!(start < b.len());
-    // ASCII fast path: an ASCII scalar other than CR ends its cluster unless
-    // an Extend/ZWJ/SpacingMark follows, and those are all non-ASCII.
     let c0 = b[start];
-    if c0 < 0x80 {
-        match b.get(start + 1) {
-            None => return start + 1,
-            Some(&n) if n < 0x80 => {
-                return if c0 == b'\r' && n == b'\n' { start + 2 } else { start + 1 };
-            }
-            _ => {}
+    let len0 = if c0 < 0x80 {
+        1
+    } else if c0 < 0xCC {
+        2
+    } else {
+        return next_boundary_slow(s, start);
+    };
+    match b.get(start + len0) {
+        None => start + len0,
+        // `start + len0` is a scalar boundary, so `n` is a lead byte
+        Some(&n) if n < 0xCC => {
+            if c0 == b'\r' && n == b'\n' { start + 2 } else { start + len0 }
         }
+        _ => next_boundary_slow(s, start),
     }
+}
+
+#[inline(never)]
+fn next_boundary_slow(s: &str, start: usize) -> usize {
     let mut it = s[start..].char_indices();
     let (_, first) = it.next().expect("next_boundary at the end of the string");
     let mut st = BreakState::starting(s, start, first);
