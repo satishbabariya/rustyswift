@@ -109,6 +109,9 @@ pub struct FnCtx {
     /// a closure literal's body: a function-typed result is a stored closure (`Rc<dyn Fn>`, the
     /// return type of a function type is never `impl`), so a returned closure literal is boxed (#142)
     pub boxed_ret: bool,
+    /// a function declared to return a function type with more than one `return`: each
+    /// returned value is a `Box<dyn FnMut>`, so different closures share one type (#218)
+    pub box_fn_ret: bool,
     /// an `init` that delegates (`self.init(…)`, `self = v`) or belongs to an enum: `self` is
     /// this local, a whole value of `Self` (#133)
     pub init_value: Option<String>,

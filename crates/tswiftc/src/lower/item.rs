@@ -228,7 +228,9 @@ impl<'a> Lcx<'a> {
         // the shared closure is an `Rc<dyn Fn>`, which owns what it holds: the type parameters
         // are `'static`, as an `@escaping` closure's captures are
         let mut generics = generics;
-        if !shared.is_empty() {
+        // a returned `Box<dyn FnMut>` (#218) owns what its closure captured, as does a shared one
+        let box_fn_ret = f.ret.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. })) && f.body.as_ref().is_some_and(|b| count_returns(&b.stmts) > 1);
+        if !shared.is_empty() || box_fn_ret {
             for gp in generics.params.iter_mut() {
                 if let r::GenericParamKind::Type { .. } = gp.kind {
                     gp.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
@@ -252,6 +254,7 @@ impl<'a> Lcx<'a> {
                     .filter(|n| !shared.iter().any(|(s, _)| s == n))
                     .collect(),
                 borrow_params: borrow_param_names(&f.params),
+                box_fn_ret,
                 ..Default::default()
             });
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
@@ -2367,4 +2370,39 @@ fn used_in_nested_closure(b: &Block, name: &str) -> bool {
         !found
     });
     found
+}
+
+/// `return` statements of a function body, not counting those inside closures or nested
+/// functions (#218).
+pub fn count_returns(stmts: &[Stmt]) -> usize {
+    fn in_expr(e: &Expr) -> usize {
+        match &e.kind {
+            ExprKind::If(i) => {
+                count_returns(&i.then_block.stmts)
+                    + match &i.else_branch {
+                        Some(ElseBranch::If(x)) => in_expr(x),
+                        Some(ElseBranch::Block(b)) => count_returns(&b.stmts),
+                        None => 0,
+                    }
+            }
+            ExprKind::Switch(s) => s.cases.iter().map(|c| count_returns(&c.body)).sum(),
+            _ => 0,
+        }
+    }
+    stmts
+        .iter()
+        .map(|s| match &s.kind {
+            StmtKind::Return(_) => 1,
+            StmtKind::Expr(e) => in_expr(e),
+            StmtKind::Guard { else_block, .. } => count_returns(&else_block.stmts),
+            StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::For { body, .. } => count_returns(&body.stmts),
+            StmtKind::Do { body, catches } => count_returns(&body.stmts) + catches.iter().map(|c| count_returns(&c.body.stmts)).sum::<usize>(),
+            StmtKind::Labeled(_, s) => count_returns(std::slice::from_ref(&**s)),
+            StmtKind::Item(it) => match &it.kind {
+                ItemKind::Stmt(s) => count_returns(std::slice::from_ref(s)),
+                _ => 0,
+            },
+            _ => 0,
+        })
+        .sum()
 }
