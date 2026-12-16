@@ -207,6 +207,8 @@ pub struct Param {
     pub default: Option<Expr>,
     /// `xs: Int...`: `ty` is already the array type `[Int]`
     pub variadic: bool,
+    /// `@escaping`: a function-typed parameter that may be stored or returned
+    pub escaping: bool,
     pub span: Span,
 }
 
