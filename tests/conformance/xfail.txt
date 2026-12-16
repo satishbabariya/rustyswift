@@ -1,7 +1,6 @@
 # Known conformance failures: <program> <#issue[,#issue...]> <reason>
 # Issues are listed most fundamental first; a program passes only when all of them are fixed.
 # Remove a line when run.sh reports the program as an unexpected pass (XPASS).
-073_class_closure_self #113 storing @escaping/returned closures
 074_class_deinit_order #114 swap(_:_:) missing
 076_generic_class #115,#116,#117 conditional extension of a generic class; String += on generic property
 078_class_identity #119 === nil
@@ -26,9 +25,7 @@
 111_expr_evaluator #139 nested patterns inside indirect payloads
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 114_optional_patterns #135 counter? += 1 / counter! += 10
-116_escaping_closures #113 storing @escaping closure parameters
 117_composition_currying #163 generic captures moved into nested Fn closures (curried closure literals)
-118_comparator_builders #113 stored closure passed to sorted(by:); generic Comparator typealias
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
 121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)

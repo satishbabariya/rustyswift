@@ -827,6 +827,13 @@ impl<'a> Parser<'a> {
         if !self.expect(TokenKind::Colon) {
             return None;
         }
+        // `@escaping` is recorded: the parameter may be stored, so it must own its captures
+        let mut escaping = false;
+        let mut i = 0;
+        while matches!(self.nth(i).kind, TokenKind::At) && (self.nth(i + 1).is_contextual("escaping") || self.nth(i + 1).is_contextual("Sendable")) {
+            escaping |= self.nth(i + 1).is_contextual("escaping");
+            i += 2;
+        }
         let mode = self.parse_param_mode();
         let ty = self.parse_type();
         let mut ty = ty;
@@ -839,7 +846,7 @@ impl<'a> Parser<'a> {
             ty = Type { kind: TypeKind::Array(Box::new(ty)), span };
         }
         let default = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-        Some(Param { label, name, mode, ty, default, variadic, span: lo.to(self.prev_span) })
+        Some(Param { label, name, mode, ty, default, variadic, escaping, span: lo.to(self.prev_span) })
     }
 
     /// Optional `<T: P & Q, U>`.

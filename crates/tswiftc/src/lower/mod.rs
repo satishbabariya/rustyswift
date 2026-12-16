@@ -85,6 +85,9 @@ pub struct FnCtx {
     pub try_wrap: Vec<Option<String>>,
     /// function-typed parameters (`impl FnMut`): passed on by value, not wrapped
     pub fn_params: HashSet<String>,
+    /// unannotated locals holding a Rust closure or a returned `impl FnMut` (`let f = makeAdder(2)`,
+    /// `let g = { … }`): stored as a Swift closure value through `ts_shared_fn<N>`
+    pub impl_fns: HashSet<String>,
     /// >0 inside any `try`/`try?`/`try!` operand: a `rethrows` call there is not unwrapped
     pub any_try: u32,
     /// `type_of` results for this function's expressions (see `tyenv::TyCache`)
@@ -167,6 +170,15 @@ pub struct Lcx<'a> {
     /// is an Array of class references (`books.map { $0.title }`), so members of `$0` resolve as
     /// class properties. Consumed by the next closure.
     pub closure_param_hint: Vec<Option<Type>>,
+    /// set right before lowering a closure argument of an `@escaping` parameter: the closure is
+    /// `move`. Consumed by the next closure.
+    pub closure_escaping: bool,
+    /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
+    /// generic callee's parameter, with its type parameters inferred from the call's context)
+    pub closure_annotate: bool,
+    /// the expected type of the free-function call whose arguments are being lowered: infers a
+    /// generic callee's type parameters from its return type (`order: by { $0.age }`)
+    pub generic_call_expected: Option<Type>,
     /// crate structs/enums that get a reflecting `SwiftDescription` impl (`describe.rs`)
     pub printable: HashSet<String>,
     /// the expected type of the method call whose arguments are being lowered (types
@@ -208,6 +220,9 @@ impl<'a> Lcx<'a> {
             ty_overlay: Default::default(),
             closure_tuple_param: false,
             closure_param_hint: Vec::new(),
+            closure_escaping: false,
+            closure_annotate: false,
+            generic_call_expected: None,
             printable: HashSet::new(),
             call_expected: None,
             closure_inout_first: false,
@@ -329,6 +344,7 @@ impl<'a> Lcx<'a> {
                 "non_upper_case_globals",
                 "dead_code",
                 "unused_parens",
+                "type_alias_bounds",
                 "unused_mut",
                 "unused_assignments",
                 "unused_labels",

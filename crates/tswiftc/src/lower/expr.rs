@@ -235,6 +235,18 @@ impl<'a> Lcx<'a> {
         {
             return v;
         }
+        // a Rust closure value (`impl FnMut`) stored where Swift stores a closure (`Rc<dyn Fn>`)
+        if !unboxed
+            && let Some(Type { kind: TypeKind::Function { params, .. }, .. }) = expected
+            && params.len() <= 6
+            && self.impl_fn_value(e)
+        {
+            let n = params.len();
+            // a call keeps the expected type (it infers a generic callee's type parameters); a
+            // parameter or local moves in as it is
+            let v = if matches!(e.kind, ExprKind::Call(..)) { self.expr_unboxed(e, expected) } else { self.expr_with(e, None) };
+            return self.rb.call_global(&["tswift_rt", &format!("ts_shared_fn{n}")], thin_vec![v], sp);
+        }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
             return self.expr_with(&w, expected);
@@ -1640,7 +1652,9 @@ impl<'a> Lcx<'a> {
                     let c = self.rb.call(f, a, sp);
                     return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
+                self.generic_call_expected = expected.cloned();
                 let (name, lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
+                self.generic_call_expected = None;
                 let name = if self.ix.funcs.contains_key(&name) {
                     name
                 } else {
@@ -1892,11 +1906,35 @@ impl<'a> Lcx<'a> {
         };
         // exact label match first
         cands.sort_by_key(|f| f.labels != call_labels);
+        let generic_expected = self.generic_call_expected.take();
         for f in &cands {
             if let Some(mapping) = match_args(&f.params, args) {
+                let gmap = self.generic_bindings(f, generic_expected.as_ref());
                 let mut out = ThinVec::new();
                 for (p, m) in f.params.iter().zip(mapping) {
                     let v = match m {
+                        ArgMap::Arg(i) if matches!(args[i].value.kind, ExprKind::Closure(_)) && !gmap.is_empty() && p.mode == ParamMode::Owned => {
+                            // type parameters the context does not bind stay for rustc to infer
+                            let mut full = gmap.clone();
+                            for g in &f.generics {
+                                full.entry(g.clone()).or_insert(Type { kind: TypeKind::Infer, span: tswift_syntax::Span::DUMMY });
+                            }
+                            let t = super::tyenv::subst(&self.norm_ty(&p.ty), &full, None);
+                            let open = match &t.kind {
+                                TypeKind::Function { params, .. } => params.iter().any(|t| super::tyenv::mentions(t, &f.generics)),
+                                _ => true,
+                            };
+                            if open {
+                                self.arg_for_param(&args[i], p)
+                            } else {
+                                self.closure_escaping = p.escaping;
+                                self.closure_annotate = true;
+                                let v = self.expr_unboxed(&args[i].value, Some(&t));
+                                self.closure_escaping = false;
+                                self.closure_annotate = false;
+                                v
+                            }
+                        }
                         ArgMap::Arg(i) => self.arg_for_param(&args[i], p),
                         ArgMap::Default => {
                             let d = p.default.as_ref().expect("default");
@@ -2001,9 +2039,20 @@ impl<'a> Lcx<'a> {
             }
             // `reduce(into: acc) { $0 += $1 }`: the accumulator is `&mut U`
             self.closure_inout_first = base == "reduce" && i == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "into") && matches!(a.value.kind, ExprKind::Closure(_));
+            // `xs.sorted(by: byLength)` with a function value: the runtime passes `&T`
+            if matches!(callee, Callee::Method(..))
+                && matches!(base, "sorted" | "sort" | "min" | "max")
+                && a.label.as_ref().is_some_and(|l| l.name == "by")
+                && !matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_))
+            {
+                out.push(self.comparator_adapter(&a.value));
+                continue;
+            }
             // `xs.map(square)` with a stored function value: `xs.map { square($0) }`
             // a function-typed parameter passed to a standard-library method: `&mut f` (#129)
+            // (not when it is stored: `handlers.append(h)` takes the closure value itself)
             if matches!(callee, Callee::Method(..))
+                && !ctx.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))
                 && let Some(v) = self.lend_fn_param(&a.value, false, self.sp(a.value.span))
             {
                 out.push(v);
@@ -2075,8 +2124,39 @@ impl<'a> Lcx<'a> {
                     self.rb.addr_of(false, v, sp)
                 }
             },
-            ParamMode::Owned | ParamMode::Consuming if generic => self.index_value(&a.value),
-            ParamMode::Owned | ParamMode::Consuming => self.expr_unboxed(&a.value, expect),
+            ParamMode::Owned | ParamMode::Consuming if generic => {
+                self.closure_escaping = p.escaping && matches!(a.value.kind, ExprKind::Closure(_));
+                let v = self.index_value(&a.value);
+                self.closure_escaping = false;
+                v
+            }
+            // a Rust closure value moves into an `@escaping` parameter
+            ParamMode::Owned | ParamMode::Consuming if p.escaping && self.impl_fn_value(&a.value) => self.expr_with(&a.value, None),
+            // a stored closure (`Rc<dyn Fn>`) for an `@escaping` parameter: a `move` closure over a copy
+            ParamMode::Owned | ParamMode::Consuming
+                if p.escaping
+                    && !matches!(a.value.kind, ExprKind::Closure(_))
+                    && let TypeKind::Function { params, .. } = self.norm_ty(&p.ty).kind
+                    && self.type_of(&a.value).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Function { .. })) =>
+            {
+                let v = self.expr_with(&a.value, None);
+                let r_ = self.rb.addr_of(false, v, sp);
+                let v = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp);
+                let bind = self.rb.local(self.rb.pat_ident("__f", false, sp), None, Some(v), None, sp);
+                let names: Vec<String> = (0..params.len()).map(|i| format!("__a{i}")).collect();
+                let ps = names.iter().map(|n| self.rb.param(self.rb.pat_ident(n, false, sp), self.rb.ty_infer(sp), sp)).collect();
+                let args = names.iter().map(|n| self.rb.expr_ident(n, sp)).collect();
+                let call = self.rb.call(self.rb.expr_ident("__f", sp), args, sp);
+                let clo = self.rb.closure(ps, None, call, true, sp);
+                self.rb.block_expr(self.rb.block(thin_vec![bind, self.rb.tail(clo)], sp), None)
+            }
+            ParamMode::Owned | ParamMode::Consuming => {
+                // a closure passed to an `@escaping` parameter is `move`: it may be stored
+                self.closure_escaping = p.escaping && matches!(a.value.kind, ExprKind::Closure(_));
+                let v = self.expr_unboxed(&a.value, expect);
+                self.closure_escaping = false;
+                v
+            }
         }
     }
 
@@ -2439,9 +2519,11 @@ impl<'a> Lcx<'a> {
             || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
         let tuple_param = std::mem::take(&mut self.closure_tuple_param);
         let param_hint = std::mem::take(&mut self.closure_param_hint);
+        let annotate = std::mem::take(&mut self.closure_annotate);
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
-        let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
-            && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(r.kind, TypeKind::Function { .. }));
+        let escapes = std::mem::take(&mut self.closure_escaping)
+            || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
+                && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }));
         let parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
         let ret_swift = c.ret.clone().or_else(|| match expected.map(|t| &t.kind) {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
@@ -2558,7 +2640,7 @@ impl<'a> Lcx<'a> {
                                 _ => t,
                             }
                         }
-                        None => match expected_params.get(i).filter(|_| boxed && expected_params.len() == ps.len()) {
+                        None => match expected_params.get(i).filter(|_| (boxed || annotate) && expected_params.len() == ps.len()) {
                             Some(t) => self.ty(t, TyPos::Other),
                             None => self.rb.ty_infer(psp),
                         },
@@ -2575,7 +2657,7 @@ impl<'a> Lcx<'a> {
             None => {
                 if let Some(max) = dollar {
                     for i in 0..=max {
-                        let ty = match expected_params.get(i as usize).filter(|_| boxed) {
+                        let ty = match expected_params.get(i as usize).filter(|_| boxed || annotate) {
                             Some(t) => self.ty(t, TyPos::Other),
                             None => self.rb.ty_infer(sp),
                         };
@@ -3379,7 +3461,9 @@ impl<'a> Lcx<'a> {
         let named = match &e.kind {
             ExprKind::Ident(id, g) => {
                 g.is_empty()
-                    && self.fns.last().is_some_and(|f| (f.locals.contains(&id.name) || f.deref_names.contains(&id.name)) && !f.fn_params.contains(&id.name))
+                    && (self.fns.last().is_some_and(|f| (f.locals.contains(&id.name) || f.deref_names.contains(&id.name)) && !f.fn_params.contains(&id.name))
+                        // a stored closure reached through implicit `self` (`staff.filter(filter)`)
+                        || self.implicit_member(&id.name).is_some())
             }
             ExprKind::Member(..) | ExprKind::Subscript(..) => true,
             _ => false,
@@ -3388,6 +3472,82 @@ impl<'a> Lcx<'a> {
             return None;
         }
         Some(call_wrapper(e, params))
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// A generic callee's type parameters that its return type binds against the call's expected
+    /// type (`func by<T, K>(…) -> Comparator<T>` where `Comparator<Employee>` is expected: `T`).
+    fn generic_bindings(&self, f: &FuncInfo, expected: Option<&Type>) -> std::collections::HashMap<String, Type> {
+        let mut map = std::collections::HashMap::new();
+        let (Some(ret), Some(exp)) = (f.ret.as_ref(), expected) else { return map };
+        if f.generics.is_empty() {
+            return map;
+        }
+        let (ret, exp) = (self.norm_ty(ret), self.norm_ty(exp));
+        for g in &f.generics {
+            if let Some(t) = super::item::bind_assoc(&ret, &exp, g)
+                && !super::tyenv::mentions(&t, &f.generics)
+                && !matches!(t.kind, TypeKind::Infer)
+            {
+                map.insert(g.clone(), t);
+            }
+        }
+        map
+    }
+
+    /// A comparator value for `sorted(by:)`, `sort(by:)`, `min(by:)`, `max(by:)`, whose runtime
+    /// closure receives `&T`: `{ let mut __cmp = v; move |__a: &_, __b: &_| __cmp(__a.clone(), __b.clone()) }`.
+    /// A stored closure (`Rc<dyn Fn>`) is copied first, as Swift shares it.
+    fn comparator_adapter(&mut self, e: &Expr) -> PExpr {
+        let sp = self.sp(e.span);
+        let mut v = self.expr_with(e, None);
+        let named_impl = matches!(&e.kind, ExprKind::Ident(id, _) if self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name) || f.impl_fns.contains(&id.name)));
+        if named_impl {
+            // a Rust closure in a local is borrowed for the call, so it stays usable
+            v = self.rb.addr_of(true, v, sp);
+        } else if !self.impl_fn_value(e) {
+            let r_ = self.rb.addr_of(false, v, sp);
+            v = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp);
+        }
+        let bind = self.rb.local(self.rb.pat_ident("__cmp", true, sp), None, Some(v), None, sp);
+        let mut params = ThinVec::new();
+        let mut args = ThinVec::new();
+        for n in ["__a", "__b"] {
+            let ty = self.rb.ty_ref(false, self.rb.ty_infer(sp), sp);
+            params.push(self.rb.param(self.rb.pat_ident(n, false, sp), ty, sp));
+            args.push(self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![self.rb.expr_ident(n, sp)], sp));
+        }
+        let call = self.rb.call(self.rb.expr_ident("__cmp", sp), args, sp);
+        let clo = self.rb.closure(params, None, call, true, sp);
+        let b = self.rb.block(thin_vec![bind, self.rb.tail(clo)], sp);
+        self.rb.block_expr(b, None)
+    }
+
+    /// Is `e` a function value that Rust holds as a closure or `impl FnMut`, not as the stored
+    /// `Rc<dyn Fn>`: a function-typed parameter, a local bound to a closure literal or to such a
+    /// value, a crate function's name, or a call of a crate function returning a function type.
+    pub(super) fn impl_fn_value(&self, e: &Expr) -> bool {
+        let f = self.fns.last();
+        let local = |n: &str| f.is_some_and(|f| f.locals.contains(n) || f.vars.contains_key(n));
+        match &e.kind {
+            ExprKind::Paren(i) => self.impl_fn_value(i),
+            ExprKind::Ident(id, _) => {
+                f.is_some_and(|f| f.fn_params.contains(&id.name) || f.impl_fns.contains(&id.name))
+                    || !local(&id.name) && self.ix.funcs_by_base.contains_key(&id.name)
+            }
+            ExprKind::Call(callee, _) => {
+                let returns_fn = |fs: Option<&Vec<crate::index::FuncInfo>>| {
+                    fs.is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }))))
+                };
+                match &callee.kind {
+                    ExprKind::Ident(id, _) => !local(&id.name) && returns_fn(self.ix.funcs_by_base.get(&id.name)),
+                    ExprKind::Member(_, n) => returns_fn(self.ix.methods.get(&n.name)),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 }
 

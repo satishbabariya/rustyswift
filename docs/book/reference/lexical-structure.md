@@ -205,8 +205,8 @@ infix operator <>
 An attribute starts with `@`. tswift understands:
 
 - `@derive(...)`, which passes Rust derives through, for example `@derive(Debug, Clone)`;
-- `@escaping` and `@Sendable` on parameter types, which are accepted and ignored (every stored
-  closure already owns what it captures).
+- `@escaping` on a parameter type, for a closure that the function may store or return (see
+  [Closures](closures.md)); `@Sendable` is accepted and ignored.
 
 ## Differences from Swift
 

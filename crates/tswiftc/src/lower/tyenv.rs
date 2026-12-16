@@ -135,7 +135,7 @@ pub fn is_comparison(op: BinOp) -> bool {
 }
 
 /// Replace type parameters by name (`T` → `Int`), and `Self` by `self_ty`.
-fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type>) -> Type {
+pub(super) fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type>) -> Type {
     let go = |t: &Type| Box::new(subst(t, map, self_ty));
     match &t.kind {
         TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && map.contains_key(&segs[0].name.name) => {
@@ -161,7 +161,7 @@ fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type>) -> Type 
 }
 
 /// Does `t` mention any of `names` (a callee's own generic parameters)?
-fn mentions(t: &Type, names: &[String]) -> bool {
+pub(super) fn mentions(t: &Type, names: &[String]) -> bool {
     match &t.kind {
         TypeKind::Path(segs) => segs.iter().any(|s| names.contains(&s.name.name) || s.generic_args.iter().any(|a| mentions(a, names))),
         TypeKind::Array(e) | TypeKind::Optional(e) => mentions(e, names),
@@ -196,6 +196,13 @@ impl<'a> Lcx<'a> {
                 let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);
                 if let Some(target) = self.ix.alias_targets.get(n) {
                     return self.norm_depth(target, depth + 1);
+                }
+                // `Comparator<Int>` with `typealias Comparator<T> = (T, T) -> Bool`
+                if let Some((ps, target)) = self.ix.generic_aliases.get(n)
+                    && ps.len() == ga.len()
+                {
+                    let map: HashMap<String, Type> = ps.iter().cloned().zip(ga.iter().cloned()).collect();
+                    return self.norm_depth(&subst(target, &map, None), depth + 1);
                 }
                 if self.ix.types.contains(n) || self.is_generic_name(n) {
                     return t.clone();

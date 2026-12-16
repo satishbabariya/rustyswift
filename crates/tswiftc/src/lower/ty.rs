@@ -77,6 +77,13 @@ impl<'a> Lcx<'a> {
         if let Some(c) = self.class_ty(t) {
             return c;
         }
+        // a function-type alias as a parameter or return type is `impl FnMut`, like the type it names
+        if matches!(pos, TyPos::Param | TyPos::Return) && matches!(t.kind, TypeKind::Path(_)) {
+            let n = self.norm_ty(t);
+            if matches!(n.kind, TypeKind::Function { .. }) {
+                return self.ty(&Type { span: t.span, ..n }, pos);
+            }
+        }
         match &t.kind {
             TypeKind::Path(segs) => self.ty_path_segs(segs, sp),
             TypeKind::SelfType => self.rb.ty_name("Self", sp),
