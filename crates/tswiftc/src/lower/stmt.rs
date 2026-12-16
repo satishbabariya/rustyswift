@@ -133,6 +133,12 @@ impl<'a> Lcx<'a> {
                 {
                     let isp = iter.span;
                     self.rb.method(iter, "clone", isp, ThinVec::new(), isp)
+                } else if matches!(seq.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
+                    // `for x in self` in a method that borrows `self` (an `extension Sequence`,
+                    // #120): Swift iterates a copy
+                    let isp = iter.span;
+                    let r = self.rb.addr_of(false, iter, isp);
+                    self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp)
                 } else {
                     iter
                 };

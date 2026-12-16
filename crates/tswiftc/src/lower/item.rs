@@ -1784,8 +1784,19 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(it.span);
         let mut out = ThinVec::new();
         let head = type_head_name(&x.ty).unwrap_or_default();
+        // `extension Sequence`/`extension Collection` (#120): the members extend Arrays, and
+        // Strings by delegating to an Array of their Characters
+        let seq_ext = matches!(head.as_str(), "Sequence" | "Collection") && !self.ix.protocols.contains_key(&head);
+        let array_ty;
+        let x_ty = if seq_ext {
+            array_ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Array".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span };
+            &array_ty
+        } else {
+            &x.ty
+        };
+        let head = if seq_ext { "Array".to_string() } else { head };
         // implicit generic parameters of std generic types
-        let implicit: &[&str] = match (&x.ty.kind, head.as_str()) {
+        let implicit: &[&str] = match (&x_ty.kind, head.as_str()) {
             (TypeKind::Path(segs), "Array" | "Set") if segs[0].generic_args.is_empty() => &["Element"],
             (TypeKind::Path(segs), "Dictionary") if segs[0].generic_args.is_empty() => &["Key", "Value"],
             (TypeKind::Path(segs), "Optional") if segs[0].generic_args.is_empty() => &["Wrapped"],
@@ -1797,7 +1808,7 @@ impl<'a> Lcx<'a> {
             .collect();
         let gens = Generics { params: gen_params, where_clause: x.where_clause.clone(), span: x.ty.span };
         self.generic_names.push(implicit.iter().map(|s| s.to_string()).collect());
-        let self_ty = match (&x.ty.kind, implicit.is_empty()) {
+        let self_ty = match (&x_ty.kind, implicit.is_empty()) {
             (TypeKind::Path(segs), false) => {
                 let mut segs = segs.clone();
                 segs[0].generic_args = implicit
@@ -1809,7 +1820,7 @@ impl<'a> Lcx<'a> {
                     .collect();
                 self.ty(&Type { kind: TypeKind::Path(segs), span: x.ty.span }, TyPos::Other)
             }
-            _ => self.ty(&x.ty, TyPos::Other),
+            _ => self.ty(x_ty, TyPos::Other),
         };
         self.self_types.push(head.clone());
         let impl_generics = self.generics(&gens, vec![]);
@@ -1844,6 +1855,7 @@ impl<'a> Lcx<'a> {
         let members: Vec<&Item> = x.members.iter().filter(|m| !member_key(m).is_some_and(|k| conform_keys.contains(&k))).collect();
         if !members.is_empty() {
             let tname = self.gensym(&format!("Ext_{}_", sanitize(&head)));
+            let mut sig_fns: Vec<r::Fn> = Vec::new();
             let mut sigs = ThinVec::new();
             let mut impls = ThinVec::new();
             for m in &members {
@@ -1854,6 +1866,7 @@ impl<'a> Lcx<'a> {
                         let mut sig = (**f).clone();
                         sig.body = None;
                         strip_param_mut(&mut sig.sig.decl.inputs);
+                        sig_fns.push(sig.clone());
                         sigs.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(sig)), false, a.span));
                     } else {
                         self.err(m.span, "only methods and computed properties can be added to a type from another crate");
@@ -1871,10 +1884,58 @@ impl<'a> Lcx<'a> {
             let seg = self.rb.segment(&tname, sp, Some(targs));
             let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
             out.push(self.rb.impl_(impl_generics, Some(tpath), self_ty, impls, sp));
+            if seq_ext && let Some(i) = self.string_seq_ext(&tname, &sig_fns, sp) {
+                out.push(i);
+            }
         }
         self.self_types.pop();
         self.generic_names.pop();
         out
+    }
+
+    /// The `String` impl of an `extension Sequence`/`Collection` trait (#120). Each method
+    /// delegates to the Array impl on the String's Characters:
+    /// `impl<Element> Ext<Element> for String where Vec<Element>: Ext<Element>, String: ToSwiftArray<Element = Element>`,
+    /// with `fn m(&self, a: A) -> R { Ext::<Element>::m(&::tswift_rt::ts_array(self), a) }`.
+    /// None when a method takes `&mut self`, returns `Self`, or has a non-identifier parameter.
+    fn string_seq_ext(&mut self, tname: &str, sigs: &[r::Fn], sp: rustc_span::Span) -> Option<Box<r::Item>> {
+        let mut items = ThinVec::new();
+        for f in sigs {
+            let inputs = &f.sig.decl.inputs;
+            let first = inputs.first()?;
+            if !matches!(first.to_self().map(|s| s.node), Some(r::SelfKind::Region(_, r::Mutability::Not))) {
+                return None;
+            }
+            if let r::FnRetTy::Ty(t) = &f.sig.decl.output
+                && rustc_ast_pretty::pprust::ty_to_string(t).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "Self")
+            {
+                return None;
+            }
+            let arr = self.rb.call_global(&["tswift_rt", "ts_array"], thin_vec![self.rb.expr_ident("self", sp)], sp);
+            let mut args = thin_vec![self.rb.addr_of(false, arr, sp)];
+            for p in inputs.iter().skip(1) {
+                let r::PatKind::Ident(_, id, None) = &p.pat.kind else { return None };
+                args.push(self.rb.expr_ident(id.name.as_str(), sp));
+            }
+            let tseg = self.rb.segment(tname, sp, Some(thin_vec![self.rb.ty_name("Element", sp)]));
+            let mseg = self.rb.segment(f.ident.name.as_str(), sp, None);
+            let callee = self.rb.expr_path(self.rb.path_from_segments(thin_vec![tseg, mseg], sp));
+            let call = self.rb.call(callee, args, sp);
+            let mut g = f.clone();
+            g.body = Some(self.rb.block(thin_vec![self.rb.tail(call)], sp));
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(g)), false, sp));
+        }
+        let el = || self.rb.ty_name("Element", sp);
+        let tpath = |this: &Self| this.rb.path_from_segments(thin_vec![this.rb.segment(tname, sp, Some(thin_vec![el()]))], sp);
+        let vec_el = self.rb.ty_global_generic(&["std", "vec", "Vec"], thin_vec![el()], sp);
+        let p1 = self.rb.where_bound(vec_el, thin_vec![self.rb.trait_bound(tpath(self), false)], sp);
+        let seq = self.rb.segment_with_constraints("ToSwiftArray", sp, ThinVec::new(), vec![("Element".into(), el())]);
+        let mut seq_path = self.rb.global_path(&["tswift_rt"], sp);
+        seq_path.segments.push(seq);
+        let string = self.rb.ty_path(self.rb.global_path(&["std", "string", "String"], sp));
+        let p2 = self.rb.where_bound(string.clone(), thin_vec![self.rb.trait_bound(seq_path, false)], sp);
+        let gens = self.rb.generics(thin_vec![self.rb.generic_param(self.rb.ident("Element", sp), ThinVec::new())], thin_vec![p1, p2], sp);
+        Some(self.rb.impl_(gens, Some(tpath(self)), string, items, sp))
     }
 
     // ───────────────────────────────────────────────── helpers

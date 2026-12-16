@@ -69,6 +69,8 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "Error" => &[&["{{root}}", "std", "error", "Error"]],
         "Copyable" => &[&["{{root}}", "std", "marker", "Copy"]],
         "Sendable" => &[&["{{root}}", "std", "marker", "Send"]],
+        // a generic constraint `S: Sequence`, with `S.Element` its element type (#120)
+        "Sequence" | "Collection" => &[&["{{root}}", "tswift_rt", "Sequence"]],
         _ => return None,
     })
 }
