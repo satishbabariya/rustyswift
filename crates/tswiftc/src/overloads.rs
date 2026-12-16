@@ -81,7 +81,15 @@ fn scopes(file: &mut File) -> Vec<(Option<String>, &mut Vec<Item>)> {
                 if let TypeKind::Path(segs) = &x.ty.kind
                     && segs.len() == 1
                 {
-                    rest.push((Some(segs[0].name.name.clone()), &mut x.members));
+                    // `extension Array where Element == Int` and `… == String` are separate
+                    // scopes: their members are for different types (#304)
+                    let mut owner = segs[0].name.name.clone();
+                    for r in &x.where_clause {
+                        if let Requirement::SameType(a, b) = r {
+                            owner.push_str(&format!(" {} == {}", type_text(a), type_text(b)));
+                        }
+                    }
+                    rest.push((Some(owner), &mut x.members));
                 }
             }
             _ => {}

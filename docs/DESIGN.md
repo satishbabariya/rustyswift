@@ -1173,8 +1173,19 @@ condition.
     - its bounds move to the parameter that replaces it.
 
     Only a simple name can replace a parameter. `where T == [Int]` is not supported.
-  - Not supported: same-type requirements on the parameters of a type or an extension
-    (`extension Box where T == String`).
+  - On an extension's parameters (#304): `extension Box where T == String`, `extension Box<String>`,
+    `extension [Int]`, `extension Array where Element == Int`, `extension Pair where First ==
+    Second`.
+    - `same_type.rs` turns the generic-argument spellings into the `where` form, and puts the
+      fixed type into the members and the other requirements.
+    - The lowering (`same_type::ext_substitution`) then builds an impl for that instantiation:
+      `impl Box<String>`, or the extension trait for `Vec<i64>`.
+    - Overload sets are per constraint, so `[Int]` and `[String]` extensions may both declare
+      `describe()`.
+    - `extension Sequence where Element == Int` gets no String impl.
+  - In a protocol extension, `where Item == Int` is `Self: P<Item = i64>` on each default method.
+  - Not supported: a member's own `where` on its type's parameters
+    (`func both() where First == Second`).
 - `Sequence`/`Collection` extension members reach Arrays and Strings only, not Sets,
   Dictionaries or ranges. The String impl is omitted when a member is `mutating`, returns `Self`,
   or has a non-identifier parameter pattern.

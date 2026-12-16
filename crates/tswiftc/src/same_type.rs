@@ -7,6 +7,14 @@
 //!
 //! Requirements between associated types (`A.Element == B.Element`, `T == S.Element`) are not
 //! rewritten here; the lowering turns them into associated-type bindings (`lower/ty.rs`).
+//!
+//! Concrete constrained extensions (#304): `extension Array where Element == Int`,
+//! `extension Box where T == String`, `extension Pair where First == Second`, and the
+//! `extension Box<String>` / `extension [Int]` spellings, which become the `where` form here.
+//! The members' and the remaining requirements' mentions of the parameter are replaced by its
+//! type, and the requirement stays on the extension, so the lowering implements the members
+//! for that instantiation only (`impl Box<String>`, an extension trait implemented for
+//! `Vec<i64>`); see [`ext_substitution`].
 
 use std::collections::HashMap;
 
@@ -14,12 +22,130 @@ use tswift_syntax::ast::*;
 
 use crate::module::Unit;
 
-pub fn rewrite(units: &mut [Unit]) {
-    for u in units {
+pub fn rewrite(units: &mut [Unit], externals: &mut [Unit]) {
+    // the generic parameters of every type the module can extend
+    let mut params: HashMap<String, Vec<String>> = HashMap::new();
+    for u in units.iter().chain(externals.iter()) {
+        for it in &u.file.items {
+            let (name, g) = match &it.kind {
+                ItemKind::Struct(s) | ItemKind::Class(s) => (&s.name.name, &s.generics),
+                ItemKind::Enum(e) => (&e.name.name, &e.generics),
+                ItemKind::Protocol(p) => {
+                    params.insert(p.name.name.clone(), vec![]);
+                    continue;
+                }
+                _ => continue,
+            };
+            params.insert(name.clone(), g.params.iter().map(|p| p.name.name.clone()).collect());
+        }
+    }
+    for u in units.iter_mut().chain(externals.iter_mut()) {
         for it in &mut u.file.items {
+            extension(it, &params);
             item(it);
         }
     }
+}
+
+/// The implicit generic parameters of a standard type an extension can constrain.
+pub fn std_params(head: &str) -> &'static [&'static str] {
+    match head {
+        "Array" | "Set" | "Sequence" | "Collection" => &["Element"],
+        "Dictionary" => &["Key", "Value"],
+        "Optional" => &["Wrapped"],
+        _ => &[],
+    }
+}
+
+fn path_ty(name: &str, span: tswift_syntax::Span) -> Type {
+    Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: name.to_string(), span }, generic_args: vec![] }]), span }
+}
+
+/// The parameters fixed by an extension's same-type requirements (`Element == Int`,
+/// `Second == First`), and the other requirements. A parameter equal to another parameter is
+/// replaced by the one declared first.
+pub fn ext_substitution(params: &[String], reqs: &[Requirement]) -> (HashMap<String, Type>, Vec<Requirement>) {
+    let mut subst: HashMap<String, Type> = HashMap::new();
+    let mut rest = vec![];
+    let pos = |n: &str| params.iter().position(|p| p == n);
+    for r in reqs {
+        let Requirement::SameType(a, b) = r else {
+            rest.push(r.clone());
+            continue;
+        };
+        let (pa, pb) = (simple(a).and_then(|n| pos(n)), simple(b).and_then(|n| pos(n)));
+        let (gone, to) = match (pa, pb) {
+            (Some(x), Some(y)) if x == y => continue,
+            (Some(x), Some(y)) if x < y => (simple(b).unwrap().to_string(), a.clone()),
+            (Some(_), _) => (simple(a).unwrap().to_string(), b.clone()),
+            (None, Some(_)) => (simple(b).unwrap().to_string(), a.clone()),
+            (None, None) => {
+                rest.push(r.clone());
+                continue;
+            }
+        };
+        // through the parameters fixed before
+        let to = match simple(&to).and_then(|n| subst.get(n)) {
+            Some(t) => t.clone(),
+            None => to,
+        };
+        if subst.contains_key(&gone) || simple(&to) == Some(gone.as_str()) {
+            rest.push(r.clone());
+            continue;
+        }
+        for t in subst.values_mut() {
+            if simple(t) == Some(gone.as_str()) {
+                *t = to.clone();
+            }
+        }
+        subst.insert(gone, to);
+    }
+    (subst, rest)
+}
+
+/// `extension Box<String>`, `extension [Int]`: the `where` form. Then the members use the fixed
+/// parameters' types.
+fn extension(it: &mut Item, params: &HashMap<String, Vec<String>>) {
+    let ItemKind::Extension(x) = &mut it.kind else { return };
+    let sp = x.ty.span;
+    let (head, args): (String, Vec<Type>) = match &x.ty.kind {
+        TypeKind::Path(segs) if segs.len() == 1 => (segs[0].name.name.clone(), segs[0].generic_args.clone()),
+        TypeKind::Array(e) => ("Array".into(), vec![(**e).clone()]),
+        TypeKind::Dictionary(k, v) => ("Dictionary".into(), vec![(**k).clone(), (**v).clone()]),
+        TypeKind::Optional(w) => ("Optional".into(), vec![(**w).clone()]),
+        _ => return,
+    };
+    let names: Vec<String> = match params.get(&head) {
+        Some(ps) => ps.clone(),
+        None => std_params(&head).iter().map(|s| s.to_string()).collect(),
+    };
+    if names.is_empty() {
+        return;
+    }
+    if !args.is_empty() {
+        if args.len() != names.len() {
+            return;
+        }
+        let mut reqs: Vec<Requirement> = names.iter().zip(&args).map(|(n, t)| Requirement::SameType(path_ty(n, sp), t.clone())).collect();
+        reqs.append(&mut x.where_clause);
+        x.where_clause = reqs;
+        x.ty = path_ty(&head, sp);
+    }
+    let (subst, mut rest) = ext_substitution(&names, &x.where_clause);
+    if subst.is_empty() {
+        return;
+    }
+    let map: HashMap<String, String> = subst.iter().filter_map(|(k, t)| simple(t).map(|n| (k.clone(), n.to_string()))).collect();
+    crate::file_private::substitute_in(&mut x.members, &mut rest, &map, &subst);
+    // the same-type requirements stay first, unchanged, for the lowering
+    let mut reqs: Vec<Requirement> = x
+        .where_clause
+        .iter()
+        .filter(|r| matches!(r, Requirement::SameType(a, b) if [a, b].iter().any(|t| simple(t).is_some_and(|n| subst.contains_key(n)))))
+        .cloned()
+        .collect();
+    reqs.extend(rest);
+    x.where_clause = reqs;
 }
 
 fn item(it: &mut Item) {
