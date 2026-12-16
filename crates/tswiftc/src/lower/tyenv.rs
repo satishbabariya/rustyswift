@@ -458,7 +458,7 @@ impl<'a> Lcx<'a> {
                 if let Some(t) = self.var_type(&id.name) {
                     t
                 } else {
-                    return None;
+                    return self.fn_name_type(&id.name);
                 }
             }
             ExprKind::SelfValue => {
@@ -896,8 +896,27 @@ impl<'a> Lcx<'a> {
                 };
                 self.method_ret(&bt, &name.name, args).or_else(|| text_method.then(|| named_type("String")))
             }
+            // `curry(add)(1)`: calling a returned closure (#163)
+            ExprKind::Call(..) => match self.norm_ty(&self.type_of(callee)?).kind {
+                TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// The function type of the name of a crate function used as a value (`compose(inc, add)`):
+    /// one non-generic, non-throwing function of that name, not shadowed by a local (#163).
+    fn fn_name_type(&self, name: &str) -> Option<Type> {
+        if self.fns.iter().any(|f| f.locals.contains(name)) {
+            return None;
+        }
+        let [f] = self.ix.funcs_by_base.get(name)?.as_slice() else { return None };
+        if !f.generics.is_empty() || f.throws || f.modes.iter().any(|m| *m != ParamMode::Owned) {
+            return None;
+        }
+        let ret = f.ret.clone().unwrap_or_else(|| mk(TypeKind::Tuple(vec![], vec![])));
+        Some(mk(TypeKind::Function { params: f.param_types.clone(), effects: Default::default(), ret: Box::new(ret) }))
     }
 
     /// `Wrapper(value: 1.5)` → `Wrapper<Double>`: generic arguments of a memberwise

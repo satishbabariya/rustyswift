@@ -194,6 +194,31 @@ impl<'a> Lcx<'a> {
         let ret = self.ret_type(f.ret.as_ref(), &f.effects, sp);
         let locals = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         let vars = self.param_env(&f.params);
+        // a function-typed parameter that a closure inside a returned closure calls
+        // (`{ a in { b in f(a, b) } }`) is shared: each inner closure holds a copy (#163)
+        let shared: Vec<(String, usize)> = match &f.body {
+            Some(b) => f
+                .params
+                .iter()
+                .filter(|p| p.escaping && p.mode == ParamMode::Owned)
+                .filter_map(|p| match self.norm_ty(&p.ty).kind {
+                    TypeKind::Function { params, .. } if params.len() <= 6 => Some((p.name.as_ref()?.name.clone(), params.len())),
+                    _ => None,
+                })
+                .filter(|(n, _)| used_in_nested_closure(b, n))
+                .collect(),
+            None => vec![],
+        };
+        // the shared closure is an `Rc<dyn Fn>`, which owns what it holds: the type parameters
+        // are `'static`, as an `@escaping` closure's captures are
+        let mut generics = generics;
+        if !shared.is_empty() {
+            for gp in generics.params.iter_mut() {
+                if let r::GenericParamKind::Type { .. } = gp.kind {
+                    gp.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
+                }
+            }
+        }
         let body = f.body.as_ref().map(|b| {
             self.fns.push(FnCtx {
                 throws: f.effects.throws.is_some(),
@@ -203,12 +228,23 @@ impl<'a> Lcx<'a> {
                 vars,
                 is_static: it.mods.is_static,
                 self_ref: kind != FnKind::Free && !it.mods.is_static && !it.mods.is_consuming,
-                fn_params: f.params.iter().filter(|p| matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. })).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+                fn_params: f
+                    .params
+                    .iter()
+                    .filter(|p| matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. }))
+                    .filter_map(|p| p.name.as_ref().map(|n| n.name.clone()))
+                    .filter(|n| !shared.iter().any(|(s, _)| s == n))
+                    .collect(),
                 borrow_params: borrow_param_names(&f.params),
                 ..Default::default()
             });
-            let body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
+            let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
+            for (i, (n, arity)) in shared.iter().enumerate() {
+                let bsp = body.span;
+                let v = self.rb.call_global(&["tswift_rt", &format!("ts_shared_fn{arity}")], thin_vec![self.rb.expr_ident(n, bsp)], bsp);
+                body.stmts.insert(i, self.rb.local(self.rb.pat_ident(n, false, bsp), None, Some(v), None, bsp));
+            }
             body
         });
         self.generic_names.pop();
@@ -2008,4 +2044,26 @@ fn init_assigns_self(body: &Block) -> bool {
         rest.find(" } }, Ident { name: ").is_some_and(|j| j < 80 && rest[j..].starts_with(" } }, Ident { name: \"init\""))
     });
     delegates || dump.contains("Assign(Assign, Expr { kind: SelfValue")
+}
+
+/// Is `name` read inside a closure literal that is itself inside a closure literal in `b`?
+fn used_in_nested_closure(b: &Block, name: &str) -> bool {
+    let mut found = false;
+    super::class::walk_block(b, &mut |e| {
+        if let ExprKind::Closure(outer) = &e.kind {
+            super::class::walk_block(&outer.body, &mut |e2| {
+                if let ExprKind::Closure(inner) = &e2.kind {
+                    super::class::walk_block(&inner.body, &mut |e3| {
+                        if matches!(&e3.kind, ExprKind::Ident(id, _) if id.name == name) {
+                            found = true;
+                        }
+                        !found
+                    });
+                }
+                !found
+            });
+        }
+        !found
+    });
+    found
 }

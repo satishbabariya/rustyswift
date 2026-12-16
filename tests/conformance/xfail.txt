@@ -15,7 +15,6 @@
 107_zip_stride_lazy #114 lazy on ranges, sequence(first:next:), repeatElement
 111_expr_evaluator #139 nested patterns inside indirect payloads
 113_nested_patterns #139,#128 nested indirect patterns; where guard
-117_composition_currying #163 generic captures moved into nested Fn closures (curried closure literals)
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
 121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)
