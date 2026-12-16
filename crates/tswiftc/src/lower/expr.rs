@@ -397,7 +397,16 @@ impl<'a> Lcx<'a> {
                 let idx = self.index_arg_of(base, args, sp);
                 let v = self.expr_with(rhs, Some(&et));
                 // `a[1] = a[0]`: index and value first, then the mutable borrow
-                let (idx, v) = if reads { (self.hoist(idx, &mut st, sp), self.hoist(v, &mut st, sp)) } else { (idx, v) };
+                // `items[p.sku] = p`: the key reads the value that the assignment moves; Swift
+                // evaluates the index first (#150)
+                let key_reads_value = is_place_like(rhs) && args.iter().any(|a| expr_mentions(&a.value, &place_roots(rhs)));
+                let (idx, v) = if reads {
+                    (self.hoist(idx, &mut st, sp), self.hoist(v, &mut st, sp))
+                } else if key_reads_value {
+                    (self.hoist(idx, &mut st, sp), v)
+                } else {
+                    (idx, v)
+                };
                 let b = self.place(base, true);
                 let bm = self.rb.addr_of(true, b, sp);
                 let set = self.rb.call_global(&["tswift_rt", "SubscriptSet", "ts_set"], thin_vec![bm, idx, v], sp);
@@ -1176,7 +1185,7 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn key_type(&self, base: &Expr) -> Option<Type> {
+    pub(super) fn key_type(&self, base: &Expr) -> Option<Type> {
         match self.type_of(base).map(|t| self.norm_ty(&t).kind) {
             Some(TypeKind::Dictionary(k, _)) => Some(*k),
             _ => None,
@@ -1582,6 +1591,16 @@ impl<'a> Lcx<'a> {
             let f = self.crate_path_expr(&path, self.sp(callee.span));
             let lowered = self.crate_fn_args(args);
             return self.rb.call(f, lowered, sp);
+        }
+        // `f(3)` on a value whose type declares `callAsFunction`: `f.callAsFunction(3)` (#154)
+        if !matches!(callee.kind, ExprKind::Member(..) | ExprKind::SelfType)
+            && self.type_ref_of(callee).is_none()
+            && let Some(Recv::Crate(n)) = self.type_of(callee).map(|t| self.recv_of(&t))
+            && self.ix.owners_for(&n).iter().any(|o| self.ix.type_members.get(o).is_some_and(|m| m.contains_key("callAsFunction")))
+        {
+            let name = Ident { name: "callAsFunction".into(), span: callee.span.shrink_to_hi() };
+            let m = Expr { kind: ExprKind::Member(Box::new(callee.clone()), name), span: callee.span };
+            return self.call(&m, args, expected, sp);
         }
         // `Unicode.Scalar(v)`: a nested standard type called as an initializer
         if matches!(callee.kind, ExprKind::Member(..))
@@ -2728,7 +2747,8 @@ impl<'a> Lcx<'a> {
         let t = match init {
             Some(e) => self.type_of(e)?,
             None => match &pattern.kind {
-                PatternKind::Ident(id) => self.var_type(&id.name)?,
+                // `type_of`, not `var_type`: a `[weak s]` capture is `S?` (#152)
+                PatternKind::Ident(id) => self.type_of(&Expr { kind: ExprKind::Ident(id.clone(), vec![]), span: id.span })?,
                 _ => return None,
             },
         };
@@ -2758,6 +2778,8 @@ impl<'a> Lcx<'a> {
         for n in bound_names(p) {
             if let Some(f) = self.fns.last_mut() {
                 f.deref_names.remove(&n);
+                // `guard let s` after `[weak s]`: `s` is now the strong local (#152)
+                f.ref_captures.remove(&n);
                 f.locals.insert(n);
             }
         }

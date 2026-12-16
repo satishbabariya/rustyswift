@@ -222,6 +222,17 @@ impl<'a> Lcx<'a> {
                     return r;
                 }
             }
+            // `d[k]!.x` on a dictionary of objects: the dictionary's trapping `ts_at` already
+            // reaches the object (#149)
+            ExprKind::ForceUnwrap(i)
+                if let ExprKind::Subscript(b, args) = &i.kind
+                    && args.len() == 1
+                    && self.key_type(b).is_some()
+                    && self.type_of(i).is_some_and(|t| self.optional_class(&t)) =>
+            {
+                let p = self.place(i, false);
+                return self.rb.addr_of(false, p, sp);
+            }
             // `opt!.x`: borrow the optional instead of moving out of it
             ExprKind::ForceUnwrap(i) if is_place(i) && self.type_of(i).is_some_and(|t| self.optional_class(&t)) => {
                 let p = self.place(i, false);
@@ -436,10 +447,11 @@ impl<'a> Lcx<'a> {
             AssignOp::Assign => Some(lt.clone().unwrap_or_else(super::tyenv::infer_ty)),
             _ => Some(lt.clone().filter(|t| !matches!(t.kind, TypeKind::Optional(_))).unwrap_or_else(super::tyenv::infer_ty)),
         };
+        // the indices first, as Swift does: `items[p.sku] = p` reads `p` before moving it (#150)
+        let l2 = self.hoist_indices(l, &mut st);
         let v = self.expr_expect(rhs, ctx.as_ref());
         let vt = if op == AssignOp::Assign { lt.clone().or_else(|| self.type_of(rhs)) } else { self.type_of(rhs).or(ctx.clone()) };
         let h = self.hoist_value(v, vt, &mut st, rhs.span);
-        let l2 = self.hoist_indices(l, &mut st);
         let assign = mk(ExprKind::Assign(op, Box::new(l2), Box::new(h)), l.span);
         let call = self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.expr(&assign));
         st.push(self.rb.tail(call));

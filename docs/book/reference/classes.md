@@ -263,8 +263,9 @@ free 2
 
 A closure that uses `self` inside a class captures a strong reference to the object. Use a
 capture list to capture it weakly (`[weak self]`, then `guard let self`) or unowned
-(`[unowned self]`). Capture lists also work for other references: `[weak node]`, and `[x]`
-captures a copy of `x` when the closure is created.
+(`[unowned self]`). Capture lists also work for other references: `[weak node]` (then
+`guard let node` makes `node` a strong reference again), and `[x]` captures a copy of `x` when
+the closure is created.
 
 ```swift
 final class Timer {
