@@ -1060,7 +1060,9 @@ impl<'a> Lcx<'a> {
         out.push(self.rb.item(st, r::AttrVec::new(), public, sp));
 
         // `impl ::tswift_rt::Class for C`: the printed name
-        let custom = conformances.iter().filter_map(|c| type_head_name(c)).any(|n| n == "CustomStringConvertible");
+        let custom = conformances.iter().filter_map(|c| type_head_name(c)).any(|n| {
+            n == "CustomStringConvertible" || (self.ix.protocols.contains_key(&n) && self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible"))
+        });
         let mut class_items = ThinVec::new();
         let qual = format!("{}.{}", self.module_name(), crate::nested::qualified_name(crate::file_private::source_name(&name.name)));
         let c = r::ConstItem {

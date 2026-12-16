@@ -1,0 +1,18 @@
+// `.description` on a generic value constrained to CustomStringConvertible, directly, through a
+// refining protocol, through `some`, and on closure parameters over [T] (#306).
+func show<T: CustomStringConvertible>(_ a: T) -> String { a.description + "!" }
+struct P: CustomStringConvertible { var description: String { "p" } }
+protocol Named: CustomStringConvertible { var name: String { get } }
+struct Dog: Named {
+    let name: String
+    var description: String { "Dog(\(name))" }
+}
+func label<T: Named>(_ x: T) -> String { "\(x.name): \(x.description)" }
+func all(_ xs: some CustomStringConvertible) -> Int { xs.description.count }
+func joined<T>(_ xs: [T]) -> String where T: CustomStringConvertible {
+    xs.map { $0.description }.joined(separator: ",")
+}
+print(show(P()), show(3), show("s"), show(2.5))
+print(label(Dog(name: "rex")))
+print(all(12345))
+print(joined([1, 2, 3]), joined([P(), P()]))
