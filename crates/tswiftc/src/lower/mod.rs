@@ -101,6 +101,9 @@ pub struct FnCtx {
     pub init_moved: HashMap<String, String>,
     /// `borrowing` parameters (`&T`): a `switch` over one matches through the reference (#65)
     pub borrow_params: HashSet<String>,
+    /// a closure literal's body: a function-typed result is a stored closure (`Rc<dyn Fn>`, the
+    /// return type of a function type is never `impl`), so a returned closure literal is boxed (#142)
+    pub boxed_ret: bool,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).

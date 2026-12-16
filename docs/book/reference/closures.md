@@ -61,6 +61,21 @@ ann 31
 | a variable, constant, field, array element or enum payload | `Rc<dyn Fn(A) -> B>` | reference-counted; copying it shares the same closure |
 | a return type `-> (A) -> B` | `impl FnMut(A) -> B` | the closure owns its captures (`move`) |
 
+A closure that returns a closure (currying) returns a stored closure, so the inner one is
+reference-counted too:
+
+```swift
+func curried() -> (Int) -> (Int) -> Int {
+    return { a in { b in a * b } }
+}
+let times4 = curried()(4)
+print(times4(5), curried()(2)(3))
+```
+
+```output
+20 6
+```
+
 So a struct can store a closure, and an array of closures can be copied:
 
 ```swift

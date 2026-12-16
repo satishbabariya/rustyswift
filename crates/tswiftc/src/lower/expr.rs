@@ -129,7 +129,42 @@ impl<'a> Lcx<'a> {
         {
             return self.rb.expr_ident(&id.name, self.sp(e.span));
         }
+        // `switch (state, input)` in a method: a stored property of `self` in a tuple subject is
+        // matched through a reference (`(&self.state, input)`), as `switch state` matches the
+        // place, instead of being moved out of `self` (#141)
+        if let ExprKind::Tuple(args) = &e.kind
+            && args.iter().all(|a| a.label.is_none())
+            && args.iter().any(|a| self.is_self_property(&a.value))
+        {
+            let sp = self.sp(e.span);
+            let vs: ThinVec<PExpr> = args
+                .iter()
+                .map(|a| {
+                    if self.is_self_property(&a.value) {
+                        let p = self.place(&a.value, false);
+                        let psp = p.span;
+                        self.rb.addr_of(false, p, psp)
+                    } else {
+                        self.match_subject(&a.value)
+                    }
+                })
+                .collect();
+            return self.rb.tuple(vs, sp);
+        }
         self.expr(e)
+    }
+
+    /// Is `e` a stored property of a value-type `self` behind the method's receiver (`state`
+    /// through implicit `self`, or `self.state`)?
+    fn is_self_property(&self, e: &Expr) -> bool {
+        if !self.fns.last().is_some_and(|f| f.self_ref) || self.class_self().is_some() {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Ident(id, g) => g.is_empty() && self.implicit_member(&id.name) == Some(crate::index::MemberKind::Field),
+            ExprKind::Member(b, n) => matches!(b.kind, ExprKind::SelfValue) && self.is_field_access(b, &n.name),
+            _ => false,
+        }
     }
 
     /// `self` used as a whole value (`let c = self`, `return self`, an argument) behind a
@@ -964,7 +999,7 @@ impl<'a> Lcx<'a> {
             && let TypeKind::Tuple(_, ls) = &self.norm_ty(&t).kind
             && let Some(i) = ls.iter().position(|l| l.as_deref() == Some(name.name.as_str()))
         {
-            let b = self.expr(base);
+            let b = self.recv_value(base);
             return self.rb.field(b, &i.to_string(), nsp, sp);
         }
         // `self.x` inside an init → field local
@@ -991,7 +1026,7 @@ impl<'a> Lcx<'a> {
             return v;
         }
         let is_field = self.is_field_access(base, &name.name);
-        let b = self.index_value(base);
+        let b = self.recv_value(base);
         if is_field {
             self.rb.field(b, &name.name, nsp, sp)
         } else {
@@ -1148,6 +1183,20 @@ impl<'a> Lcx<'a> {
             return self.class_recv(e);
         }
         self.expr(e)
+    }
+
+    /// The receiver of a member access or method call. `opt!` of a stored optional is read in
+    /// place (`(*opt.as_ref().unwrap())`), so `best!.items.count` does not move `best` out (#151).
+    /// `d[k]!` already reads a copy (`ts_get`).
+    fn recv_value(&mut self, base: &Expr) -> PExpr {
+        if let ExprKind::ForceUnwrap(inner) = &base.kind
+            && is_place_like(inner)
+            && !through_subscript(inner)
+            && !self.is_class_recv(base)
+        {
+            return self.place(base, false);
+        }
+        self.index_value(base)
     }
 
     /// rvalue `a[i]` → `::tswift_rt::SubscriptGet::ts_get(&a, i)` (a copy, like Swift)
@@ -1646,7 +1695,7 @@ impl<'a> Lcx<'a> {
                     (None, Recv::Crate(_)) => false,
                     (None, _) => MUTATING_BUILTINS.contains(&name.name.as_str()),
                 };
-                let r = if mutating && through_subscript(base) { self.place(base, true) } else { self.index_value(base) };
+                let r = if mutating && (through_subscript(base) || through_unwrap(base)) { self.place(base, true) } else { self.recv_value(base) };
                 let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
                 let throws = match (&info, &recv) {
                     (Some(f), _) => f.throws,
@@ -2440,13 +2489,15 @@ impl<'a> Lcx<'a> {
             locals,
             vars,
             is_static: parent_static,
+            boxed_ret: true,
             ..Default::default()
         });
         let body = if c.body.stmts.len() == 1
             && let StmtKind::Expr(e) = &c.body.stmts[0].kind
         {
             let rt = ret_swift.as_ref().filter(|t| !is_void(Some(t)));
-            let v = if c.ret.is_none() { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
+            let fn_ret = rt.is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
+            let v = if c.ret.is_none() && !fn_ret { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
             if closure_throws { self.ok(v) } else { v }
         } else {
             let b = self.fn_body(&c.body, ret_swift.as_ref(), closure_throws);
@@ -2864,6 +2915,15 @@ pub fn type_of_type_expr(e: &Expr) -> Option<Type> {
         _ => return None,
     };
     Some(Type { kind, span: e.span })
+}
+
+/// Does the member chain `e` go through `opt!` of a stored optional (`best!.items`)?
+pub fn through_unwrap(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::ForceUnwrap(b) => is_place_like(b),
+        ExprKind::Member(b, _) | ExprKind::Paren(b) => through_unwrap(b),
+        _ => false,
+    }
 }
 
 pub fn through_subscript(e: &Expr) -> bool {
