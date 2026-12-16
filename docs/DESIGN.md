@@ -1316,8 +1316,19 @@ only `std`, so programs print the same output on every run and the tests are sta
   `isCancelled`, `Task.sleep`/`yield`/`checkCancellation`) and `async let`; the diagnostics of
   §7 for these; task groups (`withTaskGroup`, `withThrowingTaskGroup`, `addTask`, `next`,
   `for await` / `for try await` over a group, `waitForAll`, `cancelAll`, `isEmpty`); actors
-  (isolation checks, `nonisolated`), `@MainActor` (accepted) and `MainActor.run`;
-- **next:** async protocol requirements and `AsyncFnMut` parameters, with the book chapter.
+  (isolation checks, `nonisolated`), `@MainActor` (accepted) and `MainActor.run`; async
+  protocol requirements and `AsyncFnMut` parameters; the book chapter
+  (`docs/book/reference/concurrency.md`);
+- **not yet:** everything listed as deferred in §6.
+
+**Async requirements and parameters as built.** A protocol's `async` requirement stays an
+`async fn` in the trait (equivalent to `fn … -> impl Future`), which a conformer's `async fn`
+meets; the class forwarder (`impl P for Rc<T>`) awaits the object's method. Such a protocol
+has no `any P` (`Box<dyn P>` is not possible): it is left out of the copyable-existential glue,
+and `any P` is reported before rustc sees it. A parameter `() async -> T` is
+`impl AsyncFnMut() -> T`; a closure literal passed for it is an `async` closure that borrows
+its captures; a call of the parameter is awaited like any async call. An `async` function type
+anywhere else is reported (stored async closures are deferred).
 
 **Tasks as built** (`lower/task.rs`). A task body is lowered as an escaping closure (it owns
 its captures) and turned into `async move { … }`; a `copy x` in the body copies `x` when the

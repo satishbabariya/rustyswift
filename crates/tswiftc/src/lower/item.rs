@@ -2064,7 +2064,7 @@ impl<'a> Lcx<'a> {
         };
         let member_ok = |m: &Item| match &m.kind {
             ItemKind::Func(f) => {
-                !m.mods.is_static && f.generics.params.is_empty() && !f.params.iter().any(|q| mentions_self(&q.ty)) && !f.ret.as_ref().is_some_and(mentions_self)
+                !m.mods.is_static && !f.effects.is_async && f.generics.params.is_empty() && !f.params.iter().any(|q| mentions_self(&q.ty)) && !f.ret.as_ref().is_some_and(mentions_self)
             }
             ItemKind::Var(v) => !m.mods.is_static && !v.ty.as_ref().is_some_and(mentions_self),
             _ => false,

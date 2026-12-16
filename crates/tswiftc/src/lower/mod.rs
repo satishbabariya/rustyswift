@@ -214,6 +214,8 @@ pub struct Lcx<'a> {
     pub actor_free: HashSet<(String, String)>,
     /// actor isolation errors already reported (by span)
     pub actor_reported: HashSet<(u32, u32)>,
+    /// protocols with an `async` requirement (no `any P` yet)
+    pub async_protocols: HashSet<String>,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -313,6 +315,7 @@ impl<'a> Lcx<'a> {
             actors: HashSet::new(),
             actor_free: HashSet::new(),
             actor_reported: HashSet::new(),
+            async_protocols: HashSet::new(),
             closure_annotate: false,
             generic_call_expected: None,
             printable: HashSet::new(),
@@ -415,6 +418,14 @@ impl<'a> Lcx<'a> {
         items.push(prelude);
 
         (self.actors, self.actor_free) = actor::collect(file);
+        self.async_protocols = file
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Protocol(p) if p.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.effects.is_async)) => Some(p.name.name.clone()),
+                _ => None,
+            })
+            .collect();
         self.compute_printable(file);
         self.compute_describe_params(file);
         self.compute_clone_protocols(file);

@@ -1935,6 +1935,7 @@ impl<'a> Lcx<'a> {
                     };
                     let throws = self.in_known_try()
                         && matches!(self.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
+                    let is_async = matches!(self.var_type(&id.name).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Function { effects, .. }) if effects.is_async);
                     let f = self.expr(callee);
                     let a: ThinVec<_> = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
                     // `f(f(x))` on an `impl FnMut` parameter: the inner call finishes first
@@ -1943,11 +1944,13 @@ impl<'a> Lcx<'a> {
                         let mut st = ThinVec::new();
                         let vals = a.into_iter().map(|v| self.hoist(v, &mut st, sp)).collect();
                         let c = self.rb.call(f, vals, sp);
+                        let c = self.awaited(c, is_async, sp);
                         let c = if throws { self.apply_try_inner(c, sp) } else { c };
                         st.push(self.rb.tail(c));
                         return self.rb.block_expr(self.rb.block(st, sp), None);
                     }
                     let c = self.rb.call(f, a, sp);
+                    let c = self.awaited(c, is_async, sp);
                     return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
                 self.generic_call_expected = expected.cloned();
@@ -3148,7 +3151,9 @@ impl<'a> Lcx<'a> {
         let inout_first = std::mem::take(&mut self.closure_inout_first);
         // a task body (`task.rs`): the body of an `async move` block
         let escaping_async = std::mem::take(&mut self.closure_async);
-        let is_async = escaping_async || std::mem::take(&mut self.closure_scoped_async);
+        // a closure for an `async` function parameter: an `async` closure (`AsyncFnMut`)
+        let async_expected = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.is_async);
+        let is_async = escaping_async || std::mem::take(&mut self.closure_scoped_async) || async_expected;
         let force_throws = std::mem::take(&mut self.closure_force_throws);
         // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
         let closure_throws = force_throws
@@ -3340,7 +3345,10 @@ impl<'a> Lcx<'a> {
             }
             _ => None,
         });
-        let clo = self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty(), sp);
+        let mut clo = self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty(), sp);
+        if async_expected && let r::ExprKind::Closure(cl) = &mut clo.kind {
+            cl.coroutine_marker = Some(r::CoroutineMarker::new(r::CoroutineKind::Async, sp));
+        }
         if capture_pre.is_empty() {
             return clo;
         }

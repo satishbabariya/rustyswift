@@ -117,6 +117,15 @@ impl<'a> Lcx<'a> {
                 // and so may non-escaping closure parameters (`runTwice { hits += 1 }`); the
                 // parameter binding is `mut` (`lower_params`)
                 let tr = if matches!(pos, TyPos::Return | TyPos::Param) { "FnMut" } else { "Fn" };
+                // an async function parameter is `impl AsyncFnMut(A) -> R` (#async)
+                let tr = match (effects.is_async, pos) {
+                    (false, _) => tr,
+                    (true, TyPos::Param) => "AsyncFnMut",
+                    (true, _) => {
+                        self.err(t.span, "an `async` function type is only supported as a parameter type (a stored or returned async closure is not supported yet)");
+                        tr
+                    }
+                };
                 let path = self.rb.fn_trait_path(tr, inputs, Some(ret_ty), sp);
                 let bound = self.rb.trait_bound(path, false);
                 if pos == TyPos::Param || pos == TyPos::Return {
@@ -146,6 +155,17 @@ impl<'a> Lcx<'a> {
                 self.rb.ty_impl(bounds, sp)
             }
             TypeKind::Any(ps) => {
+                for p in ps {
+                    if let TypeKind::Path(segs) = &p.kind
+                        && let [seg] = segs.as_slice()
+                        && self.async_protocols.contains(&seg.name.name)
+                    {
+                        self.diags.push(
+                            tswift_syntax::Diagnostic::error(p.span, format!("a protocol with 'async' requirements cannot be used as 'any {}' yet", seg.name.name))
+                                .with_note("use a generic parameter or `some` instead: `func f(_ x: some P)`"),
+                        );
+                    }
+                }
                 let bounds = self.bounds(ps);
                 let dynt = self.rb.ty_dyn(bounds, sp);
                 self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
