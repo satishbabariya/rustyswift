@@ -2314,6 +2314,14 @@ no fit otherwise leaves the call to the ordinary label lookup.
 - *Still rejected.* Overloads of a protocol requirement's name (a witness is matched by name), and
   two declarations with one signature ("invalid redeclaration").
 - *What the user sees.* `diagnostics::text::demangle` drops the `_ts` + hash suffix.
+- *Closure arguments (#317).* A closure fits a function-typed parameter when its written
+  parameter types match, or, for `$n` closures, when the highest `$n` it uses gives the
+  parameter count (Swift does not let a closure ignore parameters implicitly). A one-expression
+  body is typed under the parameter's types: an arithmetic operator on a non-number rules the
+  overload out, and a body whose type is the result type fits exactly. `type_of` also types a
+  closure literal with a written signature and the call of a function-typed local, subscript or
+  parenthesized expression, so `h(c(1))` and `h(fns[0](2))` resolve.
+- *Shadowing.* A local or parameter of the overloaded name is called as itself.
 
 **Command help (#236).** `tswift run|build|test|setup` accept `-h`/`--help` (that command's usage,
 exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for before `--` and, for

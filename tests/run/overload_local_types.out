@@ -1,0 +1,11 @@
+int string bool 0 0 bool 0 2 double 1.0 double 2.0
+int string bool true bool false
+h string
+h int
+int 2
+string a!
+pair 3
+int 10
+pair 2
+to int 2
+to string n1
