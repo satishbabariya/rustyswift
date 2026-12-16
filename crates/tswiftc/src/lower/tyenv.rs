@@ -322,14 +322,17 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    pub fn scope_save(&self) -> HashMap<String, Type> {
-        self.fns.last().map(|f| f.vars.clone()).unwrap_or_default()
+    pub fn scope_save(&self) -> ScopeSave {
+        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone() }).unwrap_or_default()
     }
 
-    pub fn scope_restore(&mut self, saved: HashMap<String, Type>) {
+    /// Leaving a scope: its variable types go, and a `[weak x]` capture that an `if let x`
+    /// inside it shadowed is the weak reference again (#176).
+    pub fn scope_restore(&mut self, saved: ScopeSave) {
         self.ty_cache_clear();
         if let Some(f) = self.fns.last_mut() {
-            f.vars = saved;
+            f.vars = saved.vars;
+            f.ref_captures = saved.ref_captures;
         }
     }
 
@@ -1076,4 +1079,11 @@ impl<'a> Lcx<'a> {
         }
         None
     }
+}
+
+/// What `scope_save` keeps of the current function's state, for `scope_restore`.
+#[derive(Default)]
+pub struct ScopeSave {
+    vars: HashMap<String, Type>,
+    ref_captures: HashMap<String, super::RefOwnership>,
 }

@@ -489,9 +489,16 @@ impl<'a> Lcx<'a> {
         let has_fn_field = members.iter().any(|m| {
             matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| underivable_ty(t) || underivable_ty(&self.norm_ty(t))))
         }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| underivable_ty(&p.ty))));
+        // a stored closure is a shared `Rc<dyn Fn>`, so it can be copied; an `any P` (`Box<dyn P>`)
+        // cannot (#177)
+        let has_existential_field = members.iter().any(|m| {
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| existential_ty(t) || existential_ty(&self.norm_ty(t))))
+        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| existential_ty(&p.ty))));
         if !has_fn_field {
             // every value type can be printed and explicitly copied (`copy x`); moves stay the default
             add("Debug", &mut derives);
+            add("Clone", &mut derives);
+        } else if !has_existential_field {
             add("Clone", &mut derives);
         }
         if case_iterable || raw_type.is_some() {
@@ -2111,6 +2118,18 @@ pub(super) fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
             x.generic_args.iter().zip(&y.generic_args).find_map(|(p, q)| bind_assoc(p, q, assoc))
         }),
         _ => None,
+    }
+}
+
+/// An existential (`any P`), possibly inside a collection, optional or tuple: not `Clone`.
+fn existential_ty(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Any(_) => true,
+        TypeKind::Array(e) | TypeKind::Optional(e) => existential_ty(e),
+        TypeKind::Dictionary(k, v) => existential_ty(k) || existential_ty(v),
+        TypeKind::Tuple(ts, _) => ts.iter().any(existential_ty),
+        TypeKind::Function { .. } => false,
+        _ => false,
     }
 }
 

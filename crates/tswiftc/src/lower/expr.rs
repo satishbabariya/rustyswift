@@ -3302,7 +3302,7 @@ impl<'a> Lcx<'a> {
                 }
             }
             let c_body = &case_body;
-            let body = |this: &mut Self, rebind: &Pattern, scope: std::collections::HashMap<String, Type>| -> PExpr {
+            let body = |this: &mut Self, rebind: &Pattern, scope: super::tyenv::ScopeSave| -> PExpr {
                 let mut stmts: ThinVec<r::Stmt> = this.rebind_stmts(rebind, false).into_iter().collect();
                 let only_break = c_body.len() == 1 && matches!(c_body[0].kind, StmtKind::Break(None));
                 if as_value
