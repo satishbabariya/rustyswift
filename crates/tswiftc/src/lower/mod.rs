@@ -177,6 +177,8 @@ pub struct Lcx<'a> {
     pub class_subst: Vec<(tswift_syntax::Span, String)>,
     /// top-level `let`s lowered to functions `__g_name()` because functions use them (#68)
     pub globals: HashMap<String, Type>,
+    /// recursion depth of `expr_with` / `type_of` (see `tyenv::DepthGuard`)
+    pub depth_guard: tyenv::DepthGuard,
 }
 
 impl<'a> Lcx<'a> {
@@ -204,6 +206,7 @@ impl<'a> Lcx<'a> {
             chain_tops: vec![],
             class_subst: Vec::new(),
             globals: HashMap::new(),
+            depth_guard: Default::default(),
         }
     }
 

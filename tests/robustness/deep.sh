@@ -39,3 +39,47 @@ limit binary_chain_1000    20
 limit member_subscript_200 20
 deep user_subscript_200   200  $'struct M { subscript(i: Int) -> M { M() } }\nlet m = M()\nlet v = m' '' '' '[0]'
 limit user_subscript_200  20
+
+# #81 #82 #84 #86: right at the parser's limits (MAX_DEPTH 128, MAX_CHAIN 4096, 64 levels of
+# interpolation, 16 levels of function types) every program still lowers and type-checks
+# without overflowing the compiler's stack; one past them is a normal error.
+deep binary_chain_4096    4096 'let v = 1' ' + 1'     ''   ''
+deep string_concat_4096   4096 'let v = "a"' ' + "a"' ''   ''
+deep member_chain_4096    4096 $'let x = 1\nlet v = x' '' '' '.y'
+deep bang_chain_4096      4096 $'let x: Int? = 1\nlet v = x' '' '' '!'
+deep call_chain_4096      4096 $'func f() {}\nlet v = f' '' '' '()'
+deep subscript_chain_2000 2000 $'let x = [1]\nlet v = x' '' '' '[0]'
+deep else_if_4096         4096 $'let x = true\nvar n = 0\n' 'if x { n = 1 } else ' $'{ n = 2 }\nprint(n)' ''
+deep else_if_expr_4096    4096 $'let x = true\nlet n = ' 'if x { 1 } else ' '{ 2 }' ''
+deep try_120              120  $'func f() throws -> Int { 1 }\nlet v = ' 'try ' 'f()' ''
+deep ternary_120          120  $'let x = true\nlet v = ' 'x ? 1 : ' '0' ''
+deep nil_coalesce_120     120  $'let x: Int? = nil\nlet v = ' 'x ?? ' '0' ''
+deep paren_120            120  'let v = '  '('        '1'  ')'
+deep closure_call_120     120  'let v = '  '{ '       '1'  ' }()'
+deep array_120            120  'let v = '  '['        '1'  ']'
+deep if_120               120  $'let x = true\n' 'if x { ' 'print(1)' ' }'
+deep optional_type_120    120  'let v: Int' '?'       ' = nil' ''
+deep generic_type_120     120  'let v: '   'Array<'   'Int' '>'
+deep interpolation_64     64   'let v = '  '"\('      '1'  ')"'
+deep interpolation_open_20000 20000 'let v = ' '"\('   ''   ''
+deep fn_type_17           17   'let t: '   '('        'Int' ') -> Int'
+deep fn_type_100          100  'let t: '   '('        'Int' ') -> Int'
+deep let_brace_20000      20000 ''         'let{'     ''   ''
+deep var_accessor_20000   20000 ''         'var v: Int { ' '1' ' }'
+deep binary_chain_20000   20000 'let v = 1' ' + 1'    ''   ''
+deep postfix_mixed_20000  20000 $'let x = [1]\nlet v = x' '' '' '[0]!.y'
+limit binary_chain_4096        30
+limit string_concat_4096       30
+limit member_chain_4096        30
+limit bang_chain_4096          30
+limit call_chain_4096          30
+limit subscript_chain_2000     60
+limit else_if_4096             30
+limit else_if_expr_4096        30
+limit binary_chain_20000       20
+limit postfix_mixed_20000      20
+limit interpolation_open_20000 20
+limit fn_type_17               20
+limit fn_type_100                20
+deep switch_case_20000    20000 ''        'switch x { case 1: ' 'f()' ' }'
+deep switch_case_120      120  $'let x = 1\nfunc f() {}\n' 'switch x { case 1: ' 'f()' $'\ndefault: f() }'

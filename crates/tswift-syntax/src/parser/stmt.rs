@@ -344,20 +344,45 @@ impl<'a> Parser<'a> {
 
     // ───────────────────────────────────────────────────────── if / switch
 
+    /// `if c {…} else if d {…} … else {…}`. The `else if` chain is parsed with a loop (it can be
+    /// long), then folded into nested `IfExpr`s; past `MAX_CHAIN` branches it is an error (#81).
     pub(crate) fn parse_if_expr(&mut self) -> Expr {
-        let lo = self.bump().span; // if
-        let conds = self.parse_conditions();
-        let then_block = self.parse_block();
-        let else_branch = if self.eat_kw(Keyword::Else) {
-            if self.at_kw(Keyword::If) {
-                Some(ElseBranch::If(Box::new(self.parse_if_expr())))
-            } else {
-                Some(ElseBranch::Block(self.parse_block()))
+        let mut arms = Vec::new();
+        let mut links = 0;
+        let mut else_branch = None;
+        loop {
+            let lo = self.bump().span; // if
+            let conds = self.parse_conditions();
+            let then_block = self.parse_block();
+            links += 1;
+            if links == super::MAX_CHAIN + 1 {
+                let sp = self.prev_span;
+                self.error(sp, format!("`if` has too many `else if` branches (more than {})", super::MAX_CHAIN));
             }
-        } else {
-            None
-        };
-        mk(ExprKind::If(Box::new(IfExpr { conds, then_block, else_branch })), lo.to(self.prev_span))
+            if links <= super::MAX_CHAIN {
+                arms.push((lo, conds, then_block));
+            }
+            if !self.eat_kw(Keyword::Else) {
+                break;
+            }
+            if !self.at_kw(Keyword::If) {
+                let b = self.parse_block();
+                if links <= super::MAX_CHAIN {
+                    else_branch = Some(ElseBranch::Block(b));
+                }
+                break;
+            }
+        }
+        let end = self.prev_span;
+        let mut e = None;
+        for (lo, conds, then_block) in arms.into_iter().rev() {
+            let else_branch = match e.take() {
+                Some(inner) => Some(ElseBranch::If(Box::new(inner))),
+                None => else_branch.take(),
+            };
+            e = Some(mk(ExprKind::If(Box::new(IfExpr { conds, then_block, else_branch })), lo.to(end)));
+        }
+        e.expect("at least one `if` arm")
     }
 
     pub(crate) fn parse_switch_expr(&mut self) -> Expr {
@@ -369,6 +394,20 @@ impl<'a> Parser<'a> {
             return mk(ExprKind::Switch(Box::new(SwitchExpr { subject, cases })), lo.to(self.prev_span));
         }
         let open = self.bump().span;
+        // a `switch` in a case body nests without a block (#81)
+        if !self.enter() {
+            self.leave();
+            self.recover_to(&[TokenKind::RBrace]);
+            self.eat(TokenKind::RBrace);
+            return mk(ExprKind::Switch(Box::new(SwitchExpr { subject, cases })), lo.to(self.prev_span));
+        }
+        self.parse_switch_cases(&mut cases);
+        self.leave();
+        self.expect_closing(TokenKind::RBrace, open);
+        mk(ExprKind::Switch(Box::new(SwitchExpr { subject, cases })), lo.to(self.prev_span))
+    }
+
+    fn parse_switch_cases(&mut self, cases: &mut Vec<SwitchCase>) {
         loop {
             if self.at(&TokenKind::RBrace) || self.at_eof() {
                 break;
@@ -417,8 +456,6 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.expect_closing(TokenKind::RBrace, open);
-        mk(ExprKind::Switch(Box::new(SwitchExpr { subject, cases })), lo.to(self.prev_span))
     }
 
     fn parse_case_body(&mut self, case_lo: crate::span::Span) -> Vec<Stmt> {

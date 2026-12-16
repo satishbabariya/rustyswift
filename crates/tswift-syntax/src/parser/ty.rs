@@ -6,6 +6,24 @@ use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::token::{Fixity, Keyword, Op, TokenKind};
 
+/// Nesting of function types inside function types (`((Int) -> Int) -> Int` is 2) past which
+/// the parser reports an error: rustc takes seconds at 20 levels and runs out of memory at 30
+/// (issue #86, an upstream problem with nested `dyn Fn` types).
+const MAX_FN_TYPE_NESTING: u32 = 16;
+
+/// How deeply function types nest in `t` (0: none). Types are at most `MAX_DEPTH` deep.
+fn fn_nesting(t: &Type) -> u32 {
+    let max = |ts: &[Type]| ts.iter().map(fn_nesting).max().unwrap_or(0);
+    match &t.kind {
+        TypeKind::Function { params, ret, .. } => 1 + max(params).max(fn_nesting(ret)),
+        TypeKind::Array(e) | TypeKind::Optional(e) => fn_nesting(e),
+        TypeKind::Dictionary(k, v) => fn_nesting(k).max(fn_nesting(v)),
+        TypeKind::Tuple(ts, _) | TypeKind::Some(ts) | TypeKind::Any(ts) | TypeKind::Composition(ts) => max(ts),
+        TypeKind::Path(segs) => segs.iter().map(|s| max(&s.generic_args)).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 impl<'a> Parser<'a> {
     /// A full type, including `P & Q` compositions and function types.
     pub(crate) fn parse_type(&mut self) -> Type {
@@ -59,10 +77,12 @@ impl<'a> Parser<'a> {
         };
         if some_any {
             let is_some = self.bump().is_contextual("some");
-            let mut elems = vec![self.parse_type_postfix()];
+            // `some some …` nests: count it against MAX_DEPTH (#81)
+            let infer = |sp| Type { kind: TypeKind::Infer, span: sp };
+            let mut elems = vec![self.nested(|p| p.parse_type_postfix(), infer)];
             while self.at_op(Op::Amp) {
                 self.bump();
-                elems.push(self.parse_type_postfix());
+                elems.push(self.nested(|p| p.parse_type_postfix(), infer));
             }
             let kind = if is_some { TypeKind::Some(elems) } else { TypeKind::Any(elems) };
             return Type { kind, span: lo.to(self.prev_span) };
@@ -249,7 +269,15 @@ impl<'a> Parser<'a> {
                 Type { kind: TypeKind::Tuple(vec![], vec![]), span: self.span().shrink_to_lo() }
             };
             let span = open.to(self.prev_span);
-            return Type { kind: TypeKind::Function { params: elems, effects, ret: Box::new(ret) }, span };
+            let t = Type { kind: TypeKind::Function { params: elems, effects, ret: Box::new(ret) }, span };
+            if fn_nesting(&t) == MAX_FN_TYPE_NESTING + 1 {
+                // issue #86: each level becomes a `Box<dyn Fn(…)>`, and rustc's compile time
+                // (and memory) grows exponentially with their nesting
+                let d = Diagnostic::error(span, format!("function type is nested too deeply (more than {MAX_FN_TYPE_NESTING} levels)"))
+                    .with_note("give an inner function type a name with `typealias`, or restructure the code");
+                self.emit(d);
+            }
+            return t;
         }
         if elems.len() == 1 && !trailing_comma && !had_label
             && let Some(mut t) = elems.pop() {

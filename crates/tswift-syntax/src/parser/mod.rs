@@ -27,8 +27,16 @@ pub fn parse(src: &str, tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
     (file, p.diags)
 }
 
-/// Maximum nesting of expressions / types / blocks before we give up.
-const MAX_DEPTH: u32 = 128;
+/// Maximum nesting of expressions / types / blocks / patterns / declarations before we give up.
+/// Every recursive production goes through [`Parser::enter`] (or [`Parser::nested`]), so the
+/// parser's own recursion, and the depth of the tree everything after it walks, stay bounded
+/// (issue #81).
+pub(crate) const MAX_DEPTH: u32 = 128;
+
+/// Maximum number of links in one left-deep chain that the parser builds with a loop
+/// (`a + b + …`, `x.f()[0]!…`, `if … else if …`). The tree is as deep as the chain is long,
+/// and the lowering and rustc recurse once per link (issue #84).
+pub(crate) const MAX_CHAIN: u32 = 4096;
 
 pub(crate) struct Parser<'a> {
     src: &'a str,
@@ -166,6 +174,30 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn leave(&mut self) {
         self.depth -= 1;
+    }
+
+    /// Run `f` one nesting level deeper; past `MAX_DEPTH`, report once and return `bail` at
+    /// the current position instead (consuming nothing).
+    pub(crate) fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> T, bail: impl FnOnce(Span) -> T) -> T {
+        let r = if self.enter() { f(self) } else { bail(self.span()) };
+        self.leave();
+        r
+    }
+
+    /// Count one more link of a left-deep chain. Past `MAX_CHAIN`, report once and collapse
+    /// `e` into an error node, so the rest of the chain is still consumed but the tree stays
+    /// shallow.
+    pub(crate) fn chain_link(&mut self, links: &mut u32, e: crate::ast::Expr) -> crate::ast::Expr {
+        *links += 1;
+        if *links <= MAX_CHAIN {
+            return e;
+        }
+        if *links == MAX_CHAIN + 1 {
+            let d = Diagnostic::error(self.prev_span, format!("expression is too long: more than {MAX_CHAIN} operators or postfix operations in a row"))
+                .with_note("split it into several statements with intermediate `let`s");
+            self.emit(d);
+        }
+        crate::ast::Expr { kind: crate::ast::ExprKind::Error, span: e.span }
     }
 
     // ───────────────────────────────────────────────────────── check / eat / expect

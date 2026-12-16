@@ -1003,3 +1003,36 @@ spelled that way.
   and `expected &str, found String` renders as "expected `borrowing String`, found `String`" (it
   used to render as "expected `String`, found `String`"). serde's "add `#[derive(X)]`" hint is
   rewritten to `@derive(X)`.
+
+## Limits on nesting and chain length (issues #81–#86)
+
+The front end is recursive descent, and so is the lowering, and rustc's own passes recurse over
+the tree they are given. tswiftc therefore bounds the depth of every tree it builds, and reports
+a normal error past the bound instead of overflowing a stack (which aborts with no diagnostic):
+
+| what | limit | error |
+|---|---|---|
+| nesting of expressions, blocks, types, patterns, type and accessor bodies, `try`/`await`, ternaries and right-associative operators (`??`, `=`) | 128 (`MAX_DEPTH`) | expression or block is nested too deeply |
+| one left-deep chain: binary operators, postfix operations (`.m`, `()`, `[i]`, `!`, `?`), `else if` branches | 4096 (`MAX_CHAIN`) | expression is too long / `if` has too many `else if` branches |
+| string interpolation inside string interpolation | 64 (lexer) | string interpolation is nested too deeply |
+| function types inside function types | 16 | function type is nested too deeply |
+| the lowering's recursion over one expression (`expr_with`, `place`, `type_of`) | 6000 (`MAX_EXPR_DEPTH`) | expression is too complex |
+
+`else if` chains and operator chains are parsed with loops, so the limits apply to the tree, not to
+the parser's stack. The lowering guard only matters when long chains are nested inside each other
+(each one under `MAX_CHAIN`). rustc runs the compiler on a thread with an 8 MiB stack by default,
+which the lowering of a ~2 400-link chain already exceeded in a debug build. tswiftc sets that
+stack to 256 MiB (`rustc_interface::util::STACK_SIZE`; `RUST_MIN_STACK` still overrides it). That
+covers the limits above with room to spare; only the pages that are used are committed.
+
+Function types get their own small limit because of an upstream problem (#86). Outside parameter
+position `(A) -> B` lowers to `Box<dyn Fn(A) -> B>`, and rustc's compile time grows exponentially
+with nested `dyn Fn` types: 1.4 s at 20 levels, out of memory at 30. Plain Rust behaves the same,
+so the fix belongs in rustc. tswiftc rejects more than 16 levels.
+
+Two quadratic costs in rustc remain below these limits. Type-checking a 4096-link subscript chain
+(`x[0][0]…`, nested generic `ts_get` calls) takes about 20 s. The unused-assignment lint takes
+seconds on long `else if` chains of assignments whose value is never read. Diagnostics from the
+parser and the lowering are capped at 200 per stage, so junk input cannot spend minutes printing
+errors. A long run of operator characters that is not an operator (`-----…`) is one token and one
+error.

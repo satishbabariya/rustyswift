@@ -197,6 +197,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_binary(&mut self, min: u8) -> Expr {
         let mut lhs = self.parse_prefixed(min);
         let mut last_nonassoc: Option<(u8, Span)> = None;
+        let mut links = 0;
         while let Some(info) = self.peek_infix() {
             if info.prec < min {
                 break;
@@ -216,16 +217,24 @@ impl<'a> Parser<'a> {
                 Infix::Ternary => self.parse_ternary_rest(lhs, op_tok.span, info.prec),
                 Infix::Bin(op) => {
                     let next_min = if info.assoc == Assoc::Right { info.prec } else { info.prec + 1 };
-                    let rhs = self.parse_binary(next_min);
+                    let rhs = self.parse_binary_nested(next_min);
                     mk(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), lo.to(self.prev_span))
                 }
                 Infix::Assign(op) => {
-                    let rhs = self.parse_binary(info.prec);
+                    let rhs = self.parse_binary_nested(info.prec);
                     mk(ExprKind::Assign(op, Box::new(lhs), Box::new(rhs)), lo.to(self.prev_span))
                 }
             };
+            lhs = self.chain_link(&mut links, lhs);
         }
         lhs
+    }
+
+    /// `parse_binary` for an operand that nests (a right operand, a ternary branch, the
+    /// operand of `try`/`await`): right-associative chains (`a ?? b ?? …`, `a = b = …`,
+    /// `c ? x : c ? y : …`) and prefix runs (`try try …`) count against `MAX_DEPTH`.
+    fn parse_binary_nested(&mut self, min: u8) -> Expr {
+        self.nested(|p| p.parse_binary(min), |sp| mk(ExprKind::Error, sp))
     }
 
     #[inline(never)]
@@ -252,10 +261,10 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn parse_ternary_rest(&mut self, cond: Expr, q: Span, prec: u8) -> Expr {
         let lo = cond.span;
-        let mid = Box::new(self.with_ntc(false, |p| p.parse_binary(0)));
+        let mid = Box::new(self.with_ntc(false, |p| p.parse_binary_nested(0)));
         let rhs = if self.check(TokenKind::Colon) {
             self.bump();
-            self.parse_binary(prec)
+            self.parse_binary_nested(prec)
         } else {
             self.err_ternary_colon(q);
             mk(ExprKind::Error, self.prev_span)
@@ -322,12 +331,12 @@ impl<'a> Parser<'a> {
                 _ => TryKind::Plain,
             };
             // `try` covers the whole binary expression to its right.
-            let inner = self.parse_binary(min);
+            let inner = self.parse_binary_nested(min);
             return mk(ExprKind::Try(kind, Box::new(inner)), lo.to(self.prev_span));
         }
         if self.at_contextual("await") && self.contextual_prefix_applies() {
             self.bump();
-            let inner = self.parse_binary(min);
+            let inner = self.parse_binary_nested(min);
             return mk(ExprKind::Await(Box::new(inner)), lo.to(self.prev_span));
         }
         let own = if self.at_contextual("consume") {
@@ -419,6 +428,7 @@ impl<'a> Parser<'a> {
 
     #[inline(never)]
     fn parse_postfix_suffixes(&mut self, mut e: Expr) -> Expr {
+        let mut links = 0;
         loop {
             let tok = self.tok().clone();
             let lo = e.span;
@@ -487,6 +497,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => break,
             }
+            e = self.chain_link(&mut links, e);
         }
         e
     }

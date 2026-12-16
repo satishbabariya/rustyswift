@@ -13,7 +13,7 @@ use crate::token::{Fixity, Keyword, Op, StrLit, StrSeg, Token, TokenKind};
 
 /// Lex `src` into tokens (always terminated by `Eof`) and diagnostics.
 pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
-    let mut lx = Lexer { src, bytes: src.as_bytes(), pos: 0, diags: Vec::new(), trivia_end: usize::MAX };
+    let mut lx = Lexer { src, bytes: src.as_bytes(), pos: 0, diags: Vec::new(), trivia_end: usize::MAX, interp_depth: 0, too_deep_reported: false };
     lx.skip_shebang();
     let (tokens, _) = lx.lex_tokens(Mode::File);
     (tokens, lx.diags)
@@ -33,7 +33,16 @@ struct Lexer<'a> {
     diags: Vec<Diagnostic>,
     /// Byte offset where the most recent run of trivia ended (if it consumed anything).
     trivia_end: usize,
+    /// Nesting of `\( … )` interpolations being lexed (each one recurses into `lex_tokens`).
+    interp_depth: u32,
+    /// "nested too deeply" is reported once per file.
+    too_deep_reported: bool,
 }
+
+/// Maximum nesting of string interpolations (`"\("\(…)")"`): the lexer recurses once per
+/// level (issue #82). Below the parser's `MAX_DEPTH`, which each level also costs at least
+/// one of, so this is the error that is reported.
+const MAX_INTERP_DEPTH: u32 = 64;
 
 fn sp(lo: usize, hi: usize) -> Span {
     Span::new(lo as u32, hi as u32)
@@ -451,15 +460,50 @@ impl<'a> Lexer<'a> {
 
     /// Lex `\(` ... `)` with `self.pos` at the `(`. Returns the segment.
     fn lex_interpolation(&mut self, bs_lo: usize, multiline: bool) -> Option<(Vec<Token>, Span)> {
+        if self.interp_depth >= MAX_INTERP_DEPTH {
+            return self.skip_interpolation(bs_lo, multiline);
+        }
         self.pos += 1; // (
         let saved_trivia = self.trivia_end;
+        self.interp_depth += 1;
         let (tokens, closed) = self.lex_tokens(Mode::Interp { multiline });
+        self.interp_depth -= 1;
         self.trivia_end = saved_trivia;
         if !closed {
             return None;
         }
         self.pos += 1; // )
         Some((tokens, sp(bs_lo, self.pos)))
+    }
+
+    /// An interpolation nested past `MAX_INTERP_DEPTH`: report it (once), then skip to its
+    /// matching `)` by counting parentheses, without lexing (or recursing into) its contents.
+    #[cold]
+    fn skip_interpolation(&mut self, bs_lo: usize, multiline: bool) -> Option<(Vec<Token>, Span)> {
+        if !self.too_deep_reported {
+            self.too_deep_reported = true;
+            self.err(bs_lo, self.pos + 1, "string interpolation is nested too deeply")
+                .with_note_mut(&format!("at most {MAX_INTERP_DEPTH} levels of `\\( … )` can be nested"));
+        }
+        self.pos += 1; // (
+        let mut depth = 0u32;
+        while let Some(c) = self.peek() {
+            match c {
+                b'\n' | b'\r' if !multiline => return None,
+                b'(' => depth += 1,
+                b')' if depth == 0 => {
+                    let at = self.pos;
+                    self.pos += 1;
+                    // a placeholder operand (`nil`) so the parser has nothing more to report
+                    let tok = |kind| Token { kind, span: sp(at, at), at_line_start: false, left_bound: true, right_bound: false };
+                    return Some((vec![tok(TokenKind::Keyword(crate::token::Keyword::Nil)), tok(TokenKind::Eof)], sp(bs_lo, self.pos)));
+                }
+                b')' => depth -= 1,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        None
     }
 
     fn lex_string(&mut self, hashes: usize) -> TokenKind {
@@ -764,7 +808,7 @@ impl<'a> Lexer<'a> {
 
         // `>>>` closing nested generic argument lists: one `>` token per character
         // (the parser reports an error if they appear anywhere else).
-        if text.bytes().all(|b| b == b'>') {
+        if text.bytes().all(|b| b == b'>') && text.len() <= 256 {
             for i in lo..hi {
                 let mut tok = self.classify_quiet(Op::Gt, i, i + 1, at_line_start && i == lo);
                 if i > lo {
@@ -803,13 +847,22 @@ impl<'a> Lexer<'a> {
         }
 
         // Unknown operator: report, then split greedily into known operators for recovery.
-        let text = text.to_string();
-        let d = Diagnostic::error(sp(lo, hi), format!("`{text}` is not a valid operator"))
+        // (operator characters are ASCII, so any byte offset is a char boundary)
+        let shown = if text.len() > 16 { format!("{}…", &text[..16]) } else { text.to_string() };
+        let d = Diagnostic::error(sp(lo, hi), format!("`{shown}` is not a valid operator"))
             .with_note("tswift has no custom operators; operators that follow each other need whitespace between them, as in `a + -b`");
         self.diags.push(d);
+        // A long run (pasted junk, fuzzer output) is one unknown token: splitting it would give
+        // the parser thousands of operators to report one by one.
+        if hi - lo > 4 * Op::MAX_LEN {
+            toks.push(self.make(TokenKind::Unknown, lo, hi, at_line_start));
+            return;
+        }
+        // Operators are at most `Op::MAX_LEN` bytes long, so only that many ends are tried at
+        // each start: linear in the length of the run (issue #83).
         let mut start = lo;
         while start < hi {
-            let mut end = hi;
+            let mut end = hi.min(start + Op::MAX_LEN);
             while end > start + 1 && Op::from_text(&self.src[start..end]).is_none() {
                 end -= 1;
             }

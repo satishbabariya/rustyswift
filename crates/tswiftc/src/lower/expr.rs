@@ -132,6 +132,25 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected))
+    }
+
+    /// Run a recursive lowering step one level deeper; past `MAX_EXPR_DEPTH`, report (once)
+    /// and lower `e` as an error instead (#84).
+    fn depth_guarded(&mut self, e: &Expr, f: impl FnOnce(&mut Self) -> PExpr) -> PExpr {
+        if self.depth_guard.expr >= super::tyenv::MAX_EXPR_DEPTH {
+            if !std::mem::replace(&mut self.depth_guard.reported, true) {
+                self.err(e.span, "expression is too complex: nested too deeply to compile");
+            }
+            return self.rb.err_expr(self.sp(e.span));
+        }
+        self.depth_guard.expr += 1;
+        let v = f(self);
+        self.depth_guard.expr -= 1;
+        v
+    }
+
+    fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
         let unboxed = std::mem::take(&mut self.unboxed_fn);
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
@@ -911,6 +930,10 @@ impl<'a> Lcx<'a> {
 
     /// Lower an expression used as a place (assignment target, `&x`, subscripts).
     pub fn place(&mut self, e: &Expr, mutable: bool) -> PExpr {
+        self.depth_guarded(e, |l| l.place_unguarded(e, mutable))
+    }
+
+    fn place_unguarded(&mut self, e: &Expr, mutable: bool) -> PExpr {
         let sp = self.sp(e.span);
         match &e.kind {
             ExprKind::Subscript(base, args) => {
@@ -1201,6 +1224,10 @@ impl<'a> Lcx<'a> {
 
     /// An Array operand of `+`: an array literal, or a value known to be an Array.
     fn is_array_operand(&self, e: &Expr) -> bool {
+        // a known type decides (memoized, so a long `a + b + …` chain is not walked at every link)
+        if let Some(t) = self.type_of(e) {
+            return matches!(self.norm_ty(&t).kind, TypeKind::Array(_));
+        }
         matches!(e.kind, ExprKind::Array(_))
             || matches!(&e.kind, ExprKind::Binary(BinOp::Add, a, b) if self.is_array_operand(a) || self.is_array_operand(b))
             || matches!(&e.kind, ExprKind::Paren(i) if self.is_array_operand(i))

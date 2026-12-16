@@ -93,6 +93,12 @@ macro_rules! define_ops {
         pub enum Op { $($name,)* }
 
         impl Op {
+            /// Length in bytes of the longest operator.
+            pub const MAX_LEN: usize = {
+                let mut m = 0;
+                $(if $text.len() > m { m = $text.len(); })*
+                m
+            };
             pub fn as_str(self) -> &'static str {
                 match self { $(Op::$name => $text,)* }
             }

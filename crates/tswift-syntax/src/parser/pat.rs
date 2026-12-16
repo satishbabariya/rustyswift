@@ -9,6 +9,10 @@ use crate::token::{Fixity, Keyword, Op, TokenKind};
 impl<'a> Parser<'a> {
     /// `_`, `name` or `(p, q)`.
     pub(crate) fn parse_irrefutable_pattern(&mut self) -> Pattern {
+        self.nested(|p| p.parse_irrefutable_pattern_inner(), |sp| Pattern { kind: PatternKind::Wildcard, span: sp })
+    }
+
+    fn parse_irrefutable_pattern_inner(&mut self) -> Pattern {
         let tok = self.tok().clone();
         let lo = tok.span;
         match &tok.kind {
@@ -55,6 +59,10 @@ impl<'a> Parser<'a> {
                     .with_suggestion(lo.to(self.nth(1).span.shrink_to_lo()), "", "remove it");
                 self.emit(d);
                 self.bump();
+                // skip any further `let`/`var` here: one error is enough, and no recursion
+                while matches!(self.tok().kind, TokenKind::Keyword(Keyword::Let | Keyword::Var)) {
+                    self.bump();
+                }
                 self.parse_irrefutable_pattern()
             }
             _ => {
