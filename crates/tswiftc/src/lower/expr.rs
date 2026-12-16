@@ -2281,6 +2281,19 @@ impl<'a> Lcx<'a> {
             let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
             let v = if fn_reduce { self.expr_unboxed(value, ctx.as_ref()) } else { self.expr_with(value, ctx.as_ref()) };
             self.closure_param_hint = Vec::new();
+            // `s.contains(x)` with `x: T` generic: the search only reads `x`, so lend it (#126)
+            if matches!(callee, Callee::Method(..))
+                && matches!(base, "contains" | "firstIndex" | "lastIndex")
+                && element_arg(i)
+                && matches!(a.value.kind, ExprKind::Ident(..))
+                && self.type_of(&a.value).is_some_and(|t| type_is_generic(&t, self))
+            {
+                let sp = v.span;
+                out.push(self.rb.addr_of(false, v, sp));
+                self.closure_inout_first = false;
+                self.closure_tuple_param = false;
+                continue;
+            }
             let v = self.foreign_copy(&a.value, v);
             out.push(v);
             self.closure_inout_first = false;

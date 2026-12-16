@@ -8,7 +8,7 @@
 083_some_opaque #122 some P lacks Clone bound
 084_any_heterogeneous #123 map/subscript/forEach on [any P]
 085_any_plugins #123 [any P] operations
-089_nested_do_catch #127,#128 catch-as mixed with pattern catches; where guard on String binding
+089_nested_do_catch #128 where guard on String binding
 092_typed_throws #131 typed throws: catch error is any Error
 106_dictionary_transforms #138 double-quoted literal as Character argument
 107_zip_stride_lazy #114 lazy on ranges, sequence(first:next:), repeatElement
@@ -23,6 +23,4 @@
 131_stack_vm #146,#147 if try f() == 0; memory[i] = try pop()
 143_generic_bst #145 ClosedRange<T> as a parameter type
 150_run_length #136 runs[runs.count - 1].count += 1
-076_generic_class #116 generic method result type unknown: `s.value += "!"` on r.map { … }
-087_generic_algorithms #126 contains moves generic arg
 110_inout_nested #116 $0 + $0 in a closure for a generic (T) -> T with T = String

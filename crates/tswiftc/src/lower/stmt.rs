@@ -516,8 +516,15 @@ impl<'a> Lcx<'a> {
         // (a `let e as T` / `is T` clause downcasts the untyped `any Error` instead)
         let casts = catches.iter().any(|c| c.patterns.iter().any(|p| matches!(p.kind, PatternKind::Cast(..) | PatternKind::Is(_))));
         let typed = !casts && catches.iter().any(|c| c.patterns.iter().any(|p| !is_catch_all(p)));
-        if casts && let Some(p) = catches.iter().flat_map(|c| &c.patterns).find(|p| !is_catch_all(p) && !matches!(p.kind, PatternKind::Cast(..) | PatternKind::Is(_))) {
-            self.err(p.span, "a `do` that catches with `as`/`is` can only also use catch-all clauses; match the error's cases inside the `as` clause");
+        // `catch E.case` mixed with `catch let e as T`: every clause becomes a step of the typed
+        // catch chain, each downcasting the untyped error to its own type (#127)
+        let mixed = casts && catches.iter().flat_map(|c| &c.patterns).any(|p| !is_catch_all(p) && !matches!(p.kind, PatternKind::Cast(..) | PatternKind::Is(_)));
+        let mixed_groups = if mixed { self.catch_error_types(catches) } else { None };
+        if mixed
+            && mixed_groups.is_none()
+            && let Some(p) = catches.iter().flat_map(|c| &c.patterns).find(|p| !is_catch_all(p) && !matches!(p.kind, PatternKind::Cast(..) | PatternKind::Is(_)))
+        {
+            self.err(p.span, "a `do` that catches with `as`/`is` can only also mix in error patterns of a named error type; write `catch E.case`");
         }
         let dl = self.gensym("do").trim_start_matches('_').to_string();
         self.fcx().do_labels.push((dl.clone(), typed));
@@ -565,7 +572,7 @@ impl<'a> Lcx<'a> {
         };
         let mut arms = thin_vec![ok_arm];
         // `catch E.bad(let n)`: match the error as an `E`, typed or untyped (#37)
-        if typed && let Some(groups) = self.catch_error_types(catches) {
+        if let Some(groups) = mixed_groups.or_else(|| if typed { self.catch_error_types(catches) } else { None }) {
             let e = self.gensym("err");
             let chain = self.catch_chain(&e, catches, &groups, 0, sp);
             arms.push(self.rb.arm(self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident(&e, false, sp)], sp), None, chain, sp));
@@ -707,6 +714,10 @@ impl<'a> Lcx<'a> {
                 self.ix.case_in(&t, &case.name).map(|(e, _)| e.to_string())
             }
             PatternKind::EnumCase { ty: None, case, .. } => self.ix.resolve_case(&case.name).map(|(e, _)| e.to_string()),
+            // `catch let e as E` / `catch is E` with a crate error type
+            PatternKind::Cast(_, t) | PatternKind::Is(t) if matches!(t.kind, TypeKind::Path(ref s) if s.len() == 1 && s[0].generic_args.is_empty()) => {
+                crate::index::type_head_name(t).filter(|n| self.ix.types.contains(n))
+            }
             _ => None,
         }
     }
@@ -758,11 +769,23 @@ impl<'a> Lcx<'a> {
                     let csp = self.sp(c.span);
                     for p in &c.patterns {
                         let scope = self.scope_save();
-                        let rp = self.pat_refutable(p, None, None);
+                        // `let e as E` binds the downcast error; `is E` only tests for it
+                        let wild;
+                        let (p, expected) = match &p.kind {
+                            PatternKind::Cast(inner, t) => (&**inner, Some(t)),
+                            PatternKind::Is(t) => {
+                                wild = Pattern { kind: PatternKind::Wildcard, span: p.span };
+                                (&wild, Some(t))
+                            }
+                            _ => (p, None),
+                        };
+                        let rp = self.pat_refutable(p, None, expected);
                         let pg = self.take_pat_guard(csp);
                         let pre: ThinVec<r::Stmt> = self.rebind_stmts(p, false).into_iter().collect();
                         let guard = match c.where_clause.as_ref() {
                             None => pg,
+                            // a whole downcast error binding is owned: the guard reads it in place
+                            Some(w) if expected.is_some() => Some(self.expr(w)),
                             Some(w) => Some(self.guard_expr(p, w)),
                         };
                         let mut b = self.block(&c.body);

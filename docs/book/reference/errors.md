@@ -202,7 +202,8 @@ The patterns a `catch` can use:
 - enum case patterns (`catch ParseError.invalid(let s)`, `catch .empty`), with typed or untyped
   `throws`: an untyped error is matched when it is that enum;
 - `catch .a, .b`, and `where` clauses;
-- `catch let e as T` and `catch is T` (which cannot be mixed with case patterns in one `do`);
+- `catch let e as T` and `catch is T`, also mixed with case patterns of a named error type in
+  one `do` (`catch ParseError.empty` then `catch let e as ParseError`): clauses are tried in order;
 - a catch-all.
 
 ```swift
