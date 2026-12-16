@@ -172,3 +172,9 @@ impl SwiftRepeating<char> for String {
         std::iter::repeat_n(repeating, util::count(count, "repeat")).collect()
     }
 }
+impl SwiftRepeating<crate::character::Character> for String {
+    #[track_caller]
+    fn init__repeating_count(repeating: crate::character::Character, count: i64) -> Self {
+        repeating.as_str().repeat(util::count(count, "repeat"))
+    }
+}

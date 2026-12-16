@@ -1,10 +1,24 @@
-//! Swift `String` (Rust `str`/`String`). Swift counts grapheme clusters; tswift
-//! counts `char`s (Unicode scalars). Indices are character offsets (`i64`).
+//! Swift `String` (Rust `str`/`String`) with Swift's Unicode semantics:
+//!
+//! * the elements are `Character`s, i.e. **extended grapheme clusters**
+//!   (`"🇨🇭".count == 1`, `"e\u{301}".count == 1`), so `count`, iteration,
+//!   `first`/`last`, `reversed()`, `prefix`/`suffix`, `dropFirst`/`dropLast`,
+//!   `removeLast()` and friends all work on clusters;
+//! * searching (`contains`, `hasPrefix`, `split`, `replacingOccurrences`…)
+//!   matches whole clusters under canonical equivalence, as Swift does;
+//! * integer indices and offsets (`firstIndex(of:)`) count `Character`s.
+//!
+//! `==`, `<` and hashing on `String` itself are Rust's (bytes): see
+//! [`crate::compare`] for the canonical comparisons the compiler emits.
+//! Text made only of scalars below U+0300 without `'\r'` (all ASCII, Latin-1)
+//! takes byte-level fast paths that give identical answers.
 
+use crate::character::Character;
 use crate::sequence::seq_core;
+use crate::unicode::{self, Graphemes};
 use crate::util;
 
-/// A string-like argument: `String`, `&str`, `&String` or `char`.
+/// A string-like argument: `String`, `&str`, `&String`, `char` or `Character`.
 /// Used for Swift parameters that take `StringProtocol` or `Character`.
 pub trait StrPiece {
     /// Calls `f` with the argument as `&str`.
@@ -25,6 +39,11 @@ impl StrPiece for char {
         f(self.encode_utf8(&mut [0; 4]))
     }
 }
+impl StrPiece for Character {
+    fn with_str<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        f(self.as_str())
+    }
+}
 impl<T: StrPiece + ?Sized> StrPiece for &T {
     fn with_str<R>(&self, f: impl FnOnce(&str) -> R) -> R {
         (**self).with_str(f)
@@ -36,25 +55,176 @@ impl<T: StrPiece + ?Sized> StrPiece for &mut T {
     }
 }
 
+/// The `Character`s of a string slice (double-ended).
+#[derive(Clone)]
+pub struct Characters<'a>(Graphemes<'a>);
+
+impl<'a> Characters<'a> {
+    /// The characters of `s`.
+    pub fn new(s: &'a str) -> Self {
+        Characters(Graphemes::new(s))
+    }
+    /// The not yet visited part of the string.
+    pub fn as_str(&self) -> &'a str {
+        self.0.as_str()
+    }
+}
+impl Iterator for Characters<'_> {
+    type Item = Character;
+    #[inline]
+    fn next(&mut self) -> Option<Character> {
+        self.0.next().map(Character::from_cluster)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl DoubleEndedIterator for Characters<'_> {
+    fn next_back(&mut self) -> Option<Character> {
+        self.0.next_back().map(Character::from_cluster)
+    }
+}
+impl std::iter::FusedIterator for Characters<'_> {}
+
+/// The `Character`s of an owned `String` (what `for c in s` iterates).
+#[derive(Clone)]
+pub struct IntoCharacters {
+    s: String,
+    front: usize,
+    back: usize,
+}
+impl IntoCharacters {
+    /// Takes ownership of `s`.
+    pub fn new(s: String) -> Self {
+        let back = s.len();
+        IntoCharacters { s, front: 0, back }
+    }
+}
+impl Iterator for IntoCharacters {
+    type Item = Character;
+    fn next(&mut self) -> Option<Character> {
+        if self.front >= self.back {
+            return None;
+        }
+        let end = unicode::next_boundary(&self.s, self.front).min(self.back);
+        let c = Character::from_cluster(&self.s[self.front..end]);
+        self.front = end;
+        Some(c)
+    }
+}
+impl DoubleEndedIterator for IntoCharacters {
+    fn next_back(&mut self) -> Option<Character> {
+        if self.front >= self.back {
+            return None;
+        }
+        let start = unicode::prev_boundary(&self.s, self.front, self.back);
+        let c = Character::from_cluster(&self.s[start..self.back]);
+        self.back = start;
+        Some(c)
+    }
+}
+
+/// Byte offset of the end of the first `n` clusters (or `s.len()`).
+fn skip_clusters(s: &str, n: usize) -> usize {
+    if unicode::is_trivial(s) {
+        return s.char_indices().nth(n).map_or(s.len(), |(i, _)| i);
+    }
+    let mut g = Graphemes::new(s);
+    for _ in 0..n {
+        if g.next().is_none() {
+            break;
+        }
+    }
+    s.len() - g.as_str().len()
+}
+
+/// Byte offset of the start of the last `n` clusters (or 0).
+fn skip_clusters_back(s: &str, n: usize) -> usize {
+    if unicode::is_trivial(s) {
+        return if n == 0 { s.len() } else { s.char_indices().rev().nth(n - 1).map_or(0, |(i, _)| i) };
+    }
+    let mut g = Graphemes::new(s);
+    for _ in 0..n {
+        if g.next_back().is_none() {
+            break;
+        }
+    }
+    g.as_str().len()
+}
+
+/// If the clusters of `needle` match the clusters of `hay` starting at byte
+/// `at` (a cluster boundary), the byte offset where the match ends.
+fn match_at(hay: &str, at: usize, needle: &[&str]) -> Option<usize> {
+    let mut g = Graphemes::new(&hay[at..]);
+    for n in needle {
+        let h = g.next()?;
+        if !unicode::canonical_eq(h, n) {
+            return None;
+        }
+    }
+    Some(hay.len() - g.as_str().len())
+}
+
+/// The non-overlapping matches of `needle` in `hay` as byte ranges: whole
+/// clusters compared under canonical equivalence (Swift's `Character` matching).
+/// An empty needle matches nothing.
+fn find_all(hay: &str, needle: &str, first_only: bool) -> Vec<(usize, usize)> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    if unicode::is_trivial(hay) && unicode::is_trivial(needle) {
+        let it = hay.match_indices(needle).map(|(i, m)| (i, i + m.len()));
+        return if first_only { it.take(1).collect() } else { it.collect() };
+    }
+    let needle: Vec<&str> = Graphemes::new(needle).collect();
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < hay.len() {
+        if let Some(end) = match_at(hay, pos, &needle) {
+            out.push((pos, end));
+            if first_only {
+                break;
+            }
+            pos = end;
+        } else {
+            pos = unicode::next_boundary(hay, pos);
+        }
+    }
+    out
+}
+
+/// The pieces of `hay` between the matches of `sep`.
+fn split_pieces(hay: &str, sep: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut last = 0;
+    for (a, b) in find_all(hay, sep, false) {
+        out.push(hay[last..a].to_string());
+        last = b;
+    }
+    out.push(hay[last..].to_string());
+    out
+}
+
 /// Swift `String` read-only API, implemented for `str`, so also for `String`
 /// (through autoderef). Includes the shared sequence algorithms over
-/// `Character` (`char`) elements: `ts_map`, `forEach`, `enumerated`, `sorted`, …
+/// [`Character`] elements: `ts_map`, `forEach`, `enumerated`, `sorted`, …
 pub trait SwiftString {
-    /// Swift `Element` (`Character` → `char`).
+    /// Swift `Element` ([`Character`]).
     type Element;
-    /// The characters, in order.
+    /// The characters (extended grapheme clusters), in order.
     fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
     seq_core!();
 
-    /// Swift `count` (renamed): the number of characters.
+    /// Swift `count` (renamed): the number of `Character`s (grapheme clusters).
     fn ts_count(&self) -> i64;
     /// Swift `isEmpty`.
     fn isEmpty(&self) -> bool;
-    /// Swift `contains(_:)` (renamed: collides with `str::contains`): substring or character.
+    /// Swift `contains(_:)` (renamed: collides with `str::contains`): a
+    /// substring or a `Character`, matched on whole clusters.
     fn ts_contains<P: StrPiece>(&self, p: P) -> bool;
-    /// Swift `hasPrefix(_:)`.
+    /// Swift `hasPrefix(_:)` (whole clusters, canonical equivalence).
     fn hasPrefix<P: StrPiece>(&self, p: P) -> bool;
-    /// Swift `hasSuffix(_:)`.
+    /// Swift `hasSuffix(_:)` (whole clusters, canonical equivalence).
     fn hasSuffix<P: StrPiece>(&self, p: P) -> bool;
     /// Swift `starts(with:)`, the same as `hasPrefix` for strings.
     fn starts__with<P: StrPiece>(&self, p: P) -> bool;
@@ -69,8 +239,9 @@ pub trait SwiftString {
     /// Foundation `replacingOccurrences(of:with:)`.
     fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
     /// Swift `filter(_:)` on a String, returning a String.
-    fn ts_filter<F: FnMut(char) -> bool>(&self, f: F) -> String;
-    /// Swift `reversed()`. Returns a String, so `String(s.reversed())` is just a copy.
+    fn ts_filter<F: FnMut(Character) -> bool>(&self, f: F) -> String;
+    /// Swift `reversed()` (the characters in reverse order). Returns a String,
+    /// so `String(s.reversed())` is just a copy.
     fn reversed(&self) -> String;
     /// Swift `prefix(_:)`: at most the first `n` characters.
     fn prefix(&self, n: i64) -> String;
@@ -85,30 +256,57 @@ pub trait SwiftString {
     /// Swift `dropLast(_:)` (arity overload, renamed by the compiler).
     fn ts_dropLast_1(&self, n: i64) -> String;
     /// Swift `last` (renamed).
-    fn ts_last(&self) -> Option<char>;
+    fn ts_last(&self) -> Option<Character>;
     /// Swift `firstIndex(of:)` as a character offset.
-    fn firstIndex__of(&self, c: char) -> Option<i64>;
+    fn firstIndex__of<P: StrPiece>(&self, c: P) -> Option<i64>;
+    /// Swift `lastIndex(of:)` as a character offset.
+    fn lastIndex__of<P: StrPiece>(&self, c: P) -> Option<i64>;
+    /// Swift `unicodeScalars` (as an Array of scalars).
+    fn unicodeScalars(&self) -> Vec<char>;
+    /// Swift `utf8` (as an Array of bytes).
+    fn utf8(&self) -> Vec<u8>;
+    /// Swift `utf16` (as an Array of code units).
+    fn utf16(&self) -> Vec<u16>;
+    /// Foundation `precomposedStringWithCanonicalMapping` (NFC).
+    fn precomposedStringWithCanonicalMapping(&self) -> String;
+    /// Foundation `decomposedStringWithCanonicalMapping` (NFD).
+    fn decomposedStringWithCanonicalMapping(&self) -> String;
 }
 
 impl SwiftString for str {
-    type Element = char;
-    fn ts_elems(&self) -> impl Iterator<Item = char> + '_ {
-        self.chars()
+    type Element = Character;
+    fn ts_elems(&self) -> impl Iterator<Item = Character> + '_ {
+        Characters::new(self)
+    }
+    fn ts_first(&self) -> Option<Character> {
+        Graphemes::new(self).next().map(Character::from_cluster)
     }
     fn ts_count(&self) -> i64 {
-        self.chars().count() as i64
+        util::int(unicode::grapheme_count(self))
     }
     fn isEmpty(&self) -> bool {
         self.is_empty()
     }
     fn ts_contains<P: StrPiece>(&self, p: P) -> bool {
-        p.with_str(|p| self.contains(p))
+        p.with_str(|p| p.is_empty() || !find_all(self, p, true).is_empty())
     }
     fn hasPrefix<P: StrPiece>(&self, p: P) -> bool {
-        p.with_str(|p| self.starts_with(p))
+        p.with_str(|p| {
+            if unicode::is_trivial(self) && unicode::is_trivial(p) {
+                return self.starts_with(p);
+            }
+            let needle: Vec<&str> = Graphemes::new(p).collect();
+            match_at(self, 0, &needle).is_some()
+        })
     }
     fn hasSuffix<P: StrPiece>(&self, p: P) -> bool {
-        p.with_str(|p| self.ends_with(p))
+        p.with_str(|p| {
+            if unicode::is_trivial(self) && unicode::is_trivial(p) {
+                return self.ends_with(p);
+            }
+            let mut hay = Graphemes::new(self);
+            Graphemes::new(p).rev().all(|n| hay.next_back().is_some_and(|h| unicode::canonical_eq(h, n)))
+        })
     }
     fn starts__with<P: StrPiece>(&self, p: P) -> bool {
         self.hasPrefix(p)
@@ -120,40 +318,52 @@ impl SwiftString for str {
         self.to_uppercase()
     }
     fn split__separator<P: StrPiece>(&self, sep: P) -> Vec<String> {
-        sep.with_str(|sep| {
-            self.split(sep)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        })
+        sep.with_str(|sep| split_pieces(self, sep).into_iter().filter(|s| !s.is_empty()).collect())
     }
     fn components__separatedBy<P: StrPiece>(&self, sep: P) -> Vec<String> {
-        sep.with_str(|sep| self.split(sep).map(String::from).collect())
+        sep.with_str(|sep| split_pieces(self, sep))
     }
     fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String {
         of.with_str(|of| {
-            if of.is_empty() {
-                self.to_string()
-            } else {
-                with.with_str(|with| self.replace(of, with))
-            }
+            with.with_str(|with| {
+                let mut out = String::with_capacity(self.len());
+                let mut last = 0;
+                for (a, b) in find_all(self, of, false) {
+                    out.push_str(&self[last..a]);
+                    out.push_str(with);
+                    last = b;
+                }
+                out.push_str(&self[last..]);
+                out
+            })
         })
     }
-    fn ts_filter<F: FnMut(char) -> bool>(&self, mut f: F) -> String {
-        self.chars().filter(|c| f(*c)).collect()
+    fn ts_filter<F: FnMut(Character) -> bool>(&self, mut f: F) -> String {
+        let mut out = String::with_capacity(self.len());
+        for g in Graphemes::new(self) {
+            if f(Character::from_cluster(g)) {
+                out.push_str(g);
+            }
+        }
+        out
     }
     fn reversed(&self) -> String {
-        self.chars().rev().collect()
+        // Forward segmentation is linear for every input; repeated
+        // `next_back` can rescan long runs of regional indicators.
+        let clusters: Vec<&str> = Graphemes::new(self).collect();
+        let mut out = String::with_capacity(self.len());
+        for g in clusters.into_iter().rev() {
+            out.push_str(g);
+        }
+        out
     }
     #[track_caller]
     fn prefix(&self, n: i64) -> String {
-        self.chars().take(util::count(n, "take")).collect()
+        self[..skip_clusters(self, util::count(n, "take"))].to_string()
     }
     #[track_caller]
     fn suffix(&self, n: i64) -> String {
-        let n = util::count(n, "take");
-        let len = self.chars().count();
-        self.chars().skip(len.saturating_sub(n)).collect()
+        self[skip_clusters_back(self, util::count(n, "take"))..].to_string()
     }
     fn dropFirst(&self) -> String {
         self.ts_dropFirst_1(1)
@@ -163,19 +373,43 @@ impl SwiftString for str {
     }
     #[track_caller]
     fn ts_dropFirst_1(&self, n: i64) -> String {
-        self.chars().skip(util::count(n, "drop")).collect()
+        self[skip_clusters(self, util::count(n, "drop"))..].to_string()
     }
     #[track_caller]
     fn ts_dropLast_1(&self, n: i64) -> String {
-        let n = util::count(n, "drop");
-        let len = self.chars().count();
-        self.chars().take(len.saturating_sub(n)).collect()
+        self[..skip_clusters_back(self, util::count(n, "drop"))].to_string()
     }
-    fn ts_last(&self) -> Option<char> {
-        self.chars().next_back()
+    fn ts_last(&self) -> Option<Character> {
+        Graphemes::new(self).next_back().map(Character::from_cluster)
     }
-    fn firstIndex__of(&self, c: char) -> Option<i64> {
-        self.chars().position(|x| x == c).map(util::int)
+    fn firstIndex__of<P: StrPiece>(&self, c: P) -> Option<i64> {
+        c.with_str(|c| Graphemes::new(self).position(|g| unicode::canonical_eq(g, c)).map(util::int))
+    }
+    fn lastIndex__of<P: StrPiece>(&self, c: P) -> Option<i64> {
+        c.with_str(|c| {
+            let mut last = None;
+            for (i, g) in Graphemes::new(self).enumerate() {
+                if unicode::canonical_eq(g, c) {
+                    last = Some(util::int(i));
+                }
+            }
+            last
+        })
+    }
+    fn unicodeScalars(&self) -> Vec<char> {
+        self.chars().collect()
+    }
+    fn utf8(&self) -> Vec<u8> {
+        self.as_bytes().to_vec()
+    }
+    fn utf16(&self) -> Vec<u16> {
+        self.encode_utf16().collect()
+    }
+    fn precomposedStringWithCanonicalMapping(&self) -> String {
+        unicode::nfc(self).into_owned()
+    }
+    fn decomposedStringWithCanonicalMapping(&self) -> String {
+        unicode::nfd(self).into_owned()
     }
 }
 
@@ -185,12 +419,12 @@ pub trait SwiftStringMut {
     fn ts_append<P: StrPiece>(&mut self, p: P);
     /// Swift `append(contentsOf:)`.
     fn append__contentsOf<P: StrPiece>(&mut self, p: P);
-    /// Swift `removeLast()` (traps when empty).
-    fn removeLast(&mut self) -> char;
-    /// Swift `removeFirst()` (traps when empty).
-    fn removeFirst(&mut self) -> char;
+    /// Swift `removeLast()`: the last `Character` (traps when empty).
+    fn removeLast(&mut self) -> Character;
+    /// Swift `removeFirst()`: the first `Character` (traps when empty).
+    fn removeFirst(&mut self) -> Character;
     /// Swift `popLast()`.
-    fn popLast(&mut self) -> Option<char>;
+    fn popLast(&mut self) -> Option<Character>;
     /// Swift `removeAll()`.
     fn removeAll(&mut self);
 }
@@ -203,19 +437,28 @@ impl SwiftStringMut for String {
         p.with_str(|p| self.push_str(p))
     }
     #[track_caller]
-    fn removeLast(&mut self) -> char {
-        self.pop()
+    fn removeLast(&mut self) -> Character {
+        self.popLast()
             .unwrap_or_else(|| panic!("Fatal error: Can't remove last element from an empty collection"))
     }
     #[track_caller]
-    fn removeFirst(&mut self) -> char {
+    fn removeFirst(&mut self) -> Character {
         if self.is_empty() {
             panic!("Fatal error: Can't remove first element from an empty collection");
         }
-        self.remove(0)
+        let end = unicode::next_boundary(self, 0);
+        let c = Character::from_cluster(&self[..end]);
+        self.drain(..end);
+        c
     }
-    fn popLast(&mut self) -> Option<char> {
-        self.pop()
+    fn popLast(&mut self) -> Option<Character> {
+        if self.is_empty() {
+            return None;
+        }
+        let start = unicode::prev_boundary(self, 0, self.len());
+        let c = Character::from_cluster(&self[start..]);
+        self.truncate(start);
+        Some(c)
     }
     fn removeAll(&mut self) {
         self.clear()
@@ -249,5 +492,69 @@ impl<S: StrPiece> SwiftJoined for [S] {
             }
             out
         })
+    }
+}
+
+// ───────────────────────────────────────────── `for c in s`
+
+/// Wrapper for the `for`-loop lowering, so that a String iterates its
+/// `Character`s while every other sequence keeps Rust's `IntoIterator`:
+///
+/// ```text
+/// for x in e { … }   →   for x in ::tswift_rt::ForIn::new(e).ts_iter() { … }
+/// ```
+///
+/// Method resolution (autoref specialization) picks [`ForInText`] (by-value
+/// receiver) for `String`, `&String`, `&str` and `&mut String`, and
+/// [`ForInSeq`] (by-reference receiver, probed later) for any `IntoIterator`.
+pub struct ForIn<T>(std::cell::Cell<Option<T>>);
+
+impl<T> ForIn<T> {
+    /// Wraps the sequence expression of a `for` loop.
+    pub fn new(v: T) -> Self {
+        ForIn(std::cell::Cell::new(Some(v)))
+    }
+}
+
+/// `for c in string`: the `Character`s. Priority 1.
+pub trait ForInText {
+    /// The iterator.
+    type Iter: Iterator<Item = Character>;
+    /// The `Character`s of the wrapped string.
+    fn ts_iter(self) -> Self::Iter;
+}
+impl ForInText for ForIn<String> {
+    type Iter = IntoCharacters;
+    fn ts_iter(self) -> IntoCharacters {
+        IntoCharacters::new(self.0.into_inner().unwrap_or_default())
+    }
+}
+impl<'a> ForInText for ForIn<&'a String> {
+    type Iter = Characters<'a>;
+    fn ts_iter(self) -> Characters<'a> {
+        Characters::new(self.0.into_inner().map_or("", |s| s.as_str()))
+    }
+}
+impl<'a> ForInText for ForIn<&'a mut String> {
+    type Iter = Characters<'a>;
+    fn ts_iter(self) -> Characters<'a> {
+        Characters::new(self.0.into_inner().map_or("", |s| s.as_str()))
+    }
+}
+impl<'a> ForInText for ForIn<&'a str> {
+    type Iter = Characters<'a>;
+    fn ts_iter(self) -> Characters<'a> {
+        Characters::new(self.0.into_inner().unwrap_or(""))
+    }
+}
+
+/// `for x in seq` for every other sequence: `IntoIterator`. Priority 2.
+pub trait ForInSeq<T: IntoIterator> {
+    /// `seq.into_iter()`.
+    fn ts_iter(&self) -> T::IntoIter;
+}
+impl<T: IntoIterator> ForInSeq<T> for ForIn<T> {
+    fn ts_iter(&self) -> T::IntoIter {
+        self.0.take().expect("ForIn used twice").into_iter()
     }
 }

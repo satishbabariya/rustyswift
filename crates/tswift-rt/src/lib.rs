@@ -51,6 +51,14 @@
 //!
 //! ## Subscripts
 //! See [`Subscript`], [`SubscriptGet`], [`SubscriptSet`], [`SubscriptDefault`].
+//!
+//! ## Strings
+//! A `String`'s elements are [`Character`]s (extended grapheme clusters), and
+//! text compares by canonical equivalence (see [`unicode`], [`string`],
+//! [`character`]). The compiler hooks are [`Cmp`] for `==`/`<`/…, [`ForIn`]
+//! for `for c in s`, [`ts_matches`] for text patterns and
+//! [`Character::from`] for values in `Character` slots: see [`compare`] and
+//! `docs/DESIGN.md` ("Unicode strings").
 
 #![allow(non_snake_case)]
 
@@ -58,6 +66,7 @@ mod util;
 
 pub mod array;
 pub mod character;
+pub mod compare;
 pub mod describe;
 pub mod dictionary;
 pub mod functions;
@@ -69,8 +78,12 @@ pub mod sequence;
 pub mod string;
 pub mod subscript;
 pub mod tuple;
+pub mod unicode;
 pub mod unref;
 
+pub use character::Character;
+pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
+pub use string::{Characters, ForIn, IntoCharacters};
 pub use describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription};
 pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
@@ -82,7 +95,8 @@ pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet,
 /// [`Describe`] print hook, and the Swift free functions.
 pub mod prelude {
     pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
-    pub use crate::character::SwiftCharacter as _;
+    pub use crate::character::{Character, SwiftCharacter as _};
+    pub use crate::compare::{CmpTextEq as _, CmpTextOrd as _, CmpValueEq as _, CmpValueOrd as _};
     pub use crate::describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription as _};
     pub use crate::dictionary::{SwiftDictionary as _, SwiftDictionarySequence as _};
     pub use crate::functions::{
@@ -95,7 +109,7 @@ pub mod prelude {
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
     pub use crate::unref::{UnrefCopy as _, UnrefKeep as _};
     pub use crate::sequence::{SwiftCollection as _, SwiftIteratorSequence as _, SwiftSequence as _};
-    pub use crate::string::{SwiftJoined as _, SwiftString as _, SwiftStringMut as _};
+    pub use crate::string::{ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringMut as _};
     pub use crate::subscript::{
         Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,
     };
