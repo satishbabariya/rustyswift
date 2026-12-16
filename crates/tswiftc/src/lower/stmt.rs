@@ -308,6 +308,22 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── return / throw / break
 
+    /// `Box::new(v) as Box<dyn FnMut(A) -> R + '_>`: one type for every returned closure (#218)
+    fn box_dyn_fn(&mut self, v: Box<r::Expr>, swift_ty: &Type) -> Box<r::Expr> {
+        let sp = v.span;
+        let TypeKind::Function { params, effects, ret } = self.norm_ty(swift_ty).kind else { return v };
+        let inputs: ThinVec<_> = params.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+        let ret_ty = self.ty(&ret, TyPos::Other);
+        let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, &effects, sp) } else { ret_ty };
+        let path = self.rb.fn_trait_path("FnMut", inputs, Some(ret_ty), sp);
+        let bound = self.rb.trait_bound(path, false);
+        let anon = r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::UnderscoreLifetime, sp) });
+        let dynt = self.rb.ty_dyn(thin_vec![bound, anon], sp);
+        let boxed_ty = self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec![dynt], sp);
+        let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
+        self.rb.cast(b, boxed_ty, sp)
+    }
+
     fn return_expr(&mut self, v: Option<&Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
         if let Some((val, _)) = self.class_init_return(v, sp) {
             return self.ret_with_defers(Some(val), sp);
@@ -337,6 +353,10 @@ impl<'a> Lcx<'a> {
         // `return { b in … }` from a closure whose result is a function type: an `Rc<dyn Fn>` (#142)
         let boxed = self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }));
         let val = v.map(|e| if boxed { self.expr_expect(e, ret.as_ref()) } else { self.expr_unboxed(e, ret.as_ref()) });
+        let val = match (val, ret.as_ref()) {
+            (Some(x), Some(rt)) if self.fns.last().is_some_and(|f| f.box_fn_ret) => Some(self.box_dyn_fn(x, rt)),
+            (val, _) => val,
+        };
         let val = if throws {
             let inner = val.unwrap_or_else(|| self.rb.unit(sp));
             Some(self.ok(inner))
