@@ -291,6 +291,9 @@ pub struct Lcx<'a> {
     pub globals: HashMap<String, Type>,
     /// recursion depth of `expr_with` / `type_of` (see `tyenv::DepthGuard`)
     pub depth_guard: tyenv::DepthGuard,
+    /// (struct, field) defaults being inlined into a memberwise construction, so a default
+    /// that constructs its own struct without that field is reported, not expanded forever
+    pub inlining_defaults: Vec<(String, String)>,
     /// protocol-extension members that shadow a member of a protocol they refine (#121), by
     /// that ancestor protocol: (refining protocol, member). They go into the ancestor's impl
     /// for each type conforming to the refining protocol.
@@ -385,6 +388,7 @@ impl<'a> Lcx<'a> {
             hier: Vec::new(),
             globals: HashMap::new(),
             depth_guard: Default::default(),
+            inlining_defaults: Vec::new(),
             shadow_exts: HashMap::new(),
             rebind_elsewhere: None,
             global_cells: HashMap::new(),
