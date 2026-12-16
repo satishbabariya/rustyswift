@@ -110,7 +110,6 @@ pub mod prelude {
     pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
     pub use crate::unref::{UnrefCopy as _, UnrefKeep as _};
-    pub use crate::unbox::UnrefBox as _;
     pub use crate::sequence::{SwiftCollection as _, SwiftIteratorSequence as _, SwiftSequence as _};
     pub use crate::string::{ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringMut as _};
     pub use crate::subscript::{

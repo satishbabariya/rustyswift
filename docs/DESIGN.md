@@ -214,8 +214,14 @@ for none); the label stays part of the mangled name.
 (Swift synthesizes `Equatable` and `Hashable` for it; it is a trivial value, so it is `Copy`).
 An `indirect` payload is stored as `Box<T>`, and is constructed with `Box::new`; a pattern
 binding of it is rebound like every binding (`Unref::new(x).ts_unref()`), and the runtime's
-`UnrefBox` impls turn `Box<T>` into `*x` and `&Box<T>` into a copy of the payload, so `case
+impls in `unbox.rs` turn `Box<T>` into `*x` and `&Box<T>` into a copy of the payload (as more `UnrefCopy` impls, so an
+uninferred binding still sees one by-value candidate), so `case
 .add(let a, let b)` binds two `Expr`s, as in Swift.
+
+**Primary associated types.** `protocol P<Element>` names the trait's associated type
+`Element`; `P<Int>` in a constraint (`some P<Int>`, `any P<Int>`, `T: P<Int>`) is
+`P<Element = i64>`. The declaration itself needs nothing extra: Swift requires the primary name to
+be an `associatedtype` of the protocol, which already becomes `type Element;`.
 
 **Accepted and ignored:** `@escaping` / `@Sendable` on a parameter type (every stored closure is
 already an owning `move` closure), and `private(set)` / `fileprivate(set)` (Rust has no

@@ -76,6 +76,8 @@ pub struct ProtocolInfo {
     /// property requirements (`var x: T { get }`) → lowered as methods
     pub properties: HashSet<String>,
     pub assoc_types: HashSet<String>,
+    /// primary associated types, in order (`protocol P<Element>`)
+    pub primary: Vec<String>,
 }
 
 /// What an unqualified name inside a type's body can refer to (Swift's implicit `self`).
@@ -294,7 +296,7 @@ impl Index {
                 let name = p.name.name.clone();
                 self.types.insert(name.clone());
                 self.conforms(&name, &p.inherits);
-                let mut info = ProtocolInfo::default();
+                let mut info = ProtocolInfo { primary: p.primary.iter().map(|i| i.name.clone()).collect(), ..Default::default() };
                 for m in &p.members {
                     match &m.kind {
                         ItemKind::Func(f) => {
