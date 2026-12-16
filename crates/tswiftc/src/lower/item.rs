@@ -202,7 +202,7 @@ impl<'a> Lcx<'a> {
                 vars,
                 is_static: it.mods.is_static,
                 self_ref: kind != FnKind::Free && !it.mods.is_static && !it.mods.is_consuming,
-                fn_params: f.params.iter().filter(|p| matches!(p.ty.kind, TypeKind::Function { .. })).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+                fn_params: f.params.iter().filter(|p| matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. })).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
                 borrow_params: borrow_param_names(&f.params),
                 ..Default::default()
             });
@@ -245,6 +245,14 @@ impl<'a> Lcx<'a> {
                 }
                 _ => self.ty(&p.ty, TyPos::Param),
             };
+            // `@escaping`: the closure may be stored (`ts_shared_fn`), so it owns its captures
+            let mut ty = ty;
+            if p.escaping
+                && p.mode == ParamMode::Owned
+                && let r::TyKind::ImplTrait(_, bounds) = &mut ty.kind
+            {
+                bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
+            }
             let ty = match p.mode {
                 ParamMode::Borrowing => self.rb.ty_ref(false, ty, psp),
                 ParamMode::Inout => self.rb.ty_ref(true, ty, psp),
@@ -256,7 +264,7 @@ impl<'a> Lcx<'a> {
                         deref.insert(n.name.clone());
                     }
                     // an `impl FnMut` parameter is called through `&mut`
-                    let fn_param = p.mode == ParamMode::Owned && matches!(p.ty.kind, TypeKind::Function { .. });
+                    let fn_param = p.mode == ParamMode::Owned && matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. });
                     self.rb.pat_ident(&n.name, p.mode == ParamMode::Consuming || fn_param, self.sp(n.span))
                 }
                 None => self.rb.pat_wild(psp),
@@ -411,7 +419,7 @@ impl<'a> Lcx<'a> {
         }
         // a closure or an `any P` (`Box<dyn P>`) cannot derive `Debug`/`Clone`
         let has_fn_field = members.iter().any(|m| {
-            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(underivable_ty))
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| underivable_ty(t) || underivable_ty(&self.norm_ty(t))))
         }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| underivable_ty(&p.ty))));
         if !has_fn_field {
             // every value type can be printed and explicitly copied (`copy x`); moves stay the default
@@ -951,7 +959,7 @@ impl<'a> Lcx<'a> {
         let f = FuncDecl {
             name: Ident { name: format!("ts_set_{}", prop.name), span: prop.span },
             generics: Generics::default(),
-            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, span: prop.span }],
+            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, span: prop.span }],
             effects: Effects::default(),
             ret: None,
             body: Some(body),
@@ -997,7 +1005,7 @@ impl<'a> Lcx<'a> {
         if let Some(set) = &s.setter {
             let mut params = s.params.clone();
             let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
-            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, span: set.span });
+            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, span: set.span });
             let f = FuncDecl {
                 name: Ident { name: format!("ts_subscript_set{n}"), ..kw },
                 generics: s.generics.clone(),
@@ -1878,7 +1886,7 @@ impl<'a> Lcx<'a> {
 }
 
 /// Match a requirement's type against a witness's: the part of `wit` where `req` names `assoc`.
-fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
+pub(super) fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
     match (&req.kind, &wit.kind) {
         (TypeKind::Path(rs), _) if rs.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>() == ["Self", assoc] || (rs.len() == 1 && rs[0].name.name == assoc && rs[0].generic_args.is_empty()) => {
             Some(wit.clone())

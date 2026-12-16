@@ -98,6 +98,7 @@ pub mod promote;
 pub mod sequence;
 pub mod set;
 pub mod slice;
+pub mod shared_fn;
 pub mod string;
 pub mod subscript;
 pub mod tuple;
@@ -123,6 +124,7 @@ pub use numeric::{
     ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
 };
 pub use sequence::{ToSwiftArray, ts_array, ts_set};
+pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use convert::{ConvertFrom, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Unref, UnrefCopy, UnrefKeep};

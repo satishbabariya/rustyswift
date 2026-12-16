@@ -189,6 +189,8 @@ pub struct Index {
     pub conformances: HashMap<String, Vec<String>>,
     /// non-generic `typealias A = T` → T
     pub alias_targets: HashMap<String, Type>,
+    /// generic `typealias A<T, U> = …` → (`[T, U]`, target)
+    pub generic_aliases: HashMap<String, (Vec<String>, Type)>,
     /// type name → its `subscript` declarations
     pub subscripts: HashMap<String, Vec<SubscriptInfo>>,
     /// type name → properties assigned through `ts_set_<name>` (computed setters, observed stored properties)
@@ -458,7 +460,7 @@ impl Index {
                     && RAW_TYPES.contains(&segs[0].name.name.as_str())
                 {
                     let label = Ident { name: "rawValue".into(), span: raw.span };
-                    let p = Param { label: Some(label.clone()), name: Some(label), mode: ParamMode::Owned, ty: raw.clone(), default: None, variadic: false, span: raw.span };
+                    let p = Param { label: Some(label.clone()), name: Some(label), mode: ParamMode::Owned, ty: raw.clone(), default: None, variadic: false, escaping: false, span: raw.span };
                     let mut info = Self::func_info("init", &[p], &Effects::default(), Some(&named_type(&name)), true);
                     info.failable = true;
                     self.inits.entry(name.clone()).or_default().push(info.clone());
@@ -535,6 +537,9 @@ impl Index {
                 self.typealiases.insert(t.name.name.clone());
                 if t.generics.params.is_empty() {
                     self.alias_targets.insert(t.name.name.clone(), t.ty.clone());
+                } else {
+                    let ps = t.generics.params.iter().map(|p| p.name.name.clone()).collect();
+                    self.generic_aliases.insert(t.name.name.clone(), (ps, t.ty.clone()));
                 }
             }
             ItemKind::Subscript(s) => {

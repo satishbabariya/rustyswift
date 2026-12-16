@@ -179,7 +179,32 @@ value moved into closure here
 
 Capture a copy instead: `let n = copy name` before the closure, and use `n` inside it.
 
-`@escaping` is accepted and ignored: whether a closure escapes follows from where it is stored.
+Mark a closure parameter `@escaping` when the function stores it or returns it. A closure passed
+for it owns its captures (it is a `move` closure), and the function can store the parameter in a
+property, variable or collection. A closure that a function returns can be stored the same way, and
+a stored closure can be passed to `sorted(by:)` and the other standard-library methods:
+
+```swift
+struct Bus {
+    var handlers: [(Int) -> String] = []
+    mutating func on(_ h: @escaping (Int) -> String) { handlers.append(h) }
+}
+func makeLabeler(prefix: String) -> (Int) -> String {
+    { "\(prefix)\($0)" }
+}
+var bus = Bus()
+bus.on { "tick \($0)" }
+bus.on(makeLabeler(prefix: "#"))
+let byLength: (String, String) -> Bool = { $0.count < $1.count }
+print(bus.handlers.map { $0(7) }, ["ccc", "a"].sorted(by: byLength))
+```
+
+```output
+["tick 7", "#7"] ["a", "ccc"]
+```
+
+A stored closure is shared: a returned closure that changes its captures keeps doing so after it is
+stored, and calling it again while it is still running stops the program with an exclusivity error.
 
 ## Closures that change their captures
 

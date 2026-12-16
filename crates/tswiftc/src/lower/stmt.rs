@@ -247,17 +247,23 @@ impl<'a> Lcx<'a> {
                     }
                     _ => var_ty,
                 };
+                let impl_fn = annot.is_none() && v.init.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Closure(_)) || self.impl_fn_value(e));
                 let init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
                 // `let f = makeCounter()` / `let inc = { n += 1 }`: an unannotated function value
                 // is a Rust closure (or `impl FnMut`), which is called through `&mut` (#40)
                 let fn_value = annot.is_none()
                     && matches!(v.pattern.kind, PatternKind::Ident(_))
-                    && (matches!(var_ty.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }))
+                    && (impl_fn
+                        || matches!(var_ty.as_ref().map(|t| self.norm_ty(t).kind), Some(TypeKind::Function { .. }))
                         || matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Closure(_)))
                         || v.init.as_ref().is_some_and(|e| self.returns_fn_type(e)));
                 let pat = self.pat_irrefutable(&v.pattern, !v.is_let || fn_value);
                 self.unshadow(&v.pattern);
                 self.bind_pattern(&v.pattern, var_ty.as_ref());
+                if let PatternKind::Ident(n) = &v.pattern.kind {
+                    let f = self.fcx();
+                    if impl_fn { f.impl_fns.insert(n.name.clone()); } else { f.impl_fns.remove(&n.name); }
+                }
                 if let (PatternKind::Ident(n), Some(Expr { kind: ExprKind::Tuple(args), .. })) = (&v.pattern.kind, v.init.as_ref()) {
                     let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
                     let f = self.fcx();
