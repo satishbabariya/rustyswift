@@ -805,3 +805,31 @@ p.address?.zip?.count  →  'oc: { Some(match &(match &p.address { Some(v) => v,
 - `a?.b = v` and `a?.b += v` lower the assignment inside `'oc: { …; Some(()) }`, with the
   optionals matched as `&mut` places; so does a chain ending in a mutating method call
   (`xs?.append(1)`: a standard-library mutating method or a crate `mutating func`).
+
+## Extensions and protocol conformance (issues #43, #51, #53, #70)
+
+**Implicit `self` in extensions of standard types.** Inside `extension String { … }` (any
+extended type that is not a crate type or protocol), a bare name that is not a local, a crate
+function or type, a generic parameter, a capitalized name, or a Swift free function
+(`SWIFT_FREE_FUNCTIONS`: `print`, `min`, `zip`, …) is a member of `self`: `uppercased()` →
+`self.uppercased()`, `count` → `self.count`, `indices` → `self.indices`. The member lowering then
+resolves it against the builtin type as usual.
+
+**Inherited members.** Implicit `self` looks up the type's own members, then those of every
+protocol it conforms to, transitively (`Index::owners_for`). So a protocol extension can use a
+requirement of a parent protocol (`extension Greeter { … name … }` with `Greeter: Named`), and a
+type can call a protocol extension's method without `self.`.
+
+**Conforming to a refined protocol** (`struct E: Greeter`, `protocol Greeter: Named`) also
+implements every crate protocol `Greeter` inherits, transitively: the parents are added to the
+type's conformances, and the members are routed to the impl of the protocol that declares them.
+
+**Stored properties as witnesses.** A stored property that satisfies a property requirement stays
+a field, and the protocol impl gets a generated getter, lowered from the Swift computed property
+`var name: T { copy self.name }`. On a generic parameter, a protocol (`Self` in a protocol
+extension) or an existential, `x.name` is never a field access (those types have no fields), so it
+calls the getter.
+
+**Extension `init`s keep the memberwise initializer.** `StructInfo::body_init` records whether an
+`init` is declared in the struct's body. If not, a call whose labels do not match a declared `init`
+uses the memberwise initializer, as in Swift.

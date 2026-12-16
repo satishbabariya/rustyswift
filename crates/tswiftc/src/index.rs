@@ -57,6 +57,9 @@ pub struct StructInfo {
     /// mangled names of explicit `init`s
     pub inits: Vec<String>,
     pub generic_params: Vec<String>,
+    /// an `init` is declared in the struct's body (otherwise only in extensions, which keep
+    /// the memberwise initializer, as in Swift)
+    pub body_init: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +280,7 @@ impl Index {
                 self.conforms(&name, &s.inherits);
                 let mut info = StructInfo {
                     generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
+                    body_init: s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))),
                     ..Default::default()
                 };
                 for m in &s.members {

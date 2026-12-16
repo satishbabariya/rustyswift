@@ -38,16 +38,18 @@ print(Square(side: 2.0).area(), Circle(radius: 1.0).name)
 4.0 circle
 ```
 
-A property requirement must currently be implemented by a computed property; a stored property
-with the same name is rejected ([issue #51](https://github.com/satishbabariya/rustyswift/issues/51)):
+A property requirement can be satisfied by a stored property or by a computed one:
 
-```swift,fail
+```swift
 protocol Identified { var id: Int { get } }
 struct User: Identified { let id: Int }
+
+func show<T: Identified>(_ x: T) -> String { "#\(x.id)" }
+print(show(User(id: 7)))
 ```
 
-```error
-stored properties are only allowed in structs
+```output
+#7
 ```
 
 ### Protocol extensions and default implementations
@@ -79,9 +81,8 @@ A DOG! SOMETHING!
 
 ### Protocol inheritance
 
-A protocol can refine another (`protocol Greeter: Named`). Today a conforming type must list the
-parent protocol too, and a protocol extension must write `self.` to use a requirement inherited
-from the parent ([issue #70](https://github.com/satishbabariya/rustyswift/issues/70)):
+A protocol can refine another (`protocol Greeter: Named`). Conforming to `Greeter` conforms to
+`Named` too, and a protocol extension can use the parent's requirements directly:
 
 ```swift
 protocol Named {
@@ -91,10 +92,10 @@ protocol Greeter: Named {
     func greet() -> String
 }
 extension Greeter {
-    func greet() -> String { "Hello, \(self.name)" }
+    func greet() -> String { "Hello, \(name)" }
 }
 
-struct Robot: Named, Greeter {
+struct Robot: Greeter {
     var name: String { "R2" }
 }
 print(Robot().greet())
@@ -334,9 +335,8 @@ print(4.isEven, 3.squared(), "hey".shout())
 true 9 HEY!
 ```
 
-Inside such an extension, members of the extended type need an explicit `self.` (`self.count`, not
-`count`; [issue #43](https://github.com/satishbabariya/rustyswift/issues/43)). `self` itself can be
-used as a value:
+Inside such an extension, members of the extended type can be used without `self.` (`count`,
+`uppercased()`), and `self` itself can be used as a value:
 
 ```swift
 extension Int {
@@ -347,7 +347,7 @@ extension Int {
     }
 }
 extension Array {
-    func second() -> Element? { self.count > 1 ? self[1] : nil }
+    func second() -> Element? { count > 1 ? self[1] : nil }
 }
 print(3.times("ab"), [7, 8, 9].second()!)
 ```

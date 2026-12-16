@@ -203,7 +203,20 @@ print(t.celsius)
 
 A struct without an `init` gets a **memberwise initializer** with one labeled argument per
 stored property, in order. Properties with a default value can be left out. Declaring an `init`
-replaces the memberwise one, as in Swift.
+in the struct's body replaces the memberwise one; an `init` declared in an extension keeps it, as
+in Swift:
+
+```swift
+struct Temp { var celsius: Double }
+extension Temp {
+    init(fahrenheit: Double) { celsius = (fahrenheit - 32.0) * 5.0 / 9.0 }
+}
+print(Temp(celsius: 20.0).celsius, Temp(fahrenheit: 212.0).celsius)
+```
+
+```output
+20.0 100.0
+```
 
 A **failable initializer** `init?` returns an optional and can `return nil`:
 
