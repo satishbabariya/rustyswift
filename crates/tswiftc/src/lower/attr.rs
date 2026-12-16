@@ -16,7 +16,7 @@
 //! error, never silently dropped.
 
 use rustc_ast as r;
-use rustc_ast::token::{self, Delimiter, LitKind, TokenKind};
+use rustc_ast::token::{Delimiter, LitKind, TokenKind};
 use rustc_ast::tokenstream::{DelimSpacing, DelimSpan, Spacing, TokenStream, TokenTree};
 use rustc_span::Symbol;
 use tswift_syntax::ast::*;
@@ -152,7 +152,7 @@ impl Lcx<'_> {
                     AttrLitKind::Int(n) => (LitKind::Integer, n.clone()),
                     AttrLitKind::Float(f) => (LitKind::Float, f.clone()),
                     AttrLitKind::Bool(b) => {
-                        tts.push(TokenTree::token_alone(TokenKind::Ident(Symbol::intern(if *b { "true" } else { "false" }), token::IdentKind::Normal), sp));
+                        tts.push(self.rb.tok_ident(if *b { "true" } else { "false" }, sp));
                         return;
                     }
                 };
@@ -178,7 +178,7 @@ impl Lcx<'_> {
             if j > 0 {
                 tts.push(TokenTree::token_alone(TokenKind::PathSep, sp));
             }
-            tts.push(TokenTree::token_alone(TokenKind::Ident(Symbol::intern(&seg.name), token::IdentKind::Normal), sp));
+            tts.push(self.rb.tok_ident(&seg.name, sp));
         }
     }
 }

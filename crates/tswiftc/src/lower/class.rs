@@ -1039,8 +1039,7 @@ impl<'a> Lcx<'a> {
             generics: self.rb.generics(ThinVec::new(), ThinVec::new(), nsp),
             ty: {
                 let s = self.rb.ty_name("str", nsp);
-                let lt = r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, nsp) };
-                self.rb.ty(r::TyKind::Ref(Some(lt), s, r::Mutability::Not), nsp)
+                self.rb.ty_static_ref(s, nsp)
             },
             body: Some(self.rb.str_lit(&qual, nsp)),
             define_opaque: None,
