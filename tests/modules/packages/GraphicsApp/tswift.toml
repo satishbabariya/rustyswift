@@ -1,0 +1,6 @@
+[package]
+name = "GraphicsApp"
+type = "bin"
+
+[dependencies]
+Graphics = { path = "../Graphics" }

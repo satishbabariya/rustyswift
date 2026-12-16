@@ -1,0 +1,4 @@
+# A library with nested types, named from GraphicsApp as `Canvas.Pixel` (#295).
+[package]
+name = "Graphics"
+type = "lib"

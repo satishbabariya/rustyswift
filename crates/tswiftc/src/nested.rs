@@ -14,6 +14,9 @@
 //! - A nested type named like an associated type of some protocol binds it: the enclosing type
 //!   gets `typealias Iterator = Iterator`, resolved like any other reference.
 //! - A `private` nested type named from outside its enclosing type is an error.
+//! - The interfaces of imported libraries are hoisted with the module, so a client names a
+//!   library's nested types the same way (`Outer.Inner`, `Lib.Outer.Inner`, #295). Only the
+//!   `public` ones are accessible from the client.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +33,11 @@ pub fn qualified_name(n: &str) -> String {
     n.replace(SEP, ".")
 }
 
+/// A hoisted nested type's name (its text is already in its enclosing declaration's).
+pub fn is_hoisted(n: &str) -> bool {
+    n.contains(SEP)
+}
+
 fn mangle(qual: &[String]) -> String {
     qual.join(SEP)
 }
@@ -38,6 +46,8 @@ fn mangle(qual: &[String]) -> String {
 struct Info {
     mangled: String,
     vis: Visibility,
+    /// declared in an imported library's interface
+    external: bool,
     /// the enclosing types' generic parameters this type uses: (enclosing type, index there)
     captured: Vec<(Vec<String>, usize)>,
 }
@@ -138,16 +148,22 @@ struct Tables {
     wheres: HashMap<Vec<String>, Vec<Requirement>>,
     /// top-level type names that have nested types
     roots: HashSet<String>,
+    /// the imported tswift libraries' names: `Lib.Outer.Inner` names `Outer.Inner`
+    libraries: HashSet<String>,
 }
 
-/// Hoist the nested types of every file; returns the access errors.
-pub fn hoist(units: &mut [Unit]) -> Vec<Diagnostic> {
+/// Hoist the nested types of the module's `units` and of the imported libraries' interfaces
+/// (`externals`, which are indexed but not lowered), and resolve every reference to them.
+/// Returns the access errors.
+pub fn hoist(units: &mut [Unit], externals: &mut [Unit], libraries: &[String]) -> Vec<Diagnostic> {
     // 1. collect: qualified names, generics, access
-    let mut nested: HashMap<Vec<String>, (Visibility, HashSet<String>)> = HashMap::new();
+    type Nested = HashMap<Vec<String>, (Visibility, HashSet<String>)>;
+    let mut nested: Nested = HashMap::new();
     let mut generics: HashMap<Vec<String>, Vec<GenericParam>> = HashMap::new();
     let mut wheres: HashMap<Vec<String>, Vec<Requirement>> = HashMap::new();
     type Wheres = HashMap<Vec<String>, Vec<Requirement>>;
-    fn walk(items: &[Item], parent: &[String], parent_vis: Visibility, nested: &mut HashMap<Vec<String>, (Visibility, HashSet<String>)>, generics: &mut HashMap<Vec<String>, Vec<GenericParam>>, wheres: &mut Wheres) {
+    let mut external: HashSet<Vec<String>> = HashSet::new();
+    fn walk(items: &[Item], parent: &[String], parent_vis: Visibility, nested: &mut Nested, generics: &mut HashMap<Vec<String>, Vec<GenericParam>>, wheres: &mut Wheres) {
         for it in items {
             if let Some(name) = type_name(it) {
                 let mut q = parent.to_vec();
@@ -168,6 +184,11 @@ pub fn hoist(units: &mut [Unit]) -> Vec<Diagnostic> {
     }
     for u in units.iter() {
         walk(&u.file.items, &[], Visibility::Default, &mut nested, &mut generics, &mut wheres);
+    }
+    for u in externals.iter() {
+        let before: HashSet<Vec<String>> = nested.keys().cloned().collect();
+        walk(&u.file.items, &[], Visibility::Default, &mut nested, &mut generics, &mut wheres);
+        external.extend(nested.keys().filter(|q| !before.contains(*q)).cloned());
     }
     if nested.is_empty() {
         return vec![];
@@ -207,13 +228,18 @@ pub fn hoist(units: &mut [Unit]) -> Vec<Diagnostic> {
     }
     let tables = Tables {
         roots: nested.keys().map(|q| q[0].clone()).collect(),
-        nested: nested.iter().map(|(q, (vis, _))| (q.clone(), Info { mangled: mangle(q), vis: *vis, captured: captured.get(q).cloned().unwrap_or_default() })).collect(),
+        nested: nested
+            .iter()
+            .map(|(q, (vis, _))| (q.clone(), Info { mangled: mangle(q), vis: *vis, external: external.contains(q), captured: captured.get(q).cloned().unwrap_or_default() }))
+            .collect(),
         generics,
         wheres,
+        libraries: libraries.iter().cloned().collect(),
     };
     // 3. associated types a nested type may bind
     let assoc: HashSet<String> = units
         .iter()
+        .chain(externals.iter())
         .flat_map(|u| u.file.items.iter())
         .filter_map(|it| match &it.kind {
             ItemKind::Protocol(p) => Some(p.members.iter().filter_map(|m| match &m.kind {
@@ -227,7 +253,7 @@ pub fn hoist(units: &mut [Unit]) -> Vec<Diagnostic> {
         .collect();
     // 4. hoist, then resolve every reference
     let mut diags = vec![];
-    for u in units.iter_mut() {
+    for (u, in_external) in units.iter_mut().map(|u| (u, false)).chain(externals.iter_mut().map(|u| (u, true))) {
         let items = std::mem::take(&mut u.file.items);
         let mut out = Vec::with_capacity(items.len());
         for mut it in items {
@@ -239,7 +265,7 @@ pub fn hoist(units: &mut [Unit]) -> Vec<Diagnostic> {
             out.push(it);
             out.extend(hoisted);
         }
-        let mut r = Resolver { t: &tables, scope: vec![], in_scope: vec![], diags: &mut diags };
+        let mut r = Resolver { t: &tables, scope: vec![], in_scope: vec![], in_external, diags: &mut diags };
         for it in &mut out {
             r.top_item(it);
         }
@@ -325,6 +351,8 @@ struct Resolver<'a> {
     scope: Vec<Vec<String>>,
     /// the generic parameter names of those types
     in_scope: Vec<String>,
+    /// resolving an imported library's interface
+    in_external: bool,
     diags: &'a mut Vec<Diagnostic>,
 }
 
@@ -436,6 +464,12 @@ impl Resolver<'_> {
 
     fn check_access(&mut self, q: &[String], sp: Span) {
         let info = &self.t.nested[q];
+        // another module sees only the public nested types of a library (#295)
+        if info.external && !self.in_external && info.vis != Visibility::Public {
+            let level = if matches!(info.vis, Visibility::Private | Visibility::FilePrivate) { "private" } else { "internal" };
+            self.diags.push(Diagnostic::error(sp, format!("'{}' is inaccessible due to '{level}' protection level", q.last().unwrap())));
+            return;
+        }
         if info.vis == Visibility::Private {
             let parent = &q[..q.len() - 1];
             if !self.scope.iter().any(|s| s.len() >= parent.len() && &s[..parent.len()] == parent) {
@@ -449,6 +483,13 @@ impl Resolver<'_> {
         if segs.len() > 1 && segs[0].name.name == "Swift" {
             segs.remove(0);
             return;
+        }
+        // `Lib.Outer.Inner`: the library's name is dropped when a nested type follows (#295)
+        if segs.len() > 2 && self.t.libraries.contains(&segs[0].name.name) {
+            let names: Vec<&str> = segs[1..].iter().map(|s| s.name.name.as_str()).collect();
+            if self.resolve(&names).is_some() {
+                segs.remove(0);
+            }
         }
         let names: Vec<&str> = segs.iter().map(|s| s.name.name.as_str()).collect();
         let Some((q, used)) = self.resolve(&names) else { return };
@@ -483,6 +524,13 @@ impl Resolver<'_> {
             }
         }
         chain.reverse();
+        // `Lib.Outer.Inner(…)`: the library's name is dropped when a nested type follows (#295)
+        if chain.len() > 2 && self.t.libraries.contains(&chain[0].0) && chain[0].1.is_empty() {
+            let names: Vec<&str> = chain[1..].iter().map(|c| c.0.as_str()).collect();
+            if self.resolve(&names).is_some() {
+                chain.remove(0);
+            }
+        }
         let names: Vec<&str> = chain.iter().map(|c| c.0.as_str()).collect();
         let Some((q, used)) = self.resolve(&names) else { return false };
         let sp = chain[0].2.to(chain[used - 1].2);

@@ -173,13 +173,21 @@ pub fn interface(units: &[Unit], crate_name: &str, globals: &[String], inferred:
         let name = u.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut wrote = false;
         for it in &u.file.items {
-            let keep = match &it.kind {
-                ItemKind::Func(_) | ItemKind::Struct(_) | ItemKind::Class(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) | ItemKind::TypeAlias(_) => {
-                    it.vis == Visibility::Public
-                }
-                ItemKind::Extension(x) => crate::index::type_head_name(&x.ty).is_some_and(|n| public_types.contains(&n)) && matches!(x.ty.kind, TypeKind::Path(_)),
+            // a hoisted nested type is written as part of its enclosing type (#295)
+            let hoisted = match &it.kind {
+                ItemKind::Struct(s) | ItemKind::Class(s) => crate::nested::is_hoisted(&s.name.name),
+                ItemKind::Enum(e) => crate::nested::is_hoisted(&e.name.name),
+                ItemKind::Protocol(p) => crate::nested::is_hoisted(&p.name.name),
                 _ => false,
             };
+            let keep = !hoisted
+                && match &it.kind {
+                    ItemKind::Func(_) | ItemKind::Struct(_) | ItemKind::Class(_) | ItemKind::Enum(_) | ItemKind::Protocol(_) | ItemKind::TypeAlias(_) => {
+                        it.vis == Visibility::Public
+                    }
+                    ItemKind::Extension(x) => crate::index::type_head_name(&x.ty).is_some_and(|n| public_types.contains(&n)) && matches!(x.ty.kind, TypeKind::Path(_)),
+                    _ => false,
+                };
             if keep {
                 if !wrote {
                     out.push_str(&format!("\n// {name}\n"));
@@ -239,10 +247,10 @@ fn find_interface(sess: &Session, name: &str) -> Option<PathBuf> {
 
 /// Load the interfaces of the tswift libraries the module imports. Returns their units (to be
 /// indexed, not lowered).
-pub fn load_interfaces(sess: &Session, base: BytePos, module: &File, diags: &mut Vec<tswift_syntax::Diagnostic>) -> Vec<Unit> {
+pub fn load_interfaces(sess: &Session, base: BytePos, units: &[Unit], diags: &mut Vec<tswift_syntax::Diagnostic>) -> Vec<Unit> {
     let mut seen = HashSet::new();
     let mut out = vec![];
-    for it in &module.items {
+    for it in units.iter().flat_map(|u| &u.file.items) {
         let ItemKind::Import(path) = &it.kind else { continue };
         let Some(first) = path.first() else { continue };
         if !seen.insert(first.name.clone()) {

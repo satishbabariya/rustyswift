@@ -2153,9 +2153,14 @@ or modules lower.
   `fn() -> …` keeps the struct `Send`/`Sync` and covariant whatever the parameters are. This
   also fixes a plain `struct P<T> { let x: Int }`.
 - **Not covered.** Types declared inside function bodies (local types) are still an error. So
-  are protocols nested in generic types, which Swift also rejects. A library's nested public
-  types are exported under their hoisted names, and an importing module cannot name them as
-  `Outer.Inner` yet.
+  are protocols nested in generic types, which Swift also rejects.
+- **Across modules (#295).** A library's interface is sliced from its source, so a nested type
+  is written once, inside its enclosing declaration; the hoisted copies are left out. The
+  importing module hoists the interfaces together with its own files (`hoist(units, externals,
+  libraries)`), so `Outer.Inner`, `Lib.Outer.Inner` and `Box<Int>.Slot` resolve to the same
+  `Outer__nested__Inner` the library compiled. A client may name only the `public` ones; any
+  other is "'Inner' is inaccessible due to 'internal' protection level". The interfaces are
+  therefore loaded before hoisting; their `import`s are found in the files' items.
 
 ## Modules, access control, libraries and packages (issue #10)
 

@@ -1,0 +1,5 @@
+[package]
+name = "BadGraphicsApp"
+
+[dependencies]
+Graphics = { path = "../Graphics" }
