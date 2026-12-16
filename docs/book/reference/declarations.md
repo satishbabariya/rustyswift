@@ -175,7 +175,9 @@ the name `describe` is defined multiple times
 ## Structs
 
 A struct has stored properties, computed properties, methods, initializers, static members and
-subscripts.
+subscripts. A stored property with a default value needs no type annotation when its type follows
+from the value (`var best = Int.min`, `var stats = Stats()`, `var memory = [Int](repeating: 0,
+count: 3)`); when it does not (a call into a Rust crate, for instance), the compiler asks for one.
 
 ```swift
 struct Temperature {
