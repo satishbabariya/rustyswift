@@ -804,6 +804,11 @@ pub fn demangle(id: &str) -> String {
     if plain.len() != id.len() {
         return demangle(plain);
     }
+    // `show_ts1a2b3c4d`: an overload renamed by its signature (#301)
+    let plain = crate::overloads::source_name(id);
+    if plain.len() != id.len() {
+        return demangle(&plain);
+    }
     // `Outer__nested__Inner`: a nested type hoisted to the top level (#280)
     if id.contains("__nested__") || crate::local_types::is_local(id) {
         return crate::nested::qualified_name(id);

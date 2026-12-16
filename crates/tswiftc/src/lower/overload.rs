@@ -8,31 +8,56 @@ use crate::index::MemberKind;
 use super::expr::TypeRef;
 use crate::overloads::{Candidate, signature, type_text};
 
+fn bind(shape: &[(Option<String>, bool, bool)], args: &[Arg]) -> Option<Vec<Vec<usize>>> {
+    let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+    crate::overloads::bind(shape, &labels)
+}
+
 /// How well an argument fits a parameter type: `None` when it does not.
 const EXACT: u32 = 2;
 const CONVERTS: u32 = 1;
 
 impl Lcx<'_> {
-    /// The overload set that `callee(args)` names, with the callee rebuilt for a chosen name.
-    fn overload_set(&self, callee: &Expr, args: &[Arg]) -> Option<(Vec<Candidate>, String, Box<dyn Fn(&str) -> Expr>)> {
+    /// The overload candidates that `callee(args)` may name (every overload set of the name in
+    /// the scope the call resolves in, whatever its labels: defaulted and variadic parameters
+    /// make other label lists fit), whether a set has exactly the call's labels, and the callee
+    /// rebuilt for a chosen name.
+    #[allow(clippy::type_complexity)]
+    fn overload_set(&self, callee: &Expr, args: &[Arg]) -> Option<(Vec<Candidate>, bool, String, Box<dyn Fn(&str) -> Expr>)> {
         if self.overloads.is_empty() {
             return None;
         }
         let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         let span = callee.span;
+        let gather = |scopes: &[(Option<String>, bool)], name: &str| -> Option<(Vec<Candidate>, bool)> {
+            for (owner, is_static) in scopes {
+                let keys: Vec<&crate::overloads::Key> = self.overloads.keys().filter(|k| &k.0 == owner && k.1 == *is_static && k.2 == name).collect();
+                if keys.is_empty() {
+                    continue;
+                }
+                let exact = keys.iter().any(|k| k.3 == labels);
+                let mut set: Vec<Candidate> = keys.iter().flat_map(|k| self.overloads[*k].iter().cloned()).collect();
+                set.retain(|c| bind(&c.shape, args).is_some());
+                if !set.is_empty() || exact {
+                    return Some((set, exact));
+                }
+            }
+            None
+        };
         match &callee.kind {
             ExprKind::Ident(id, g) if g.is_empty() => {
-                let mut keys = vec![];
+                let mut scopes = vec![];
                 // a method of the enclosing type (implicit `self`), then a top-level function
                 if let Some(t) = self.self_type_name() {
-                    keys.push((Some(t.clone()), false, id.name.clone(), labels.clone()));
-                    keys.push((Some(t), true, id.name.clone(), labels.clone()));
+                    scopes.push((Some(t.clone()), false));
+                    scopes.push((Some(t), true));
                 }
-                keys.push((None, false, id.name.clone(), labels.clone()));
-                let key = keys.into_iter().find(|k| self.overloads.contains_key(k))?;
+                scopes.push((None, false));
+                let (set, exact) = gather(&scopes, &id.name)?;
                 let id = id.clone();
                 Some((
-                    self.overloads[&key].clone(),
+                    set,
+                    exact,
                     signature(&id.name, &labels),
                     Box::new(move |n: &str| Expr { kind: ExprKind::Ident(Ident { name: n.to_string(), span: id.span }, vec![]), span }),
                 ))
@@ -44,11 +69,11 @@ impl Lcx<'_> {
                     Some(TypeRef::Builtin(..)) => return None,
                     None => (self.type_name_of(b)?, false),
                 };
-                let key = (Some(owner), is_static, n.name.clone(), labels.clone());
-                let set = self.overloads.get(&key)?.clone();
+                let (set, exact) = gather(&[(Some(owner), is_static)], &n.name)?;
                 let (b, n) = (b.clone(), n.clone());
                 Some((
                     set,
+                    exact,
                     signature(&n.name, &labels),
                     Box::new(move |name: &str| Expr { kind: ExprKind::Member(b.clone(), Ident { name: name.to_string(), span: n.span }), span }),
                 ))
@@ -152,32 +177,116 @@ impl Lcx<'_> {
         }
     }
 
+    /// Whether the (normalized) type `a` conforms to protocol `p`, as far as tswift knows: an
+    /// unknown answer is yes (rustc checks the bound of the chosen overload).
+    fn conforms_to(&self, a: &Type, p: &str) -> bool {
+        let Some((n, ga)) = (match &a.kind {
+            TypeKind::Path(segs) if segs.len() == 1 => Some((segs[0].name.name.as_str(), segs[0].generic_args.len())),
+            _ => None,
+        }) else {
+            return match (&a.kind, p) {
+                (TypeKind::Array(_) | TypeKind::Dictionary(..), "Sequence" | "Collection") => true,
+                (TypeKind::Array(_) | TypeKind::Dictionary(..) | TypeKind::Optional(_) | TypeKind::Tuple(..), "Numeric" | "BinaryInteger" | "FloatingPoint" | "StringProtocol" | "Comparable" | "SignedNumeric") => false,
+                (TypeKind::Function { .. }, _) => false,
+                _ => true,
+            };
+        };
+        if self.is_generic_name(n) {
+            return true;
+        }
+        if self.ix.owners_for(n).iter().any(|o| o == p) {
+            return true;
+        }
+        if self.ix.types.contains(n) {
+            // a crate type conforms to a builtin protocol by declaring it (or one refining it)
+            return false;
+        }
+        let numeric = numeric_name(n);
+        let integer = numeric && !matches!(n, "Double" | "Float" | "Float32" | "Float64");
+        let builtin = match p {
+            "Equatable" | "Hashable" => numeric || matches!(n, "String" | "Character" | "Bool" | "Substring"),
+            "Comparable" => numeric || matches!(n, "String" | "Character" | "Substring"),
+            "CustomStringConvertible" | "CustomDebugStringConvertible" | "LosslessStringConvertible" => numeric || matches!(n, "String" | "Character" | "Bool" | "Substring"),
+            "Numeric" | "AdditiveArithmetic" | "SignedNumeric" => numeric,
+            "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" => integer,
+            "FloatingPoint" | "BinaryFloatingPoint" => numeric && !integer,
+            "StringProtocol" => matches!(n, "String" | "Substring"),
+            "Sequence" | "Collection" => matches!(n, "String" | "Set" | "Substring") || ga > 0,
+            "Error" => false,
+            // a crate protocol: conformed to only by declaration (`extension Int: P`)
+            _ if self.ix.conformances.contains_key(p) || self.ix.types.contains(p) => false,
+            _ => true,
+        };
+        builtin
+    }
+
+    /// How an argument fits a parameter type that mentions the candidate's generic parameters:
+    /// the generic parameter takes any type that meets its constraints, and fits worse than a
+    /// concrete parameter type (Swift prefers the non-generic overload).
+    fn generic_fit(&self, param: &Type, arg: &Expr, arg_ty: Option<&Type>, generics: &[(String, Vec<String>)]) -> Option<u32> {
+        if let TypeKind::Path(segs) = &param.kind
+            && segs.len() == 1
+            && segs[0].generic_args.is_empty()
+            && let Some((_, ps)) = generics.iter().find(|(g, _)| *g == segs[0].name.name)
+        {
+            let Some(a) = arg_ty.map(|t| self.norm_ty(t)) else { return Some(0) };
+            if matches!(a.kind, TypeKind::Infer) || type_text(&a).contains('_') {
+                return Some(0);
+            }
+            return ps.iter().all(|p| self.conforms_to(&a, p)).then_some(0);
+        }
+        let a = arg_ty.map(|t| self.norm_ty(t));
+        match (&param.kind, a.as_ref().map(|a| &a.kind)) {
+            (TypeKind::Array(pe), Some(TypeKind::Array(ae))) => self.generic_fit(pe, arg, Some(ae), generics),
+            (TypeKind::Array(_), _) if matches!(arg.kind, ExprKind::Array(_)) => Some(0),
+            (TypeKind::Array(_), Some(_)) => None,
+            (TypeKind::Optional(pe), Some(TypeKind::Optional(ae))) => self.generic_fit(pe, arg, Some(ae), generics),
+            (TypeKind::Optional(pe), _) if matches!(arg.kind, ExprKind::Nil) => {
+                let _ = pe;
+                Some(0)
+            }
+            (TypeKind::Optional(pe), _) => self.generic_fit(pe, arg, a.as_ref(), generics),
+            (TypeKind::Dictionary(..), Some(TypeKind::Dictionary(..))) => Some(0),
+            (TypeKind::Dictionary(..), Some(_)) => None,
+            (TypeKind::Function { .. }, _) => (matches!(arg.kind, ExprKind::Closure(_)) || matches!(a.as_ref().map(|a| &a.kind), Some(TypeKind::Function { .. }) | None)).then_some(0),
+            _ => Some(0),
+        }
+    }
+
     /// `callee(args)` with an overloaded name: the call of the overload its argument types
     /// choose, or the error when none or several fit.
     pub fn resolve_overload(&self, callee: &Expr, args: &[Arg], span: tswift_syntax::Span) -> Option<Result<Expr, Diagnostic>> {
-        let (set, shown, rebuild) = self.overload_set(callee, args)?;
-        let mut best: Vec<(u32, &Candidate)> = vec![];
+        let (set, exact, shown, rebuild) = self.overload_set(callee, args)?;
+        // (fit, fewer defaults used, fewer generic parameters): Swift's ranking, roughly
+        let mut best: Vec<((u32, i64, i64), &Candidate)> = vec![];
         for c in &set {
-            if c.params.len() != args.len() {
-                continue;
-            }
+            let Some(bound) = bind(&c.shape, args) else { continue };
             let mut score = 0;
             let mut fits = true;
-            for (p, a) in c.params.iter().zip(args) {
-                let v = match &a.value.kind {
-                    ExprKind::InOut(x) => x,
-                    _ => &a.value,
-                };
-                match self.arg_fit(p, v) {
-                    Some(s) => score += s,
-                    None => {
-                        fits = false;
-                        break;
+            let mut defaults = 0;
+            'params: for (pi, ais) in bound.iter().enumerate() {
+                if ais.is_empty() && c.shape[pi].1 {
+                    defaults += 1;
+                }
+                let p = &c.params[pi];
+                let generic = !c.generics.is_empty() && mentions(p, &c.generics);
+                for &ai in ais {
+                    let v = match &args[ai].value.kind {
+                        ExprKind::InOut(x) => x,
+                        _ => &args[ai].value,
+                    };
+                    let fit = if generic { self.generic_fit(p, v, self.type_of(v).as_ref(), &c.generics) } else { self.arg_fit(p, v) };
+                    match fit {
+                        Some(s) => score += s,
+                        None => {
+                            fits = false;
+                            break 'params;
+                        }
                     }
                 }
             }
             if fits {
-                best.push((score, c));
+                best.push(((score, -defaults, -(c.generics.len() as i64)), c));
             }
         }
         let top = best.iter().map(|(s, _)| *s).max();
@@ -190,8 +299,20 @@ impl Lcx<'_> {
         };
         Some(match winners.as_slice() {
             [c] => Ok(Expr { kind: ExprKind::Call(Box::new(rebuild(&c.name)), args.to_vec()), span }),
+            [] if !exact => return None,
             [] => Err(listed(&set.iter().collect::<Vec<_>>(), Diagnostic::error(span, format!("no exact matches in call to `{shown}`")))),
             cs => Err(listed(cs, Diagnostic::error(span, format!("ambiguous use of `{shown}`")))),
         })
     }
+}
+
+fn numeric_name(n: &str) -> bool {
+    matches!(n, "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Double" | "Float" | "Float32" | "Float64")
+}
+
+/// Whether type `t` mentions one of the generic parameters.
+fn mentions(t: &Type, generics: &[(String, Vec<String>)]) -> bool {
+    let txt = type_text(t);
+    let words: Vec<&str> = txt.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+    generics.iter().any(|(g, _)| words.contains(&g.as_str()))
 }

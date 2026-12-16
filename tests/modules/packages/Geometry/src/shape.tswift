@@ -33,3 +33,21 @@ public protocol Measurable {
 extension Point: Measurable {
     public func measure() -> Int { distance(to: origin()) }
 }
+
+// Public overloads by parameter type (#301): their Rust names come from their signatures, so
+// a client of the library resolves its calls to the same names.
+public func describe(_ s: Shape) -> String { "shape of area \(s.area)" }
+public func describe(_ p: Point, precise: Bool = false) -> String { precise ? "point \(p.text)" : "point" }
+public func describe<T: Measurable>(_ m: T) -> String { "measurable \(m.measure())" }
+public func sum(_ xs: Int...) -> Int { xs.reduce(0, +) }
+public func sum(_ xs: Shape...) -> Int { xs.reduce(0) { $0 + $1.area } }
+
+extension Shape {
+    public func scaled(by k: Int) -> Shape {
+        switch self {
+        case .circle(let r): return .circle(radius: r * k)
+        case .rectangle(let w, let h): return .rectangle(width: w * k, height: h * k)
+        }
+    }
+    public func scaled(by k: Double) -> Shape { scaled(by: Int(k.rounded())) }
+}
