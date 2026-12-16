@@ -460,6 +460,11 @@ impl<'a> Lcx<'a> {
 
     /// `type_of` without the optional-chain rule (and without the cache).
     pub fn type_of_plain(&self, e: &Expr) -> Option<Type> {
+        if matches!(e.kind, ExprKind::Call(..) | ExprKind::Member(..))
+            && let Some(t) = self.task_expr_type(e)
+        {
+            return Some(t);
+        }
         let t = match &e.kind {
             ExprKind::Int(_) => named_type("Int"),
             ExprKind::Float(_) => named_type("Double"),
