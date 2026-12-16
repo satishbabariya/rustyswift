@@ -182,6 +182,60 @@ Swift. Reading one (`Array(seq)`, `first(where:)`, `for … in`) consumes it, an
 time traps. To read the elements more than once, copy them into an Array first. **Why:** the
 closures may capture mutable state, so the sequence cannot be copied.
 
+### Protocol extension members of a refined protocol win
+
+A member declared in an extension of `Pet: Animal` that `Animal` also has (not as a requirement of
+`Pet`) is used for every `Pet` type, also when the value is used as `T: Animal` or `any Animal`.
+Swift dispatches such members statically and would use `Animal`'s version there. **Why:** Rust
+cannot have two applicable trait methods of one name, so the refined member overrides the parent's
+default in the type's `impl Animal`.
+
+### Conditional conformances and defaults
+
+A conditional `Equatable`/`Hashable` conformance (`extension Box: Equatable where T: Equatable`)
+requires every type parameter to conform, not only the ones the `where` clause names. A protocol
+extension with a `where` clause cannot give a default for a requirement of the protocol; it can add
+new members. **Why:** Rust derives bound every type parameter, and Rust has no specialization.
+`extension Sequence` and `extension Collection` members are available on Arrays and Strings, not on
+Sets, Dictionaries or ranges.
+
+### `any P` values can be copied only in some cases
+
+An `any P` is a box with one owner. It can be copied (so `map`, `forEach`, `xs[i]` and dictionary
+lookups work on `[any P]`) only when every type conforming to `P` is a non-generic struct or enum
+of the same module whose stored values can be copied, and `P` inherits no protocol and has no
+`Self` requirements. A struct holding an `any P` gets no automatic `Clone`, and a nested stored
+closure cannot capture one. **Why:** Swift copies an existential through runtime type metadata;
+tswift needs a `Clone` it can see for every type the box may hold. See [Generics and protocols](reference/generics-and-protocols.md).
+
+### Closure edge cases
+
+Calling a stored closure from inside its own body (recursion through a stored closure) traps with
+an exclusivity message. A value that cannot be copied cannot be captured by a closure that is
+created inside another closure and stored. **Why:** a stored closure is shared, and it is called
+through a `RefCell`; its captures are copied each time the inner closure is created.
+
+### `String.Index` is an `Int`
+
+String indices are character offsets, so an `Int` is accepted wherever Swift requires a
+`String.Index`, and each index operation walks the string from the start. **Why:** it keeps the
+index printable and comparable without a separate type. Text inside a tuple (`(name, n) < (other,
+m)`) and in generic code (`T: Comparable` with `T = String`) is compared byte for byte, not
+canonically.
+
+### Statics and inferred types
+
+A `static let` whose value is not a constant expression is evaluated each time it is used, not
+once (the same result for a pure initializer). A stored property written without a type needs an
+initializer whose type tswift can work out; otherwise annotate it. A `do` whose `catch` clauses
+are all catch-alls catches a typed error only when every `try` in its body calls a function
+declared `throws(E)` with the same `E`; a `throw` in the body makes it catch `any Error`.
+
+### Unused pattern bindings are not reported
+
+`case let .pair(a, b) where b > 0` with `a` unused compiles without a warning; Swift warns.
+Other unused values are reported with Swift's wording.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
@@ -196,7 +250,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `lazy` properties | not decided | |
 | same-type constraints `where T == U` | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
-| overflow operators `&+`, `&-`, `&*` | planned | [#50](https://github.com/satishbabariya/rustyswift/issues/50) |
 | custom operators (`infix operator`) | not planned for v1 | |
 | `async`/`await` | `async func` lowers to a Rust `async fn`; no executor or top-level `await` yet | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
