@@ -258,3 +258,4 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `Int.random(in:)`, `String(format:)` | planned | |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |
+| printing a value of a generic type's own parameter in its methods (`struct Box<T>` printing `T`); generic functions can | needs `T: CustomStringConvertible` for now | [#216](https://github.com/satishbabariya/rustyswift/issues/216) |

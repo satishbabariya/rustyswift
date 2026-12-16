@@ -168,11 +168,15 @@ Declare the conformance (`struct Square: Shape`) and implement the requirements.
 
 ### `cannot print or interpolate a value of type T`
 
-A generic value needs a `CustomStringConvertible` constraint to be printed:
+In a method of a generic type, a value of the type's parameter needs a
+`CustomStringConvertible` constraint to be printed (a generic function's own parameters do not):
 
 ```swift,fail
-func show<T>(_ x: T) { print("\(x)") }
-show(1)
+struct Box<T> {
+    var value: T
+    func show() { print("\(value)") }
+}
+Box(value: 1).show()
 ```
 
 ```error

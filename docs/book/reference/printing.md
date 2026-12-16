@@ -169,13 +169,37 @@ empty invalid("x")
 
 ## Printing generic values
 
-Inside a generic function, a value of type `T` can be printed only if `T` is known to be printable:
+A generic function can print a value of its type parameter, or of an associated type of one, as
+Swift does. tswift adds the bound Rust needs (`T: SwiftDescription`) to the function, and to any
+generic function that passes its own parameter on to it:
 
-```swift,fail
+```swift
 func show<T>(_ x: T) {
-    print("\(x)")
+    print("value: \(x)")
+}
+func twice<T>(_ x: T) {
+    show(copy x)
+    show(x)
 }
 show(1)
+twice("one")
+```
+
+```output
+value: 1
+value: one
+value: one
+```
+
+A method of a generic type cannot yet print a value of the type's own parameter. There, `T` needs a
+`CustomStringConvertible` constraint:
+
+```swift,fail
+struct Box<T> {
+    var value: T
+    func show() { print("\(value)") }
+}
+Box(value: 1).show()
 ```
 
 ```error
@@ -184,11 +208,12 @@ cannot print or interpolate a value of type `T`
 ```
 
 ```swift
-func show<T: CustomStringConvertible>(_ x: T) {
-    print("value: \(x)")
+struct Box<T: CustomStringConvertible> {
+    var value: T
+    func show() { print("value: \(value)") }
 }
-show(1)
-show("one")
+Box(value: 1).show()
+Box(value: "one").show()
 ```
 
 ```output

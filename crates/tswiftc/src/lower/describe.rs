@@ -104,6 +104,88 @@ impl<'a> Lcx<'a> {
         self.printable = set;
     }
 
+    /// Free generic functions whose type parameter `T` is printed: a parameter `x: T` (or `[T]`,
+    /// `T?`) interpolated or passed to `print`, or passed on to a parameter of another such
+    /// function whose type parameter is printed. A fixpoint over the call graph, so that
+    /// `func twice<T>(_ x: T) { show(x) }` gets the same `SwiftDescription` bound as `show` (#216).
+    pub fn compute_describe_params(&mut self, file: &File) {
+        let funcs: Vec<&FuncDecl> = file
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Func(f) if !f.generics.params.is_empty() && f.body.is_some() => Some(f),
+                _ => None,
+            })
+            .collect();
+        // name → generic parameter each positional parameter's type is rooted in
+        let root = |f: &FuncDecl, t: &Type| -> Option<String> {
+            let mut t = t;
+            while let TypeKind::Array(x) | TypeKind::Optional(x) = &t.kind {
+                t = x;
+            }
+            match &t.kind {
+                TypeKind::Path(segs) if segs.len() == 1 && f.generics.params.iter().any(|p| p.name.name == segs[0].name.name) => Some(segs[0].name.name.clone()),
+                _ => None,
+            }
+        };
+        let custom = |f: &FuncDecl, g: &str| {
+            f.generics.params.iter().any(|p| p.name.name == g && p.bounds.iter().any(|b| matches!(&b.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "CustomStringConvertible")))
+        };
+        let mut need: HashMap<String, HashSet<String>> = HashMap::new();
+        loop {
+            let mut changed = false;
+            for f in &funcs {
+                let params: HashMap<String, String> =
+                    f.params.iter().filter_map(|p| Some((p.name.as_ref()?.name.clone(), root(f, &p.ty)?))).collect();
+                if params.is_empty() {
+                    continue;
+                }
+                let mut found: Vec<String> = vec![];
+                let param_of = |e: &Expr| match &e.kind {
+                    ExprKind::Ident(n, ga) if ga.is_empty() => params.get(&n.name).cloned(),
+                    _ => None,
+                };
+                super::class::walk_block(f.body.as_ref().unwrap(), &mut |e| {
+                    match &e.kind {
+                        ExprKind::Str(parts) => {
+                            for p in parts {
+                                if let StrPart::Interp(x) = p {
+                                    found.extend(param_of(x));
+                                }
+                            }
+                        }
+                        ExprKind::Call(callee, args) => {
+                            if let ExprKind::Ident(n, _) = &callee.kind {
+                                if matches!(n.name.as_str(), "print" | "debugPrint") {
+                                    found.extend(args.iter().filter(|a| a.label.is_none()).filter_map(|a| param_of(&a.value)));
+                                } else if let Some(callee_needs) = need.get(&n.name)
+                                    && let Some(g) = funcs.iter().find(|g| g.name.name == n.name && g.params.len() == args.len())
+                                {
+                                    for (gp, a) in g.params.iter().zip(args) {
+                                        if root(g, &gp.ty).is_some_and(|r| callee_needs.contains(&r)) {
+                                            found.extend(param_of(&a.value));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    true
+                });
+                for g in found {
+                    if !custom(f, &g) && need.entry(f.name.name.clone()).or_default().insert(g) {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.describe_params = need;
+    }
+
     fn printable_type(&self, t: &Type, generics: &[String], set: &HashSet<String>, depth: u32) -> bool {
         if depth > 16 {
             return false;

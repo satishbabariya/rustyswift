@@ -1,0 +1,19 @@
+3
+value: 3
+hi
+value: hi
+Point(x: 1, y: 2)
+value: Point(x: 1, y: 2)
+<z>
+value: <z>
+[1, 2]
+value: [1, 2]
+1.5 & Optional(2)
+got Optional(4) got nil
+["a", "b"] 2
+Point(x: 3, y: 4)
+a b first=q
+7
+value: 7
+7
+value: 7

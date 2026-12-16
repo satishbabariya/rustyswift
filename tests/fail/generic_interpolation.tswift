@@ -3,7 +3,10 @@
 // not-error: Describe
 // not-error: SwiftDescription
 // not-error: Debug
-func show<T>(_ x: T) {
-    print("\(x)")
+struct Box<T> {
+    var value: T
+    func show() {
+        print("\(value)")
+    }
 }
-show(1)
+Box(value: 1).show()

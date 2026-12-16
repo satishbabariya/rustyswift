@@ -1634,8 +1634,65 @@ impl<'a> Lcx<'a> {
         if let Some(labels) = self.tuple_labels_of(e) {
             return self.describe_labeled(e, &labels, sp);
         }
+        self.note_describe_need(e);
         let v = self.expr(e);
         self.describe_value(v, sp)
+    }
+
+    /// Swift prints any value; Rust needs a bound. When `e`'s type is a generic parameter of
+    /// the function being lowered (`T`) or an associated type of one (`C.Item`) and carries
+    /// no `CustomStringConvertible` constraint, record it so the function gets
+    /// `where T: ::tswift_rt::SwiftDescription` (#216).
+    pub(super) fn note_describe_need(&mut self, e: &Expr) {
+        let Some((own, _)) = self.describe_needs.last() else { return };
+        let t = match self.type_of(e) {
+            Some(t) => t,
+            None => match self.assoc_member_type(e, own) {
+                Some(t) => t,
+                None => return,
+            },
+        };
+        let mut found = Vec::new();
+        collect_param_rooted(&t, own, &mut found);
+        let needs = &mut self.describe_needs.last_mut().unwrap().1;
+        for t in found {
+            if !needs.iter().any(|n| path_key(n) == path_key(&t)) {
+                needs.push(t);
+            }
+        }
+    }
+
+    /// `c.item(at: i)` / `c.first` where `c: C` and `C: P`: the requirement's declared type,
+    /// with `Item` / `Self.Item` (an associated type of `P`) read as `C.Item`.
+    fn assoc_member_type(&self, e: &Expr, own: &std::collections::HashMap<String, Vec<String>>) -> Option<Type> {
+        let (base, name) = match &e.kind {
+            ExprKind::Call(callee, _) => match &callee.kind {
+                ExprKind::Member(b, n) => (b, n),
+                _ => return None,
+            },
+            ExprKind::Member(b, n) => (b, n),
+            _ => return None,
+        };
+        let bt = self.type_of(base)?;
+        let TypeKind::Path(segs) = &bt.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let protos = own.get(&seg.name.name)?;
+        for p in protos {
+            let info = self.ix.protocols.get(p)?;
+            let declared = match &e.kind {
+                ExprKind::Call(_, args) => self.method_on(p, &name.name, args).and_then(|f| f.ret),
+                _ => self.ix.property_type(p, &name.name).cloned(),
+            };
+            let Some(r) = declared else { continue };
+            let assoc = match &r.kind {
+                TypeKind::Path(ss) if ss.len() == 1 && info.assoc_types.contains(&ss[0].name.name) => ss[0].name.clone(),
+                TypeKind::Path(ss) if ss.len() == 2 && ss[0].name.name == "Self" && info.assoc_types.contains(&ss[1].name.name) => ss[1].name.clone(),
+                _ => continue,
+            };
+            let mk = |n: Ident| PathSegment { name: n, generic_args: vec![] };
+            return Some(Type { kind: TypeKind::Path(vec![mk(seg.name.clone()), mk(assoc)]), span: e.span });
+        }
+        None
     }
 
     /// The element labels of `e` when its type is a labeled tuple of 2 to 6 elements.
@@ -4182,3 +4239,34 @@ const SWIFT_FREE_FUNCTIONS: &[&str] = &[
     "precondition", "preconditionFailure", "assert", "assertionFailure", "readLine", "swap", "type", "repeatElement",
     "sequence", "numericCast", "withUnsafePointer", "dump",
 ];
+
+/// `T` / `C.Item` paths rooted in one of `own`'s names, anywhere in `t` (`[T]`, `T?`, `(T, Int)`).
+fn collect_param_rooted(t: &Type, own: &std::collections::HashMap<String, Vec<String>>, out: &mut Vec<Type>) {
+    match &t.kind {
+        TypeKind::Path(segs) => {
+            if (1..=2).contains(&segs.len()) && own.contains_key(&segs[0].name.name) && segs.iter().all(|s| s.generic_args.is_empty()) {
+                out.push(t.clone());
+            } else {
+                for s in segs {
+                    for a in &s.generic_args {
+                        collect_param_rooted(a, own, out);
+                    }
+                }
+            }
+        }
+        TypeKind::Array(x) | TypeKind::Optional(x) => collect_param_rooted(x, own, out),
+        TypeKind::Dictionary(k, v) => {
+            collect_param_rooted(k, own, out);
+            collect_param_rooted(v, own, out);
+        }
+        TypeKind::Tuple(xs, _) => xs.iter().for_each(|x| collect_param_rooted(x, own, out)),
+        _ => {}
+    }
+}
+
+pub(super) fn path_key(t: &Type) -> String {
+    match &t.kind {
+        TypeKind::Path(ss) => ss.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>().join("."),
+        _ => String::new(),
+    }
+}
