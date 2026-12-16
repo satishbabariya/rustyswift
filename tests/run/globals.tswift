@@ -98,3 +98,38 @@ var team = Team()
 team.add("a")
 team.add("b")
 print(team.members, team.count, team.total(), members, count)
+
+// a function that uses a global and also binds the name itself (#240)
+var level = 1
+func deeper() -> Int {
+    level += 1
+    if let level = Optional(level * 10) { return level }
+    return 0
+}
+print(deeper(), level)
+
+// a class object in a global `let`, a global named like a Rust keyword, and a top-level loop
+// variable with the global's name before its declaration
+final class Ticker {
+    var n = 0
+    func tick() { n += 1 }
+}
+let ticker = Ticker()
+func tickTwice() {
+    ticker.tick()
+    ticker.tick()
+}
+var gen = 0
+func nextID() -> Int {
+    gen += 1
+    return gen
+}
+for step in [1, 2] { _ = step }
+var step = 10
+func advance() -> Int {
+    step += 1
+    return step
+}
+tickTwice()
+ticker.tick()
+print(ticker.n, nextID(), nextID(), advance(), step)

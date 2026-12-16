@@ -93,8 +93,8 @@ initializers, enum cases and other such `let`s costs nothing: it is evaluated wh
 like a constant. A top-level variable that no declaration uses stays a local of the program's
 entry point.
 
-Two files of a module cannot declare globals with the same name, `private` ones included. Public
-globals of a library are not visible to its clients yet; export a function instead.
+Two files of a module can each declare a `private` global with the same name; each file uses its
+own. Public globals of a library are not visible to its clients yet; export a function instead.
 
 ## Functions
 

@@ -249,7 +249,8 @@ impl<'a> Lcx<'a> {
         // fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Point"); n.arg::<T>(); }
         {
             let mut st = ThinVec::new();
-            let lit = self.rb.str_lit(&name.name, sp);
+            // a file-private type renamed per file prints its own name (#240)
+            let lit = self.rb.str_lit(crate::file_private::source_name(&name.name), sp);
             st.push(self.rb.semi(self.rb.method(self.rb.expr_ident("__n", sp), "name", sp, thin_vec![lit], sp)));
             if !(csc || cdsc) {
                 for p in &decl_generics.params {

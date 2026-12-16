@@ -1084,9 +1084,10 @@ of `main` and costs nothing.
   whatever the platform does with thread-local destructors). `set` drops the old value after the
   access ends, so a `deinit` it runs may use the global.
 - *Errors.* `consume counter` is "'consume' can only be applied to a local binding", as in Swift.
-  Assigning a global `let` is "cannot assign to value: 'x' is a 'let' constant". Two files that
-  declare globals with the same name (`private` included) are an error, since the module has one
-  struct of cells.
+  Assigning or mutating a global `let` is the usual "'x' is a 'let' constant" error (a `let`
+  cell has the storage of a `var`; `global_lets` forbids the writes). Two files that declare
+  internal globals with the same name are an "invalid redeclaration"; `private` ones are renamed
+  per file first (#240).
 - *Selection* is per module: names are found as for #68, and only globals a declaration names
   become cells, so programs without such globals are unchanged. Measured on the `tests/run` and
   conformance programs when this landed: no change in total run time.

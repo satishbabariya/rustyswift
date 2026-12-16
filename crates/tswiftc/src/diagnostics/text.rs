@@ -799,6 +799,11 @@ fn is_file_module(s: &str) -> bool {
 /// `ts_count` → `count`, `ts_removeFirst_1` → `removeFirst`, `insert___at` → `insert(_:at:)`,
 /// `init__x_y` → `init(x:y:)`, `__dollar0` → `$0`, `__self_x` → `self.x`.
 pub fn demangle(id: &str) -> String {
+    // `limit__file1`: a file-private name renamed per file (#240)
+    let plain = crate::file_private::source_name(id);
+    if plain.len() != id.len() {
+        return demangle(plain);
+    }
     if let Some(n) = id.strip_prefix("__dollar")
         && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())

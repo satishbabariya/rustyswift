@@ -1,0 +1,4 @@
+a 10 1 22 Box(value: 11) on
+a 10 2 24 Box(value: 12) on
+b 21 101 Box(label: "y81") fast
+shared 20 Box(label: "s")

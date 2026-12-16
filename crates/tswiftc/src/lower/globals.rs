@@ -95,7 +95,9 @@ impl Lcx<'_> {
             Some(t) => self.ix.owners_for(t).iter().any(|o| self.ix.type_members.get(o).is_some_and(|m| m.contains_key(n))),
             None => false,
         };
-        let used = |n: &str| dumps.iter().any(|(ty, d)| !shadows(*ty, n) && uses_free(d, n));
+        // (a declaration that also binds the name uses the global if a use comes first:
+        // `count += 1; if let count = …`, but not `func at(_ c: Int) { … c … }`)
+        let used = |n: &str| dumps.iter().any(|(ty, d)| !shadows(*ty, n) && used_before_bound(d, n));
         let cand_names: HashSet<&str> = cands.iter().map(|(id, _)| id.name.as_str()).collect();
         // the wanted set: used by a declaration, plus what their initializers need
         let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name)).map(|(id, _)| id.name.clone()).collect();
@@ -181,12 +183,11 @@ impl Lcx<'_> {
         let mut typed = vec![];
         let mut seen: HashMap<&str, tswift_syntax::Span> = HashMap::new();
         for (id, v) in cells {
-            // two files' `private var x`: one module-wide storage struct has one field per name
+            // two files' internal `var x` (`private` ones were renamed per file, #240)
             if let Some(prev) = seen.insert(id.name.as_str(), id.span) {
                 self.diags.push(
-                    tswift_syntax::Diagnostic::error(id.span, format!("global variable `{}` is declared twice in this module", id.name))
-                        .with_label(prev, "also declared here")
-                        .with_note("a module's global variables share one namespace, `private` ones too; rename one of them"),
+                    tswift_syntax::Diagnostic::error(id.span, format!("invalid redeclaration of `{}`", id.name))
+                        .with_label(prev, format!("`{}` previously declared here", id.name)),
                 );
                 continue;
             }
@@ -210,7 +211,11 @@ impl Lcx<'_> {
                 None => true,
             };
             let eager = wants_bin && has_top_code && in_main;
-            let kind = if v.is_let { crate::index::PropKind::Let } else { crate::index::PropKind::Var };
+            // every cell has the storage of a `var` property; `let`-ness only forbids writes
+            let kind = crate::index::PropKind::Var;
+            if v.is_let {
+                self.global_lets.insert(id.name.clone());
+            }
             self.global_cells.insert(
                 id.name.clone(),
                 crate::index::ClassProp { name: id.name.clone(), kind, ty: Some(ty.clone()), default: if eager { None } else { v.init.clone() }, span: id.span },
@@ -222,12 +227,13 @@ impl Lcx<'_> {
             sp0.get_or_insert(sp);
             let rty = self.ty(&ty, TyPos::Other);
             let tys = rustc_ast_pretty::pprust::ty_to_string(&rty);
-            fields.push_str(&format!("{}: ::tswift_rt::Global<{tys}>, ", id.name));
+            // raw identifiers: a global can have a Rust keyword's name (`var gen`)
+            fields.push_str(&format!("r#{}: ::tswift_rt::Global<{tys}>, ", id.name));
             if eager {
-                inits.push_str(&format!("{}: ::tswift_rt::Global::new(), ", id.name));
+                inits.push_str(&format!("r#{}: ::tswift_rt::Global::new(), ", id.name));
             } else {
                 let f = format!("__gi_{}", id.name);
-                inits.push_str(&format!("{}: ::tswift_rt::Global::lazy({f}), ", id.name));
+                inits.push_str(&format!("r#{}: ::tswift_rt::Global::lazy({f}), ", id.name));
                 self.fns.push(FnCtx { top_level: true, ..FnCtx::default() });
                 let body = self.expr_expect(v.init.as_ref().expect("init"), Some(&ty));
                 self.fns.pop();
@@ -276,9 +282,15 @@ impl Lcx<'_> {
         }
         let sp = self.sp(id.span);
         let val = self.expr_expect(v.init.as_ref()?, p.ty.as_ref());
+        // top-level code's bindings are not scoped (`for e in …` earlier in `main`): after its
+        // initializer the name is the global
+        if let Some(f) = self.fns.last_mut() {
+            f.locals.remove(&id.name);
+            f.deref_names.remove(&id.name);
+        }
         let recv = self.rb.expr_ident(CELLS, sp);
         let f = self.rb.field(recv, &id.name, sp, sp);
-        let label = self.rb.str_lit(&id.name, sp);
+        let label = self.rb.str_lit(crate::file_private::source_name(&id.name), sp);
         Some(self.rb.method(f, "init", sp, thin_vec![label, val], sp))
     }
 
@@ -370,6 +382,30 @@ impl Lcx<'_> {
 /// In the debug dump of an AST, does `n` occur as an expression (`Ident(Ident { name: "n", span:
 /// Span { … } }, [])`), and is it bound (a pattern `Ident(Ident { … })`, or a parameter or closure
 /// parameter `name: Some(Ident { name: "n", … })`)?
+/// Does `n` occur as an expression in the dump before any binding of `n` (see [`ident_uses`])?
+fn used_before_bound(dump: &str, n: &str) -> bool {
+    let key = format!("Ident(Ident {{ name: {n:?}, span: Span {{");
+    let param = format!("name: Some(Ident {{ name: {n:?},");
+    let first_param = dump.find(&param).unwrap_or(usize::MAX);
+    let mut at = 0;
+    while let Some(i) = dump[at..].find(&key) {
+        let pos = at + i;
+        if pos > first_param {
+            return false;
+        }
+        let rest = &dump[pos + key.len()..];
+        if let Some(j) = rest.find("} }") {
+            match rest[j + 3..].chars().next() {
+                Some(',') => return true,
+                Some(')') => return false,
+                _ => {}
+            }
+        }
+        at = pos + key.len();
+    }
+    false
+}
+
 fn ident_uses(dump: &str, n: &str) -> (bool, bool) {
     let key = format!("Ident(Ident {{ name: {n:?}, span: Span {{");
     let (mut used, mut bound) = (false, false);
@@ -391,8 +427,3 @@ fn ident_uses(dump: &str, n: &str) -> (bool, bool) {
     (used, bound)
 }
 
-/// Does a declaration use `n` without binding it anywhere itself?
-fn uses_free(dump: &str, n: &str) -> bool {
-    let (used, bound) = ident_uses(dump, n);
-    used && !bound
-}

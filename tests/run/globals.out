@@ -9,3 +9,5 @@ event run
 logger gone
 fib 1 11
 ["a", "b"] 2 102 ["g1", "g2"] 2
+20 2
+3 1 2 11 11

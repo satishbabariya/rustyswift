@@ -20,6 +20,7 @@ extern crate rustc_span;
 extern crate thin_vec;
 
 mod diagnostics;
+mod file_private;
 mod index;
 mod lower;
 mod module;
@@ -92,6 +93,8 @@ impl Callbacks for TswiftCallbacks {
         if units.len() > 1 || lib_only {
             module::check_top_level(&units, lib_only, &mut diags);
         }
+        // two files' `private` declarations of one name get per-file names (#240)
+        file_private::mangle(&mut units);
         let file = module::combine(&units);
         // 2. the interfaces of imported tswift libraries, then one index over everything
         let externals = module::load_interfaces(sess, base, &file, &mut diags);
