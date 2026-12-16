@@ -600,7 +600,13 @@ impl<'a> Lcx<'a> {
                     Some(o) => Type { kind: TypeKind::Optional(Box::new(o)), span: e.span },
                     None => Type { kind: TypeKind::Optional(Box::new(infer_ty())), span: e.span },
                 });
-                let expected = opt_ty.as_ref().or(expected);
+                // `c ? "." : ch` with `ch: Character`: the string literal is a `Character` (#209)
+                let char_ty = match (expected, &t.kind, &f.kind) {
+                    (None, ExprKind::Str(_), _) => self.character_branch(f),
+                    (None, _, ExprKind::Str(_)) => self.character_branch(t),
+                    _ => None,
+                };
+                let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(expected);
                 let c = self.expr(c);
                 let t = self.expr_with(t, expected);
                 let f = self.expr_with(f, expected);
@@ -2343,7 +2349,8 @@ impl<'a> Lcx<'a> {
                 // `perms.insert(.write)`, `perms.formUnion([.execute])`: an option set's set
                 // algebra takes options of the receiver's type (#153)
                 Callee::Method(_, Some(t)) if OPTION_SET_METHODS.contains(&base) && self.option_set_type(Some(t)).is_some() => Some(t.clone()),
-                Callee::Method(recv, _) if element_arg(i) && a.label.as_ref().is_none_or(|l| l.name == "of") => match (&elem, recv) {
+                // (not the predicate of `ys.contains { $0 == nil }` over optionals, #217)
+                Callee::Method(recv, _) if element_arg(i) && a.label.as_ref().is_none_or(|l| l.name == "of") && !(matches!(a.value.kind, ExprKind::Closure(_)) && matches!(base, "contains" | "firstIndex" | "lastIndex")) => match (&elem, recv) {
                     (Some(e), _) => Some(e.clone()),
                     (None, Recv::Unknown) if base != "reduce" => Some(infer_ty()),
                     (None, _) => None,
@@ -2402,6 +2409,8 @@ impl<'a> Lcx<'a> {
             let recv_elem = match callee {
                 Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                     TypeKind::Array(e) => Some(*e),
+                    // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
+                    _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
                     _ => None,
                 },
                 _ => None,
@@ -4268,5 +4277,17 @@ pub(super) fn path_key(t: &Type) -> String {
     match &t.kind {
         TypeKind::Path(ss) => ss.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>().join("."),
         _ => String::new(),
+    }
+}
+
+impl Lcx<'_> {
+    /// The `Character` type when ternary branch `e` is a `Character` (not a literal), so a string
+    /// literal in the other branch is typed as one: `c ? "." : Character("x")` (#209).
+    fn character_branch(&mut self, e: &Expr) -> Option<Type> {
+        if is_literalish(e) {
+            return None;
+        }
+        let t = self.type_of(e)?;
+        self.is_type_named(&t, "Character").then(|| crate::index::named_type("Character"))
     }
 }
