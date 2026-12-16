@@ -465,3 +465,17 @@ default: print("other")
 }
 ---
 ab
+
+=== String | trimPrefix(_:)
+var s = "--x"
+s.trimPrefix("--")
+print(s, "abc".trimmingPrefix("x"))
+---
+x abc
+
+=== String | removeAll(keepingCapacity:)
+var s = "abc"
+s.removeAll(keepingCapacity: true)
+print(s.isEmpty)
+---
+true

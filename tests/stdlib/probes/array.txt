@@ -415,3 +415,19 @@ a.append(3)
 print(a.count, a)
 ---
 3 [1, 2, 3]
+
+=== ContiguousArray | map and for-in
+let a = ContiguousArray([1, 2, 3])
+print(a.map { $0 * 2 })
+var total = 0
+for x in a { total += x }
+print(total)
+---
+[2, 4, 6]
+6
+
+=== Array | type(of:) of an array and a struct
+struct P { var x: Int }
+print(type(of: [P(x: 1)]), type(of: P(x: 1)))
+---
+Array<P> P

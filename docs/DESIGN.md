@@ -411,7 +411,9 @@ users see.
    yields `Character`s, and everything else keeps `IntoIterator`. The type environment types the
    element of a `String` as `Character` and of a `Set<T>` as `T`.
 4. Patterns with a string or char literal, or a range of them (`case "a":`, `case "a"..."z":`), become
-   guards: `x if ::tswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. This works on `char`,
+   guards: `x if ::tswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. (The `~=` operator
+   written in an expression is `::tswift_rt::ts_pattern_match(&range, &x)` when its left operand
+   is a range, and `==` otherwise.) This works on `char`,
    `Character` and `String` subjects (string `switch` included), with canonical equivalence and
    cluster order (`lower/pat.rs`, `text_pattern`). A string literal anywhere in a pattern, and a
    range of text literals, lower to a binding plus that guard. The binding is `ref __pN` at the

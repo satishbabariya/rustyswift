@@ -345,6 +345,22 @@ pub trait SwiftSliceOps {
     fn prefix(&self, n: i64) -> ArraySlice<Self::Element>;
     /// Swift `suffix(_:)`.
     fn suffix(&self, n: i64) -> ArraySlice<Self::Element>;
+    /// Swift `prefix(upTo:)`: the elements before index `end`.
+    fn prefix__upTo(&self, end: i64) -> ArraySlice<Self::Element>;
+    /// Swift `prefix(through:)`: the elements up to and including index `end`.
+    fn prefix__through(&self, end: i64) -> ArraySlice<Self::Element>;
+    /// Swift `suffix(from:)`: the elements from index `start` on.
+    fn suffix__from(&self, start: i64) -> ArraySlice<Self::Element>;
+}
+
+/// The offsets of the Swift indices `lo..<hi` of a collection whose indices are
+/// `start..<start + len`; traps like Swift when they are out of bounds.
+#[track_caller]
+fn sub_offsets(start: i64, len: usize, lo: i64, hi: i64) -> Range<usize> {
+    if lo < start || hi < lo || hi > start + util::int(len) {
+        panic!("Fatal error: Range out of bounds");
+    }
+    (lo - start) as usize..(hi - start) as usize
 }
 
 /// `(start index, elements)` of a collection, for [`SwiftSliceOps`].
@@ -395,6 +411,21 @@ macro_rules! slice_ops {
                 let (start, es) = self.ts_base();
                 let k = es.len().saturating_sub(util::count(n, "take"));
                 ArraySlice { start: start + util::int(k), elems: es[k..].to_vec() }
+            }
+            #[track_caller]
+            fn prefix__upTo(&self, end: i64) -> ArraySlice<T> {
+                let (start, es) = self.ts_base();
+                ArraySlice { start, elems: es[sub_offsets(start, es.len(), start, end)].to_vec() }
+            }
+            #[track_caller]
+            fn prefix__through(&self, end: i64) -> ArraySlice<T> {
+                self.prefix__upTo(end + 1)
+            }
+            #[track_caller]
+            fn suffix__from(&self, from: i64) -> ArraySlice<T> {
+                let (start, es) = self.ts_base();
+                let end = start + util::int(es.len());
+                ArraySlice { start: from, elems: es[sub_offsets(start, es.len(), from, end)].to_vec() }
             }
         }
     )*};

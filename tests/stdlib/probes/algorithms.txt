@@ -288,3 +288,57 @@ print(max(1, 7, 3), min("b", "a"))
 print(abs(-3), abs(-1.5))
 ---
 3 1.5
+
+=== Collection | index(_:offsetBy:limitedBy:)
+let a = [1, 2, 3]
+print(a.index(0, offsetBy: 2, limitedBy: a.endIndex) ?? -1, a.index(0, offsetBy: 5, limitedBy: a.endIndex) == nil)
+---
+2 true
+
+=== Collection | formIndex(after:)
+let a = [4, 5, 6]
+var i = a.startIndex
+a.formIndex(after: &i)
+print(a[i])
+---
+5
+
+=== Sequence | split(omittingEmptySubsequences:whereSeparator:)
+print([1, 0, 0, 2].split(omittingEmptySubsequences: false, whereSeparator: { $0 == 0 }))
+---
+[[1], [], [2]]
+
+=== Sequence | shuffled(using:) keeps the elements
+struct Lcg: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+}
+var g = Lcg(state: 1)
+var a = Array(1...20)
+a.shuffle(using: &g)
+print(a.count, a.sorted() == Array(1...20), a.randomElement(using: &g)! >= 1)
+---
+20 true true
+
+=== Sequence | same seed, same shuffle
+struct Lcg: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+}
+var g1 = Lcg(state: 9)
+var g2 = Lcg(state: 9)
+print(Array(1...10).shuffled(using: &g1) == Array(1...10).shuffled(using: &g2))
+---
+true
+
+=== MutableCollection | partition(by:) on an empty array
+var a: [Int] = []
+print(a.partition(by: { $0 > 0 }))
+---
+0

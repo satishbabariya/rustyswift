@@ -156,6 +156,7 @@ define_ops! {
     AmpStarEq => "&*=",
     Identical => "===",
     NotIdentical => "!==",
+    TildeEq => "~=",
 }
 
 macro_rules! define_keywords {

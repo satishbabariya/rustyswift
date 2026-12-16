@@ -461,6 +461,8 @@ pub enum BinOp {
     WrapAdd, WrapSub, WrapMul, MaskShl, MaskShr,
     /// identity operators `===`, `!==` (class references)
     Identical, NotIdentical,
+    /// pattern match `~=` (`(1...5) ~= x`)
+    PatternMatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

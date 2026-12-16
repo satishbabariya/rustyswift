@@ -218,7 +218,7 @@ impl<'a> Lcx<'a> {
                 }
                 match (n.as_str(), ga.len()) {
                     // a slice has the Array API (the runtime's `ArraySlice` derefs to `Vec`)
-                    ("Array" | "ArraySlice", 1) => mk(TypeKind::Array(go(&ga[0]))),
+                    ("Array" | "ArraySlice" | "ContiguousArray", 1) => mk(TypeKind::Array(go(&ga[0]))),
                     ("Optional", 1) => mk(TypeKind::Optional(go(&ga[0]))),
                     ("Dictionary", 2) => mk(TypeKind::Dictionary(go(&ga[0]), go(&ga[1]))),
                     // `Error` as a type is the existential `any Error`, so a concrete error is
@@ -1091,6 +1091,13 @@ impl<'a> Lcx<'a> {
                     if name.name == "init" {
                         return self.construct_type(&t, args);
                     }
+                    // `Double.random(in: 0..<1)`, `Bool.random()`
+                    if let TypeRef::Builtin(b, _) = &t
+                        && name.name == "random"
+                        && (super::ty::is_primitive_numeric(b) || b == "Bool")
+                    {
+                        return Some(named_type(b));
+                    }
                     let f = self.method_on(&tname, &name.name, args)?;
                     return self.ret_of(&f, Some(&named_type(&tname)));
                 }
@@ -1190,7 +1197,7 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 },
                 // `Int("12")` is failable
-                _ if super::ty::is_primitive_numeric(b) && matches!(args, [a] if a.label.is_none() && (matches!(a.value.kind, ExprKind::Str(_)) || self.type_of(&a.value).is_some_and(|t| self.is_type_named(&t, "String")))) => {
+                _ if (super::ty::is_primitive_numeric(b) || b == "Bool") && matches!(args, [a] if a.label.is_none() && (matches!(a.value.kind, ExprKind::Str(_)) || self.type_of(&a.value).is_some_and(|t| self.is_type_named(&t, "String")))) => {
                     Some(mk(TypeKind::Optional(Box::new(named_type(b)))))
                 }
                 _ => Some(named_type(b)),

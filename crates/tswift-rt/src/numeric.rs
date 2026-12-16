@@ -20,6 +20,12 @@ pub trait SwiftInteger: Sized {
     fn leadingZeroBitCount(&self) -> i64;
     /// Swift `trailingZeroBitCount` (the bit width for zero).
     fn trailingZeroBitCount(&self) -> i64;
+    /// Swift `Int.bitWidth`, a static property lowered as `i64::bitWidth()`.
+    fn bitWidth() -> i64;
+    /// Swift `advanced(by:)` (`Strideable`; the stride is an `Int`). Traps on overflow.
+    fn advanced__by(&self, n: i64) -> Self;
+    /// Swift `distance(to:)` (`Strideable`): `other - self`, as an `Int`. Traps on overflow.
+    fn distance__to(&self, other: Self) -> i64;
 }
 
 macro_rules! int_impls {
@@ -41,6 +47,17 @@ macro_rules! int_impls {
             fn nonzeroBitCount(&self) -> i64 { self.count_ones() as i64 }
             fn leadingZeroBitCount(&self) -> i64 { self.leading_zeros() as i64 }
             fn trailingZeroBitCount(&self) -> i64 { self.trailing_zeros() as i64 }
+            fn bitWidth() -> i64 { <$t>::BITS as i64 }
+            #[track_caller]
+            fn advanced__by(&self, n: i64) -> $t {
+                (*self as i128).checked_add(n as i128).and_then(|v| <$t>::try_from(v).ok())
+                    .unwrap_or_else(|| panic!("Fatal error: arithmetic overflow"))
+            }
+            #[track_caller]
+            fn distance__to(&self, other: $t) -> i64 {
+                (other as i128).checked_sub(*self as i128).and_then(|v| i64::try_from(v).ok())
+                    .unwrap_or_else(|| panic!("Fatal error: arithmetic overflow"))
+            }
         }
     )*};
 }
@@ -85,10 +102,43 @@ pub trait SwiftFloatingPoint: Sized {
     fn nan() -> Self;
     /// Swift `Double.greatestFiniteMagnitude`.
     fn greatestFiniteMagnitude() -> Self;
+    /// Swift `Double.leastNonzeroMagnitude` (the smallest subnormal).
+    fn leastNonzeroMagnitude() -> Self;
+    /// Swift `Double.leastNormalMagnitude`.
+    fn leastNormalMagnitude() -> Self;
+    /// Swift `Double.ulpOfOne`.
+    fn ulpOfOne() -> Self;
+    /// Swift `sign`: `.minus` when the sign bit is set (also for `-0.0` and negative NaNs).
+    fn sign(&self) -> FloatingPointSign;
+    /// Swift `advanced(by:)` (`Strideable`): `self + n`.
+    fn advanced__by(&self, n: Self) -> Self;
+    /// Swift `distance(to:)` (`Strideable`): `other - self`.
+    fn distance__to(&self, other: Self) -> Self;
+}
+
+/// Swift `FloatingPointSign`, the type of `x.sign`. The compiler resolves `.plus` and `.minus`
+/// to its cases when no enum of the program has a case of that name.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatingPointSign {
+    /// A positive value (sign bit clear).
+    plus,
+    /// A negative value (sign bit set).
+    minus,
+}
+
+impl crate::describe::SwiftDescription for FloatingPointSign {
+    fn ts_reflect(&self, m: &mut crate::describe::Mirror) {
+        m.ts_enum::<Self>();
+        m.case(&format!("{self:?}"));
+    }
+    fn ts_type_name(n: &mut crate::describe::TypeName) {
+        n.std("FloatingPointSign")
+    }
 }
 
 macro_rules! float_impls {
-    ($($t:ident),*) => {$(
+    ($($t:ident => $pi:expr),*) => {$(
         impl SwiftFloatingPoint for $t {
             fn squareRoot(&self) -> $t { self.sqrt() }
             fn rounded(&self) -> $t { self.round() }
@@ -98,14 +148,24 @@ macro_rules! float_impls {
             fn isZero(&self) -> bool { *self == 0.0 }
             fn magnitude(&self) -> $t { self.abs() }
             fn truncatingRemainder__dividingBy(&self, other: $t) -> $t { *self % other }
-            fn pi() -> $t { std::$t::consts::PI }
+            fn pi() -> $t { $pi }
             fn infinity() -> $t { $t::INFINITY }
             fn nan() -> $t { $t::NAN }
             fn greatestFiniteMagnitude() -> $t { $t::MAX }
+            fn leastNonzeroMagnitude() -> $t { <$t>::from_bits(1) }
+            fn leastNormalMagnitude() -> $t { $t::MIN_POSITIVE }
+            fn ulpOfOne() -> $t { $t::EPSILON }
+            fn sign(&self) -> FloatingPointSign {
+                if self.is_sign_negative() { FloatingPointSign::minus } else { FloatingPointSign::plus }
+            }
+            fn advanced__by(&self, n: $t) -> $t { *self + n }
+            fn distance__to(&self, other: $t) -> $t { other - *self }
         }
     )*};
 }
-float_impls!(f64, f32);
+// Swift's `pi` is rounded toward zero: `Float.pi` is 3.1415925, one ulp below Rust's `f32::consts::PI`
+// (`Double.pi` happens to be the correctly rounded value).
+float_impls!(f64 => std::f64::consts::PI, f32 => 3.1415925_f32);
 
 /// Absolute value for the free function [`abs`](crate::functions::abs).
 pub trait SwiftAbs {

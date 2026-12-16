@@ -90,6 +90,22 @@ impl<I: Iterator> Lazy<I> {
         self.take_ref().next()
     }
 
+    /// Swift `first` (the name the compiler gives the property).
+    #[track_caller]
+    pub fn ts_first(&self) -> Option<I::Item> {
+        self.take_ref().next()
+    }
+
+    /// Swift `contains(_:)`: evaluates elements until one is equal.
+    #[track_caller]
+    pub fn ts_contains<Q: std::borrow::Borrow<I::Item>>(&self, x: Q) -> bool
+    where
+        I::Item: PartialEq,
+    {
+        let x = x.borrow();
+        self.take_ref().any(|e| &e == x)
+    }
+
     /// Swift `contains(where:)`.
     #[track_caller]
     pub fn contains__where<F: FnMut(I::Item) -> bool>(&self, f: F) -> bool {

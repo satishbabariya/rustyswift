@@ -233,3 +233,12 @@ mod tests {
         let _ = ts_convert::<i64, f64>(f64::NAN);
     }
 }
+
+/// Swift `Bool(_:)` from text: `true` for exactly `"true"`, `false` for `"false"`, else `nil`.
+pub fn ts_bool_init<P: crate::string::StrPiece>(text: P) -> Option<bool> {
+    text.with_str(|s| match s {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    })
+}

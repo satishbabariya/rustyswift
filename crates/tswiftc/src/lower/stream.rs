@@ -400,7 +400,7 @@ impl<'a> Lcx<'a> {
         let tname = self.self_type_name().unwrap_or_default();
         for c in conformances {
             let Some(cname) = crate::index::type_head_name(c) else { continue };
-            if !matches!(cname.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") || self.ix.protocols.contains_key(&cname) || self.ix.types.contains(&cname) {
+            if !matches!(cname.as_str(), "AsyncSequence" | "AsyncIteratorProtocol" | "RandomNumberGenerator") || self.ix.protocols.contains_key(&cname) || self.ix.types.contains(&cname) {
                 continue;
             }
             let func = |name: &str| {
@@ -410,6 +410,20 @@ impl<'a> Lcx<'a> {
                 })
             };
             let shown = crate::nested::qualified_name(&tname);
+            // `struct Lcg: RandomNumberGenerator { mutating func next() -> UInt64 }`: the runtime's
+            // generator trait, so `shuffled(using: &g)` and `Int.random(in:using:)` take it
+            if cname == "RandomNumberGenerator" {
+                let ok = func("next").is_some_and(|(m, f)| {
+                    m.mods.is_mutating && !f.effects.is_async && f.effects.throws.is_none() && f.ret.as_ref().is_some_and(|t| self.is_type_named(t, "UInt64"))
+                });
+                if !ok {
+                    self.err_with_note(c.span, format!("type '{shown}' does not conform to protocol 'RandomNumberGenerator'"), "add `mutating func next() -> UInt64`");
+                    continue;
+                }
+                let src = "impl ::tswift_rt::RandomNumberGenerator for __TsSelf { fn next(&mut self) -> u64 { Self::next(self) } }";
+                out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
+                continue;
+            }
             if cname == "AsyncIteratorProtocol" {
                 let Some((_, f)) = func("next").filter(|(_, f)| f.effects.is_async) else {
                     self.err_with_note(c.span, format!("type '{shown}' does not conform to protocol 'AsyncIteratorProtocol'"), "add `mutating func next() async -> Element?`");

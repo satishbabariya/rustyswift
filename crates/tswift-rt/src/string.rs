@@ -263,6 +263,8 @@ pub trait SwiftString {
     fn hasSuffix<P: StrPiece>(&self, p: P) -> bool;
     /// Swift `starts(with:)`, the same as `hasPrefix` for strings.
     fn starts__with<P: StrPiece>(&self, p: P) -> bool;
+    /// Swift `trimmingPrefix(_:)`: the text without a leading `p`, else all of it.
+    fn trimmingPrefix<P: StrPiece>(&self, p: P) -> String;
     /// Swift `lowercased()`.
     fn lowercased(&self) -> String;
     /// Swift `uppercased()`.
@@ -368,6 +370,15 @@ impl SwiftString for str {
     }
     fn starts__with<P: StrPiece>(&self, p: P) -> bool {
         self.hasPrefix(p)
+    }
+    fn trimmingPrefix<P: StrPiece>(&self, p: P) -> String {
+        p.with_str(|p| {
+            let needle: Vec<&str> = Graphemes::new(p).collect();
+            match match_at(self, 0, &needle) {
+                Some(end) => self[end..].to_string(),
+                None => self.to_string(),
+            }
+        })
     }
     fn lowercased(&self) -> String {
         self.to_lowercase()
@@ -528,6 +539,12 @@ pub trait SwiftStringMut {
     fn popLast(&mut self) -> Option<Character>;
     /// Swift `removeAll()`.
     fn removeAll(&mut self);
+    /// Swift `removeAll(keepingCapacity:)`.
+    fn removeAll__keepingCapacity(&mut self, keep: bool);
+    /// Swift `removeAll(where:)`: drops the Characters the predicate accepts.
+    fn removeAll__where<F: FnMut(Character) -> bool>(&mut self, f: F);
+    /// Swift `trimPrefix(_:)` (mutating `trimmingPrefix(_:)`).
+    fn trimPrefix<P: StrPiece>(&mut self, p: P);
     /// Swift `removeFirst(_:)` (arity overload, renamed by the compiler).
     fn ts_removeFirst_1(&mut self, k: i64);
     /// Swift `removeLast(_:)` (arity overload, renamed by the compiler).
@@ -580,6 +597,18 @@ impl SwiftStringMut for String {
     }
     fn removeAll(&mut self) {
         self.clear()
+    }
+    fn removeAll__keepingCapacity(&mut self, keep: bool) {
+        self.clear();
+        if !keep {
+            self.shrink_to_fit();
+        }
+    }
+    fn removeAll__where<F: FnMut(Character) -> bool>(&mut self, mut f: F) {
+        *self = self.ts_filter(|c| !f(c));
+    }
+    fn trimPrefix<P: StrPiece>(&mut self, p: P) {
+        *self = self.trimmingPrefix(p);
     }
     #[track_caller]
     fn ts_removeFirst_1(&mut self, k: i64) {

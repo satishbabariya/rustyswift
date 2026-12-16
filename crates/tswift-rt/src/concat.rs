@@ -60,6 +60,23 @@ impl<T, const N: usize> SwiftConcatAssign<[T; N]> for Vec<T> {
         self.extend(rhs)
     }
 }
+// `xs + (1...3)`, `xs += 0..<n`: a range appends its elements
+impl<T> SwiftConcatAssign<std::ops::Range<T>> for Vec<T>
+where
+    std::ops::Range<T>: Iterator<Item = T>,
+{
+    fn ts_concat_assign(&mut self, rhs: std::ops::Range<T>) {
+        self.extend(rhs)
+    }
+}
+impl<T> SwiftConcatAssign<std::ops::RangeInclusive<T>> for Vec<T>
+where
+    std::ops::RangeInclusive<T>: Iterator<Item = T>,
+{
+    fn ts_concat_assign(&mut self, rhs: std::ops::RangeInclusive<T>) {
+        self.extend(rhs)
+    }
+}
 
 macro_rules! string_rhs {
     ($($r:ty => |$s:ident, $x:ident| $push:expr),* $(,)?) => {$(

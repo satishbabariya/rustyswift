@@ -65,6 +65,11 @@
 //! * Array/String `+`, `+=`: [`ts_concat`], [`ts_concat_assign`], or the [`Plus`] /
 //!   [`PlusAssign`] hooks when an operand type is unknown.
 //! * `&+`, `&-`, `&*`, `&<<`, `&>>`: [`ts_wrapping_add`] and friends.
+//! * `pattern ~= value` with a range pattern: [`ts_pattern_match`] (any other `~=` is `==`).
+//! * `type(of: x)`: [`ts_type_of`], a [`Metatype`] that prints the type's name.
+//! * `Bool(text)`: [`ts_bool_init`].
+//! * `struct G: RandomNumberGenerator`: an impl of [`RandomNumberGenerator`] that forwards to
+//!   the type's own `next()`; see [`random`].
 //!
 //! ## Subscripts
 //! See [`Subscript`], [`SubscriptGet`], [`SubscriptSet`], [`SubscriptDefault`].
@@ -97,6 +102,7 @@ pub mod numeric;
 pub mod optional;
 pub mod convert;
 pub mod promote;
+pub mod random;
 pub mod lazy;
 pub mod sequence;
 pub mod set;
@@ -120,21 +126,22 @@ pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters};
 pub use describe::{
     CharacterSequence, DebugDescribe, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
-    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName,
+    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of,
 };
 pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
 pub use numeric::{
-    FloatingPointRoundingRule, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
+    FloatingPointRoundingRule, FloatingPointSign, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
     ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
 };
-pub use sequence::{Sequence, ToSwiftArray, ts_array, ts_sequence_array, ts_range_contains, ts_set};
+pub use sequence::{Sequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_range_contains, ts_set};
 pub use lazy::{Lazy, SwiftLazy};
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
-pub use convert::{ConvertFrom, ts_convert};
+pub use convert::{ConvertFrom, ts_bool_init, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
+pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
 pub use foundation::{CharacterSet, FormatArg, ToFormatArg, ts_format, ts_format_arg};
@@ -170,16 +177,19 @@ pub mod prelude {
         ts_min_3, ts_min_4, ts_precondition_1, zip,
     };
     pub use crate::numeric::{
-        FloatingPointRoundingRule, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,
+        FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,
         SwiftIntegerInit as _, SwiftRounding as _, SwiftStringRadix as _, SwiftWrapping as _,
     };
     pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
+    pub use crate::random::{
+        RandomNumberGenerator as _, SwiftBoolRandom as _, SwiftRandomElements as _, SwiftRandomIn as _, SwiftShuffle as _,
+    };
     pub use crate::unref::{OwnedKeep as _, OwnedRef as _, UnrefCopy as _, UnrefKeep as _};
     pub use crate::slice::SwiftSliceOps as _;
     pub use crate::sequence::{
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
-        SwiftRangeUpper as _, SwiftSequence as _,
+        SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _,
     };
     pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next, swap};
     pub use crate::set::{SwiftOptionSet as _, SwiftSet as _, SwiftSetSequence as _};

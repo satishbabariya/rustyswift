@@ -48,6 +48,8 @@ const KNOWN_PROTOCOLS: &[&str] = &[
     // conformances checked by shape: `for await` calls `makeAsyncIterator()` and `next()`
     "AsyncSequence",
     "AsyncIteratorProtocol",
+    // a `mutating func next() -> UInt64`, forwarded to by `impl tswift_rt::RandomNumberGenerator`
+    "RandomNumberGenerator",
 ];
 
 use crate::index::RAW_TYPES;
@@ -589,6 +591,7 @@ impl<'a> Lcx<'a> {
                     }
                 }
                 "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol" => {}
+                "RandomNumberGenerator" if !self.ix.protocols.contains_key("RandomNumberGenerator") => {}
                 _ => trait_impls.push((c, cname)),
             }
         }

@@ -7,33 +7,33 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**292 of 330 probes pass.**
+**348 of 350 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
-| Array | 58 | 62 |
+| Array | 63 | 63 |
 | ArraySlice | 4 | 4 |
-| ContiguousArray | 0 | 1 |
+| ContiguousArray | 2 | 2 |
 | Dictionary | 30 | 30 |
 | Set | 14 | 14 |
-| String | 58 | 60 |
+| String | 62 | 62 |
 | Substring | 6 | 6 |
 | Character | 12 | 12 |
-| Int | 19 | 22 |
+| Int | 23 | 23 |
 | Fixed-width integers | 9 | 9 |
-| Double | 16 | 20 |
-| Float | 2 | 3 |
-| Bool | 3 | 5 |
+| Double | 24 | 24 |
+| Float | 3 | 3 |
+| Bool | 7 | 7 |
 | Optional | 14 | 14 |
 | Result | 5 | 5 |
-| Range | 11 | 14 |
+| Range | 17 | 17 |
 | stride | 4 | 4 |
-| Sequence | 9 | 17 |
-| Collection | 3 | 8 |
-| BidirectionalCollection | 3 | 4 |
-| RangeReplaceableCollection | 2 | 4 |
-| MutableCollection | 3 | 4 |
-| Global functions | 7 | 8 |
+| Sequence | 19 | 20 |
+| Collection | 9 | 10 |
+| BidirectionalCollection | 4 | 4 |
+| RangeReplaceableCollection | 4 | 4 |
+| MutableCollection | 5 | 5 |
+| Global functions | 8 | 8 |
 
 ## Array
 
@@ -86,21 +86,22 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `==, +, +=` | yes |
 | `description` | yes |
 | `replaceSubrange(_:with:)` | yes |
-| `insert(contentsOf:at:)` | no: does not compile |
+| `insert(contentsOf:at:)` | yes |
 | `removeSubrange(_:)` | yes |
 | `removeFirst(_:), removeLast(_:)` | yes |
 | `reserveCapacity(_:)` | yes |
-| `randomElement()` | no: does not compile |
-| `shuffled()` | no: does not compile |
+| `randomElement()` | yes |
+| `shuffled()` | yes |
 | `lazy.map` | yes |
 | `elementsEqual(_:)` | yes |
 | `starts(with:)` | yes |
 | `count(where:)` | yes |
-| `partition(by:)` | no: does not compile |
+| `partition(by:)` | yes |
 | `2D array` | yes |
 | `Equatable arrays of strings` | yes |
 | `sorted() of strings` | yes |
 | `max() of strings` | yes |
+| `type(of:) of an array and a struct` | yes |
 
 ## ArraySlice
 
@@ -115,7 +116,8 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 
 | member | status |
 |---|---|
-| `init, append, count` | no: does not compile |
+| `init, append, count` | yes |
+| `map and for-in` | yes |
 
 ## Dictionary
 
@@ -207,7 +209,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `insert(_:at:)` | yes |
 | `remove(at:)` | yes |
 | `removeLast(), removeFirst()` | yes |
-| `removeAll(where:)` | no: does not compile |
+| `removeAll(where:)` | yes |
 | `filter` | yes |
 | `map over characters` | yes |
 | `allSatisfy` | yes |
@@ -231,10 +233,12 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `String.Index comparison` | yes |
 | `uppercased first letter` | yes |
 | `split(separator:) with a String separator` | yes |
-| `trimmingPrefix(_:)` | no: does not compile |
+| `trimmingPrefix(_:)` | yes |
 | `firstRange(of:)` | yes |
 | `lines by split on newlines` | yes |
 | `Character in a switch` | yes |
+| `trimPrefix(_:)` | yes |
+| `removeAll(keepingCapacity:)` | yes |
 
 ## Substring
 
@@ -283,13 +287,14 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `bitwise operators` | yes |
 | `nonzeroBitCount, trailingZeroBitCount` | yes |
 | `leadingZeroBitCount` | yes |
-| `bitWidth` | no: does not compile |
-| `advanced(by:), distance(to:)` | no: does not compile |
+| `bitWidth` | yes |
+| `advanced(by:), distance(to:)` | yes |
 | `min(_:_:), max(_:_:)` | yes |
-| `random(in:)` | no: does not compile |
+| `random(in:)` | yes |
 | `description` | yes |
 | `compound assignment` | yes |
 | `Hashable and Comparable` | yes |
+| `random(in:) on a closed range of Int8` | yes |
 
 ## Fixed-width integers
 
@@ -314,28 +319,32 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `rounded()` | yes |
 | `rounded(_:)` | yes |
 | `squareRoot()` | yes |
-| `truncatingRemainder(dividingBy:)` | no: does not compile |
+| `truncatingRemainder(dividingBy:)` | yes |
 | `pi` | yes |
 | `infinity, nan` | yes |
 | `isFinite, isInfinite, isZero` | yes |
 | `init(_:) from Int` | yes |
 | `abs(_:), magnitude` | yes |
-| `greatestFiniteMagnitude, leastNonzeroMagnitude` | no: does not compile |
-| `sign` | no: does not compile |
+| `greatestFiniteMagnitude, leastNonzeroMagnitude` | yes |
+| `sign` | yes |
 | `min(_:_:), max(_:_:)` | yes |
-| `random(in:)` | no: does not compile |
+| `random(in:)` | yes |
 | `description` | yes |
 | `Double(Int.max)` | yes |
 | `compound assignment` | yes |
 | `comparison` | yes |
 | `exponent literal and negative zero` | yes |
+| `random(in:) on a closed range` | yes |
+| `leastNormalMagnitude, ulpOfOne` | yes |
+| `sign of negative zero` | yes |
+| `advanced(by:)` | yes |
 
 ## Float
 
 | member | status |
 |---|---|
 | `literals and arithmetic` | yes |
-| `pi` | no: wrong result |
+| `pi` | yes |
 | `conversions` | yes |
 
 ## Bool
@@ -344,9 +353,11 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 |---|---|
 | `toggle(), !` | yes |
 | `&& and \|\|` | yes |
-| `init(_:) from a String` | no: does not compile |
-| `random()` | no: does not compile |
+| `init(_:) from a String` | yes |
+| `random()` | yes |
 | `description` | yes |
+| `init(_:) rejects other text` | yes |
+| `random(using:)` | yes |
 
 ## Optional
 
@@ -387,14 +398,17 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `ClosedRange count and contains` | yes |
 | `reversed()` | yes |
 | `map, filter, reduce` | yes |
-| `clamped(to:)` | no: does not compile |
-| `overlaps(_:)` | no: does not compile |
+| `clamped(to:)` | yes |
+| `overlaps(_:)` | yes |
 | `pattern match in switch` | yes |
-| `~= operator` | no: does not compile |
+| `~= operator` | yes |
 | `one-sided ranges on arrays` | yes |
 | `first, last` | yes |
 | `Range of Double contains` | yes |
 | `for-in over a range` | yes |
+| `ClosedRange clamped(to:)` | yes |
+| `overlaps(_:) of closed ranges` | yes |
+| `~= with a value pattern` | yes |
 
 ## stride
 
@@ -414,37 +428,42 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `enumerated() map` | yes |
 | `sequence(first:next:)` | yes |
 | `repeatElement(_:count:)` | yes |
-| `makeIterator(), next()` | no: does not compile |
-| `lexicographicallyPrecedes(_:)` | no: does not compile |
+| `makeIterator(), next()` | yes |
+| `lexicographicallyPrecedes(_:)` | yes |
 | `min(), max() with a custom Comparable` | yes |
-| `split(maxSplits:whereSeparator:)` | no: does not compile |
+| `split(maxSplits:whereSeparator:)` | yes |
 | `flatMap with optionals (compactMap)` | no: does not compile |
 | `map with a function reference` | yes |
 | `sorted() of tuples by key` | yes |
 | `reduce into a string` | yes |
-| `shuffled(using:) with a seeded generator` | no: does not compile |
-| `Int.random(in:using:)` | no: does not compile |
-| `contains(_:) on a lazy filter` | no: does not compile |
-| `first on a lazy map` | no: does not compile |
+| `shuffled(using:) with a seeded generator` | yes |
+| `Int.random(in:using:)` | yes |
+| `contains(_:) on a lazy filter` | yes |
+| `first on a lazy map` | yes |
+| `split(omittingEmptySubsequences:whereSeparator:)` | yes |
+| `shuffled(using:) keeps the elements` | yes |
+| `same seed, same shuffle` | yes |
 
 ## Collection
 
 | member | status |
 |---|---|
 | `isEmpty, count, first` | yes |
-| `index(after:), index(_:offsetBy:)` | no: does not compile |
-| `prefix(upTo:), suffix(from:), prefix(through:)` | no: does not compile |
-| `distance(from:to:)` | no: does not compile |
+| `index(after:), index(_:offsetBy:)` | yes |
+| `prefix(upTo:), suffix(from:), prefix(through:)` | yes |
+| `distance(from:to:)` | yes |
 | `firstIndex(of:) on strings` | yes |
-| `randomElement() on a range` | no: does not compile |
+| `randomElement() on a range` | yes |
 | `generic function over Collection` | no: does not compile |
 | `generic function over Sequence` | yes |
+| `index(_:offsetBy:limitedBy:)` | yes |
+| `formIndex(after:)` | yes |
 
 ## BidirectionalCollection
 
 | member | status |
 |---|---|
-| `last, index(before:)` | no: does not compile |
+| `last, index(before:)` | yes |
 | `lastIndex(of:)` | yes |
 | `reversed() of a string array` | yes |
 | `suffix(_:), dropLast()` | yes |
@@ -454,18 +473,19 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | member | status |
 |---|---|
 | `init(repeating:count:) for String` | yes |
-| `removeAll(keepingCapacity:)` | no: does not compile |
+| `removeAll(keepingCapacity:)` | yes |
 | `append(contentsOf:) a range` | yes |
-| `+ with a range` | no: does not compile |
+| `+ with a range` | yes |
 
 ## MutableCollection
 
 | member | status |
 |---|---|
 | `subscript range assignment` | yes |
-| `shuffle()` | no: does not compile |
+| `shuffle()` | yes |
 | `sort() of strings in place` | yes |
 | `mutate through indices` | yes |
+| `partition(by:) on an empty array` | yes |
 
 ## Global functions
 
@@ -473,7 +493,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 |---|---|
 | `print(_:separator:terminator:)` | yes |
 | `swap(_:_:)` | yes |
-| `type(of:)` | no: does not compile |
+| `type(of:)` | yes |
 | `precondition passes` | yes |
 | `assert passes` | yes |
 | `debugPrint` | yes |

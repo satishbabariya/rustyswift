@@ -299,6 +299,7 @@ pub fn binop(op: BinOp) -> &'static str {
         Ne => "!=",
         Identical => "===",
         NotIdentical => "!==",
+        PatternMatch => "~=",
         Lt => "<",
         Le => "<=",
         Gt => ">",
