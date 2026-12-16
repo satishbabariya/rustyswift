@@ -1,0 +1,378 @@
+//! Swift `Sequence` / `Collection` algorithms for arrays (`[T]`, so also `Vec<T>`
+//! and `[T; N]` through autoderef) and for any cloneable Rust iterator,
+//! including Swift ranges (`Range<i64>`, `RangeInclusive<i64>`).
+//!
+//! Closure convention: element closures (`map`, `filter`, `forEach`,
+//! `contains(where:)`, …) receive each element **by value**, as a clone, which
+//! is Swift's copy semantics. Comparator closures (`sorted(by:)`, `min(by:)`,
+//! `max(by:)`, `sort(by:)`) receive `(&T, &T)` so that sorting does not clone.
+//!
+//! Every method that returns a collection returns an owned `Vec` (Swift `Array`).
+
+use std::borrow::Borrow;
+use std::cmp::Ordering;
+
+/// Turns a Swift `areInIncreasingOrder` predicate into an `Ordering` for `sort_by`.
+pub(crate) fn ordering_from<T, F: FnMut(&T, &T) -> bool>(f: &mut F, a: &T, b: &T) -> Ordering {
+    if f(a, b) {
+        Ordering::Less
+    } else if f(b, a) {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
+
+/// `PartialOrd` → total order for `sorted()`/`sort()` (incomparable values, such as NaN, count as equal).
+pub(crate) fn partial<T: PartialOrd>(a: &T, b: &T) -> Ordering {
+    a.partial_cmp(b).unwrap_or(Ordering::Equal)
+}
+
+/// Methods shared by every Swift sequence (arrays, iterators, strings, dictionaries).
+/// Expanded inside a trait that has `type Element` and `fn ts_elems(&self)`.
+macro_rules! seq_core {
+    () => {
+        /// Swift `forEach(_:)`.
+        fn forEach<F: FnMut(Self::Element)>(&self, f: F) {
+            self.ts_elems().for_each(f)
+        }
+        /// Swift `map(_:)` (renamed: collides with `Iterator::map`). Returns an Array.
+        fn ts_map<U, F: FnMut(Self::Element) -> U>(&self, f: F) -> Vec<U> {
+            self.ts_elems().map(f).collect()
+        }
+        /// Swift `compactMap(_:)`.
+        fn compactMap<U, F: FnMut(Self::Element) -> Option<U>>(&self, f: F) -> Vec<U> {
+            self.ts_elems().filter_map(f).collect()
+        }
+        /// Swift `flatMap(_:)` (the closure returns a sequence).
+        fn flatMap<S: IntoIterator, F: FnMut(Self::Element) -> S>(&self, f: F) -> Vec<S::Item> {
+            self.ts_elems().flat_map(f).collect()
+        }
+        /// Swift `reduce(_:_:)` (renamed: collides with `Iterator::reduce`).
+        fn ts_reduce<U, F: FnMut(U, Self::Element) -> U>(&self, initial: U, f: F) -> U {
+            self.ts_elems().fold(initial, f)
+        }
+        /// Swift `reduce(into:_:)`. The closure receives the accumulator as `&mut U` (Swift `inout`).
+        fn reduce__into_<U, F: FnMut(&mut U, Self::Element)>(&self, initial: U, mut f: F) -> U {
+            let mut acc = initial;
+            for e in self.ts_elems() {
+                f(&mut acc, e);
+            }
+            acc
+        }
+        /// Swift `enumerated()`, giving `(offset, element)` pairs (`.offset`/`.element` via [`SwiftPair`](crate::tuple::SwiftPair)).
+        fn enumerated(&self) -> Vec<(i64, Self::Element)> {
+            self.ts_elems().enumerate().map(|(i, e)| (i as i64, e)).collect()
+        }
+        /// Swift `contains(where:)`.
+        fn contains__where<F: FnMut(Self::Element) -> bool>(&self, f: F) -> bool {
+            self.ts_elems().any(f)
+        }
+        /// Swift `allSatisfy(_:)`.
+        fn allSatisfy<F: FnMut(Self::Element) -> bool>(&self, f: F) -> bool {
+            self.ts_elems().all(f)
+        }
+        /// Swift `first(where:)`.
+        fn first__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element>
+        where
+            Self::Element: Clone,
+        {
+            self.ts_elems().find(|e| f(e.clone()))
+        }
+        /// Swift `firstIndex(where:)`.
+        fn firstIndex__where<F: FnMut(Self::Element) -> bool>(&self, f: F) -> Option<i64> {
+            self.ts_elems().position(f).map(|i| i as i64)
+        }
+        /// Swift `count(where:)`.
+        fn count__where<F: FnMut(Self::Element) -> bool>(&self, f: F) -> i64 {
+            self.ts_elems().map(f).filter(|b| *b).count() as i64
+        }
+        /// Swift `min()` (renamed: collides with `Ord::min`/`Iterator::min`). The first minimal element.
+        fn ts_min(&self) -> Option<Self::Element>
+        where
+            Self::Element: PartialOrd,
+        {
+            use std::cmp::Ordering;
+            self.ts_elems().fold(None, |m, e| match m {
+                Some(m) if e.partial_cmp(&m) != Some(Ordering::Less) => Some(m),
+                _ => Some(e),
+            })
+        }
+        /// Swift `max()` (renamed: collides with `Ord::max`/`Iterator::max`). The first maximal element.
+        fn ts_max(&self) -> Option<Self::Element>
+        where
+            Self::Element: PartialOrd,
+        {
+            use std::cmp::Ordering;
+            self.ts_elems().fold(None, |m, e| match m {
+                Some(m) if m.partial_cmp(&e) != Some(Ordering::Less) => Some(m),
+                _ => Some(e),
+            })
+        }
+        /// Swift `min(by:)`. The closure is `areInIncreasingOrder(&a, &b)`.
+        fn min__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element> {
+            self.ts_elems().fold(None, |m, e| match m {
+                Some(m) if !f(&e, &m) => Some(m),
+                _ => Some(e),
+            })
+        }
+        /// Swift `max(by:)`. The closure is `areInIncreasingOrder(&a, &b)`.
+        fn max__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element> {
+            self.ts_elems().fold(None, |m, e| match m {
+                Some(m) if !f(&m, &e) => Some(m),
+                _ => Some(e),
+            })
+        }
+        /// Swift `sorted()` (stable; `PartialOrd`, so `[Double]` works).
+        fn sorted(&self) -> Vec<Self::Element>
+        where
+            Self::Element: PartialOrd,
+        {
+            let mut v: Vec<_> = self.ts_elems().collect();
+            v.sort_by($crate::sequence::partial);
+            v
+        }
+        /// Swift `sorted(by:)` (stable). The closure is `areInIncreasingOrder(&a, &b)`.
+        fn sorted__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element> {
+            let mut v: Vec<_> = self.ts_elems().collect();
+            v.sort_by(|a, b| $crate::sequence::ordering_from(&mut f, a, b));
+            v
+        }
+        /// Swift `first` (renamed: collides with slice `first()`, which returns `Option<&T>`).
+        fn ts_first(&self) -> Option<Self::Element> {
+            self.ts_elems().next()
+        }
+    };
+}
+
+/// Element-equality searches (arrays and iterators, not strings or dictionaries).
+macro_rules! seq_search {
+    () => {
+        /// Swift `contains(_:)` (renamed: collides with slice/range `contains(&T)`).
+        /// Accepts `T` or `&T` (`borrow x`).
+        fn ts_contains<Q: Borrow<Self::Element>>(&self, x: Q) -> bool
+        where
+            Self::Element: PartialEq,
+        {
+            let x = x.borrow();
+            self.ts_elems().any(|e| &e == x)
+        }
+        /// Swift `firstIndex(of:)`.
+        fn firstIndex__of<Q: Borrow<Self::Element>>(&self, x: Q) -> Option<i64>
+        where
+            Self::Element: PartialEq,
+        {
+            let x = x.borrow();
+            self.ts_elems().position(|e| &e == x).map(|i| i as i64)
+        }
+        /// Swift `index(of:)` (deprecated alias of `firstIndex(of:)`).
+        fn index__of<Q: Borrow<Self::Element>>(&self, x: Q) -> Option<i64>
+        where
+            Self::Element: PartialEq,
+        {
+            self.firstIndex__of(x)
+        }
+        /// Swift `lastIndex(of:)`.
+        fn lastIndex__of<Q: Borrow<Self::Element>>(&self, x: Q) -> Option<i64>
+        where
+            Self::Element: PartialEq,
+        {
+            let x = x.borrow();
+            let mut last = None;
+            for (i, e) in self.ts_elems().enumerate() {
+                if &e == x {
+                    last = Some(i as i64);
+                }
+            }
+            last
+        }
+        /// Swift `starts(with:)`. Accepts any sequence of `T` or `&T`.
+        fn starts__with<S>(&self, prefix: S) -> bool
+        where
+            S: IntoIterator,
+            S::Item: Borrow<Self::Element>,
+            Self::Element: PartialEq,
+        {
+            let mut it = self.ts_elems();
+            prefix.into_iter().all(|p| it.next().is_some_and(|e| &e == p.borrow()))
+        }
+        /// Swift `elementsEqual(_:)`.
+        fn elementsEqual<S>(&self, other: S) -> bool
+        where
+            S: IntoIterator,
+            S::Item: Borrow<Self::Element>,
+            Self::Element: PartialEq,
+        {
+            let mut it = self.ts_elems();
+            let mut ot = other.into_iter();
+            loop {
+                match (it.next(), ot.next()) {
+                    (None, None) => return true,
+                    (Some(a), Some(b)) if &a == b.borrow() => {}
+                    _ => return false,
+                }
+            }
+        }
+    };
+}
+
+/// Array-returning slicing algorithms (arrays and iterators; strings have String-returning versions).
+macro_rules! seq_array_like {
+    () => {
+        /// Swift `filter(_:)` (renamed: collides with `Iterator::filter`/`Option::filter`). Returns an Array.
+        fn ts_filter<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element>
+        where
+            Self::Element: Clone,
+        {
+            self.ts_elems().filter(|e| f(e.clone())).collect()
+        }
+        /// Swift `reversed()`. Returns an Array.
+        fn reversed(&self) -> Vec<Self::Element> {
+            let mut v: Vec<_> = self.ts_elems().collect();
+            v.reverse();
+            v
+        }
+        /// Swift `prefix(_:)`: at most the first `n` elements.
+        #[track_caller]
+        fn prefix(&self, n: i64) -> Vec<Self::Element> {
+            let n = $crate::util::count(n, "take");
+            self.ts_elems().take(n).collect()
+        }
+        /// Swift `suffix(_:)`: at most the last `n` elements.
+        #[track_caller]
+        fn suffix(&self, n: i64) -> Vec<Self::Element> {
+            let n = $crate::util::count(n, "take");
+            let mut v: Vec<_> = self.ts_elems().collect();
+            let k = v.len().saturating_sub(n);
+            v.drain(..k);
+            v
+        }
+        /// Swift `dropFirst()`.
+        fn dropFirst(&self) -> Vec<Self::Element> {
+            self.ts_elems().skip(1).collect()
+        }
+        /// Swift `dropFirst(_:)` (arity overload: the compiler renames 1-argument `dropFirst`).
+        #[track_caller]
+        fn ts_dropFirst_1(&self, n: i64) -> Vec<Self::Element> {
+            let n = $crate::util::count(n, "drop");
+            self.ts_elems().skip(n).collect()
+        }
+        /// Swift `dropLast()`.
+        fn dropLast(&self) -> Vec<Self::Element> {
+            self.ts_dropLast_1(1)
+        }
+        /// Swift `dropLast(_:)` (arity overload: the compiler renames 1-argument `dropLast`).
+        #[track_caller]
+        fn ts_dropLast_1(&self, n: i64) -> Vec<Self::Element> {
+            let n = $crate::util::count(n, "drop");
+            let mut v: Vec<_> = self.ts_elems().collect();
+            v.truncate(v.len().saturating_sub(n));
+            v
+        }
+        /// Swift `last` (renamed: collides with slice `last()` and `Iterator::last`).
+        fn ts_last(&self) -> Option<Self::Element> {
+            self.ts_elems().last()
+        }
+        /// Swift `lastIndex(where:)`.
+        fn lastIndex__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<i64> {
+            let mut last = None;
+            for (i, e) in self.ts_elems().enumerate() {
+                if f(e) {
+                    last = Some(i as i64);
+                }
+            }
+            last
+        }
+    };
+}
+
+pub(crate) use seq_core;
+
+/// Swift `Collection` properties that need no `Clone`: `count`, `isEmpty`,
+/// `indices`, `startIndex`, `endIndex`. Implemented for `[T]`, so it covers
+/// `Vec<T>` and `[T; N]` through autoderef.
+pub trait SwiftCollection {
+    /// Swift `count` (renamed: collides with `Iterator::count`).
+    fn ts_count(&self) -> i64;
+    /// Swift `isEmpty`.
+    fn isEmpty(&self) -> bool;
+    /// Swift `indices` (`0..<count`).
+    fn indices(&self) -> std::ops::Range<i64> {
+        0..self.ts_count()
+    }
+    /// Swift `startIndex` (always 0 for arrays).
+    fn startIndex(&self) -> i64 {
+        0
+    }
+    /// Swift `endIndex` (= `count`).
+    fn endIndex(&self) -> i64 {
+        self.ts_count()
+    }
+}
+
+impl<T> SwiftCollection for [T] {
+    fn ts_count(&self) -> i64 {
+        self.len() as i64
+    }
+    fn isEmpty(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+/// Swift `Sequence`/`Collection` algorithms on arrays. Implemented for `[T]`
+/// (`T: Clone`), so it covers `Vec<T>`, `[T; N]` and slices through autoderef.
+pub trait SwiftSequence {
+    /// Swift `Element`.
+    type Element;
+    /// Cloned elements, in order. Every algorithm is built on this.
+    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
+    seq_core!();
+    seq_search!();
+    seq_array_like!();
+}
+
+impl<T: Clone> SwiftSequence for [T] {
+    type Element = T;
+    fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
+        self.iter().cloned()
+    }
+    fn ts_last(&self) -> Option<T> {
+        self.last().cloned()
+    }
+    fn dropLast(&self) -> Vec<T> {
+        self[..self.len().saturating_sub(1)].to_vec()
+    }
+}
+
+/// Swift sequence algorithms on any cloneable Rust iterator. This covers Swift
+/// ranges (`0..<n` → `Range<i64>`, `1...n` → `RangeInclusive<i64>`) and Rust
+/// iterators like `xs.iter()` or `s.chars()`. The receiver is `&self`: the
+/// iterator is cloned, so a range stays usable after `r.map { … }`.
+pub trait SwiftIteratorSequence {
+    /// Swift `Element`.
+    type Element;
+    /// The remaining elements (a clone of the iterator).
+    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
+    /// Swift `count` (renamed: collides with `Iterator::count`). O(1) for ranges.
+    fn ts_count(&self) -> i64 {
+        let it = self.ts_elems();
+        match it.size_hint() {
+            (lo, Some(hi)) if lo == hi => lo as i64,
+            _ => it.count() as i64,
+        }
+    }
+    /// Swift `isEmpty`.
+    fn isEmpty(&self) -> bool {
+        self.ts_elems().next().is_none()
+    }
+    seq_core!();
+    seq_search!();
+    seq_array_like!();
+}
+
+impl<I: Iterator + Clone> SwiftIteratorSequence for I {
+    type Element = I::Item;
+    fn ts_elems(&self) -> impl Iterator<Item = I::Item> + '_ {
+        self.clone()
+    }
+}

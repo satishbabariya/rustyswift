@@ -1,0 +1,95 @@
+//! # tswift-rt: the tswift runtime
+//!
+//! Swift-named APIs (`append`, `count`, `isEmpty`, `map`, …) as extension traits
+//! over Rust std types. The compiler injects `use ::tswift_rt::prelude::*;`
+//! into every crate and lowers Swift member calls to Rust method calls of the
+//! same (mangled) name.
+//!
+//! ## Conventions
+//! * Swift `Int` is `i64`: every count, index and offset is `i64`.
+//! * A property is a zero-argument method: `xs.count` → `xs.ts_count()`.
+//! * Labels are mangled: `insert(_:at:)` → `insert___at`, `reduce(into:_:)` → `reduce__into_`.
+//! * Collection results are owned `Vec`s (Swift `Array`) and `String`s.
+//! * Element closures receive elements **by value** (a clone, Swift copy
+//!   semantics), so `{ $0 > 2 }` and `{ $0.name }` type-check. Comparator
+//!   closures (`sorted(by:)`, `sort(by:)`, `min(by:)`, `max(by:)`) receive `(&T, &T)`.
+//!   `reduce(into:_:)` passes the accumulator as `&mut U`.
+//!
+//! ## Renamed Swift names
+//! The Swift names below collide with an inherent method or a std-prelude
+//! trait method on some receiver type (inherent methods and earlier autoderef
+//! steps win, and same-step trait methods are ambiguous). The compiler must
+//! rename them **by name, regardless of receiver type**, at every member
+//! reference (instance and static) **and** at every declaration of a user
+//! method or protocol requirement with that mangled name, so user types stay
+//! consistent:
+//!
+//! | Swift (mangled) | Rust | colliding with |
+//! |---|---|---|
+//! | `append` | `ts_append` | `Vec::append(&mut Vec)` |
+//! | `count` | `ts_count` | `Iterator::count` (ranges) |
+//! | `contains` | `ts_contains` | `[T]::contains(&T)`, `str::contains(Pattern)`, `Range::contains(&T)` |
+//! | `first` | `ts_first` | `[T]::first() -> Option<&T>` |
+//! | `last` | `ts_last` | `[T]::last()`, `Iterator::last` |
+//! | `map` | `ts_map` | `Iterator::map` (ranges). `Option`/`Result` get `ts_map` too |
+//! | `filter` | `ts_filter` | `Iterator::filter`, `Option::filter` |
+//! | `reduce` | `ts_reduce` | `Iterator::reduce` |
+//! | `min` / `max` | `ts_min` / `ts_max` | `Ord::min`/`Ord::max` (`Vec`, `String`, integers), `Iterator` |
+//! | `sort` | `ts_sort` | `[T]::sort` (requires `Ord`, so it rejects `[Double]`) |
+//! | `keys` / `values` | `ts_keys` / `ts_values` | `HashMap::keys`/`values` (iterators) |
+//! | `capacity` | `ts_capacity` | `Vec::capacity -> usize` |
+//!
+//! Arity overloads (Swift default arguments) are renamed by `(name, argc)`:
+//! `dropFirst`/1 → `ts_dropFirst_1`, `dropLast`/1 → `ts_dropLast_1`,
+//! `removeFirst`/1 → `ts_removeFirst_1`, `removeLast`/1 → `ts_removeLast_1`
+//! (methods), and `fatalError`/0 → `ts_fatalError_0`, `assert`/1 → `ts_assert_1`,
+//! `precondition`/1 → `ts_precondition_1` (free functions).
+//! Free function calls (`min(a, b)`, `max(a, b)`) are **not** renamed.
+//!
+//! `reverse`, `signum` and Rust-only names are not wrapped: the std inherent
+//! methods already have Swift's meaning.
+//!
+//! ## Subscripts
+//! See [`Subscript`], [`SubscriptGet`], [`SubscriptSet`], [`SubscriptDefault`].
+
+#![allow(non_snake_case)]
+
+mod util;
+
+pub mod array;
+pub mod character;
+pub mod describe;
+pub mod dictionary;
+pub mod functions;
+pub mod numeric;
+pub mod optional;
+pub mod sequence;
+pub mod string;
+pub mod subscript;
+pub mod tuple;
+
+pub use describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription};
+pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
+
+/// Everything a tswift crate needs in scope: every extension trait (imported
+/// anonymously, so the names do not pollute the user's namespace), the
+/// [`Describe`] print hook, and the Swift free functions.
+pub mod prelude {
+    pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
+    pub use crate::character::SwiftCharacter as _;
+    pub use crate::describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription as _};
+    pub use crate::dictionary::{SwiftDictionary as _, SwiftDictionarySequence as _};
+    pub use crate::functions::{
+        abs, assert, ceil, fatalError, floor, max, min, pow, precondition, readLine, sqrt,
+        stride__from_through_by, stride__from_to_by, ts_assert_1, ts_fatalError_0,
+        ts_precondition_1, zip,
+    };
+    pub use crate::numeric::{SwiftAbs as _, SwiftFloatingPoint as _, SwiftInteger as _};
+    pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
+    pub use crate::sequence::{SwiftCollection as _, SwiftIteratorSequence as _, SwiftSequence as _};
+    pub use crate::string::{SwiftJoined as _, SwiftString as _, SwiftStringMut as _};
+    pub use crate::subscript::{
+        Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,
+    };
+    pub use crate::tuple::SwiftPair as _;
+}
