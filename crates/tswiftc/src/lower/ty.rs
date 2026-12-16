@@ -36,7 +36,7 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Character" => &["{{root}}", "tswift_rt", "Character"],
         // Swift `Unicode.Scalar`
         "UnicodeScalar" => &["char"],
-        "Array" => &["{{root}}", "std", "vec", "Vec"],
+        "Array" | "ContiguousArray" => &["{{root}}", "std", "vec", "Vec"],
         "ArraySlice" => &["{{root}}", "tswift_rt", "ArraySlice"],
         "Dictionary" => &["{{root}}", "std", "collections", "HashMap"],
         "Set" => &["{{root}}", "std", "collections", "HashSet"],
@@ -71,6 +71,7 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "Sendable" => &[&["{{root}}", "std", "marker", "Send"]],
         // a generic constraint `S: Sequence`, with `S.Element` its element type (#120)
         "Sequence" | "Collection" => &[&["{{root}}", "tswift_rt", "Sequence"]],
+        "RandomNumberGenerator" => &[&["{{root}}", "tswift_rt", "RandomNumberGenerator"]],
         _ => return None,
     })
 }

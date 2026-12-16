@@ -746,3 +746,37 @@ impl<T: Debug + ?Sized> StringInitDebug for StringInit<'_, T> {
         format!("{:?}", self.0)
     }
 }
+
+/// The value of Swift `type(of: x)`: prints the type's name (`Int`, `Array<Double>`, `Point`),
+/// qualified (`Swift.Int`) inside a collection, as Swift prints a metatype.
+pub struct Metatype<T: ?Sized>(std::marker::PhantomData<fn() -> Box<T>>);
+
+impl<T: ?Sized> Clone for Metatype<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: ?Sized> Copy for Metatype<T> {}
+impl<T: ?Sized> PartialEq for Metatype<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl<T: SwiftDescription> SwiftDescription for Metatype<T> {
+    fn description(&self) -> String {
+        TypeName::of::<T>(false)
+    }
+    fn debugDescription(&self) -> String {
+        TypeName::of::<T>(true)
+    }
+    fn ts_type_name(n: &mut TypeName) {
+        let inner = TypeName::of::<T>(n.is_qualified());
+        n.raw(&inner);
+        n.raw(".Type");
+    }
+}
+
+/// Swift `type(of:)`: `::tswift_rt::ts_type_of(&x)`.
+pub fn ts_type_of<T: SwiftDescription>(_: &T) -> Metatype<T> {
+    Metatype(std::marker::PhantomData)
+}

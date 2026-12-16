@@ -320,3 +320,52 @@ true
 print(true.description)
 ---
 true
+
+=== Int | random(in:) on a closed range of Int8
+let x = Int8.random(in: -2...2)
+print(x >= -2 && x <= 2)
+---
+true
+
+=== Double | random(in:) on a closed range
+let x = Double.random(in: 1...2)
+print(x >= 1 && x <= 2)
+---
+true
+
+=== Double | leastNormalMagnitude, ulpOfOne
+print(Double.leastNormalMagnitude, Double.ulpOfOne)
+---
+2.2250738585072014e-308 2.220446049250313e-16
+
+=== Double | sign of negative zero
+print((-0.0).sign == .minus, (0.0).sign)
+---
+true plus
+
+=== Double | advanced(by:)
+print(1.5.advanced(by: 2))
+---
+3.5
+
+=== Bool | init(_:) rejects other text
+print(Bool("false")!, Bool("True") == nil, Bool("") == nil)
+---
+false true true
+
+=== Bool | random(using:)
+struct Lcg: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+}
+var g = Lcg(state: 3)
+var trues = 0
+for _ in 0..<100 {
+    if Bool.random(using: &g) { trues += 1 }
+}
+print(trues > 0 && trues < 100)
+---
+true

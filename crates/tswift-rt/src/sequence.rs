@@ -142,6 +142,11 @@ macro_rules! seq_core {
         fn ts_first(&self) -> Option<Self::Element> {
             self.ts_elems().next()
         }
+        /// Swift `makeIterator()`: an iterator over a copy of the elements, whose `next()`
+        /// returns each in turn and then `nil`.
+        fn makeIterator(&self) -> std::vec::IntoIter<Self::Element> {
+            self.ts_elems().collect::<Vec<_>>().into_iter()
+        }
     };
 }
 
@@ -239,6 +244,32 @@ macro_rules! seq_search {
         {
             let sep = separator.borrow();
             $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, maxSplits, omittingEmptySubsequences)
+        }
+        /// Swift `lexicographicallyPrecedes(_:)`: the first unequal pair decides; a proper
+        /// prefix precedes.
+        fn lexicographicallyPrecedes<S>(&self, other: S) -> bool
+        where
+            S: IntoIterator,
+            S::Item: Borrow<Self::Element>,
+            Self::Element: PartialOrd,
+        {
+            let mut it = self.ts_elems();
+            let mut ot = other.into_iter();
+            loop {
+                match (it.next(), ot.next()) {
+                    (_, None) => return false,
+                    (None, Some(_)) => return true,
+                    (Some(a), Some(b)) => {
+                        let b = b.borrow();
+                        if &a < b {
+                            return true;
+                        }
+                        if b < &a {
+                            return false;
+                        }
+                    }
+                }
+            }
         }
         /// Swift `elementsEqual(_:)`.
         fn elementsEqual<S>(&self, other: S) -> bool
@@ -346,6 +377,25 @@ macro_rules! seq_array_like {
             Self::Element: Clone,
         {
             $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), maxSplits, omittingEmptySubsequences)
+        }
+        /// Swift `split(maxSplits:whereSeparator:)`.
+        #[track_caller]
+        fn split__maxSplits_whereSeparator<F: FnMut(Self::Element) -> bool>(&self, maxSplits: i64, mut f: F) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: Clone,
+        {
+            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), maxSplits, true)
+        }
+        /// Swift `split(omittingEmptySubsequences:whereSeparator:)`.
+        fn split__omittingEmptySubsequences_whereSeparator<F: FnMut(Self::Element) -> bool>(
+            &self,
+            omittingEmptySubsequences: bool,
+            mut f: F,
+        ) -> Vec<Vec<Self::Element>>
+        where
+            Self::Element: Clone,
+        {
+            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), i64::MAX, omittingEmptySubsequences)
         }
         /// swift-algorithms `chunks(ofCount:)`: consecutive Arrays of `n`
         /// elements (the last one may be shorter).
@@ -575,6 +625,36 @@ pub trait SwiftCollection {
     fn endIndex(&self) -> i64 {
         self.ts_count()
     }
+    /// Swift `index(after:)`: `i + 1` (an Array's index is its offset; not bounds-checked, as in Swift).
+    fn index__after(&self, i: i64) -> i64 {
+        i + 1
+    }
+    /// Swift `index(before:)`: `i - 1`.
+    fn index__before(&self, i: i64) -> i64 {
+        i - 1
+    }
+    /// Swift `index(_:offsetBy:)`: `i + n`.
+    fn index___offsetBy(&self, i: i64, n: i64) -> i64 {
+        i + n
+    }
+    /// Swift `index(_:offsetBy:limitedBy:)`: `nil` when the offset passes `limit`.
+    fn index___offsetBy_limitedBy(&self, i: i64, n: i64, limit: i64) -> Option<i64> {
+        let l = limit - i;
+        let past = if n > 0 { l >= 0 && l < n } else { l <= 0 && n < l };
+        if past { None } else { Some(i + n) }
+    }
+    /// Swift `distance(from:to:)`: `j - i`.
+    fn distance__from_to(&self, i: i64, j: i64) -> i64 {
+        j - i
+    }
+    /// Swift `formIndex(after:)`.
+    fn formIndex__after(&self, i: &mut i64) {
+        *i += 1
+    }
+    /// Swift `formIndex(before:)`.
+    fn formIndex__before(&self, i: &mut i64) {
+        *i -= 1
+    }
 }
 
 impl<T> SwiftCollection for [T] {
@@ -695,6 +775,97 @@ impl<T: Clone> SwiftRangeUpper<T> for std::ops::RangeToInclusive<T> {
 /// bound type only needs to be `Comparable` (no iteration).
 pub fn ts_range_contains<T: PartialOrd, R: std::ops::RangeBounds<T>>(r: &R, x: &T) -> bool {
     r.contains(x)
+}
+
+/// Swift `clamped(to:)` on `Range` and `ClosedRange`.
+pub trait SwiftRangeClamp: Sized {
+    /// Swift `clamped(to:)`: this range limited to `limits` (a range of the same kind).
+    fn clamped__to(&self, limits: Self) -> Self;
+}
+
+/// Swift `overlaps(_:)` on `Range` and `ClosedRange`, with either kind as the argument.
+pub trait SwiftRangeOverlaps<R> {
+    /// Swift `overlaps(_:)`: do the two ranges share an element?
+    fn overlaps(&self, other: R) -> bool;
+}
+
+/// `x` moved into `lo...hi`, as Swift's `clamped(to:)` computes each bound.
+fn clamp_bound<T: PartialOrd + Clone>(x: &T, lo: &T, hi: &T) -> T {
+    if lo > x {
+        lo.clone()
+    } else if hi < x {
+        hi.clone()
+    } else {
+        x.clone()
+    }
+}
+
+impl<T: PartialOrd + Clone> SwiftRangeClamp for std::ops::Range<T> {
+    fn clamped__to(&self, l: Self) -> Self {
+        clamp_bound(&self.start, &l.start, &l.end)..clamp_bound(&self.end, &l.start, &l.end)
+    }
+}
+impl<T: PartialOrd + Clone> SwiftRangeClamp for std::ops::RangeInclusive<T> {
+    fn clamped__to(&self, l: Self) -> Self {
+        let (lo, hi) = (l.start(), l.end());
+        clamp_bound(self.start(), lo, hi)..=clamp_bound(self.end(), lo, hi)
+    }
+}
+impl<T: PartialOrd> SwiftRangeOverlaps<std::ops::Range<T>> for std::ops::Range<T> {
+    fn overlaps(&self, o: std::ops::Range<T>) -> bool {
+        !(o.end <= self.start || self.end <= o.start || self.start >= self.end || o.start >= o.end)
+    }
+}
+impl<T: PartialOrd> SwiftRangeOverlaps<std::ops::RangeInclusive<T>> for std::ops::Range<T> {
+    fn overlaps(&self, o: std::ops::RangeInclusive<T>) -> bool {
+        !(o.end() < &self.start || &self.end <= o.start() || self.start >= self.end)
+    }
+}
+impl<T: PartialOrd> SwiftRangeOverlaps<std::ops::RangeInclusive<T>> for std::ops::RangeInclusive<T> {
+    fn overlaps(&self, o: std::ops::RangeInclusive<T>) -> bool {
+        !(o.end() < self.start() || self.end() < o.start())
+    }
+}
+impl<T: PartialOrd> SwiftRangeOverlaps<std::ops::Range<T>> for std::ops::RangeInclusive<T> {
+    fn overlaps(&self, o: std::ops::Range<T>) -> bool {
+        !(self.end() < &o.start || &o.end <= self.start() || o.start >= o.end)
+    }
+}
+
+/// Swift's `~=` for a range pattern (`(1...5) ~= x`) and for a value (`a ~= b` is `a == b`):
+/// `::tswift_rt::ts_pattern_match(&pattern, &value)`.
+pub trait SwiftPatternMatch<V: ?Sized> {
+    /// Does `value` match this pattern?
+    fn ts_pattern_match(&self, value: &V) -> bool;
+}
+impl<T: PartialOrd> SwiftPatternMatch<T> for std::ops::Range<T> {
+    fn ts_pattern_match(&self, v: &T) -> bool {
+        &self.start <= v && v < &self.end
+    }
+}
+impl<T: PartialOrd> SwiftPatternMatch<T> for std::ops::RangeInclusive<T> {
+    fn ts_pattern_match(&self, v: &T) -> bool {
+        self.start() <= v && v <= self.end()
+    }
+}
+impl<T: PartialOrd> SwiftPatternMatch<T> for std::ops::RangeFrom<T> {
+    fn ts_pattern_match(&self, v: &T) -> bool {
+        &self.start <= v
+    }
+}
+impl<T: PartialOrd> SwiftPatternMatch<T> for std::ops::RangeTo<T> {
+    fn ts_pattern_match(&self, v: &T) -> bool {
+        v < &self.end
+    }
+}
+impl<T: PartialOrd> SwiftPatternMatch<T> for std::ops::RangeToInclusive<T> {
+    fn ts_pattern_match(&self, v: &T) -> bool {
+        v <= &self.end
+    }
+}
+/// `pattern ~= value`.
+pub fn ts_pattern_match<P: SwiftPatternMatch<V> + ?Sized, V: ?Sized>(pattern: &P, value: &V) -> bool {
+    pattern.ts_pattern_match(value)
 }
 
 /// Swift `Sequence` (and `Collection`) as a generic constraint: `func f<S: Sequence>(_ s: S)

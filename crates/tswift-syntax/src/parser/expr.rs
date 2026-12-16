@@ -64,6 +64,7 @@ fn binary_op(op: Op) -> Option<(Infix, u8, Assoc)> {
         Op::Ne => (Bin(BinOp::Ne), PREC_CMP, None),
         Op::Identical => (Bin(BinOp::Identical), PREC_CMP, None),
         Op::NotIdentical => (Bin(BinOp::NotIdentical), PREC_CMP, None),
+        Op::TildeEq => (Bin(BinOp::PatternMatch), PREC_CMP, None),
         Op::Lt => (Bin(BinOp::Lt), PREC_CMP, None),
         Op::Le => (Bin(BinOp::Le), PREC_CMP, None),
         Op::Gt => (Bin(BinOp::Gt), PREC_CMP, None),

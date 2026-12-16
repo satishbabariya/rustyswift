@@ -99,8 +99,8 @@ Swift programs assume in practice.
 
 `is`, `as?` and `as!` are not supported, except in `catch` clauses (the error is a
 `Box<dyn Error>` that can be downcast) and from a class reference to a class (a class object
-knows its class; see [Classes](reference/classes.md#casts)). There is no `Any`, no `type(of:)`,
-no `Mirror`.
+knows its class; see [Classes](reference/classes.md#casts)). There is no `Any` and no `Mirror`;
+`type(of: x)` is the static type of `x` (printing it prints the type's name).
 
 **Why:** Rust values carry no type metadata. Generics are compiled per type, and `any P` is a trait
 object with a vtable for `P` only.
@@ -359,7 +359,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
-| `Int.random(in:)`, `String(format:)` | planned | |
+| `String(format:)` | planned | |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |
 | a protocol requirement that is a generic subscript; two subscripts with the same index types that differ only in labels | not decided | |
 | printing a value of a generic type's parameter in a protocol requirement's implementation or in `description` (other methods and generic functions can) | needs `T: CustomStringConvertible` for now | [#233](https://github.com/satishbabariya/rustyswift/issues/233) |

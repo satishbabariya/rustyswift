@@ -64,6 +64,9 @@ const OPTION_SET_METHODS: &[&str] = &[
     "isSuperset", "isDisjoint", "formUnion", "formIntersection", "formSymmetricDifference", "subtract",
 ];
 
+/// `FloatingPoint` methods whose number arguments have the receiver's type.
+const FLOAT_ARG_METHODS: &[&str] = &["truncatingRemainder", "remainder", "addingProduct", "advanced", "distance", "isEqual", "isLess", "isLessThanOrEqualTo"];
+
 /// Standard-library methods whose closure receives one element at a time.
 const ELEMENT_CLOSURE_METHODS: &[&str] = &[
     "map", "compactMap", "flatMap", "filter", "forEach", "first", "contains", "allSatisfy", "firstIndex", "lastIndex", "last",
@@ -865,7 +868,8 @@ impl<'a> Lcx<'a> {
             ExprKind::Switch(s) => self.switch(s, true, expected, None, sp),
             ExprKind::Range(lo, hi, closed) => {
                 let ends: Vec<&Expr> = lo.iter().chain(hi.iter()).map(|b| &**b).collect();
-                let ctx = self.operand_ctx(&ends, None);
+                let bound = self.range_bound_of(expected);
+                let ctx = self.operand_ctx(&ends, bound.as_ref());
                 let lo = lo.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
                 let hi = hi.as_ref().map(|x| self.expr_with(x, ctx.as_ref()));
                 self.rb.range(lo, hi, *closed, sp)
@@ -936,6 +940,17 @@ impl<'a> Lcx<'a> {
     /// is numeric. A literal-only group is `Int` (`Double` with a float literal in it, so
     /// `2.5 * 2` works). If some operand's type is unknown to us, `Infer`: rustc unifies the
     /// literal with it.
+    /// The bound type of an expected `Range<T>` / `ClosedRange<T>`: `Double.random(in: 0..<1)`
+    /// gives the literal ends their type.
+    fn range_bound_of(&self, expected: Option<&Type>) -> Option<Type> {
+        expected.and_then(|t| match &self.norm_ty(t).kind {
+            TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange") && segs[0].generic_args.len() == 1 => {
+                Some(segs[0].generic_args[0].clone())
+            }
+            _ => None,
+        })
+    }
+
     pub fn operand_ctx(&self, ops: &[&Expr], outer: Option<&Type>) -> Option<Type> {
         if let Some(t) = ops.iter().filter(|e| !is_literalish(e)).find_map(|e| self.type_of(e)) {
             return Some(t);
@@ -1170,6 +1185,10 @@ impl<'a> Lcx<'a> {
         let n = &id.name;
         if self.fns.last().is_some_and(|f| f.deref_names.contains(n)) {
             return None;
+        }
+        // Swift `ContiguousArray` is an Array here (`Vec`, contiguous either way)
+        if n == "ContiguousArray" && !self.ix.types.contains(n) {
+            return Some(TypeRef::Builtin("Array".into(), gargs.to_vec()));
         }
         if builtin_type(n).is_some() && !self.ix.types.contains(n) {
             return Some(TypeRef::Builtin(n.clone(), gargs.to_vec()));
@@ -1583,6 +1602,38 @@ impl<'a> Lcx<'a> {
         if matches!(op, BinOp::Identical | BinOp::NotIdentical) {
             return self.class_identity(op, l, r_, sp);
         }
+        // `pattern ~= value`: a range pattern contains the value (`::tswift_rt::ts_pattern_match`);
+        // any other pattern is compared with `==`, as Swift's `~=` for `Equatable` does
+        if op == BinOp::PatternMatch {
+            let is_range = |e: &Expr| match &e.kind {
+                ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..) => true,
+                ExprKind::Paren(x) => matches!(x.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)),
+                _ => false,
+            };
+            let range_typed = self.type_of(l).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange")));
+            if !is_range(l) && !range_typed {
+                return self.binary(BinOp::Eq, l, r_, expected, sp);
+            }
+            let ends: Vec<&Expr> = match &l.kind {
+                ExprKind::Paren(x) => match &x.kind {
+                    ExprKind::Binary(_, a, b) => vec![&**a, &**b, r_],
+                    _ => vec![r_],
+                },
+                ExprKind::Binary(_, a, b) => vec![&**a, &**b, r_],
+                _ => vec![r_],
+            };
+            let ctx = self.operand_ctx(&ends, None);
+            let range_ctx = ctx.clone().map(|t| Type {
+                kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Range".into(), span: l.span }, generic_args: vec![t] }]),
+                span: l.span,
+            });
+            let p = self.expr_with(l, range_ctx.as_ref());
+            let v = self.expr_with(r_, ctx.as_ref());
+            let (psp, vsp) = (p.span, v.span);
+            let p = self.rb.addr_of(false, p, psp);
+            let v = self.rb.addr_of(false, v, vsp);
+            return self.rb.call_global(&["tswift_rt", "ts_pattern_match"], thin_vec![p, v], sp);
+        }
         let op_sp = self.sp(l.span.shrink_to_hi().to(r_.span.shrink_to_lo()));
         // x == nil / x != nil
         if matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -1617,7 +1668,8 @@ impl<'a> Lcx<'a> {
                 self.rb.call_global(&["tswift_rt", overflow_fn(op)], thin_vec![a, b], sp)
             }
             BinOp::RangeHalfOpen | BinOp::RangeClosed => {
-                let ctx = self.operand_ctx(&[l, r_], None);
+                let bound = self.range_bound_of(expected);
+                let ctx = self.operand_ctx(&[l, r_], bound.as_ref());
                 let a = self.expr_with(l, ctx.as_ref());
                 let b = self.expr_with(r_, ctx.as_ref());
                 self.rb.range(Some(a), Some(b), op == BinOp::RangeClosed, sp)
@@ -2067,6 +2119,18 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Ident(id, gargs) if id.name == "debugPrint" && gargs.is_empty() && !self.ix.funcs_by_base.contains_key("debugPrint") => {
                 self.print_with(args, true, sp)
+            }
+            // `type(of: x)`: `::tswift_rt::ts_type_of(&x)`, which prints the type's name
+            ExprKind::Ident(id, gargs)
+                if id.name == "type"
+                    && gargs.is_empty()
+                    && !self.ix.funcs_by_base.contains_key("type")
+                    && matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "of")) =>
+            {
+                let v = self.place(&args[0].value, false);
+                let vsp = v.span;
+                let r = self.rb.addr_of(false, v, vsp);
+                self.rb.call_global(&["tswift_rt", "ts_type_of"], thin_vec![r], sp)
             }
             ExprKind::Ident(id, gargs) => {
                 if gargs.is_empty()
@@ -2593,6 +2657,18 @@ impl<'a> Lcx<'a> {
                     (None, Recv::Unknown) if base != "reduce" => Some(infer_ty()),
                     (None, _) => None,
                 },
+                // `x.truncatingRemainder(dividingBy: 2)`: a floating-point method's number
+                // arguments have the receiver's type
+                Callee::Method(_, Some(t)) if FLOAT_ARG_METHODS.contains(&base) && matches!(self.numeric_of(t), Some("f64" | "f32")) => Some(t.clone()),
+                // `Double.random(in: 0..<1)`: a range of the type
+                Callee::Static(owner) if base == "random" && a.label.as_ref().is_some_and(|l| l.name == "in") && is_primitive_numeric(owner) => {
+                    let closed = matches!(&a.value.kind, ExprKind::Range(_, _, true) | ExprKind::Binary(BinOp::RangeClosed, ..));
+                    let name = if closed { "ClosedRange" } else { "Range" };
+                    Some(Type {
+                        kind: TypeKind::Path(vec![PathSegment { name: Ident { name: name.into(), span: a.value.span }, generic_args: vec![crate::index::named_type(owner)] }]),
+                        span: a.value.span,
+                    })
+                }
                 _ => Some(infer_ty()),
             };
             // `steps.reduce({ $0 }) { acc, f in compose(acc, f) }` over stored closures: the
@@ -2872,6 +2948,17 @@ impl<'a> Lcx<'a> {
                     })));
                     let f = self.rb.expr_path(path);
                     return self.rb.call(f, thin_vec![v], sp);
+                }
+                // `Bool("true")` is failable: `::tswift_rt::ts_bool_init(&s)`
+                ("Bool", [a]) if a.label.is_none() && self.is_string_operand(&a.value) => {
+                    let v = if is_place_like(&a.value) {
+                        let p = self.place(&a.value, false);
+                        let psp = p.span;
+                        self.rb.addr_of(false, p, psp)
+                    } else {
+                        self.expr(&a.value)
+                    };
+                    return self.rb.call_global(&["tswift_rt", "ts_bool_init"], thin_vec![v], sp);
                 }
                 // `String(format: "%d", n)` (#278)
                 ("String", [_, ..]) if super::foundation::is_string_format(args) => return self.string_format(args, sp),
@@ -4332,7 +4419,6 @@ fn builtin_constant(ty: &str, member: &str) -> Option<&'static [&'static str]> {
         ("Double", "infinity") => &["std", "primitive", "f64", "INFINITY"],
         ("Double", "greatestFiniteMagnitude") => &["std", "primitive", "f64", "MAX"],
         ("Double", "nan") => &["std", "primitive", "f64", "NAN"],
-        ("Float", "pi") => &["std", "f32", "consts", "PI"],
         _ => return None,
     })
 }
@@ -4367,7 +4453,7 @@ pub fn bin_op(op: BinOp) -> r::BinOpKind {
         BinOp::And => K::And,
         BinOp::Or => K::Or,
         BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul
-        | BinOp::MaskShl | BinOp::MaskShr | BinOp::Identical | BinOp::NotIdentical => unreachable!("handled separately"),
+        | BinOp::MaskShl | BinOp::MaskShr | BinOp::Identical | BinOp::NotIdentical | BinOp::PatternMatch => unreachable!("handled separately"),
     }
 }
 
@@ -4430,6 +4516,7 @@ pub fn binop_text(op: BinOp) -> &'static str {
         BinOp::MaskShr => "&>>",
         BinOp::Identical => "===",
         BinOp::NotIdentical => "!==",
+        BinOp::PatternMatch => "~=",
     }
 }
 

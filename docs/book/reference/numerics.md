@@ -180,9 +180,35 @@ Not enough bits to represent the passed value
 `x as T` is reserved for literals and types that are already the same (`3 as Double`); it does not
 convert values.
 
+## Random numbers
+
+`Int.random(in:)`, `Double.random(in:)`, `Bool.random()`, `randomElement()`, `shuffled()` and
+`shuffle()` work as in Swift, and each also takes `using:` a generator. A type that conforms to
+`RandomNumberGenerator` with a `mutating func next() -> UInt64` can be passed as one:
+
+```swift
+struct Lcg: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return state
+    }
+}
+var g = Lcg(state: 42)
+let roll = Int.random(in: 1...6, using: &g)
+print((1...6).contains(roll), [1, 2, 3].shuffled(using: &g).count)
+```
+
+```output
+true 3
+```
+
+The algorithms are Swift's (`next(upperBound:)`, the scaling of a random significand, the
+Fisher–Yates walk of `shuffle`), so a seeded generator gives the same values in both. The
+default generator is seeded per thread and is not suitable for cryptography.
+
 ## Not supported yet
 
-- `Double.random(in:)`, `Int.random(in:)` and other random number APIs.
 - Hexadecimal floating-point literals.
 - The overflow operators `&+`, `&-`, `&*`, `&<<`, `&>>`
   ([issue #50](https://github.com/satishbabariya/rustyswift/issues/50)).

@@ -13,6 +13,8 @@ pub trait SwiftArray {
     fn append__contentsOf<I: IntoIterator<Item = Self::Element>>(&mut self, xs: I);
     /// Swift `insert(_:at:)`. `i` may equal `count`.
     fn insert___at(&mut self, x: Self::Element, i: i64);
+    /// Swift `insert(contentsOf:at:)`. `i` may equal `count`.
+    fn insert__contentsOf_at<I: IntoIterator<Item = Self::Element>>(&mut self, xs: I, i: i64);
     /// Swift `remove(at:)`, returning the removed element.
     fn remove__at(&mut self, i: i64) -> Self::Element;
     /// Swift `removeFirst()` (traps when empty).
@@ -27,6 +29,8 @@ pub trait SwiftArray {
     fn popLast(&mut self) -> Option<Self::Element>;
     /// Swift `removeAll()`.
     fn removeAll(&mut self);
+    /// Swift `removeAll(keepingCapacity:)`.
+    fn removeAll__keepingCapacity(&mut self, keep: bool);
     /// Swift `removeAll(where:)`. The predicate receives a clone of each element.
     fn removeAll__where<F: FnMut(Self::Element) -> bool>(&mut self, f: F)
     where
@@ -67,6 +71,11 @@ impl<T> SwiftArray for Vec<T> {
         self.insert(i, x)
     }
     #[track_caller]
+    fn insert__contentsOf_at<I: IntoIterator<Item = T>>(&mut self, xs: I, i: i64) {
+        let i = util::insertion_index(i, self.len());
+        self.splice(i..i, xs);
+    }
+    #[track_caller]
     fn remove__at(&mut self, i: i64) -> T {
         let i = util::index(i, self.len());
         self.remove(i)
@@ -104,6 +113,12 @@ impl<T> SwiftArray for Vec<T> {
     }
     fn removeAll(&mut self) {
         self.clear()
+    }
+    fn removeAll__keepingCapacity(&mut self, keep: bool) {
+        self.clear();
+        if !keep {
+            self.shrink_to_fit();
+        }
     }
     fn removeAll__where<F: FnMut(T) -> bool>(&mut self, mut f: F)
     where
@@ -146,6 +161,12 @@ pub trait SwiftMutableCollection {
     fn sort__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&mut self, f: F);
     /// Swift `swapAt(_:_:)`.
     fn swapAt(&mut self, i: i64, j: i64);
+    /// Swift `partition(by:)`: moves the elements that satisfy the predicate to the end and
+    /// returns the index of the first of them. Swift's algorithm, so the order of the elements
+    /// afterwards is Swift's too.
+    fn partition__by<F: FnMut(Self::Element) -> bool>(&mut self, f: F) -> i64
+    where
+        Self::Element: Clone;
 }
 
 impl<T> SwiftMutableCollection for [T] {
@@ -163,6 +184,35 @@ impl<T> SwiftMutableCollection for [T] {
     fn swapAt(&mut self, i: i64, j: i64) {
         let (i, j) = (util::index(i, self.len()), util::index(j, self.len()));
         self.swap(i, j)
+    }
+    fn partition__by<F: FnMut(T) -> bool>(&mut self, mut second: F) -> i64
+    where
+        T: Clone,
+    {
+        // `MutableCollection where Self: BidirectionalCollection`: walk in from both ends
+        let (mut lo, mut hi) = (0usize, self.len());
+        loop {
+            loop {
+                if lo == hi {
+                    return lo as i64;
+                }
+                if second(self[lo].clone()) {
+                    break;
+                }
+                lo += 1;
+            }
+            loop {
+                hi -= 1;
+                if lo == hi {
+                    return lo as i64;
+                }
+                if !second(self[hi].clone()) {
+                    break;
+                }
+            }
+            self.swap(lo, hi);
+            lo += 1;
+        }
     }
 }
 

@@ -339,12 +339,15 @@ impl<'a> Lcx<'a> {
                 "none" => CaseTarget::Builtin(&["std", "option", "Option", "None"], false),
                 "success" => CaseTarget::Builtin(&["std", "result", "Result", "Ok"], true),
                 "failure" => CaseTarget::Builtin(&["std", "result", "Result", "Err"], true),
+                // Swift `FloatingPointSign` (`x.sign == .minus`), when no enum of the program has the case
+                "plus" => CaseTarget::Builtin(&["tswift_rt", "FloatingPointSign", "plus"], false),
+                "minus" => CaseTarget::Builtin(&["tswift_rt", "FloatingPointSign", "minus"], false),
                 _ => return None,
             })
         };
         if let Some(segs) = ty {
             let tname = segs.last().map(|s| s.name.name.as_str()).unwrap_or("");
-            if tname == "Optional" || tname == "Result" {
+            if tname == "Optional" || tname == "Result" || (tname == "FloatingPointSign" && !self.ix.types.contains(tname)) {
                 if let Some(t) = builtin(&case.name) {
                     return Some(t);
                 }
