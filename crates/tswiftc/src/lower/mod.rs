@@ -194,6 +194,9 @@ pub struct Lcx<'a> {
     /// set right before lowering a closure whose first parameter is `&mut` (`reduce(into:)`'s
     /// accumulator): its uses are lowered as `(*acc)`. Consumed by the next closure.
     pub closure_inout_first: bool,
+    /// operator body functions emitted so far, per owner (`V::ts_op_mul`): an overload of the
+    /// same operator with other operand types gets a numbered name (#144)
+    pub op_fn_names: HashMap<String, usize>,
     /// labels of the optional chains being lowered (innermost last): `a?` breaks out of it
     /// (with whether the chain mutates: `a?.b = v`, `xs?.append(1)`)
     pub chain_labels: Vec<(String, bool)>,
@@ -237,6 +240,7 @@ impl<'a> Lcx<'a> {
             printable: HashSet::new(),
             call_expected: None,
             closure_inout_first: false,
+            op_fn_names: HashMap::new(),
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),
