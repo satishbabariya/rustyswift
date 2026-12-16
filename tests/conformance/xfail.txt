@@ -14,10 +14,8 @@
 085_any_plugins #124,#123 stored property inference; [any P] operations
 087_generic_algorithms #125,#126 labeled tuple from generic result; contains moves generic arg
 089_nested_do_catch #127,#128 catch-as mixed with pattern catches; where guard on String binding
-090_rethrows_chain #129 closure parameter forwarded twice
 091_result_api #130 Result(catching:), explicit Result<..>.success, .failure into any Error
 092_typed_throws #131 typed throws: catch error is any Error
-093_defer_throws #132 defer mutating a returned variable
 094_throwing_init #133 self = value in struct init
 099_text_transforms #116 String + on unresolved method results
 104_nested_mutation #135,#136 mutation through d[k]?[i]; index reading same collection
@@ -27,7 +25,6 @@
 109_value_semantics_copy #124,#135 stored property inference; mutation through optional lvalue
 110_inout_nested #116 String + on generic T = String
 111_expr_evaluator #139 nested patterns inside indirect payloads
-112_enum_labels_caseiterable #140 implicit rawValue in enum member
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 114_optional_patterns #135 counter? += 1 / counter! += 10
 115_enum_state_machine #124,#141 stored property inference; switch over (state, input)
@@ -37,7 +34,6 @@
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
 121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)
-122_json_codec #148 function ending in while true
 123_inventory_classes #149,#150 dict[k]!.prop on class values; d[p.sku] = p
 124_dijkstra_suite #125 labels lost on method result tuple
 125_text_adventure #133,#124 custom init on enum; stored property inference

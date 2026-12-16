@@ -99,6 +99,19 @@ print(apply(double, 5), apply(square, 5), [1, 2, 3].map(square))
 10 25 [1, 4, 9]
 ```
 
+A function-typed parameter is lent, not moved, when it is passed on (to another function or to
+a standard-library method), so it can be passed again, also by a recursive function:
+
+```swift
+func apply(_ xs: [Int], _ f: (Int) -> Int) -> [Int] { xs.map(f) }
+func applyTwice(_ xs: [Int], _ f: (Int) -> Int) -> [Int] { apply(apply(xs, f), f) }
+print(applyTwice([1, 2], { $0 * 10 }))
+```
+
+```output
+[100, 200]
+```
+
 A closure parameter may change what its caller's closure captured, as in Swift:
 
 ```swift

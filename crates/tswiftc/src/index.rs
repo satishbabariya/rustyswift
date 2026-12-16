@@ -451,6 +451,8 @@ impl Index {
                     info.failable = true;
                     self.inits.entry(name.clone()).or_default().push(info.clone());
                     self.methods_by_base.entry("init".into()).or_default().push((name.clone(), info));
+                    // the synthesized `rawValue` property, so a bare `rawValue` in a member is `self.rawValue` (#140)
+                    self.member(Some(&name), "rawValue", MemberKind::Computed);
                 }
                 for m in &e.members {
                     self.item(m, Some(&name));

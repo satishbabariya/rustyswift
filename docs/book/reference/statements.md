@@ -257,6 +257,10 @@ body 1
 end of iteration 1
 ```
 
+`return v` computes `v` before the deferred code runs. When a pending `defer` uses `v`, the
+returned value is a copy, as in Swift: `defer { log.append("done") }; return log` returns the log
+without `"done"`.
+
 The deferred code is copied to each exit point at compile time. A trap (for example an overflow
 or `fatalError`) does not run deferred blocks.
 
