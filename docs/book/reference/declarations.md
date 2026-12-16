@@ -360,6 +360,26 @@ print(g[1, 0], g.cells)
 A subscript getter returns a copy, so a `mutating` method cannot be called through a user-defined
 subscript (`g[0].append(x)`); it works through `Array` and `Dictionary` subscripts.
 
+### `callAsFunction`
+
+A value whose type declares `callAsFunction` methods can be called like a function; `f(x)` is
+`f.callAsFunction(x)`, with the same argument labels.
+
+```swift
+struct Line {
+    let m: Int
+    let b: Int
+    func callAsFunction(_ x: Int) -> Int { m * x + b }
+    func callAsFunction(at xs: [Int]) -> [Int] { xs.map { m * $0 + b } }
+}
+let f = Line(m: 2, b: 1)
+print(f(3), f(at: [0, 1]), Line(m: 1, b: 0)(7))
+```
+
+```output
+7 [1, 3] 7
+```
+
 ### Operator functions
 
 A type can implement the standard operators with `static func`. `==` and `<` replace the derived

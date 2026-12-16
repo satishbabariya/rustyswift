@@ -33,7 +33,6 @@
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
 121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)
-123_inventory_classes #149,#150 dict[k]!.prop on class values; d[p.sku] = p
 124_dijkstra_suite #125 labels lost on method result tuple
 125_text_adventure #133,#124 custom init on enum; stored property inference
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
@@ -41,9 +40,7 @@
 129_markdown_render #138 Character literal argument
 131_stack_vm #124,#146,#147 stored property inference; if try f() == 0; memory[i] = try pop()
 135_elevator_sim #124 var direction = Direction.idle
-137_capture_lists #152 [weak s] + guard let s
 142_option_set #153 OptionSet unsupported
 143_generic_bst #145 ClosedRange<T> as a parameter type
-144_polynomial #154 callAsFunction
 147_date_math #133 self.init(...) delegation
 150_run_length #136 runs[runs.count - 1].count += 1

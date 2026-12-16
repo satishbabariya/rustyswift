@@ -795,7 +795,8 @@ impl<'a> Lcx<'a> {
                 if let Some(t) = self.var_type(&id.name) {
                     return match t.kind {
                         TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
-                        _ => None,
+                        // `f(3)` with `callAsFunction` (#154)
+                        _ => self.method_ret(&t, "callAsFunction", args),
                     };
                 }
                 if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
