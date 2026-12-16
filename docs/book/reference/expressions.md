@@ -60,8 +60,8 @@ Notes:
 - `+` on two strings concatenates without consuming either operand, as in Swift.
 - `==` and `<` on your own types come from `Equatable`/`Comparable` (derived) or from your operator
   functions. See [Declarations](declarations.md#operator-functions).
-- Comparing two `String`s with `==` compares their UTF-8 bytes today, not their canonical form as
-  Swift does (`switch` patterns already compare canonically). See [Strings](strings.md).
+- Comparing two `String`s or `Character`s uses canonical equivalence, as in Swift: `"caf\u{E9}" ==
+  "cafe\u{301}"` is `true`. See [Strings](strings.md).
 - An assignment is a statement, not an expression: it has no value.
 
 ## Unary operators

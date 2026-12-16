@@ -175,8 +175,8 @@ value 3
 ```
 
 `for x in xs` **consumes** `xs`. Write `for x in borrow xs` or `for x in xs.iter()` to keep it; see
-[Values and ownership](ownership.md#loops). A `String` cannot be iterated directly yet; use
-`s.enumerated()`, `s.forEach` or `s.map` ([issue #25](https://github.com/satishbabariya/rustyswift/issues/25)).
+[Values and ownership](ownership.md#loops). Iterating a `String` yields its `Character`s; see
+[Strings](strings.md#iterating-over-characters).
 
 ## `while` and `repeat`-`while`
 

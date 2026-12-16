@@ -36,17 +36,17 @@ An empty array needs its element type from the context:
 
 ```swift
 var names: [String] = []
+var scores = [Int]()
 let zeros = Array(repeating: 0, count: 3)
+let letters = Array("abc")
 names.append("ann")
-print(names, zeros)
+scores.append(10)
+print(names, scores, zeros, letters)
 ```
 
 ```output
-["ann"] [0, 0, 0]
+["ann"] [10] [0, 0, 0] ["a", "b", "c"]
 ```
-
-The initializer syntax `[Int]()` is not supported yet
-([issue #27](https://github.com/satishbabariya/rustyswift/issues/27)).
 
 ### Indexing
 
@@ -150,17 +150,20 @@ b, a
 [3, 1]
 ```
 
-Concatenating arrays with `+` and `+=` is not supported yet
-([issue #29](https://github.com/satishbabariya/rustyswift/issues/29)); use `append(contentsOf:)`.
+`+` concatenates two arrays without consuming them, and `+=` appends:
 
-```swift,fail
+```swift
 let a = [1, 2]
 let b = [3]
-print(a + b)
+var c = a + b
+c += [4, 5]
+print(a, b, c)
+print([1, 2, 3].reduce(into: 0) { $0 += $1 })
 ```
 
-```error
-cannot add `[Int]`
+```output
+[1, 2] [3] [1, 2, 3, 4, 5]
+6
 ```
 
 ## Dictionaries
@@ -222,22 +225,19 @@ print(s.count, s.contains("y"), s.sorted())
 
 let a: Set<Int> = [1, 2, 3]
 let b: Set<Int> = [2, 3, 4]
-print(a.subtracting(borrow b).sorted(), a.symmetricDifference(borrow b).sorted())
+print(a.intersection(borrow b).sorted(), a.subtracting(borrow b).sorted(), a.symmetricDifference(borrow b).sorted())
 print(a.union(borrow b).count, a.isSubset(of: borrow b), a.isDisjoint(with: borrow b))
 ```
 
 ```output
 2 true ["y", "z"]
-[1] [1, 4]
+[2, 3] [1] [1, 4]
 4 false false
 ```
 
-An array literal builds a set where a `Set` is expected. Set algebra methods take any sequence; pass
-`borrow b` to keep `b` (without it, the argument is consumed). `intersection` currently reaches
-Rust's own `HashSet::intersection`, so `a.intersection(borrow b)` is a lazy
-Rust iterator rather than a `Set`; use `subtracting` and `symmetricDifference`, or
-`a.filter { b.contains($0) }`, until the lowering renames it
-([issue #46](https://github.com/satishbabariya/rustyswift/issues/46)).
+An array literal builds a set where a `Set` is expected, and `Set(seq)` builds one from any
+sequence. Set algebra methods take their argument as a borrow or as a sequence; write `borrow b`
+to keep `b`.
 
 ## Your own types as elements and keys
 

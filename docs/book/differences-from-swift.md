@@ -161,16 +161,11 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | classes (`class`, `deinit`, `weak`, `unowned`, `===`) | designed in [docs/design/classes.md](../design/classes.md); no inheritance in the first version | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | optional chaining `a?.b` | planned | [#45](https://github.com/satishbabariya/rustyswift/issues/45) |
 | creating `any P` values | planned | [#63](https://github.com/satishbabariya/rustyswift/issues/63), [#52](https://github.com/satishbabariya/rustyswift/issues/52) |
-| `for c in string`, `Array(string)` | in progress | [#25](https://github.com/satishbabariya/rustyswift/issues/25) |
-| `Character` as a grapheme cluster | runtime done, lowering in progress | [#15](https://github.com/satishbabariya/rustyswift/issues/15) |
-| canonical `==` on `String` | runtime done, lowering in progress | [#15](https://github.com/satishbabariya/rustyswift/issues/15) |
-| `String.Index` API, `Character(string)` | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
-| Swift-style printing of structs and enums | in progress | [#17](https://github.com/satishbabariya/rustyswift/issues/17) |
+| `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) | planned | [#30](https://github.com/satishbabariya/rustyswift/issues/30) |
 | printing ranges and `Result` | planned | [#74](https://github.com/satishbabariya/rustyswift/issues/74) |
 | nested type declarations | planned | |
 | `static let` with a non-constant value | planned | [#44](https://github.com/satishbabariya/rustyswift/issues/44) |
 | `lazy` properties | not decided | |
-| assigning to `self` in a `mutating` method, `0..<self` | planned | [#35](https://github.com/satishbabariya/rustyswift/issues/35) |
 | implicit `self` in extensions of built-in types | planned | [#43](https://github.com/satishbabariya/rustyswift/issues/43) |
 | protocol inheritance without listing the parent | planned | [#70](https://github.com/satishbabariya/rustyswift/issues/70) |
 | stored properties satisfying protocol requirements | planned | [#51](https://github.com/satishbabariya/rustyswift/issues/51) |
@@ -184,13 +179,9 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | passing a stored closure to a function parameter | bug | [#66](https://github.com/satishbabariya/rustyswift/issues/66) |
 | `W<Int>?` (a generic type followed by `?`) | bug (write `Optional<W<Int>>`) | [#67](https://github.com/satishbabariya/rustyswift/issues/67) |
 | top-level constants visible in functions; nested functions capturing locals | planned | [#68](https://github.com/satishbabariya/rustyswift/issues/68) |
-| trailing closures keeping the argument label (`sorted { }`) | bug | [#26](https://github.com/satishbabariya/rustyswift/issues/26) |
-| `[Int]()`, `[String: Int]()` | planned | [#27](https://github.com/satishbabariya/rustyswift/issues/27) |
-| array `+` and `+=` | planned | [#29](https://github.com/satishbabariya/rustyswift/issues/29) |
-| implicit optional promotion in ternaries and comparisons | planned | [#28](https://github.com/satishbabariya/rustyswift/issues/28) |
+| `a[i] = a[j]`, `a.swapAt(i, a.count - 1)` (reading and writing one array in a statement) | bug | [#34](https://github.com/satishbabariya/rustyswift/issues/34) |
 | tuple labels on function results | planned | [#33](https://github.com/satishbabariya/rustyswift/issues/33) |
 | one-sided ranges outside patterns (`xs[1...]`) | planned | [#38](https://github.com/satishbabariya/rustyswift/issues/38) |
-| closures that destructure tuples (`{ k, v in }`) | planned | [#41](https://github.com/satishbabariya/rustyswift/issues/41) |
 | returned closures that do not mutate, in a `let` | planned | [#40](https://github.com/satishbabariya/rustyswift/issues/40) |
 | overflow operators `&+`, `&-`, `&*` | planned | [#50](https://github.com/satishbabariya/rustyswift/issues/50) |
 | custom operators (`infix operator`) | not planned for v1 | |
@@ -201,3 +192,4 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `Int.random(in:)`, `debugPrint`, `String(format:)` | planned | |
+| generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |

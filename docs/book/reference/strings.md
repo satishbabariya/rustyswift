@@ -1,9 +1,8 @@
 # Strings and characters
 
 A `String` is Rust's `String`: an owned, growable buffer of UTF-8. The runtime gives it Swift's API
-and, for the most part, Swift's Unicode semantics: a string is a sequence of **extended grapheme
-clusters** (what a reader perceives as characters), and text is compared by **canonical
-equivalence**.
+and Swift's Unicode semantics: a string is a sequence of **extended grapheme clusters** (what a
+reader perceives as characters), and text is compared by **canonical equivalence**.
 
 Strings move like any other non-`Copyable` value. Use `borrowing String` for parameters that only
 read, and `copy s` for an independent copy. See [Values and ownership](ownership.md).
@@ -93,16 +92,13 @@ true false
 true 4
 ```
 
-**Equality is not canonical yet.** `==` on two strings compares their bytes today, so the two
-spellings of `café` are different with `==` (Swift says they are equal). `switch` and other
-patterns already compare canonically. Normalize both sides when it matters
-([issue #15](https://github.com/satishbabariya/rustyswift/issues/15)):
+**Equality is canonical.** `==`, `<` and the other comparisons treat the two spellings of `café`
+as equal, as Swift does, and so do `switch` patterns:
 
 ```swift
 let a = "caf\u{E9}"
 let b = "cafe\u{301}"
-print(a == b)
-print(a.precomposedStringWithCanonicalMapping == b.precomposedStringWithCanonicalMapping)
+print(a == b, a < "d")
 switch b {
 case "caf\u{E9}": print("matched canonically")
 default: print("no match")
@@ -110,13 +106,26 @@ default: print("no match")
 ```
 
 ```output
-false
-true
+true true
 matched canonically
 ```
 
+Inside generic code (`T: Equatable` with `T = String`) the comparison is Rust's byte-wise one,
+because the compiler does not know that the operands are text.
+
 `Dictionary` and `Set` keys of type `String` are compared byte for byte (as in Rust), so the two
-spellings are two different keys. `Character` keys are canonical.
+spellings are two different keys; normalize them with `precomposedStringWithCanonicalMapping` when
+that matters. `Character` keys are canonical:
+
+```swift
+let accents: Set<Character> = ["\u{E9}", "e\u{301}"]
+let byKey: [String: Int] = ["caf\u{E9}": 1]
+print(accents.count, byKey["cafe\u{301}"] == nil)
+```
+
+```output
+1 true
+```
 
 ## Common methods
 
@@ -145,62 +154,53 @@ Hello, Grace!
 
 ## Characters
 
-A `Character` holds one character. Character literals use double quotes where a `Character` is
-expected, or single quotes (`'x'`, a tswift addition).
+A `Character` is one extended grapheme cluster: a letter, a letter with combining marks, a flag, an
+emoji with modifiers. It is a small `Copyable` value (the runtime's `tswift_rt::Character`), and it
+compares canonically. Character literals use double quotes where a `Character` is expected, or
+single quotes (`'x'`, a tswift addition).
 
 ```swift
 let c: Character = "7"
 let d: Character = 'x'
+let flag: Character = "🇨🇭"
+let accent: Character = "e\u{301}"
 print(c.isNumber, c.wholeNumberValue!, d.isLetter, d.asciiValue!, d.uppercased())
+print(flag, accent == "\u{E9}", Character("a").isUppercase)
 ```
 
 ```output
 true 7 true 120 X
+🇨🇭 true false
 ```
 
-Today the compiler still represents a `Character` as a Rust `char`, which is one Unicode
-*scalar*: a single-scalar character like `"é"` (U+00E9) works, but a multi-scalar cluster such as
-`"🇨🇭"` cannot be a `Character` literal yet. The runtime already has a grapheme-cluster
-`Character` type, and the lowering is moving to it
-([issue #15](https://github.com/satishbabariya/rustyswift/issues/15)).
-
-```swift,fail
-let flag: Character = "🇨🇭"
-```
-
-```error
-expected `Character`, found `String`
-```
+A literal that is not exactly one grapheme cluster is not a `Character`.
 
 ## Iterating over characters
 
-`for c in s` does not compile yet ([issue #25](https://github.com/satishbabariya/rustyswift/issues/25)).
-The collection methods already iterate by grapheme cluster:
+`for c in s` iterates over the characters of a string, as in Swift. `Array(s)` makes an array of
+them, and `String(chars)` joins characters back into a string. Like every `for` loop, `for c in s`
+consumes `s`; loop over `borrow s` to keep the string.
 
 ```swift
 let word = "héllo"
+for c in borrow word {
+    print(c, terminator: "|")
+}
+print()
 for (i, c) in word.enumerated() where i < 2 {
     print(i, c)
 }
-word.forEach { c in print(c, terminator: "|") }
-print()
-print(word.map { $0 }, word.filter { $0 != "l" })
+let letters = Array(word)
+print(letters, letters.count, String(letters.reversed()))
+print(word.first!, word.last!, word.filter { $0 != "l" }, word.map { $0.uppercased() })
 ```
 
 ```output
+h|é|l|l|o|
 0 h
 1 é
-h|é|l|l|o|
-["h", "é", "l", "l", "o"] héo
-```
-
-This is the planned form:
-
-```swift,ignore
-for c in "héllo" {
-    print(c)
-}
-let letters = Array("abc")
+["h", "é", "l", "l", "o"] 5 olléh
+h o héo ["H", "É", "L", "L", "O"]
 ```
 
 ## Indices
@@ -209,16 +209,17 @@ Swift's `String.Index` API (`startIndex`, `index(after:)`, `s[i]`) is not availa
 ([issue #30](https://github.com/satishbabariya/rustyswift/issues/30)). Integer offsets work where
 the runtime provides them: `prefix(n)`, `dropFirst(n)`, and `firstIndex(of:)`, which returns an
 `Int` (a count of characters) instead of a `String.Index`. A string cannot be subscripted with an
-`Int`, as in Swift.
+`Int`, as in Swift; use `Array(s)` when you need random access to characters.
 
 ```swift
 let s = "hello"
 let i = s.firstIndex(of: "l")!
-print(i, s.prefix(i), s.dropFirst(i))
+let chars = Array(s)
+print(i, s.prefix(i), s.dropFirst(i), chars[1])
 ```
 
 ```output
-2 he llo
+2 he llo e
 ```
 
 ## Views

@@ -335,6 +335,23 @@ true 9 HEY!
 ```
 
 Inside such an extension, members of the extended type need an explicit `self.` (`self.count`, not
-`count`; [issue #43](https://github.com/satishbabariya/rustyswift/issues/43)), and `self` is a
-borrow, so a few uses of it as a value (`0..<self`, `self == .x`) do not compile yet
-([issue #35](https://github.com/satishbabariya/rustyswift/issues/35)).
+`count`; [issue #43](https://github.com/satishbabariya/rustyswift/issues/43)). `self` itself can be
+used as a value:
+
+```swift
+extension Int {
+    func times(_ s: String) -> String {
+        var out = ""
+        for _ in 0..<self { out += s }
+        return out
+    }
+}
+extension Array {
+    func second() -> Element? { self.count > 1 ? self[1] : nil }
+}
+print(3.times("ab"), [7, 8, 9].second()!)
+```
+
+```output
+ababab 8
+```

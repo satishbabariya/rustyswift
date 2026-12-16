@@ -33,19 +33,24 @@ print(numbers.reduce(0, +))
 - An operator can be passed where a two-argument function is expected: `reduce(0, +)`,
   `sorted(by: <)`.
 
-Trailing closures currently lose the argument label of the parameter they are passed to, so a call
-like `xs.sorted { $0 > $1 }` or `xs.first { $0 > 1 }` resolves to the wrong method
-([issue #26](https://github.com/satishbabariya/rustyswift/issues/26)). Pass the closure with its
-label instead: `xs.sorted(by: { $0 > $1 })`, `xs.first(where: { $0 > 1 })`. Calls without a label
-(`map`, `filter`, `forEach`, `reduce`) are fine with trailing closures.
+A trailing closure passed to a standard-library method gets the label of that method's closure
+parameter, so `sorted { }` is `sorted(by:)` and `first { }` is `first(where:)`. A closure over a
+sequence of tuples can name the tuple's components as separate parameters:
 
 ```swift
 let xs = [3, 1, 2]
-print(xs.sorted(by: { $0 > $1 }), xs.first(where: { $0 < 3 })!, xs.contains(where: { $0 == 2 }))
+print(xs.sorted { $0 > $1 }, xs.first { $0 < 3 }!, xs.contains { $0 == 2 })
+
+let pairs = [(1, "a"), (2, "b")]
+print(pairs.map { n, s in "\(s)\(n)" }, zip([1, 2], [10, 20]).map { $1 - $0 })
+let ages = ["ann": 31]
+ages.forEach { (name, age) in print(name, age) }
 ```
 
 ```output
 [3, 2, 1] 1 true
+["a1", "b2"] [9, 18]
+ann 31
 ```
 
 ## Function types and where closures live
@@ -209,5 +214,3 @@ cannot mutate `greet`: it is a `let` constant
 - Capture lists (`[weak self]`, `[x]`) are not supported; there are no classes to be weak to.
 - Throwing closure literals and `rethrows` are not supported yet
   ([issue #47](https://github.com/satishbabariya/rustyswift/issues/47)).
-- Closures over sequences of tuples cannot destructure the tuple in their parameter list yet
-  (`zip(a, b).map { $0 + $1 }`; [issue #41](https://github.com/satishbabariya/rustyswift/issues/41)).

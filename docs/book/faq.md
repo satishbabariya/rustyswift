@@ -62,17 +62,12 @@ positions. Third-party crates and Cargo integration are planned
 No. `import Foundation` is accepted and ignored. The standard library is the tswift runtime on top
 of Rust's `std`.
 
-### Why does printing my struct show `Point { x: 1, y: 2 }`?
+### Why does `"café" == "cafe\u{301}"` print `true`?
 
-That is Rust's `Debug` format. Swift's format (`Point(x: 1, y: 2)`) is being implemented
-([issue #17](https://github.com/satishbabariya/rustyswift/issues/17)). Conform to
-`CustomStringConvertible` to choose the output yourself.
-
-### Why does `"café" == "cafe\u{301}"` print `false`?
-
-`==` on strings compares bytes today; the canonical comparison is implemented in the runtime and
-being wired into the compiler ([issue #15](https://github.com/satishbabariya/rustyswift/issues/15)).
-`count`, `hasPrefix`, `contains` and `switch` patterns are already canonical.
+Because Swift compares strings by canonical equivalence, and so does tswift: both spellings are the
+same text. `count` counts grapheme clusters, and a `Character` is a whole cluster. The exception is
+`String` keys of a `Dictionary` or `Set`, which are compared byte for byte; see
+[Strings](reference/strings.md).
 
 ### Which platforms are supported?
 

@@ -365,10 +365,8 @@ The ones you are most likely to hit:
 - **Classes** are designed but not implemented. Use structs and enums.
 - **Optional chaining** (`a?.b`) is not supported yet. Use `if let`.
 - **`any P` values** cannot be created yet; use generics or `some P`.
-- **Iterating a `String`** (`for c in s`) does not compile yet; use `s.enumerated()`, `s.map`,
-  or `s.forEach`.
-- **Printing a struct** shows Rust's debug format (`Point { x: 1, y: 2 }`) instead of Swift's; conform
-  to `CustomStringConvertible` to control it.
+- **Top-level variables are not globals**: functions cannot see them. Pass them as arguments.
+- **Nested types** (a struct inside a struct) are not supported yet.
 
 [Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.
 

@@ -32,7 +32,7 @@ exponent:
 print(1.0, 0.5, 1.0 / 3.0, 1e16, 2.5e-5)
 print(Float(0.1), Double(Float(0.1)))
 print(1e300 * 1e300, Double.pi)
-print(2.0.squareRoot(), sqrt(16.0), pow(2.0, 10.0), (2.5).rounded())
+print(2.0.squareRoot(), sqrt(16.0), pow(2.0, 10.0), (2.5).rounded(), 3.7.rounded(.down))
 print(7.0.truncatingRemainder(dividingBy: 2.0))
 ```
 
@@ -40,7 +40,7 @@ print(7.0.truncatingRemainder(dividingBy: 2.0))
 1.0 0.5 0.3333333333333333 1e+16 2.5e-05
 0.1 0.10000000149011612
 inf 3.141592653589793
-1.4142135623730951 4.0 1024.0 3.0
+1.4142135623730951 4.0 1024.0 3.0 3.0
 1.0
 ```
 
@@ -71,7 +71,7 @@ takes the sign of the left operand.
 ```swift
 print(7 / 2, -7 / 2, 7 % 3, -7 % 3)
 print(5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 3, 16 >> 2)
-print(abs(-3), min(2, 5), max(2, 9), 10.isMultiple(of: 5))
+print(abs(-3), min(2, 5), max(2, 9, 4), 10.isMultiple(of: 5))
 ```
 
 ```output
@@ -181,8 +181,6 @@ convert values.
 ## Not supported yet
 
 - `Double.random(in:)`, `Int.random(in:)` and other random number APIs.
-- `min` and `max` with more than two arguments.
-- `rounded(.down)` and the other `FloatingPointRoundingRule` arguments.
 - Hexadecimal floating-point literals.
 - The overflow operators `&+`, `&-`, `&*`, `&<<`, `&>>`
   ([issue #50](https://github.com/satishbabariya/rustyswift/issues/50)).

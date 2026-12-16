@@ -84,37 +84,56 @@ $12.05
 `CustomStringConvertible` becomes Rust's `Display` trait, so a conforming type can also be used
 wherever Rust expects `Display`.
 
-## Your own types without a `description` (planned)
+## Your own types without a `description`
 
-Swift prints a struct or enum without a `description` by reflection: `Point(x: 1, y: 2)`,
-`circle(radius: 2.0)`, and inside a container `[main.Point(x: 1, y: 2)]`. tswift will generate the
-same output ([issue #17](https://github.com/satishbabariya/rustyswift/issues/17); the design is in
-[DESIGN.md](../../DESIGN.md#printing-user-types)). Today these values print in Rust's `Debug`
-format instead (`Point { x: 1, y: 2 }`), and a user type inside an array or an optional also
-prints in `Debug` format even when it has a `description`. The planned output:
+A struct or enum without a `description` prints the way Swift prints it by reflection: the type
+name and its stored properties, or the case and its payload. Inside a container (an array, an
+optional, a dictionary, a struct field) the type name is qualified with the module name, `main`,
+exactly as Swift does for a script.
 
-```swift,ignore
+```swift
 struct Point {
     var x: Int
     var y: Int
+}
+struct Wrapper<T> {
+    var value: T
 }
 enum Shape {
     case circle(radius: Double)
     case dot
 }
+
+let p: Point? = Point(x: 1, y: 1)
 print(Point(x: 1, y: 2))
 print(Shape.circle(radius: 2.0), Shape.dot)
-print([Point(x: 1, y: 2)])
+print([Point(x: 1, y: 2)], p)
+print(Wrapper(value: "hi"))
 ```
 
 ```output
 Point(x: 1, y: 2)
 circle(radius: 2.0) dot
-[main.Point(x: 1, y: 2)]
+[main.Point(x: 1, y: 2)] Optional(main.Point(x: 1, y: 1))
+Wrapper<String>(value: "hi")
 ```
 
-Until then, give types a `description` when their printed form matters, and print them on their
-own rather than inside a container.
+A type with a `description` uses it everywhere, in containers too:
+
+```swift
+struct Money: CustomStringConvertible {
+    var cents: Int
+    var description: String { "$\(cents / 100)" }
+}
+print([Money(cents: 500), Money(cents: 1200)], Optional(Money(cents: 100)))
+```
+
+```output
+[$5, $12] Optional($1)
+```
+
+A type whose stored properties cannot be printed (an `any P` or a closure) falls back to Rust's
+`Debug` format, or cannot be printed at all.
 
 Error enums print their case, as Swift does:
 

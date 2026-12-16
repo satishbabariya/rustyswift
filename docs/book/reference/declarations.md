@@ -423,8 +423,26 @@ print(eval(.add(.num(2), .neg(.num(3)))))
 -1
 ```
 
-A `mutating` method cannot assign to `self` yet (`self = .on`;
-[issue #35](https://github.com/satishbabariya/rustyswift/issues/35)).
+Inside a method, `self` is the value itself: it can be compared, copied, and, in a `mutating`
+method, replaced:
+
+```swift
+enum Light {
+    case on, off
+
+    mutating func toggle() {
+        self = self == .on ? .off : .on
+    }
+}
+
+var light = Light.on
+light.toggle()
+print(light)
+```
+
+```output
+off
+```
 
 ## Protocols and extensions
 

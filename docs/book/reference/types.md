@@ -12,7 +12,7 @@ underneath, and the forms of type you can write.
 | `Double`, `Float` | `f64`, `f32` | |
 | `Bool` | `bool` | |
 | `String` | `String` | grapheme-aware API from the runtime; see [Strings](strings.md) |
-| `Character` | `char` today; `tswift_rt::Character` (a grapheme cluster) planned | see [Strings](strings.md) |
+| `Character` | `tswift_rt::Character` | one extended grapheme cluster; see [Strings](strings.md) |
 | `[T]`, `Array<T>` | `Vec<T>` | |
 | `[K: V]`, `Dictionary<K, V>` | `HashMap<K, V>` | |
 | `Set<T>` | `HashSet<T>` | |
