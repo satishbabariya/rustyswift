@@ -304,6 +304,11 @@ pub fn binop(op: BinOp) -> &'static str {
         NilCoalesce => "??",
         RangeHalfOpen => "..<",
         RangeClosed => "...",
+        WrapAdd => "&+",
+        WrapSub => "&-",
+        WrapMul => "&*",
+        MaskShl => "&<<",
+        MaskShr => "&>>",
     }
 }
 

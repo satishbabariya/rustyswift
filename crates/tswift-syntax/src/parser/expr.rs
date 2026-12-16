@@ -80,6 +80,14 @@ fn binary_op(op: Op) -> Option<(Infix, u8, Assoc)> {
         Op::CaretEq => (Assign(AssignOp::BitXor), PREC_ASSIGN, Right),
         Op::ShlEq => (Assign(AssignOp::Shl), PREC_ASSIGN, Right),
         Op::ShrEq => (Assign(AssignOp::Shr), PREC_ASSIGN, Right),
+        Op::AmpPlus => (Bin(BinOp::WrapAdd), PREC_ADD, Left),
+        Op::AmpMinus => (Bin(BinOp::WrapSub), PREC_ADD, Left),
+        Op::AmpStar => (Bin(BinOp::WrapMul), PREC_MUL, Left),
+        Op::AmpShl => (Bin(BinOp::MaskShl), PREC_SHIFT, None),
+        Op::AmpShr => (Bin(BinOp::MaskShr), PREC_SHIFT, None),
+        Op::AmpPlusEq => (Assign(AssignOp::WrapAdd), PREC_ASSIGN, Right),
+        Op::AmpMinusEq => (Assign(AssignOp::WrapSub), PREC_ASSIGN, Right),
+        Op::AmpStarEq => (Assign(AssignOp::WrapMul), PREC_ASSIGN, Right),
         Op::Tilde | Op::Bang | Op::Arrow => return Option::None,
     })
 }

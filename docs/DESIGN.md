@@ -612,11 +612,11 @@ required emission is listed here and in a comment on the issue.
 | `String(255, radix: 2)`, `String(v, radix: 16, uppercase: true)` | `String::init___radix(…)`, `String::init___radix_uppercase(…)` | works |
 | `x.rounded(.down)`, `x.round()`, `x.round(.up)` | arity renames `rounded`/1 → `ts_rounded_1`, `round`/0 → `ts_round`, `round`/1 → `ts_round_1`; `.down` → `::tswift_rt::FloatingPointRoundingRule::down` | works (a `.rule` argument of `rounded`/`round` resolves to `FloatingPointRoundingRule` unless a crate enum has that case) |
 | `min(a, b, c)`, `max(a, b, c, d)` | `ts_min_3`, `ts_max_4` (free-function arity renames, 3 and 4 arguments) | works |
-| `a &+ b`, `&-`, `&*`, `&<<`, `&>>`; `a &+= b` | `::tswift_rt::ts_wrapping_add(a, b)`, …; `::tswift_rt::ts_wrapping_add_assign(&mut a, b)` | parser + lowering |
+| `a &+ b`, `&-`, `&*`, `&<<`, `&>>`; `a &+= b` | `::tswift_rt::ts_wrapping_add(a, b)`, …; `::tswift_rt::ts_wrapping_add_assign(&mut a, b)` | works (`&<<`/`&>>` → `ts_masking_shl`/`ts_masking_shr`) |
 | `x.addingReportingOverflow(y).overflow`, `.partialValue`, `quotientAndRemainder(…).quotient` | methods; tuple labels → `overflow()`/`partialValue()`/`quotient()`/`remainder()` (`SwiftPair`) | works |
 | `Array(seq)`, `[T](seq)` | `::tswift_rt::ts_array(&seq)` (borrows; for a slice, `ts_array(&*ts_at(&xs, r))`); today `collect::<Vec>()` fails with "missing generics" | works (`[T](…)`/`[K: V](…)` construct like `Array<T>(…)`/`Dictionary<K, V>(…)`) |
-| `Set(seq)`, `let s: Set = [..]` | `::tswift_rt::ts_set(&seq)`; a bare `Set` annotation → `HashSet<_>` (literals in a `Set<T>` slot already lower to `HashSet::from`) | lowering |
-| `s.insert(x)`, `s.union(t)`, `s.intersection(t)` | renames `insert`/1 → `ts_insert`, `union` → `ts_union`, `intersection` → `ts_intersection` (inherent `HashSet` methods win otherwise; `remove` → `ts_remove` is already renamed) | lowering |
+| `Set(seq)`, `let s: Set = [..]` | `::tswift_rt::ts_set(&seq)`; a bare `Set` annotation → `HashSet<_>` (literals in a `Set<T>` slot already lower to `HashSet::from`) | works (a bare `Set` local takes its element type from the literal) |
+| `s.insert(x)`, `s.union(t)`, `s.intersection(t)` | renames `insert`/1 → `ts_insert`, `union` → `ts_union`, `intersection` → `ts_intersection` (inherent `HashSet` methods win otherwise; `remove` → `ts_remove` is already renamed) | works |
 | `subtracting`, `symmetricDifference`, `isSubset(of:)`, `isSuperset(of:)`, `isDisjoint(with:)`, `formUnion`, … | method calls (`SwiftSet`), arguments: any sequence of `T`/`&T` | works |
 | `Dictionary(uniqueKeysWithValues:)`, `Dictionary(grouping:by:)`, `Dictionary(_:uniquingKeysWith:)` | `HashMap::init__uniqueKeysWithValues(…)` etc. (already emitted) | works |
 | `d.merge(o, uniquingKeysWith: f)`, `merging` | `merge___uniquingKeysWith`; with a trailing closure it needs #26 | works |
@@ -692,3 +692,26 @@ statics in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. Th
 annotation if there is one, otherwise the initializer's `type_of`. Swift evaluates a static once,
 lazily. Here it is evaluated on each access, which is the same for a pure initializer.
 `static var` is still rejected.
+
+## Overflow operators; arguments to the standard library (issues #50, #46, #69)
+
+**Overflow operators.** The lexer knows `&+`, `&-`, `&*`, `&<<`, `&>>` and `&+=`, `&-=`, `&*=`
+(`BinOp::WrapAdd` … `MaskShr`, `AssignOp::WrapAdd` … `WrapMul`). They have the precedence of
+`+`, `*` and `<<`. The lowering emits the runtime functions:
+`::tswift_rt::ts_wrapping_add(a, b)`, `ts_masking_shl(a, b)`,
+`ts_wrapping_add_assign(&mut a, b)`. A compound overflow assignment goes through the plain
+place, also when the target is a subscript (`a[0] &+= 1`).
+
+**Sets.** `insert` with one argument, `union` and `intersection` are renamed to the runtime's
+`ts_insert`, `ts_union` and `ts_intersection`, because the inherent `HashSet` methods would
+otherwise win. The `insert` rename fires only when the receiver is known to be a `Set`, so a
+Rust type such as `std.collections.BTreeSet` keeps its own `insert`. A bare `Set` annotation is `HashSet<_>`, and the type environment takes its
+element type from the literal.
+
+**The standard library does not consume.** Swift's standard library never consumes its
+arguments, but a Rust call by value moves them. So a named argument (`w`, `self.items`) to a call
+that is not a crate function (a runtime or std method, free function or initializer) is copied
+with `.clone()` when its known type is one Rust moves: `String`, an Array, a Dictionary, a
+`Set`, a crate type, or an Optional or tuple containing one. `seen.insert(w); unique.append(w)`
+and `primes.union(odds)` then work as in Swift. Calls of crate functions keep tswift's move
+semantics, so the user writes `copy x` there. A `for x in xs` loop also still consumes `xs`.

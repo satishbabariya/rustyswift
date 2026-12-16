@@ -140,6 +140,14 @@ define_ops! {
     ShrEq => ">>=",
     Arrow => "->",
     Question => "?",
+    AmpPlus => "&+",
+    AmpMinus => "&-",
+    AmpStar => "&*",
+    AmpShl => "&<<",
+    AmpShr => "&>>",
+    AmpPlusEq => "&+=",
+    AmpMinusEq => "&-=",
+    AmpStarEq => "&*=",
 }
 
 macro_rules! define_keywords {
