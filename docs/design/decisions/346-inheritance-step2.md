@@ -46,7 +46,7 @@ class, `AnyObject`, and printing (`main.Dog`).
 
 A member of a class in a hierarchy that is generic, `async`, takes a closure or returns one
 (`impl Trait`) is an error too: the dispatch trait must stay dyn-compatible. Protocols have the
-same limit today (a requirement taking a closure makes `any P` fail); a follow-up issue tracks
+same limit today (a requirement taking a closure makes `any P` fail); #360 tracks
 both.
 
 **Diagnostics.** The rewriter prints `dyn Animal__Class` as `Animal` (`Rc<dyn …>`, `[…]`,
