@@ -363,7 +363,7 @@ impl<'a> Lcx<'a> {
 
     /// Hoist the subscript indices of a place (`obj.items[i + 1] = v`): Swift evaluates them
     /// before the access to the property begins.
-    fn hoist_indices(&mut self, e: &Expr, st: &mut ThinVec<r::Stmt>) -> Expr {
+    pub(super) fn hoist_indices(&mut self, e: &Expr, st: &mut ThinVec<r::Stmt>) -> Expr {
         match &e.kind {
             ExprKind::Subscript(b, args) => {
                 let b2 = self.hoist_indices(b, st);

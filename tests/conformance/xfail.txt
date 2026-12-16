@@ -16,13 +16,10 @@
 113_nested_patterns #139,#128 nested indirect patterns; where guard
 119_operators_vector #144 operator overloads by operand type collide
 120_comparable_sort #145 ClosedRange<Custom>.contains requires Step
-121_tiny_interpreter #146,#147 try placement; env[k] = try self.eval(...)
 126_matrix_library #144 Matrix*Matrix and Int*Matrix collide
 127_bank_errors #131 typed throws: catch error is any Error
 129_markdown_render #138 Character literal argument
-131_stack_vm #146,#147 if try f() == 0; memory[i] = try pop()
 143_generic_bst #145 ClosedRange<T> as a parameter type
-150_run_length #136 runs[runs.count - 1].count += 1
 076_generic_class #116 generic method result type unknown: `s.value += "!"` on r.map { … }
 087_generic_algorithms #126 contains moves generic arg
 110_inout_nested #116 $0 + $0 in a closure for a generic (T) -> T with T = String

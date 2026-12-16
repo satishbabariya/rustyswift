@@ -432,6 +432,15 @@ impl<'a> Lcx<'a> {
                     let v = self.expr(rhs);
                     return self.rb.assign(p, v, sp);
                 }
+                // `grid[grid.count - 1][0] = v`: the inner index first (#136)
+                if inner_subscript_index(base) {
+                    let mut st = ThinVec::new();
+                    let l2 = self.hoist_indices(l, &mut st);
+                    let a = mk_expr(ExprKind::Assign(AssignOp::Assign, Box::new(l2), rhs.clone()), e.span);
+                    let v = self.expr(&a);
+                    st.push(self.rb.tail(v));
+                    return self.rb.block_expr(self.rb.block(st, sp), None);
+                }
                 let et = self.type_of(l).unwrap_or_else(infer_ty);
                 let roots = place_roots(base);
                 let reads = expr_mentions(rhs, &roots) || args.iter().any(|a| expr_mentions(&a.value, &roots));
@@ -519,6 +528,11 @@ impl<'a> Lcx<'a> {
                 // primitive compound assignment's right side first, so the index is bound first (#105)
                 let mut pre = ThinVec::new();
                 let lhs = match &l.kind {
+                    // `grid[grid.count - 1][0] += 1`: the inner index first (#136)
+                    ExprKind::Subscript(b, args) if default_arg(args).is_none() && inner_subscript_index(b) => {
+                        let l2 = self.hoist_indices(l, &mut pre);
+                        self.place(&l2, true)
+                    }
                     ExprKind::Subscript(base, args)
                         if *op != AssignOp::Assign && default_arg(args).is_none() && args.len() == 1 && !is_simple_index(&args[0].value) =>
                     {
@@ -529,6 +543,12 @@ impl<'a> Lcx<'a> {
                         let call = self.rb.call_global(&["tswift_rt", "Subscript", "ts_at_mut"], thin_vec![bm, idx], sp);
                         let d = self.rb.deref(call, sp);
                         self.rb.paren(d, sp)
+                    }
+                    // `runs[runs.count - 1].count += 1`: the index of a subscript inside the target
+                    // is evaluated before the mutable access begins (#136)
+                    ExprKind::Member(..) if inner_subscript_index(l) => {
+                        let l2 = self.hoist_indices(l, &mut pre);
+                        self.place(&l2, true)
                     }
                     _ => self.place(l, true),
                 };
@@ -3282,6 +3302,44 @@ fn place_roots(e: &Expr) -> Vec<String> {
 
 /// Does `e` read one of `names` (an identifier, a member name, or `self`)? Conservative:
 /// `if`/`switch` expressions count as reading.
+/// A literal (or a negated simple operand): an index that cannot read the collection.
+fn reads_nothing(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
+        ExprKind::Char(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Nil | ExprKind::Dollar(..) => true,
+        ExprKind::Unary(_, i) | ExprKind::Paren(i) => is_simple_index(i) || reads_nothing(i),
+        _ => false,
+    }
+}
+
+fn mk_expr(kind: ExprKind, span: tswift_syntax::Span) -> Expr {
+    Expr { kind, span }
+}
+
+/// Is there a subscript with a computed index (`xs[xs.count - 1]`) on the spine of the member
+/// access `e`?
+fn inner_subscript_index(e: &Expr) -> bool {
+    let mut cur = e;
+    loop {
+        match &cur.kind {
+            ExprKind::Member(b, _) | ExprKind::Paren(b) => cur = b,
+            ExprKind::Subscript(b, args) => {
+                // (a `default:` argument or a literal key reads nothing)
+                if args.iter().any(|a| a.label.is_none() && !is_simple_index(&a.value) && !reads_nothing(&a.value)) {
+                    return true;
+                }
+                cur = b;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// `Point(…)`, `String(…)`: a capitalized callee names a type (a construction, not a method call).
+fn is_type_name_like(c: &Expr) -> bool {
+    matches!(&c.kind, ExprKind::Ident(id, _) if id.name.starts_with(|ch: char| ch.is_ascii_uppercase()))
+}
+
 fn expr_mentions(e: &Expr, names: &[String]) -> bool {
     let m = |x: &Expr| expr_mentions(x, names);
     let has = |n: &str| names.iter().any(|x| x == n);
@@ -3289,6 +3347,8 @@ fn expr_mentions(e: &Expr, names: &[String]) -> bool {
         ExprKind::Ident(id, _) => has(&id.name),
         ExprKind::SelfValue => has("self"),
         ExprKind::Member(b, n) => has(&n.name) || m(b),
+        // `memory[0] = pop()`: a call of a bare name may be a method of `self` (#147)
+        ExprKind::Call(c, _) if has("self") && matches!(&c.kind, ExprKind::Ident(id, _) if !has(&id.name)) && !is_type_name_like(c) => true,
         ExprKind::Call(c, args) | ExprKind::Subscript(c, args) => m(c) || args.iter().any(|a| m(&a.value)),
         ExprKind::ForceUnwrap(x) | ExprKind::OptionalChain(x) | ExprKind::Unary(_, x) | ExprKind::Cast(x, _, _)
         | ExprKind::InOut(x) | ExprKind::Try(_, x) | ExprKind::Await(x) | ExprKind::Ownership(_, x) | ExprKind::Paren(x) => m(x),
@@ -3462,6 +3522,13 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
             // a local of a throwing function type (`f: (Int) throws -> Int`)
             ExprKind::Ident(id, _) if cx.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {
                 matches!(cx.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some())
+            }
+            // a method reached through implicit `self` (`try -eval(3)` in a method, #146)
+            ExprKind::Ident(id, _) if matches!(cx.implicit_member(&id.name), Some(crate::index::MemberKind::Method | crate::index::MemberKind::StaticMethod)) => {
+                match cx.self_type_name().and_then(|o| cx.method_on(&o, &id.name, args)) {
+                    Some(f) => f.throws,
+                    None => cx.ix.candidates(&id.name, true).iter().any(|f| f.throws),
+                }
             }
             ExprKind::Ident(id, _) => cx.ix.candidates(&id.name, false).iter().any(|f| f.throws),
             // by the receiver's type when known

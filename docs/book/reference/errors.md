@@ -136,6 +136,28 @@ print(try! f(2) == 2, try? f(1) + f(-1))
 true nil
 ```
 
+This holds for methods called through implicit `self` as well, and for conditions:
+
+```swift
+enum E: Error { case bad }
+struct Calc {
+    func eval(_ x: Int) throws -> Int {
+        if x < 0 { throw E.bad }
+        return x
+    }
+    func run() throws -> Int {
+        var n = 0
+        while try eval(n) < 2 { n += 1 }
+        return try -eval(3) + n
+    }
+}
+print(try Calc().run())
+```
+
+```output
+-1
+```
+
 ## `try?` and `try!`
 
 `try? expr` turns an error into `nil` (Rust's `.ok()`); the result is an optional. `try! expr`
