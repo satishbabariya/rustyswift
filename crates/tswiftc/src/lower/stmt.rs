@@ -396,7 +396,7 @@ impl<'a> Lcx<'a> {
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
                     let st = self.type_of(init);
-                    let init = self.expr(init);
+                    let init = self.match_subject(init);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
                     let pg = self.take_pat_guard(csp);
                     let els = self.block(else_block);

@@ -56,6 +56,12 @@ pub const FREE_ARITY_RENAMES: &[(&str, usize, &str)] =
 /// Swift's `FloatingPointRoundingRule` cases (`x.rounded(.down)`).
 const ROUNDING_RULES: &[&str] = &["up", "down", "toNearestOrEven", "toNearestOrAwayFromZero", "towardZero", "awayFromZero"];
 
+/// Standard-library methods whose closure receives one element at a time.
+const ELEMENT_CLOSURE_METHODS: &[&str] = &[
+    "map", "compactMap", "flatMap", "filter", "forEach", "first", "contains", "allSatisfy", "firstIndex", "lastIndex", "last",
+    "removeAll", "count", "drop", "prefix", "mapValues", "compactMapValues", "partition",
+];
+
 /// How a type is referenced in expression position (`Point(...)`, `Int.max`, `Shape.circle`).
 #[derive(Clone, Debug)]
 pub enum TypeRef {
@@ -84,13 +90,34 @@ impl<'a> Lcx<'a> {
 
     /// Lower with an expected type: enables Optional promotion and `.case` resolution.
     pub fn expr_expect(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
-        self.expr_with(e, expected)
+        let v = self.expr_with(e, expected);
+        self.copy_self_value(e, v)
     }
 
     /// Lower a value for an `impl Fn` slot (parameter, return value): closures stay unboxed.
     pub fn expr_unboxed(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
         self.unboxed_fn = true;
-        self.expr_with(e, expected)
+        let v = self.expr_with(e, expected);
+        self.copy_self_value(e, v)
+    }
+
+    /// The subject of `switch` / `if case`: `self` behind a `&self` receiver stays the reference,
+    /// so patterns bind by match ergonomics instead of moving payloads out of `*self`.
+    pub fn match_subject(&mut self, e: &Expr) -> PExpr {
+        if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
+            return self.rb.expr_ident("self", self.sp(e.span));
+        }
+        self.expr(e)
+    }
+
+    /// `self` used as a whole value (`let c = self`, `return self`, an argument) behind a
+    /// `&self` receiver is a copy, as in Swift: `(*self).clone()`.
+    fn copy_self_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
+        if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
+            let sp = v.span;
+            return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
+        }
+        v
     }
 
     fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
@@ -137,7 +164,14 @@ impl<'a> Lcx<'a> {
                 if self.fns.last().is_some_and(|f| f.init.is_some()) {
                     self.err(e.span, "`self` can only be used to assign stored properties inside an `init` (tswift v0)");
                 }
-                self.rb.expr_ident("self", sp)
+                let v = self.rb.expr_ident("self", sp);
+                if self.fns.last().is_some_and(|f| f.self_ref) {
+                    // the receiver is `&self` / `&mut self`: `self` the value is `*self`
+                    let d = self.rb.deref(v, sp);
+                    self.rb.paren(d, sp)
+                } else {
+                    v
+                }
             }
             ExprKind::SelfType => self.rb.expr_ident("Self", sp),
             ExprKind::Dollar(n, _) => {
@@ -1377,8 +1411,10 @@ impl<'a> Lcx<'a> {
             }
             // `reduce(into: acc) { $0 += $1 }`: the accumulator is `&mut U`
             self.closure_inout_first = base == "reduce" && i == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "into") && matches!(a.value.kind, ExprKind::Closure(_));
+            self.closure_tuple_param = matches!(callee, Callee::Method(..)) && ELEMENT_CLOSURE_METHODS.contains(&base) && matches!(a.value.kind, ExprKind::Closure(_));
             out.push(self.expr_with(&a.value, ctx.as_ref()));
             self.closure_inout_first = false;
+            self.closure_tuple_param = false;
         }
         out
     }
@@ -1707,6 +1743,7 @@ impl<'a> Lcx<'a> {
 
     fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         let inout_first = std::mem::take(&mut self.closure_inout_first);
+        let tuple_param = std::mem::take(&mut self.closure_tuple_param);
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
             && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(r.kind, TypeKind::Function { .. }));
@@ -1751,7 +1788,9 @@ impl<'a> Lcx<'a> {
                 parent_deref.insert(n);
             }
         }
+        let self_ref = self.fns.last().is_some_and(|f| f.self_ref);
         self.fns.push(FnCtx {
+            self_ref,
             throws: c.effects.throws.is_some(),
             ret: ret_swift.clone(),
             deref_names: parent_deref,
@@ -1812,6 +1851,14 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // one tuple element received by several parameters: `|(a, b)|`
+        if tuple_param && params.len() >= 2 {
+            let pats: ThinVec<r::Pat> = params.iter().map(|p| (*p.pat).clone()).collect();
+            let tp = self.rb.pat(r::PatKind::Tuple(pats), sp);
+            let mut param = self.rb.param(tp, self.rb.ty_infer(sp), sp);
+            param.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_variables"], false, sp));
+            params = thin_vec![param];
+        }
         let ret = c.ret.as_ref().map(|t| self.ty(t, TyPos::Other));
         let ret = match (ret, c.effects.throws.is_some()) {
             (Some(t), true) => Some(self.result_ty(t, &c.effects, sp)),
@@ -1856,7 +1903,7 @@ impl<'a> Lcx<'a> {
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);
                     let st = self.type_of(init);
-                    let init = self.expr(init);
+                    let init = self.match_subject(init);
                     let p = self.pat_refutable(pattern, None, st.as_ref());
                     let pg = self.take_pat_guard(csp);
                     let l = self.rb.let_expr(p, init, csp);
@@ -1993,7 +2040,7 @@ impl<'a> Lcx<'a> {
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
         let subject_ty = self.type_of(&s.subject);
         let subject_ty = subject_ty.as_ref();
-        let subject = self.expr(&s.subject);
+        let subject = self.match_subject(&s.subject);
         self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rust_label.clone(), kind: BreakKind::Switch });
         let mut arms = ThinVec::new();
         for (ci, c) in s.cases.iter().enumerate() {
