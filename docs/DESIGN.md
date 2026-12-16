@@ -766,3 +766,19 @@ parameter, or as a closure argument of a standard-library method (`xs.map(square
 the lowering builds the Swift closure `{ square($0, …) }` (arity from the expected type, else from
 the value's type) and lowers that. A function-typed parameter is passed on by value instead
 (wrapping it would make a recursive generic function instantiate itself forever).
+
+## `rethrows`; throwing closures (issue #47)
+
+`rethrows` is accepted: the function lowers like `throws` (`Result<R, Box<dyn Error>>`), and the
+index records `FuncInfo::rethrows`. A call of a `rethrows` function outside any `try` operand
+(`FnCtx::any_try`) is `.unwrap()`ed: Swift only allows that when the closure arguments cannot
+throw, so it never traps. Inside `try`, `try?` and `try!` the call is an ordinary throwing call.
+
+A closure literal lowered against a throwing function type is a throwing closure even without
+`throws` in its signature: its value is `Ok(…)` and `throw` inside it returns `Err`. A call of a
+local of a throwing function type (`try f(x)` on a parameter) is a known throwing call, so `try`
+applies `?` to it and not to the enclosing call. A crate function that does not throw, passed for a
+throwing function type (`applyAll(xs, double)`), is wrapped as `{ double($0) }`, which the closure
+lowering turns into `Ok(double(…))`.
+
+Standard-library methods do not rethrow: `xs.map { try f($0) }` is not supported.

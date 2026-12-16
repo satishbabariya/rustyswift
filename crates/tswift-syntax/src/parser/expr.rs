@@ -1132,11 +1132,9 @@ impl<'a> Parser<'a> {
             fx.is_async = true;
         }
         if self.at_kw(Keyword::Rethrows) {
-            let sp = self.span();
-            let d = Diagnostic::error(sp, "`rethrows` is not supported in tswift").with_suggestion(sp, "throws", "use `throws`");
-            self.emit(d);
             self.bump();
             fx.throws = Some(None);
+            fx.rethrows = true;
         } else if self.eat_kw(Keyword::Throws) {
             if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
                 let open = self.bump().span;

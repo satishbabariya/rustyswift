@@ -288,19 +288,43 @@ error odd
 Optional(3)
 ```
 
-## Not supported
+## Throwing closures and `rethrows`
 
-- `rethrows` is rejected; declare the function `throws` instead
-  ([issue #47](https://github.com/satishbabariya/rustyswift/issues/47)).
-- A trap (`fatalError`, an overflow, `x!` on `nil`, an index out of range) is not an error: it
-  cannot be caught, and it stops the program, as in Swift.
+A closure passed for a throwing function type may throw. A function declared `rethrows` throws only
+what its closure arguments throw: a call with closures that cannot throw needs no `try`.
 
-```swift,fail
-func apply(_ f: (Int) throws -> Int) rethrows -> Int {
-    try f(1)
+```swift
+enum E: Error { case tooBig(Int) }
+
+func applyAll(_ xs: [Int], _ f: (Int) throws -> Int) rethrows -> [Int] {
+    var out: [Int] = []
+    for x in xs {
+        out.append(try f(x))
+    }
+    return out
+}
+func double(_ x: Int) -> Int { x * 2 }
+
+print(applyAll([1, 2, 3]) { $0 + 1 }, applyAll([1, 2], double))
+do {
+    let r = try applyAll([1, 5, 3]) { x in
+        if x > 4 { throw E.tooBig(x) }
+        return x
+    }
+    print(r)
+} catch E.tooBig(let v) {
+    print("too big:", v)
 }
 ```
 
-```error
-`rethrows` is not supported in tswift
+```output
+[2, 3, 4] [2, 4]
+too big: 5
 ```
+
+Standard-library methods such as `map` do not rethrow: a closure passed to them cannot throw.
+
+## Not supported
+
+- A trap (`fatalError`, an overflow, `x!` on `nil`, an index out of range) is not an error: it
+  cannot be caught, and it stops the program, as in Swift.

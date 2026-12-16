@@ -81,6 +81,8 @@ pub struct FnCtx {
     pub try_wrap: Vec<Option<String>>,
     /// function-typed parameters (`impl FnMut`): passed on by value, not wrapped
     pub fn_params: HashSet<String>,
+    /// >0 inside any `try`/`try?`/`try!` operand: a `rethrows` call there is not unwrapped
+    pub any_try: u32,
 }
 
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and

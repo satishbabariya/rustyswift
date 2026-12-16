@@ -171,7 +171,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | stored properties satisfying protocol requirements | planned | [#51](https://github.com/satishbabariya/rustyswift/issues/51) |
 | inferring associated types from witnesses | planned | [#54](https://github.com/satishbabariya/rustyswift/issues/54) |
 | same-type constraints `where T == U` | planned | |
-| `rethrows`, throwing closure literals | planned | [#47](https://github.com/satishbabariya/rustyswift/issues/47) |
+| throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
 | `switch` over a `borrowing` parameter | bug (workaround: `switch borrow x`) | [#65](https://github.com/satishbabariya/rustyswift/issues/65) |
 | `W<Int>?` (a generic type followed by `?`) | bug (write `Optional<W<Int>>`) | [#67](https://github.com/satishbabariya/rustyswift/issues/67) |
 | top-level constants visible in functions; nested functions capturing locals | planned | [#68](https://github.com/satishbabariya/rustyswift/issues/68) |

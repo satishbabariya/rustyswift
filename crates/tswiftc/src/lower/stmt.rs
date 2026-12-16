@@ -478,7 +478,7 @@ impl<'a> Lcx<'a> {
                 None
             }
         } else {
-            Some(self.result_ty(ok_ty, &Effects { is_async: false, throws: Some(None) }, sp))
+            Some(self.result_ty(ok_ty, &Effects { throws: Some(None), ..Default::default() }, sp))
         };
         let let_r = self.rb.local(self.rb.pat_ident(&r_name, false, sp), ty, Some(inner), None, sp);
 
