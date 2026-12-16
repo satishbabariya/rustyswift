@@ -30,7 +30,7 @@ wrapping emitter that rewrites each diagnostic just before rendering, so users s
 | rustc says | tswift shows |
 |---|---|
 | `std::vec::Vec<i64>`, `Option<i64>`, `HashMap<String, i64>`, `HashSet<i64>` | `[Int]`, `Int?`, `[String: Int]`, `Set<Int>` |
-| `Box<dyn Fn(i64) -> i64>`, `impl FnMut(i64)`, `Box<dyn P>`, `impl P` | `(Int) -> Int`, `(Int) -> Void`, `any P`, `some P` |
+| `Rc<dyn Fn(i64) -> i64>`, `impl FnMut(i64)`, `Box<dyn P>`, `impl P` | `(Int) -> Int`, `(Int) -> Void`, `any P`, `some P` |
 | `i64` `f64` `i32` `u8` `char` `bool` `()` `!` `{integer}` | `Int` `Double` `Int32` `UInt8` `Character` `Bool` `Void` `Never` `Int` |
 | `&T`, `&mut T`, `&str` | `borrowing T`, `inout T`, `String` |
 | `Copy`, `PartialEq`, `Hash`, `Display`, `Ord` | `Copyable`, `Equatable`, `Hashable`, `CustomStringConvertible`, `Comparable` |
@@ -87,7 +87,7 @@ Types
 - `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `char` (moving to `::tswift_rt::Character`, see [Unicode strings](#unicode-strings))
 - `Void` → `()`, `Never` → `!`
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
-- `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Box<dyn Fn(A) -> B>`. A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Box::new(move |a: A| …) as Box<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)` (a box cannot be copied out).
+- `(A) -> B` in a parameter → `impl Fn(A) -> B`; elsewhere → `Rc<dyn Fn(A) -> B>` (Swift closures are reference types: copying one shares it, so arrays of closures can be copied and mapped). A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)`.
 - `Set<T>` → `std::collections::HashSet<T>`. An array literal (or `[]`) whose expected type is a `Set` builds a `HashSet`; `[]` against a Dictionary builds a `HashMap`.
 - `some P` → `impl P`; `any P` → `Box<dyn P>`
 - Generic `T.Assoc` → `T::Assoc`
@@ -209,6 +209,21 @@ callee's signature types the closure (comparators receive `&T`, which compare as
 **Variadic parameters** `xs: Int...` are `[Int]` (`Vec<i64>`) inside the function. A call collects
 the labeled first value and every following unlabeled argument into `Vec::from([…])` (`Vec::new()`
 for none); the label stays part of the mangled name.
+
+**Enums.** An enum without associated values derives `PartialEq, Eq, Hash, Clone, Copy`
+(Swift synthesizes `Equatable` and `Hashable` for it; it is a trivial value, so it is `Copy`).
+An `indirect` payload is stored as `Box<T>`, and is constructed with `Box::new`; a pattern
+binding of it is rebound like every binding (`Unref::new(x).ts_unref()`), and the runtime's
+`UnrefBox` impls turn `Box<T>` into `*x` and `&Box<T>` into a copy of the payload, so `case
+.add(let a, let b)` binds two `Expr`s, as in Swift.
+
+**Accepted and ignored:** `@escaping` / `@Sendable` on a parameter type (every stored closure is
+already an owning `move` closure), and `private(set)` / `fileprivate(set)` (Rust has no
+per-accessor visibility; a v0 program is one module).
+
+**Operator operand types.** When a binary operator resolves to exactly one user operator
+function, its parameter types type the operands, so `v * 3` with `static func * (V, Double)`
+makes `3` a `Double`.
 
 **Subscript declarations** `subscript(i: Int) -> T { get set }` become inherent methods
 `ts_subscript_get{n}(&self, i)` / `ts_subscript_set{n}(&mut self, i, newValue)` (`n` numbers the

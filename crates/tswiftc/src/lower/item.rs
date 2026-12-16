@@ -88,7 +88,7 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Extension(x) => {
                     let local = type_head_name(&x.ty)
-                        .filter(|n| matches!(x.ty.kind, TypeKind::Path(_)))
+                        .filter(|_| matches!(x.ty.kind, TypeKind::Path(_)))
                         .is_some_and(|n| self.ix.structs.contains_key(&n) || self.ix.enums.contains_key(&n) || self.ix.protocols.contains_key(&n));
                     if !local {
                         out.extend(self.foreign_extension(it, x));
@@ -284,7 +284,7 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
-        let mut add = |d: &'static str, derives: &mut Vec<&str>| {
+        let add = |d: &'static str, derives: &mut Vec<&str>| {
             if !derives.contains(&d) {
                 derives.push(d);
             }

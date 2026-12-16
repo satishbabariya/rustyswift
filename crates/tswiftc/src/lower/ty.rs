@@ -100,8 +100,9 @@ impl<'a> Lcx<'a> {
                 if pos == TyPos::Param || pos == TyPos::Return {
                     self.rb.ty_impl(thin_vec::thin_vec![bound], sp)
                 } else {
+                    // Swift closures are reference types: a stored one is shared, not copied
                     let dynt = self.rb.ty_dyn(thin_vec::thin_vec![bound], sp);
-                    self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
+                    self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp)
                 }
             }
             TypeKind::Some(ps) => {

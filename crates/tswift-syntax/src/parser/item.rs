@@ -135,19 +135,26 @@ impl<'a> Parser<'a> {
             };
             if let Some(v) = new_vis {
                 self.bump();
+                // `private(set)` restricts only the setter; it is accepted and has no effect
+                // (Rust has no per-accessor visibility, and v0 programs are one module)
+                if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
+                    let open = self.bump().span;
+                    if self.at_contextual("set") && self.nth(1).kind == TokenKind::RParen {
+                        self.bump();
+                        self.bump();
+                    } else {
+                        self.error(open.to(self.span()), "expected `set` in an access modifier argument, as in `private(set)`");
+                        self.recover_to(&[TokenKind::RParen]);
+                        self.eat(TokenKind::RParen);
+                    }
+                    continue;
+                }
                 if let Some(prev) = vis_span {
                     let d = Diagnostic::error(t.span, "multiple access-control modifiers").with_label(prev, "first modifier here");
                     self.emit(d);
                 }
                 vis = v;
                 vis_span = Some(t.span);
-                // `private(set)`
-                if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
-                    let open = self.bump().span;
-                    self.error(open.to(self.span()), "access modifiers with arguments (like `private(set)`) are not supported");
-                    self.recover_to(&[TokenKind::RParen]);
-                    self.eat(TokenKind::RParen);
-                }
                 continue;
             }
             if t.is_kw(Keyword::Static) {

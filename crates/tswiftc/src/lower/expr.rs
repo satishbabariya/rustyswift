@@ -375,13 +375,13 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Closure(c) => {
                 // a closure stored in a function-typed variable, field, element or payload is a
-                // `Box<dyn Fn>`: box it, with its parameter types spelled out
+                // `Rc<dyn Fn>`: box it, with its parameter types spelled out
                 let boxed = !unboxed && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }));
                 let v = self.closure(c, expected, boxed, sp);
                 if !boxed {
                     return v;
                 }
-                let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
+                let b = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![v], sp);
                 let t = self.ty(expected.expect("function type"), TyPos::Other);
                 let c = self.rb.cast(b, t, sp);
                 self.rb.paren(c, sp)
@@ -792,6 +792,11 @@ impl<'a> Lcx<'a> {
                 // a user operator function takes its operands by value; like Swift's, the
                 // operator does not consume named operands, so they are copied
                 let user = is_arith(op) && [l, r_].iter().any(|e| self.has_user_op(e, binop_text(op)));
+                // the operator function's parameter types type literal operands (`v * 3`)
+                let (lc, rc) = match user.then(|| self.user_op_params(l, r_, binop_text(op))).flatten() {
+                    Some((pl, pr)) => (Some(pl), Some(pr)),
+                    None => (lc, rc),
+                };
                 let a = self.expr_with(l, lc.as_ref());
                 let b = self.expr_with(r_, rc.as_ref());
                 let (a, b) = if user {
@@ -1057,6 +1062,23 @@ impl<'a> Lcx<'a> {
             Some(Recv::Crate(o)) => !self.ix.methods_on(&o, op).is_empty(),
             _ => false,
         }
+    }
+
+    /// Parameter types of the single binary operator function `op` declared by an operand's type.
+    fn user_op_params(&self, l: &Expr, r: &Expr, op: &str) -> Option<(Type, Type)> {
+        let mut found: Vec<(String, Type, Type)> = vec![];
+        for e in [l, r] {
+            if let Some(Recv::Crate(o)) = self.type_of(e).map(|t| self.recv_of(&t)) {
+                for f in self.ix.methods_on(&o, op) {
+                    if let [a, b] = f.param_types.as_slice()
+                        && !found.iter().any(|(m, ..)| *m == f.mangled)
+                    {
+                        found.push((f.mangled.clone(), a.clone(), b.clone()));
+                    }
+                }
+            }
+        }
+        if found.len() == 1 { found.pop().map(|(_, a, b)| (a, b)) } else { None }
     }
 
     /// Is `base.name` a stored property of function type (called as `(base.name)(…)`)?

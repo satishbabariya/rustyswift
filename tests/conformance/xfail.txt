@@ -12,49 +12,42 @@
 012_sets                             #46                    Set API
 013_optionals                        #28,#23                Optional promotion; numeric API
 014_optional_chaining                #45                    optional chaining
-015_enums_basic                      #39,#35                implicit enum Equatable; self is a reference
+015_enums_basic                      #35                    self is a reference
 016_enum_payloads                    #17,#20,#21            Debug-format description; Int literal in Double context; Character literals
 017_raw_values                       #17,#21                Debug-format description; Character literals
 018_switch_patterns                  #21,#32,#38            Character literals; string/char switch patterns; one-sided ranges
-020_functions                        #33,#36                tuple labels; closures not boxed
-021_closures                         #26,#22,#36,#40,#42    trailing closure label; collection API; closures not boxed; Fn/FnMut choice; @escaping/private(set)
+020_functions                        #33                    tuple labels
+021_closures                         #26,#22,#40            trailing closure label; collection API; Fn/FnMut choice
 022_generics                         #2,#27                 name-based member resolution; [T]() init
 023_protocols                        #20,#51,#52            Int literal in Double context; stored property witness; [any P] literals
 024_extensions                       #20,#35,#53,#43        Int literal in Double context; self is a reference; extension init; implicit self in std extensions
 025_errors                           #23,#37,#48            numeric API; catch on untyped throws; top-level try
 027_rethrows                         #47                    rethrows/throwing closures
 028_structs                          #17                    Debug-format description
-029_initializers                     #20,#23,#42            Int literal in Double context; numeric API; @escaping/private(set)
 030_computed_static                  #20,#44                Int literal in Double context; static stored properties
 031_tuples                           #33                    tuple labels
-032_guard                            #23                    numeric API
 033_recursion                        #21,#29                Character literals; array + / +=
-034_indirect_expr                    #31                    indirect enum boxes
-035_binary_tree                      #29,#31                array + / +=; indirect enum boxes
+035_binary_tree                      #29                    array + / +=
 036_higher_order                     #19,#26,#22,#27        String([Character]) prints array; trailing closure label; collection API; [T]() init
 037_string_processing                #24,#25,#21,#28        String + / +=; String iteration; Character literals; Optional promotion
 038_bank_ledger                      #37                    catch on untyped throws
 040_priority_queue                   #33,#34                tuple labels; two-phase borrows
 041_tokenizer                        #25,#21,#32,#37,#49    String iteration; Character literals; string/char switch patterns; catch on untyped throws; try! scope
-042_json_printer                     #20,#24,#31            Int literal in Double context; String + / +=; indirect enum boxes
 044_rpn_calculator                   #32,#23                string/char switch patterns; numeric API
 045_roman_numerals                   #24,#25,#21            String + / +=; String iteration; Character literals
 046_primes                           #41                    tuple closure params
 047_word_frequency                   #26,#22                trailing closure label; collection API
-048_linked_list                      #29,#31                array + / +=; indirect enum boxes
+048_linked_list                      #29                    array + / +=
 049_inventory                        #20,#26                Int literal in Double context; trailing closure label
 052_sorting_searching                #22,#29,#34,#38        collection API; array + / +=; two-phase borrows; one-sided ranges
 053_caesar_cipher                    #19,#30                String([Character]) prints array; String/Character API
 055_integer_literal_typing           #1,#27                 Int literals fall back to i32; [T]() init
-056_defer                            #6                     defer/observers/operators/subscripts/variadics/fallthrough/for case
-057_property_observers               #6                     defer/observers/operators/subscripts/variadics/fallthrough/for case
-058_operators_subscripts             #6,#17                 defer/observers/operators/subscripts/variadics/fallthrough/for case; Debug-format description
-059_variadics_fallthrough_forcase    #6                     defer/observers/operators/subscripts/variadics/fallthrough/for case
+058_operators_subscripts             #17                    Debug-format description
 060_static_members                   #23,#44                numeric API; static stored properties
-061_closure_capture                  #36,#40                closures not boxed; Fn/FnMut choice
+061_closure_capture                  #40                    Fn/FnMut choice
 062_generic_constraints              #28,#22,#27,#43        Optional promotion; collection API; [T]() init; implicit self in std extensions
 064_string_indices                   #38,#30                one-sided ranges; String/Character API
 065_dictionary_grouping              #18,#26,#22            mutating call on subscript lost; trailing closure label; collection API
 066_print_formatting                 #27,#30                [T]() init; String/Character API
-067_custom_description               #17,#39,#35            Debug-format description; implicit enum Equatable; self is a reference
+067_custom_description               #17,#35                Debug-format description; self is a reference
 068_queue_bfs                        #34,#54                two-phase borrows; associated types

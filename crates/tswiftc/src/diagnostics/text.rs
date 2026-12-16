@@ -569,7 +569,7 @@ fn print_list(v: &[Ty]) -> String {
 fn needs_parens_for_postfix(t: &Ty) -> bool {
     match t {
         Ty::Func { .. } | Ty::Ref { .. } | Ty::Impl(_) | Ty::Dyn(_) => true,
-        Ty::Path { segs, args } if segs.last().map(String::as_str) == Some("Box") => args.first().is_some_and(needs_parens_for_postfix),
+        Ty::Path { segs, args } if segs.last().map(String::as_str).is_some_and(|s| s == "Box" || s == "Rc") => args.first().is_some_and(needs_parens_for_postfix),
         _ => false,
     }
 }
@@ -647,7 +647,7 @@ fn print_path(segs: &[String], args: &[Ty]) -> String {
             }
             ("HashMap", [k, v]) => return format!("[{}: {}]", print_ty(k), print_ty(v)),
             ("HashSet", [t]) => return format!("Set<{}>", print_ty(t)),
-            ("Box", [d @ Ty::Dyn(_)]) => return print_ty(d),
+            ("Box" | "Rc", [d @ Ty::Dyn(_)]) => return print_ty(d),
             ("Vec", []) => return "Array".into(),
             ("Option", []) => return "Optional".into(),
             ("HashMap", []) => return "Dictionary".into(),
