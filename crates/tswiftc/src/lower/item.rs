@@ -520,7 +520,7 @@ impl<'a> Lcx<'a> {
         // route members: crate-protocol conformances get their requirements
         let route = |this: &Self, m: &Item| {
             member_key(m).and_then(|k| {
-                trait_impls.iter().position(|(_, pname)| this.ix.protocols.get(pname).is_some_and(|p| p.methods.contains(&k) || p.properties.contains(&k)))
+                trait_impls.iter().position(|(_, pname)| this.ix.protocols.get(pname).is_some_and(|p| p.is_witness(&k)))
             })
         };
         // a stored property that satisfies a property requirement (`var name: String` for
@@ -690,7 +690,7 @@ impl<'a> Lcx<'a> {
             for m in &xd.members {
                 let key = member_key(m);
                 let target = key.as_ref().and_then(|k| {
-                    xd.inherits.iter().filter_map(type_head_name).find(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.methods.contains(k) || pi.properties.contains(k)))
+                    xd.inherits.iter().filter_map(type_head_name).find(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(k)))
                 });
                 match target {
                     Some(p) => routed.entry(p).or_default().push(m),
@@ -1624,7 +1624,7 @@ impl<'a> Lcx<'a> {
                 let pinfo = self.ix.protocols.get(&cname).cloned().unwrap_or_default();
                 let mut assoc = ThinVec::new();
                 for m in &x.members {
-                    if member_key(m).is_some_and(|k| pinfo.methods.contains(&k) || pinfo.properties.contains(&k)) {
+                    if member_key(m).is_some_and(|k| pinfo.is_witness(&k)) {
                         self.member_into(m, &mut assoc, FnKind::Method, false);
                     }
                 }
@@ -1642,7 +1642,7 @@ impl<'a> Lcx<'a> {
             .iter()
             .filter_map(type_head_name)
             .filter_map(|n| self.ix.protocols.get(&n).cloned())
-            .flat_map(|p| p.methods.into_iter().chain(p.properties))
+            .flat_map(|p| p.methods.iter().chain(&p.properties).filter(|k| p.is_witness(k)).cloned().collect::<Vec<_>>())
             .collect();
         let members: Vec<&Item> = x.members.iter().filter(|m| !member_key(m).is_some_and(|k| conform_keys.contains(&k))).collect();
         if !members.is_empty() {
