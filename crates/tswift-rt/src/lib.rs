@@ -66,6 +66,7 @@ mod util;
 
 pub mod array;
 pub mod character;
+pub mod class;
 pub mod compare;
 pub mod describe;
 pub mod dictionary;
@@ -82,6 +83,10 @@ pub mod unicode;
 pub mod unref;
 
 pub use character::Character;
+pub use class::{
+    AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
+    alloc, alloc_sendable, swift_type_name, ts_downcast, ts_identical, ts_strong,
+};
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters};
 pub use describe::{Describe, DescribeDebug, DescribeDisplay, DescribeSwift, SwiftDescription};
