@@ -16,6 +16,7 @@ mod globals;
 pub use globals::type_source;
 mod infer;
 mod item;
+mod overload;
 mod pat;
 mod stmt;
 mod stream;
@@ -276,6 +277,8 @@ pub struct Lcx<'a> {
     /// names written with a module qualifier (`Swift.min`), by span start: never a member of
     /// `self` (#265)
     pub qualified: std::collections::HashSet<u32>,
+    /// functions overloaded by parameter type, renamed by `crate::overloads` (#266)
+    pub overloads: crate::overloads::Overloads,
     /// the global cells declared with `let` (assigning them is an error)
     pub global_lets: HashSet<String>,
     /// global cells of an imported library: the library's static (`__tsG_Lib`) (#241)
@@ -346,6 +349,7 @@ impl<'a> Lcx<'a> {
             global_cells: HashMap::new(),
             main_file: None,
             qualified: Default::default(),
+            overloads: Default::default(),
             global_lets: HashSet::new(),
             cell_base: HashMap::new(),
             static_cells: HashMap::new(),

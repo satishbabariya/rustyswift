@@ -132,11 +132,16 @@ Top-level variables are globals, as in a Swift script (see
 **Why:** a global is a thread-local cell, so the runtime needs no `unsafe` and no `Sync` bound
 (globals often hold class objects, which are not thread-safe).
 
-### Overloading only by argument labels
+### Overloading by type is limited
 
-Two functions can share a base name only when their labels differ. **Why:** a function's Rust name
-is built from its labels (`move(by:)` is `move__by`), so a call can be resolved without type
-inference. Rust has no overloading by type.
+Two functions can share a base name when their labels differ, or when only their parameter types
+differ. In the second case each overload gets its own Rust name and a call is resolved by the
+argument types the compiler can see; a referenced but uncalled overloaded name (`let f = describe`)
+is an error. Generic functions, functions with default or variadic parameters, `public` functions,
+and methods named like a protocol requirement must differ in labels. **Why:** a function's Rust
+name is built from its labels (`move(by:)` is `move__by`), Rust has no overloading by type, and
+tswift has no constraint solver to choose among generic overloads. A library's Rust names must not
+depend on overload resolution.
 
 ### Generic parameters are implicitly `Clone`
 
