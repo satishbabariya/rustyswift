@@ -1372,6 +1372,11 @@ type is `!` without a `break`, so a function ending in one whose exits all `retu
 condition. `for x in seq where c` is `for x in seq { if !(c) { continue } … }`.
 `for case P in seq [where c]` is `for __el in seq { let P = __el else { continue }; … }`.
 
+**Enum case patterns on an optional subject (#312).** `case .number(let n)` against a `Token?`
+matches as `.number(let n)?` (Swift's Optional promotion): `pat_enum_case` lowers it as
+`Some(<pattern against Token>)`, recursively for `Token??`. `.none` and `.some` stay Optional's
+own cases.
+
 **`switch`.** `fallthrough` must be the last statement of a case: the case's arm gets its own body
 followed by a copy of the next case's body (which may not bind names, as in Swift).
 - **Borrowed subjects.** `switch self`, `if case … = self`, a `borrowing` parameter subject, and

@@ -192,6 +192,14 @@ impl<'a> Lcx<'a> {
         expected: Option<&Type>,
     ) -> Box<r::Pat> {
         let sp = self.sp(p.span);
+        // `case .number(let n)` on a `Token?` subject: Swift matches through Optional promotion,
+        // as `.number(let n)?` (#312); `.none` and `.some` are Optional's own cases
+        if !matches!(case.name.as_str(), "none" | "some")
+            && let Some(inner) = optional_inner(self, expected)
+        {
+            let inner_pat = self.pat_enum_case(p, ty, case, payload, binding, Some(&inner));
+            return self.rb.pat_some(inner_pat, sp);
+        }
         let expected_enum = self.expect_enum(expected, &case.name);
         let Some(target) = self.resolve_case_target(ty, case, expected_enum.as_deref()) else {
             return self.rb.pat_wild(sp);
