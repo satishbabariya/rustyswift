@@ -914,3 +914,15 @@ are rebound through `Unref` as usual, so a `Copyable` payload is a value.
 **`>?` and `>!`.** The lexer splits an operator run made of `>`s followed only by `?`/`!` into
 `>` tokens and postfix `?`/`!`, so `W<Int>?` and `Array<W<Int>>!` parse; no Swift operator is
 spelled that way.
+
+## Diagnostics: more Rust spellings rewritten (issue #73)
+
+- A `.clone()` suggestion on the sequence of a `for … in xs` loop becomes `for … in borrow xs`
+  ("loop over a borrow to keep the collection"); on the operand of `consume` it becomes the help
+  "use `copy` instead of `consume`" (rustc's `consume copy x` is no fix).
+- rustc's `let ref w` pattern suggestion becomes a help to switch over `borrow x`.
+- Integer range patterns in code spans (`i64::MIN..=0_i64`, `2_i64..`) print as Swift ranges
+  (`Int.min...0`, `2...`), and a suffixed literal loses its suffix.
+- `*xs` in a code span is `xs`: the lowering reads `borrowing`/`inout` parameters through `(*xs)`.
+- E0434 ("can't capture dynamic environment in a fn item") is reworded for nested functions that
+  stay `fn` items, and rustc's "use the `|| { ... }` closure form" help is dropped.

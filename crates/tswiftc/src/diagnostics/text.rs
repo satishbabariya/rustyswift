@@ -490,6 +490,16 @@ pub fn rewrite_whole_type(s: &str) -> Option<String> {
 
 /// Rewrite one code fragment (the text between backticks, or a suggestion snippet).
 pub fn rewrite_code(s: &str) -> String {
+    if let Some(r) = rewrite_range_pattern(s) {
+        return r;
+    }
+    // `*xs`: a `borrowing`/`inout` parameter or `self` read through its reference
+    if let Some(rest) = s.strip_prefix('*')
+        && !rest.is_empty()
+        && rest.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    {
+        return rewrite_code(rest);
+    }
     let toks = tokenize(s);
     let p = Parser { toks: &toks };
     let mut out = String::with_capacity(s.len());
@@ -535,6 +545,45 @@ pub fn rewrite_code(s: &str) -> String {
 }
 
 const STRIP_ROOTS: &[&str] = &["std", "core", "alloc", "tswift_rt", "crate", "prelude"];
+
+/// A pattern rustc prints for a non-exhaustive `match` over an integer:
+/// `i64::MIN..=0_i64` → `Int.min...0`, `2_i64..` → `2...`, `5_u8` → `5`.
+fn rewrite_range_pattern(s: &str) -> Option<String> {
+    fn bound(b: &str) -> Option<String> {
+        let b = b.trim();
+        if let Some((ty, c)) = b.split_once("::") {
+            let c = match c {
+                "MIN" => "min",
+                "MAX" => "max",
+                _ => return None,
+            };
+            return Some(format!("{}.{c}", primitive(ty)?));
+        }
+        let (neg, digits) = b.strip_prefix('-').map_or((false, b), |d| (true, d));
+        let n = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+        if n == 0 {
+            return None;
+        }
+        let suffix = digits[n..].trim_start_matches('_');
+        if !suffix.is_empty() && primitive(suffix).is_none() {
+            return None;
+        }
+        Some(format!("{}{}", if neg { "-" } else { "" }, &digits[..n]))
+    }
+    let b = s.trim();
+    if let Some((lo, hi)) = b.split_once("..=") {
+        return Some(format!("{}...{}", bound(lo)?, bound(hi)?));
+    }
+    if let Some((lo, hi)) = b.split_once("..") {
+        let lo = if lo.is_empty() { String::new() } else { bound(lo)? };
+        return Some(if hi.is_empty() { format!("{lo}...") } else { format!("{lo}..<{}", bound(hi)?) });
+    }
+    // a lone suffixed literal (`5_i64`); a plain number is left alone
+    if b.contains('_') || b.ends_with(|c: char| c.is_ascii_alphabetic()) {
+        return bound(b).filter(|r| r != b);
+    }
+    None
+}
 
 fn primitive(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -748,6 +797,19 @@ mod tests {
         code("{integer}", "Int");
         code("{float}", "Double");
         code("usize", "UInt");
+    }
+
+    #[test]
+    fn range_patterns() {
+        code("i64::MIN..=0_i64", "Int.min...0");
+        code("2_i64..=i64::MAX", "2...Int.max");
+        code("u8::MAX", "UInt8.max");
+        code("5_i64", "5");
+        code("-3_i32..", "-3...");
+        code("..5_i64", "..<5");
+        code("x..y", "x..y");
+        code("*xs", "xs");
+        code("*self.items", "self.items");
     }
 
     #[test]

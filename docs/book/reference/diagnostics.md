@@ -272,12 +272,7 @@ Rust spellings. Some known ones:
 
 | you may see | it means |
 |---|---|
-| `moved due to this implicit call to .into_iter()` | `for x in xs` consumed `xs`; loop over `borrow xs` |
-| `` `*xs` `` in "cannot move out of" | the borrowed value `xs` |
-| `help: … let ref w` | switch over `borrow x` instead of `x` |
-| `i64.MIN..=0_i64` in a non-exhaustive `switch` | the integers below 1 (add a `default`) |
-| `can't capture dynamic environment in a fn item` | a nested function used a local; use a closure |
-| `{closure@…}` | a closure literal |
+| `{closure@file.tswift:1:9: 1:37}` | the closure literal written at that position |
+| `help: if this is intentional, prefix it with an underscore` | an unused local; `_ = x` or a `_name` silences it |
 
-These are tracked in [issue #73](https://github.com/satishbabariya/rustyswift/issues/73). If you find
-another one, please report it with the program that produced it.
+If you find another message in Rust terms, please report it with the program that produced it.
