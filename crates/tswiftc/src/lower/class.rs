@@ -899,8 +899,10 @@ impl<'a> Lcx<'a> {
             let v = self.place(inner, false);
             let o = self.rb.method(v, "__ts_object", sp, ThinVec::new(), sp);
             let (f, t) = if self.is_dispatch_class(&target) {
-                let b = self.rb.trait_bound(self.rb.path(&[&format!("{target}__Class")], sp), false);
-                ("ts_downcast_dyn_object", self.rb.ty_dyn(thin_vec![b], sp))
+                let Some(t) = self.dispatch_cast_ty(&target, ty, sp) else {
+                    return Some(self.rb.err_expr(sp));
+                };
+                ("ts_downcast_dyn_object", t)
             } else {
                 ("ts_downcast_object", self.class_target_ty(ty, "cast", ty.span))
             };

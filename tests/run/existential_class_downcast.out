@@ -5,3 +5,6 @@ lone: lone
 plain:
 sub 9 extra 9
 false true
+wrapped: 1.5 holder<Double>
+holder: holder<Double> 4.0
+holder: int 3

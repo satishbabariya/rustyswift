@@ -589,7 +589,6 @@ impl<'a> Lcx<'a> {
             items.extend(self.hier_impls(sp));
         }
         items.extend(self.class_eq_impls());
-        self.object_cast_impls(&mut items, sp);
         if self.async_sequence_bound {
             // a method of a bound on an associated type (`S.AsyncIterator`) needs its trait in
             // scope. Only this trait: `AsyncSequence.makeAsyncIterator(self)` in scope would be
@@ -653,6 +652,8 @@ impl<'a> Lcx<'a> {
             items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, msp));
         }
 
+        // after every body is lowered: casts in the top-level code record protocols too
+        self.object_cast_impls(&mut items, sp);
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);
         let attrs = self.crate_attrs(sp);
