@@ -1689,6 +1689,15 @@ impl<'a> Lcx<'a> {
                 if let Some(d) = default_arg(args) {
                     return self.subscript_default_place(base, &args[0].value, d, sp);
                 }
+                // a class's subscript returns a value (a class has no `Subscript` impl to borrow
+                // through): `Q()[0][1]` subscripts what `Q()[0]` returned. A class reference it
+                // returns is a place to mutate through as well (#403).
+                if self.user_subscript(base, args).is_some()
+                    && self.type_of(base).is_some_and(|t| self.is_class_ref(&t))
+                    && (!mutable || self.type_of(e).is_some_and(|t| self.is_class_ref(&t)))
+                {
+                    return self.subscript_get(base, args, sp);
+                }
                 let idx = self.index_arg_of(base, args, sp);
                 let b = self.place(base, mutable);
                 let rb = self.rb.addr_of(mutable, b, sp);

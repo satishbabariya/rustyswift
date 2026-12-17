@@ -35,6 +35,12 @@ pub fn rewrite_message(msg: &str) -> String {
                     Some(inner) if after[close + 1..].starts_with(" not covered") || after[close + 1..].starts_with(" and ") => {
                         out.push_str(&format!(".some({})", rewrite_code(inner)));
                     }
+                    // "the trait `P` is not implemented for `X`": `X` is a type
+                    _ if out.ends_with("implemented for `") => {
+                        let old = TYPE_SUBJECT.with(|f| f.replace(true));
+                        out.push_str(&rewrite_code(code));
+                        TYPE_SUBJECT.with(|f| f.set(old));
+                    }
                     _ => out.push_str(&rewrite_code(code)),
                 }
                 out.push('`');
@@ -590,7 +596,9 @@ pub fn rewrite_code(s: &str) -> String {
             && let Some((ty, j)) = p.ty(i, 0)
             && j > i
         {
-            let printed = print_ty(&ty);
+            // `X: P`: `X` is a type, `P` the trait
+            let subject = matches!(toks.get(p.skip_ws(j)), Some(Tok::Punct(":")));
+            let printed = if subject { print_subject(&ty) } else { print_ty(&ty) };
             out.push_str(&printed);
             // remember the last real token consumed
             prev = toks[i..j].iter().rev().find(|t| !matches!(t, Tok::Space(_)));
@@ -675,7 +683,10 @@ fn primitive(name: &str) -> Option<&'static str> {
 fn protocol(name: &str) -> Option<&'static str> {
     Some(match name {
         "Copy" => "Copyable",
-        "PartialEq" | "Eq" => "Equatable",
+        "PartialEq" => "Equatable",
+        // `Eq` is required only with `Hash` (`Hashable`, `lower/ty.rs`): a `Set` element or a
+        // `Dictionary` key of a type that is `Equatable` but not `Hashable` (#402)
+        "Eq" => "Hashable",
         "PartialOrd" | "Ord" => "Comparable",
         "Hash" => "Hashable",
         "Display" => "CustomStringConvertible",
@@ -754,14 +765,38 @@ fn print_ty(t: &Ty) -> String {
     }
 }
 
+thread_local! {
+    /// How many paths `print_path` is inside (`Rc<Eq>`: `Eq` is at depth 1).
+    static PATH_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Printing what a bound or an impl is about (`Eq` in `Eq: std::cmp::Eq`): a type, never a
+    /// trait to rename (#402).
+    static TYPE_SUBJECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `print_ty` of the subject of a bound (`X` in `X: P`, or "implemented for `X`").
+fn print_subject(t: &Ty) -> String {
+    let old = TYPE_SUBJECT.with(|f| f.replace(true));
+    let out = print_ty(t);
+    TYPE_SUBJECT.with(|f| f.set(old));
+    out
+}
+
 fn print_path(segs: &[String], args: &[Ty]) -> String {
+    let depth = PATH_DEPTH.with(|d| d.replace(d.get() + 1));
+    let out = print_path_at(segs, args, depth);
+    PATH_DEPTH.with(|d| d.set(depth));
+    out
+}
+
+fn print_path_at(segs: &[String], args: &[Ty], depth: usize) -> String {
     // `__file0_shapes::Circle`: a file's module in a multi-file module (`module.rs`)
     let mut segs: Vec<&str> = segs.iter().map(String::as_str).filter(|s| !is_file_module(s)).collect();
     if segs.is_empty() {
         return String::new();
     }
     // `std::vec::Vec`, `::tswift_rt::prelude::Promote` → last segment
-    if segs.len() > 1 && STRIP_ROOTS.contains(&segs[0]) {
+    let library = segs.len() > 1 && STRIP_ROOTS.contains(&segs[0]);
+    if library {
         segs = vec![*segs.last().unwrap()];
     }
     let args_nl: Vec<&Ty> = args.iter().filter(|a| **a != Ty::Lifetime).collect();
@@ -799,7 +834,10 @@ fn print_path(segs: &[String], args: &[Ty]) -> String {
             ("HashSet", []) => return "Set".into(),
             _ => {}
         }
+        // a trait: rustc writes it with its path, or bare in prose ("the `Copy` trait"). A bare
+        // name inside a type is the program's own type (`Rc<Eq>` of a class `Eq`, #402).
         if args_nl.is_empty()
+            && (library || (depth == 0 && !TYPE_SUBJECT.with(|t| t.get())))
             && let Some(p) = protocol(name)
         {
             return p.into();
@@ -1090,6 +1128,11 @@ mod tests {
         assert_eq!(rewrite_message("cannot borrow `xs` as mutable, as it is not declared as mutable"), "cannot mutate `xs`: it is a `let` constant");
         assert_eq!(rewrite_message("cannot assign to `self.n`, which is behind a `&` reference"), "cannot assign to `self.n`: `self` is immutable");
         assert_eq!(rewrite_message("the trait bound `Sq: Shape` is not satisfied"), "type `Sq` does not conform to protocol `Shape`");
+        // `Eq` alone is `Hashable`'s half; a type of the program named `Eq` keeps its name (#402)
+        assert_eq!(rewrite_message("the trait bound `std::rc::Rc<Pl>: std::cmp::Eq` is not satisfied"), "type `Pl` does not conform to protocol `Hashable`");
+        assert_eq!(rewrite_message("the trait bound `Eq: std::cmp::Eq` is not satisfied"), "type `Eq` does not conform to protocol `Hashable`");
+        assert_eq!(rewrite_message("the trait `std::cmp::Eq` is not implemented for `Eq`"), "type `Eq` does not conform to protocol `Hashable`");
+        assert_eq!(rewrite_message("required for `std::collections::HashSet<std::rc::Rc<Eq>>` to implement `std::convert::From<[std::rc::Rc<Eq>; 1]>`"), "required for `Set<Eq>` to implement `From<[Eq]>`");
         assert_eq!(rewrite_message("an implementation of `PartialEq` might be missing for `P`"), "`P` might need to conform to `Equatable`");
     }
 
