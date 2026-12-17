@@ -2,8 +2,8 @@
 
 A stored-property default (`var kids: [V] = …`) is inlined at each memberwise construction that
 omits the field. If the default constructs its own struct without that field, inlining never
-terminates: `struct V { let s = V(a: 1)...V(a: 2) }` doubles the work at every level. tswift-fuzz
-found this, and tswiftc ran out of memory on it. The expression depth guard bounds only the depth.
+terminates: `struct V { let s = V(a: 1)...V(a: 2) }` doubles the work at every level. rustyswift-fuzz
+found this, and rustyswiftc ran out of memory on it. The expression depth guard bounds only the depth.
 
 `default_fns.rs` builds a graph once per crate. Each (struct, field) default points to the
 defaults it would inline: for each crate struct it constructs with the memberwise initializer (the
@@ -28,7 +28,7 @@ changes its lowering, apart from the new test.
 
 A struct that stores itself by value (`let supported: ClosedRange<Version>`) is still rejected, as
 in Swift ("value type 'Version' cannot have a stored property that recursively contains it", see
-#371). The original fuzz input is now that error (`tests/fail/recursive_value_field_default.tswift`).
+#371). The original fuzz input is now that error (`tests/fail/recursive_value_field_default.swift`).
 
 `Lcx::inlining_defaults` stays as a backstop. If an inlined default is re-entered because the
-graph missed a construction, tswiftc reports an error instead of expanding forever.
+graph missed a construction, rustyswiftc reports an error instead of expanding forever.

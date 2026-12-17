@@ -1,7 +1,7 @@
 # Language reference
 
 The reference describes each part of the language precisely, with its Rust meaning. Read the
-[tutorial](../tutorial.md) first if you are new to tswift; read
+[tutorial](../tutorial.md) first if you are new to RustySwift; read
 [Values and ownership](ownership.md) before anything else in this part.
 
 | chapter | contents |
@@ -22,6 +22,6 @@ The reference describes each part of the language precisely, with its Rust meani
 | [Collections](collections.md) | `Array`, `Dictionary`, `Set` |
 | [Numerics](numerics.md) | integer and floating-point types, overflow, conversions |
 | [Printing](printing.md) | `print`, formatting, `CustomStringConvertible` |
-| [Modules, access control and packages](modules.md) | multi-file modules, `public`/`internal`/`private`, libraries, `tswift.toml` packages |
+| [Modules, access control and packages](modules.md) | multi-file modules, `public`/`internal`/`private`, libraries, `rustyswift.toml` packages |
 | [Rust interop](rust-interop.md) | Rust methods and types, derives, what is missing |
 | [Diagnostics guide](diagnostics.md) | the common errors and how to fix them |

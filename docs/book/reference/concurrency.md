@@ -1,6 +1,6 @@
 # Concurrency
 
-tswift has Swift's structured concurrency:
+RustySwift has Swift's structured concurrency:
 - `async`/`await`;
 - `Task`, `async let`;
 - task groups;
@@ -8,7 +8,7 @@ tswift has Swift's structured concurrency:
 - actors;
 - `AsyncSequence`, `AsyncStream` and continuations.
 
-`async func` is a Rust `async fn`, and `await` is `.await`. A small executor in the tswift
+`async func` is a Rust `async fn`, and `await` is `.await`. A small executor in the RustySwift
 runtime runs all tasks on the main thread, in a fixed order. Every run of a program therefore
 prints the same output, though Swift itself makes no such promise. The design is described in
 [docs/DESIGN.md](../../DESIGN.md), "Concurrency".
@@ -184,7 +184,7 @@ print(try await total())
 ```
 
 An `async let` that is never awaited is cancelled when its scope ends. Swift also waits for it
-at that point; tswift does not.
+at that point; RustySwift does not.
 
 ## Task groups
 

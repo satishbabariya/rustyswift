@@ -1,15 +1,15 @@
-# libFuzzer targets for the tswift lexer and parser (coverage-guided; complements the
-# grammar-aware `crates/tswift-fuzz`).
+# libFuzzer targets for the rustyswift lexer and parser (coverage-guided; complements the
+# grammar-aware `crates/rustyswift-fuzz`).
 #
 #   cargo install cargo-fuzz
-#   mkdir -p corpus/parse && cp $(find ../tests ../examples -name '*.tswift') corpus/parse/
-#   cargo fuzz run parse -O -j1 corpus/parse -- -dict=tswift.dict -max_len=65536 -timeout=10 \
+#   mkdir -p corpus/parse && cp $(find ../tests ../examples -name '*.swift') corpus/parse/
+#   cargo fuzz run parse -O -j1 corpus/parse -- -dict=rustyswift.dict -max_len=65536 -timeout=10 \
 #       -fork=1 -ignore_crashes=1 -ignore_timeouts=1 -max_total_time=600
 #   cargo fuzz tmin parse artifacts/parse/crash-...      # minimize a crash
 #
 # Crashes land in artifacts/<target>/. Known issues: ../tests/robustness/known.txt.
 [package]
-name = "tswift-syntax-fuzz"
+name = "rustyswift-syntax-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -19,7 +19,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-tswift-syntax = { path = "../crates/tswift-syntax" }
+rustyswift-syntax = { path = "../crates/rustyswift-syntax" }
 
 # Its own workspace: libFuzzer instrumentation must not leak into the main build.
 [workspace]

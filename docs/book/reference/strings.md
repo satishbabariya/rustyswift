@@ -159,9 +159,9 @@ Hello, Grace! HeLLo, Ada!
 ## Characters
 
 A `Character` is one extended grapheme cluster: a letter, a letter with combining marks, a flag, an
-emoji with modifiers. It is a small `Copyable` value (the runtime's `tswift_rt::Character`), and it
+emoji with modifiers. It is a small `Copyable` value (the runtime's `rustyswift_rt::Character`), and it
 compares canonically. Character literals use double quotes where a `Character` is expected, or
-single quotes (`'x'`, a tswift addition).
+single quotes (`'x'`, a RustySwift addition).
 
 ```swift
 let c: Character = "7"
@@ -243,10 +243,10 @@ t.insert("!", at: t.endIndex)
 print(t, t.distance(from: t.startIndex, to: t.endIndex))
 if let r = t.firstRange(of: "Swift") {
     print(r.lowerBound, r.upperBound, t[r])
-    t.replaceSubrange(r, with: "tswift")
+    t.replaceSubrange(r, with: "rustyswift")
 }
 print(t)
-t.removeSubrange(t.index(t.endIndex, offsetBy: -8)...)
+t.removeSubrange(t.index(t.endIndex, offsetBy: -12)...)
 print(t)
 ```
 
@@ -254,7 +254,7 @@ print(t)
 Hello Swift e
 Hello, Swift! 13
 7 12 Swift
-Hello, tswift!
+Hello, rustyswift!
 Hello,
 ```
 

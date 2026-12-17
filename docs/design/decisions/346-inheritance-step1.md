@@ -32,14 +32,14 @@ still as written. It reports Swift's errors:
   - an override declared in an extension, or of a member declared in one;
   - a changed property type;
   - a read-only override of a mutable property;
-  - overriding a static or `class` member (tswift has no metatypes).
-- **A different return type** is reported as not supported in tswift. That is a covariant
+  - overriding a static or `class` member (RustySwift has no metatypes).
+- **A different return type** is reported as not supported in rustyswift. That is a covariant
   override, #350.
 - **Misplaced modifiers:** `required` on a non-init, and `override`/`required` outside a class.
 
 A hierarchy that passes these checks is still rejected when it is lowered, with the existing
-"class inheritance is not supported in tswift" error. `super` remains a parse error, now
-"`super` is not supported in tswift yet". `required init` in a class is accepted, and is a no-op
+"class inheritance is not supported in RustySwift" error. `super` remains a parse error, now
+"`super` is not supported in RustySwift yet". `required init` in a class is accepted, and is a no-op
 until step 3. `open` remains an error until step 6.
 
 **Lowering identity (section 7).** `tests/lowering/same_as_base.sh [BASE]` builds the base

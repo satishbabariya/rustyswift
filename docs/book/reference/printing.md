@@ -170,7 +170,7 @@ empty invalid("x")
 ## Printing generic values
 
 A generic function can print a value of its type parameter, or of an associated type of one, as
-Swift does. tswift adds the bound Rust needs (`T: SwiftDescription`) to the function, and to any
+Swift does. RustySwift adds the bound Rust needs (`T: SwiftDescription`) to the function, and to any
 generic function that passes its own parameter on to it:
 
 ```swift

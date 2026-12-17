@@ -1,6 +1,6 @@
 # Declarations
 
-A tswift file is a list of declarations and statements. The top-level statements form the
+A RustySwift file is a list of declarations and statements. The top-level statements form the
 program's `main` function, in order. Declarations (functions, types, extensions, protocols, type
 aliases) can appear anywhere at the top level, before or after the code that uses them.
 
@@ -10,7 +10,7 @@ aliases) can appear anywhere at the top level, before or after the code that use
 initial value.
 
 ```swift
-let name = "tswift"
+let name = "rustyswift"
 var count: Int = 0
 count += 1
 let pi: Double = 3.14159
@@ -18,7 +18,7 @@ print(name, count, pi)
 ```
 
 ```output
-tswift 1 3.14159
+rustyswift 1 3.14159
 ```
 
 An optional `var` with no initial value starts as `nil`, as in Swift:
@@ -76,7 +76,7 @@ hi hi  6765 39
 
 The rules follow Swift's `main.swift`:
 
-- A global of `main.tswift` (or of a one-file program) is initialized when its declaration runs,
+- A global of `main.swift` (or of a one-file program) is initialized when its declaration runs,
   in source order. A function that uses it before that traps with "global variable 'x' used
   before its declaration ran" (Swift reads zeroed memory there).
 - A global declared in another file of the module, or in a library, is initialized the first
@@ -812,7 +812,7 @@ struct Cache {
 ```
 
 ```error
-`lazy` is not supported in tswift
+`lazy` is not supported in rustyswift
 ```
 
 ## Classes

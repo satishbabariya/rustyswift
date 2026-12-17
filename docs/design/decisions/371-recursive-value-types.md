@@ -2,7 +2,7 @@
 
 A struct that stores itself (directly, or through `Optional`, a tuple, `ClosedRange<Self>` or
 another struct), and an enum whose case holds itself without `indirect`, have infinite size.
-tswift leaves the check to rustc (E0072, "recursive type `A` has infinite size"). The diagnostics
+RustySwift leaves the check to rustc (E0072, "recursive type `A` has infinite size"). The diagnostics
 rewriter (`diagnostics/mod.rs`) now gives Swift's messages:
 - struct: "value type 'A' cannot have a stored property that recursively contains it";
 - enum: "recursive enum 'E' is not marked 'indirect'".

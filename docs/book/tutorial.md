@@ -3,12 +3,12 @@
 This chapter has two guided tours of the same language. Read the one that matches the language
 you already know:
 
-- [Part 1: tswift for Swift developers](#part-1-tswift-for-swift-developers). The syntax will look
+- [Part 1: RustySwift for Swift developers](#part-1-rustyswift-for-swift-developers). The syntax will look
   familiar. The tour concentrates on where the behaviour is different: values move, and borrowing
   is explicit.
-- [Part 2: tswift for Rust developers](#part-2-tswift-for-rust-developers). The semantics will be
+- [Part 2: RustySwift for Rust developers](#part-2-rustyswift-for-rust-developers). The semantics will be
   familiar. The tour shows the Swift spelling of things you already know, and the few places where
-  tswift adds behaviour of its own.
+  RustySwift adds behaviour of its own.
 
 Every program on this page is compiled and run by the doc tests (`tests/docs/run.sh`), and the
 output shown under it is what it prints.
@@ -16,17 +16,17 @@ output shown under it is what it prints.
 To follow along, build the compiler from a checkout and run a file:
 
 ```console
-$ cargo build -p tswiftc -p tswift
-$ target/debug/tswift run hello.tswift
+$ cargo build -p rustyswiftc -p rustyswift
+$ target/debug/rustyswift run hello.swift
 ```
 
 ---
 
-## Part 1: tswift for Swift developers
+## Part 1: RustySwift for Swift developers
 
 ### Hello, world
 
-A tswift program is one `.tswift` file. As in a Swift script, the top-level statements are the
+A RustySwift program is one `.swift` file. As in a Swift script, the top-level statements are the
 program's entry point.
 
 ```swift
@@ -100,7 +100,7 @@ print(p.x, p.y, p.isOrigin)
 
 ### The big difference: values move
 
-In Swift, `let b = a` copies `a` (lazily, with copy-on-write for arrays and strings). In tswift,
+In Swift, `let b = a` copies `a` (lazily, with copy-on-write for arrays and strings). In RustySwift,
 it **moves** `a`, exactly like Rust. After the move, `a` can no longer be used, and the compiler
 tells you so:
 
@@ -130,7 +130,7 @@ print(a, b)
 ["x", "y"] ["x", "y", "z"]
 ```
 
-Why? tswift has no garbage collector, no reference counting, and no copy-on-write. Each value has
+Why? RustySwift has no garbage collector, no reference counting, and no copy-on-write. Each value has
 exactly one owner. That is the whole point of the language: the program you write is checked by
 Rust's borrow checker and compiled to the same code as the equivalent Rust program. Copies cost
 something, so they are written down.
@@ -373,7 +373,7 @@ square: 9.0
 
 ### What is not there (yet)
 
-tswift is a research prototype. Some Swift features are missing, and some never will be the same.
+RustySwift is a research prototype. Some Swift features are missing, and some never will be the same.
 The ones you are most likely to hit:
 
 - **Class inheritance** works as in Swift for the common cases: superclasses, `override`,
@@ -385,16 +385,16 @@ The ones you are most likely to hit:
 
 ---
 
-## Part 2: tswift for Rust developers
+## Part 2: RustySwift for Rust developers
 
-tswift is Rust with Swift syntax. `tswiftc` is a rustc driver: it parses `.tswift` source and
+RustySwift is Rust with Swift syntax. `rustyswiftc` is a rustc driver: it parses `.swift` source and
 builds rustc's AST directly, with spans into your file. Type checking, the borrow checker, MIR and
-codegen are rustc's. If you know what Rust does with a program, you know what tswift does with the
+codegen are rustc's. If you know what Rust does with a program, you know what RustySwift does with the
 same program written in Swift syntax.
 
 ### The mapping
 
-| Rust | tswift |
+| Rust | RustySwift |
 |---|---|
 | `i64`, `f64`, `bool`, `String` | `Int`, `Double`, `Bool`, `String` |
 | `i8` … `u64`, `f32` | `Int8` … `UInt64`, `Float` (`UInt` is `u64`) |
@@ -564,9 +564,9 @@ pear 3
 
 See [Rust interop](reference/rust-interop.md) for what works today and what does not.
 
-### What tswift adds on top of Rust
+### What RustySwift adds on top of Rust
 
-The runtime (`tswift-rt`) gives Rust's types Swift's API and some of Swift's semantics:
+The runtime (`rustyswift-rt`) gives Rust's types Swift's API and some of Swift's semantics:
 
 - `String.count` counts grapheme clusters (what a reader sees as characters), not bytes;
 - `xs[i]` takes an `Int` index and traps when it is out of range, with Swift's message;
@@ -589,5 +589,5 @@ print(d, [1.5, 2])
 
 rustc's errors are rewritten into Swift terms (`Vec<i64>` becomes `[Int]`, `.clone()` becomes
 `copy`, `let mut` becomes `var`). When you are debugging the compiler itself, set
-`TSWIFT_RUST_DIAGNOSTICS=1` to see rustc's untranslated output. The
+`RUSTYSWIFT_RUST_DIAGNOSTICS=1` to see rustc's untranslated output. The
 [diagnostics guide](reference/diagnostics.md) explains the common errors.

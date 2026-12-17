@@ -1,6 +1,6 @@
 # Foundation-style string APIs
 
-tswift has no Foundation. `import Foundation` is accepted and ignored. The runtime does provide the
+RustySwift has no Foundation. `import Foundation` is accepted and ignored. The runtime does provide the
 string APIs that Swift programs most often take from Foundation, without depending on it. This page
 lists everything that is supported. Anything else from Foundation (`Date`, `URL`, `NumberFormatter`,
 `NSRegularExpression`, `Scanner`, `Data`) is not available.
@@ -77,7 +77,7 @@ kiwis     12 x   0.50
 ## Differences from Foundation
 
 - **Counting.** Lengths and offsets (`padding(toLength:)`, `range(of:)`) count `Character`s, like
-  the rest of tswift's `String`. Foundation counts UTF-16 code units. The results differ only for
+  the rest of RustySwift's `String`. Foundation counts UTF-16 code units. The results differ only for
   text outside the Basic Multilingual Plane, such as emoji.
 - **Character sets.** A set contains Unicode scalars. A `Character` is trimmed or split on when all
   of its scalars are in the set.

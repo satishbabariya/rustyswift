@@ -2,7 +2,7 @@
 # `tests/robustness/ice.sh --strict` fails while a listed file no longer ICEs.
 #
 #   file: <path | deep:NAME>   # <issue> <note>     used by tests/robustness/ice.sh
-#   sig:  <signature substring> # <issue> <note>    used by `tswift-fuzz --known` (fuzz runs)
+#   sig:  <signature substring> # <issue> <note>    used by `rustyswift-fuzz --known` (fuzz runs)
 
 # (empty: #81 #82 #83 #84 #85 #86 are fixed; their reproducers are deep: programs in deep.sh,
-#  timing-bounded with `limit`, and unit tests in crates/tswift-syntax/tests/robustness.rs)
+#  timing-bounded with `limit`, and unit tests in crates/rustyswift-syntax/tests/robustness.rs)

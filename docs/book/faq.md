@@ -1,20 +1,20 @@
 # Frequently asked questions
 
-### Is tswift Swift?
+### Is RustySwift Swift?
 
 No. It has Swift's syntax and Rust's semantics. Programs that only use value types and do not rely
-on implicit copies often compile unchanged, but tswift does not aim to compile existing Swift code.
+on implicit copies often compile unchanged, but RustySwift does not aim to compile existing Swift code.
 See [Differences from Swift](differences-from-swift.md).
 
 ### Is it a transpiler to Rust?
 
-No. `tswiftc` is a rustc driver. It parses `.tswift` source and builds rustc's AST in memory, with
+No. `rustyswiftc` is a rustc driver. It parses `.swift` source and builds rustc's AST in memory, with
 spans that point into your file. No Rust source is generated. Type checking, borrow checking and
-code generation are rustc's, and errors point at your `.tswift` code.
+code generation are rustc's, and errors point at your `.swift` code.
 
 ### Why does `let b = a` make `a` unusable?
 
-Because the value moved. tswift has no reference counting and no copy-on-write, so a value has one
+Because the value moved. RustySwift has no reference counting and no copy-on-write, so a value has one
 owner. Write `copy a` for an independent copy, make the receiving parameter `borrowing`, or make
 your type `Copyable` if it is small. See [Values and ownership](reference/ownership.md).
 
@@ -42,7 +42,7 @@ too) and bounds checks on indexing.
 
 ### Why does integer overflow crash my release build?
 
-Because Swift's does. tswift compiles with overflow checks in every build mode. Use the reporting
+Because Swift's does. RustySwift compiles with overflow checks in every build mode. Use the reporting
 methods (`addingReportingOverflow`) for wrapping arithmetic.
 
 ### Is there a garbage collector or ARC?
@@ -54,42 +54,42 @@ counted with `Rc`, like Swift's ARC but without atomics; see [Classes](reference
 
 Yes. Call the standard library's methods by their Rust names and name Rust types in type
 positions; crates from crates.io come from a Cargo package passed with `--deps`, or named in a
-package's `tswift.toml`. See [Rust interop](reference/rust-interop.md) and
+package's `rustyswift.toml`. See [Rust interop](reference/rust-interop.md) and
 [Modules, access control and packages](reference/modules.md).
 
 ### Can I use Foundation, SwiftUI or other Apple frameworks?
 
-No. `import Foundation` is accepted and ignored. The standard library is the tswift runtime on top
+No. `import Foundation` is accepted and ignored. The standard library is the RustySwift runtime on top
 of Rust's `std`. The runtime also provides the Foundation string APIs that programs use most:
 `CharacterSet`, `trimmingCharacters(in:)`, `String(format:)` and a few others. They are listed in
 [Foundation-style string APIs](reference/foundation.md).
 
 ### Why does `"café" == "cafe\u{301}"` print `true`?
 
-Because Swift compares strings by canonical equivalence, and so does tswift: both spellings are the
+Because Swift compares strings by canonical equivalence, and so does rustyswift: both spellings are the
 same text. `count` counts grapheme clusters, and a `Character` is a whole cluster. The exception is
 `String` keys of a `Dictionary` or `Set`, which are compared byte for byte; see
 [Strings](reference/strings.md).
 
 ### Which platforms are supported?
 
-Linux x86_64 is tested. The release workflow also builds macOS arm64, which is untested. tswift
+Linux x86_64 is tested. The release workflow also builds macOS arm64, which is untested. RustySwift
 needs rustup and a C linker; see the [README](../../README.md#install).
 
-### Why does tswift need a nightly Rust?
+### Why does RustySwift need a nightly Rust?
 
 It links rustc's internal crates (`rustc_driver`, `rustc_ast`), which are only available on
-nightly, so each tswift version is pinned to one nightly toolchain. `tswift setup` installs it.
+nightly, so each rustyswift version is pinned to one nightly toolchain. `rustyswift setup` installs it.
 
-### Can I see the Rust that tswift generates?
+### Can I see the Rust that RustySwift generates?
 
 There is no generated Rust source, and rustc's pretty-printers do not show the lowered items yet.
-`TSWIFT_RUST_DIAGNOSTICS=1` shows rustc's untranslated error messages, which mention the generated
+`RUSTYSWIFT_RUST_DIAGNOSTICS=1` shows rustc's untranslated error messages, which mention the generated
 names. [docs/DESIGN.md](../DESIGN.md) describes the lowering of every construct.
 
 ### How do I run tests?
 
-`tswift test` compiles and runs every `.tswift` file under `./tests`, and compares the output with
+`rustyswift test` compiles and runs every `.swift` file under `./tests`, and compares the output with
 a `name.out` file next to it. There are no `@test` functions yet.
 
 ### Where do I report a bug or a confusing error?

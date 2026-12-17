@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Conformance corpus: tests/conformance/NNN_topic.tswift is a program that is also valid Swift
-# (only tswift's documented ownership spellings such as `copy x` and `borrowing`, which are
+# Conformance corpus: tests/conformance/NNN_topic.swift is a program that is also valid Swift
+# (only rustyswift's documented ownership spellings such as `copy x` and `borrowing`, which are
 # Swift 5.9+ syntax too). NNN_topic.out holds the output Swift produces for it.
 #
-# For each program: compile with target/debug/tswiftc, run it, compare stdout with the .out file.
+# For each program: compile with target/debug/rustyswiftc, run it, compare stdout with the .out file.
 # A program must compile without warnings unless it contains the line `// expect-warning` (Swift
 # warns about it too).
 # A program containing the line `// expect-trap` must stop with a runtime trap (non-zero exit);
@@ -23,8 +23,8 @@ verbose=0
 if [[ "${1:-}" == "-v" ]]; then verbose=1; shift; fi
 filter="${1:-}"
 
-cargo build -q -p tswiftc || exit 1
-TSWIFTC=target/debug/tswiftc
+cargo build -q -p rustyswiftc || exit 1
+RUSTYSWIFTC=target/debug/rustyswiftc
 DIR=tests/conformance
 OUT=target/conformance
 mkdir -p "$OUT"
@@ -42,13 +42,13 @@ failed=(); xpassed=()
 rows=()
 details=()
 
-for f in "$DIR"/[0-9]*.tswift; do
-  name=$(basename "$f" .tswift)
+for f in "$DIR"/[0-9]*.swift; do
+  name=$(basename "$f" .swift)
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
   total=$((total+1))
   exe="$OUT/$name"
   kind=""
-  if ! "$TSWIFTC" "$f" -o "$exe" 2> "$OUT/$name.stderr"; then
+  if ! "$RUSTYSWIFTC" "$f" -o "$exe" 2> "$OUT/$name.stderr"; then
     kind="compile"
     info=$(grep -m1 -E '^error' "$OUT/$name.stderr" | cut -c1-110)
     detail=$(sed 's/^/    /' "$OUT/$name.stderr" | head -30)
@@ -59,7 +59,7 @@ for f in "$DIR"/[0-9]*.tswift; do
     else
       if [[ $code == 124 ]]; then kind="timeout"; elif [[ $code != 0 ]]; then kind="exit $code"; fi
     fi
-    if [[ -z "$kind" ]] && ! diff -u "${f%.tswift}.out" "$OUT/$name.stdout" > "$OUT/$name.diff"; then
+    if [[ -z "$kind" ]] && ! diff -u "${f%.swift}.out" "$OUT/$name.stdout" > "$OUT/$name.diff"; then
       kind="output"
     fi
     info=""

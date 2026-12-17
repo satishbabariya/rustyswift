@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# End-to-end tests: compile every tests/run/*.tswift, run it, diff stdout with the .out file;
-# every tests/fail/*.tswift must fail to compile with each `// error: <text>` in stderr
+# End-to-end tests: compile every tests/run/*.swift, run it, diff stdout with the .out file;
+# every tests/fail/*.swift must fail to compile with each `// error: <text>` in stderr
 # and with no `// not-error: <text>` anywhere in stderr (e.g. a Rust spelling that leaked).
 set -u
 cd "$(dirname "$0")/.."
 cargo build -q --workspace || exit 1
-TSWIFTC=target/debug/tswiftc
+RUSTYSWIFTC=target/debug/rustyswiftc
 OUT=tests/out
 mkdir -p "$OUT"
 pass=0; fail=0; failed=()
 filter="${1:-}"
-for f in tests/run/*.tswift; do
-  name=$(basename "$f" .tswift)
+for f in tests/run/*.swift; do
+  name=$(basename "$f" .swift)
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
-  if ! "$TSWIFTC" "$f" -o "$OUT/$name" 2> "$OUT/$name.stderr"; then
+  if ! "$RUSTYSWIFTC" "$f" -o "$OUT/$name" 2> "$OUT/$name.stderr"; then
     echo "FAIL (compile) $name"; sed 's/^/    /' "$OUT/$name.stderr" | head -40
     fail=$((fail+1)); failed+=("$name"); continue
   fi
@@ -26,20 +26,20 @@ for f in tests/run/*.tswift; do
       fail=$((fail+1)); failed+=("$name"); continue
     fi
   fi
-  if [[ -n "$trap_want" ]] && ! diff -u "${f%.tswift}.out" "$OUT/$name.stdout" > "$OUT/$name.diff"; then
+  if [[ -n "$trap_want" ]] && ! diff -u "${f%.swift}.out" "$OUT/$name.stdout" > "$OUT/$name.diff"; then
     echo "FAIL (output) $name"; sed 's/^/    /' "$OUT/$name.diff"
     fail=$((fail+1)); failed+=("$name"); continue
   fi
-  if [[ -z "$trap_want" ]] && ! diff -u "${f%.tswift}.out" <("$OUT/$name" 2>&1) > "$OUT/$name.diff"; then
+  if [[ -z "$trap_want" ]] && ! diff -u "${f%.swift}.out" <("$OUT/$name" 2>&1) > "$OUT/$name.diff"; then
     echo "FAIL (output) $name"; sed 's/^/    /' "$OUT/$name.diff"
     fail=$((fail+1)); failed+=("$name"); continue
   fi
   pass=$((pass+1)); echo "ok   $name"
 done
-for f in tests/fail/*.tswift; do
-  name=$(basename "$f" .tswift)
+for f in tests/fail/*.swift; do
+  name=$(basename "$f" .swift)
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
-  if "$TSWIFTC" "$f" -o "$OUT/fail_$name" 2> "$OUT/fail_$name.stderr"; then
+  if "$RUSTYSWIFTC" "$f" -o "$OUT/fail_$name" 2> "$OUT/fail_$name.stderr"; then
     echo "FAIL (compiled, expected error) $name"; fail=$((fail+1)); failed+=("$name"); continue
   fi
   ok=1

@@ -6,5 +6,5 @@
 # Usage: tests/stdlib/run.sh [filter]       (after a change: tests/stdlib/probe.py write)
 set -u
 cd "$(dirname "$0")/../.."
-cargo build -q -p tswiftc || exit 1
+cargo build -q -p rustyswiftc || exit 1
 exec python3 tests/stdlib/probe.py check "${1:-}"

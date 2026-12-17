@@ -1,8 +1,8 @@
-# tswift design (v0)
+# RustySwift design (v0)
 
-**Swift syntax, Rust semantics.** `tswiftc` is a second frontend for rustc. It runs inside
-rustc through `rustc_driver`: our own lexer and parser read `.tswift` source, then we build
-`rustc_ast::Crate` **in memory**, with spans pointing into the `.tswift` file. From that
+**Swift syntax, Rust semantics.** `rustyswiftc` is a second frontend for rustc. It runs inside
+rustc through `rustc_driver`: our own lexer and parser read `.swift` source, then we build
+`rustc_ast::Crate` **in memory**, with spans pointing into the `.swift` file. From that
 point rustc does all the remaining work: macro expansion, name resolution, type checking,
 the borrow checker and LLVM codegen. No Rust source text is ever generated.
 
@@ -11,30 +11,30 @@ Background research: `docs/research/*.md`.
 ## Pipeline
 
 ```
-file.tswift
-  └─ tswift-syntax::lexer   → Vec<Token>  (each token records at_line_start, left_bound, right_bound)
-  └─ tswift-syntax::parser  → tswift_syntax::ast::File  (Swift-shaped tree, spans = byte offsets)
-  └─ tswiftc::index         → crate-wide declaration index (labels, fields, enum cases, throws, modes)
-  └─ tswiftc::lower         → rustc_ast::Crate  (spans = SourceMap base + offset)
+file.swift
+  └─ rustyswift-syntax::lexer   → Vec<Token>  (each token records at_line_start, left_bound, right_bound)
+  └─ rustyswift-syntax::parser  → rustyswift_syntax::ast::File  (Swift-shaped tree, spans = byte offsets)
+  └─ rustyswiftc::index         → crate-wide declaration index (labels, fields, enum cases, throws, modes)
+  └─ rustyswiftc::lower         → rustc_ast::Crate  (spans = SourceMap base + offset)
   └─ rustc                  → expansion, resolve, typeck, borrowck, MIR, LLVM → binary
 ```
 
 Parse errors and lowering errors are reported through rustc's own diagnostic context
-(`sess.dcx()`), so they render exactly like rustc errors, showing the `.tswift` source.
+(`sess.dcx()`), so they render exactly like rustc errors, showing the `.swift` source.
 
 ## Diagnostics in Swift terms
 
-rustc's own errors describe the lowered Rust program. `tswiftc/src/diagnostics/` installs a
-wrapping emitter that rewrites each diagnostic just before rendering, so users see tswift:
+rustc's own errors describe the lowered Rust program. `rustyswiftc/src/diagnostics/` installs a
+wrapping emitter that rewrites each diagnostic just before rendering, so users see rustyswift:
 
-| rustc says | tswift shows |
+| rustc says | RustySwift shows |
 |---|---|
 | `std::vec::Vec<i64>`, `Option<i64>`, `HashMap<String, i64>`, `HashSet<i64>` | `[Int]`, `Int?`, `[String: Int]`, `Set<Int>` |
 | `Rc<dyn Fn(i64) -> i64>`, `impl FnMut(i64)`, `Box<dyn P>`, `impl P` | `(Int) -> Int`, `(Int) -> Void`, `any P`, `some P` |
 | `i64` `f64` `i32` `u8` `char` `bool` `()` `!` `{integer}` | `Int` `Double` `Int32` `UInt8` `Character` `Bool` `Void` `Never` `Int` |
 | `&T`, `&mut T`, `&str` | `borrowing T`, `inout T`, `String` |
 | `Copy`, `PartialEq`, `Hash`, `Display`, `Ord` | `Copyable`, `Equatable`, `Hashable`, `CustomStringConvertible`, `Comparable` |
-| `ts_count`, `ts_removeFirst_1`, `insert___at`, `init__x_y`, `__dollar0`, `__self_n`, `::tswift_rt::Promote` | `count`, `removeFirst`, `insert(_:at:)`, `init(x:y:)`, `$0`, `self.n`, `Promote` |
+| `ts_count`, `ts_removeFirst_1`, `insert___at`, `init__x_y`, `__dollar0`, `__self_n`, `::rustyswift_rt::Promote` | `count`, `removeFirst`, `insert(_:at:)`, `init(x:y:)`, `$0`, `self.n`, `Promote` |
 | "cannot assign twice to immutable variable `x`" | "cannot assign to value: `x` is a `let` constant" |
 | "the trait bound `T: P` is not satisfied" | "type `T` does not conform to protocol `P`" |
 
@@ -58,7 +58,7 @@ How it works:
   help that states the constraint, because the insertion point comes from Rust generics.
   A renamed callee (`insert(_:at:)`) also becomes a help. Anything else is kept only if,
   once rewritten, it contains no Rust-only syntax (`::`, `&`, `mut`, `Box`, `.clone()`, …).
-- **Hidden.** Notes, labels and suggestions whose spans are outside the `.tswift` file
+- **Hidden.** Notes, labels and suggestions whose spans are outside the `.swift` file
   (std, core, alloc, the runtime) are removed. Macro spans map to their call site first.
   Rust-only notes are removed too: lint-attribute notes, doc.rust-lang.org links,
   deref coercions, lists of std impls and operator traits (`Add<…>`).
@@ -68,8 +68,8 @@ How it works:
   `Describe<T>` autoref trick. It is reported as "cannot print or interpolate a value of type `T`"
   with a `T: CustomStringConvertible` hint. A mismatch that found `Result<…>` gets
   "calls to a `throws` function must be marked with `try`".
-- `TSWIFT_RUST_DIAGNOSTICS=1` disables the rewriter, for debugging the lowering.
-- `tests/fail/*.tswift` assert Swift spellings with `// error: <text>`, and assert that no Rust
+- `RUSTYSWIFT_RUST_DIAGNOSTICS=1` disables the rewriter, for debugging the lowering.
+- `tests/fail/*.swift` assert Swift spellings with `// error: <text>`, and assert that no Rust
   spelling leaks with `// not-error: <text>`.
 
 More rewrites:
@@ -118,24 +118,24 @@ otherwise "immutable value 'x'".
   name shadowed inside a later condition's closure, counts as a read, so no warning is given.
 - A binding inside a `var` tuple pattern (`var (p, q) = t`) is called an "immutable value". For a
   `let` declaration with an initializer Swift says "initialization of immutable value 'x' was never
-  used; consider replacing with assignment to '_' or removing it"; tswift uses the shorter
+  used; consider replacing with assignment to '_' or removing it"; RustySwift uses the shorter
   pattern-binding wording for all bindings.
 
 ## Crates
 
 | crate | role | depends on rustc_private |
 |---|---|---|
-| `tswift-syntax` | lexer, parser, AST, syntax diagnostics. Pure and unit-testable. | no |
-| `tswiftc` | driver, declaration index, lowering to `rustc_ast` | yes (nightly pinned) |
-| `tswift-rt` | Swift-named methods (`append`, `count`, `isEmpty`, `map`…) as extension traits over Rust std. The compiler links it with `--extern tswift_rt` and injects `use tswift_rt::prelude::*`. | no |
-| `tswift` | the CLI: finds `tswiftc` and the toolchain, builds packages, and runs `tswift lsp`. Builds with stable Rust; its one dependency is `tswift-syntax`. | no |
+| `rustyswift-syntax` | lexer, parser, AST, syntax diagnostics. Pure and unit-testable. | no |
+| `rustyswiftc` | driver, declaration index, lowering to `rustc_ast` | yes (nightly pinned) |
+| `rustyswift-rt` | Swift-named methods (`append`, `count`, `isEmpty`, `map`…) as extension traits over Rust std. The compiler links it with `--extern rustyswift_rt` and injects `use rustyswift_rt::prelude::*`. | no |
+| `rustyswift` | the CLI: finds `rustyswiftc` and the toolchain, builds packages, and runs `rustyswift lsp`. Builds with stable Rust; its one dependency is `rustyswift-syntax`. | no |
 
-**Editor support.** `tswift lsp` is a Language Server Protocol server in the CLI, designed in
-[`docs/design/lsp.md`](design/lsp.md). It never links rustc: outlines come from `tswift-syntax`
-in process, and diagnostics and navigation from a check-only `tswiftc` run per save
+**Editor support.** `rustyswift lsp` is a Language Server Protocol server in the CLI, designed in
+[`docs/design/lsp.md`](design/lsp.md). It never links rustc: outlines come from `rustyswift-syntax`
+in process, and diagnostics and navigation from a check-only `rustyswiftc` run per save
 (`--emit=metadata --error-format=json`, whose JSON the Swift-terms emitter already rewrites), as
 a child process. A newer save of the module kills a running check; each check's directory is
-removed however it ends (`lsp/check.rs`). The same run writes `--ide-facts` (`tswiftc`'s
+removed however it ends (`lsp/check.rs`). The same run writes `--ide-facts` (`rustyswiftc`'s
 `ide.rs`, the one rustc-API file outside the driver, lowering and diagnostics): rustc's
 resolution and types, spelled the Swift way, for definition and hover; a syntactic fallback
 covers edited buffers and modules with errors (`lsp/nav.rs`). JSON-RPC is handled with std only (`lsp/json.rs`,
@@ -147,7 +147,7 @@ keeps the grammar's keyword lists equal to the lexer's and the parser's.
 
 Types
 - `Int` → `i64` (Swift's Int is 64-bit on every platform it ships on). `Int8..64`, `UInt` → `u64`, `UInt8..64`
-- `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `::tswift_rt::Character` (an extended grapheme cluster, see [Unicode strings](#unicode-strings))
+- `Double` → `f64`, `Float` → `f32`, `Bool` → `bool`, `String` → `String`, `Character` → `::rustyswift_rt::Character` (an extended grapheme cluster, see [Unicode strings](#unicode-strings))
 - `Void` → `()`, `Never` → `!`
 - `[T]` → `Vec<T>`, `[K: V]` → `std::collections::HashMap<K, V>`, `T?` → `Option<T>`, tuples → tuples
 - `(A) -> B` in a parameter → `impl FnMut(A) -> B` (bound `mut`); elsewhere → `Rc<dyn Fn(A) -> B>` (Swift closures are reference types: copying one shares it, so arrays of closures can be copied and mapped). A closure in such a stored position (annotated `let`, struct field, array element, enum payload) is lowered to `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with its parameter and return types spelled out. Calling a function-typed field is `(s.f)(x)`; calling an element is `(*ts_at(&fs, i))(x)`.
@@ -179,9 +179,9 @@ Values and expressions
 - `nil` → `None`. `x!` → `x.unwrap()`. `a ?? b` → `a.unwrap_or_else(|| b)`. `a ? b : c` → `if`.
 - Implicit promotion to Optional: when the expected type is known to be optional (annotation, parameter, return, field type, the target of an assignment, or the other operand of a comparison: `opt == 3`, `c == prev`) and the value is a literal, a constructor call, or has a type the environment knows is not optional, it is wrapped in `Some`.
 - `T(args)` where `T` is a crate struct with no explicit `init` → struct literal `T { f: a, … }` (memberwise).
-  With explicit `init(labels…)` → `T::init__labels(…)`. Primitive `Int(x)`, `Double(x)` and the like → `as` cast. `String(x)` → `(&&&::tswift_rt::StringInit(&x)).ts_string()` (joins a sequence of characters, else describes like `print`); `String(describing: x)` → the `Describe` hook. `Array(seq)`/`Set(seq)` → `::tswift_rt::ts_array(&seq)`/`ts_set(&seq)`. `E(rawValue: v)` for a raw-value enum is a synthesized failable init in the index, so `v` is typed by the raw type.
+  With explicit `init(labels…)` → `T::init__labels(…)`. Primitive `Int(x)`, `Double(x)` and the like → `as` cast. `String(x)` → `(&&&::rustyswift_rt::StringInit(&x)).ts_string()` (joins a sequence of characters, else describes like `print`); `String(describing: x)` → the `Describe` hook. `Array(seq)`/`Set(seq)` → `::rustyswift_rt::ts_array(&seq)`/`ts_set(&seq)`. `E(rawValue: v)` for a raw-value enum is a synthesized failable init in the index, so `v` is typed by the raw type.
   An unknown capitalized `T()` → `T::new()`; an unknown `T(x)` → `T::from(x)`; an unknown `T(a: x)` → `T::init__a(x)`.
-- Subscript `a[i]` → `*tswift_rt::Subscript::ts_at(&a, i)`. As an assignment or inout target, it goes through `ts_at_mut(&mut a, i)`. This lets an `Int` (i64) index a `Vec`.
+- Subscript `a[i]` → `*rustyswift_rt::Subscript::ts_at(&a, i)`. As an assignment or inout target, it goes through `ts_at_mut(&mut a, i)`. This lets an `Int` (i64) index a `Vec`.
 - Ranges: `a..<b` → `a..b`, `a...b` → `a..=b`.
 
 Control flow
@@ -202,7 +202,7 @@ Types and protocols
 - `protocol` → trait (`associatedtype` → `type`). A protocol extension in the same file → default methods.
 - `extension T` → impl. `extension T: P` → `impl P for T`. Extensions on foreign types → a generated extension trait.
 - Built-in conformances:
-  - `Equatable` → `derive(PartialEq)`; `Hashable` → `derive(PartialEq, Eq, Hash)`. A struct with `Double`/`Float` (or optional ones) stored properties gets written-out `Eq` and `Hash` impls instead. They hash each float with `tswift_rt::HashFloat` (its bits, with `-0.0` as `0.0`, so values that are `==` hash alike).
+  - `Equatable` → `derive(PartialEq)`; `Hashable` → `derive(PartialEq, Eq, Hash)`. A struct with `Double`/`Float` (or optional ones) stored properties gets written-out `Eq` and `Hash` impls instead. They hash each float with `rustyswift_rt::HashFloat` (its bits, with `-0.0` as `0.0`, so values that are `==` hash alike).
   - `Copyable`/`Clone` → `derive(Clone, Copy)` / `derive(Clone)`
   - `CustomStringConvertible` → `impl Display` using `description`. This also applies through a
     crate protocol that refines it (`protocol Named: CustomStringConvertible`), and the type's
@@ -236,15 +236,15 @@ Program shape
 
 ## Risks
 
-- Nightly `rustc_private` APIs drift. Mitigation: a pinned toolchain (`rust-toolchain.toml`) and all rustc AST construction kept in `tswiftc/src/lower/build.rs`, so a toolchain bump touches one file.
+- Nightly `rustc_private` APIs drift. Mitigation: a pinned toolchain (`rust-toolchain.toml`) and all rustc AST construction kept in `rustyswiftc/src/lower/build.rs`, so a toolchain bump touches one file.
 - Diagnostics are rewritten by string surgery on rustc's rendered text (see "Diagnostics in Swift terms"). New rustc wording can slip through untranslated. The `// not-error:` tests catch regressions in the common cases.
 - Proc-macro derives need token streams, and we emit `tokens: None`. Only built-in derives are supported in v0.
 
 ## Decisions made while building the lowering
 
-- **The runtime is built by `tswiftc`'s build script.** It uses the same rustc and the same flags, and the path is baked in. The fallbacks are `TSWIFT_RT_DIR`, then next to the exe, then `../lib/tswift`. Cargo no longer puts rlibs in `target/debug`.
+- **The runtime is built by `rustyswiftc`'s build script.** It uses the same rustc and the same flags, and the path is baked in. The fallbacks are `RUSTYSWIFT_RT_DIR`, then next to the exe, then `../lib/rustyswift`. Cargo no longer puts rlibs in `target/debug`.
 - **Implicit `self`:** a bare name that is a member of the enclosing type and not a local becomes `self.name`.
-- **Optional promotion** (`T` → `T?`): a value whose type is not known statically goes through `::tswift_rt::Promote` (autoref specialisation). If it is already an `Option`, it passes through; anything else gets wrapped in `Some`. Literals get `Some(..)` directly.
+- **Optional promotion** (`T` → `T?`): a value whose type is not known statically goes through `::rustyswift_rt::Promote` (autoref specialisation). If it is already an `Option`, it passes through; anything else gets wrapped in `Some`. Literals get `Some(..)` directly.
 - **`Unref` rebinding:** pattern bindings in `if`/`guard`/`switch`/`for` that come out of match ergonomics as `&T` are re-bound by value when `T: Copy`, so Swift code that treats them as values works.
 - **Value subscripts:** reads go through `SubscriptGet::ts_get` (by value, cloned), writes through `ts_set`, and in-place mutation through `ts_at_mut`.
 - **Runtime method renames:** `count`, `first`, `map`, … become `ts_*`, so Swift names never collide with inherent Rust methods. `f(_:x:)` mangles to `f___x`.
@@ -277,7 +277,7 @@ The review's verdict is that this is a Rust dialect with Swift-flavoured syntax,
 **Accepted as open problems, in priority order:**
 1. **Untyped integer literals fall back to `i32`** (rustc). Plan: suffix every literal whose type the lowering cannot see as `i64`, *unless* a numeric annotation, parameter or field type is in reach. This needs a local type environment. *Done:* see "Local type environment" below.
 2. **Name-based member resolution** (a field `count` shadowing `Array.count`, throws-by-name). Plan: route ambiguous cases through runtime traits that rustc resolves by type, and report a hard error instead of guessing. *Partly done:* members of receivers with a known type resolve by type (see below); unknown receivers still use the name tables.
-3. **Diagnostics speak Rust.** Done for the common cases: a wrapping emitter (`tswiftc/src/diagnostics/`) rewrites type and mangled names, maps or drops suggestions, hides std/runtime notes and drops the `rustc --explain` footer. See "Diagnostics in Swift terms". It is a permanent maintenance cost: new rustc messages need new rules.
+3. **Diagnostics speak Rust.** Done for the common cases: a wrapping emitter (`rustyswiftc/src/diagnostics/`) rewrites type and mangled names, maps or drops suggestions, hides std/runtime notes and drops the `rustc --explain` footer. See "Diagnostics in Swift terms". It is a permanent maintenance cost: new rustc messages need new rules.
 4. **String semantics** (grapheme `count`, canonical `==`). The runtime side is done (see [Unicode strings](#unicode-strings)); the lowering follow-ups listed there remain.
 5. **Distribution** (pinned nightly + rustc-dev). Plan: a Kani-style `setup` installer. A proc-macro front end is the documented fallback if we ever need stable Rust.
 6. **Proc-macro derives** (serde) need token streams on items. Plan: attach `tokens` built by pretty-printing the lowered item.
@@ -356,10 +356,10 @@ stored property somewhere (`results.count` with an `Order.count`) became a field
 
 Swift's `String` is a collection of `Character`s, and a `Character` is an **extended grapheme
 cluster** (UAX #29). Equality, ordering and hashing use **canonical equivalence** (UAX #15).
-tswift keeps Rust's `String` as the storage type (UTF-8, values move) and gets the Swift
+RustySwift keeps Rust's `String` as the storage type (UTF-8, values move) and gets the Swift
 semantics from the runtime.
 
-**Decision: `Character` is a runtime type, `::tswift_rt::Character`, not `char`.**
+**Decision: `Character` is a runtime type, `::rustyswift_rt::Character`, not `char`.**
 A `char` is one Unicode scalar, so `"🇨🇭"`, `"e\u{301}"` and `"👨‍👩‍👧"` could not be a `Character`,
 and `first`, `last`, `removeLast()` and iteration would have to split clusters or trap.
 The runtime type is:
@@ -373,7 +373,7 @@ The runtime type is:
   `asciiValue`, …) implemented on both. So `'x'` literals, `c == "x"` and the `char` lowering
   keep compiling.
 
-**What the runtime does now** (`crates/tswift-rt/src/{unicode,string,character,compare}.rs`):
+**What the runtime does now** (`crates/rustyswift-rt/src/{unicode,string,character,compare}.rs`):
 - `count`, iteration (`ts_elems`, `forEach`, `map`, `enumerated`, …), `first`, `last`, `reversed()`,
   `prefix`, `suffix`, `dropFirst`, `dropLast`, `removeFirst/Last`, `popLast`, `filter`,
   `firstIndex(of:)` and `lastIndex(of:)` work in grapheme clusters. Elements are `Character`. Integer offsets count `Character`s.
@@ -389,8 +389,8 @@ The runtime type is:
 byte-wise, so the compiler must stop emitting Rust operators for Swift's comparison operators:
 
 ```
-a == b  →  ::tswift_rt::Cmp(&a, &b).ts_eq()        a != b  →  ::tswift_rt::Cmp(&a, &b).ts_ne()
-a <  b  →  ::tswift_rt::Cmp(&a, &b).ts_lt()        a <= b  →  …ts_le()   a > b → …ts_gt()   a >= b → …ts_ge()
+a == b  →  ::rustyswift_rt::Cmp(&a, &b).ts_eq()        a != b  →  ::rustyswift_rt::Cmp(&a, &b).ts_ne()
+a <  b  →  ::rustyswift_rt::Cmp(&a, &b).ts_lt()        a <= b  →  …ts_le()   a > b → …ts_gt()   a >= b → …ts_ge()
 ```
 
 The prelude imports the four traits involved. Autoref specialization, as used by `Describe` and
@@ -413,28 +413,28 @@ Reasons:
 - Wrapping every key type would change the element types users see.
 - NFD text is rare in practice: it comes from macOS file names and some input methods.
 
-Where it matters, a program can use `::tswift_rt::StringKey`. It wraps a `String` (deref to
+Where it matters, a program can use `::rustyswift_rt::StringKey`. It wraps a `String` (deref to
 `String`), has canonical `Eq`/`Ord`/`Hash`, and keeps the original spelling. Or it can normalize
 explicitly with `precomposedStringWithCanonicalMapping`. `Character` keys are canonical. A future
 `[String: V]` → `HashMap<StringKey, V>` lowering is possible, but it would change the key types
 users see.
 
-**Lowering** (all done; tested by `tests/run/29_characters_text_compare.tswift`):
-1. Type `Character` → `::tswift_rt::Character`.
+**Lowering** (all done; tested by `tests/run/29_characters_text_compare.swift`):
+1. Type `Character` → `::rustyswift_rt::Character`.
 2. A double-quoted literal whose expected type is `Character` (annotation, parameter, field,
    return, ternary branch, array element, dictionary key, enum payload) → the const
-   `::tswift_rt::Character::from_char('x')` for one scalar, `::tswift_rt::Character::from("e\u{301}")`
+   `::rustyswift_rt::Character::from_char('x')` for one scalar, `::rustyswift_rt::Character::from("e\u{301}")`
    otherwise (it traps unless the text is one cluster); `""` is a compile error. The non-Swift
    `'x'` literal is a `Character` too. Other values are not converted: the runtime's String API
    already returns `Character`s, and comparisons accept `char`, `str` and `String` on either side.
    `enum E: Character` stores `Character` raw values; `init(rawValue:)` matches them with
    `ts_matches` guards (a `Character` has no literal patterns).
-3. `for x in e` → `for x in ::tswift_rt::ForIn::new(e).ts_iter()`. A `String`, `&String` or `&str`
+3. `for x in e` → `for x in ::rustyswift_rt::ForIn::new(e).ts_iter()`. A `String`, `&String` or `&str`
    yields `Character`s, and everything else keeps `IntoIterator`. The type environment types the
    element of a `String` as `Character` and of a `Set<T>` as `T`.
 4. Patterns with a string or char literal, or a range of them (`case "a":`, `case "a"..."z":`), become
-   guards: `x if ::tswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. (The `~=` operator
-   written in an expression is `::tswift_rt::ts_pattern_match(&range, &x)` when its left operand
+   guards: `x if ::rustyswift_rt::ts_matches(&PATTERN, &x)`, which is Swift's `~=`. (The `~=` operator
+   written in an expression is `::rustyswift_rt::ts_pattern_match(&range, &x)` when its left operand
    is a range, and `==` otherwise.) This works on `char`,
    `Character` and `String` subjects (string `switch` included), with canonical equivalence and
    cluster order (`lower/pat.rs`, `text_pattern`). A string literal anywhere in a pattern, and a
@@ -455,8 +455,8 @@ users see.
   `unicode-normalization` 0.1.26.
 
 Both crates are Unicode 18.0.0 and MIT/Apache-2.0. The tables are regenerated by
-`crates/tswift-rt/tools/vendor_unicode.py`, and attribution is in `NOTICE`. The segmentation and
-normalization algorithms are tswift's own. They pass every case of `GraphemeBreakTest.txt`,
+`crates/rustyswift-rt/tools/vendor_unicode.py`, and attribution is in `NOTICE`. The segmentation and
+normalization algorithms are RustySwift's own. They pass every case of `GraphemeBreakTest.txt`,
 vendored as test data. NFC and NFD also matched Python's `unicodedata` for every assigned scalar and
 for 20,000 random combining sequences. That was a one-off check: the stability policy guarantees
 these results for scalars assigned before Unicode 15.1.
@@ -486,10 +486,10 @@ equivalence still decides (`"e\u{301}" == "é"`).
 
 ## Printing user types
 
-Swift prints a value with no `CustomStringConvertible` conformance by reflection. tswift gets the
-same text from a `::tswift_rt::SwiftDescription` impl that the lowering generates for each struct
-and enum. The runtime side is in `crates/tswift-rt/src/describe.rs`, and
-`crates/tswift-rt/tests/describe.rs` contains the impls below verbatim, so they compile.
+Swift prints a value with no `CustomStringConvertible` conformance by reflection. RustySwift gets the
+same text from a `::rustyswift_rt::SwiftDescription` impl that the lowering generates for each struct
+and enum. The runtime side is in `crates/rustyswift-rt/src/describe.rs`, and
+`crates/rustyswift-rt/tests/describe.rs` contains the impls below verbatim, so they compile.
 
 **What Swift prints** (`print(x)`; `debugDescription` is how a value looks inside an Array,
 Optional, Dictionary, tuple, struct field or enum payload):
@@ -507,7 +507,7 @@ Optional, Dictionary, tuple, struct field or enum payload):
 Field and payload values always use `debugDescription`: strings and characters are quoted,
 optionals show as `Optional(…)` or `nil`, and nested user types are module-qualified. This is
 what real Swift does: `print([p])` gives `[main.Point(x: 1, y: 2)]`. The module is
-`::tswift_rt::MODULE_NAME` (`"main"`), which is what `swiftc file.swift` uses when the file name
+`::rustyswift_rt::MODULE_NAME` (`"main"`), which is what `swiftc file.swift` uses when the file name
 is not an identifier.
 
 **How it plugs in.** `SwiftDescription` is already priority 1 of the `Describe` hook used by
@@ -535,16 +535,16 @@ the literal is `Int` (it was an unsuffixed literal, which rustc made `i32`).
 
 Emit **one** extra impl next to the derives for every `struct` and `enum` that already derives
 `Debug`, that is, every type without a function-typed field. Paths are always global
-(`::tswift_rt::…`). Labels are the Swift names, as written.
+(`::rustyswift_rt::…`). Labels are the Swift names, as written.
 
 **Struct** `struct Point { var x: Int; var y: Int }`: list the stored properties in declaration
 order, including `let` properties and properties with defaults. Leave out computed and `static`
 ones.
 
 ```rust
-impl ::tswift_rt::SwiftDescription for Point {
-    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Point"); }
-    fn ts_reflect(&self, m: &mut ::tswift_rt::Mirror) {
+impl ::rustyswift_rt::SwiftDescription for Point {
+    fn ts_type_name(n: &mut ::rustyswift_rt::TypeName) { n.name("Point"); }
+    fn ts_reflect(&self, m: &mut ::rustyswift_rt::Mirror) {
         m.ts_struct::<Self>();
         m.field("x", &self.x);
         m.field("y", &self.y);
@@ -561,9 +561,9 @@ A struct with no stored properties emits only `m.ts_struct::<Self>();`, which pr
 - raw-value enums are the same, because Swift prints the case name, not the raw value.
 
 ```rust
-impl ::tswift_rt::SwiftDescription for Shape {
-    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Shape"); }
-    fn ts_reflect(&self, m: &mut ::tswift_rt::Mirror) {
+impl ::rustyswift_rt::SwiftDescription for Shape {
+    fn ts_type_name(n: &mut ::rustyswift_rt::TypeName) { n.name("Shape"); }
+    fn ts_reflect(&self, m: &mut ::rustyswift_rt::Mirror) {
         m.ts_enum::<Self>();
         match self {
             Shape::circle { radius } => { m.case("circle"); m.field("radius", radius); }
@@ -577,16 +577,16 @@ impl ::tswift_rt::SwiftDescription for Shape {
 
 **Generic struct or enum** `struct Wrapper<T> { var value: T }`:
 - the impl gets the type's own generics and where-clauses, including the implicit `Clone`;
-- add `::tswift_rt::SwiftDescription` to **every** type parameter;
+- add `::rustyswift_rt::SwiftDescription` to **every** type parameter;
 - `ts_type_name` adds one `n.arg::<P>()` per parameter, in order.
 
 If a parameter is not printable, the impl simply does not apply, and printing falls back to
 `Debug` as before.
 
 ```rust
-impl<T: Clone + ::tswift_rt::SwiftDescription> ::tswift_rt::SwiftDescription for Wrapper<T> {
-    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Wrapper"); n.arg::<T>(); }
-    fn ts_reflect(&self, m: &mut ::tswift_rt::Mirror) {
+impl<T: Clone + ::rustyswift_rt::SwiftDescription> ::rustyswift_rt::SwiftDescription for Wrapper<T> {
+    fn ts_type_name(n: &mut ::rustyswift_rt::TypeName) { n.name("Wrapper"); n.arg::<T>(); }
+    fn ts_reflect(&self, m: &mut ::rustyswift_rt::Mirror) {
         m.ts_struct::<Self>();
         m.field("value", &self.value);
     }
@@ -598,8 +598,8 @@ forwards to it, uses the type's own generics with no extra bounds, and gives the
 without arguments:
 
 ```rust
-impl ::tswift_rt::SwiftDescription for Money {
-    fn ts_type_name(n: &mut ::tswift_rt::TypeName) { n.name("Money"); }
+impl ::rustyswift_rt::SwiftDescription for Money {
+    fn ts_type_name(n: &mut ::rustyswift_rt::TypeName) { n.name("Money"); }
     fn description(&self) -> String { ::std::string::ToString::to_string(self) }
 }
 ```
@@ -627,7 +627,7 @@ An `any P` field, a class reference or an unknown foreign type means no impl, an
 fallback stays. `Error` enums get the impl too, so `print(error)` shows the case as Swift does.
 
 **Errors held as `any Error` (#193).** An error type without its own `description` gets
-`impl Display` = `::tswift_rt::SwiftDescription::description(self)` (it used Rust `Debug` before),
+`impl Display` = `::rustyswift_rt::SwiftDescription::description(self)` (it used Rust `Debug` before),
 so `print(error)` shows `Oops(code: 1, msg: "x")` like Swift. Types that cannot have a
 `SwiftDescription` impl keep the `Debug` text; `CustomStringConvertible` errors use their
 `description`.
@@ -636,7 +636,7 @@ so `print(error)` shows `Oops(code: 1, msg: "x")` like Swift. Types that cannot 
 methods its bounds give it. So a generic function that prints or interpolates a value whose type is
 rooted in one of its own parameters (`T`, `[T]`, `T?`, or the associated type `C.Item` of a
 requirement called on `c: C`, as in `c.item(at: i)` or `c.first`) gets the implied bound
-`where T: ::tswift_rt::SwiftDescription`, which every printable std and user type implements. Each
+`where T: ::rustyswift_rt::SwiftDescription`, which every printable std and user type implements. Each
 printed expression is typed while the function is lowered.
 - A pre-pass over the free generic functions finds the parameters printed directly, then follows
   calls that pass such a parameter on by name (`func twice<T>(_ x: T) { show(x) }`) to a fixpoint,
@@ -674,24 +674,24 @@ required emission is listed here and in a comment on the issue.
 
 | Swift | emission | status |
 |---|---|---|
-| `Int(s)`, `Double(s)` (text) | `::tswift_rt::ts_convert::<i64, _>(s)`, unchanged; the result is `Option<i64>` for a `String`/`&str`/`Character` source (`ConvertFrom::Output`). Pass a place argument as `&x` so a `String` is not moved; `&number` converts too | works |
+| `Int(s)`, `Double(s)` (text) | `::rustyswift_rt::ts_convert::<i64, _>(s)`, unchanged; the result is `Option<i64>` for a `String`/`&str`/`Character` source (`ConvertFrom::Output`). Pass a place argument as `&x` so a `String` is not moved; `&number` converts too | works |
 | `Int(s, radix: 16)`, `Int8(exactly: x)`, `Int(truncatingIfNeeded:)`, `Int(clamping:)`, `Double(exactly:)` | `i64::init___radix(s, 16)`, `i8::init__exactly(x)`, … (the lowering already emits these) | works |
 | `String(255, radix: 2)`, `String(v, radix: 16, uppercase: true)` | `String::init___radix(…)`, `String::init___radix_uppercase(…)` | works |
-| `x.rounded(.down)`, `x.round()`, `x.round(.up)` | arity renames `rounded`/1 → `ts_rounded_1`, `round`/0 → `ts_round`, `round`/1 → `ts_round_1`; `.down` → `::tswift_rt::FloatingPointRoundingRule::down` | works (a `.rule` argument of `rounded`/`round` resolves to `FloatingPointRoundingRule` unless a crate enum has that case) |
+| `x.rounded(.down)`, `x.round()`, `x.round(.up)` | arity renames `rounded`/1 → `ts_rounded_1`, `round`/0 → `ts_round`, `round`/1 → `ts_round_1`; `.down` → `::rustyswift_rt::FloatingPointRoundingRule::down` | works (a `.rule` argument of `rounded`/`round` resolves to `FloatingPointRoundingRule` unless a crate enum has that case) |
 | `min(a, b, c)`, `max(a, b, c, d)` | `ts_min_3`, `ts_max_4` (free-function arity renames, 3 and 4 arguments) | works |
-| `a &+ b`, `&-`, `&*`, `&<<`, `&>>`; `a &+= b` | `::tswift_rt::ts_wrapping_add(a, b)`, …; `::tswift_rt::ts_wrapping_add_assign(&mut a, b)` | works (`&<<`/`&>>` → `ts_masking_shl`/`ts_masking_shr`) |
+| `a &+ b`, `&-`, `&*`, `&<<`, `&>>`; `a &+= b` | `::rustyswift_rt::ts_wrapping_add(a, b)`, …; `::rustyswift_rt::ts_wrapping_add_assign(&mut a, b)` | works (`&<<`/`&>>` → `ts_masking_shl`/`ts_masking_shr`) |
 | `x.addingReportingOverflow(y).overflow`, `.partialValue`, `quotientAndRemainder(…).quotient` | methods; tuple labels → `overflow()`/`partialValue()`/`quotient()`/`remainder()` (`SwiftPair`) | works |
-| `Array(seq)`, `[T](seq)` | `::tswift_rt::ts_array(&seq)` (borrows; for a slice, `ts_array(&*ts_at(&xs, r))`); today `collect::<Vec>()` fails with "missing generics" | works (`[T](…)`/`[K: V](…)` construct like `Array<T>(…)`/`Dictionary<K, V>(…)`) |
-| `Set(seq)`, `let s: Set = [..]` | `::tswift_rt::ts_set(&seq)`; a bare `Set` annotation → `HashSet<_>` (literals in a `Set<T>` slot already lower to `HashSet::from`) | works (a bare `Set` local takes its element type from the literal) |
+| `Array(seq)`, `[T](seq)` | `::rustyswift_rt::ts_array(&seq)` (borrows; for a slice, `ts_array(&*ts_at(&xs, r))`); today `collect::<Vec>()` fails with "missing generics" | works (`[T](…)`/`[K: V](…)` construct like `Array<T>(…)`/`Dictionary<K, V>(…)`) |
+| `Set(seq)`, `let s: Set = [..]` | `::rustyswift_rt::ts_set(&seq)`; a bare `Set` annotation → `HashSet<_>` (literals in a `Set<T>` slot already lower to `HashSet::from`) | works (a bare `Set` local takes its element type from the literal) |
 | `s.insert(x)`, `s.union(t)`, `s.intersection(t)` | renames `insert`/1 → `ts_insert`, `union` → `ts_union`, `intersection` → `ts_intersection` (inherent `HashSet` methods win otherwise; `remove` → `ts_remove` is already renamed) | works |
 | `subtracting`, `symmetricDifference`, `isSubset(of:)`, `isSuperset(of:)`, `isDisjoint(with:)`, `formUnion`, … | method calls (`SwiftSet`), arguments: any sequence of `T`/`&T` | works |
 | `Dictionary(uniqueKeysWithValues:)`, `Dictionary(grouping:by:)`, `Dictionary(_:uniquingKeysWith:)` | `HashMap::init__uniqueKeysWithValues(…)` etc. (already emitted) | works |
 | `d.merge(o, uniquingKeysWith: f)`, `merging` | `merge___uniquingKeysWith`; with a trailing closure it needs #26 | works |
 | `xs.prefix(while:)`, `drop(while:)`, `split(separator:)`, `split(whereSeparator:)`, `chunks(ofCount:)`, `joined()` on `[[T]]`, `last(where:)` | method calls | works |
 | `xs.reduce(into: 0) { $0 += $1 }` | the accumulator is `&mut U`: `$0 += $1` must lower to `*__0 += __1` | works (the closure's first parameter is in `deref_names`) |
-| `xs + ys`, `xs += ys` (Arrays) | `::tswift_rt::ts_concat(xs, ys)`, `::tswift_rt::ts_concat_assign(&mut xs, ys)`; when an operand type is unknown: `(&&::tswift_rt::Plus::new(a, b)).ts_plus()` / `(&&::tswift_rt::PlusAssign::new(&mut a, b)).ts_plus_assign()`, which pick concatenation or `Add`/`AddAssign` | works for a known Array operand or an array literal (also nested in `+`); a named operand is passed as `&xs`. The `Plus` hook for two unknown operands is not emitted |
+| `xs + ys`, `xs += ys` (Arrays) | `::rustyswift_rt::ts_concat(xs, ys)`, `::rustyswift_rt::ts_concat_assign(&mut xs, ys)`; when an operand type is unknown: `(&&::rustyswift_rt::Plus::new(a, b)).ts_plus()` / `(&&::rustyswift_rt::PlusAssign::new(&mut a, b)).ts_plus_assign()`, which pick concatenation or `Add`/`AddAssign` | works for a known Array operand or an array literal (also nested in `+`); a named operand is passed as `&xs`. The `Plus` hook for two unknown operands is not emitted |
 | `s + t`, `s += t` (String, `t` not a literal) | as above, or `a + &t` / `a += &t` | works |
-| `String(chars)` | `(&&&::tswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
+| `String(chars)` | `(&&&::rustyswift_rt::StringInit(&chars)).ts_string()` for an unlabeled single argument: a sequence of `Character`/`char` is concatenated, anything else is described as before (`String(describing:)` stays on `Describe`); `String::from_iter(cs)` also works | lowering |
 | `print(p)` for user types | the generated impl above (`lower/describe.rs`) | works |
 
 **Later additions.**
@@ -738,7 +738,7 @@ implicit `Clone` bound), or an Optional or tuple containing one. `seen.insert(w)
 standard-library subscript is copied the same way (`d[key]` and `s[range]` do not move `key` and
 `range`). The search methods `contains`, `firstIndex(of:)` and `lastIndex(of:)` take
 `Q: Borrow<Element>`, so a generic-typed argument to them is lent (`&x`) instead. Calls of crate
-functions keep tswift's move semantics, so the user writes `copy x` there; a `for x in xs` loop
+functions keep RustySwift's move semantics, so the user writes `copy x` there; a `for x in xs` loop
 also still consumes `xs`.
 
 **A forced optional in place position borrows.** `opt!` where `opt` is a place lowers, as a
@@ -789,7 +789,7 @@ optional chaining or a force unwrap, as in Swift: `a?.b = v`, `a?.b += v`, `xs?.
 
 **Mutating calls through a subscript** (`a[i].append(x)`, `d[k, default: []].append(x)`,
 `d[k]!.sort()`, `a[i].field.mutate()`): the receiver is lowered as a mutable place
-(`(*::tswift_rt::Subscript::ts_at_mut(&mut a, i))`, `ts_at_default`, and for `d[k]!` the
+(`(*::rustyswift_rt::Subscript::ts_at_mut(&mut a, i))`, `ts_at_default`, and for `d[k]!` the
 dictionary's trapping `ts_at_mut`) instead of a `ts_get` copy, when the method is mutating. That
 means a crate `mutating func`, or one of the standard library's mutating methods (`append`,
 `insert`, `remove…`, `sort`, `reverse`, `formUnion`, `merge`, `toggle`, …).
@@ -813,7 +813,7 @@ side effects), and the borrows cannot overlap. Other shapes keep `s += &ts_get(�
 
 **Liveness for implicit copies (`liveness.rs`).** Step 1 of the
 [implicit copies proposal](design/proposals/implicit-copies.md). It changes no generated code;
-`tswiftc --emit-implicit-copies` prints each copy the proposal would insert, as
+`rustyswiftc --emit-implicit-copies` prints each copy the proposal would insert, as
 ``file:line:col: copy `x` (used later | not owned)``. It works on the syntax tree, in two passes:
 - **Resolve.** A forward walk maps each identifier use to its binding. A property named without
   `self.` (`items` in a method) is a use of `self`; a local shadows it, and it shadows a
@@ -840,7 +840,7 @@ reported (SE-0377). The analysis has no types, so it also reports moves of `Copy
 and of computed properties; the lowering filters those.
 
 **Implicit copies (`lower/copies.rs`), off by default.** Step 2 of the proposal.
-`tswiftc --implicit-copies`, or `TSWIFT_IMPLICIT_COPIES=1` (which reaches `tswift build`), runs
+`rustyswiftc --implicit-copies`, or `RUSTYSWIFT_IMPLICIT_COPIES=1` (which reaches `rustyswift build`), runs
 the analysis over the file and makes the lowering copy a moved expression (`.clone()`, as
 `copy x`) when it is used later or not owned. Without the flag, nothing here runs and the
 generated code is unchanged. The lowering uses the types it knows to decide:
@@ -953,7 +953,7 @@ crate function whose declared return type is a function type, or a function-type
 through its getter (`Lcx::fn_property_getter`: a computed property, or a protocol requirement read
 from `any P`, a generic `T: P` or `self` in a protocol extension; #395).
 - Lowered against a stored function type (`Rc<dyn Fn>`, also inside `T?`), it becomes
-  `::tswift_rt::ts_shared_fn<N>(v)` (runtime `shared_fn.rs`; N = 0…6 parameters), which moves the
+  `::rustyswift_rt::ts_shared_fn<N>(v)` (runtime `shared_fn.rs`; N = 0…6 parameters), which moves the
   closure into a `RefCell` and returns an `Rc<dyn Fn>` that calls it. A returned closure that
   changes its captures (`makeCounter`) keeps its state after it is stored.
 - A closure literal in a stored position is `(Rc::new(move |a: A| …) as Rc<dyn Fn(A) -> B>)`, with
@@ -994,7 +994,7 @@ give away what it captures:
   captures copies: `{ let f = Clone::clone(&f); let a = Clone::clone(&a); move |b| … }`. Inside
   it, a read of a captured non-function value is `Clone::clone(&a)` (`FnCtx::clone_caps`).
 - An `@escaping` function-typed parameter that a closure inside a closure reads is shared at
-  function entry (`let f = ::tswift_rt::ts_shared_fn<N>(f);`), and each inner closure clones the
+  function entry (`let f = ::rustyswift_rt::ts_shared_fn<N>(f);`), and each inner closure clones the
   `Rc`. The function's type parameters get a `'static` bound, as the shared closure owns what it
   holds.
 - A struct or enum with function-typed stored properties or payloads derives `Clone` (stored
@@ -1101,7 +1101,7 @@ unknown callee `?` goes on the outermost call. Under `try!` each such call is `.
 `try?` the operand is a labeled block `'try: { Some(…) }` and each call is
 `match call { Ok(v) => v, Err(_) => break 'try None }`. A `try!`/`try?` over a single call keeps
 `.unwrap()` / `.ok()`. Top-level code (the synthesized `main`, `FnCtx::top_level`) lowers a `try`
-outside a `do` to `::tswift_rt::ts_try_top(call)`, which traps with Swift's
+outside a `do` to `::rustyswift_rt::ts_try_top(call)`, which traps with Swift's
 `Fatal error: Error raised at top level: …`.
 
 **`rethrows` and throwing closures.** A `rethrows` function lowers like `throws`, and the index
@@ -1122,7 +1122,7 @@ which the closure lowering turns into `Ok(double(…))`. Standard-library method
   Otherwise the `do` catches `any Error`.
 - **The catch chain.** Each run of clauses of one enum type `E` (the pattern's type, or the enum
   that owns a `.case`) lowers to
-  `match (&::tswift_rt::Catch::<_, E>::new(err)).ts_catch() { Ok(P) if where => …, __o => rest }`.
+  `match (&::rustyswift_rt::Catch::<_, E>::new(err)).ts_catch() { Ok(P) if where => …, __o => rest }`.
   The runtime picks the method by autoref specialization: for an `E` it is `Ok(e)` (`CatchSame`),
   for a `Box<dyn Error>` a `downcast` (`CatchDyn`). `rest` turns the error back into the `do`'s
   error type (`ts_uncatch`) and continues with the next clauses: another type, a catch-all, and
@@ -1137,7 +1137,7 @@ which the closure lowering turns into `Ok(double(…))`. Standard-library method
   all return can be a function's last statement.
 
 **`Result`.** `Result { try f() }` and `Result(catching: { … })` lower to
-`::tswift_rt::ts_result_catching(|| …)`, whose closure is `() throws -> _`. `Result<Int, E>.success(v)`
+`::rustyswift_rt::ts_result_catching(|| …)`, whose closure is `() throws -> _`. `Result<Int, E>.success(v)`
 and `.failure(e)` are `Result::<i64, E>::Ok(v)` and `Err(e)`. `.success(v)` and `.failure(e)`
 against an expected `Result<T, E>` lower their payload against `T` or `E`, so with `E = any Error`
 a concrete error is boxed. The runtime implements `SwiftDescription` for `dyn Error` using
@@ -1163,7 +1163,7 @@ from the body still leaves the same block.
 
 **Generic error types (#260).** `Display` for a generic error type carries
 `where Self: SwiftDescription + Debug`, and `std::error::Error` carries `where Self: Debug + Display`,
-so `enum E<T>: Error` is an error for every printable `T` (every tswift type). `catch E.case` builds
+so `enum E<T>: Error` is an error for every printable `T` (every RustySwift type). `catch E.case` builds
 its matcher as `Catch::<_, E<_, …>>`, one inferred argument per generic parameter
 (`Index::enum_generics`); with typed throws they come from the thrown type, with untyped `throws`
 from the patterns, and a clause that leaves them unknown is a rustc inference error.
@@ -1258,13 +1258,13 @@ type's member of the same name. A primary associated type (`protocol P<Element>`
 - A protocol extension with a `where` clause lowers its members as default methods with the
   clause's predicates (`Self::Item: Ord`) appended to each method's own `where` clause.
 
-**`Sequence`.** `S: Sequence` lowers to the runtime trait `::tswift_rt::Sequence`
+**`Sequence`.** `S: Sequence` lowers to the runtime trait `::rustyswift_rt::Sequence`
 (`trait Sequence: IntoIterator<Item = <Self as Sequence>::Element>`, with a blanket impl for every
 `IntoIterator`), so `S.Element` is `S::Element` and `for x in s` works.
 
 `extension Sequence { … }` (#372) is lowered like `extension Collection`: an extension trait
 `Ext<Element>` with one blanket impl,
-`impl<Element, __S: ::tswift_rt::SequenceView<Element = Element>> Ext<Element> for __S`
+`impl<Element, __S: ::rustyswift_rt::SequenceView<Element = Element>> Ext<Element> for __S`
 (`where Element == Int` is `SequenceView<Element = i64>`). `SequenceView` is the runtime's
 by-reference view of a sequence: `ts_elems(&self)` yields the elements by value, and the
 algorithms (`seq_core!`, `seq_search!`, `seq_array_like!`, plus `lazy`, `joined`,
@@ -1279,19 +1279,19 @@ the prelude traits; inside the bodies, calls on `self` resolve through the `__S`
 - In a body (`Lcx.sequence_self`): `for x in self` is `SequenceView::ts_elems(self)`; `Array(self)`
   and `Set(self)` are `SequenceView::ts_to_array(self)`; `self` as a value (`zip(self, xs)`,
   `f(self)`, `Dictionary(grouping: self, …)`) is a copy of its elements, `ts_to_array(self)`; a
-  member that returns (or takes) `Self` gets `where Self: ::tswift_rt::SeqCopy` and returns
+  member that returns (or takes) `Self` gets `where Self: ::rustyswift_rt::SeqCopy` and returns
   `SeqCopy::ts_seq_copy(self)` (#384): `Clone` for most sequences; a `Lazy` copies by reading
   its remaining elements into a fresh lazy sequence (`take_ref`), so the receiver is read.
   `self.count` and other collection members are Swift's "value of type 'Self' has no member"
   (`diagnostics`), `self[i]` is "has no subscripts".
 - A call on a value of a generic `S: Sequence` (any cloneable `IntoIterator`) wraps the receiver:
-  `::tswift_rt::SeqRef(&s).total()`. A standard algorithm on it (`s.max()`, `s.contains(x)`,
-  `s.map { … }`) is the UFCS call `::tswift_rt::SequenceView::max(&SeqRef(&s))`, since
+  `::rustyswift_rt::SeqRef(&s).total()`. A standard algorithm on it (`s.max()`, `s.contains(x)`,
+  `s.map { … }`) is the UFCS call `::rustyswift_rt::SequenceView::max(&SeqRef(&s))`, since
   `SequenceView` is not in scope (#384). `S.Element` is typed (`TyEnv::generic_seq_elem`) for
   `for x in s`, closure parameters and algorithm results, so interpolating one adds
   `where S::Element: SwiftDescription`. `C: Collection` reaches the blanket impl directly.
 - A String passed where a sequence is generic (`S: Sequence`, `some Sequence`, a `ClassSeq`-bounded
-  type argument, `zip`, `AnySequence(…)`) is wrapped as `::tswift_rt::ts_str_seq(s)`: `StrSeq` is
+  type argument, `zip`, `AnySequence(…)`) is wrapped as `::rustyswift_rt::ts_str_seq(s)`: `StrSeq` is
   a String whose `IntoIterator` yields `Character`s (a Rust `String` is not `IntoIterator`).
   `IntoStrSeq` makes the wrap idempotent; diagnostics print `StrSeq` as `String`.
 - A member that both an `extension Sequence` and an `extension Collection` declare (same name and
@@ -1301,7 +1301,7 @@ the prelude traits; inside the bodies, calls on `self` resolve through the `__S`
   `impl … for __TsTwinProbe<'_, __C>`; Sequence one: `impl … for &__TsTwinProbe<'_, __S>`), and a
   call is `(&crate::__TsTwinProbe(&x)).m()`: autoref method resolution picks the Collection
   member when `x` is a collection and the Sequence one otherwise, as Swift's static dispatch picks
-  the more specific extension, whether or not tswift knows `x`'s type. The probe is local because
+  the more specific extension, whether or not RustySwift knows `x`'s type. The probe is local because
   a runtime type would overlap (E0119: an upstream crate may add impls). Otherwise the Sequence
   one is lowered as `ts_seq_<name>`, used when the receiver is known not to be a collection
   (`known_collection`). A call on `self` in an `extension Sequence` names the Sequence member
@@ -1318,7 +1318,7 @@ protocol's (#358).
 
 **The collection protocols (#330).** `Collection`, `BidirectionalCollection`,
 `RandomAccessCollection`, `MutableCollection` and `RangeReplaceableCollection` lower to runtime
-traits of the same names (`crates/tswift-rt/src/collection.rs`):
+traits of the same names (`crates/rustyswift-rt/src/collection.rs`):
 
 ```rust
 pub trait Collection {
@@ -1337,9 +1337,9 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
 
 - `Collection` is not a subtrait of `Sequence`: a `String` is not an `IntoIterator`. Generic code
   iterates with `ts_elems()`, which walks the indices: `for x in c` with `C: Collection` is
-  `for x in ::tswift_rt::Collection::ts_elems(&c)`, and `c[i]` is
-  `::tswift_rt::Collection::ts_subscript(&c, i)`. `C.Element` and `C.Index` are
-  `<C as ::tswift_rt::Collection>::Element`/`Index`.
+  `for x in ::rustyswift_rt::Collection::ts_elems(&c)`, and `c[i]` is
+  `::rustyswift_rt::Collection::ts_subscript(&c, i)`. `C.Element` and `C.Index` are
+  `<C as ::rustyswift_rt::Collection>::Element`/`Index`.
 - Impls: `Vec<T>` and `ArraySlice<T>` (Index `i64`, also `MutableCollection`, and
   `RangeReplaceableCollection` for `Vec`); `String` (Element `Character`, Index the `i64`
   Character offset); `HashMap<K, V>` (Element `(K, V)`) and `HashSet<T>` (Index the `i64` offset
@@ -1351,7 +1351,7 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
   traits' methods (`ts_count`, `ts_map`, …) without ambiguity; generic code reaches the trait's
   methods through the bound.
 - A program's own type declaring `Collection` (directly, or in an extension) gets
-  `impl ::tswift_rt::Collection` forwarding to its `startIndex`, `endIndex`, `index(after:)` and
+  `impl ::rustyswift_rt::Collection` forwarding to its `startIndex`, `endIndex`, `index(after:)` and
   one-parameter subscript (`stream.rs`, `collection_conformance_impls`), plus `IntoIterator`
   (`IndexingIterator`) and `ToSwiftArray`. `index(before:)` adds `BidirectionalCollection` (and
   `RandomAccessCollection` when declared); a settable subscript adds `MutableCollection`; `init()`
@@ -1363,10 +1363,10 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
   collection's subscript result. `C()` with `C: RangeReplaceableCollection` is
   `C::ts_rrc_empty()`. A missing
   requirement is an error naming it. Calls of the protocols' algorithms on such a value (`ring.count`,
-  `ring.map { … }`) are path calls, `::tswift_rt::Collection::ts_count(&ring)`, since the traits are
+  `ring.map { … }`) are path calls, `::rustyswift_rt::Collection::ts_count(&ring)`, since the traits are
   not imported; `for x in borrow ring` iterates `ts_elems(&ring)`.
 - `extension Collection { … }` (and the refined protocols) lowers to an extension trait
-  implemented for every `__C: ::tswift_rt::Collection<Element = Element>` (plus the refined
+  implemented for every `__C: ::rustyswift_rt::Collection<Element = Element>` (plus the refined
   trait), with `self` as the `__C`. So its members reach every collection above and the program's
   own, with `Element` the element type; a `where Element: Equatable` clause bounds `Element`.
 - `Array(c)` for a generic `C: Collection` is `ts_collection_array(&c)`.
@@ -1457,7 +1457,7 @@ the blanket impl), so generic conformers (`struct W<T>: P`, whose impl has no `'
 implement it.
 
 Since #201, `Box<dyn P>` is `Clone` for every protocol `P` that `any P` can be formed from, whatever
-its conformers: Swift requires every conformer to be `Copyable`, so tswift requires it to be
+its conformers: Swift requires every conformer to be `Copyable`, so RustySwift requires it to be
 `Clone`, which every struct, enum and class reference is. This replaced #123's whole-module
 condition.
 - *Which protocols* (`Lcx::compute_clone_protocols`, a fixed point over the module and the
@@ -1512,11 +1512,11 @@ condition.
   remaining elements). A call on a generic `S: Sequence` reads a copy of `s`.
 - A member that both an `extension Sequence` and an `extension Collection` declare, and that is
   mutating, static or mentions `Self`, is called as the Collection one on a receiver whose type
-  tswift does not know; on a sequence that is not a collection, that is a rustc error where Swift
+  RustySwift does not know; on a sequence that is not a collection, that is a rustc error where Swift
   compiles. Other such twins are chosen by `__TsTwinProbe` and need no known type.
 - Every conformer of a protocol used as `any P` must be `Clone`; one holding an `any Error` or
   a composition `any P & Q` cannot conform (#201). Swift accepts it, since those are copyable there.
-- A shadowing extension member called on a receiver that tswift's type environment does not type
+- A shadowing extension member called on a receiver that RustySwift's type environment does not type
   (a destructured `zip` element, an `Optional.map` closure's parameter) is an ambiguity error where
   Swift compiles (#198).
 
@@ -1543,7 +1543,7 @@ or class whose initializer is not a plain literal, it asks `type_of` (with the t
 generic parameters in scope) and writes a fully known type into the AST, as if annotated, then
 rebuilds the index. When `type_of` does not know, the error is "cannot infer the type of stored
 property `x` from its initializer", with the note "add a type annotation". Swift infers from any
-expression; tswift only from what the type environment knows.
+expression; RustySwift only from what the type environment knows.
 
 **Plain field assignment in a class init.** `value = v` with an implicit `self` assigns the
 field's phase-1 local in place.
@@ -1589,7 +1589,7 @@ such `let`s is hoisted, so evaluating it at each use is not observable. Uses are
 `Debug` dump of each declaration's AST. Assigning such a constant, or a part of it, is the error
 "cannot assign to value: 'x' is a 'let' constant".
 
-**Global variables** (#220, `lower/globals.rs`, `tswift-rt/src/global.rs`). Every other top-level
+**Global variables** (#220, `lower/globals.rs`, `rustyswift-rt/src/global.rs`). Every other top-level
 `var` or `let` (one simple binding, with an initializer) that a declaration uses is a *global
 cell*, with Swift's `main.swift` semantics. A variable that only top-level code uses stays a local
 of `main` and costs nothing.
@@ -1597,9 +1597,9 @@ of `main` and costs nothing.
 - *Representation.* A module's cells are the fields of one struct, in one thread-local static:
 
   ```rust
-  #[doc(hidden)] pub(crate) struct __TsGlobals { counter: ::tswift_rt::Global<i64>, names: ::tswift_rt::Global<Vec<String>> }
+  #[doc(hidden)] pub(crate) struct __TsGlobals { counter: ::rustyswift_rt::Global<i64>, names: ::rustyswift_rt::Global<Vec<String>> }
   #[doc(hidden)] #[thread_local] pub(crate) static __tsG_app: __TsGlobals =
-      __TsGlobals { counter: ::tswift_rt::Global::new(), names: ::tswift_rt::Global::lazy(__gi_names) };
+      __TsGlobals { counter: ::rustyswift_rt::Global::new(), names: ::rustyswift_rt::Global::lazy(__gi_names) };
   ```
 
   `#[thread_local]` (`#![feature(thread_local)]`, added to the crate only when there are cells)
@@ -1618,7 +1618,7 @@ of `main` and costs nothing.
   captures a global; it shares it, as in Swift. The type is the annotation or the initializer's
   `type_of`; otherwise the error is "cannot infer the type of global variable `x`, which
   functions use" with "add a type annotation".
-- *Initialization.* A global of `main.tswift` (or of a one-file program) in a binary with
+- *Initialization.* A global of `main.swift` (or of a one-file program) in a binary with
   top-level code is *eager*: its declaration statement lowers to `__tsG.counter.init("counter",
   v)`. Any use before it traps: "global variable 'counter' used before its declaration ran"
   (Swift reads zeroed storage; a deviation, a safer one). A global of another file, or of a
@@ -1660,7 +1660,7 @@ of `main` and costs nothing.
   (`Lcx::cell_base`), reached through the `use ::Lib::*` import. Rust allows a `#[thread_local]`
   static to be used from another crate, and only the defining crate enables
   `#![feature(thread_local)]`. The initializer is not exported; it runs in the library, on first
-  use. Exclusivity and the main-thread rule hold across crates (one `tswift_rt`, one main thread).
+  use. Exclusivity and the main-thread rule hold across crates (one `rustyswift_rt`, one main thread).
   Rejected: accessor functions (`pub fn __tsx_name() -> &'static Global<T>` cannot return a
   reference to a thread-local, and a closure-taking accessor would change every lowering path),
   and exporting a library's pure `let`s as `__g_x()` functions (the client would have to make the
@@ -1687,7 +1687,7 @@ traps, the initializer call), which was too big to inline, so every global acces
 returns only where the old code returned at once (initialized, or an access in progress), so the
 same states trap in the same order.
 
-**Deviations.** Swift evaluates a static once, lazily; tswift evaluates a non-constant one on
+**Deviations.** Swift evaluates a static once, lazily; RustySwift evaluates a non-constant one on
 each access, which is the same for a pure initializer. Using a
 global before its declaration ran, or from another thread, traps (see above). A top-level
 variable that no declaration uses is a local of `main` and is destroyed when `main` returns;
@@ -1751,7 +1751,7 @@ followed by a copy of the next case's body (which may not bind names, as in Swif
   are immutable, so the sharing cannot be observed. Before, every payload was a `Box`, and binding
   one through a reference cloned it deeply (quadratic tree walks). `@derive(Serialize)` on an
   `indirect` enum needs serde's `rc` feature. The generated crate enables
-  `#![feature(deref_patterns)]` (tswiftc drives a nightly rustc) and allows `incomplete_features`.
+  `#![feature(deref_patterns)]` (rustyswiftc drives a nightly rustc) and allows `incomplete_features`.
 - Inside a generic enum's own methods, a payload binding whose declared type mentions the enum's
   generic parameters is typed (`CaseInfo::declared_payload_types`).
 
@@ -1787,12 +1787,12 @@ not consume its operands: a named operand (variable, field, element, `$0`) of a 
 declares operators is cloned first. A value whose type the environment does not know still moves.
 
 **Overflow operators.** `&+`, `&-`, `&*`, `&<<`, `&>>` and `&+=`, `&-=`, `&*=` have the precedence
-of `+`, `*` and `<<`, and lower to the runtime functions `::tswift_rt::ts_wrapping_add(a, b)`,
+of `+`, `*` and `<<`, and lower to the runtime functions `::rustyswift_rt::ts_wrapping_add(a, b)`,
 `ts_masking_shl(a, b)`, `ts_wrapping_add_assign(&mut a, b)`, also through a subscript place.
 
 **Subscript declarations** `subscript(i: Int) -> T { get set }` become inherent methods
 `ts_subscript_get{n}(&self, i)` / `ts_subscript_set{n}(&mut self, i, newValue)`, and the type
-implements `::tswift_rt::SubscriptGet<I>` and, with a setter, `SubscriptSet<I, T>` by calling them.
+implements `::rustyswift_rt::SubscriptGet<I>` and, with a setter, `SubscriptSet<I, T>` by calling them.
 Several indices are one tuple index; labels follow function rules. Reads are `ts_get` (a copy),
 writes `ts_set`, and `x[i] op= v` is `{ let mut __v = x.ts_get(i); __v op= v; x.ts_set(i, __v) }`.
 Calling a mutating method through a user subscript is not supported (the getter returns a copy).
@@ -1816,7 +1816,7 @@ passed instead of a clone. Call sites already copy a named operand (`a + a` →
 `a.clone() + a.clone()`), so operands are never consumed, as in Swift.
 
 **Subscript requirements (#206).** A concrete subscript lowers to inherent accessors plus
-`impl ::tswift_rt::SubscriptGet<I>` (and `SubscriptSet<I, R>`), and `x[i]` calls those traits. A
+`impl ::rustyswift_rt::SubscriptGet<I>` (and `SubscriptSet<I, R>`), and `x[i]` calls those traits. A
 protocol requirement `subscript(i: I) -> R { get }` is therefore a supertrait,
 `trait P: SubscriptGet<I, Value = R>`; `{ get set }` (`SubscriptDecl::settable_requirement`) adds
 `SubscriptSet<I, R>`. An associated type in `R` is `Self::Element`. `c[i]` with `C: P` resolves
@@ -1850,7 +1850,7 @@ impls and are not supported.
 
 ## Collections and sequences
 
-**`ArraySlice`** is a runtime type, `::tswift_rt::ArraySlice<T>` (`tswift-rt/src/slice.rs`): an
+**`ArraySlice`** is a runtime type, `::rustyswift_rt::ArraySlice<T>` (`rustyswift-rt/src/slice.rs`): an
 owned `Vec<T>` copied out of the base, plus `start`, the base index of the first element, so a
 slice keeps its base's indices (`xs[2...].startIndex == 2`). Slices come from `xs[r]` read as a
 value (every range kind), `dropFirst`, `dropLast`, `prefix(_:)`, `suffix(_:)` (through
@@ -1863,7 +1863,7 @@ converts (`Array(slice)` is 0-based), compares with slices and Arrays, prints li
 concatenates. The type environment treats `ArraySlice<T>` as `[T]`, so every lowering decision for
 an Array applies, and rustc sees the real type.
 
-**Lazy sequences** (`tswift-rt/src/lazy.rs`). `Lazy<I>` wraps a Rust iterator. Its sources are
+**Lazy sequences** (`rustyswift-rt/src/lazy.rs`). `Lazy<I>` wraps a Rust iterator. Its sources are
 `.lazy` on any clonable `IntoIterator` and `sequence(first:next:)`; the adapters `map`, `filter`,
 `compactMap`, `prefix`, `prefix(while:)` and `dropFirst` build new lazy sequences and run nothing;
 reading the sequence (`Array(seq)`, `first(where:)`, `first`, `contains(where:)`, `reduce`,
@@ -1887,7 +1887,7 @@ taken from the literal.
 **Ranges.** `Range<T>` and `ClosedRange<T>` name `std::ops::Range<T>` and `RangeInclusive<T>`. A
 closed range with no upper bound (`2...`) lowers to `2..`; a range bound in a pattern may be a
 static member path (`case Int.min..<0:`). `r.contains(x)` on a range is
-`::tswift_rt::ts_range_contains(&r, &x)`, which compares with the bounds (`RangeBounds::contains`,
+`::rustyswift_rt::ts_range_contains(&r, &x)`, which compares with the bounds (`RangeBounds::contains`,
 needing only `PartialOrd`), as Swift does. Ranges are values: a range subscript borrows its range,
 `for i in r` over a named range iterates a clone, and a named range passed to a standard-library
 or owned parameter is copied.
@@ -1913,7 +1913,7 @@ return `Range<Int>`s of character offsets; `replacing`, `replace`, `replaceSubra
 type lowers to the type's path) are runtime methods.
 
 **Unicode scalars.** `UnicodeScalar` (`Unicode.Scalar`) is Rust's `char`. `UnicodeScalar(v)` is
-`::tswift_rt::ts_unicode_scalar(v)`: `UInt8` gives `char`, a wider integer `Option<char>`.
+`::rustyswift_rt::ts_unicode_scalar(v)`: `UInt8` gives `char`, a wider integer `Option<char>`.
 `s.unicodeScalars` is an Array copy, so `s.unicodeScalars.append(c)` lowers to `s.push(c)` and
 `append(contentsOf:)` to `s.extend(…)`. `wholeNumberValue` is the scalar's Unicode Numeric_Value
 when it is whole (`"٣"` → 3, `"万"` → 10000), from a table generated by `tools/gen_numeric.py`.
@@ -1940,7 +1940,7 @@ generic crate function whose arguments bind its return type's parameters, `gener
 element of `[(key: K, value: V)]`, `xs.enumerated()` (typed `[(offset: Int, element: T)]`), a loop
 variable. A labeled-tuple member used as a place (`g.paths(from: a).dist[k]`) is `.N` before the
 crate-wide field fallback. `print(t)` for a labeled tuple of 2 to 6 elements uses the runtime hook
-`Labeled` (`tswift-rt/src/labeled.rs`) and prints `(min: 1, max: 3)`; labels inside a collection
+`Labeled` (`rustyswift-rt/src/labeled.rs`) and prints `(min: 1, max: 3)`; labels inside a collection
 are not printed yet.
 
 **Tuple comparisons.** `(a.team, a.n) < (b.team, b.n)`, with two tuple literals of one arity,
@@ -1973,7 +1973,7 @@ was quadratic). `X.utf8.count`, `X.utf16.count` and `X.unicodeScalars.count` wit
 to `ts_utf8_count` (the byte length), `ts_utf16_count` and `ts_unicodeScalars_count`, which do not
 allocate. Other uses of the views are unchanged.
 
-**A Foundation-style subset (#278).** `tswift_rt::foundation` has `CharacterSet` (the common class
+**A Foundation-style subset (#278).** `rustyswift_rt::foundation` has `CharacterSet` (the common class
 sets, `init(charactersIn:)`, `contains`, `union`, `inverted`), the `FoundationString` trait
 (`trimmingCharacters(in:)`, `capitalized`, `padding(toLength:withPad:startingAt:)`, `range(of:)`) and
 `ts_format` for `String(format:)`, none of it depending on Foundation; `reference/foundation.md`
@@ -1982,7 +1982,7 @@ lists what is supported.
   `CharacterSet(charactersIn:)` lower like any type's members (`CharacterSet::letters` is an
   associated `const`). A set is a bit mask of classes, a list of scalars, nested sets for `union`,
   and an inversion flag. The compiler lowers `.whitespaces` with no known enum to
-  `::tswift_rt::CharacterSet::whitespaces` when no crate enum has a case of that name
+  `::rustyswift_rt::CharacterSet::whitespaces` when no crate enum has a case of that name
   (`lower/foundation.rs`), types these expressions, and treats `CharacterSet` as a non-`Copy` value
   that runtime calls copy (`foreign_copy`). A user type named `CharacterSet` shadows it.
 - `components(separatedBy:)` takes a `Separator`: any `StrPiece`, or a `CharacterSet`, which splits
@@ -1990,7 +1990,7 @@ lists what is supported.
 - `String(format:)` is `ts_format(f, &[ts_format_arg(&a), …])`; each argument becomes a `FormatArg`
   (integer, unsigned, float or text) through `ToFormatArg`. A mismatched or missing argument
   stops the program, since C leaves it undefined.
-- Offsets and lengths count `Character`s, as everywhere in tswift's `String`, not UTF-16 code units
+- Offsets and lengths count `Character`s, as everywhere in RustySwift's `String`, not UTF-16 code units
   (listed in `differences-from-swift.md`).
 
 **Deviations.** An `Int` is accepted where Swift requires a `String.Index`. `wholeNumberValue`
@@ -1999,7 +1999,7 @@ Foundation offsets and lengths count `Character`s, not UTF-16 code units.
 
 ## Concurrency (async/await, tasks, actors)
 
-Swift's structured concurrency on one thread with a deterministic executor in `tswift-rt`, using
+Swift's structured concurrency on one thread with a deterministic executor in `rustyswift-rt`, using
 only `std`, so programs print the same output on every run and the tests are stable.
 
 **Status.** Built in five steps (§6):
@@ -2080,17 +2080,17 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 | `async func f() -> T` | `async fn f() -> T`. A protocol requirement is `fn f(&self) -> impl Future<Output = T>`. |
 | `async throws` | `async fn f() -> Result<T, E>`. The `throws` lowering is unchanged inside the future. |
 | `await e` / `try await e` | `e.await` / `e.await?`. Errors propagate through the existing `try` machinery. |
-| Runtime coupling | Generated code calls only `::tswift_rt::task::*`. It never names an executor. |
-| Executor | A single-threaded, FIFO, deterministic executor in `tswift-rt/src/task/`, using only `std`. |
-| Entry point | Async top-level code, or `@main … static func main() async`, becomes `fn main() { ::tswift_rt::task::block_on(async move { … }) }`. |
-| `Task { … }` | `::tswift_rt::task::Task::spawn(async move { … })`, which returns a `Task<T, E>` handle (`Rc`). |
-| `async let x = e` | `let x = ::tswift_rt::task::spawn_child(async move { e });`. A use of `await x` is `x.join().await`. |
+| Runtime coupling | Generated code calls only `::rustyswift_rt::task::*`. It never names an executor. |
+| Executor | A single-threaded, FIFO, deterministic executor in `rustyswift-rt/src/task/`, using only `std`. |
+| Entry point | Async top-level code, or `@main … static func main() async`, becomes `fn main() { ::rustyswift_rt::task::block_on(async move { … }) }`. |
+| `Task { … }` | `::rustyswift_rt::task::Task::spawn(async move { … })`, which returns a `Task<T, E>` handle (`Rc`). |
+| `async let x = e` | `let x = ::rustyswift_rt::task::spawn_child(async move { e });`. A use of `await x` is `x.join().await`. |
 | Task groups | `with_task_group(async move \|group\| { … })`. `group.addTask` → `group.add_task(async move { … })`. `for await r in group` → `while let Some(r) = group.next().await`. |
 | Cancellation | Cooperative. Each task has a flag. The flag is checked by `Task.isCancelled`, `Task.checkCancellation()`, `Task.sleep`, and by `next()` in a group. |
 | Actors | The class lowering (`Rc<storage>` + `Field<T>` per `var`), plus isolation checks at compile time. On one thread, the executor already serializes every access between suspension points. |
 | `@MainActor` | Accepted. With the single-threaded executor everything runs on the main thread, so it changes nothing. `MainActor.run { }` runs its closure. |
 | `Sendable` | Not needed for soundness on one thread, so not checked in v1. Once a multi-threaded runtime is plugged in, `Send` bounds on `spawn` give the checks. Sendable classes become `Arc` (`classes.md` §17). |
-| tokio | Optional, later. It plugs in through `tswift.toml` / `--deps` as a different backend behind the same `task::*` calls (§2.4). |
+| tokio | Optional, later. It plugs in through `rustyswift.toml` / `--deps` as a different backend behind the same `task::*` calls (§2.4). |
 
 ### 1. Lowering
 
@@ -2124,24 +2124,24 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 
 #### 1.2 Entry points
 
-- **Top-level code.** If any top-level statement contains `await`, `async let`, `for await`, `Task {` or a task group, the synthesized `main` is `fn main() { ::tswift_rt::task::block_on(async move { <statements> }) }`. The check is a syntactic walk, as for `count_returns`. Today's top-level `try` handling stays inside the block.
-- **`@main` with `static func main() [async] [throws]`.** This lowers to `fn main() { App::main() }`, or `fn main() { ::tswift_rt::task::block_on(App::main()) }` when it is `async`. A throwing `main` goes through the existing unhandled-error path (`ts_try_top`: `Fatal error: Error raised at top level: …`). `@main` in a module with top-level code, or on a type without a `static func main()`, is an error worded as Swift's.
+- **Top-level code.** If any top-level statement contains `await`, `async let`, `for await`, `Task {` or a task group, the synthesized `main` is `fn main() { ::rustyswift_rt::task::block_on(async move { <statements> }) }`. The check is a syntactic walk, as for `count_returns`. Today's top-level `try` handling stays inside the block.
+- **`@main` with `static func main() [async] [throws]`.** This lowers to `fn main() { App::main() }`, or `fn main() { ::rustyswift_rt::task::block_on(App::main()) }` when it is `async`. A throwing `main` goes through the existing unhandled-error path (`ts_try_top`: `Fatal error: Error raised at top level: …`). `@main` in a module with top-level code, or on a type without a `static func main()`, is an error worded as Swift's.
 - **When `main` returns.** As in Swift, the program exits and unfinished unstructured tasks are dropped. `block_on` returns as soon as the main future completes.
 
 #### 1.3 Tasks
 
 | Swift | Lowering |
 |---|---|
-| `let t = Task { body }` | `let t = ::tswift_rt::task::Task::spawn(async move { body })` (the body's `throws` makes it `Task<T, E>`) |
+| `let t = Task { body }` | `let t = ::rustyswift_rt::task::Task::spawn(async move { body })` (the body's `throws` makes it `Task<T, E>`) |
 | `Task.detached { body }` | the same on one thread (no inherited priority or task-locals to drop) |
 | `await t.value` / `try await t.value` | `t.value().await` (returns `T`, or `Result<T, E>` for a throwing task) |
 | `t.cancel()` | `t.cancel()` |
-| `Task.isCancelled` | `::tswift_rt::task::is_cancelled()` (the *current* task's flag) |
-| `try Task.checkCancellation()` | `::tswift_rt::task::check_cancellation()?` (`Result<(), CancellationError>`) |
-| `try await Task.sleep(nanoseconds: n)` / `Task.sleep(for: .milliseconds(n))` | `::tswift_rt::task::sleep_ns(n).await?` |
-| `await Task.yield()` | `::tswift_rt::task::yield_now().await` |
-| `Task<T, Never>` / `Task<T, Error>` (a type annotation) | `::tswift_rt::task::Task<T>` / `Task<Result<T, Box<dyn Error>>>` |
-| `CancellationError()` | `::tswift_rt::task::CancellationError::new()` |
+| `Task.isCancelled` | `::rustyswift_rt::task::is_cancelled()` (the *current* task's flag) |
+| `try Task.checkCancellation()` | `::rustyswift_rt::task::check_cancellation()?` (`Result<(), CancellationError>`) |
+| `try await Task.sleep(nanoseconds: n)` / `Task.sleep(for: .milliseconds(n))` | `::rustyswift_rt::task::sleep_ns(n).await?` |
+| `await Task.yield()` | `::rustyswift_rt::task::yield_now().await` |
+| `Task<T, Never>` / `Task<T, Error>` (a type annotation) | `::rustyswift_rt::task::Task<T>` / `Task<Result<T, Box<dyn Error>>>` |
+| `CancellationError()` | `::rustyswift_rt::task::CancellationError::new()` |
 
 `type_of` knows a task's value type when the body is one expression (`Task { await work() }`)
 or declares it (`Task { () -> Int in … }`). That is how `t.value` gets its type, including the
@@ -2149,9 +2149,9 @@ labels of a tuple result. `for x in await f()` is an ordinary loop over an await
 AST marks a real `for await` with `StmtKind::For::is_await`, because both forms carry an `Await`
 expression as `seq`.
 
-A `Task` body captures by `move`, as every escaping closure in tswift already does
+A `Task` body captures by `move`, as every escaping closure in RustySwift already does
 ("Closures do not share captured variables"). Swift 6 rejects mutating a captured `var` inside
-a `Task` ("mutation of captured var 'x' in concurrently-executing code"). tswift reports the same
+a `Task` ("mutation of captured var 'x' in concurrently-executing code"). RustySwift reports the same
 error rather than silently mutating a copy.
 
 #### 1.4 `async let`
@@ -2165,8 +2165,8 @@ let total = await a + b
 lowers to
 
 ```rust
-let a = ::tswift_rt::task::spawn_child(async move { fetch(1).await });
-let b = ::tswift_rt::task::spawn_child(async move { fetch(2).await });
+let a = ::rustyswift_rt::task::spawn_child(async move { fetch(1).await });
+let b = ::rustyswift_rt::task::spawn_child(async move { fetch(2).await });
 let total = a.join().await + b.join().await;
 ```
 
@@ -2188,7 +2188,7 @@ let sum = await withTaskGroup(of: Int.self) { group in
 lowers to
 
 ```rust
-let sum = ::tswift_rt::task::with_task_group::<i64, _, _>(async move |group| {
+let sum = ::rustyswift_rt::task::with_task_group::<i64, _, _>(async move |group| {
     for i in 1..=3 { group.add_task(async move { square(i).await }); }
     let mut s = 0;
     while let Some(v) = group.next().await { s += v; }
@@ -2229,7 +2229,7 @@ executor and its deadlock trap apply as they are.
     named by `typealias AsyncIterator = …`.
   - A throwing `next() async throws -> Element?` is read with `for try await`.
 - **`S: AsyncSequence` as a generic constraint** (#289). These are runtime traits in
-  `task::stream`, re-exported as `::tswift_rt::AsyncSequence` / `AsyncIteratorProtocol`:
+  `task::stream`, re-exported as `::rustyswift_rt::AsyncSequence` / `AsyncIteratorProtocol`:
   ```
   trait AsyncIteratorProtocol { type Element;
       fn next(&mut self) -> impl Future<Output = Result<Option<Self::Element>, Box<dyn Error>>>; }
@@ -2320,7 +2320,7 @@ executor and its deadlock trap apply as they are.
   - `next()` is awaited, plus `try` for a throwing stream.
   - The continuation methods are synchronous.
 
-### 2. Executor (`tswift-rt/src/task/`, std only)
+### 2. Executor (`rustyswift-rt/src/task/`, std only)
 
 **Pruning finished children (#319).** A task keeps its children so that cancelling it reaches
 them, and drops the finished ones (held by nothing but the list). Before, every `add_child` scanned
@@ -2338,7 +2338,7 @@ is still in the list, so cancellation is unchanged.
 - **The ready queue** is an `Arc<Mutex<VecDeque<usize>>>` of task ids. Wakers are
   `Arc<TaskWaker { id, queue, queued: AtomicBool }>` through `std::task::Wake`: a wake pushes the
   id once until the task is polled again. Wakers are `Send + Sync`; the futures are not, and
-  never leave their thread. There is no `unsafe` in `tswift-rt/src/task` (`#![forbid(unsafe_code)]`).
+  never leave their thread. There is no `unsafe` in `rustyswift-rt/src/task` (`#![forbid(unsafe_code)]`).
 - **The current task** is set around each poll; `is_cancelled()`, `check_cancellation()` and
   `sleep_ns` read it.
 - **Timers** are a `BinaryHeap<Reverse<Timer { at: Instant, seq, waker }>>`. `sleep_ns`
@@ -2353,13 +2353,13 @@ is still in the list, so cancellation is unchanged.
   (`mem::forget`), as a Swift process exits without running them further or their captures'
   `deinit`s.
 - **Deadlock.** If `main` is pending, nothing is ready and there are no timers, nothing can ever
-  run again. Swift would hang. tswift traps: `Fatal error: all tasks are suspended; nothing can
+  run again. Swift would hang. RustySwift traps: `Fatal error: all tasks are suspended; nothing can
   resume them`. This is a deviation, chosen because a hung test is worse than a trap.
 
 #### 2.2 Determinism
 
 - FIFO polling, timers ordered by `(deadline, sequence)`, and one thread make every run of a program print the same output.
-- This is a guarantee of tswift, not of Swift. The book will say so, and the conformance rule in §1.5 applies.
+- This is a guarantee of RustySwift, not of Swift. The book will say so, and the conformance rule in §1.5 applies.
 
 #### 2.3 Runtime-agnostic code generation
 
@@ -2372,11 +2372,11 @@ on another backend if that backend implements those entry points.
 
 #### 2.4 Plugging in tokio (optional, last phase)
 
-- `tswift.toml`: `[async] runtime = "tokio"`, with the `[rust] deps` Cargo package listing `tokio = { features = ["rt", "time"] }`. Or the CLI flag `--async-runtime tokio` together with `--deps`.
+- `rustyswift.toml`: `[async] runtime = "tokio"`, with the `[rust] deps` Cargo package listing `tokio = { features = ["rt", "time"] }`. Or the CLI flag `--async-runtime tokio` together with `--deps`.
 - The compiler then emits this `main`:
-  - `::tswift_rt::task::install(::tswift_rt::task::Backend { spawn_local, sleep, … })` with closures over `tokio::task::spawn_local` and `tokio::time::sleep`;
+  - `::rustyswift_rt::task::install(::rustyswift_rt::task::Backend { spawn_local, sleep, … })` with closures over `tokio::task::spawn_local` and `tokio::time::sleep`;
   - then `tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(LocalSet::new().run_until(main_future))`.
-- `tswift-rt` keeps no dependency on tokio: `Backend` is a struct of `fn` pointers / boxed closures, and the built-in executor is the default `Backend`.
+- `rustyswift-rt` keeps no dependency on tokio: `Backend` is a struct of `fn` pointers / boxed closures, and the built-in executor is the default `Backend`.
 - **Test:** an interop test with a vendored tokio would need network access to build, so this phase is gated on the deps cache. Its test is `tests/interop/async_tokio`. It is skipped, not failed, when the crate is unavailable, as `tests/interop` already does for missing crates.
 
 ### 3. Actors
@@ -2492,7 +2492,7 @@ never appear.
 
 ### 8. Test plan
 
-**Runtime unit tests** (the `tests` module of `tswift-rt/src/task/mod.rs`):
+**Runtime unit tests** (the `tests` module of `rustyswift-rt/src/task/mod.rs`):
 - FIFO order of spawned tasks;
 - wake deduplication;
 - timer ordering, including equal deadlines;
@@ -2632,21 +2632,21 @@ or modules lower.
 
 ## Modules, access control, libraries and packages (issue #10)
 
-`tswiftc/src/module.rs`; user documentation in `docs/book/reference/modules.md`.
+`rustyswiftc/src/module.rs`; user documentation in `docs/book/reference/modules.md`.
 
-- **Several files, one crate.** `tswiftc a.tswift b.tswift` (or a directory) loads every file into
-  rustc's `SourceMap`. The tswift AST holds byte offsets, so each file is parsed at its offset
+- **Several files, one crate.** `rustyswiftc a.swift b.swift` (or a directory) loads every file into
+  rustc's `SourceMap`. The RustySwift AST holds byte offsets, so each file is parsed at its offset
   from the first file's start (the parser gets the text with that many newlines in front, since it
   reads token text back by span); one `Rb` then maps every span of every file. The items of all
   files are concatenated into one `File`, so the index, the lowering and every cross-item analysis
   (extensions, conformances, hoisted top-level `let`s, printable types) see the whole module with
   no change. rustc itself is given the first file as its input and an empty stub as the crate root.
-- **Top-level code** only in `main.tswift`, or in the only file; never in a library
+- **Top-level code** only in `main.swift`, or in the only file; never in a library
   (`expressions are not allowed at the top level`). Top-level `let`s of other files come first in
   the synthesized `main`.
 - **One Rust module per file** (only when there are several files): after lowering (and after the
   `import` uses are added), each top-level item goes into the `mod __file<N>_<stem>` of the file
-  its span points into (the synthesized `main` into `main.tswift`'s). Visibility: `public` → `pub`,
+  its span points into (the synthesized `main` into `main.swift`'s). Visibility: `public` → `pub`,
   `private`/`fileprivate` → inherited (private to the file module), everything else → `pub(crate)`
   (Swift's `internal`): items, struct fields and inherent-impl items, found by comparing spans
   with the spans of the source declarations that are private. Trait-impl items never carry a
@@ -2660,7 +2660,7 @@ or modules lower.
 - **Members of a public type are internal** unless marked `public` (struct fields included), as in
   Swift; the memberwise initializer is a struct literal, so clients of a library need a
   `public init`.
-- **Libraries.** With `--crate-type lib`, `tswiftc` writes `lib<name>.tswiftmodule` next to the
+- **Libraries.** With `--crate-type lib`, `rustyswiftc` writes `lib<name>.rustyswiftmodule` next to the
   `.rlib` (after analysis succeeds): the `public` top-level declarations and the extensions of
   public types, sliced from the source. `import Name` of an `--extern` crate looks for that file
   next to the crate (or in the `-L` directories), loads it into the `SourceMap` and parses it at
@@ -2669,20 +2669,20 @@ or modules lower.
   inherent `impl`. The index gives calls their mangled names, `throws` and field knowledge; the
   items themselves come from the crate through the `use ::Name::*` that `import` already emits.
   rustc's metadata keeps the library's spans, so notes can point into the library's source.
-- **Packages** (`crates/tswift/src/package.rs`): `tswift.toml` with `[package] name/type`,
-  `[dependencies] X = { path = "…" }` (tswift library packages) and `[rust] deps = "…"` (a Cargo
+- **Packages** (`crates/rustyswift/src/package.rs`): `rustyswift.toml` with `[package] name/type`,
+  `[dependencies] X = { path = "…" }` (RustySwift library packages) and `[rust] deps = "…"` (a Cargo
   package, as `--deps`). The module is `src/`; tests are `tests/`. Dependencies build first, into
   the root package's `.build/<profile>/` as `lib<X>.rlib` + interface; each step gets
   `--extern` for its direct dependencies and `-L dependency=.build/<profile>` (plus the `-L` of
   the dependencies' Cargo crates). A step is skipped when its output is newer than its sources,
-  its manifest, its dependencies' outputs and `tswiftc`. The CLI has no dependencies, so it reads
+  its manifest, its dependencies' outputs and `rustyswiftc`. The CLI has no dependencies, so it reads
   a small TOML subset by hand.
 
 **File-private names shared by several files (#240).** When a top-level declaration is `private`
 or `fileprivate` and another file of the module declares the same top-level name, the declaration
 is renamed `name__fileN` (the file's index) before the files are combined
-(`crates/tswiftc/src/file_private.rs`): constants, global variables, functions, structs, classes,
-enums, protocols and type aliases, with every use in that file. Swift allows such pairs; tswift
+(`crates/rustyswiftc/src/file_private.rs`): constants, global variables, functions, structs, classes,
+enums, protocols and type aliases, with every use in that file. Swift allows such pairs; RustySwift
 used to report an "invalid redeclaration", or merge two types' members.
 - *Why before indexing.* Each file is its own Rust module, but the index and the lowering see one
   combined file keyed by name (type tables, hoisted constants `__g_name`, the fields of
@@ -2699,12 +2699,12 @@ used to report an "invalid redeclaration", or merge two types' members.
   name (`describe.rs`), trap labels (`prop_label`, `global_cell_decl`), the qualified class name,
   and rustc's diagnostics (`diagnostics::text::demangle`).
 - *Deviation.* An internal declaration and a `private` one with the same name in different files
-  resolve per file. Swift may report an ambiguous use in the private one's file; tswift picks the
+  resolve per file. Swift may report an ambiguous use in the private one's file; RustySwift picks the
   file's own declaration.
 
 **Module-qualified names (#265).** `Swift.min(a, b)`, `Swift.Int` and `Lib.f()` are accepted. After
 the files are combined, `file_private::strip_module_qualifiers` drops the qualifier: `M.name` becomes
-the name and a type path `M.T` becomes `T`. `M` is `Swift` or an imported tswift library (a Rust
+the name and a type path `M.T` becomes `T`. `M` is `Swift` or an imported RustySwift library (a Rust
 crate path such as `serde_json.Error` is kept), unless the program declares something of that name
 or an imported library declares a type with it; a library type named like its module
 (`Graph.Graph`) keeps its meaning. The rewritten names' span starts go into `Lcx::qualified`, and
@@ -2714,7 +2714,7 @@ name: two imported libraries with the same public name are not told apart by the
 A nested type's qualifier (`Lib.Outer.Inner`) is dropped only when the rest resolves to a nested
 type (#295).
 
-**Overloading by parameter type (#266, #301).** `crates/tswiftc/src/overloads.rs` runs on the
+**Overloading by parameter type (#266, #301).** `crates/rustyswiftc/src/overloads.rs` runs on the
 combined file before indexing. Functions of one scope with one base name are an overload set when
 their labels are equal, or when one call's labels can name both (a defaulted parameter left out,
 a variadic one taking any number of arguments: `f(_:)` and `f(_:precise:)`). Each overload is
@@ -2759,7 +2759,7 @@ no fit otherwise leaves the call to the ordinary label lookup.
   and rebuilds the winner as `T.init_ts…(…)` / `self.init_ts…(…)`. The lowering (`construct_with`)
   constructs with that initializer: `Lcx::init_pick` narrows `resolve_args`'s candidates, and
   `type_of` reads failability and type arguments from it. Struct, class (designated and
-  `convenience`, with `self.init` delegation; tswift has no `super.init`) and enum inits are
+  `convenience`, with `self.init` delegation; RustySwift has no `super.init`) and enum inits are
   covered, as are public ones, whose names a library's client computes from its interface. Not
   overloaded: inits with the labels of a protocol `init` requirement the type conforms to (the
   witness is found by its labels).
@@ -2782,10 +2782,10 @@ no fit otherwise leaves the call to the ordinary label lookup.
   lookup. A bare instance member named in a `static func` is "instance member 'x' cannot be
   used on type 'T'".
 
-**Command help (#236).** `tswift run|build|test|setup` accept `-h`/`--help` (that command's usage,
-exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for before `--` and, for
+**Command help (#236).** `rustyswift run|build|test|setup` accept `-h`/`--help` (that command's usage,
+exit 0) and `-V`/`--version` (as `rustyswift --version`). The flag is looked for before `--` and, for
 `run`, before the program, since later arguments belong to the program; in package mode
-`tswift run -- --help` passes `--help` to the program. The texts are in `crates/tswift/src/help.rs`.
+`rustyswift run -- --help` passes `--help` to the program. The texts are in `crates/rustyswift/src/help.rs`.
 
 ## Rust attributes, crate paths in expressions, borrows for Rust functions (issue #87)
 
@@ -2796,7 +2796,7 @@ exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for bef
   other attribute through as a Rust attribute: `label: value` becomes `label = value`, `a.b` becomes
   `a::b`. Passing unknown attributes through (instead of an allowlist) is what makes helper
   attributes and attribute macros of any crate work; a typo is rustc's "cannot find attribute"
-  error, which points at the tswift source. Attributes attach to functions, methods, inits,
+  error, which points at the RustySwift source. Attributes attach to functions, methods, inits,
   structs, enums, enum cases and struct stored properties. Classes, class properties, extensions,
   protocols, type aliases and top-level variables lower to several Rust items (or none), so a Rust
   attribute on them is a lowering error rather than a guess about which item gets it.
@@ -2819,7 +2819,7 @@ exit 0) and `-V`/`--version` (as `tswift --version`). The flag is looked for bef
 ## Limits on nesting and chain length (issues #81–#86)
 
 The front end is recursive descent, and so is the lowering, and rustc's own passes recurse over
-the tree they are given. tswiftc therefore bounds the depth of every tree it builds, and reports
+the tree they are given. rustyswiftc therefore bounds the depth of every tree it builds, and reports
 a normal error past the bound instead of overflowing a stack (which aborts with no diagnostic):
 
 | what | limit | error |
@@ -2833,14 +2833,14 @@ a normal error past the bound instead of overflowing a stack (which aborts with 
 `else if` chains and operator chains are parsed with loops, so the limits apply to the tree, not to
 the parser's stack. The lowering guard only matters when long chains are nested inside each other
 (each one under `MAX_CHAIN`). rustc runs the compiler on a thread with an 8 MiB stack by default,
-which the lowering of a ~2 400-link chain already exceeded in a debug build. tswiftc sets that
+which the lowering of a ~2 400-link chain already exceeded in a debug build. rustyswiftc sets that
 stack to 256 MiB (`rustc_interface::util::STACK_SIZE`; `RUST_MIN_STACK` still overrides it). That
 covers the limits above with room to spare; only the pages that are used are committed.
 
 Function types get their own small limit because of an upstream problem (#86). Outside parameter
 position `(A) -> B` lowers to `Box<dyn Fn(A) -> B>`, and rustc's compile time grows exponentially
 with nested `dyn Fn` types: 1.4 s at 20 levels, out of memory at 30. Plain Rust behaves the same,
-so the fix belongs in rustc. tswiftc rejects more than 16 levels.
+so the fix belongs in rustc. rustyswiftc rejects more than 16 levels.
 
 Two quadratic costs in rustc remain below these limits. Type-checking a 4096-link subscript chain
 (`x[0][0]…`, nested generic `ts_get` calls) takes about 20 s. The unused-assignment lint takes
@@ -2851,16 +2851,16 @@ error.
 
 ## Performance (#307)
 
-`tests/bench/` holds ten benchmarks, each written in tswift and as idiomatic Rust:
+`tests/bench/` holds ten benchmarks, each written in RustySwift and as idiomatic Rust:
 
 - n-body, binary-trees, fannkuch and spectral-norm;
 - a word-frequency count, a dictionary/set graph workload and sorting with closures;
 - a recursive-descent parser, string interpolation and an actor/task-group workload.
 
 `tests/bench/run.sh [filter] [runs]` builds both with optimizations, checks that their outputs
-match, and prints the best-of-N times and the tswift/Rust ratio. It is not part of the gate,
+match, and prints the best-of-N times and the rustyswift/Rust ratio. It is not part of the gate,
 because it is slow and noisy. For changes of a few percent, callgrind instruction counts are the
-measure. Build with `tswift build --release -o out file.tswift -- -g` for symbols.
+measure. Build with `rustyswift build --release -o out file.swift -- -g` for symbols.
 
 Fixes keep semantics; a change that trades a check or a copy for speed needs a design decision
 first. The fixes so far, each described in its topic's section:

@@ -20,11 +20,11 @@ is in progress: docs/design/proposals/class-inheritance.md)". It now ends with "
 "Inheritance" in docs/book/reference/classes.md)", where the user's list of these shapes is.
 
 **Robustness sweep.**
-- `tswift-fuzz ice` ran for 900 s (seed 7) on a corpus of every inheritance program: the
+- `rustyswift-fuzz ice` ran for 900 s (seed 7) on a corpus of every inheritance program: the
   `tests/run/inheritance_*` and `tests/fail/inherit_*` programs, the step 7 probes and the
-  library packages' sources. It made 18,160 tswiftc runs, of which 13,689 parsed and 2,217
+  library packages' sources. It made 18,160 rustyswiftc runs, of which 13,689 parsed and 2,217
   compiled. It found no internal compiler error, panic or hang.
-- `tswift-fuzz gen` wrote 800 more programs from the same corpus. Their diagnostics were
+- `rustyswift-fuzz gen` wrote 800 more programs from the same corpus. Their diagnostics were
   searched for the lowering's internal names (`__Class`, `__Fields`, `__part_`, `__self_`,
   `__f_C`). None leaked.
 - Hand-written programs covered generic hierarchies, `open` classes subclassed in another module

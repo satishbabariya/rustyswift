@@ -1,0 +1,9 @@
+# A program that uses a rustyswift library and crates from crates.io.
+[package]
+name = "Report"
+
+[dependencies]
+Geometry = { path = "../Geometry" }
+
+[rust]
+deps = "../../../interop/deps"   # a Cargo package: serde and serde_json

@@ -1,23 +1,23 @@
-# tswift: adversarial review (2026-12-16, toolchain nightly-2026-12-16 / rustc 1.102.0-nightly)
+# rustyswift: adversarial review (2026-12-16, toolchain nightly-2026-12-16 / rustc 1.102.0-nightly)
 
 Short version: **the plumbing works, but the premise is in trouble.** Building `rustc_ast` in memory
-is sound. Spans, diagnostics and DWARF all land in the `.tswift` file, and the compile overhead
+is sound. Spans, diagnostics and DWARF all land in the `.swift` file, and the compile overhead
 is negligible. The trouble is the deal offered to users. "Swift syntax" promises the Swift
 semantics people rely on most: value semantics with CoW, Unicode-correct strings, trapping
 conversions, overloading and implicit Optional promotion. A frontend with no types can't
 provide any of these. So the heuristics either miscompile silently or hand back Rust errors
 about code the user never wrote.
 
-Every claim below marked *(verified)* was compiled and run with `target/debug/tswiftc`. rustc paths
+Every claim below marked *(verified)* was compiled and run with `target/debug/rustyswiftc`. rustc paths
 are relative to `$(rustc +nightly-2026-12-16 --print sysroot)/lib/rustlib/rustc-src/rust/compiler`.
 
 ## 0. State of the tree
 
-- Out of the box, `tests/run.sh` passes **0/14**. `runtime_dir()` (`tswiftc/src/main.rs`) looks for
-  `libtswift_rt.rlib` next to the executable. This cargo puts it at
-  `target/debug/build/tswift-rt/<hash>/out/libtswift_rt-<hash>.rlib`, and that file is a *metadata stub*.
+- Out of the box, `tests/run.sh` passes **0/14**. `runtime_dir()` (`rustyswiftc/src/main.rs`) looks for
+  `librustyswift_rt.rlib` next to the executable. This cargo puts it at
+  `target/debug/build/rustyswift-rt/<hash>/out/librustyswift_rt-<hash>.rlib`, and that file is a *metadata stub*.
   Copying it gives "only metadata stub found for `rlib` dependency". With a hand-built runtime
-  (`rustc --crate-type rlib crates/tswift-rt/src/lib.rs`), the suite reached 9/14 during the review
+  (`rustc --crate-type rlib crates/rustyswift-rt/src/lib.rs`), the suite reached 9/14 during the review
   while the code was still changing underneath. Fix runtime discovery first. Nobody can test anything until then.
 - The `.out` files are hand-written. One of them asserted `Some(7)` for `try?` during the review,
   which is not what Swift prints. **Generate golden outputs with a real `swiftc`.**
@@ -37,34 +37,34 @@ and pay with lag. Kani bumps on a regular cadence with dedicated effort. rust-gp
 months-old nightlies. Expect a few hours to a few days per quarterly bump. You will never be on a
 toolchain your users already have.
 
-**Distribution.** Users need the exact nightly + `rustc-dev`. The `tswiftc` binary links
+**Distribution.** Users need the exact nightly + `rustc-dev`. The `rustyswiftc` binary links
 `librustc_driver-*.so` (159 MB, verified via `ldd`) through an rpath to the toolchain. The only proven
-model is Kani's: `cargo install tswift && tswift setup` downloads the pinned toolchain plus a runtime
+model is Kani's: `cargo install rustyswift && rustyswift setup` downloads the pinned toolchain plus a runtime
 rlib built by that same toolchain. **There is no stable path for this architecture.** `rustc_public`
 is analysis-only: its driver hooks `after_analysis` (`rustc_public/src/rustc_internal/mod.rs:169,231`),
 and it has no AST or HIR injection. Nobody will stabilize `rustc_ast` for a "custom frontend" hook.
-The only stable route is a **proc-macro frontend** (`tswift::module!("x.tswift")` or an inline `tswift!{…}`).
+The only stable route is a **proc-macro frontend** (`rustyswift::module!("x.swift")` or an inline `rustyswift!{…}`).
 Swift mostly lexes as Rust tokens, and `proc_macro::Span::{line,column,file}` give back the layout
 information the parser needs for newline and operator-whitespace rules. Diagnostics get worse, but you
 get stable Rust, Cargo for free, and rust-analyzer expansion. Prototype it.
 
 **Compile time.** Not an issue: a small probe program compiles in about 0.08 s (debug) and 0.15 s (`-O`), so
-it's all rustc. The costs that matter are structural. There is one `.tswift` file per crate, so no modules
+it's all rustc. The costs that matter are structural. There is one `.swift` file per crate, so no modules
 and no multi-file targets. The `-Zunpretty`/`--pretty` path also returns *before* the callback
 (`rustc_driver_impl/src/lib.rs:282-293`), so it pretty-prints the empty stub.
 
-**Debugging.** It works. The DWARF line table names `p1.tswift` with correct lines (verified with
-`objdump --dwarf=decodedline`). Some ranges map to `<tswift-stub>`, the stub crate root (14 entries in
+**Debugging.** It works. The DWARF line table names `p1.swift` with correct lines (verified with
+`objdump --dwarf=decodedline`). Some ranges map to `<rustyswift-stub>`, the stub crate root (14 entries in
 a 7-line program), and others map to line 0. Variables and types show up in the debugger as
 Rust (`__p1`, `Vec<i64>`, `Option<i64>`).
 
-**IDE.** rust-analyzer can't read `.tswift`. The cheap win is an LSP that runs `tswiftc --error-format=json`:
-you get real type and borrow errors on `.tswift` spans for free, which is a genuine advantage over a
+**IDE.** rust-analyzer can't read `.swift`. The cheap win is an LSP that runs `rustyswiftc --error-format=json`:
+you get real type and borrow errors on `.swift` spans for free, which is a genuine advantage over a
 transpiler. Hover and completion need types, and the only realistic source is a shadow `.rs` file plus
 a span map. That is exactly the transpiler you rejected. The proc-macro route above would get these from r-a.
 
 **Cargo and crates.** `--extern` passes through, so crates "work". But three things get in the way:
-(a) Rust APIs take `&T`, while tswift's `&x` means `inout` (`&mut`), so you write `borrow x`;
+(a) Rust APIs take `&T`, while RustySwift's `&x` means `inout` (`&mut`), so you write `borrow x`;
 (b) `usize` vs `Int` (`Subscript` deliberately has no `usize` impl); (c) **proc-macro derives ICE**.
 Items carry `tokens: None`, and `DeriveProcMacro::expand` calls `item.to_tokens()`
 (`rustc_expand/src/proc_macro.rs:109`, then `base.rs:119-121`), which panics with `missing tokens for node`
@@ -79,19 +79,19 @@ collapses to the item span. Use that same function to fill `tokens` for derives.
 
 1. **Numeric conversions lower to `as`** (`construct`, `is_primitive_numeric` arm). Swift traps on all of these:
    ```swift
-   let x = 300;  print(UInt8(x))      // tswift: 44
-   let n = -1;   print(UInt(n))       // tswift: 18446744073709551615
-   print(Int(1e20)); print(Int(0.0/0.0)) // tswift: 9223372036854775807, 0
+   let x = 300;  print(UInt8(x))      // rustyswift: 44
+   let n = -1;   print(UInt(n))       // rustyswift: 18446744073709551615
+   print(Int(1e20)); print(Int(0.0/0.0)) // rustyswift: 9223372036854775807, 0
    ```
 2. **Unconstrained integer literals fall back to `i32`.** Only a bare literal in an unannotated `let` gets `i64`.
    The fallback is hard-coded (`rustc_hir_typeck/src/fallback.rs:97`), and it is not a query you can override.
    ```swift
-   print(1 << 31)                     // tswift: -2147483648   Swift: 2147483648
+   print(1 << 31)                     // rustyswift: -2147483648   Swift: 2147483648
    let nums = [4, 8, 15]              // Vec<i32>
-   print(nums.reduce(0) { $0 + $1 } * 1_000_000_000) // tswift: panics "multiply with overflow"
+   print(nums.reduce(0) { $0 + $1 } * 1_000_000_000) // rustyswift: panics "multiply with overflow"
    ```
    Fix: give every integer literal an `i64` suffix unless an explicit type is in reach. Then add an
-   `after_analysis` pass that rejects any `i32` whose span is a tswift literal.
+   `after_analysis` pass that rejects any `i32` whose span is a RustySwift literal.
 3. **`String` is Unicode scalars, not graphemes**, and `==` compares bytes:
    ```swift
    print("🇨🇭".count)                  // 2 (Swift: 1)
@@ -99,7 +99,7 @@ collapses to the item span. Use that same function to fill `tokens` for derives.
    ```
 4. **Runtime arithmetic doesn't inherit `-C overflow-checks=on`.** Whether MIR gets overflow checks
    depends on the *defining* crate (`rustc_mir_build/src/builder/mod.rs:899-901`). If you ship
-   `tswift-rt` as a release build, `stride`, `abs(Int.min)` and friends wrap silently. Build the
+   `rustyswift-rt` as a release build, `stride`, `abs(Int.min)` and friends wrap silently. Build the
    runtime with `overflow-checks = true`.
 5. **Hidden O(n) copies.** `grid[0].count` lowers to `SubscriptGet::ts_get(&grid, 0).ts_count()`, which
    clones the whole row (verified in `--emit-ast-debug`). Swift's CoW makes this free. It isn't wrong output,
@@ -136,19 +136,19 @@ no expected type.
 
 Our own diagnostics look native. The problem is rustc's. They name `std::vec::Vec<i64>` (fully qualified,
 because there is no prelude import), `Box<dyn Fn() -> i64 + 'static>`, `ts_describe` and `Describe<'_, T>`.
-They suggest `Some(5)`, `Box::new(..)`, `&xs`, `.clone()` and `let mut`, none of which is tswift syntax.
+They suggest `Some(5)`, `Box::new(..)`, `&xs`, `.clone()` and `let mut`, none of which is RustySwift syntax.
 Their notes point into `core` sources. The worst case is a suggestion that corrupts code:
-`func show<T> T: std::fmt::Debug, T: std::fmt::Display, T: tswift_rt::SwiftDescription(_ x: T)`
+`func show<T> T: std::fmt::Debug, T: std::fmt::Display, T: rustyswift_rt::SwiftDescription(_ x: T)`
 (q7: rustc computed a where-clause insertion point from a Rust generics span).
 
 Fix: install a wrapping emitter from `Config::psess_created` (`rustc_interface/src/interface.rs:340`)
 with `DiagCtxtHandle::set_emitter` (`rustc_errors/src/lib.rs:450`). `DiagInner` exposes `messages`,
 `span`, `children` and `suggestions` publicly (`rustc_errors/src/diagnostic.rs:188-197`), so you can:
-(1) drop children whose spans are outside `.tswift`;
+(1) drop children whose spans are outside `.swift`;
 (2) drop or translate *all* suggestions (`Some(x)`→`.some(x)`, `&x`→`borrow x`, `.clone()`→`copy x`, otherwise drop);
 (3) rewrite type text (`i64`→`Int`, `Vec<T>`→`[T]`, `Option<T>`→`T?`, `HashMap`→`[K: V]`)
 and demangle `init__label`→`init(label:)` and `__self_x`→`self.x`;
-(4) map error codes to tswift explanations.
+(4) map error codes to RustySwift explanations.
 There is no `Translator` in this toolchain to hook, and types arrive as already-rendered strings,
 so (3) is string surgery. Budget for it: it is a permanent cost, not a polish item.
 
@@ -156,7 +156,7 @@ so (3) is string surgery. Budget for it: it is a permanent cost, not a polish it
 
 For Swift developers it is the worst of both worlds. Their mental model is that structs and arrays
 are values that copy cheaply (CoW), classes are shared (ARC), and closures capture freely and escape.
-tswift inverts all three. `let b = a` moves. `for x in xs` consumes. Getters can't return stored
+RustySwift inverts all three. `let b = a` moves. `for x in xs` consumes. Getters can't return stored
 `String`s. Escaping closures need lifetimes. Classes don't exist. Even the vocabulary is inverted:
 in Swift everything is `Copyable` by default, while here `Copyable` means `derive(Copy)`, and that
 fails for any struct with a `String`. The surprises arrive exactly where Swift code is idiomatic,
@@ -180,7 +180,7 @@ claim of Swift compatibility. As a "Swift that runs on crates.io" it will disapp
 - Syntax skins like **ReasonML** over OCaml show that sharing a backend is easy and sharing
   semantics and tooling is where skins die: Reason ended up forking into ReScript.
 
-tswift's only differentiator is **direct crates.io access**. That is real, but the proc-macro
+RustySwift's only differentiator is **direct crates.io access**. That is real, but the proc-macro
 derive ICE and the `&` mismatch currently undercut it.
 
 ## 6. Recommendations

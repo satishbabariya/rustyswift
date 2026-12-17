@@ -27,7 +27,7 @@ fn __ts_object(&self) -> Option<Rc<dyn ClassObject>> {           // in the impls
   same types.
 
 **Still not supported:**
-- casts from an `any P` to a struct or an enum. tswift has no runtime type information for
+- casts from an `any P` to a struct or an enum. RustySwift has no runtime type information for
   values, and the error says so;
 - casts from a library's protocol.
 

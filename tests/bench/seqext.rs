@@ -1,4 +1,4 @@
-// Baseline for seqext.tswift: the same generic members over Rust iterators.
+// Baseline for seqext.swift: the same generic members over Rust iterators.
 use std::collections::HashSet;
 
 fn sum_of_squares(it: impl Iterator<Item = i64>) -> i64 {
@@ -34,7 +34,7 @@ fn main() {
         xs.push(seed % 1000);
     }
     let set: HashSet<i64> = xs.iter().cloned().collect();
-    let text = "tswift sequence ".repeat(500);
+    let text = "rustyswift sequence ".repeat(500);
 
     let mut checksum: i64 = 0;
     for round in 0..60 {

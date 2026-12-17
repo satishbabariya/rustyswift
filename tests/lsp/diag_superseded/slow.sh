@@ -4,4 +4,4 @@ if [ ! -e first-done ]; then
   : > first-done
   exec sleep 20
 fi
-exec "$REAL_TSWIFTC" "$@"
+exec "$REAL_RUSTYSWIFTC" "$@"

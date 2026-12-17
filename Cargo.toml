@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tswift-syntax", "crates/tswiftc", "crates/tswift-rt", "crates/tswift", "crates/tswift-fuzz"]
+members = ["crates/rustyswift-syntax", "crates/rustyswiftc", "crates/rustyswift-rt", "crates/rustyswift", "crates/rustyswift-fuzz"]
 exclude = ["fuzz"]
 
 [workspace.package]

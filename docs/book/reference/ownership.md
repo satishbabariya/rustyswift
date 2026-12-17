@@ -1,6 +1,6 @@
 # Values and ownership
 
-This chapter is the heart of tswift. It is where tswift is Rust and not Swift.
+This chapter is the heart of rustyswift. It is where RustySwift is Rust and not Swift.
 
 **Every value has exactly one owner.** Assigning a value, passing it to a function, or returning it
 **moves** it to a new owner, unless its type is `Copyable`. Using a value after it has moved is a
@@ -187,7 +187,7 @@ hi, hello
 ```
 
 **The default is owned.** This is the opposite of Swift, where a parameter is borrowed by default
-and the compiler copies when it must. In tswift, a function that only reads a non-`Copyable`
+and the compiler copies when it must. In RustySwift, a function that only reads a non-`Copyable`
 argument should say `borrowing`, or every caller has to give up its value (or `copy` it).
 
 A `borrowing` parameter cannot be changed, and it cannot be moved out of:
@@ -339,7 +339,7 @@ captured a variable by move, the variable is gone from the enclosing scope. See
 
 ## How this differs from Swift
 
-| Swift | tswift |
+| Swift | RustySwift |
 |---|---|
 | `let b = a` copies `a` (copy-on-write for arrays, strings, dictionaries) | moves `a`; `copy a` copies |
 | parameters are borrowed; the compiler copies when needed | parameters are owned; write `borrowing` to borrow |
@@ -348,6 +348,6 @@ captured a variable by move, the variable is gone from the enclosing scope. See
 | `consume`, `borrowing`, `consuming` are for `~Copyable` types | they apply to every type |
 | implicit copies of structs, strings, arrays | only `Copyable` types are copied implicitly |
 
-Swift 5.9's noncopyable types (`~Copyable`) are the closest Swift equivalent: in tswift, every type
+Swift 5.9's noncopyable types (`~Copyable`) are the closest Swift equivalent: in RustySwift, every type
 that does not declare `Copyable` behaves like a Swift `~Copyable` type, except that it can still be
 copied explicitly with `copy`.

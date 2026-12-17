@@ -1,0 +1,311 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "rustyswift",
+  "scopeName": "source.rustyswift",
+  "fileTypes": [
+    "rustyswift"
+  ],
+  "patterns": [
+    {
+      "include": "#code"
+    }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#characters"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#attributes"
+        },
+        {
+          "include": "#escaped-identifier"
+        },
+        {
+          "include": "#function-declaration"
+        },
+        {
+          "include": "#type-declaration"
+        },
+        {
+          "include": "#reserved-control"
+        },
+        {
+          "include": "#reserved-declaration"
+        },
+        {
+          "include": "#reserved-modifier"
+        },
+        {
+          "include": "#reserved-operator"
+        },
+        {
+          "include": "#reserved-constant"
+        },
+        {
+          "include": "#reserved-self"
+        },
+        {
+          "include": "#contextual-modifier"
+        },
+        {
+          "include": "#contextual-effect"
+        },
+        {
+          "include": "#contextual-declaration"
+        },
+        {
+          "include": "#contextual-accessor"
+        },
+        {
+          "include": "#contextual-ownership"
+        },
+        {
+          "include": "#type-names"
+        },
+        {
+          "include": "#function-calls"
+        },
+        {
+          "include": "#parens"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.rustyswift",
+          "match": "//.*$"
+        },
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.rustyswift",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.raw.rustyswift",
+          "begin": "(#+)\"\"\"",
+          "end": "\"\"\"\\1"
+        },
+        {
+          "name": "string.quoted.double.raw.rustyswift",
+          "begin": "(#+)\"",
+          "end": "\"\\1"
+        },
+        {
+          "name": "string.quoted.triple.rustyswift",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.rustyswift",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            },
+            {
+              "include": "#interpolation"
+            }
+          ]
+        }
+      ]
+    },
+    "string-escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.unicode.rustyswift",
+          "match": "\\\\u\\{[0-9A-Fa-f]{1,8}\\}"
+        },
+        {
+          "name": "constant.character.escape.rustyswift",
+          "match": "\\\\[0\\\\tnr\\\"']"
+        }
+      ]
+    },
+    "interpolation": {
+      "name": "meta.embedded.line.rustyswift",
+      "contentName": "source.rustyswift",
+      "begin": "\\\\\\(",
+      "end": "\\)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.begin.rustyswift"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.embedded.end.rustyswift"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#code"
+        }
+      ]
+    },
+    "parens": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        {
+          "include": "#code"
+        }
+      ]
+    },
+    "characters": {
+      "name": "string.quoted.single.rustyswift",
+      "match": "'(?:\\\\u\\{[0-9A-Fa-f]{1,8}\\}|\\\\.|[^'\\\\\\n])+'"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.rustyswift",
+          "match": "\\b0x[0-9A-Fa-f_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.rustyswift",
+          "match": "\\b0b[01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.octal.rustyswift",
+          "match": "\\b0o[0-7_]+\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.rustyswift",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?\\b"
+        }
+      ]
+    },
+    "attributes": {
+      "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "0": {
+          "name": "storage.type.attribute.rustyswift"
+        }
+      }
+    },
+    "escaped-identifier": {
+      "name": "variable.other.escaped.rustyswift",
+      "match": "`[^`\\n]+`"
+    },
+    "function-declaration": {
+      "match": "\\b(func)\\s+([A-Za-z_][A-Za-z0-9_]*|[-+*/%<>=!&|^~?.]+)",
+      "captures": {
+        "1": {
+          "name": "storage.type.function.rustyswift"
+        },
+        "2": {
+          "name": "entity.name.function.rustyswift"
+        }
+      }
+    },
+    "type-declaration": {
+      "match": "\\b(struct|class|enum|protocol|extension|typealias|actor|associatedtype)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.rustyswift"
+        },
+        "2": {
+          "name": "entity.name.type.rustyswift"
+        }
+      }
+    },
+    "reserved-control": {
+      "comment": "The reserved-* entries together list exactly the lexer's keywords (define_keywords! in crates/rustyswift-syntax/src/token.rs); editors/vscode/test.sh checks this.",
+      "name": "keyword.control.rustyswift",
+      "match": "\\b(?:break|case|catch|continue|default|defer|do|else|fallthrough|for|guard|if|in|repeat|return|switch|throw|try|where|while)\\b"
+    },
+    "reserved-declaration": {
+      "name": "storage.type.rustyswift",
+      "match": "\\b(?:class|deinit|enum|extension|func|import|init|let|operator|protocol|struct|subscript|typealias|var)\\b"
+    },
+    "reserved-modifier": {
+      "name": "storage.modifier.rustyswift",
+      "match": "\\b(?:fileprivate|internal|private|public|static|inout|rethrows|throws)\\b"
+    },
+    "reserved-operator": {
+      "name": "keyword.operator.type.rustyswift",
+      "match": "\\b(?:as|is)\\b[?!]?"
+    },
+    "reserved-constant": {
+      "name": "constant.language.rustyswift",
+      "match": "\\b(?:true|false|nil)\\b"
+    },
+    "reserved-self": {
+      "name": "variable.language.rustyswift",
+      "match": "\\b(?:self|Self|super)\\b"
+    },
+    "contextual-modifier": {
+      "comment": "Contextual keywords are identifiers to the lexer and are matched by text in the parser, so they are highlighted only where they act as keywords. editors/vscode/test.sh checks the contextual-* lists against the parser.",
+      "name": "storage.modifier.rustyswift",
+      "match": "\\b(?:mutating|nonmutating|consuming|borrowing|indirect|prefix|infix|postfix|final|convenience|weak|unowned|override|required|open|nonisolated|lazy|package|dynamic|optional)\\b(?=\\s+(?:@|[a-z]))"
+    },
+    "contextual-effect": {
+      "name": "keyword.other.rustyswift",
+      "match": "\\b(?:async|await|some|any|unsafe)\\b"
+    },
+    "contextual-declaration": {
+      "name": "storage.type.rustyswift",
+      "match": "\\b(?:actor|associatedtype)\\b(?=\\s+[A-Za-z_])"
+    },
+    "contextual-accessor": {
+      "name": "keyword.other.accessor.rustyswift",
+      "match": "\\b(?:get|set|willSet|didSet|_modify|_read)\\b(?=\\s*[{(])"
+    },
+    "contextual-ownership": {
+      "name": "keyword.operator.ownership.rustyswift",
+      "match": "\\b(?:borrow|consume|copy)\\b(?=\\s+[A-Za-z_(])"
+    },
+    "type-names": {
+      "name": "entity.name.type.rustyswift",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    "function-calls": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.rustyswift"
+        }
+      }
+    },
+    "operators": {
+      "name": "keyword.operator.rustyswift",
+      "match": "[-+*/%<>=!&|^~?]+|\\.\\.\\.|\\.\\.<"
+    }
+  }
+}

@@ -1,7 +1,7 @@
-# The tswift book
+# The RustySwift book
 
-tswift is a language with Swift's syntax and Rust's semantics: values move, borrows are checked,
-and there is no garbage collector and no ARC. `tswiftc` is a frontend inside rustc, so a tswift
+RustySwift is a language with Swift's syntax and Rust's semantics: values move, borrows are checked,
+and there is no garbage collector and no ARC. `rustyswiftc` is a frontend inside rustc, so a RustySwift
 program is type-checked, borrow-checked and compiled by rustc.
 
 This book is the user documentation. It is plain Markdown; [SUMMARY.md](SUMMARY.md) is laid out so
@@ -17,7 +17,7 @@ plan in [docs/ROADMAP.md](../ROADMAP.md).
 
 ## Status
 
-tswift is a research prototype. The book describes the language as it is implemented today.
+RustySwift is a research prototype. The book describes the language as it is implemented today.
 Features that are planned but not implemented are marked as such, with a link to their issue.
 
 ## Every example is tested

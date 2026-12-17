@@ -1,6 +1,6 @@
 # Collections
 
-| tswift | Rust | |
+| RustySwift | Rust | |
 |---|---|---|
 | `[T]` / `Array<T>` | `Vec<T>` | ordered, indexed by `Int` |
 | `[K: V]` / `Dictionary<K, V>` | `HashMap<K, V>` | unordered; `K: Hashable` |
