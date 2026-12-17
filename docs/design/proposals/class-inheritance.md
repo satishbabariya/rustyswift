@@ -1,7 +1,8 @@
 # Proposal: class inheritance
 
-**Status:** approved (#346). Steps 1 to 4 are implemented; see
-[step 1](../decisions/346-inheritance-step1.md), [step 2](../decisions/346-inheritance-step2.md), [step 3](../decisions/346-inheritance-step3.md) and [step 4](../decisions/346-inheritance-step4.md),
+**Status:** approved (#346). Steps 1 to 5 are implemented, except `==`/`hash` on a base (step 5),
+which comes with class `Equatable`/`Hashable`; see
+[step 1](../decisions/346-inheritance-step1.md), [step 2](../decisions/346-inheritance-step2.md), [step 3](../decisions/346-inheritance-step3.md), [step 4](../decisions/346-inheritance-step4.md) and [step 5](../decisions/346-inheritance-step5.md),
 which also lists where the implementation differs from the text below. Step 8 replaces section 14
 of [classes.md](../classes.md) ("Inheritance: not in v1").
 

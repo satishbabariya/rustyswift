@@ -1,0 +1,28 @@
+rex is a dog
+   rex fetches woof
+tom is a cat
+bit is a dog, a puppy
+   bit fetches yip
+gen
+rex(4): woof, tom(4): meow, bit(4): yip, gen(4): ...
+p1(4): yip, p2(4): yip
+d1(4): woof, d2(4): yip
+rex fetches
+animal obj yip
+dog obj fetches
+true false
+animal kit meow
+false true
+yip true
+inheritance_casts.Puppy inheritance_casts.Cat inheritance_casts.Dog
+inheritance_casts.Puppy inheritance_casts.Puppy
+end of main
+true true 1
+deinit LogFile 1
+deinit File 1
+deinit Resource 1
+false
+deinit File 2
+deinit Resource 2
+scope end
+done

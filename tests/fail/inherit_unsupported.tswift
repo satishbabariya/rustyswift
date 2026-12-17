@@ -1,6 +1,4 @@
-// error: protocol conformances of a class in a hierarchy are not supported in tswift yet
 // error: a generic or static subscript of a class in a hierarchy is not supported in tswift yet
-// error: a cast to 'Animal', a class with subclasses, is not supported in tswift yet
 // error: a member of a class in a hierarchy cannot be generic
 // not-error: __Class
 protocol Named {

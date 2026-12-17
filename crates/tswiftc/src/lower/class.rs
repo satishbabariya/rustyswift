@@ -75,6 +75,18 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// The class a value of a generic parameter `T: Animal` refers to (`Animal`, a class with
+    /// subclasses): its stored properties are reached through the dispatch trait.
+    pub fn generic_class_of(&self, e: &Expr) -> Option<String> {
+        let t = self.type_of(e)?;
+        let TypeKind::Path(segs) = &self.norm_ty(&t).kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        if !self.is_generic_name(&seg.name.name) {
+            return None;
+        }
+        self.generic_protocols(&seg.name.name).into_iter().find(|c| self.is_dispatch_class(c))
+    }
+
     pub fn class_of_expr(&self, e: &Expr) -> Option<String> {
         self.type_of(e).and_then(|t| self.class_of_type(&t))
     }
@@ -161,7 +173,7 @@ impl<'a> Lcx<'a> {
         if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some()) {
             return None; // phase 1: the `__self_<p>` locals
         }
-        let c = self.class_of_expr(base)?;
+        let c = self.class_of_expr(base).or_else(|| self.generic_class_of(base))?;
         match self.ix.classes.get(&c)?.prop(name) {
             Some(p) => Some((c, p.clone())),
             // a stored property inherited from a superclass: (declaring class, property)
@@ -800,20 +812,15 @@ impl<'a> Lcx<'a> {
     /// class reference `x`. `None` for any other cast.
     pub fn class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
         let target = self.class_of_type(ty)?;
-        if self.is_dispatch_class(&target) {
-            self.err(
-                ty.span,
-                format!("a cast to '{target}', a class with subclasses, is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)"),
-            );
-            return Some(self.rb.err_expr(sp));
-        }
         let it = self.type_of(inner);
         if it.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_))) {
             return None;
         }
+        if self.is_dispatch_class(&target) {
+            return Some(self.dispatch_cast(inner, kind, &target, ty, sp));
+        }
         let storage = self.class_target_ty(ty, "cast", ty.span);
-        let v = self.place(inner, false);
-        let r_ = self.rb.addr_of(false, v, sp);
+        let r_ = self.cast_source(inner, sp);
         let mut path = self.rb.global_path(&["tswift_rt", "ts_downcast"], sp);
         path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
             span: sp,

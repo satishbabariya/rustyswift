@@ -403,6 +403,12 @@ impl<'a> Lcx<'a> {
                     // `T: AnyObject`: a class reference
                     let path = self.rb.global_path(&["tswift_rt", "AnyObject"], sp);
                     out.push(self.rb.trait_bound(path, false));
+                } else if self.is_dispatch_class(name) && segs[0].generic_args.is_empty() && !self.is_generic_name(name) {
+                    // `T: Animal`, a class with subclasses: its dispatch trait, which a reference
+                    // to an `Animal` or a subclass implements (`hier.rs`, `hier_rc_blanket`)
+                    out.push(self.rb.trait_bound(self.rb.path(&[&format!("{name}__Class")], sp), false));
+                } else if self.is_class(name) && !self.is_generic_name(name) && !self.ix.protocols.contains_key(name) {
+                    self.err(p.span, format!("a generic constraint to '{name}', a class without subclasses, is not supported in tswift; use the type '{name}' itself"));
                 } else if name == "AnyObject" || name == "Any" || name == "Codable" {
                     self.err(p.span, format!("`{name}` has no tswift equivalent"));
                 } else if !segs[0].generic_args.is_empty()

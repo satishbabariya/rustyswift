@@ -1,0 +1,13 @@
+Base(b) hi b 1.0 base
+Mid(m) hey m (hi m) 2.0 base
+Mid(l) hey l (hi l) 2.0 leaf
+Base(o) hi o 1.0 base
+n1 hey n1 (hi n1)
+n2 hey n2 (hi n2)
+1.0 base
+2.0 leaf
+["hi b", "hey m (hi m)", "hey l (hi l)", "hi o"] ["hey x (hi x)"]
+6.0
+walking w
+Mid(m)
+walking o

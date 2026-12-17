@@ -35,7 +35,8 @@ cargo build -q -p tswiftc || exit 1
 NEW=$ROOT/target/debug/tswiftc
 
 # 2. lower everything with both
-inheritance='class inheritance|cannot be subclassed|`super` is not supported|`override`|`required`|`open`|override|inherits from|superclass|final class'
+# (the last alternative: the lowered Rust of a hierarchy, whose dispatch trait is `C__Class`)
+inheritance='class inheritance|cannot be subclassed|`super` is not supported|`override`|`required`|`open`|override|inherits from|superclass|final class|__Class\b'
 # the diagnostics as a sorted list of messages
 normalize='
 import re, sys

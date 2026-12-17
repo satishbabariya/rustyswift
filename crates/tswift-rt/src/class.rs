@@ -51,6 +51,17 @@ pub trait Class: 'static {
     fn ts_description(&self) -> String {
         Self::NAME.to_string()
     }
+
+    /// `self` as the dispatch trait object of one of its classes, boxed (`Rc<dyn Dog__Class>`
+    /// in a `Box<dyn Any>`), when `target` is that trait object's `TypeId`; see
+    /// [`ts_downcast_dyn`]. Generated for each class of a hierarchy, with one test per class
+    /// with subclasses among its own class and superclasses.
+    fn ts_cast(self: Rc<Self>, _target: std::any::TypeId) -> Option<Box<dyn Any>>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// The dyn-compatible view of a class object: every [`Class`] implements it.
@@ -65,6 +76,8 @@ pub trait ClassObject: Any {
     fn ts_object_description(&self) -> String;
     /// Upcast for downcasting (`as?`, `is`); see [`ts_downcast`].
     fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any>;
+    /// [`Class::ts_cast`] of the dynamic class.
+    fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>>;
 }
 
 impl<T: Class> ClassObject for T {
@@ -76,6 +89,9 @@ impl<T: Class> ClassObject for T {
     }
     fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any> {
         self
+    }
+    fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>> {
+        Class::ts_cast(self, target)
     }
 }
 
@@ -91,6 +107,9 @@ impl<T: ?Sized + ClassObject> ClassObject for Rc<T> {
     }
     fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any> {
         Rc::clone(&*self).ts_as_any()
+    }
+    fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>> {
+        ClassObject::ts_cast(Rc::clone(&*self), target)
     }
 }
 
@@ -654,6 +673,14 @@ impl<T: ?Sized + ClassObject + Send + Sync> AnyObject for Arc<T> {
 /// (`Rc<dyn ClassObject>`, `Rc<dyn P>`): `::tswift_rt::ts_downcast::<C, _>(&x)`.
 pub fn ts_downcast<T: Class, U: ?Sized + ClassObject>(object: &Rc<U>) -> Option<Rc<T>> {
     Rc::clone(object).ts_as_any().downcast::<T>().ok()
+}
+
+/// `x as? Animal` for a class with subclasses: `T` is its dispatch trait object
+/// (`dyn Animal__Class`), and the object is one when its class or a superclass is `Animal`
+/// ([`Class::ts_cast`]).
+pub fn ts_downcast_dyn<T: ?Sized + 'static, U: ?Sized + ClassObject>(object: &Rc<U>) -> Option<Rc<T>> {
+    let b = ClassObject::ts_cast(Rc::clone(object), std::any::TypeId::of::<T>())?;
+    b.downcast::<Rc<T>>().ok().map(|b| *b)
 }
 
 // ───────────────────────────────────────────────────────────── printing
