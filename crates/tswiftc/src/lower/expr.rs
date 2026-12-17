@@ -1472,6 +1472,24 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.task_member(base, name, sp) {
             return v;
         }
+        // `node.description` on a class hierarchy: the class trait's member, by its path, since
+        // the runtime's `SwiftDescription::description` applies to the object too
+        // (not `super.description`: that is the superclass's own body, `hier.rs`)
+        if matches!(name.name.as_str(), "description" | "debugDescription")
+            && !self.super_call
+            && let Some(c) = self.class_of_expr(base)
+            && self.ix.types.contains(&c)
+            && let Some(root) = std::iter::once(c.clone())
+                .chain(self.ix.hierarchy.ancestors(&c))
+                .filter(|k| self.is_dispatch_class(k) && self.ix.type_members.get(k).is_some_and(|m| m.contains_key(&name.name)))
+                .last()
+        {
+            let v = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let d = self.rb.deref(v, sp);
+            let r_ = self.rb.addr_of(false, d, sp);
+            let p = self.rb.path(&[&format!("{root}__Class"), &name.name], sp);
+            return self.rb.call(self.rb.expr_path(p), thin_vec![r_], sp);
+        }
         // `s.utf8.count`: counted in place, without building the view's array
         if name.name == "count"
             && let ExprKind::Member(text, view) = &base.kind
@@ -1896,7 +1914,12 @@ impl<'a> Lcx<'a> {
         let b = self.place(base, true);
         let bm = self.rb.addr_of(true, b, sp);
         let k = self.expr_with(key, kt.as_ref());
-        let dv = self.expr(default);
+        // `counts[k, default: 0] += 1.5` on `[K: Double]`: the default is a value of the dictionary
+        let vt = self.type_of(base).map(|t| self.norm_ty(&t)).and_then(|t| match t.kind {
+            TypeKind::Dictionary(_, v) => Some(*v),
+            _ => None,
+        });
+        let dv = self.expr_with(default, vt.as_ref());
         let c = self.rb.call_global(&["tswift_rt", "SubscriptDefault", "ts_at_default"], thin_vec![bm, k, dv], sp);
         let d = self.rb.deref(c, sp);
         self.rb.paren(d, sp)
@@ -2037,7 +2060,7 @@ impl<'a> Lcx<'a> {
                     // `opt == 3`, `c == prev` with `prev: Character?`: the non-optional side is
                     // promoted to the optional type (Swift compares `T?` with `T` that way)
                     let opt = |t: Option<Type>| t.map(|t| self.norm_ty(&t)).filter(|t| matches!(t.kind, TypeKind::Optional(_)));
-                    match (opt(self.type_of(l)), opt(self.type_of(r_))) {
+                    match (opt(self.chained_type(l)), opt(self.chained_type(r_))) {
                         // `opt == name`: the named side is promoted from a copy; the comparison
                         // does not consume it (#256)
                         (Some(_), None) if is_place_like(r_) => {
@@ -2509,6 +2532,46 @@ impl<'a> Lcx<'a> {
             let name = Ident { name: "callAsFunction".into(), span: callee.span.shrink_to_hi() };
             let m = Expr { kind: ExprKind::Member(Box::new(callee.clone()), name), span: callee.span };
             return self.call(&m, args, expected, sp);
+        }
+        // `listener.accepts(event)` with `var accepts: (Event) -> Bool` computed (or a protocol's
+        // property requirement): the property's closure, called
+        if let ExprKind::Member(b, n) = &callee.kind
+            && !matches!(b.kind, ExprKind::Super)
+            && self.type_ref_of(b).is_none()
+            && let Some(bt) = self.type_of(b).map(|t| self.norm_ty(&t))
+            && let Some(owner) = match self.recv_of(&bt) {
+                Recv::Crate(o) => Some(o),
+                _ => match &bt.kind {
+                    TypeKind::Any(ps) => ps.first().and_then(crate::index::type_head_name),
+                    _ => None,
+                },
+            }
+            && self.ix.owners_for(&owner).iter().chain(std::iter::once(&owner)).any(|o| {
+                self.ix.type_members.get(o).and_then(|m| m.get(&n.name)).is_some_and(|k| matches!(k, crate::index::MemberKind::Computed))
+                    || self.ix.protocols.get(o).is_some_and(|p| p.properties.contains(&n.name))
+            })
+            && self.ix.owners_for(&owner).iter().chain(std::iter::once(&owner)).all(|o| {
+                !self.ix.type_members.get(o).and_then(|m| m.get(&n.name)).is_some_and(|k| matches!(k, crate::index::MemberKind::Method))
+            })
+            && self
+                .type_of(callee)
+                .or_else(|| self.ix.property_type(&owner, &n.name).cloned())
+                .is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Function { .. }))
+        {
+            let p = Expr { kind: ExprKind::Paren(Box::new(callee.clone())), span: callee.span };
+            return self.call(&p, args, expected, sp);
+        }
+        // `let row: [Character] = Array(repeating: ".", count: n)`: the element type comes from
+        // the expected Array type, as Swift infers it
+        if let ExprKind::Ident(id, gargs) = &callee.kind
+            && id.name == "Array"
+            && gargs.is_empty()
+            && !self.ix.types.contains("Array")
+            && matches!(args, [a, c] if a.label.as_ref().is_some_and(|l| l.name == "repeating") && c.label.as_ref().is_some_and(|l| l.name == "count"))
+            && let Some(TypeKind::Array(el)) = expected.map(|t| self.norm_ty(t).kind)
+            && !matches!(el.kind, TypeKind::Infer)
+        {
+            return self.construct(&TypeRef::Builtin("Array".into(), vec![*el]), args, callee.span, sp);
         }
         // `Unicode.Scalar(v)`: a nested standard type called as an initializer
         if matches!(callee.kind, ExprKind::Member(..))
@@ -3279,7 +3342,14 @@ impl<'a> Lcx<'a> {
                         ArgMap::Arg(i) => self.arg_for_param(&args[i], p),
                         ArgMap::Default => {
                             let d = p.default.as_ref().expect("default");
-                            self.expr_unboxed(d, Some(&p.ty))
+                            let v = self.expr_unboxed(d, Some(&p.ty));
+                            // a `borrowing` parameter's default is a borrow of a temporary
+                            if p.mode == ParamMode::Borrowing {
+                                let dsp = v.span;
+                                self.rb.addr_of(false, v, dsp)
+                            } else {
+                                v
+                            }
                         }
                         ArgMap::Variadic(idx) => {
                             // `sum(1, 2, 3)` → `sum(Vec::from([1, 2, 3]))`
@@ -3375,10 +3445,38 @@ impl<'a> Lcx<'a> {
         };
         // `books.map { $0.title }`: the closure's parameters are class references
         let class_elem = match callee {
+            // a Set of class objects: `flagged.map { $0.id }`
+            Callee::Method(_, Some(t))
+                if let TypeKind::Path(segs) = self.norm_ty(t).kind
+                    && segs.len() == 1
+                    && segs[0].name.name == "Set"
+                    && let [e] = segs[0].generic_args.as_slice()
+                    && self.class_of_type(e).is_some() =>
+            {
+                Some(e.clone())
+            }
+            // a dictionary's elements: `counts.sorted { $0.value > $1.value }` (not the value
+            // closures of `mapValues` / `compactMapValues`)
+            Callee::Method(_, Some(t))
+                if let TypeKind::Dictionary(k, v) = self.norm_ty(t).kind
+                    && (ELEMENT_CLOSURE_METHODS.contains(&base) || matches!(base, "sorted" | "min" | "max"))
+                    && !matches!(base, "mapValues" | "compactMapValues") =>
+            {
+                Some(Type { kind: TypeKind::Tuple(vec![*k, *v], vec![Some("key".into()), Some("value".into())]), span: t.span })
+            }
             Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                 // and labeled tuples: `rows.map { $0.name }`
                 // and existentials: `animals.map { $0.intro() }` (#198)
-                TypeKind::Array(e) if self.class_of_type(&e).is_some() || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty()) || matches!(self.norm_ty(&e).kind, TypeKind::Any(_)) => Some(*e),
+                // (an unlabeled tuple too, when a part is an object or an existential:
+                // `pairs.sort { $0.1.priority > $1.1.priority }`)
+                TypeKind::Array(e)
+                    if self.class_of_type(&e).is_some()
+                        || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty())
+                        || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(ts, _) if ts.iter().any(|t| self.class_of_type(t).is_some() || matches!(self.norm_ty(t).kind, TypeKind::Any(_))))
+                        || matches!(self.norm_ty(&e).kind, TypeKind::Any(_)) =>
+                {
+                    Some(*e)
+                }
                 _ => None,
             },
             _ => None,
@@ -3498,7 +3596,8 @@ impl<'a> Lcx<'a> {
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
-                    _ => self.generic_seq_elem(&self.norm_ty(t)),
+                    // (and the program's own collections: `floor.firstIndex { $0?.item.sku == sku }`)
+                    _ => self.generic_seq_elem(&self.norm_ty(t)).or_else(|| self.user_seq_elem(&self.norm_ty(t))),
                 },
                 _ => None,
             };
@@ -3510,9 +3609,19 @@ impl<'a> Lcx<'a> {
                     || matches!(e.kind, TypeKind::Function { .. }))
                     && self.class_of_type(e).is_none()
             });
+            // `Dictionary(grouping: accounts, by: { $0.owner })`: the key closure takes an element
+            let grouping_elem = match (callee, args) {
+                (Callee::Static(owner), [g, _]) if owner == "Dictionary" && i == 1 && g.label.as_ref().is_some_and(|l| l.name == "grouping") => {
+                    self.elem_type(&g.value).filter(|e| !matches!(self.recv_of(e), Recv::Unknown) || self.class_of_type(e).is_some())
+                }
+                _ => None,
+            };
             self.closure_param_hint = match (class_elem.as_ref().or(crate_elem), &value.kind) {
                 (Some(e), ExprKind::Closure(_)) => class_elem_closure_params(base, e),
-                _ => Vec::new(),
+                _ => match (&grouping_elem, &value.kind) {
+                    (Some(e), ExprKind::Closure(_)) => vec![Some(e.clone())],
+                    _ => Vec::new(),
+                },
             };
             // the combining closure of a `reduce` over stored closures is passed as it is (#163)
             let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
@@ -3777,6 +3886,32 @@ impl<'a> Lcx<'a> {
                     // (a method call: the receiver, not the parameter's type, picks the `Rc`)
                     if borrowed { self.rb.addr_of(false, v, sp) } else { self.rb.method(v, "as_ref", sp, ThinVec::new(), sp) }
                 }
+                // a collection literal is typed by the parameter: `skipping: ["a"]` for a
+                // `borrowing Set<String>` is a Set
+                ExprKind::Array(_) | ExprKind::Dictionary(_) => {
+                    let v = self.expr_with(&a.value, Some(&p.ty));
+                    self.rb.addr_of(false, v, sp)
+                }
+                // `borrowing Env?` given an `Env`: a borrow of `Some` of a copy (a second
+                // reference, for an object), as Swift promotes the value to an optional
+                _ if matches!(self.norm_ty(&p.ty).kind, TypeKind::Optional(_))
+                    && !matches!(a.value.kind, ExprKind::Nil)
+                    && self.type_of(&a.value).is_some_and(|t| !matches!(self.norm_ty(&t).kind, TypeKind::Optional(_) | TypeKind::Infer)) =>
+                {
+                    let c = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(a.value.clone())), span: a.value.span };
+                    let v = self.expr_with(&c, Some(&p.ty));
+                    self.rb.addr_of(false, v, sp)
+                }
+                // `borrowing any Visitor` given a `Printer` object: a borrow of a second reference
+                // to it, as the existential (`&(Rc::clone(&p) as Rc<dyn Visitor>)`)
+                _ if self.is_class_existential(&p.ty)
+                    && self.class_of_expr(&a.value).is_some()
+                    && !self.type_of(&a.value).is_some_and(|t| self.is_class_existential(&self.norm_ty(&t))) =>
+                {
+                    let c = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(a.value.clone())), span: a.value.span };
+                    let v = self.expr_with(&c, Some(&p.ty));
+                    self.rb.addr_of(false, v, sp)
+                }
                 _ => {
                     let v = self.place(&a.value, false);
                     self.rb.addr_of(false, v, sp)
@@ -3984,6 +4119,21 @@ impl<'a> Lcx<'a> {
                     let mut p = self.type_ref_path(t, csp);
                     p.segments.push(r::PathSegment::from_ident(self.rb.ident("new", csp)));
                     return self.rb.call(self.rb.expr_path(p), ThinVec::new(), sp);
+                }
+                // `[Character](repeating: ".", count: n)`: the value is an element
+                ("Array", [a, c])
+                    if a.label.as_ref().is_some_and(|l| l.name == "repeating")
+                        && c.label.as_ref().is_some_and(|l| l.name == "count")
+                        && let TypeRef::Builtin(_, g) = t
+                        && let [el] = g.as_slice()
+                        && !matches!(el.kind, TypeKind::Infer) =>
+                {
+                    let el = el.clone();
+                    let v = self.expr_expect(&a.value, Some(&el));
+                    let n = self.expr(&c.value);
+                    let mut p = self.type_ref_path(t, csp);
+                    p.segments.push(r::PathSegment::from_ident(self.rb.ident("init__repeating_count", csp)));
+                    return self.rb.call(self.rb.expr_path(p), thin_vec![v, n], sp);
                 }
                 _ => {}
             }
@@ -4452,12 +4602,13 @@ impl<'a> Lcx<'a> {
             || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
         let tuple_param = std::mem::take(&mut self.closure_tuple_param);
         let param_hint = std::mem::take(&mut self.closure_param_hint);
-        let annotate = std::mem::take(&mut self.closure_annotate);
+        // a closure returned as a function's result: its parameter types are written, since the
+        // body may be wrapped where rustc cannot infer them (a `dyn`-compatible getter, #360)
+        let returned = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
+            && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }));
+        let annotate = std::mem::take(&mut self.closure_annotate) || returned;
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
-        let escapes = std::mem::take(&mut self.closure_escaping)
-            || escaping_async
-            || matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
-                && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }));
+        let escapes = std::mem::take(&mut self.closure_escaping) || escaping_async || returned;
         let parent_deref = self.fns.last().map(|f| f.deref_names.clone()).unwrap_or_default();
         let ret_swift = c.ret.clone().or_else(|| match expected.map(|t| &t.kind) {
             Some(TypeKind::Function { ret, .. }) => Some((**ret).clone()),
@@ -4465,6 +4616,10 @@ impl<'a> Lcx<'a> {
         });
         // a task body that returns a value: its type is rustc's to infer (no `Ok(())` tail)
         let ret_swift = ret_swift.or_else(|| (is_async && c.body.stmts.len() > 1 && super::task::returns_value(&c.body.stmts)).then(super::tyenv::infer_ty));
+        // `xs.compactMap { x in guard … else { return nil }; return f(x) }`: an optional result
+        let ret_swift = ret_swift.or_else(|| {
+            (c.body.stmts.len() > 1 && super::task::returns_nil(&c.body.stmts)).then(|| Type { kind: TypeKind::Optional(Box::new(super::tyenv::infer_ty())), span: c.body.span })
+        });
         let (parent_locals, parent_static, mut vars) = self.fns.last().map(|f| (f.locals.clone(), f.is_static, f.vars.clone())).unwrap_or_default();
         let mut locals = parent_locals;
         // parameter types: written on the closure, or from the expected function type
@@ -4845,12 +5000,23 @@ impl<'a> Lcx<'a> {
         let mut then = self.branch_block(&i.then_block, as_value, expected);
         self.scope_restore(scope);
         let mut pre: ThinVec<r::Stmt> = ThinVec::new();
+        let body_dump = format!("{:?}", i.then_block);
         for (ci, c) in i.conds.iter().enumerate() {
             // a binding read by a later condition (`if let a = f(), a > 0`) counts as used
             let others: Vec<&Condition> = i.conds.iter().enumerate().filter(|(j, _)| *j != ci).map(|(_, c)| c).collect();
+            // a binding a later condition reads (and may move: `let t = parse(tokens)`) and the
+            // body does not is not rebound in the body
+            let later = format!("{:?}", &i.conds[ci + 1..]);
+            let keep = |st: &r::Stmt| match &st.kind {
+                r::StmtKind::Let(l) if let r::PatKind::Ident(_, id, _) = &l.pat.kind => {
+                    let n = id.name.as_str();
+                    !dump_mentions(&later, n) || dump_mentions(&body_dump, n)
+                }
+                _ => true,
+            };
             match c {
-                Condition::OptionalBinding { is_let, pattern, .. } => pre.extend(self.rebind_in(pattern, !*is_let, &others)),
-                Condition::Case { pattern, .. } => pre.extend(self.rebind_in(pattern, false, &others)),
+                Condition::OptionalBinding { is_let, pattern, .. } => pre.extend(self.rebind_in(pattern, !*is_let, &others).into_iter().filter(keep)),
+                Condition::Case { pattern, .. } => pre.extend(self.rebind_in(pattern, false, &others).into_iter().filter(keep)),
                 Condition::Expr(_) => {}
             }
         }
@@ -4905,6 +5071,16 @@ impl<'a> Lcx<'a> {
     pub fn switch(&mut self, s: &SwitchExpr, as_value: bool, expected: Option<&Type>, label: Option<String>, sp: rustc_span::Span) -> PExpr {
         let label = label.or_else(|| self.pending_label.take());
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
+        // `case let b as Box:` / `case is Group:` on a class value: an `if let … as?` chain
+        if let Some(chain) = self.cast_switch_chain(s) {
+            // (reported there)
+            let Ok(chain) = chain else { return self.rb.err_expr(sp) };
+            self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rust_label.clone(), kind: BreakKind::Switch });
+            let e = self.if_expr(&chain, as_value, expected, sp);
+            self.fcx().breakables.pop();
+            let blk = self.rb.block(thin_vec![self.rb.tail(e)], sp);
+            return self.rb.block_expr(blk, Some(&rust_label));
+        }
         let subject_ty = self.type_of(&s.subject);
         let subject_ty = subject_ty.as_ref();
         let pats: Vec<&Pattern> = s.cases.iter().flat_map(|c| c.items.iter().map(|i| &i.pattern)).collect();
@@ -4982,6 +5158,139 @@ impl<'a> Lcx<'a> {
         let m = self.rb.match_(subject, arms, sp);
         let blk = self.rb.block(thin_vec![self.rb.tail(m)], sp);
         self.rb.block_expr(blk, Some(&rust_label))
+    }
+}
+
+impl Lcx<'_> {
+    /// The type of `e`, optional when `e` is an optional chain (`stock?.item.sku`: `String?`).
+    pub fn chained_type(&self, e: &Expr) -> Option<Type> {
+        let t = self.type_of(e)?;
+        let mut cur = e;
+        let chained = loop {
+            match &cur.kind {
+                ExprKind::OptionalChain(_) => break true,
+                ExprKind::Member(b, _) | ExprKind::Subscript(b, _) => cur = b,
+                ExprKind::Call(c, _) => cur = c,
+                _ => break false,
+            }
+        };
+        if chained && !std::ptr::eq(cur, e) && !matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)) {
+            return Some(Type { span: t.span, kind: TypeKind::Optional(Box::new(t)) });
+        }
+        Some(t)
+    }
+
+    /// A `switch` whose cases are type-cast patterns (`case let b as Box`, `case is Group`,
+    /// `default`), as an `if let b = x as? Box {…} else if x is Group {…} else {…}` chain.
+    /// `None` when no case casts. A subject that is not a plain name or member path, or a cast
+    /// case mixed with other patterns, is an error here (`Some(Err(()))`).
+    fn cast_switch_chain(&mut self, s: &SwitchExpr) -> Option<Result<IfExpr, ()>> {
+        fn is_cast(p: &Pattern) -> bool {
+            match &p.kind {
+                PatternKind::Is(_) | PatternKind::Cast(..) => true,
+                PatternKind::Binding { inner, .. } => matches!(inner.kind, PatternKind::Cast(..)),
+                _ => false,
+            }
+        }
+        let items = || s.cases.iter().flat_map(|c| c.items.iter());
+        if !items().any(|i| is_cast(&i.pattern)) {
+            return None;
+        }
+        let simple = |mut e: &Expr| loop {
+            match &e.kind {
+                ExprKind::Ident(..) | ExprKind::SelfValue => return true,
+                ExprKind::Member(b, _) | ExprKind::Paren(b) => e = b,
+                _ => return false,
+            }
+        };
+        if !simple(&s.subject) {
+            self.err(s.subject.span, "a `switch` with `as` or `is` patterns needs a named value; bind it with `let` first");
+            return Some(Err(()));
+        }
+        if let Some(i) = items().find(|i| !is_cast(&i.pattern) && !matches!(i.pattern.kind, PatternKind::Wildcard)) {
+            self.err(i.pattern.span, "`as` and `is` patterns cannot be mixed with other patterns in one `switch`");
+            return Some(Err(()));
+        }
+        let subject = &s.subject;
+        let cast = |kind: CastKind, t: &Type, span| Expr { kind: ExprKind::Cast(Box::new(subject.clone()), kind, t.clone()), span };
+        let mut arms: Vec<(Vec<Condition>, Block)> = vec![];
+        let mut default: Option<Block> = None;
+        for c in &s.cases {
+            let mut stmts = c.body.clone();
+            if stmts.len() == 1 && matches!(stmts[0].kind, StmtKind::Break(None)) {
+                stmts.clear();
+            }
+            let body = Block { stmts, span: c.span };
+            let wild = c.items.is_empty() || c.items.iter().any(|i| matches!(i.pattern.kind, PatternKind::Wildcard) && i.where_clause.is_none());
+            if wild {
+                default = Some(body);
+                break;
+            }
+            let mut conds = vec![];
+            if c.items.len() == 1 {
+                let it = &c.items[0];
+                let p = &it.pattern;
+                match &p.kind {
+                    PatternKind::Is(t) => conds.push(Condition::Expr(cast(CastKind::Is, t, p.span))),
+                    PatternKind::Cast(..) | PatternKind::Binding { .. } => {
+                        // `let x as T` parses as Cast(Binding(x), T); `let (x as T)` as Binding(Cast(x, T))
+                        let (is_let, name, t) = match &p.kind {
+                            PatternKind::Cast(inner, t) => match &inner.kind {
+                                PatternKind::Binding { is_let, inner } => (*is_let, (**inner).clone(), t.clone()),
+                                _ => (true, (**inner).clone(), t.clone()),
+                            },
+                            PatternKind::Binding { is_let, inner } => match &inner.kind {
+                                PatternKind::Cast(n, t) => (*is_let, (**n).clone(), t.clone()),
+                                _ => unreachable!(),
+                            },
+                            _ => unreachable!(),
+                        };
+                        if matches!(name.kind, PatternKind::Wildcard) {
+                            conds.push(Condition::Expr(cast(CastKind::Is, &t, p.span)));
+                        } else {
+                            let init = cast(CastKind::AsOptional, &t, p.span);
+                            conds.push(Condition::OptionalBinding { is_let, pattern: name, ty: None, init: Some(init), span: p.span });
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                if let Some(w) = &it.where_clause {
+                    conds.push(Condition::Expr(w.clone()));
+                }
+            } else {
+                // `case is A, is B:` (alternatives cannot bind names)
+                let mut any: Option<Expr> = None;
+                for it in &c.items {
+                    let t = match &it.pattern.kind {
+                        PatternKind::Is(t) => t,
+                        PatternKind::Cast(inner, t) if matches!(inner.kind, PatternKind::Wildcard) => t,
+                        _ => {
+                            self.err(it.pattern.span, "a `case` with several `as` patterns cannot bind names; use `is`");
+                            return Some(Err(()));
+                        }
+                    };
+                    let mut e = cast(CastKind::Is, t, it.pattern.span);
+                    if let Some(w) = &it.where_clause {
+                        e = Expr { kind: ExprKind::Binary(BinOp::And, Box::new(e), Box::new(w.clone())), span: it.pattern.span };
+                    }
+                    any = Some(match any {
+                        None => e,
+                        Some(a) => Expr { kind: ExprKind::Binary(BinOp::Or, Box::new(a), Box::new(e)), span: c.span },
+                    });
+                }
+                conds.push(Condition::Expr(any.expect("a case has items")));
+            }
+            arms.push((conds, body));
+        }
+        let mut else_branch = default.map(ElseBranch::Block);
+        let mut chain = None;
+        for (conds, body) in arms.into_iter().rev() {
+            let span = body.span;
+            let i = IfExpr { conds, then_block: body, else_branch: else_branch.take() };
+            else_branch = Some(ElseBranch::If(Box::new(Expr { kind: ExprKind::If(Box::new(i.clone())), span })));
+            chain = Some(i);
+        }
+        chain.map(Ok)
     }
 }
 
@@ -5215,11 +5524,14 @@ pub enum ArgMap {
 pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
     let mut out = vec![];
     let mut ai = 0;
-    for p in params {
+    for (pi, p) in params.iter().enumerate() {
         let fits = args.get(ai).is_some_and(|a| {
             let pl = p.label.as_ref().map(|l| l.name.as_str());
             let al = a.label.as_ref().map(|l| l.name.as_str());
-            pl == al || (al.is_none() && matches!(a.value.kind, ExprKind::Closure(_)) && matches!(p.ty.kind, TypeKind::Function { .. }))
+            // Swift's forward scan: a trailing closure skips a defaulted closure parameter when a
+            // later parameter still needs an argument (`init(_:where: = {…}, handle:)`)
+            let skip = p.default.is_some() && params[pi + 1..].iter().any(|q| q.default.is_none() && !q.variadic);
+            pl == al || (al.is_none() && matches!(a.value.kind, ExprKind::Closure(_)) && matches!(p.ty.kind, TypeKind::Function { .. }) && !skip)
         });
         if p.variadic {
             // the labeled first value, then every following unlabeled one

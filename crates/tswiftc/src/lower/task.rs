@@ -40,6 +40,34 @@ fn stmt_throws(s: &Stmt) -> bool {
 }
 
 /// Does a task body `return` a value somewhere (so it is not a `Void` body)?
+/// Does a body `return nil` somewhere (outside nested closures)? A closure with no written
+/// result type that does has an optional result, as Swift infers it.
+pub fn returns_nil(stmts: &[Stmt]) -> bool {
+    fn in_expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::If(i) => {
+                returns_nil(&i.then_block.stmts)
+                    || match &i.else_branch {
+                        Some(ElseBranch::If(x)) => in_expr(x),
+                        Some(ElseBranch::Block(b)) => returns_nil(&b.stmts),
+                        None => false,
+                    }
+            }
+            ExprKind::Switch(s) => s.cases.iter().any(|c| returns_nil(&c.body)),
+            _ => false,
+        }
+    }
+    stmts.iter().any(|s| match &s.kind {
+        StmtKind::Return(Some(e)) => matches!(e.kind, ExprKind::Nil),
+        StmtKind::Expr(e) => in_expr(e),
+        StmtKind::Guard { else_block, .. } => returns_nil(&else_block.stmts),
+        StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::For { body, .. } => returns_nil(&body.stmts),
+        StmtKind::Do { body, catches } => returns_nil(&body.stmts) || catches.iter().any(|c| returns_nil(&c.body.stmts)),
+        StmtKind::Labeled(_, s) => returns_nil(std::slice::from_ref(&**s)),
+        _ => false,
+    })
+}
+
 pub fn returns_value(stmts: &[Stmt]) -> bool {
     fn in_expr(e: &Expr) -> bool {
         match &e.kind {

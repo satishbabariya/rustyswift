@@ -812,9 +812,14 @@ impl<'a> Lcx<'a> {
     /// class reference `x`. `None` for any other cast.
     pub fn class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
         let target = self.class_of_type(ty)?;
-        let it = self.type_of(inner);
-        if it.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_))) {
-            return None;
+        let it = self.type_of(inner).map(|t| self.norm_ty(&t));
+        if let Some(TypeKind::Optional(wrapped)) = it.as_ref().map(|t| &t.kind) {
+            // `find(name) as? Box` on an optional class value: nil stays nil (false for `is`)
+            if kind == CastKind::As || self.class_of_type(wrapped).is_none() {
+                return None;
+            }
+            let wrapped = (**wrapped).clone();
+            return Some(self.optional_class_cast(inner, kind, ty, &wrapped, &target, sp));
         }
         if self.is_dispatch_class(&target) {
             return Some(self.dispatch_cast(inner, kind, &target, ty, sp));
@@ -836,6 +841,38 @@ impl<'a> Lcx<'a> {
             }
             CastKind::As => return None,
         })
+    }
+
+    /// `opt as? T` / `opt is T` / `opt as! T` with `opt: C?`:
+    /// `match &opt { Some(__c) => { let __c = Clone::clone(__c); <__c as? T> }, None => None }`.
+    fn optional_class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, wrapped: &Type, target: &str, sp: rustc_span::Span) -> PExpr {
+        let v = self.place(inner, false);
+        let subject = self.rb.addr_of(false, v, sp);
+        let tmp = self.gensym("c");
+        let scope = self.scope_save();
+        self.bind_var(&tmp, Some(wrapped.clone()));
+        self.fcx().locals.insert(tmp.clone());
+        let id = Expr { kind: ExprKind::Ident(tswift_syntax::ast::Ident { name: tmp.clone(), span: inner.span }, vec![]), span: inner.span };
+        let cast = Expr { kind: ExprKind::Cast(Box::new(id), kind, ty.clone()), span: inner.span };
+        let some_v = self.expr(&cast);
+        self.scope_restore(scope);
+        let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![self.rb.expr_ident(&tmp, sp)], sp);
+        let body = self.rb.block(thin_vec![self.rb.local(self.rb.pat_ident(&tmp, false, sp), None, Some(cl), None, sp), self.rb.tail(some_v)], sp);
+        let some_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "option", "Option", "Some"], sp), thin_vec![*self.rb.pat_ident(&tmp, false, sp)], sp);
+        let none_v = match kind {
+            CastKind::Is => self.rb.bool_lit(false, sp),
+            CastKind::AsForce => {
+                let msg = format!("Could not cast value to '{}.{target}'", self.module_name());
+                let none = self.rb.expr_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
+                self.rb.method(none, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+            }
+            _ => self.rb.expr_path(self.rb.global_path(&["std", "option", "Option", "None"], sp)),
+        };
+        let arms = thin_vec![
+            self.rb.arm(some_pat, None, self.rb.block_expr(body, None), sp),
+            self.rb.arm(self.rb.pat_wild(sp), None, none_v, sp),
+        ];
+        self.rb.match_(subject, arms, sp)
     }
 
     // ───────────────────────────────────────────── types

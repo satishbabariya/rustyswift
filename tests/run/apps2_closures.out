@@ -1,0 +1,10 @@
+pay paid 10
+big>50 BIG refund 80
+pay paid 99
+big>50 BIG pay 99
+BIG x 6 -
+[80, 99]
+x0 y0-y1-y2
+2 1 0
+<1><2> <3>
+3 1

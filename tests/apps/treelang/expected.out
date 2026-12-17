@@ -1,0 +1,35 @@
+> 1 + 2 * 3
+  folded: 7
+  = 7  [1 steps, 1 nodes]
+> (1 + 2) * 3 - -4
+  folded: 13
+  = 13  [1 steps, 1 nodes]
+> let x = 5 in x * x + 1
+  = 26  [7 steps, 7 nodes]
+> let sq = fn(n) -> n * n in sq(7) + sq(2)
+  = 53  [15 steps, 12 nodes]
+> let fact = fn(n) -> if n <= 1 then 1 else n * fact(n - 1) in fact(10)
+  = 3628800  [109 steps, 17 nodes]
+> let fib = fn(n) -> if n < 2 then n else fib(n - 1) + fib(n - 2) in fib(15)
+  = 610  [19730 steps, 21 nodes]
+> let add = fn(a) -> fn(b) -> a + b in let inc = add(1) in inc(41)
+  = 42  [13 steps, 13 nodes]
+> let k = 2 * 3 + 0 in k * 1 + y
+  folded: let k = 6 in (k + y)
+  free names: y
+  error: unbound name 'y'
+> 10 / (5 - 5)
+  folded: (10 / 0)
+  error: division by zero
+> let f = fn(a, b) -> a in f(1)
+  error: expected 2 arguments, got 1
+> if 1 then 2 else 3
+  error: type mismatch: condition is 1
+> let loop = fn(n) -> loop(n + 1) in loop(0)
+  error: recursion too deep
+> 1 + * 2
+  parse error: unexpected *
+> let x = 3 in x $ 2
+  lex error: unexpected character '$' at 15
+census: arithmetic=18 call=9 if=2 lambda=5 let=6 literal=21 variable=22
+total steps: 20145

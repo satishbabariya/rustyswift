@@ -1,0 +1,7 @@
+# A build tool on PipeKit: subclasses of the library's open classes, Hashable jobs in Sets.
+[package]
+name = "buildbot"
+type = "bin"
+
+[dependencies]
+PipeKit = { path = "../pipekit" }

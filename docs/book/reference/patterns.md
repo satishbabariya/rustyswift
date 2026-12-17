@@ -215,6 +215,7 @@ always a plain value. See [Values and ownership](ownership.md#pattern-bindings-b
 
 ## Not supported
 
-- `is T` and `as T` patterns, except in `catch` clauses (see [Errors](errors.md)); there is no
-  runtime type information.
+- `is T` and `as T` patterns, except in `catch` clauses (see [Errors](errors.md)) and in a
+  `switch` over a class value (see [Classes](classes.md#casts)); other values carry no runtime
+  type information.
 - Expression patterns with non-literal values (`case someVariable:`); use `where`.

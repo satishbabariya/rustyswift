@@ -377,8 +377,11 @@ impl<'a> Lcx<'a> {
                     TypeKind::Array(e) => Some(*e),
                     _ if self.is_type_named(&t, "String") => Some(named_type("Character")),
                     TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(segs[0].generic_args[0].clone()),
+                    // `for (k, v) in d`: `(key: K, value: V)`
+                    TypeKind::Dictionary(k, v) => Some(mk(TypeKind::Tuple(vec![*k, *v], vec![Some("key".into()), Some("value".into())]))),
                     // `for x in s` with `S: Sequence` (or a collection protocol): `S.Element` (#384)
-                    _ => self.generic_seq_elem(&t),
+                    // (or the program's own collection: `for stock in floor`)
+                    _ => self.generic_seq_elem(&t).or_else(|| self.user_seq_elem(&t)),
                 }
             }
         }
@@ -653,6 +656,14 @@ impl<'a> Lcx<'a> {
             if self.ix.case_in(&tname, &name.name).is_some() {
                 return Some(named_type(&tname));
             }
+            // `Color.allCases` of a `CaseIterable` enum without its own `allCases`: `[Color]`
+            if name.name == "allCases"
+                && self.ix.enums.contains_key(&tname)
+                && self.ix.conformances.get(&tname).is_some_and(|cs| cs.iter().any(|c| c == "CaseIterable"))
+                && self.ix.property_type(&tname, "allCases").is_none()
+            {
+                return Some(mk(TypeKind::Array(Box::new(named_type(&tname)))));
+            }
             if let TypeRef::Builtin(b, _) = &t {
                 return match name.name.as_str() {
                     "max" | "min" if numeric_rust(b).is_some() => Some(named_type(b)),
@@ -679,6 +690,15 @@ impl<'a> Lcx<'a> {
             };
         }
         let bt = self.type_of(base)?;
+        // `stock?.item.sku`: the step's own type is taken from the base's unwrapped value
+        // (`type_of` makes the whole chain optional)
+        if let TypeKind::Optional(_) = &self.norm_ty(&bt).kind
+            && super::expr::chain_spine_has_optional(base)
+            && !matches!(base.kind, ExprKind::OptionalChain(_))
+            && let Some(plain) = self.type_of_plain(base)
+        {
+            return self.member_type(&plain, &name.name);
+        }
         self.member_type(&bt, &name.name)
     }
 
@@ -953,6 +973,38 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// The element type of a program's own (non-generic) collection or sequence: the result
+    /// of its `subscript(position: Index)` (`struct Floor: Collection` with `subscript(position:
+    /// Location) -> Stock?`: `Stock?`), or of its iterator's `next()`.
+    pub fn user_seq_elem(&self, t: &Type) -> Option<Type> {
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let n = &seg.name.name;
+        let std_seq = |p: &String| (p == "Sequence" || super::is_collection_protocol(p)) && !self.ix.protocols.contains_key(p);
+        if !seg.generic_args.is_empty()
+            || self.ix.structs.get(n).is_some_and(|s| !s.generic_params.is_empty())
+            || !self.ix.conformances.get(n).is_some_and(|ps| ps.iter().any(std_seq))
+        {
+            return None;
+        }
+        let index = self.ix.property_type(n, "startIndex").map(|t| self.norm_ty(t));
+        if let Some(index) = index
+            && let Some(s) = self.ix.subscripts.get(n).and_then(|subs| {
+                subs.iter().find(|s| s.generics.is_empty() && matches!(s.params.as_slice(), [p] if p.label.is_none() && crate::overloads::type_text(&self.norm_ty(&p.ty)) == crate::overloads::type_text(&index)))
+            })
+        {
+            return Some(s.ret.clone());
+        }
+        let mi = self.method_on(n, "makeIterator", &[])?;
+        let it = self.norm_ty(&self.ret_of(&mi, Some(t))?);
+        let TypeKind::Path(isegs) = &it.kind else { return None };
+        let nx = self.method_on(&isegs.last()?.name.name, "next", &[])?;
+        match self.norm_ty(&self.ret_of(&nx, Some(&it))?).kind {
+            TypeKind::Optional(e) => Some(*e),
+            _ => None,
+        }
+    }
+
     /// `S.Element` for a type parameter `S` constrained to Swift's `Sequence` or a collection
     /// protocol (#384).
     pub fn generic_seq_elem(&self, t: &Type) -> Option<Type> {
@@ -1051,6 +1103,17 @@ impl<'a> Lcx<'a> {
                 _ => return None,
             },
             (TypeKind::Dictionary(_, v), "removeValue" | "updateValue") => mk(TypeKind::Optional(v.clone())),
+            // a Set's algebra keeps its type; `sorted` is an Array (`a.intersection(b).map { $0.name }`)
+            (TypeKind::Path(segs), _) if let [seg] = segs.as_slice() && seg.name.name == "Set" && let [e] = seg.generic_args.as_slice() => match name {
+                "union" | "intersection" | "subtracting" | "symmetricDifference" | "filter" => o.clone(),
+                "sorted" => mk(TypeKind::Array(Box::new(e.clone()))),
+                "first" | "min" | "max" | "randomElement" | "popFirst" | "remove" => mk(TypeKind::Optional(Box::new(e.clone()))),
+                _ => return None,
+            },
+            // `counts.sorted { … }`: an Array of `(key: K, value: V)`
+            (TypeKind::Dictionary(k, v), "sorted" | "shuffled") => {
+                mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())])))))
+            }
             (TypeKind::Path(_), "uppercased" | "lowercased") => named_type("String"),
             // floating-point methods that return their receiver's type
             (TypeKind::Path(_), "squareRoot" | "rounded" | "truncatingRemainder" | "remainder" | "addingProduct")
@@ -1310,6 +1373,13 @@ impl<'a> Lcx<'a> {
                     let k = self.closure_result_type(c, std::slice::from_ref(&el))?;
                     Some(mk(TypeKind::Dictionary(Box::new(k), Box::new(mk(TypeKind::Array(Box::new(el)))))))
                 }
+                // `Set<Job>(jobs)`, `Set(jobs)`: the sequence's elements
+                "Set" if gargs.len() == 1 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
+                "Set" if matches!(args, [a] if a.label.is_none()) => {
+                    let st = self.type_of(&args[0].value)?;
+                    let el = self.seq_elem(&self.norm_ty(&st))?;
+                    Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: vec![el] }]), span: Span::DUMMY })
+                }
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
                 // `UnicodeScalar(v)` is failable unless `v` is a `UInt8`
                 "UnicodeScalar" => match args {
@@ -1359,3 +1429,4 @@ pub struct ScopeSave {
     vars: HashMap<String, Type>,
     ref_captures: HashMap<String, super::RefOwnership>,
 }
+

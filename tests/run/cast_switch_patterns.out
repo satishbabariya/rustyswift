@@ -1,0 +1,13 @@
+1 square 2.0 shape
+2 box 2.0x3.0 shape
+3 circle r=1.0 shape
+4 group of 1 group
+6 node 6 other
+area 4.0
+area 6.0
+area 3.0
+skip 4
+shapes 3
+circle 2.0
+true false false true
+12.0

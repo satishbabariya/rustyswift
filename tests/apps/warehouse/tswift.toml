@@ -1,0 +1,4 @@
+# A warehouse inventory: custom Collection types (a sorted list, a grid of bins), generic algorithms.
+[package]
+name = "warehouse"
+type = "bin"

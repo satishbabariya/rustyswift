@@ -1,0 +1,47 @@
+== sorted catalog ==
+["E-007", "E-042", "G-300", "P-010", "P-011", "T-100", "T-205"]
+count 7, first E-007, last T-205, middle P-010
+after inserts: ["A-001", "E-007", "E-042", "G-300", "G-301", "P-010", "P-011", "T-100", "T-205"]
+contains P-011: true contains Z-9: false
+removed T-100: true again: false
+E..P: ["E-007", "E-042", "G-300", "G-301", "P-010", "P-011"]
+reversed: T-205 P-011 P-010 G-301 G-300 E-042 E-007 A-001
+cheapest three: ["$6.50", "$12.99", "$15.99"] median: $18.75
+== floor ==
+A1:12 |A2:3  |A3:20 
+B1:4  |B2:7  |B3:2  
+C1:40 |  .   |  .   
+bins: 9, stocked: 7, free at C2
+units: 88, value: $1235.57
+== movements ==
+T-205 -3: ok, now at gone
+E-007 -15: ok, now at C1
+X-1 +5: unknown, now at gone
+P-011 +6: ok, now at B1
+G-300 -2: ok, now at B2
+A1:12 |  .   |A3:20 
+B1:10 |B2:5  |B3:2  
+C1:25 |  .   |  .   
+== reports ==
+reorder: ["G-300", "E-042"]
+  white paint: $439.80
+  bulbs: $162.50
+  primer: $159.90
+electrical: 2 skus, 27 units, $200.00
+garden: 1 skus, 5 units, $124.95
+paint: 2 skus, 30 units, $599.70
+tools: 1 skus, 12 units, $155.88
+stocked bins per aisle: 0:2 1:3 2:1
+first paint bin: A3
+low bins: B2, B3
+== orders ==
+order 1: picked from A1 -> C1
+order 5: picked from A3 -> B1 -> B2
+filled 2 of 5
+  order 2: unknown sku Z-999
+  order 3: unknown sku B-1
+  order 4: short of E-042: wanted 3, have 2
+A1:10 |  .   |A3:16 
+  .   |  .   |B3:2  
+C1:20 |  .   |  .   
+left: 48 units in 4 bins, $649.24

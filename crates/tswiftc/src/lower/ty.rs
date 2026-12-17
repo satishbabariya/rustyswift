@@ -71,7 +71,8 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "Equatable" => &[&["{{root}}", "std", "cmp", "PartialEq"]],
         "Hashable" => &[&["{{root}}", "std", "hash", "Hash"], &["{{root}}", "std", "cmp", "Eq"]],
         "Comparable" => &[&["{{root}}", "std", "cmp", "PartialOrd"]],
-        "CustomStringConvertible" => &[&["{{root}}", "std", "fmt", "Display"]],
+        // `SwiftDescription` too: `[T]`, `T?` of such a `T` print as well
+        "CustomStringConvertible" => &[&["{{root}}", "std", "fmt", "Display"], &["{{root}}", "tswift_rt", "SwiftDescription"]],
         "CustomDebugStringConvertible" => &[&["{{root}}", "std", "fmt", "Debug"]],
         "Error" => &[&["{{root}}", "std", "error", "Error"]],
         "Copyable" => &[&["{{root}}", "std", "marker", "Copy"]],
