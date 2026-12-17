@@ -1598,6 +1598,28 @@ impl<'a> Lcx<'a> {
         // a `borrowing` operand: the body function takes `&V`; the trait method owns its operand
         // (or, for `==`/`<`, already holds a `&V`), so it lends it (#211)
         let borrowed = |i: usize| f.params.get(i).is_some_and(|p| p.mode == ParamMode::Borrowing);
+        // `==` on two values of a class: `PartialEq` on the class's storage (and on its dispatch
+        // trait object), emitted with the whole crate known (`class_eq_impls`)
+        if kind == OpKind::Eq {
+            let class_of = |t: &Type| type_head_name(t).filter(|n| self.is_class(n));
+            let (lc, rc) = (class_of(&lhs), class_of(&fix(&f.params[1].ty)));
+            if let Some(c) = lc.as_ref().or(rc.as_ref()) {
+                if lc != rc || owner.is_some_and(|(o, _, _)| o != c) {
+                    self.err(f.name.span, format!("an `==` on class '{c}' must compare two values of '{c}' in tswift, declared in '{c}' or at the top level"));
+                } else if owner.is_none() && !f.generics.params.is_empty() {
+                    self.err(f.name.span, format!("a generic `==` on class '{c}' is not supported in tswift; declare `static func ==` in the class"));
+                } else if self.class_eqs.contains_key(c) {
+                    self.err(f.name.span, format!("invalid redeclaration of `==` for class '{c}'"));
+                } else {
+                    let call = match owner {
+                        Some((o, _, _)) => format!("{o}::{fname}"),
+                        None => fname.clone(),
+                    };
+                    self.class_eqs.insert(c.clone(), crate::lower::ClassEq { call, borrowed: [borrowed(0), borrowed(1)] });
+                }
+                return;
+            }
+        }
         let lend = |this: &mut Self, e: Box<r::Expr>, i: usize| if borrowed(i) { this.rb.addr_of(false, e, sp) } else { e };
         let mut trait_args: ThinVec<Box<r::Ty>> = ThinVec::new();
         let mut fn_params = ThinVec::new();

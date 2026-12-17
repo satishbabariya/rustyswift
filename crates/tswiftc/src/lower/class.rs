@@ -1050,7 +1050,12 @@ impl<'a> Lcx<'a> {
             match &m.kind {
                 ItemKind::Func(_) if m.mods.is_mutating => self.err(m.span, "'mutating' is not valid on instance methods in classes"),
                 ItemKind::Func(_) if m.mods.is_consuming => self.err(m.span, "'consuming' is not valid on instance methods in classes"),
-                ItemKind::Func(f) if is_operator_name(&f.name.name) => self.err(m.span, "operator functions on classes are not supported yet"),
+                ItemKind::Func(f) if is_operator_name(&f.name.name) && f.name.name != "==" => {
+                    self.err(m.span, format!("operator function `{}` on a class is not supported in tswift yet; a class can declare `==`", f.name.name))
+                }
+                ItemKind::Func(f) if f.name.name == "hash" && !m.mods.is_static && matches!(f.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "into")) => {
+                    self.class_hashers.insert(name.name.clone());
+                }
                 ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static && (v.will_set.is_some() || v.did_set.is_some()) => {
                     self.err(m.span, "property observers on class properties are not supported yet")
                 }
@@ -1061,9 +1066,26 @@ impl<'a> Lcx<'a> {
             }
         }
 
+        let eq_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == "==")).collect();
         // a class with a superclass or subclasses (`hier.rs`)
         if self.in_hierarchy(&name.name) {
-            let out = self.hier_class_item(it, s, &all_members, &conformances, !conditional.is_empty());
+            all_members.retain(|m| !matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name)));
+            let mut out = self.hier_class_item(it, s, &all_members, &conformances, !conditional.is_empty());
+            // `static func ==`: its body function, on the storage (`Animal::ts_op_eq`)
+            let nsp = self.sp(name.span);
+            let self_ty = self.rb.ty_name(&name.name, nsp);
+            let g = self.rb.generics(ThinVec::new(), ThinVec::new(), nsp);
+            let (mut assoc, mut items) = (ThinVec::new(), ThinVec::new());
+            for m in &eq_members {
+                if let ItemKind::Func(f) = &m.kind {
+                    self.operator_fn(m, f, Some((&name.name, &g, &self_ty)), &mut assoc, &mut items);
+                }
+            }
+            if !assoc.is_empty() {
+                out.push(self.rb.impl_(g, None, self_ty, assoc, sp));
+            }
+            out.extend(items);
+            self.lowered_classes.push((name.name.clone(), name.span, None));
             self.generic_names.pop();
             self.self_types.pop();
             return out;
@@ -1258,6 +1280,16 @@ impl<'a> Lcx<'a> {
                 _ => self.member_into(m, &mut assoc, FnKind::Method, false),
             }
         }
+        // `static func ==`: its body function (`Point::ts_op_eq`); `class_eq_impls` adds the
+        // `PartialEq` impl
+        let mut eq_items = ThinVec::new();
+        for m in &eq_members {
+            if let ItemKind::Func(f) = &m.kind {
+                self.operator_fn(m, f, Some((&name.name, &g, &self_ty)), &mut assoc, &mut eq_items);
+            }
+        }
+        out.extend(eq_items);
+        self.lowered_classes.push((name.name.clone(), name.span, Some((g.clone(), self_ty.clone()))));
         if !assoc.is_empty() {
             out.push(self.rb.impl_(g.clone(), None, self_ty.clone(), assoc, sp));
         }
@@ -1647,6 +1679,80 @@ impl<'a> Lcx<'a> {
     fn expr_uses_self(&self, e: &Expr) -> bool {
         let b = Block { stmts: vec![Stmt { kind: StmtKind::Expr(e.clone()), span: e.span }], span: e.span };
         self.block_uses_self(&b)
+    }
+
+    /// `Equatable` and `Hashable` for classes (docs/design/classes.md, section 16): for every
+    /// class with a `==` in its chain (its own, or a superclass's), `PartialEq` on its storage,
+    /// and on `dyn C__Class` for a class with subclasses, calling the nearest `==` with both
+    /// operands as references of the declaring class. `Hashable` adds `Eq`, and `Hash` calling the
+    /// nearest `hash(into:)` (a dispatched method). So `Rc<C>`, and an `Rc` of any class of a
+    /// hierarchy, compare and hash as in Swift, in `Set` and as `Dictionary` keys too.
+    pub fn class_eq_impls(&mut self) -> ThinVec<Box<r::Item>> {
+        let mut out = ThinVec::new();
+        let classes = std::mem::take(&mut self.lowered_classes);
+        for (x, nspan, plain) in &classes {
+            let sp = self.sp(*nspan);
+            let chain: Vec<String> = std::iter::once(x.clone()).chain(self.ix.hierarchy.ancestors(x)).collect();
+            let owners = self.ix.owners_for(x);
+            let own: Vec<String> = self.ix.conformances.get(x).cloned().unwrap_or_default();
+            let conforms = |p: &str| owners.iter().any(|o| o == p);
+            let hashable = conforms("Hashable");
+            let equatable = hashable || conforms("Equatable");
+            let eq = chain.iter().find(|c| self.class_eqs.contains_key(*c)).cloned();
+            let hasher = chain.iter().find(|c| self.class_hashers.contains(*c)).cloned();
+            let declares = |p: &str| own.iter().any(|o| o == p);
+            if equatable && eq.is_none() {
+                if declares("Equatable") || declares("Hashable") {
+                    let p = if declares("Equatable") { "Equatable" } else { "Hashable" };
+                    self.err_with_note(
+                        *nspan,
+                        format!("type '{x}' does not conform to protocol '{p}'"),
+                        "a class gets no synthesized `==`: declare `static func == (lhs: Self, rhs: Self) -> Bool`",
+                    );
+                }
+                continue;
+            }
+            if hashable && hasher.is_none() && declares("Hashable") {
+                self.err_with_note(*nspan, format!("type '{x}' does not conform to protocol 'Hashable'"), "a class gets no synthesized `hash(into:)`: declare `func hash(into hasher: inout Hasher)`");
+            }
+            let Some(d) = eq else { continue };
+            let ceq = self.class_eqs[&d].clone();
+            let operand = |v: &str, borrowed: bool| {
+                let r = if self.is_dispatch_class(&d) { format!("{d}__Class::__self_{d}({v})") } else { format!("{v}.__tswift_self.get()") };
+                if borrowed { format!("&{r}") } else { r }
+            };
+            let mut src = format!(
+                "impl ::std::cmp::PartialEq for __TsSelf {{ fn eq(&self, __rhs: &Self) -> bool {{ {}({}, {}) }} }}",
+                ceq.call,
+                operand("self", ceq.borrowed[0]),
+                operand("__rhs", ceq.borrowed[1])
+            );
+            if hashable {
+                src.push_str(" impl ::std::cmp::Eq for __TsSelf {}");
+                if hasher.is_some() {
+                    src.push_str(
+                        " impl ::std::hash::Hash for __TsSelf { fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) { \
+                         ::tswift_rt::Hasher::ts_hash_with(state, |h| self.hash__into(h)) } }",
+                    );
+                }
+            }
+            let targets: Vec<(r::Generics, Box<r::Ty>)> = match plain {
+                Some((g, t)) => vec![(g.clone(), t.clone())],
+                None => {
+                    let g = self.rb.generics(ThinVec::new(), ThinVec::new(), sp);
+                    let mut v = vec![(g.clone(), self.rb.ty_name(x, sp))];
+                    if self.is_dispatch_class(x) {
+                        let b = self.rb.trait_bound(self.rb.path(&[&format!("{x}__Class")], sp), false);
+                        v.push((g, self.rb.ty_dyn(thin_vec![b], sp)));
+                    }
+                    v
+                }
+            };
+            for (g, t) in targets {
+                out.extend(self.glue_impl(&src, &g, &t, |_, _| {}, sp));
+            }
+        }
+        out
     }
 
     /// The std calls copy a named argument they are given (see `foreign_copy`).

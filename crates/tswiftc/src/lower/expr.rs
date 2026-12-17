@@ -2016,6 +2016,19 @@ impl<'a> Lcx<'a> {
                     let c = self.operand_ctx(&[l, r_], expected);
                     (c.clone(), c)
                 } else if is_comparison(op) {
+                    // `dog == animal`: Swift compares them as the nearest common superclass, which
+                    // has the `==`; each operand is lent as a new reference of that class, so
+                    // neither is consumed
+                    if matches!(op, BinOp::Eq | BinOp::Ne)
+                        && let Some(j) = self.class_join_of(&[l, r_])
+                        && self.is_dispatch_class(&j)
+                    {
+                        let a = self.expr(l);
+                        let a = self.rb.method(a, &format!("__self_{j}"), op_sp, ThinVec::new(), op_sp);
+                        let b = self.expr(r_);
+                        let b = self.rb.method(b, &format!("__self_{j}"), op_sp, ThinVec::new(), op_sp);
+                        return self.compare(op, a, b, op_sp, sp);
+                    }
                     // `opt == 3`, `c == prev` with `prev: Character?`: the non-optional side is
                     // promoted to the optional type (Swift compares `T?` with `T` that way)
                     let opt = |t: Option<Type>| t.map(|t| self.norm_ty(&t)).filter(|t| matches!(t.kind, TypeKind::Optional(_)));

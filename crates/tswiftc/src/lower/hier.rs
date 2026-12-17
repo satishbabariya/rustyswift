@@ -495,6 +495,8 @@ impl<'a> Lcx<'a> {
             match n.as_str() {
                 "CustomStringConvertible" if !self.ix.protocols.contains_key(&n) => custom_description = true,
                 "CustomDebugStringConvertible" if !self.ix.protocols.contains_key(&n) => {}
+                // (`class_eq_impls`)
+                "Equatable" | "Hashable" if !self.ix.protocols.contains_key(&n) => {}
                 _ if self.ix.protocols.contains_key(&n) && !self.is_class(&n) => {
                     if self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible") {
                         custom_description = true;
