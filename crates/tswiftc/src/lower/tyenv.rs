@@ -705,7 +705,7 @@ impl<'a> Lcx<'a> {
     /// The substitution for a member of a value of type `owner` (`Box<Int>`): its type's
     /// parameters bound to the arguments; for a member that a generic superclass declares, that
     /// superclass's parameters as `owner` sees them (`class IntBox: Box<Int>`: `T` → `Int`).
-    fn owner_subst(&self, owner: &Type, declares: impl Fn(&str) -> bool) -> HashMap<String, Type> {
+    pub fn owner_subst(&self, owner: &Type, declares: impl Fn(&str) -> bool) -> HashMap<String, Type> {
         let TypeKind::Path(segs) = &owner.kind else { return HashMap::new() };
         let [seg] = segs.as_slice() else { return HashMap::new() };
         let n = &seg.name.name;
@@ -718,7 +718,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// Does type `c` itself declare a method named `base`?
-    fn declares_method(&self, c: &str, base: &str) -> bool {
+    pub fn declares_method(&self, c: &str, base: &str) -> bool {
         self.ix.methods_by_base.get(base).is_some_and(|v| v.iter().any(|(o, _)| o == c))
     }
 
