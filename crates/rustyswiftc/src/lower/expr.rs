@@ -3759,10 +3759,26 @@ impl<'a> Lcx<'a> {
         // a function imported from a crate (`import serde_json.from_str`) most likely takes a
         // string literal as `&str`
         let imported = matches!(callee, Callee::Free) && self.ix.imported_items.contains(base) && !self.ix.funcs_by_base.contains_key(base);
+        // `s.split(",")`, `s.replace("a", "b")`: a Rust `str` method that takes a pattern or a
+        // `&str` gets a string literal as `&str` (#427)
+        let imported = imported || (args.iter().all(|a| a.label.is_none()) && STR_PATTERN_METHODS.contains(&base)
+            && match callee {
+                Callee::Method(Recv::Builtin(t), _) if t == "String" => !self.ix.methods_by_base.get(base).is_some_and(|ms| ms.iter().any(|(o, _)| o == "String" || o == "StringProtocol")),
+                // a `&str` the lowering does not type (`line.trim().split(",")`), when no type of the
+                // program has a method of that name
+                Callee::Method(Recv::Unknown, _) => !self.ix.methods_by_base.contains_key(base),
+                Callee::Method(Recv::Builtin(t), _) if t.is_empty() => !self.ix.methods_by_base.contains_key(base),
+                _ => false,
+            });
         let mut ref_call = false;
         for (i, a) in args.iter().enumerate() {
             if imported && let Some(text) = self.str_literal_text(&a.value) {
-                out.push(self.rb.str_lit(&text, self.sp(a.value.span)));
+                // `trim_matches` needs a double-ended pattern, which a one-scalar `char` is
+                let mut cs = text.chars();
+                match (cs.next(), cs.next()) {
+                    (Some(c), None) if base == "trim_matches" => out.push(self.rb.char_lit(c, self.sp(a.value.span))),
+                    _ => out.push(self.rb.str_lit(&text, self.sp(a.value.span))),
+                }
                 continue;
             }
             let ctx = match callee {
@@ -6826,3 +6842,33 @@ fn is_clone(e: &r::Expr) -> bool {
         _ => false,
     }
 }
+
+/// Rust `str` methods whose string arguments are patterns or `&str`: a string literal passed to
+/// one on a `String` is a `&str`, so `s.split(",")` needs no `borrow` (#427). Only unlabeled
+/// calls: Swift's own members (`split(separator:)`, `replacing(_:with:)`) have labels.
+const STR_PATTERN_METHODS: &[&str] = &[
+    "split",
+    "rsplit",
+    "split_terminator",
+    "rsplit_terminator",
+    "splitn",
+    "rsplitn",
+    "split_once",
+    "rsplit_once",
+    "split_inclusive",
+    "find",
+    "rfind",
+    "matches",
+    "rmatches",
+    "match_indices",
+    "rmatch_indices",
+    "replace",
+    "replacen",
+    "trim_matches",
+    "trim_start_matches",
+    "trim_end_matches",
+    "starts_with",
+    "ends_with",
+    "strip_prefix",
+    "strip_suffix",
+];

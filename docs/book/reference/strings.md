@@ -190,13 +190,15 @@ Hello, Grace! HeLLo, Ada!
 Every other method of Rust's `String` and `str` can be called by its Rust name
 ([Rust interop](rust-interop.md#calling-rust-methods)). A `Unicode.Scalar` is Rust's `char`, so
 its methods and functions such as `std.primitive.char.is_numeric` work as patterns. Rust counts
-bytes: `find` returns a byte offset, not a `String.Index`.
+bytes: `find` returns a byte offset, not a `String.Index`. A string literal passed to a Rust
+method that takes a pattern (`split`, `find`, `replace`, `starts_with`, `trim_matches`, …) is a
+Rust `&str`; a `String` variable is passed as `borrow sep`.
 
 ```swift
 let line = "  x=1; y=22 \n"
 print("[" + line.trim() + "]")
-let fields = line.trim().split(borrow "; ").map { String($0) }
-print(fields, line.find(borrow "y"))
+let fields = line.trim().split("; ").map { String($0) }
+print(fields, line.find("y"))
 print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
 ```
 

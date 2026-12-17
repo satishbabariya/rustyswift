@@ -229,8 +229,10 @@ here are not handled".
    any concrete error type, Rust's included ([decision note](../decisions/427-error-value-casts.md)).
 3. **Borrows for `&str`, `&Path`, `&[u8]` parameters.** std functions taking `AsRef<Path>` or
    `AsRef<str>` accept a `String` by value (moving it); those taking `&str` need `borrow s` unless
-   the argument is a literal. Methods (`s.split(borrow ",")`) need it even for a literal. Open; the
-   design is in [a comment on #427](https://github.com/satishbabariya/rustyswift/issues/427#issuecomment-7800257509).
+   the argument is a literal. A literal passed to a `str` method that takes a pattern
+   (`s.split(",")`) is a `&str` ([decision note](../decisions/427-str-pattern-literals.md)); a
+   `String` variable still needs `borrow sep`. The rest of the design is in
+   [a comment on #427](https://github.com/satishbabariya/rustyswift/issues/427#issuecomment-7800257509).
 4. **Rust closures as patterns.** `s.trim_matches { $0 == "," }` does not type as a Rust
    `FnMut(char) -> bool`; a named function or `std.primitive.char.is_…` does.
 5. **Printing.** Done for std's error types: a `Result` holding one prints `success(7)` /

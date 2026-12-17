@@ -7,6 +7,6 @@ for t in texts {
     let pieces = t.split(separator: ",")
     print(pieces.count, pieces.joined(separator: "|"), t.split(separator: ",", omittingEmptySubsequences: false).joined(separator: "|"))
 }
-print("a--b----c--".split(borrow "--").map { String($0) }, "a--b----c--".split(separator: "-"))
+print("a--b----c--".split("--").map { String($0) }, "a--b----c--".split(separator: "-"))
 print("one two  three".split(separator: " ").map { $0.uppercased() })
 print("a,b,c".contains(","), "a\u{301}b".contains("a"), "abcabc".ranges(of: "bc").count)
