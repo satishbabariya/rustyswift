@@ -1,0 +1,4 @@
+# A library whose `open` classes are Equatable and Hashable, subclassed in HerdApp (#346).
+[package]
+name = "Herd"
+type = "lib"

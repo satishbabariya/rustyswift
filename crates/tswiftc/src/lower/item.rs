@@ -1552,10 +1552,25 @@ impl<'a> Lcx<'a> {
             return;
         }
         let fname = operator_fn_name(op, prefix).unwrap_or_default();
-        // `static func * (V, Int)` and `static func * (Int, V)`: one body function each (#144)
-        let seen = self.op_fn_names.entry(format!("{}::{fname}", owner.map(|o| o.0).unwrap_or(""))).or_insert(0);
-        *seen += 1;
-        let fname = if *seen == 1 { fname } else { format!("{fname}_{}", *seen - 1) };
+        // a public `==` on two values of class `C` is public, and a global one's body is
+        // `ts_op_eq_C`, a name a client of the library can find (`extern_class_eqs`)
+        let class_eq = (kind == OpKind::Eq)
+            .then(|| {
+                let o = owner.map(|(n, _, _)| crate::index::named_type(n));
+                let head = |t: &Type| type_head_name(&o.as_ref().map_or_else(|| t.clone(), |o| replace_self(t, o))).filter(|n| self.is_class(n));
+                head(&f.params[0].ty).filter(|c| head(&f.params[1].ty).as_ref() == Some(c))
+            })
+            .flatten();
+        let fname = match (&class_eq, owner) {
+            (Some(c), None) if m.vis == Visibility::Public => format!("{fname}_{c}"),
+            _ => {
+                // `static func * (V, Int)` and `static func * (Int, V)`: one body function each (#144)
+                let seen = self.op_fn_names.entry(format!("{}::{fname}", owner.map(|o| o.0).unwrap_or(""))).or_insert(0);
+                *seen += 1;
+                if *seen == 1 { fname } else { format!("{fname}_{}", *seen - 1) }
+            }
+        };
+        let public = class_eq.is_some() && m.vis == Visibility::Public;
         // the body, as a static function with unlabeled parameters
         let mut body_fn = f.clone();
         body_fn.name = Ident { name: fname.clone(), span: f.name.span };
@@ -1567,8 +1582,8 @@ impl<'a> Lcx<'a> {
         let kind_fn = if owner.is_some() { FnKind::Method } else { FnKind::Free };
         let Some(func) = self.func(&body_item, &body_fn, kind_fn) else { return };
         match owner {
-            Some(_) => assoc.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, sp)),
-            None => items.push(self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp)),
+            Some(_) => assoc.push(self.rb.assoc(r::AssocItemKind::Fn(func), public, sp)),
+            None => items.push(self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), public, sp)),
         }
         // the trait impl
         let owner_ty_swift = owner.map(|(n, _, _)| crate::index::named_type(n));
