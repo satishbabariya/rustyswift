@@ -1,25 +1,25 @@
 # Classes (reference types): design (issue #7)
 
-**Status:** decided and implemented. The runtime is `crates/tswift-rt/src/class.rs`; the lowering
-is `crates/tswiftc/src/lower/class.rs`. The user-facing chapter is
+**Status:** decided and implemented. The runtime is `crates/rustyswift-rt/src/class.rs`; the lowering
+is `crates/rustyswiftc/src/lower/class.rs`. The user-facing chapter is
 [docs/book/reference/classes.md](../book/reference/classes.md).
 
-**Proof:** `crates/tswift-rt/tests/classes.rs` contains nine Swift class programs,
-hand-lowered exactly as specified here. The same programs are in `tests/run/*.tswift`, where
-tswift compiles them. Section 23 lists where the implementation differs from this document.
+**Proof:** `crates/rustyswift-rt/tests/classes.rs` contains nine Swift class programs,
+hand-lowered exactly as specified here. The same programs are in `tests/run/*.swift`, where
+RustySwift compiles them. Section 23 lists where the implementation differs from this document.
 
 ## 0. Decisions at a glance
 
 | Question | Decision |
 |---|---|
 | Representation | The Swift type `C` is `::std::rc::Rc<C>`. The Rust struct `C` is the object's *storage*. |
-| Mutable state | Each `var` stored property is a `::tswift_rt::Field<T>`, a cell with **per-property** dynamic exclusivity, the same rule Swift enforces on class properties. A `let` property is a plain field. |
+| Mutable state | Each `var` stored property is a `::rustyswift_rt::Field<T>`, a cell with **per-property** dynamic exclusivity, the same rule Swift enforces on class properties. A `let` property is a plain field. |
 | Method receiver | `&self` on the storage. No borrow is held across a method body. Every property access is its own short access. |
-| `self` as a value | A weak self pointer in every object (`__tswift_self: SelfRef<C>`), filled by `Rc::new_cyclic`. |
-| Initialization | Swift's two phases: properties are locals until all are set, then `::tswift_rt::alloc(...)`, then phase 2 with `self` = the `Rc`. |
+| `self` as a value | A weak self pointer in every object (`__rustyswift_self: SelfRef<C>`), filled by `Rc::new_cyclic`. |
+| Initialization | Swift's two phases: properties are locals until all are set, then `::rustyswift_rt::alloc(...)`, then phase 2 with `self` = the `Rc`. |
 | `deinit` | `impl Drop for C`. |
 | `weak` / `unowned` | `WeakRef<C>` (`nil` once the object is dead) / `Unowned<C>` (traps once it is dead). A cycle of strong references leaks, as in Swift. |
-| Identity | `===` → `::tswift_rt::ts_identical(&a, &b)`. `ObjectIdentifier(x)` → `::tswift_rt::ObjectIdentifier::new(&x)`. |
+| Identity | `===` → `::rustyswift_rt::ts_identical(&a, &b)`. `ObjectIdentifier(x)` → `::rustyswift_rt::ObjectIdentifier::new(&x)`. |
 | Inheritance | Single inheritance, as in Swift (section 14). A class with subclasses, or `open`, is a trait object `Rc<dyn C__Class>`. Every other class keeps the lowering above. |
 | Protocols | Conformance forwarders on `Rc<C>`. A class-constrained protocol (`: AnyObject`) is also implemented on the storage, so `any P` is `Rc<dyn P>`, which can be weak and downcast. |
 | Printing | `module.Class` by default (`main.Counter`), or the class's `description`. |
@@ -83,12 +83,12 @@ final class Counter {
 ```
 ```rust
 pub struct Counter {
-    __tswift_self: ::tswift_rt::SelfRef<Counter>,                 // always first
+    __rustyswift_self: ::rustyswift_rt::SelfRef<Counter>,                 // always first
     name: ::std::string::String,                                 // let
-    value: ::tswift_rt::Field<i64>,                              // var
-    peer: ::tswift_rt::Field<::tswift_rt::WeakRef<Counter>>,     // weak var
+    value: ::rustyswift_rt::Field<i64>,                              // var
+    peer: ::rustyswift_rt::Field<::rustyswift_rt::WeakRef<Counter>>,     // weak var
 }
-impl ::tswift_rt::Class for Counter {
+impl ::rustyswift_rt::Class for Counter {
     const NAME: &'static str = "main.Counter";                  // module.Class (section 15)
 }
 ```
@@ -100,12 +100,12 @@ The storage struct gets **no derives** by default: no `Clone`, which is unlike s
 | Swift property | Rust field |
 |---|---|
 | `let p: T` | `p: T'` (T' is the lowered type) |
-| `var p: T` | `p: ::tswift_rt::Field<T'>` |
-| `weak var p: C?` | `p: ::tswift_rt::Field<::tswift_rt::WeakRef<C>>` |
-| `weak var p: (any P)?` (P class-constrained) | `p: ::tswift_rt::Field<::tswift_rt::WeakRef<dyn P>>` |
-| `weak var p: T?` (generic `T: AnyObject`) | `p: ::tswift_rt::Field<<T as ::tswift_rt::AnyObject>::Weak>` |
-| `unowned let p: C` | `p: ::tswift_rt::Unowned<C>` |
-| `unowned var p: C` | `p: ::tswift_rt::Field<::tswift_rt::Unowned<C>>` |
+| `var p: T` | `p: ::rustyswift_rt::Field<T'>` |
+| `weak var p: C?` | `p: ::rustyswift_rt::Field<::rustyswift_rt::WeakRef<C>>` |
+| `weak var p: (any P)?` (P class-constrained) | `p: ::rustyswift_rt::Field<::rustyswift_rt::WeakRef<dyn P>>` |
+| `weak var p: T?` (generic `T: AnyObject`) | `p: ::rustyswift_rt::Field<<T as ::rustyswift_rt::AnyObject>::Weak>` |
+| `unowned let p: C` | `p: ::rustyswift_rt::Unowned<C>` |
+| `unowned var p: C` | `p: ::rustyswift_rt::Field<::rustyswift_rt::Unowned<C>>` |
 | `unowned(unsafe) …` | as `unowned` (checked; see deviations) |
 | `var f: (A) -> B` / `var f: ((A) -> B)?` | `Field<::std::rc::Rc<dyn Fn(A') -> B'>>` / `Field<Option<::std::rc::Rc<dyn Fn(A') -> B'>>>` |
 | `lazy var`, stored `class var` | rejected in v1: "`lazy` properties are not supported yet" |
@@ -122,8 +122,8 @@ Function-typed properties are `Rc<dyn Fn>`, not the usual `Box<dyn Fn>`, for two
 | `C<T>` (a generic class) | `::std::rc::Rc<C<T'>>` |
 | `any P`, where P is class-constrained | `::std::rc::Rc<dyn P>` |
 | `any P`, where P is not class-constrained | `Box<dyn P>` (unchanged; a class reference inside it is boxed) |
-| `AnyObject` | `::std::rc::Rc<dyn ::tswift_rt::ClassObject>` |
-| `ObjectIdentifier` | `::tswift_rt::ObjectIdentifier` |
+| `AnyObject` | `::std::rc::Rc<dyn ::rustyswift_rt::ClassObject>` |
+| `ObjectIdentifier` | `::rustyswift_rt::ObjectIdentifier` |
 | `C` in expression or path position (`C(...)`, `C.staticMethod()`) | `C` (the storage struct carries the inits and static methods) |
 
 The index records which crate names are classes (`Index::classes`: name → properties with
@@ -133,9 +133,9 @@ The index records which crate names are classes (`Index::classes`: name → prop
 
 ### 3.1 The class item
 For `class C: P1, P2 { … }`, a class without a superclass or subclasses (section 14 has the others):
-1. `pub struct C { __tswift_self: ::tswift_rt::SelfRef<C>, <properties as in section 2> }`
-   - Generic `class C<T>`: `pub struct C<T: Clone + 'static>`, with the same bounds repeated on every `impl` and on `Drop`. The `'static` is required by `Class: 'static`, and every tswift type is `'static`.
-2. `impl ::tswift_rt::Class for C { const NAME: &'static str = "<module>.C"; }`, plus a `ts_description` override (section 15).
+1. `pub struct C { __rustyswift_self: ::rustyswift_rt::SelfRef<C>, <properties as in section 2> }`
+   - Generic `class C<T>`: `pub struct C<T: Clone + 'static>`, with the same bounds repeated on every `impl` and on `Drop`. The `'static` is required by `Class: 'static`, and every RustySwift type is `'static`.
+2. `impl ::rustyswift_rt::Class for C { const NAME: &'static str = "<module>.C"; }`, plus a `ts_description` override (section 15).
 3. `impl C { inits; static methods; instance methods; computed properties }`.
 4. One forwarder impl per conformance (section 12).
 5. `impl ::std::ops::Drop for C` if there is a `deinit` (section 6).
@@ -160,10 +160,10 @@ Inside an instance method, `self` is `&C` (the storage).
 |---|---|
 | `self.p`, `p` (a property) | see section 4 |
 | `self.m(a)`, `m(a)` | `self.m(a)` |
-| `self` as a value (argument, return, stored, captured by an escaping closure) | `self.__tswift_self.get()`, a new `Rc<C>` |
-| `self === x`, `ObjectIdentifier(self)` | `ts_identical(&self.__tswift_self, &x)`, `self.__tswift_self.id()` (no retain) |
-| weak store of `self` (`child.parent = self`) | `self.__tswift_self.weak()` |
-| `[weak self]`, `[unowned self]` | `self.__tswift_self.weak()`, `self.__tswift_self.unowned()` (section 11) |
+| `self` as a value (argument, return, stored, captured by an escaping closure) | `self.__rustyswift_self.get()`, a new `Rc<C>` |
+| `self === x`, `ObjectIdentifier(self)` | `ts_identical(&self.__rustyswift_self, &x)`, `self.__rustyswift_self.id()` (no retain) |
+| weak store of `self` (`child.parent = self`) | `self.__rustyswift_self.weak()` |
+| `[weak self]`, `[unowned self]` | `self.__rustyswift_self.weak()`, `self.__rustyswift_self.unowned()` (section 11) |
 
 `SelfRef::get` traps inside `deinit`, because the object has no strong references left and
 `self` must not escape. Swift crashes there too.
@@ -186,7 +186,7 @@ Every `Field` accessor takes `N` first, and every accessor is `#[track_caller]`.
 | `e.p op= v` | error | `{ let __rhs = v; e.p.modify(N, \|__p\| *__p op= __rhs) }` |
 | `e.p.mutatingMethod(a, b)` | error | `{ let __a0 = a; let __a1 = b; e.p.modify(N, \|__p\| __p.mutatingMethod(__a0, __a1)) }` |
 | `f(&e.p)` (an `inout` argument) | error | `{ let __a1 = …; e.p.modify(N, \|__p\| f(__p, __a1)) }` |
-| `e.p[i] = v` | error | `{ let __a0 = i; let __v = v; e.p.modify(N, \|__p\| *::tswift_rt::Subscript::ts_at_mut(__p, __a0) = __v) }` |
+| `e.p[i] = v` | error | `{ let __a0 = i; let __v = v; e.p.modify(N, \|__p\| *::rustyswift_rt::Subscript::ts_at_mut(__p, __a0) = __v) }` |
 | `e.p.q = v` (`p` is a struct) | error | `{ let __v = v; e.p.modify(N, \|__p\| __p.q = __v) }` |
 | `e.p.q` (`p` is a struct) | `Clone::clone(&e.p.q)` | `e.p.read(N, \|__p\| ::std::clone::Clone::clone(&__p.q))` |
 | `e.p.q` (`p` is a class reference) | `e.p.q` (the place, no retain) | `e.p.get(N).q` (copy the reference, then access the other object) |
@@ -215,7 +215,7 @@ the lowering may read in place:
 ```text
 e.items.count                 →  e.items.read("C.items", |__p| __p.ts_count())
 e.name.isEmpty                →  e.name.read("C.name", |__p| __p.isEmpty())
-e.items[i]                    →  { let __a0 = i; e.items.read("C.items", |__p| ::tswift_rt::SubscriptGet::ts_get(__p, __a0)) }
+e.items[i]                    →  { let __a0 = i; e.items.read("C.items", |__p| ::rustyswift_rt::SubscriptGet::ts_get(__p, __a0)) }
 e.items.contains(x)           →  { let __a0 = x; e.items.read("C.items", |__p| __p.ts_contains(__a0)) }
 borrowing argument f(e.items) →  e.items.read("C.items", |__p| f(__p))         (f is a crate function: a read access for the call, as in Swift)
 ```
@@ -230,14 +230,14 @@ Swift does not trap there (it copied the array), so neither may we.
 | Swift | Rust |
 |---|---|
 | read `e.w` (`weak var w: C?`) | `e.w.load(N)` → `Option<Rc<C>>` |
-| `e.w = x` (`x: C` or `C?`, any expression) | `e.w.set(N, ::tswift_rt::WeakRef::from_optional(::tswift_rt::ts_strong(&x)))` |
-| `e.w = x` into `(any P)?` | `e.w.set(N, ::tswift_rt::WeakRef::from_optional(::tswift_rt::ts_strong(&x).map(\|__o\| -> ::std::rc::Rc<dyn P> { __o })))` |
-| `e.w = self` | `e.w.set(N, self.__tswift_self.weak())` |
-| `e.w = nil` | `e.w.set(N, ::tswift_rt::WeakRef::nil())` |
+| `e.w = x` (`x: C` or `C?`, any expression) | `e.w.set(N, ::rustyswift_rt::WeakRef::from_optional(::rustyswift_rt::ts_strong(&x)))` |
+| `e.w = x` into `(any P)?` | `e.w.set(N, ::rustyswift_rt::WeakRef::from_optional(::rustyswift_rt::ts_strong(&x).map(\|__o\| -> ::std::rc::Rc<dyn P> { __o })))` |
+| `e.w = self` | `e.w.set(N, self.__rustyswift_self.weak())` |
+| `e.w = nil` | `e.w.set(N, ::rustyswift_rt::WeakRef::nil())` |
 | read `e.u` (`unowned let u: C`) | `e.u.get()` → `Rc<C>`, which traps if the object is gone |
-| init store `self.u = x` | `__self_u = ::tswift_rt::Unowned::from(x)` (or `from(&x)` for a place) |
-| generic `weak var w: T?`: read / store | `<T as ::tswift_rt::AnyObject>::ts_upgrade(&e.w.get(N))` / `e.w.set(N, ::tswift_rt::AnyObject::ts_downgrade(&x))` |
-| a local `weak var w = x` | `let mut w = ::tswift_rt::WeakRef::from_optional(::tswift_rt::ts_strong(&x));`, and each read is `w.get()` |
+| init store `self.u = x` | `__self_u = ::rustyswift_rt::Unowned::from(x)` (or `from(&x)` for a place) |
+| generic `weak var w: T?`: read / store | `<T as ::rustyswift_rt::AnyObject>::ts_upgrade(&e.w.get(N))` / `e.w.set(N, ::rustyswift_rt::AnyObject::ts_downgrade(&x))` |
+| a local `weak var w = x` | `let mut w = ::rustyswift_rt::WeakRef::from_optional(::rustyswift_rt::ts_strong(&x));`, and each read is `w.get()` |
 
 `ts_strong(&x)` takes a *reference*, so a weak store never moves the source. `thermostat.observer = screen`
 leaves `screen` usable, as in Swift. The `.map(|__o| -> Rc<dyn P> { __o })` performs the unsizing
@@ -263,11 +263,11 @@ pub fn init__name(name: ::std::string::String) -> ::std::rc::Rc<Self> {
     let mut __self_taps: i64 = 0i64;                    // `var` property: mutable, default applied
     __self_name = name;
     __self_button = Button::init__title(::std::string::String::from("OK"));
-    let __self_obj = ::tswift_rt::alloc(|__this| Self {
-        __tswift_self: __this,
+    let __self_obj = ::rustyswift_rt::alloc(|__this| Self {
+        __rustyswift_self: __this,
         name: __self_name,
         button: __self_button,
-        taps: ::tswift_rt::Field::new(__self_taps),
+        taps: ::rustyswift_rt::Field::new(__self_taps),
     });
     __self_obj.button.onTap.set("Button.onTap", Some(::std::rc::Rc::new({ /* section 11 */ })));
     __self_obj
@@ -286,13 +286,13 @@ Algorithm:
    and it contains no closure that mentions `self`. In phase 1, `self.p` is the local `__self_p` (written `__self_p = v`, read `Clone::clone(&__self_p)`). The stored-property *wrapping* has not happened yet, so weak and unowned stores in phase 1 are `__self_p = WeakRef::from_optional(ts_strong(&v))` or `Unowned::from(v)`. Nested `if`/`switch` statements are phase-1-safe when their contents are. rustc's definite-initialization check then verifies every path.
 3. **Allocation.** Before the first statement that is not phase-1-safe, or at the end of the body, emit:
    ```rust
-   let __self_obj = ::tswift_rt::alloc(|__this| Self { __tswift_self: __this, p: <wrap>(__self_p), … });
+   let __self_obj = ::rustyswift_rt::alloc(|__this| Self { __rustyswift_self: __this, p: <wrap>(__self_p), … });
    ```
-   Here `<wrap>` is `::tswift_rt::Field::new` for `var` properties and nothing for `let` properties.
+   Here `<wrap>` is `::rustyswift_rt::Field::new` for `var` properties and nothing for `let` properties.
 4. **Phase 2.** `self` is `__self_obj`, an `Rc<Self>`:
    - `self.p` follows section 4 with `e = __self_obj`;
    - `self` as a value is `Clone::clone(&__self_obj)`;
-   - `[weak self]` is `__self_obj.__tswift_self.weak()`.
+   - `[weak self]` is `__self_obj.__rustyswift_self.weak()`.
 5. **Result.** The body's tail is `__self_obj`. When nothing is left after the allocation, the tail is the `alloc(...)` expression itself. A bare `return` in phase 2 is `return __self_obj`.
 6. **Diagnostics.** Using a local before it is assigned (E0381) is reported as Swift's "'self' used before all stored properties are initialized" when the use is the `alloc`, or "return from initializer without initializing all stored properties" when it is a `return`.
 
@@ -368,9 +368,9 @@ A class reference is a value of type `Rc<C>`, and **values move**:
 
 | Swift | Rust |
 |---|---|
-| `a === b` | `::tswift_rt::ts_identical(&a, &b)` |
-| `a !== b` | `!::tswift_rt::ts_identical(&a, &b)` |
-| `ObjectIdentifier(a)` | `::tswift_rt::ObjectIdentifier::new(&a)` |
+| `a === b` | `::rustyswift_rt::ts_identical(&a, &b)` |
+| `a !== b` | `!::rustyswift_rt::ts_identical(&a, &b)` |
+| `ObjectIdentifier(a)` | `::rustyswift_rt::ObjectIdentifier::new(&a)` |
 
 The operands may be `Rc<C>`, `Option<Rc<C>>`, `Rc<dyn P>`, `SelfRef`, `WeakRef`, `Unowned`, or a
 reference to any of these (`ObjectRef`). Two `nil`s are identical, as in Swift. A weak property is
@@ -387,21 +387,21 @@ be an instance of a class or class-constrained type".
 - `Unowned<T>` reads as `Rc<T>`, or traps: "Fatal error: Attempted to read an unowned reference but object 0x… was already deallocated" (Swift's message).
 - **A cycle of strong references leaks, as in Swift.** Two objects that point at each other
   through `var p: C?` are never freed, and their `deinit`s never run (`lifetimes` test).
-  Neither Swift nor tswift collects cycles. The fix is the same in both: `weak` or `unowned`.
+  Neither Swift nor RustySwift collects cycles. The fix is the same in both: `weak` or `unowned`.
 
 ## 11. Closures that capture class references and `self`
 
 | Swift | Rust |
 |---|---|
 | non-escaping closure using `self.p` / `obj` | an ordinary closure: it borrows `self: &C` / `obj: &Rc<C>`, and property access is per section 4 |
-| escaping closure (returned, stored in a property, passed to an escaping parameter) using `self` strongly | `{ let __self = self.__tswift_self.get(); move \|…\| { …__self… } }` (strong: a cycle if stored in `self`, as in Swift) |
-| `{ [weak self] in … }` | `{ let __weak_self = self.__tswift_self.weak(); move \|…\| { … } }`. Inside, `self` is `C?`: `guard let self else { return }` → `let Some(__self) = __weak_self.get() else { return };`, then `self` → `__self`. `self?.m()` → optional chaining on `__weak_self.get()` |
-| `{ [unowned self] in … }` | `{ let __unowned_self = self.__tswift_self.unowned(); move \|…\| { … } }`. Each use of `self` is `__unowned_self.get()`, which traps if the object is gone |
+| escaping closure (returned, stored in a property, passed to an escaping parameter) using `self` strongly | `{ let __self = self.__rustyswift_self.get(); move \|…\| { …__self… } }` (strong: a cycle if stored in `self`, as in Swift) |
+| `{ [weak self] in … }` | `{ let __weak_self = self.__rustyswift_self.weak(); move \|…\| { … } }`. Inside, `self` is `C?`: `guard let self else { return }` → `let Some(__self) = __weak_self.get() else { return };`, then `self` → `__self`. `self?.m()` → optional chaining on `__weak_self.get()` |
+| `{ [unowned self] in … }` | `{ let __unowned_self = self.__rustyswift_self.unowned(); move \|…\| { … } }`. Each use of `self` is `__unowned_self.get()`, which traps if the object is gone |
 | `{ [obj] in … }` (a class reference) | `{ let obj = ::std::clone::Clone::clone(&obj); move \|…\| … }`: captures a second reference, and the outer `obj` stays usable |
-| `{ [weak obj] in … }` | `{ let __weak_obj = ::tswift_rt::WeakRef::from_optional(::tswift_rt::ts_strong(&obj)); move … }`. Each use of `obj` (type `C?`) is `__weak_obj.get()` |
-| `{ [unowned obj] in … }` | `{ let __unowned_obj = ::tswift_rt::Unowned::from(&obj); move … }`. Each use is `__unowned_obj.get()` |
+| `{ [weak obj] in … }` | `{ let __weak_obj = ::rustyswift_rt::WeakRef::from_optional(::rustyswift_rt::ts_strong(&obj)); move … }`. Each use of `obj` (type `C?`) is `__weak_obj.get()` |
+| `{ [unowned obj] in … }` | `{ let __unowned_obj = ::rustyswift_rt::Unowned::from(&obj); move … }`. Each use is `__unowned_obj.get()` |
 
-- In `init` phase 2, the `self` above is `__self_obj`, and `__self_obj.__tswift_self` works through `Rc`'s deref.
+- In `init` phase 2, the `self` above is `__self_obj`, and `__self_obj.__rustyswift_self` works through `Rc`'s deref.
 - **Returned closures from methods** are `impl FnMut(..) -> R + use<>`, or `use<T, …>` listing the generic type parameters in scope. Without it, edition 2024's return-position `impl Trait` captures the `&self` lifetime, and the caller cannot drop the object while holding the closure. That was found while writing the `weak_self` test.
 - A closure literal stored into a function-typed property is wrapped: `Some(::std::rc::Rc::new(closure))`. The coercion to `Rc<dyn Fn()>` happens at the `Some` argument.
 
@@ -438,7 +438,7 @@ impl P for ::std::rc::Rc<C> {                // makes `T: P` generics and `Box<d
 
 ### 12.2 Class-constrained protocols (`protocol P: AnyObject`, `protocol P: class`)
 ```rust
-pub trait P: ::tswift_rt::ClassObject {
+pub trait P: ::rustyswift_rt::ClassObject {
     fn m(&self, a: A);                       // only `&self` methods (Swift forbids `mutating` here)
 }
 // generated once per class-constrained protocol: class references conform too
@@ -456,18 +456,18 @@ impl P for C {
 - `ClassObject` is implemented for every `Class` and for `Rc<T: ClassObject>`, so the blanket impl satisfies the supertrait.
 
 ### 12.3 `AnyObject`
-- As a constraint, `T: AnyObject` → `T: ::tswift_rt::AnyObject`. This implies `Clone + 'static + ObjectRef`, and gives `ts_id()`, `ts_downgrade`/`ts_upgrade` and the associated `Weak` type. It is implemented for `Rc<T>` and for `Arc<T>`.
-- As a type, `AnyObject` → `Rc<dyn ::tswift_rt::ClassObject>`.
+- As a constraint, `T: AnyObject` → `T: ::rustyswift_rt::AnyObject`. This implies `Clone + 'static + ObjectRef`, and gives `ts_id()`, `ts_downgrade`/`ts_upgrade` and the associated `Weak` type. It is implemented for `Rc<T>` and for `Arc<T>`.
+- As a type, `AnyObject` → `Rc<dyn ::rustyswift_rt::ClassObject>`.
 - In a `where` clause or a protocol inheritance list, it marks the protocol class-constrained (12.2).
 
 ## 13. Casts
 
 | Swift | Rust (`x: Rc<dyn P>` or `Rc<dyn ClassObject>`) |
 |---|---|
-| `x as? C` | `::tswift_rt::ts_downcast::<C, _>(&x)`, giving `Option<Rc<C>>` |
-| `x is C` | `::tswift_rt::ts_downcast::<C, _>(&x).is_some()` |
-| `x as! C` | `::tswift_rt::ts_downcast::<C, _>(&x).unwrap()` |
-| `c as AnyObject`, `c as any P` | `(c) as ::std::rc::Rc<dyn ::tswift_rt::ClassObject>`, `(c) as ::std::rc::Rc<dyn P>` |
+| `x as? C` | `::rustyswift_rt::ts_downcast::<C, _>(&x)`, giving `Option<Rc<C>>` |
+| `x is C` | `::rustyswift_rt::ts_downcast::<C, _>(&x).is_some()` |
+| `x as! C` | `::rustyswift_rt::ts_downcast::<C, _>(&x).unwrap()` |
+| `c as AnyObject`, `c as any P` | `(c) as ::std::rc::Rc<dyn ::rustyswift_rt::ClassObject>`, `(c) as ::std::rc::Rc<dyn P>` |
 
 Casts from a `Box<dyn P>` existential (a protocol that is not class-constrained) are outside this issue.
 
@@ -510,7 +510,7 @@ This section summarizes the result.
   accessors `__f_C()` and `__self_C()`, a default method `__C__m` per member body, and a slot `m`
   per overridable member, whose default calls the nearest body.
 
-A concrete class's storage embeds one field struct per level (`struct Dog { __tswift_self,
+A concrete class's storage embeds one field struct per level (`struct Dog { __rustyswift_self,
 __f_Animal: Animal__Fields, __f_Dog: Dog__Fields }`). It implements each ancestor's trait, and
 overrides a slot to call its own body. A property of an ancestor is
 `x.__f_Animal().name`.
@@ -546,13 +546,13 @@ library. Swift's access rules hold: only `open` classes and members can be subcl
 overridden from another module.
 
 **What stays different from Swift** is listed in section 11 of the proposal. Errors that say
-"not supported in tswift yet" mark the shapes not implemented. `docs/book/reference/classes.md`
+"not supported in RustySwift yet" mark the shapes not implemented. `docs/book/reference/classes.md`
 lists them for users.
 
 **The protocol style.** Before inheritance, the recommended replacement was a protocol
 hierarchy: a class-constrained protocol with an extension for shared behavior, `final` classes
 conforming to it, and composition for shared state (the `shapes` test, lowered in full in
-`crates/tswift-rt/tests/classes.rs`). It still works and is still what the book recommends first,
+`crates/rustyswift-rt/tests/classes.rs`). It still works and is still what the book recommends first,
 as Swift's own guidance does. A class that has no subclass and is not `open` costs nothing
 extra: it is a plain class.
 
@@ -565,21 +565,21 @@ extra: it is a plain class.
   `Optional(main.C)`, `[main.C, main.C]` and `nil` follow from the existing impls.
   - **Module name**: the crate name if it is a valid Swift identifier (it does not start with a
     digit), else `main`. swiftc names the module after the file in the same way, so
-    `tests/run/bank_account.tswift` prints `bank_account.Account`.
+    `tests/run/bank_account.swift` prints `bank_account.Account`.
   - **`CustomStringConvertible`**: override `fn ts_description(&self) -> String { self.description() }`,
     and also emit `impl ::std::fmt::Display for C` (writing `self.description()`), so that
     `Rc<C>: Display` satisfies `T: CustomStringConvertible` bounds.
   - **Generic classes** print their arguments as Swift does (`main.Stack<Swift.String>`): override with
-    `String::from(Self::NAME) + "<" + &::tswift_rt::swift_type_name::<T>() + ">"`, with arguments
+    `String::from(Self::NAME) + "<" + &::rustyswift_rt::swift_type_name::<T>() + ">"`, with arguments
     separated by `", "`. `swift_type_name` maps `i64`, `String`, `Vec<_>`, `Option<_>`, `HashMap<_, _>`,
     `Character`, tuples, crate types and `Rc<C>` to Swift spellings.
 - **Exclusivity trap message**, modeled on Swift's (which names an address where we name the property):
   `Simultaneous accesses to Counter.value, but modification requires exclusive access. Previous access (a modification), current access (a read). Fatal access conflict detected.`
-  The panic location is the `.tswift` access, through `#[track_caller]`.
+  The panic location is the `.swift` access, through `#[track_caller]`.
 
 ## 16. Equality and hashing
 
-Swift synthesizes no `Equatable`/`Hashable` for classes, and neither does tswift. A class
+Swift synthesizes no `Equatable`/`Hashable` for classes, and neither does rustyswift. A class
 conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`, gets Swift's
 "type 'C' does not conform to protocol 'Equatable'" with a note saying what to declare.
 
@@ -589,7 +589,7 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
   operand is `&Rc<C>`). `PartialEq` goes on the storage, which `Rc<C>: PartialEq` delegates to:
   ```rust
   impl ::std::cmp::PartialEq for C {
-      fn eq(&self, __rhs: &Self) -> bool { C::ts_op_eq(self.__tswift_self.get(), __rhs.__tswift_self.get()) }
+      fn eq(&self, __rhs: &Self) -> bool { C::ts_op_eq(self.__rustyswift_self.get(), __rhs.__rustyswift_self.get()) }
   }
   ```
   So `a == b` (`Cmp(&a, &b).ts_eq()`), `contains`, `firstIndex(of:)` and `T: Equatable` work on
@@ -640,7 +640,7 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
   This matches Swift 6's strict-concurrency checking of non-Sendable classes.
 - A `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types (Swift's own rule) lowers to:
   - `Arc<C>` in type position;
-  - `::tswift_rt::alloc_sendable(C { … })` at the end of `init`;
+  - `::rustyswift_rt::alloc_sendable(C { … })` at the end of `init`;
   - no `SelfRef` and no `Field`s.
 
   Identity, printing and `AnyObject` work for `Arc`. In v1 such a class may not use `self` as a value, and may not be the target of `weak`/`unowned`.
@@ -654,7 +654,7 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
 
 ## 19. Interaction with Unicode `Character` and strings
 
-- `Character` properties are `Field<::tswift_rt::Character>`. `Character` is `Copy`, so `get` is a 24-byte copy.
+- `Character` properties are `Field<::rustyswift_rt::Character>`. `Character` is `Copy`, so `get` is a 24-byte copy.
 - `String` properties read in place for runtime operations (section 4.2), so `obj.name.count` counts grapheme clusters without cloning: `obj.name.read(N, |__p| __p.ts_count())`. Comparisons of string properties go through `Cmp`, so they use canonical equivalence (DESIGN.md "Unicode strings").
 - Class and property names may be any Swift identifier that is also a Rust identifier, which covers Unicode letters (`class Café`). Rust normalizes identifiers to NFC. The `NAME` string and exclusivity messages use the spelling as written. Emoji identifiers are not Rust identifiers and are rejected, as they are elsewhere.
 - `===` on `String`, `Character` or any other value type is a compile error (section 9). `[ObjectIdentifier: V]` and `Set<ObjectIdentifier>` work as Swift's.
@@ -678,11 +678,11 @@ print(c, c === d)          // hits=2 true
 ```
 ```rust
 pub struct Counter {
-    __tswift_self: ::tswift_rt::SelfRef<Counter>,
+    __rustyswift_self: ::rustyswift_rt::SelfRef<Counter>,
     name: ::std::string::String,
-    value: ::tswift_rt::Field<i64>,
+    value: ::rustyswift_rt::Field<i64>,
 }
-impl ::tswift_rt::Class for Counter {
+impl ::rustyswift_rt::Class for Counter {
     const NAME: &'static str = "main.Counter";
     fn ts_description(&self) -> ::std::string::String { self.description() }
 }
@@ -694,7 +694,7 @@ impl Counter {
         let __self_name: ::std::string::String;
         let mut __self_value: i64 = 0i64;
         __self_name = name;
-        ::tswift_rt::alloc(|__this| Self { __tswift_self: __this, name: __self_name, value: ::tswift_rt::Field::new(__self_value) })
+        ::rustyswift_rt::alloc(|__this| Self { __rustyswift_self: __this, name: __self_name, value: ::rustyswift_rt::Field::new(__self_value) })
     }
     pub fn increment__by(&self, step: i64) {
         { let __rhs = step; self.value.modify("Counter.value", |__p| *__p += __rhs) };
@@ -710,7 +710,7 @@ impl ::std::ops::Drop for Counter {
 let c = Counter::init__name(::std::string::String::from("hits"));
 let d = ::std::clone::Clone::clone(&c);
 d.increment__by(2i64);
-/* print */ (&::tswift_rt::Describe(&(c))).ts_describe() … ::tswift_rt::ts_identical(&c, &d) …
+/* print */ (&::rustyswift_rt::Describe(&(c))).ts_describe() … ::rustyswift_rt::ts_identical(&c, &d) …
 ```
 
 The test programs show the rest in full: `linked_list` (optional links, generic class,
@@ -740,13 +740,13 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    (`ts_keep_alive`), as Swift's iterator holds the collection's buffer.
 4. **Inheritance** (section 14) has the differences listed in section 11 of the proposal: no overridden `class` members or metatypes, no covariant subscript or property overrides, and the shapes that are still errors.
 5. **Exclusivity is always checked dynamically.** Swift diagnoses some conflicts at compile time
-   (local variables, struct properties). For class properties both check at run time. tswift's
+   (local variables, struct properties). For class properties both check at run time. RustySwift's
    message names `Class.property` and the access kinds instead of an address.
 6. **`unowned(unsafe)` is checked**, like `unowned`. It traps instead of being undefined behavior.
 7. **Escaping `self` from `deinit` always traps** immediately. Swift may crash later.
 8. **Stored closures must be `Fn`** (`Rc<dyn Fn>`). A closure in a class property cannot mutate its
    own captured variables; it mutates a captured class object instead.
-9. **Function-returned closures need a `var` binding** (`impl FnMut`). This is an existing tswift rule, and the tests follow it.
+9. **Function-returned closures need a `var` binding** (`impl FnMut`). This is an existing RustySwift rule, and the tests follow it.
 10. **`@derive(PartialEq, Hash)` on a class is structural.** Swift has no such derive.
 11. **`Sendable` classes** must be final and immutable (Swift's rule). They cannot be weakly
     referenced, or use `self` as a value, in v1.
@@ -778,19 +778,19 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    - identity, casts, closures with captures, optional chaining, weak stores.
 6. **Diagnostics:**
    - `Rc<C>` → `C`, `Rc<dyn P>` → `any P`, `Field<T>` → `T`, `WeakRef<C>` → `C?` (weak);
-   - hide `__tswift_self`, `__self_obj` and `__self_p` (→ `self.p`);
+   - hide `__rustyswift_self`, `__self_obj` and `__self_p` (→ `self.p`);
    - E0381 in an init → Swift's "'self' used before all stored properties are initialized";
    - `Rc<…>` cannot be sent between threads → "class instances are not `Sendable`";
    - `ObjectRef` not implemented → "expected to be an instance of a class".
-7. **Tests:** (done) move `tests/pending/classes/*` into `tests/run/`. The `.tswift` files are Swift (5.9+)
+7. **Tests:** (done) move `tests/pending/classes/*` into `tests/run/`. The `.swift` files are Swift (5.9+)
    programs, and their `.out` files are what Swift prints.
 
 ## 23. Implementation status
 
-Implemented in `crates/tswiftc/src/lower/class.rs`, as specified above, with these differences
+Implemented in `crates/rustyswiftc/src/lower/class.rs`, as specified above, with these differences
 found while implementing:
 
-- **Parameters.** A class-typed parameter is owned, like every tswift parameter, so passing a
+- **Parameters.** A class-typed parameter is owned, like every RustySwift parameter, so passing a
   reference moves it. Write `borrowing` (or pass `copy x`).
 - **Conformance forwarders** are blanket impls, not one per class:
   - `impl<__T: ?Sized + P> P for Rc<__T>` for a class-constrained protocol;

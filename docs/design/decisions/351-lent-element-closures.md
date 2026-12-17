@@ -6,7 +6,7 @@ methods do the same: `ts_elems()` clones every element, and `filter` clones it a
 predicate.
 
 When the compiler can prove that a closure only reads its element, it calls the runtime method's
-borrowing form instead (`tswift_rt::element_ref`: `ts_filter_ref`, `ts_map_ref`, …). Its
+borrowing form instead (`rustyswift_rt::element_ref`: `ts_filter_ref`, `ts_map_ref`, …). Its
 parameter is lowered as a borrowed name (`(*__dollar0).score`, through `deref_names`). The
 method then copies only what it returns: the kept elements of `filter`, and the found element of
 `first(where:)`.

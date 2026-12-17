@@ -1,27 +1,27 @@
-# `tswift lsp`: a language server in the CLI (design)
+# `rustyswift lsp`: a language server in the CLI (design)
 
 Status: implemented in four pull requests (section 8): PR 1 (JSON-RPC, lifecycle, document
 symbols, the session runner), PR 2 (diagnostics, `lsp/check.rs`), PR 3 (definition and hover:
-`--ide-facts` in tswiftc, `lsp/nav.rs`) and PR 4 (the VS Code extension in `editors/vscode` and
+`--ide-facts` in rustyswiftc, `lsp/nav.rs`) and PR 4 (the VS Code extension in `editors/vscode` and
 the book page "Editor setup").
 
-The review settled the open questions (section 10): `tswift-syntax` is the CLI's one dependency;
+The review settled the open questions (section 10): `rustyswift-syntax` is the CLI's one dependency;
 `ide.rs` joins the rustc-API allow-list, with `--ide-facts` under 20% of a check's time; the VS
 Code extension commits `package.json` and `package-lock.json` only. A check that is killed or
 superseded must leave no temporary files or metadata behind (section 2).
 
 ## Goal and v1 scope
 
-`tswift lsp` speaks the Language Server Protocol over stdin/stdout, so any LSP editor can use
+`rustyswift lsp` speaks the Language Server Protocol over stdin/stdout, so any LSP editor can use
 it. VS Code gets a small extension in `editors/vscode`. Version 1 provides:
 
 1. **Diagnostics** when a file is opened or saved. They come from the real compiler in
-   check-only mode, so they are exactly the errors and warnings of `tswift build`, worded in Swift
+   check-only mode, so they are exactly the errors and warnings of `rustyswift build`, worded in Swift
    terms.
 2. **Document symbols** (outline, breadcrumbs, "go to symbol in file"), from the parser.
 3. **Go to definition** and **hover with types**.
 4. **VS Code**: a language definition, a TextMate grammar, and a client that starts
-   `tswift lsp`.
+   `rustyswift lsp`.
 
 Not in v1: completion, rename, find references, formatting, semantic tokens, workspace symbols,
 diagnostics as you type, and code actions. Section 9 sketches how the design extends to some of
@@ -29,16 +29,16 @@ them.
 
 ## 1. Where the server lives
 
-The server is in the `tswift` CLI crate (`crates/tswift/src/lsp/`), not in `tswiftc`, for three
+The server is in the `rustyswift` CLI crate (`crates/rustyswift/src/lsp/`), not in `rustyswiftc`, for three
 reasons:
-- `tswift` builds with stable Rust and has no dependencies. It already finds `tswiftc`, the
+- `rustyswift` builds with stable Rust and has no dependencies. It already finds `rustyswiftc`, the
   runtime and the toolchain (`locate`), and it already plans package builds (`package::plan`).
 - A long-lived process must not link `librustc_driver`. rustc sessions are not designed to be
   reused, and a compiler ICE must not kill the editor's server.
-- The server runs `tswiftc` once per check, as a child process. A crash, a stack overflow or a
+- The server runs `rustyswiftc` once per check, as a child process. A crash, a stack overflow or a
   hang in the compiler costs one check, not the session.
 
-The CLI gains one dependency: `tswift-syntax`, the workspace's parser crate. It has no
+The CLI gains one dependency: `rustyswift-syntax`, the workspace's parser crate. It has no
 dependencies and no rustc use, and it builds on stable. With it, the server parses files in
 process for symbols and for a syntactic fallback (section 5). No crates.io dependency is added.
 
@@ -46,7 +46,7 @@ process for symbols and for a syntactic fallback (section 5). No crates.io depen
 
 **Command.** For each check the server runs:
 
-    tswiftc <module files> --emit=metadata --error-format=json --out-dir <cache>/lsp/<hash> \
+    rustyswiftc <module files> --emit=metadata --error-format=json --out-dir <cache>/lsp/<hash> \
             [--crate-type lib] [--extern …] [-L dependency=…] [--ide-facts <file>]
 
 - `--emit=metadata` is what `cargo check` uses. rustc runs the whole analysis (name resolution,
@@ -56,19 +56,19 @@ process for symbols and for a syntactic fallback (section 5). No crates.io depen
   wrapped by `SwiftEmitter`, so the JSON messages carry the same Swift wording, the same hidden
   std notes and the same rewritten suggestions as the terminal output. I checked this by hand: a
   `return "x"` in a `-> Int` function gives `"label":"expected `Int`, found `String`"`, with spans
-  in the `.tswift` file.
-- No tswiftc change is needed for diagnostics.
+  in the `.swift` file.
+- No rustyswiftc change is needed for diagnostics.
 
-**Measured** with the current debug `tswiftc` (its `librustc_driver` is the release build from
+**Measured** with the current debug `rustyswiftc` (its `librustc_driver` is the release build from
 the toolchain), wall time per run:
 
 | file | lines | `--emit=metadata` | `--emit=link` (today's build) |
 |---|---:|---:|---:|
-| `tests/run/01_hello.tswift` | 5 | 37 ms | 112 ms |
+| `tests/run/01_hello.swift` | 5 | 37 ms | 112 ms |
 | error case (one type mismatch) | 3 | 44 ms | – |
-| `tests/run/globals.tswift` | 135 | 80 ms | 295 ms |
-| `tests/conformance/121_tiny_interpreter.tswift` | 258 | 87 ms | 196 ms |
-| `tests/robustness/corpus/many_functions_2000.tswift` | 2001 | 204 ms | 303 ms |
+| `tests/run/globals.swift` | 135 | 80 ms | 295 ms |
+| `tests/conformance/121_tiny_interpreter.swift` | 258 | 87 ms | 196 ms |
+| `tests/robustness/corpus/many_functions_2000.swift` | 2001 | 204 ms | 303 ms |
 
 - Check-only costs about 40 to 200 ms per save for modules of this size, which is fast enough to
   run on every save without batching.
@@ -76,8 +76,8 @@ the toolchain), wall time per run:
   whole AST each time, so the incremental cache mostly misses. v1 does not use it.
 
 **Which files form the module.** A check covers the module that contains the saved file, and it
-uses the same rules as `tswift build`:
-- In a package (a `tswift.toml` in an ancestor directory), the module is `src/`, or the test
+uses the same rules as `rustyswift build`:
+- In a package (a `rustyswift.toml` in an ancestor directory), the module is `src/`, or the test
   module for a file under `tests/`. The server uses `package::plan` for the flags. Dependencies
   must already be built: if a dependency's `lib<X>.rlib` and interface are missing or stale, the
   server builds them once with the normal build steps (with codegen, because clients need the
@@ -113,7 +113,7 @@ uses the same rules as `tswift build`:
   diagnostic at the start of the saved file ("the compiler failed: …", with the compiler's
   non-JSON output) instead of silence.
 - A test program in a package's `tests/` is its own module, checked with the package's flags
-  and, for a library package, the library itself (built first), as `tswift test` does. A file
+  and, for a library package, the library itself (built first), as `rustyswift test` does. A file
   outside `src/` and `tests/` is checked alone.
 
 **Unsaved edits.** Diagnostics reflect the files on disk. The server works on saved files only,
@@ -125,7 +125,7 @@ unsaved-buffer checks of section 9.
 
 ## 3. JSON-RPC with std only
 
-The server includes a small JSON module, `crates/tswift/src/lsp/json.rs`, of about 300 lines:
+The server includes a small JSON module, `crates/rustyswift/src/lsp/json.rs`, of about 300 lines:
 - `enum Json { Null, Bool, Num(f64), Str(String), Arr(Vec<Json>), Obj(Vec<(String, Json)>) }`
 - a recursive-descent parser with a depth limit, which handles `\uXXXX` escapes and surrogate
   pairs;
@@ -141,7 +141,7 @@ malformed input.
 **Transport** (`lsp/rpc.rs`):
 - Read `Content-Length:` headers up to the blank line, then exactly that many bytes.
 - Write the same framing to a locked `stdout`.
-- Log to stderr only, and only when `TSWIFT_LSP_LOG=1`.
+- Log to stderr only, and only when `RUSTYSWIFT_LSP_LOG=1`.
 
 **Messages handled:**
 
@@ -159,16 +159,16 @@ byte offsets, which every span uses, to either encoding.
 
 **Threads.** There are two threads:
 - the main thread reads messages and answers requests from in-memory state;
-- a check worker runs `tswiftc`.
+- a check worker runs `rustyswiftc`.
 
 Both write through one `Mutex<Stdout>`. No async runtime is used.
 
 ## 4. Document symbols (parser only)
 
-`tswift_syntax::parse` runs on the buffer's current text, saved or not. Its items become a
+`rustyswift_syntax::parse` runs on the buffer's current text, saved or not. Its items become a
 `DocumentSymbol` tree:
 
-| tswift item | LSP symbol kind | children |
+| RustySwift item | LSP symbol kind | children |
 |---|---|---|
 | struct, enum, class, actor | Struct, Enum, Class | members |
 | protocol | Interface | requirements |
@@ -189,8 +189,8 @@ There are two sources of answers, and the server uses the better one available.
 
 ### 5a. Compiler facts (precise; computed with the saved check)
 
-The tswiftc flag `--ide-facts <file>` makes the check-only run also write a facts file. It is
-written in `after_analysis`, from rustc's own results, by `crates/tswiftc/src/ide.rs`, one HIR
+The rustyswiftc flag `--ide-facts <file>` makes the check-only run also write a facts file. It is
+written in `after_analysis`, from rustc's own results, by `crates/rustyswiftc/src/ide.rs`, one HIR
 visitor (`nested_filter::OnlyBodies` over `hir_visit_all_item_likes_in_crate`, with each body's
 `TypeckResults`):
 - **References.** For every path (expressions and types), method call and field access:
@@ -198,14 +198,14 @@ visitor (`nested_filter::OnlyBodies` over `hir_visit_all_item_likes_in_crate`, w
     `DefId` from `field_index`) gives the definition: a local's binding pattern, or
     `def_ident_span`;
   - the lowering gives generated nodes the span of the Swift construct, so both spans already
-    point into `.tswift` files;
+    point into `.swift` files;
   - a use is kept only when its span is exactly an identifier in the source, which drops the
     generated glue that shares a larger span; the first (outermost) definition per use wins;
   - a stored property's field carries its whole declaration's span (`var x: Int`), so the
     definition is narrowed to the name (in `ide.rs` for local definitions, in the server for a
     library's, whose source rustc does not load);
-  - definitions in a tswift library point into the library's source (rustc's metadata keeps those
-    spans); definitions in Rust crates (`std`, `core`, `alloc`, `tswift_rt`, …) are skipped
+  - definitions in a RustySwift library point into the library's source (rustc's metadata keeps those
+    spans); definitions in Rust crates (`std`, `core`, `alloc`, `rustyswift_rt`, …) are skipped
     without decoding their spans.
 - **Types.** For every binding pattern and every identifier-spanned path or field expression:
   - the type is printed with `with_no_trimmed_paths!(with_no_visible_paths!(…))` and passed
@@ -223,23 +223,23 @@ visitor (`nested_filter::OnlyBodies` over `hir_visit_all_item_likes_in_crate`, w
 
 The file is JSON lines, one fact per line, offsets in bytes into the named (canonical) file:
 
-    {"use":["/abs/main.tswift",lo,hi],"def":["/abs/geo.tswift",lo,hi]}
-    {"type":["/abs/main.tswift",lo,hi],"ty":"[Int]"}
+    {"use":["/abs/main.swift",lo,hi],"def":["/abs/geo.swift",lo,hi]}
+    {"type":["/abs/main.swift",lo,hi],"ty":"[Int]"}
 
 **Errors.** rustc calls `after_analysis` only when analysis found no errors, so a module with
 errors has no facts, and the server uses the fallback (5b) until a check succeeds. Running the
 facts earlier (forcing `typeck` from `after_expansion`) would change the order of diagnostics.
 
-**Cost** (release `tswiftc`, medians of 15 interleaved runs, CPU time of the compiler process;
+**Cost** (release `rustyswiftc`, medians of 15 interleaved runs, CPU time of the compiler process;
 wall time in parentheses):
 
 | file | lines | check | with facts | overhead | facts |
 |---|---:|---:|---:|---:|---:|
-| `tests/run/01_hello.tswift` | 5 | 25 ms (36) | 24 ms (37) | ±0% | 6 |
-| `tests/run/globals.tswift` | 135 | 82 ms (72) | 81 ms (73) | ±0% | 230 |
-| `tests/conformance/121_tiny_interpreter.tswift` | 258 | 81 ms (83) | 83 ms (84) | +2.4% | 538 |
-| `tests/conformance/122_json_codec.tswift` | 212 | 73 ms (73) | 77 ms (74) | +5.8% | 457 |
-| `tests/robustness/corpus/many_functions_2000.tswift` | 2001 | 156 ms (158) | 161 ms (161) | +3.3% | 6001 |
+| `tests/run/01_hello.swift` | 5 | 25 ms (36) | 24 ms (37) | ±0% | 6 |
+| `tests/run/globals.swift` | 135 | 82 ms (72) | 81 ms (73) | ±0% | 230 |
+| `tests/conformance/121_tiny_interpreter.swift` | 258 | 81 ms (83) | 83 ms (84) | +2.4% | 538 |
+| `tests/conformance/122_json_codec.swift` | 212 | 73 ms (73) | 77 ms (74) | +5.8% | 457 |
+| `tests/robustness/corpus/many_functions_2000.swift` | 2001 | 156 ms (158) | 161 ms (161) | +3.3% | 6001 |
 
 Well under the 20% limit. The first version cost +15% to +43%: the visible-path map, a
 `canonicalize` system call per fact, and decoding the spans of `std` definitions. Each was fixed
@@ -272,15 +272,15 @@ would still give partial answers where rustc's typeck gives exact ones in the sa
 ## 6. VS Code extension (`editors/vscode`)
 
 - `package.json`:
-  - a language `tswift` (extension `.tswift`, aliases `tswift`, `TSwift`);
+  - a language `rustyswift` (extension `.swift`, aliases `rustyswift`, `RustySwift`);
   - the grammar;
   - `language-configuration.json`: comments `//` and `/* */`, brackets, auto-closing pairs,
     indentation rules for `{`/`}`;
-  - one setting, `tswift.path`, the path to the `tswift` binary (default: `tswift` on `PATH`).
+  - one setting, `rustyswift.path`, the path to the `rustyswift` binary (default: `rustyswift` on `PATH`).
 - `extension.js`, about 30 lines, uses `vscode-languageclient` (the extension's only npm
-  dependency; nothing in the Rust build depends on it) to start `tswift lsp` over stdio.
-- `syntaxes/tswift.tmLanguage.json` (scope `source.tswift`) covers:
-  - keywords and contextual keywords, taken from `tswift-syntax`'s keyword table;
+  dependency; nothing in the Rust build depends on it) to start `rustyswift lsp` over stdio.
+- `syntaxes/rustyswift.tmLanguage.json` (scope `source.rustyswift`) covers:
+  - keywords and contextual keywords, taken from `rustyswift-syntax`'s keyword table;
   - string literals with `\(…)` interpolation (nested scopes), multi-line `"""` strings and raw
     `#"…"#` strings;
   - comments, including nested `/* */`;
@@ -306,23 +306,23 @@ The grammar is checked in the gate, by `editors/vscode/test.sh`, which never run
   exactly the words the parser matches by text (`at_contextual`, `is_contextual`,
   `CONTEXTUAL_MODIFIERS`, …) minus the attribute-only ones, so a new keyword cannot be forgotten;
 - after `npm install` (the dev dependencies `vscode-textmate` and `vscode-oniguruma`), it
-  tokenizes `test/sample.tswift` and checks the scopes listed in `test/tokenize.js`. Without
+  tokenizes `test/sample.swift` and checks the scopes listed in `test/tokenize.js`. Without
   them that step is skipped, and the script says so.
 
 ## 7. Tests: scripted LSP sessions
 
 The sessions live in `tests/lsp/<name>/`:
 - `session.lsp` is the script;
-- the `.tswift` files (or a package) it opens.
+- the `.swift` files (or a package) it opens.
 
-The runner, `tests/lsp/run.sh`, builds the workspace, starts `target/debug/tswift lsp` with
-`TSWIFTC=target/debug/tswiftc`, and plays the script over the child's stdin and stdout. The
+The runner, `tests/lsp/run.sh`, builds the workspace, starts `target/debug/rustyswift lsp` with
+`RUSTYSWIFTC=target/debug/rustyswiftc`, and plays the script over the child's stdin and stdout. The
 script format:
 
     # comments
     -> {"method":"initialize","params":{"rootUri":"$ROOT","capabilities":{}}}
     <- {"id":1,"result":{"capabilities":{"documentSymbolProvider":true}}}
-    -> {"method":"textDocument/didSave","params":{"textDocument":{"uri":"$ROOT/main.tswift"}}}
+    -> {"method":"textDocument/didSave","params":{"textDocument":{"uri":"$ROOT/main.swift"}}}
     <- {"method":"textDocument/publishDiagnostics","params":{"diagnostics":[{"message":"cannot find 'x' in scope"}]}}
 
 - `->` lines are sent. The runner adds `jsonrpc`, numbers the requests with `id`, and adds the
@@ -333,7 +333,7 @@ script format:
   waits up to 30 s for its match.
 - `$ROOT` expands to the test directory as a `file://` URI. `$TEXT(file)` expands to a file's
   contents, for `didOpen`.
-- The matcher and framing are in a Rust test binary (`crates/tswift/tests/lsp_sessions.rs`), so
+- The matcher and framing are in a Rust test binary (`crates/rustyswift/tests/lsp_sessions.rs`), so
   they reuse `lsp/json.rs` and run on every platform. The shell script only builds and calls it.
 
 Planned sessions:
@@ -353,19 +353,19 @@ Planned sessions:
 - hover:
   - a type on an inferred `let`, a signature on a call, and nothing on a keyword
 - UTF-16 positions after `é` and an emoji;
-- a compiler crash, simulated with a `TSWIFTC` script that aborts, which gives one diagnostic;
+- a compiler crash, simulated with a `RUSTYSWIFTC` script that aborts, which gives one diagnostic;
 - `$/cancelRequest` and an unknown method.
 
 `tests/lsp/run.sh` and `editors/vscode/test.sh` join the gate. The JSON module and the position
-conversion get unit tests in `cargo test -p tswift`.
+conversion get unit tests in `cargo test -p rustyswift`.
 
 ## 8. Implementation plan (separate PRs)
 
 1. `lsp/json.rs`, `lsp/rpc.rs`, lifecycle, document store, document symbols, the session runner,
-   and the first sessions. Add `tswift lsp --help` to `help.rs`.
+   and the first sessions. Add `rustyswift lsp --help` to `help.rs`.
 2. Diagnostics: running the check, scheduling, the JSON-to-LSP mapping, package and dependency
    handling, and the sessions for them.
-3. `--ide-facts` in tswiftc (`ide.rs`, plus the API allow-list and the bump doc), definition and
+3. `--ide-facts` in rustyswiftc (`ide.rs`, plus the API allow-list and the bump doc), definition and
    hover from facts, the syntactic fallback, and the sessions. Measure the facts overhead here.
 4. `editors/vscode`: the grammar, the configuration, the client, and `test.sh`. This is
    independent of 2 and 3 and can land in any order after 1.
@@ -385,8 +385,8 @@ PR 4 adds the book page "Editor setup" (`docs/book/editors.md`).
 Answered yes to 1 and 2; for 3, `package.json` and `package-lock.json` are committed, never
 `node_modules`, and the gate never runs `npm install`.
 
-1. Should `tswift-syntax` become a dependency of the CLI? It is the only new dependency, and it
-   keeps symbols and the fallback in process. The alternative is a `tswiftc --ide-outline` mode,
+1. Should `rustyswift-syntax` become a dependency of the CLI? It is the only new dependency, and it
+   keeps symbols and the fallback in process. The alternative is a `rustyswiftc --ide-outline` mode,
    which costs a process per request.
 2. The `--ide-facts` flag puts one more file under the rustc API allow-list. Is that acceptable
    for precise hover and definition? Without it, hover has no inferred types, only annotations.

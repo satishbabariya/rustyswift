@@ -1,13 +1,13 @@
 # Rust interop
 
-tswift compiles to the same rustc AST that Rust source would produce, so tswift code and Rust code
+RustySwift compiles to the same rustc AST that Rust source would produce, so RustySwift code and Rust code
 meet at the level of types and traits, not through a foreign-function interface. This chapter is
 about what works **today**. Crates from crates.io work through an interim, Cargo-based setup
-([Using Rust crates](#using-rust-crates)), also from a package's `tswift.toml`; tswift libraries
+([Using Rust crates](#using-rust-crates)), also from a package's `rustyswift.toml`; RustySwift libraries
 are covered in [Modules, access control and packages](modules.md). A stable library ABI is not
 planned (Rust has none).
 
-## Every tswift type is a Rust type
+## Every RustySwift type is a Rust type
 
 `[Int]` is a `Vec<i64>`, `String` is `std::string::String`, `T?` is `Option<T>`, a `struct` is a
 Rust struct, and a `protocol` is a trait. See [Types](types.md) for the full table. There is no
@@ -116,7 +116,7 @@ print(debugText([1, 2]))
 
 ## Derives
 
-`@derive(…)` passes Rust's built-in derives through to a struct or enum. tswift already derives
+`@derive(…)` passes Rust's built-in derives through to a struct or enum. RustySwift already derives
 `Clone` (and `Debug` when it can) for every type without a function-typed field, plus whatever the
 declared protocols imply (`Equatable` → `PartialEq`, …). `@derive` adds the rest:
 
@@ -141,9 +141,9 @@ imported; see the next section.
 
 ## Using Rust crates
 
-tswift has no package manager yet. In the meantime, a program uses crates from crates.io through an
-ordinary Cargo package that lists them as dependencies, and `tswift` builds that package with the
-compiler's own toolchain. Crates have to come from the exact rustc that `tswiftc` links, so a
+RustySwift has no package manager yet. In the meantime, a program uses crates from crates.io through an
+ordinary Cargo package that lists them as dependencies, and `rustyswift` builds that package with the
+compiler's own toolchain. Crates have to come from the exact rustc that `rustyswiftc` links, so a
 crate built by a different Rust version cannot be loaded.
 
 Create the package once, next to your program:
@@ -154,10 +154,10 @@ $ cargo add --manifest-path deps/Cargo.toml serde --features derive
 $ cargo add --manifest-path deps/Cargo.toml serde_json
 ```
 
-Then pass it with `--deps` (to `tswift run`, `tswift build` or `tswift test`, before the file):
+Then pass it with `--deps` (to `rustyswift run`, `rustyswift build` or `rustyswift test`, before the file):
 
 ```console
-$ tswift run --deps deps points.tswift
+$ rustyswift run --deps deps points.swift
 {"x":1,"y":2}
 Point(x: 1, y: 2) true
 ```
@@ -165,7 +165,7 @@ Point(x: 1, y: 2) true
 `--deps` runs `cargo build` on the package and makes each of its direct dependencies importable.
 The first run downloads and compiles them; later runs reuse Cargo's build. A crate you built
 yourself with the same toolchain can be passed directly with `--extern name=path/to/libname.rlib`
-(and `-L dependency=<dir>` for its own dependencies); `tswiftc` accepts the same flags.
+(and `-L dependency=<dir>` for its own dependencies); `rustyswiftc` accepts the same flags.
 
 `import` brings a crate's names into scope, as it does for a Swift module: `import serde` makes
 every public name of `serde` visible (including its `Serialize` and `Deserialize` derives), and
@@ -195,7 +195,7 @@ print(back, back == p)
 ```
 
 `to_string` and `from_str` are Rust functions, so they take Rust references (`borrow p`) and
-return a Rust `Result`. tswift does not know a Rust function's parameter types when it lowers a
+return a Rust `Result`. RustySwift does not know a Rust function's parameter types when it lowers a
 call, so it does not insert the borrow; forgetting it is an error that says what to write
 (`this function takes a borrow: pass \`borrow p\``). A string literal is the exception: passed
 to a Rust function (called by path or imported by name), it is a Rust `&str`, so
@@ -207,8 +207,8 @@ An `indirect` enum stores its recursive payloads as shared `Rc`s, so deriving se
 `Deserialize` for one needs serde's `rc` feature (`features = ["derive", "rc"]` in the package's
 `Cargo.toml`).
 
-A derive's errors point into the tswift source. Here `Secret` does not implement `Serialize`
-(`tests/interop/serde_missing_conformance.tswift`):
+A derive's errors point into the RustySwift source. Here `Secret` does not implement `Serialize`
+(`tests/interop/serde_missing_conformance.swift`):
 
 ```swift,ignore
 import serde
@@ -226,7 +226,7 @@ struct Account {
 
 ```text
 error[E0277]: type `Secret` does not conform to protocol `serde.Serialize`
-  --> account.tswift:7:1
+  --> account.swift:7:1
    |
  7 | / @derive(Serialize)
  8 | | struct Account {
@@ -242,7 +242,7 @@ error[E0277]: type `Secret` does not conform to protocol `serde.Serialize`
 An attribute that is not one of Swift's own is passed to Rust as an attribute, with its arguments
 translated:
 
-| tswift | Rust |
+| RustySwift | Rust |
 |---|---|
 | `@must_use` | `#[must_use]` |
 | `@serde(default)` | `#[serde(default)]` |
@@ -285,32 +285,32 @@ enum Event {
 ```
 
 Attribute macros from a crate work the same way (`@tokio.main`, or `@traced` after
-`import derive_hello`), and their errors point into the tswift source. A Rust attribute on a class,
+`import derive_hello`), and their errors point into the RustySwift source. A Rust attribute on a class,
 a property of a class, an extension, a protocol, a type alias or a top-level variable is an error:
-tswift lowers those to several Rust items, so there is no one item to put it on. An unknown
+RustySwift lowers those to several Rust items, so there is no one item to put it on. An unknown
 attribute is rustc's error: ``cannot find attribute `no_such_attribute` in this scope``.
 
-## Using tswift code from Rust
+## Using RustySwift code from Rust
 
-`tswiftc` accepts rustc's flags, so it can build a library:
+`rustyswiftc` accepts rustc's flags, so it can build a library:
 
 ```console
-$ tswiftc mylib.tswift --crate-type lib --crate-name mylib -o libmylib.rlib
+$ rustyswiftc mylib.swift --crate-type lib --crate-name mylib -o libmylib.rlib
 ```
 
 A Rust crate can then link it with `--extern mylib=libmylib.rlib` (plus `-L` for the directory of
-`libtswift_rt.rlib`) and call its items. Function names include the argument labels, so
+`librustyswift_rt.rlib`) and call its items. Function names include the argument labels, so
 `public func greet(person name: String)` is `mylib::greet__person` in Rust (and an unlabeled
 `drop(_:)` is `ts_drop`, so that it does not collide with `Drop::drop`). This mangling is an
 implementation detail, not a stable interface yet. Only `public` declarations, and the `public`
 members of public types, are visible outside the crate (see
-[access control](modules.md#access-control)); another tswift module imports the library with
+[access control](modules.md#access-control)); another RustySwift module imports the library with
 `import mylib` (see [Libraries](modules.md#libraries)).
 
 ## What is not there yet
 
 - A package registry: crates come from a Cargo package passed with `--deps` (or named in a
-  package's `tswift.toml`).
+  package's `rustyswift.toml`).
 - Rust macros (`vec!`, `format!`), lifetimes, `unsafe`, and raw pointers.
 - Automatic borrows for Rust functions that take `&T`: write `borrow x`.
 - Rust attributes on classes, extensions, protocols and type aliases.

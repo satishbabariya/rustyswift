@@ -1,13 +1,13 @@
 # Rust crates for the interop tests and the "Using Rust crates" chapter of the book.
 #
 # `cargo build` here (with the repository's pinned toolchain, from rust-toolchain.toml) produces
-# rlibs and proc-macro libraries that tswiftc can load: they must come from the same rustc that
-# tswiftc links. `tests/interop/run.sh` builds this and passes the results to tswiftc with
+# rlibs and proc-macro libraries that rustyswiftc can load: they must come from the same rustc that
+# rustyswiftc links. `tests/interop/run.sh` builds this and passes the results to rustyswiftc with
 # `-L dependency=target/debug/deps --extern serde=… --extern serde_json=…`.
 #
 # This package is never used itself; it only pulls in its dependencies.
 [package]
-name = "tswift-interop-deps"
+name = "rustyswift-interop-deps"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -19,5 +19,5 @@ path = "src/lib.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Not part of the tswift workspace.
+# Not part of the rustyswift workspace.
 [workspace]

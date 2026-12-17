@@ -1,11 +1,11 @@
-{"meta":{"empty":[],"lines":-1200,"stable":false},"name":"tswift \"core\"","tags":["swift","rust",null],"version":2}
+{"meta":{"empty":[],"lines":-1200,"stable":false},"name":"rustyswift \"core\"","tags":["swift","rust",null],"version":2}
 {
   "meta": {
     "empty": [],
     "lines": -1200,
     "stable": false
   },
-  "name": "tswift \"core\"",
+  "name": "rustyswift \"core\"",
   "tags": [
     "swift",
     "rust",

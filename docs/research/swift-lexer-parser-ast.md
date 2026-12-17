@@ -1,4 +1,4 @@
-# Swift lexer, parser and syntax tree: research notes for tswift
+# Swift lexer, parser and syntax tree: research notes for RustySwift
 
 Source studied: `swift-syntax` at commit `6a7b5285c994` (2026-12-16). All citations
 are `path:line` relative to the swift-syntax repo root. Abbreviations:
@@ -17,7 +17,7 @@ are `path:line` relative to the swift-syntax repo root. Abbreviations:
 | `OpDefaults` | `Sources/SwiftOperators/OperatorTable+Defaults.swift` |
 | `*Nodes` | `CodeGeneration/Sources/SyntaxSupport/<X>Nodes.swift` |
 
-tswift context: the language uses Swift syntax with Rust semantics. A hand-written Rust
+RustySwift context: the language uses Swift syntax with Rust semantics. A hand-written Rust
 lexer and parser build `rustc_ast` directly. So the parts of Swift's grammar that need
 type checking (overloads, literal protocols, implicit members, existential boxing) are
 the parts we have to change or drop.
@@ -39,7 +39,7 @@ the parts we have to change or drop.
    (`Expr:918`, `Expr:958`), and contextual keywords need their operand on the same
    line (`Stmt:1021-1026`).
 3. **Flat binary sequences folded afterwards by a precedence table**
-   (`Expr:158-243`, `Fold:288-456`). For tswift, hard-code the table (§3) and fold with
+   (`Expr:158-243`, `Fold:288-456`). For RustySwift, hard-code the table (§3) and fold with
    precedence climbing while parsing.
 4. **Statement-condition expression flavor.** In `if`/`while`/`guard`/`for`/`switch`
    heads, a `{` is not taken as a trailing closure unless a bounded lookahead proves it
@@ -49,7 +49,7 @@ the parts we have to change or drop.
    Rust this is `let save = self.pos; ...; self.pos = save;` over a pre-lexed
    `Vec<Token>`.
 
-**Change these for tswift:**
+**Change these for rustyswift:**
 - Parse patterns with their own pattern grammar. swift-syntax parses most `case`
   patterns as expressions and leaves the rest to semantic analysis (`Pat:216-272`).
   Rust patterns need a real pattern tree.
@@ -59,7 +59,7 @@ the parts we have to change or drop.
   `fallthrough`, `defer` (v0), operator and precedencegroup declarations, and
   property wrappers.
 - Labels, default arguments, computed properties and implicit members (`.foo`) need a
-  small crate-wide symbol table in the tswift front end. §5.3 explains why. The same
+  small crate-wide symbol table in the RustySwift front end. §5.3 explains why. The same
   table also handles overloading by argument label, which Rust does not have.
 
 ---
@@ -83,7 +83,7 @@ the parts we have to change or drop.
      token's trailing trivia had one (`Cursor:630-632`).
   4. Lex the trailing trivia. Its mode is `.noNewlines` in normal code
      (`Cursor:162-171`).
-- **tswift recommendation:** lex the whole file into a `Vec<Token>` first. Each token
+- **RustySwift recommendation:** lex the whole file into a `Vec<Token>` first. Each token
   has `kind`, `span`, `at_line_start: bool`, `leading_ws: bool` and `trailing_ws: bool`.
   The string-interpolation state machine is the only stateful part. Pre-lexing makes
   backtracking a saved index.
@@ -103,7 +103,7 @@ How trivia is attached to tokens:
   belongs to the leading trivia of the next token.
 - Block comments nest (`Cursor:1077-1117`, `depth` counter). A block comment that
   contains a newline makes the next token "at start of line" (`Cursor:1613-1619`).
-- For tswift, only three things matter: whitespace and comments are skipped; we
+- For RustySwift, only three things matter: whitespace and comments are skipped; we
   record `at_line_start`; and we record whether whitespace or a comment touches each
   side of the token (for operator boundness). Doc comments `///` can later become
   `#[doc]` attributes.
@@ -134,7 +134,7 @@ func guard if import in init inout internal is let nil operator precedencegroup 
 protocol public repeat rethrows return self Self static struct subscript super switch
 throw throws true try typealias var where while`.
 
-**Contextual** (identifier unless the context makes it a keyword; tswift-relevant
+**Contextual** (identifier unless the context makes it a keyword; rustyswift-relevant
 ones): `async await some any borrowing consuming mutating nonmutating consume copy
 borrow discard get set willSet didSet lazy weak unowned open package final override
 convenience required indirect mutating sending each`, plus others.
@@ -146,7 +146,7 @@ expression (an identifier, literal, prefix operator, or `self`). For `.`, `(` or
 the decision depends on whitespace: `consume (x)` is a keyword plus an operand, and
 `consume(x)` is a call (`Stmt:1100-1113`).
 
-**tswift:** keep the same split. Reserve the Swift list minus `associatedtype`
+**rustyswift:** keep the same split. Reserve the Swift list minus `associatedtype`
 (contextual is fine), `fallthrough`, `operator`, `precedencegroup`, `subscript` and
 `rethrows` if they are not supported. Treat `some`, `any`, `borrowing`, `consuming`,
 `mutating`, `consume`, `copy`, `async`, `await`, `get` and `set` as contextual.
@@ -173,7 +173,7 @@ the decision depends on whitespace: `consume (x)` is a keyword plus an operand, 
   (`Expr:756-763`).
 - There is no leading-dot float: `.5` is diagnosed and recovered as `0.5`
   (`Expr:1443-1470`).
-- **tswift:** Rust uses the same `_` separators and prefixes. Emit `LitKind::Int` or
+- **rustyswift:** Rust uses the same `_` separators and prefixes. Emit `LitKind::Int` or
   `LitKind::Float` unsuffixed and let rustc infer the type. Hex floats can be dropped.
 
 ### 1.7 String literals and interpolation
@@ -203,7 +203,7 @@ stringQuote  stringSegment("a")  backslash  leftParen  identifier(x)  rightParen
   escape (`Cursor:2291-2300`).
 - Swift has no character-literal syntax: `"a"` becomes a `Character` by type
   inference. `'a'` is lexed as `singleQuote` only so it can be diagnosed.
-- **tswift lowering:** `"lit \(e1) and \(e2)"` becomes
+- **RustySwift lowering:** `"lit \(e1) and \(e2)"` becomes
   `{ let __a0 = &(e1); let __a1 = &(e2); ::std::format!("lit {} and {}", __a0, __a1) }`.
   We build `rustc_ast`, so a `MacCall` needs a `TokenStream`. Binding the
   sub-expressions to fresh identifiers first means the macro arguments are only
@@ -265,7 +265,7 @@ What this gives the grammar:
 | `x\n+ y` | `+` is unbound on both sides, so binary | **continues the expression** |
 | `x\n-y` | `-` is prefix | **new statement** |
 
-**tswift:** implement exactly this. The only change: after collecting the maximal run
+**rustyswift:** implement exactly this. The only change: after collecting the maximal run
 of operator characters, check it against the fixed operator set and report an error if
 it is not in the set.
 
@@ -275,9 +275,9 @@ it is not in the set.
   kinds. Any other `#name` lexes as `pound` followed by an identifier (a macro)
   (`Cursor:1970-2022`). `#!` at the start of the file is `shebang` (`Cursor:1333-1351`).
 - `<#placeholder#>` is an editor placeholder lexed as an identifier (`Cursor:2727`).
-  tswift can ignore it.
+  RustySwift can ignore it.
 - Regex literals `/.../` and `#/.../#` are lexed speculatively (`Cursor:2648-2670`,
-  `RegexLiteralLexer.swift`). **Drop them in tswift.** They are the main reason `/`
+  `RegexLiteralLexer.swift`). **Drop them in rustyswift.** They are the main reason `/`
   lexing is context-dependent.
 
 ---
@@ -317,12 +317,12 @@ it is not in the set.
   them in an `UnexpectedNodes` node. `expectRightBrace` uses indentation to decide
   which `}` closes a block when the `{` was missing (`Parser:835-890`).
 - **Loop progress guards:** `LoopProgressCondition` asserts that each loop iteration
-  consumed a token. tswift should add the same guard to every `while` loop in its
+  consumed a token. RustySwift should add the same guard to every `while` loop in its
   parser.
 - **Depth limit:** `maximumNestingLevel` stops parsing when brackets nest too deeply
   (`Parser:103-152`).
 
-**tswift recommendation:** use the same structure in Rust:
+**RustySwift recommendation:** use the same structure in Rust:
 `struct Parser { toks: Vec<Token>, pos: usize, diags: Vec<Diag> }`, with
 `at`/`eat`/`expect`. Backtrack by saving `pos`. A missing token becomes an error
 diagnostic plus a placeholder `ExprKind::Err`, `TyKind::Err` or `PatKind::Err` (all
@@ -358,10 +358,10 @@ statement terminators:
 - **Trailing `{` after a newline still becomes a trailing closure** in basic
   expression contexts. `parsePostfixExpressionTrailingClosureSuffixIfPresent`
   (`Expr:997`) has no line check. It only warns when there is more than one line
-  break (`Expr:2345-2360`). **tswift should require the `{` on the same line.**
+  break (`Expr:2345-2360`). **RustySwift should require the `{` on the same line.**
 - `return` takes the expression that follows even on the next line, unless that token
   ends the statement (`}`, `case`, `default`, `;`, `#if`, EOF) or starts a statement or
-  declaration (`Stmt:736-808`). The type checker later warns about this. For tswift,
+  declaration (`Stmt:736-808`). The type checker later warns about this. For RustySwift,
   require the return value to start on the same line as `return`; this avoids a
   well-known Swift trap.
 
@@ -479,7 +479,7 @@ an optional `secondName` (the local name), as in `func move(from a: Int)`
 - Labeled trailing closures: after the first closure, `label: { ... }` repeats
   (`Expr:2342-2388`, `atStartOfLabelledTrailingClosure` `Expr:2391-2419`).
   `default:` is excluded so it is not confused with a switch label.
-- **tswift:** use the same two flavors. Simplification: in `.stmtCondition`, never
+- **rustyswift:** use the same two flavors. Simplification: in `.stmtCondition`, never
   allow a trailing closure. The user writes `xs.filter({ $0 > 1 })`. This removes
   the lookahead and gives a clear error.
 
@@ -498,7 +498,7 @@ an optional `secondName` (the local name), as in `func move(from a: Int)`
   parsed as generics (a known Swift corner case).
 - In **type** context, `<` after a type name is always generic arguments
   (`Types:447`, `Types:622`).
-- **tswift:** reuse this rule. Rust needs turbofish `::<>` in expressions and Swift
+- **rustyswift:** reuse this rule. Rust needs turbofish `::<>` in expressions and Swift
   does not; since we build the AST directly, a `GenericArgs` on a path segment works
   without turbofish.
 
@@ -512,7 +512,7 @@ These are decided entirely in the lexer (§1.8):
 - `try?` and `try!` (`Expr:514`)
 - `as?` and `as!` (`Expr:250`)
 
-**tswift mapping:**
+**RustySwift mapping:**
 - `x!` → `x.unwrap()`
 - `T?` → `Option<T>`
 - `T!`: reject
@@ -543,7 +543,7 @@ These are decided entirely in the lexer (§1.8):
   - capture list `[weak self, x = y]` → `ClosureCaptureClause` (`Expr:2063-2131`)
 - `$0` is just a `DeclReferenceExpr` with a `dollarIdentifier` base (`Expr:1968-1977`).
   Semantic analysis infers the arity.
-- **tswift lowering:**
+- **RustySwift lowering:**
   - `{ a, b in body }` → `|a, b| { body }`
   - `{ (a: Int) -> Int in ... }` → `|a: isize| -> isize { ... }`
   - `$0..$n`: scan the body, excluding nested closures, find the largest `$k`, and
@@ -555,7 +555,7 @@ These are decided entirely in the lexer (§1.8):
 
 ### 2.9 Statements
 
-| Swift | swift-syntax | Notes for tswift |
+| Swift | swift-syntax | Notes for RustySwift |
 |---|---|---|
 | `if c1, let x = o, case .a(y) = e { } else if ... { } else { }` | `parseIfExpression` `Expr:2530-2576`; conditions `Stmt:176-360` | `if` is an **expression** node (`IfExpr`) wrapped in `ExpressionStmt` (`Stmt:76-82`). Conditions are comma-separated `ConditionElement`s. |
 | `if let x = opt` / `if let x` | `parseConditionElement` `Stmt:228-358`; shorthand `Stmt:315-329`: `OptionalBindingCondition` with `initializer == nil` | Binding specifiers can be `let`, `var`, `inout`, plus experimental `_mutating`/`_borrowing`/`_consuming` (`StmtNodes.swift:432`). |
@@ -587,7 +587,7 @@ These are decided entirely in the lexer (§1.8):
   (`Pat:120-152`).
 - `borrowing` as a pattern introducer is used only if an identifier or `_` follows on
   the same line (`Pat:276-290`).
-- **tswift:** write a real pattern parser that produces rustc `PatKind` directly:
+- **rustyswift:** write a real pattern parser that produces rustc `PatKind` directly:
 
 ```
 pattern      := binding_pat | "_" | literal_pat | range_pat | tuple_pat | enum_pat | ident_pat | "is" Type
@@ -697,7 +697,7 @@ are parsed by `parseAccessorBlock` (`Decl:1800`). Which form applies is decided 
    the left operand over the whole binary expression** (`Fold:103-150`): `try a + b`
    becomes `try (a + b)`.
 5. Custom operators come from `operator`/`precedencegroup` declarations
-   (`OperatorTable+Semantics.swift`). tswift does not need them.
+   (`OperatorTable+Semantics.swift`). RustySwift does not need them.
 
 ### 3.2 Default precedence groups (`OpDefaults:63-137`), tightest first
 
@@ -720,7 +720,7 @@ are parsed by `parseAccessorBlock` (`Decl:1800`). Which form applies is decided 
 Prefix operators: `! ~ + - ++ -- ... ..<`. Postfix operators: `++ -- ...`
 (`OpDefaults:141-153`).
 
-### 3.3 Hard-coding it in tswift
+### 3.3 Hard-coding it in RustySwift
 
 There are no custom operators, so fold while parsing with binding powers (Pratt). No
 `SequenceExpr` is needed:
@@ -751,7 +751,7 @@ Notes:
   printing. So **Swift and Rust precedence differences (for `&`, `|`, `^`, `<<` and
   ranges) cause no bugs** as long as we never emit source text.
 - Assignment: Swift's `=` returns `()`. Rust `ExprKind::Assign` also has type `()`.
-  Swift rejects `if x = y` at type check; tswift should reject it in the parser.
+  Swift rejects `if x = y` at type check; RustySwift should reject it in the parser.
 - `try` hoisting: implement the `try` prefix as "parse a whole binary expression at
   the current minimum precedence". Do not use Swift's per-element prefix plus hoisting.
 - Non-associative groups: report an error when two operators of the same
@@ -767,7 +767,7 @@ Notes:
 Legend:
 - `?` optional child; `[X]` list of X; `A|B` choice
 - tokens are shown as `'kw'` or `<kind>`; `unexpected*` slots are omitted
-- Relevance for tswift v0: ✅ keep, 🟡 later or partial, ❌ drop
+- Relevance for RustySwift v0: ✅ keep, 🟡 later or partial, ❌ drop
 
 ### 4.1 Declarations (`DeclNodes.swift`)
 
@@ -894,7 +894,7 @@ Legend:
 
 ---
 
-## 5. tswift v0 grammar and semantic mapping
+## 5. RustySwift v0 grammar and semantic mapping
 
 ### 5.1 Lexical grammar
 
@@ -909,7 +909,7 @@ float_lit    := [0-9][0-9_]* "." [0-9][0-9_]* ([eE][+-]?[0-9_]+)?
 string_lit   := '"' (char | escape | "\(" expr ")")* '"'
               | '"""' NEWLINE lines '"""'               ; indentation stripped by closing """
               | "#"+ '"' ... '"' "#"+                    ; raw; interpolation "\#(" ... ")"
-char_lit     := "'" (char | escape) "'"                  ; tswift extension
+char_lit     := "'" (char | escape) "'"                  ; rustyswift extension
 escape       := "\" ("0"|"n"|"r"|"t"|'"'|"'"|"\"|"u{" hex{1,8} "}")
 op           := maximal run of [/=-+*%<>!&|^~?.] (a "." is allowed only at the start),
                 checked against OPS
@@ -927,7 +927,7 @@ operator classes are `Binary`, `Prefix`, `Postfix`, plus the special cases `=`,
 
 ```
 file          = { top_item [";"] } EOF ;
-top_item      = decl | stmt ;                         ; top-level statements: v0 only in main.tswift
+top_item      = decl | stmt ;                         ; top-level statements: v0 only in main.swift
 
 (* ---------- declarations ---------- *)
 decl          = { attribute } { modifier } decl_body ;
@@ -1031,7 +1031,7 @@ closure_sig   = [ "[" capture { "," capture } "]" ]
                 ( ident { "," ident } | "(" [ cparam { "," cparam } ] ")" )
                 [effects] [ "->" type ] ;
 cparam        = ident [ ":" [param_mode] type ] ;
-capture       = ident [ "=" expr ] | "move" ;           ; tswift: weak/unowned dropped
+capture       = ident [ "=" expr ] | "move" ;           ; rustyswift: weak/unowned dropped
 
 (* ---------- patterns ---------- *)
 pattern_irref = "_" | ident | "(" pattern_irref { "," pattern_irref } ")" ;
@@ -1071,13 +1071,13 @@ Disambiguation rules to implement (all taken from Swift):
 
 ### 5.3 Where Swift semantics clash with Rust, and suggested mappings
 
-Several clashes need information the parser does not have. For those, give the tswift
+Several clashes need information the parser does not have. For those, give the RustySwift
 front end a **crate-wide declaration index**: a pre-pass over all files that records
 function and method signatures by mangled name, struct fields, computed properties and
 enum cases. This is much less than type inference. It is a symbol table keyed by
 names that are visible in the syntax.
 
-| Swift feature | Clash | Suggested tswift mapping |
+| Swift feature | Clash | Suggested RustySwift mapping |
 |---|---|---|
 | **Argument labels** `f(from: a, to: b)` | Rust has no labels | **Mangle labels into the item name.** `func move(from a: X, to b: Y)` → `fn move__from_to(a: X, b: Y)`. `_` labels mangle as `_`: `f(_:to:)` → `f___to`; if every label is `_`, keep the base name. The call site knows its labels, so this is purely syntactic and needs no type information. Method calls `x.move(from:to:)` → `x.move__from_to(..)`, which also works for trait methods. |
 | **Overloading by label** | Rust has none | Works automatically through the mangling above. |
@@ -1089,7 +1089,7 @@ names that are visible in the syntax.
 | **Implicit copies of value types** | Rust moves | Use Rust semantics: types are move-only by default. A type conforming to `Copyable` (or `@derive(Clone, Copy)`) gets `#[derive(Clone, Copy)]`. `~Copyable` is accepted and does nothing. Swift 5.9 ownership expressions map directly: `consume x` → `x` (a move); `copy x` → `x.clone()`; `borrow x` → `&x`. |
 | **Parameter conventions** | Swift params are implicitly borrowed; Rust params are owned | Default: an owned parameter `T` (Rust). `borrowing T` → `&T`, `consuming T` → `T`, `inout T` → `&mut T`. Swift already requires `&x` at the call site for `inout`; lower it to `&mut x` (`InOutExpr` → `AddrOf(Mut)`). For `borrowing` parameters the call site has no marker: use the declaration index to insert `&` (callee resolved by mangled name; for methods, require every method with that mangled name in the crate to agree on the convention at that position, otherwise ask for an explicit `borrow x`). |
 | **Method receivers** | | Plain `func` → `&self`; `mutating func` → `&mut self`; `consuming func` → `self`; `borrowing func` → `&self`; `static func` → no receiver. |
-| **`let`/`var`** | | `let` → `let`, `var` → `let mut`. A `var` stored field is a plain field; a `let` stored field is also a plain field (rustc has no per-field immutability; tswift can check it). |
+| **`let`/`var`** | | `let` → `let`, `var` → `let mut`. A `var` stored field is a plain field; a `let` stored field is also a plain field (rustc has no per-field immutability; RustySwift can check it). |
 | **Computed properties** `var area: Double { w*h }` | Rust uses methods; `s.area` is syntactically a field access | Lower to `fn area(&self) -> f64`. At the use site, `s.area` without `()` becomes a method call if the index says `area` is a computed property and no struct has a stored field of that name; if both exist, report an error. |
 | **Optionals** | | `T?` → `Option<T>`; `nil` → `None`; `x!` → `.unwrap()`; `a ?? b` → `a.unwrap_or_else(\|\| b)`; `if let x = e` → `if let Some(x) = e`; `if let x` → `if let Some(x) = &x` (recommended: the shorthand borrows rather than moves the shadowed variable); `guard let x = e else {..}` → `let Some(x) = e else {..};` (Rust let-else; rustc enforces divergence); `guard cond else {..}` → `let true = cond else {..};`. Mixed condition lists → let-chains `if let Some(a) = x && cond { }` (Rust 2024 / 1.88+). Optional chaining → `try { }` blocks (§2.7). |
 | **Implicit member expressions** `.red`, `case .some(x)` | Rust needs `Enum::Variant`; Swift infers the type | v0: allow `.case` only when the expected enum is known syntactically: the switch subject's declared type, a parameter or `let` type annotation, a function return type, or a built-in (`.some`/`.none` → `Some`/`None`, `.success`/`.failure` → `Ok`/`Err`). The declaration index knows every crate enum's cases; if a case name is unique across crate enums plus Option/Result, resolve it. Otherwise require `Enum.case`. **Never** fall back to a bare identifier pattern: in Rust it would silently become a catch-all binding. |

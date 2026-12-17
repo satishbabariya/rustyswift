@@ -22,7 +22,7 @@ class` with no subclass in its module now goes through the hierarchy passes as w
 
 None of this touches a program without `open`, so the lowering-identity check holds.
 
-**One view of the library's classes.** The interface (`lib<name>.tswiftmodule`) is the library's
+**One view of the library's classes.** The interface (`lib<name>.rustyswiftmodule`) is the library's
 source text, before the passes. A client must see the library's classes as the library compiled
 them:
 - their inherited inits;

@@ -1,0 +1,12 @@
+[package]
+name = "rustyswiftc"
+description = "The rustyswift compiler: a Swift-syntax frontend for rustc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rustyswift-syntax = { path = "../rustyswift-syntax" }
+
+[package.metadata.rust-analyzer]
+rustc_private = true

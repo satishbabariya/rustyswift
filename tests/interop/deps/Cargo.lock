@@ -87,7 +87,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tswift-interop-deps"
+name = "rustyswift-interop-deps"
 version = "0.0.0"
 dependencies = [
  "serde",

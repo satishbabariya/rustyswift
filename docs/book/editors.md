@@ -1,7 +1,7 @@
 # Editor setup
 
-`tswift lsp` is a language server: it speaks the Language Server Protocol over stdin and stdout,
-so any editor with an LSP client can use it. It comes with the `tswift` CLI (see the README's
+`rustyswift lsp` is a language server: it speaks the Language Server Protocol over stdin and stdout,
+so any editor with an LSP client can use it. It comes with the `rustyswift` CLI (see the README's
 "Install" section), and needs nothing else.
 
 What it gives you:
@@ -29,55 +29,55 @@ Diagnostics are not updated as you type. They come from the file on disk, so sav
 ## VS Code
 
 The repository has an extension in `editors/vscode`. It is not on the Marketplace yet. It
-provides highlighting for `.tswift` files and starts `tswift lsp`. To install it, you need
+provides highlighting for `.swift` files and starts `rustyswift lsp`. To install it, you need
 Node.js:
 
 ```sh
 cd editors/vscode
 npm install
 npx @vscode/vsce package --skip-license
-code --install-extension tswift-0.1.0.vsix
+code --install-extension rustyswift-0.1.0.vsix
 ```
 
-If `tswift` is not on your `PATH`, set `tswift.path` in the settings to the binary.
+If `rustyswift` is not on your `PATH`, set `rustyswift.path` in the settings to the binary.
 
 ## Other editors
 
-Configure the editor's LSP client to run `tswift lsp` for files ending in `.tswift`. The server
+Configure the editor's LSP client to run `rustyswift lsp` for files ending in `.swift`. The server
 needs no initialization options.
 
 Neovim 0.11 or later:
 
 ```lua
-vim.filetype.add({ extension = { tswift = "tswift" } })
-vim.lsp.config("tswift", { cmd = { "tswift", "lsp" }, filetypes = { "tswift" }, root_markers = { "tswift.toml", ".git" } })
-vim.lsp.enable("tswift")
+vim.filetype.add({ extension = { swift = "rustyswift" } })
+vim.lsp.config("rustyswift", { cmd = { "rustyswift", "lsp" }, filetypes = { "rustyswift" }, root_markers = { "rustyswift.toml", ".git" } })
+vim.lsp.enable("rustyswift")
 ```
 
 Helix, in `languages.toml`:
 
 ```toml
-[language-server.tswift]
-command = "tswift"
+[language-server.rustyswift]
+command = "rustyswift"
 args = ["lsp"]
 
 [[language]]
-name = "tswift"
-scope = "source.tswift"
-file-types = ["tswift"]
-roots = ["tswift.toml"]
+name = "rustyswift"
+scope = "source.rustyswift"
+file-types = ["swift"]
+roots = ["rustyswift.toml"]
 comment-token = "//"
-language-servers = ["tswift"]
+language-servers = ["rustyswift"]
 ```
 
 ## Troubleshooting
 
-- **No diagnostics:** save the file. If they still do not appear, run `tswift build` (or
-  `tswiftc file.tswift`) in a terminal. The server starts the same `tswiftc`, so a broken
+- **No diagnostics:** save the file. If they still do not appear, run `rustyswift build` (or
+  `rustyswiftc file.swift`) in a terminal. The server starts the same `rustyswiftc`, so a broken
   install shows up there too. A compiler crash is reported as one diagnostic on the first line
   of the file.
-- **To see the traffic:** start the editor with `TSWIFT_LSP_LOG=1` in the environment. The
+- **To see the traffic:** start the editor with `RUSTYSWIFT_LSP_LOG=1` in the environment. The
   server then logs every message to its stderr.
-- **Temporary files:** checks write to `<cache>/lsp` (the cache is `TSWIFT_CACHE_DIR`, else
-  `$XDG_CACHE_HOME/tswift`, `~/.cache/tswift`, or `~/Library/Caches/tswift` on macOS). Each check removes its own directory when it ends, including when it is
+- **Temporary files:** checks write to `<cache>/lsp` (the cache is `RUSTYSWIFT_CACHE_DIR`, else
+  `$XDG_CACHE_HOME/rustyswift`, `~/.cache/rustyswift`, or `~/Library/Caches/rustyswift` on macOS). Each check removes its own directory when it ends, including when it is
   cancelled. The next server to start removes any directories that a crashed server left behind.

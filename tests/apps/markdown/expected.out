@@ -1,9 +1,9 @@
-<h1 id="the-tswift-guide">The tswift <em>Guide</em></h1>
-<p>tswift is <strong>Swift syntax</strong> with Rust semantics. Values move; use <code>copy x</code> for a copy.</p>
+<h1 id="the-rustyswift-guide">The rustyswift <em>Guide</em></h1>
+<p>rustyswift is <strong>Swift syntax</strong> with Rust semantics. Values move; use <code>copy x</code> for a copy.</p>
 <h2 id="getting-started">Getting started</h2>
 <ol>
   <li>Install the toolchain</li>
-  <li>Run <code>tswift build</code></li>
+  <li>Run <code>rustyswift build</code></li>
   <li>Read the <a href="https://example.com/book?a=1&amp;b=2">book</a></li>
 </ol>
 <h2 id="getting-started-1">Getting started</h2>

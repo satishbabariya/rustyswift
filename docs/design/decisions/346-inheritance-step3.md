@@ -38,7 +38,7 @@ inits a superclass inherits under rule 1. `required` implies `override`, as in S
 `init`) gets Swift's "class 'Dog' has no initializers", with the note "stored property 'x'
 without initial value prevents synthesized initializers".
 
-**Not done.** Constructing through a `required init` needs metatypes, which tswift does not
+**Not done.** Constructing through a `required init` needs metatypes, which RustySwift does not
 have. So `required` has no runtime role, as the proposal says.
 
 **Tests.** `tests/run/inheritance_init_rules` and `inheritance_init_overloads` (expected output

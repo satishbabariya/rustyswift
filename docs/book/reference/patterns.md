@@ -11,7 +11,7 @@ where Swift's matching is richer than Rust's (string and range matching).
 as `case .rect(let w, let h)`.
 
 **A bare identifier in a pattern is an error.** In Rust, a bare name in a pattern is a new binding
-that matches everything, which silently turns a comparison into a catch-all. tswift rejects it:
+that matches everything, which silently turns a comparison into a catch-all. RustySwift rejects it:
 write `let x` to bind, or `.x` for an enum case.
 
 ```swift,fail

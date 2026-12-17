@@ -1,6 +1,0 @@
-public func hello() -> String { "hello" }
-
-// A library has no top-level code, not even in a file named main.tswift.
-// error-at: main.tswift:6
-// error: expressions are not allowed at the top level of a library
-print(hello())

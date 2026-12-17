@@ -136,7 +136,7 @@ pet rex animal bess
 As in Swift, the choice is static: it follows the type the code sees, not the value. A `Dog`
 used as a `T: Animal` or an `any Animal` gets `Animal`'s `intro`. A member that is a
 *requirement* of the parent (declared in `protocol Animal { … }`) is different: the most
-specific default becomes the type's implementation, and every call uses it. When tswift
+specific default becomes the type's implementation, and every call uses it. When RustySwift
 cannot tell the static type of a receiver, it reports `ambiguous use of 'intro'`; adding a
 type annotation fixes that.
 
@@ -483,7 +483,7 @@ types that satisfy them. A conditional conformance to `Equatable` or `Hashable` 
 already makes conditional on the type parameters. A conditional conformance to
 `CustomStringConvertible` (`extension Stack: CustomStringConvertible where Element:
 CustomStringConvertible { var description: String { … } }`) prints through `description` when
-the condition holds. Outside it, Swift prints the value's fields with a mirror; tswift prints
+the condition holds. Outside it, Swift prints the value's fields with a mirror; RustySwift prints
 Rust's debug form of them (`Stack { items: [Token { id: 1 }] }`). Other conditional conformances
 are not supported yet.
 
@@ -557,7 +557,7 @@ print(total(Bag(xs: [1, 2, 3])))
 
 `protocol Container<Item>` declares `Item` as a primary associated type, so `some Container<Int>`
 constrains it. Inside the protocol (and its extensions), write the associated type as `Item` or
-`Self.Item`. The conforming type can name it with a `typealias`, or leave it out: tswift then
+`Self.Item`. The conforming type can name it with a `typealias`, or leave it out: RustySwift then
 infers it from the witnesses, matching the requirement's parameter, return and property types
 against the conforming type's members.
 

@@ -1,8 +1,8 @@
-# rustc as a backend for tswift: driver callbacks, SourceMap/Span, and `rustc_ast` construction
+# rustc as a backend for rustyswift: driver callbacks, SourceMap/Span, and `rustc_ast` construction
 
-Scope: everything needed to make the tswift parser build a `rustc_ast::Crate` in memory and
+Scope: everything needed to make the RustySwift parser build a `rustc_ast::Crate` in memory and
 hand it to rustc through `rustc_driver`. rustc then does expansion, name resolution,
-type checking, borrow checking and codegen. Diagnostics point into the `.tswift` file.
+type checking, borrow checking and codegen. Diagnostics point into the `.swift` file.
 
 **Toolchain this doc targets:** `rustc 1.102.0-nightly (2c3183f9c 2026-12-15)`, which is the
 rustup toolchain **`nightly-2026-12-16`**. A nightly is named for the day after its commit
@@ -26,7 +26,7 @@ snippets were compiled and run (see §9).
 ## 0. TL;DR / the recipe that works (verified end-to-end)
 
 ```
-tswift-driver foo.tswift [any rustc flags: -o, --crate-type, -C opt-level, --extern ...]
+rustyswift-driver foo.swift [any rustc flags: -o, --crate-type, -C opt-level, --extern ...]
 ```
 
 1. `main()` calls `rustc_driver::install_ice_hook(..)`, then
@@ -34,10 +34,10 @@ tswift-driver foo.tswift [any rustc flags: -o, --crate-type, -C opt-level, --ext
    **`run_compiler` was renamed:** the public driver entry point is now
    `rustc_driver::compiler_entrypoint` (`compiler/rustc_driver_impl/src/lib.rs:172`).
 2. In `Callbacks::config`, replace `config.input` with an **empty Rust stub**:
-   `Input::Str { name: FileName::Custom("tswift-stub".into()), input: String::new() }`.
-   Also set `config.opts.crate_name` (from the .tswift file stem) and `config.opts.edition`.
+   `Input::Str { name: FileName::Custom("rustyswift-stub".into()), input: String::new() }`.
+   Also set `config.opts.crate_name` (from the .swift file stem) and `config.opts.edition`.
    The driver always runs rustc's own Rust parser on `config.input` *before* any AST callback
-   (lib.rs:279). If the input were the `.tswift` file, the Rust parser would reject it.
+   (lib.rs:279). If the input were the `.swift` file, the Rust parser would reject it.
 3. In `Callbacks::after_crate_root_parsing(&mut self, compiler, krate: &mut ast::Crate)`:
    - `compiler.sess.source_map().load_file(path)` returns an `Arc<SourceFile>` under
      `FileName::Real`.
@@ -53,11 +53,11 @@ tswift-driver foo.tswift [any rustc flags: -o, --crate-type, -C opt-level, --ext
    other `extern crate rustc_*`. Add a `build.rs` that writes an rpath to
    `$(rustc --print sysroot)/lib`. Without it the binary only runs under `cargo run`.
 
-The result for `hello.tswift` (a type error is shown on the Swift source):
+The result for `hello.swift` (a type error is shown on the Swift source):
 
 ```
 error[E0308]: mismatched types
- --> err.tswift:4:9
+ --> err.swift:4:9
   |
 4 |     foo(x)
   |     --- ^ expected `String`, found integer
@@ -86,7 +86,7 @@ pub enum Compilation { Stop, Continue }   // lib.rs:423, derives PartialEq
 ```
 
 - `after_crate_root_parsing` gets **`&mut ast::Crate`**, so replacing the whole crate
-  (`*krate = ours;`) is supported. This is the hook tswift uses.
+  (`*krate = ours;`) is supported. This is the hook RustySwift uses.
 - `after_expansion` gets a `TyCtxt`. The expanded AST is read-only there:
   `let (_resolver, krate) = tcx.resolver_for_lowering(); let k = &*krate.borrow();`
   (`rustc_middle/src/ty/context.rs:3293`; returns
@@ -108,7 +108,7 @@ pub use rustc_errors::catch_fatal_errors;                    // lib.rs:35
 ```
 
 - `at_args[0]` is the program name and is skipped. `@argfile` expansion and all rustc CLI
-  parsing happen inside (lib.rs:172-217). The `.tswift` path is a "free" argument and becomes
+  parsing happen inside (lib.rs:172-217). The `.swift` path is a "free" argument and becomes
   `Input::File(path)` through `make_input` (lib.rs:383). We then replace it in `config()`.
 - The callback object must be `Send`. All compiler work runs on a separate `rustc` thread
   created by `run_in_thread_pool_with_globals` (`rustc_interface/src/util.rs:238`).
@@ -172,13 +172,13 @@ pub enum Input {
 **Why the stub, and why `file_loader` does not help.** `passes::parse` (`rustc_interface/src/passes.rs:56-94`)
 always runs the Rust parser on `sess.io.input`. Here is what happens with each option:
 
-- `Input::File("foo.tswift")`: the Rust parser parses the file and fails with a fatal error.
-- A `FileLoader` that returns `""` for the `.tswift` path: the SourceMap then holds
-  `foo.tswift` with **empty** contents. `SourceMap::new_source_file` **deduplicates by
+- `Input::File("foo.swift")`: the Rust parser parses the file and fails with a fatal error.
+- A `FileLoader` that returns `""` for the `.swift` path: the SourceMap then holds
+  `foo.swift` with **empty** contents. `SourceMap::new_source_file` **deduplicates by
   `FileName`** (`rustc_span/src/source_map.rs:361-383`; `source_file_by_stable_id` returns
   the existing file). A later `load_file` therefore returns the empty file, and diagnostics
   cannot show any source lines.
-- `Input::Str { name: FileName::Custom("tswift-stub"), input: "" }` **works.** It parses to
+- `Input::Str { name: FileName::Custom("rustyswift-stub"), input: "" }` **works.** It parses to
   an empty crate, and the stub takes byte positions `0..0`. Then set `opts.crate_name`, because
   `get_crate_name` (`passes.rs:1406`) falls back to `rust_out` for non-file inputs.
   `build_output_filenames` (`rustc_interface/src/util.rs:685-723`) uses `crate_name` as the
@@ -204,7 +204,7 @@ let edition = sess.psess.edition;                                  // or sess.ed
 Reporting errors from our parser (`rustc_errors/src/lib.rs:989-1056`):
 
 ```rust
-sess.dcx().struct_span_err(span, "tswift: cannot add these")
+sess.dcx().struct_span_err(span, "rustyswift: cannot add these")
     .with_span_label(op_span, "operator here")
     .with_note("a note")
     .emit();                                   // -> ErrorGuaranteed
@@ -220,7 +220,7 @@ After emitting errors, return `Compilation::Stop`. The process exits with status
 
 ---
 
-## 2. Loading the .tswift file and building Spans
+## 2. Loading the .swift file and building Spans
 
 ### 2.1 Loading
 
@@ -251,7 +251,7 @@ Lower-level alternatives:
 Otherwise every byte offset after a CRLF is wrong.
 
 Files are laid out back to back in one global `BytePos` space, with a +1 gap between them
-(`register_source_file`, source_map.rs:326-337). Several `.tswift` files can each be loaded
+(`register_source_file`, source_map.rs:326-337). Several `.swift` files can each be loaded
 with `load_file`, and their spans never collide.
 
 ### 2.2 Spans
@@ -326,7 +326,7 @@ pub struct Crate { pub id: NodeId, pub attrs: AttrVec, pub items: ThinVec<Box<It
 pub struct ModSpans { pub inner_span: Span, pub inject_use_span: Span }      // ast.rs:3332
 ```
 
-Set `inner_span` to the whole `.tswift` file. `expand_crate` uses
+Set `inner_span` to the whole `.swift` file. `expand_crate` uses
 `span_to_filename(krate.spans.inner_span)` to pick the base directory for `mod`
 (expand.rs:448-460). `inject_use_span` should be `inner_span.shrink_to_lo()`; it is where
 "add a `use`" suggestions go.
@@ -791,7 +791,7 @@ compile. Only `-Zunpretty` short-circuits.
 - **Temporaries our desugaring introduces are not hygienic.** If we generate
   `let tmp = …; println!("{}", tmp)`, `tmp` can clash with a user `tmp`. The simplest fix is to
   generate names Swift cannot spell: a reserved prefix such as `__tsw0`, plus a lint that
-  forbids it in tswift. Real hygiene would need a fresh `ExpnId`.
+  forbids it in rustyswift. Real hygiene would need a fresh `ExpnId`.
   `Span::mark_with_reason(allow_internal_unstable, DesugaringKind, LocalDefId, edition, hcx)`
   (`rustc_span/src/hygiene.rs:1104`) needs a `LocalDefId` and a stable-hash context, and we
   have neither before resolve. Not worth it now.
@@ -871,7 +871,7 @@ components = ["rustc-dev", "llvm-tools-preview", "rust-src"]
 
 ```toml
 [package]
-name = "tswift"
+name = "rustyswift"
 edition = "2024"
 
 [package.metadata.rust-analyzer]
@@ -898,7 +898,7 @@ available in rlib format … try adding `extern crate rustc_driver;`"
 **Dynamic linking.** The binary has `NEEDED librustc_driver-<hash>.so`, which lives in
 `$(rustc --print sysroot)/lib`.
 - `cargo run` works, because cargo adds that directory to `LD_LIBRARY_PATH`.
-- Running `./target/debug/tswift` directly fails:
+- Running `./target/debug/rustyswift` directly fails:
   `error while loading shared libraries: librustc_driver-….so` (verified).
 - Fix: add this `build.rs` (verified; it produces `RUNPATH [/root/.rustup/toolchains/nightly-2026-12-16-…/lib]`):
 
@@ -916,8 +916,8 @@ the loaded `librustc_driver.so` (`rustc_session/src/filesearch.rs:265-280`, `cur
 Through the rpath that is the toolchain, so `std` links with no `--sysroot` flag (verified).
 If the binary is relocated or distributed, ship it next to that toolchain or pass `--sysroot`.
 
-**Runtime crates** such as a `tswift_rt` support library must be compiled by the *same*
-rustc. Pass them with `--extern tswift_rt=path/libtswift_rt.rlib -L dependency=…`, just as for
+**Runtime crates** such as a `rustyswift_rt` support library must be compiled by the *same*
+rustc. Pass them with `--extern rustyswift_rt=path/librustyswift_rt.rlib -L dependency=…`, just as for
 any rustc invocation.
 
 ---
@@ -947,7 +947,7 @@ any rustc invocation.
   1. **Extension traits in a runtime crate.** For example
      `pub trait SwiftArray<T> { fn append(&mut self, x: T); var count … }` with
      `impl<T> SwiftArray<T> for Vec<T> { fn append(&mut self, x: T) { self.push(x) } }`,
-     and a `use tswift_rt::prelude::*;` item injected at the top of every module, or a
+     and a `use rustyswift_rt::prelude::*;` item injected at the top of every module, or a
      `#[prelude_import]`-style glob. Typeck then finds `append` naturally. Diagnostics say
      `append`, user-defined `append` methods still win (inherent methods come before trait
      methods), and it works on generics. Recommended.
@@ -979,11 +979,11 @@ use rustc_interface::interface;
 use rustc_session::config::Input;
 use rustc_span::{BytePos, FileName, Span, SyntaxContext, edition::Edition};
 
-struct TswiftCallbacks { path: PathBuf, dump_ast: bool }
+struct RustySwiftCallbacks { path: PathBuf, dump_ast: bool }
 
-impl Callbacks for TswiftCallbacks {
+impl Callbacks for RustySwiftCallbacks {
     fn config(&mut self, config: &mut interface::Config) {
-        config.input = Input::Str { name: FileName::Custom("tswift-stub".into()), input: String::new() };
+        config.input = Input::Str { name: FileName::Custom("rustyswift-stub".into()), input: String::new() };
         config.opts.edition = Edition::Edition2024;      // better: inject --edition=2024 into args if absent
         if config.opts.crate_name.is_none() {
             config.opts.crate_name = Some(self.path.file_stem().unwrap().to_str().unwrap().replace('-', "_"));
@@ -997,7 +997,7 @@ impl Callbacks for TswiftCallbacks {
         };
         let src = sf.src.clone().unwrap();               // normalized text: lex THIS
         let whole = Span::new(sf.start_pos, sf.start_pos + BytePos(src.len() as u32), SyntaxContext::root(), None);
-        let mut items = /* tswift lexer+parser+lowering → ThinVec<Box<ast::Item>>, reporting via sess.dcx() */;
+        let mut items = /* rustyswift lexer+parser+lowering → ThinVec<Box<ast::Item>>, reporting via sess.dcx() */;
         if sess.dcx().has_errors().is_some() { return Compilation::Stop; }
         let attrs: AttrVec = std::mem::take(&mut krate.attrs);   // keep -Zcrate-attr
         *krate = Crate { id: DUMMY_NODE_ID, attrs, items,
@@ -1017,11 +1017,11 @@ impl Callbacks for TswiftCallbacks {
 fn main() -> std::process::ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
     let dump_ast = if let Some(i) = args.iter().position(|a| a == "--emit-ast-debug") { args.remove(i); true } else { false };
-    let path = PathBuf::from(args.iter().skip(1).find(|a| a.ends_with(".tswift")).expect("no .tswift input"));
+    let path = PathBuf::from(args.iter().skip(1).find(|a| a.ends_with(".swift")).expect("no .swift input"));
     let early = rustc_session::EarlyDiagCtxt::new(rustc_session::output::ErrorOutputType::default()); // NB: moved to `output`
     rustc_driver::init_rustc_env_logger(&early);
-    rustc_driver::install_ice_hook("https://github.com/<org>/tswift/issues", |_| ());
-    let mut cb = TswiftCallbacks { path, dump_ast };
+    rustc_driver::install_ice_hook("https://github.com/<org>/rustyswift/issues", |_| ());
+    let mut cb = RustySwiftCallbacks { path, dump_ast };
     rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&args, &mut cb))
 }
 ```
@@ -1059,8 +1059,8 @@ Note that `ErrorOutputType` is now at `rustc_session::output::ErrorOutputType`
 
 - `/tmp/claude-0/s/280570444353/scratchpad/drvtest/` is a cargo project pinned to
   `nightly-2026-12-16`, with an rpath `build.rs`.
-  - `src/main.rs` is the hello example with real per-token spans into `hello.tswift`, plus
-    `--emit-ast-debug`. It supports `TSW_TY=String` (type error rendered on the .tswift),
+  - `src/main.rs` is the hello example with real per-token spans into `hello.swift`, plus
+    `--emit-ast-debug`. It supports `TSW_TY=String` (type error rendered on the .swift),
     `TSW_ERR=1` (our own diagnostic + `Compilation::Stop`, exit 1) and `TSW_BAD=<case>`
     (malformed-AST experiments from §5.4).
   - `src/bin/sink.rs` is the kitchen-sink AST builder from §3.10. It compiles to a binary

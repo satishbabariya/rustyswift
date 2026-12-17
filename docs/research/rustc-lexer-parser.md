@@ -1,4 +1,4 @@
-# rustc lexer & parser: design study for the tswift frontend
+# rustc lexer & parser: design study for the RustySwift frontend
 
 Sources studied: rustc nightly 2026-12-15 (`compiler/rustc_lexer`, `compiler/rustc_parse`,
 `compiler/rustc_ast/src/{token,tokenstream}.rs`, `rustc_ast/src/util/{parser,classify}.rs`,
@@ -47,8 +47,8 @@ Constraints that enforce this:
   (`rustc_parse/src/lexer/mod.rs:36`).
 
 The consequence: one lexer serves rustc, rust-analyzer, and rustfmt-like tools. Each
-consumer chooses its own error policy. A tswift lexer built the same way can be reused by a
-future tswift LSP or formatter without dragging in `rustc_session`.
+consumer chooses its own error policy. A RustySwift lexer built the same way can be reused by a
+future RustySwift LSP or formatter without dragging in `rustc_session`.
 
 ### 1.2 Token representation
 
@@ -120,7 +120,7 @@ Design points:
   loosely: `eat_decimal_digits` accepts any `0-9`/`_` even in binary. Base-correct digit
   checks happen during cooking (`rustc_parse/src/lexer/mod.rs:923-937`). A `.` is consumed
   only if the next char is neither `.` nor an identifier start (`lib.rs:940`). That keeps
-  `0..2` as a range and `1.foo()` as a method call. tswift needs the same rule for `0..<n`,
+  `0..2` as a range and `1.foo()` as a method call. RustySwift needs the same rule for `0..<n`,
   `0...n`, and `1.description`.
 - **Strings**: `double_quoted_string` only skips `\\` and `\"`. It does no escape
   validation and returns `terminated: bool` (`lib.rs:1069-1084`). Escape checking happens in
@@ -143,7 +143,7 @@ Design points:
 - **Whitespace** is `Pattern_White_Space`, hard-coded (`lib.rs:330-355`). Identifiers use
   `XID_Start`/`XID_Continue` plus `_` (`lib.rs:376-386`).
 
-### 1.5 Could tswift reuse `rustc_lexer` directly?
+### 1.5 Could RustySwift reuse `rustc_lexer` directly?
 
 Availability: we link against rustc via `rustc_private`, so `extern crate rustc_lexer;` is
 free. It is also published on crates.io as `ra-ap-rustc_lexer` (0.190.0 as of 2026-12-13)
@@ -200,7 +200,7 @@ This is a deliberate trade-off: brace errors cascade horribly in a parser, so on
 error beats 50 bad ones.
 
 Spans: `BytePos` is absolute in the `SourceMap` (each file gets `start_pos`).
-`mk_sp(lo, hi)` = `Span::with_root_ctxt(lo, hi)` (`mod.rs:156-158`). **For tswift:**
+`mk_sp(lo, hi)` = `Span::with_root_ctxt(lo, hi)` (`mod.rs:156-158`). **For rustyswift:**
 register `.swift` files with `psess.source_map()` (`new_source_file` / `load_file`, as
 `rustc_parse/src/lib.rs:54-61`, `71+` do). Then our `BytePos` values are real, and every
 rustc diagnostic (type errors, borrowck) will point into the Swift source for free.
@@ -298,7 +298,7 @@ Key fields:
 - `current_closure`, `in_fn_body`, `fn_body_missing_semi_guar`: ad-hoc diagnostic
   context.
 - Token-capture state (`capture_cfg`, `capture_state`, `num_bump_calls`), which exists for
-  macros and attributes (`collect_tokens`). tswift doesn't need it (see §5.10).
+  macros and attributes (`collect_tokens`). RustySwift doesn't need it (see §5.10).
 
 The struct is `Clone` and statically asserted at 288 bytes (`mod.rs:254`). Cloning *is*
 the snapshot mechanism (§3.6), so size matters.
@@ -540,7 +540,7 @@ expression, and an explicit `return x` lowers to `ExprKind::Ret`.
 
 ### 3.9 Error recovery strategies (catalogue)
 
-| Strategy | Where | Use for tswift |
+| Strategy | Where | Use for RustySwift |
 |---|---|---|
 | Error nodes carrying `ErrorGuaranteed` (`ExprKind::Err`, `mk_stmt_err`, `LitKind::Err`, `mk_expr_err` `expr.rs:3774`) | everywhere | Yes. Downstream passes (resolve, typeck) skip them, so there are no cascades. |
 | Skip to statement boundary tracking `{}`/`[]` depth (`recover_stmt_`, `diagnostics.rs:1943-2020`) | block loop | Yes. Add "newline at depth 0" as a boundary. |
@@ -571,11 +571,11 @@ expression, and an explicit `return x` lowers to `ExprKind::Ret`.
   `HasPlaceholders`, `Unspecified`): `span_suggestion_verbose`, `span_suggestion_short`,
   `multipart_suggestion` (e.g. `lexer/mod.rs:829-836`, `diagnostics.rs:516-525`).
   `MachineApplicable` is reserved for fixes that are surely right (missing `;`). That gives
-  us `rustfix`/IDE quick-fixes for free if tswift uses the same machinery.
+  us `rustfix`/IDE quick-fixes for free if RustySwift uses the same machinery.
 - **Structured diagnostics.** `#[derive(Diagnostic)]` structs in
   `rustc_parse/src/diagnostics.rs` with **inline message strings**
   (`#[diag("missing condition for `if` expression")]`, `diagnostics.rs:547-557`;
-  `UnknownTokenStart` `2812-2828`). Fluent files are no longer used in this tree. tswift can
+  `UnknownTokenStart` `2812-2828`). Fluent files are no longer used in this tree. RustySwift can
   define its own `#[derive(Diagnostic)]` structs (via `rustc_macros`, `rustc_private`) or
   build `Diag`s ad hoc with `dcx().struct_span_err(...)`. Start ad hoc and move to structs
   once messages stabilize.
@@ -591,17 +591,17 @@ expression, and an explicit `return x` lowers to `ExprKind::Ret`.
 
 ---
 
-## 5. Recommendations for the tswift lexer/parser
+## 5. Recommendations for the RustySwift lexer/parser
 
 ### 5.1 Pipeline
 
 ```
 .swift file
   └─ SourceMap::new_source_file  (real BytePos → rustc diagnostics point at Swift source)
-  └─ tswift_lexer::Cursor        (pure: &str → (kind, len, flags); no deps; own crate)
+  └─ rustyswift_lexer::Cursor        (pure: &str → (kind, len, flags); no deps; own crate)
   └─ cook + tree pass            (spans, Symbol interning, escape validation, interpolation,
                                   delimiter balancing w/ indentation heuristics, op splitting)
-  └─ tswift Parser               (rustc-style: token/prev_token, check/eat/expect + bitset,
+  └─ rustyswift Parser               (rustc-style: token/prev_token, check/eat/expect + bitset,
                                   Restrictions, Pratt/precedence-climbing, snapshots)
   └─ rustc_ast::Crate            (DUMMY_NODE_ID ids, tokens: None, spans from Swift source)
 ```
@@ -661,7 +661,7 @@ statements on one line ("consecutive statements on a line must be separated by `
 - Pratt/precedence climbing exactly like `parse_expr_assoc_rest`, with `Bound` for
   associativity, but driven by an **operator table** (`Symbol` → `(PrecedenceGroup,
   Assoc)`). Swift's own compiler parses binary operator chains as flat sequences and
-  *folds* them after operator declarations are known. For tswift, if user-defined
+  *folds* them after operator declarations are known. For RustySwift, if user-defined
   `precedencegroup`s are in scope (even v1), do the same: parse `SequenceExpr[e0, op1, e1,
   op2, e2...]`, then fold with the table before AST emission. If only built-in operators
   are supported initially, fold during parsing as rustc does.
@@ -730,6 +730,6 @@ rustc-parsed items carry `tokens: Option<LazyAttrTokenStream>` for macros. We wi
   called from `rustc_expand/src/expand.rs:797-802`).
 - Built-in derives (`Clone`, `Debug`, ...) operate on the AST and are fine.
 
-So either forbid proc-macro derives/attributes in tswift v1, or synthesize Rust-syntax token
+So either forbid proc-macro derives/attributes in RustySwift v1, or synthesize Rust-syntax token
 streams for annotated items (pretty-print → `source_str_to_stream`, as rustc's fallback
 does).

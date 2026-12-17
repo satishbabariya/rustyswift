@@ -1,6 +1,6 @@
-# tswift roadmap: what "production ready" means
+# RustySwift roadmap: what "production ready" means
 
-tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready when all of the following hold. Each item maps to GitHub issues.
+RustySwift is a Rust dialect with Swift syntax ("Rust core"). It is production ready when all of the following hold. Each item maps to GitHub issues.
 
 ## 1. Correct: never silently wrong
 - [x] Numeric conversions trap instead of wrapping.
@@ -14,7 +14,7 @@ tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready
 ## 2. Complete: the v1 language
 - [x] defer, subscripts, setters/observers, operator functions and references, variadics, `for case`, `fallthrough` (#6).
 - [x] Classes, i.e. reference types with an explicit Rust-core mapping (#7, #59): no inheritance, see [docs/book/reference/classes.md](book/reference/classes.md).
-- [x] Access control, multi-file modules, library modules, `tswift.toml` packages, importing Rust crates (#10): see [docs/book/reference/modules.md](book/reference/modules.md). A binary module format, versions and a package registry remain.
+- [x] Access control, multi-file modules, library modules, `rustyswift.toml` packages, importing Rust crates (#10): see [docs/book/reference/modules.md](book/reference/modules.md). A binary module format, versions and a package registry remain.
 - [x] Protocols with associated types, `where` extensions, conditional conformances, `some P`, `any P` values and arrays, protocol subscripts, statically dispatched extension members.
 - [x] Top-level variables usable from functions, as Swift script globals (#220); `static var`; a library's public globals (#241).
 - [x] async/await on a runtime-agnostic Future mapping: a deterministic single-threaded executor, `Task`, `async let`, task groups, actors, async protocol requirements (#245, #248, #250, #253, #254); see [Concurrency](book/reference/concurrency.md).
@@ -22,14 +22,14 @@ tswift is a Rust dialect with Swift syntax ("Rust core"). It is production ready
 - [x] Generic and subscript gaps (#233, #234, #235).
 
 ## 3. Usable
-- [x] Every diagnostic is in Swift terms and points at tswift source only (#3); generated code compiles without rustc warnings, and unused values are reported in Swift wording (#189, #202).
-- [x] Debug info maps to .tswift lines, and runtime traps report the `.tswift` file, line and column.
-- [x] Derive macros (serde etc.) and attribute macros work on tswift items (#9, #87): see [Rust interop](book/reference/rust-interop.md#attributes).
+- [x] Every diagnostic is in Swift terms and points at RustySwift source only (#3); generated code compiles without rustc warnings, and unused values are reported in Swift wording (#189, #202).
+- [x] Debug info maps to .swift lines, and runtime traps report the `.swift` file, line and column.
+- [x] Derive macros (serde etc.) and attribute macros work on RustySwift items (#9, #87): see [Rust interop](book/reference/rust-interop.md#attributes).
 - [x] Language reference and a tutorial in `docs/` ([docs/book](book/README.md)), with every sample compiled and run (`tests/docs/run.sh`).
-- [x] `tswift build | run | test | setup` CLI with one-command setup of the pinned toolchain (`tswift setup --bundle` tested in a clean environment).
+- [x] `rustyswift build | run | test | setup` CLI with one-command setup of the pinned toolchain (`rustyswift setup --bundle` tested in a clean environment).
 - [ ] Release binaries published on GitHub (#8): the tarball builds with `scripts/package.sh`; publishing needs a `v*` tag pushed by a maintainer once CI runs.
 - [x] `--help`/`--version` on every subcommand (#236).
-- [x] Editor support: `tswift lsp` (diagnostics, symbols, go-to-definition, hover) and a VS Code extension in `editors/vscode` ([design](design/lsp.md), [Editor setup](book/editors.md)).
+- [x] Editor support: `rustyswift lsp` (diagnostics, symbols, go-to-definition, hover) and a VS Code extension in `editors/vscode` ([design](design/lsp.md), [Editor setup](book/editors.md)).
 
 ## 4. Robust
 - [ ] CI on every PR: unit, end-to-end and conformance tests. The workflow exists (`.github/workflows/ci.yml`) but cannot run until the account's Actions billing is fixed; until then every merge is gated locally on the same suites.

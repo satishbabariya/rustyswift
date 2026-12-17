@@ -1,0 +1,10 @@
+[package]
+name = "rustyswift-fuzz"
+description = "Fuzz-lite for rustyswift: grammar-aware generation and seed mutation against the parser, plus a no-ICE driver for rustyswiftc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rustyswift-syntax = { path = "../rustyswift-syntax" }
