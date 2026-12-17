@@ -320,6 +320,7 @@ pub fn binop(op: BinOp) -> &'static str {
 pub fn expr(e: &Expr) -> String {
     match &e.kind {
         ExprKind::OperatorRef(op) => format!("(op {})", binop(*op)),
+        ExprKind::Specialize(b, g) => format!("{}<{}>", expr(b), g.iter().map(ty).collect::<Vec<_>>().join(" ")),
         ExprKind::Int(s) | ExprKind::Float(s) => s.clone(),
         ExprKind::Str(parts) => format!(
             "\"{}\"",

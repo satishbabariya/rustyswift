@@ -1,5 +1,3 @@
-import std.collections.BTreeMap
-
 /// The work a job asks for. Each kind is pure, so its result does not depend on which worker ran it.
 enum Work {
     case primes(below: Int)
@@ -79,7 +77,7 @@ func perform(_ job: Job) throws(JobError) -> Outcome {
         let steps = collatzSteps(start)
         return Outcome(id: job.id, summary: "collatz(\(start)) takes \(steps) steps", cost: steps)
     case .words(let text):
-        var counts = BTreeMap<String, Int>()
+        var counts = std.collections.BTreeMap<String, Int>()
         for w in text.split_whitespace() {
             let word = w.to_lowercase()
             let n = counts.get(borrow word).copied().unwrap_or(0)

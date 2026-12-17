@@ -440,6 +440,12 @@ impl<'a> Parser<'a> {
                         TokenKind::Ident { .. } | TokenKind::Keyword(_) => {
                             let name = self.bump_name();
                             e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
+                            // `std.collections.BTreeMap<String, Int>()`, `mpsc.channel<Int>()` (#442)
+                            if is_plain_path(&e)
+                                && let Some(generics) = self.try_parse_expr_generic_args()
+                            {
+                                e = mk(ExprKind::Specialize(Box::new(e), generics), lo.to(self.prev_span));
+                            }
                         }
                         TokenKind::Int(text) => {
                             let name = Ident { name: text.clone(), span: self.span() };
@@ -1208,4 +1214,13 @@ fn is_callable(e: &Expr) -> bool {
             | ExprKind::ForceUnwrap(_)
             | ExprKind::OptionalChain(_)
     )
+}
+
+/// `a.b.c`: a `Member` chain over a name, with no generic arguments or calls in between.
+fn is_plain_path(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_, g) => g.is_empty(),
+        ExprKind::Member(b, _) => is_plain_path(b),
+        _ => false,
+    }
 }

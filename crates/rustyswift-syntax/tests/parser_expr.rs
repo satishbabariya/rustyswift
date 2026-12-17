@@ -207,6 +207,12 @@ fn generic_args_vs_less_than() {
     assert_eq!(ex("a < b && c > d"), "(&& (< a b) (> c d))");
     assert_eq!(ex("(a < b, c > d)"), "(tuple (< a b) (> c d))");
     assert_eq!(ex("x < y ? 1 : 2"), "(? (< x y) 1 2)");
+    // after a dotted path (#442)
+    assert_eq!(ex("std.collections.BTreeMap<String, Int>()"), "(call (. (. std collections) BTreeMap)<String Int>)");
+    assert_eq!(ex("mpsc.channel<Int>()"), "(call (. mpsc channel)<Int>)");
+    assert_eq!(ex("a.b < c.d"), "(< (. a b) (. c d))");
+    assert_eq!(ex("if a.b < c, d > e { }"), "(if (< (. a b) c) (> d e) {})");
+    assert_eq!(ex("f().x < y"), "(< (. (call f) x) y)");
 }
 
 #[test]

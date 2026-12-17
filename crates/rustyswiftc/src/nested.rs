@@ -521,6 +521,11 @@ impl Resolver<'_> {
                     chain.push((n.name.clone(), vec![], n.span));
                     cur = b;
                 }
+                // `Outer.Inner<Int>(…)` (#442)
+                ExprKind::Specialize(m, g) if let ExprKind::Member(b, n) = &m.kind => {
+                    chain.push((n.name.clone(), g.clone(), n.span));
+                    cur = b;
+                }
                 _ => return false,
             }
         }
@@ -534,6 +539,9 @@ impl Resolver<'_> {
         }
         let names: Vec<&str> = chain.iter().map(|c| c.0.as_str()).collect();
         let Some((q, used)) = self.resolve(&names) else { return false };
+        if chain[used..].iter().any(|c| !c.1.is_empty()) {
+            return false;
+        }
         let sp = chain[0].2.to(chain[used - 1].2);
         self.check_access(&q, sp);
         let offset = q.len() - used;
@@ -844,6 +852,10 @@ impl Resolver<'_> {
             }
             ExprKind::Ident(id, gargs) => {
                 self.id(id);
+                self.types(gargs);
+            }
+            ExprKind::Specialize(b, gargs) => {
+                self.expr(b);
                 self.types(gargs);
             }
             ExprKind::Member(b, _)

@@ -798,6 +798,7 @@ impl<'a> Resolver<'a> {
                 self.mutates(b, e.span);
             }
             ExprKind::Member(b, _)
+            | ExprKind::Specialize(b, _)
             | ExprKind::ForceUnwrap(b)
             | ExprKind::OptionalChain(b)
             | ExprKind::Unary(_, b)
@@ -1375,6 +1376,7 @@ impl Analyzer<'_> {
     fn expr(&mut self, e: &Expr, u: Use, out: Live) -> Live {
         let mut live = out;
         match &e.kind {
+            ExprKind::Specialize(..) => live,
             ExprKind::Ident(id, _) => {
                 if let Some(&v) = self.r.uses.get(&id.span) {
                     match u {

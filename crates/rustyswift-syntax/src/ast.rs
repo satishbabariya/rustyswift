@@ -557,6 +557,9 @@ pub enum ExprKind {
     ImplicitMember(Ident),
     /// `base.name` (also `base.0` – name is "0")
     Member(Box<Expr>, Ident),
+    /// explicit generic arguments after a dotted path: `std.collections.BTreeMap<String, Int>`,
+    /// `mpsc.channel<Int>` (the base is a `Member` chain of plain names, #442)
+    Specialize(Box<Expr>, Vec<Type>),
     /// `callee(args)` plus trailing closures already appended to `args`
     Call(Box<Expr>, Vec<Arg>),
     /// `base[args]`
