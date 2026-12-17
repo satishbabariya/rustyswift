@@ -1,4 +1,9 @@
-open class Doc {
+public protocol Renderer {
+    func render() async -> String
+    func stamp<T: CustomStringConvertible>(_ t: T) -> String
+}
+
+open class Doc: Renderer {
     public let title: String
     public init(title: String) { self.title = title }
     open func copy() -> Doc { Doc(title: title) }
@@ -32,4 +37,9 @@ public func rendered(_ docs: [Doc]) async -> String {
         out += await d.render()
     }
     return out
+}
+
+// a generic function over the protocol the classes conform to
+public func renderOne<R: Renderer>(_ r: R) async -> String {
+    (await r.render()) + " " + r.stamp(0)
 }
