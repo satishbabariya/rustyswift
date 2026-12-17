@@ -1,18 +1,34 @@
-# 362: a field default that needs itself again is an error
+# 362: a field default that constructs its own struct is a function
 
-A stored-property default (`let s = …`) is inlined at each memberwise construction that omits the
-field. When the default constructs its own struct without that field, the inlining never
-terminates. `struct V { let s = V(a: 1)...V(a: 2) }` doubles the work at every level. The expression
-depth guard bounds only the depth, so tswiftc ran out of memory instead of reporting an error.
-tswift-fuzz found this case.
+A stored-property default (`var kids: [V] = …`) is inlined at each memberwise construction that
+omits the field. If the default constructs its own struct without that field, inlining never
+terminates: `struct V { let s = V(a: 1)...V(a: 2) }` doubles the work at every level. tswift-fuzz
+found this, and tswiftc ran out of memory on it. The expression depth guard bounds only the depth.
 
-`Lcx::inlining_defaults` holds the (struct, field) defaults being inlined. `memberwise` reports
-re-entry into the same pair at the default's span ("the default value of `V.s` constructs `V`
-without `s:`, which needs this default again") and returns an error expression. A default that
-passes the field explicitly (`var children: [Node] = [Node(value: 0, children: [])]`) is not
-re-entry and still works.
+`default_fns.rs` builds a graph once per crate. Each (struct, field) default points to the
+defaults it would inline: for each crate struct it constructs with the memberwise initializer (the
+same test as `construct`), the defaulted fields it leaves out. Closure bodies inside the default
+count. An `.init(…)` whose type is not written counts as "any". A default that can reach itself in
+this graph is lowered once, as `static func __default_<field>() -> T { default }` in the struct's
+inherent impl. Each memberwise construction that omits the field calls `V::__default_kids()`.
 
-Deviation: Swift accepts a default that reaches itself only conditionally, for example
-`var kids: [V] = flag ? [V()] : []`, and evaluates it at run time. tswift rejects it at compile
-time. Before this change it exhausted memory. An unconditional self-reference would recurse
-forever at run time in Swift too.
+A closure-typed field is the exception. A function return type is `impl FnMut`, while a stored
+closure is `Rc<dyn Fn>`, so the function returns `[T]` and the call site takes
+`.pop().unwrap()`.
+
+This is Swift's semantics. The default is evaluated per construction, in field order, and it
+recurses only as far as the program's own condition lets it
+(`var kids: [Tree] = more() ? [Tree(id: n)] : []`). A default that always recurses overflows the
+stack at run time, as it does in Swift. rustc also warns "function cannot return without
+recursing", pointing at the property.
+
+Every other default is still inlined. That includes one that constructs its own struct but passes
+the field (`[Node(value: 0, children: [])]`). No benchmark, app, conformance or run program
+changes its lowering, apart from the new test.
+
+A struct that stores itself by value (`let supported: ClosedRange<Version>`) is still rejected, as
+a recursive type of infinite size (rustc E0072), as in Swift. The original fuzz input is now that
+error (`tests/fail/recursive_value_field_default.tswift`).
+
+`Lcx::inlining_defaults` stays as a backstop. If an inlined default is re-entered because the
+graph missed a construction, tswiftc reports an error instead of expanding forever.
