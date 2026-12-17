@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end tests: compile every tests/run/*.swift, run it, diff stdout with the .out file;
+# each `// warning: <text>` must be in its compiler output (`// not-warning: <text>` must not);
 # every tests/fail/*.swift must fail to compile with each `// error: <text>` in stderr
 # and with no `// not-error: <text>` anywhere in stderr (e.g. a Rust spelling that leaked).
 set -u
@@ -17,6 +18,20 @@ for f in tests/run/*.swift; do
     echo "FAIL (compile) $name"; sed 's/^/    /' "$OUT/$name.stderr" | head -40
     fail=$((fail+1)); failed+=("$name"); continue
   fi
+  # `// warning: <text>`: the compiler's stderr must contain <text>; `// not-warning: <text>`:
+  # it must not (#427)
+  warn_ok=1
+  while IFS= read -r want; do
+    if ! grep -qF -- "$want" "$OUT/$name.stderr"; then
+      echo "FAIL (missing warning) $name: wanted '$want'"; sed 's/^/    /' "$OUT/$name.stderr" | head -20; warn_ok=0
+    fi
+  done < <(grep -oP '^// warning: \K.*' "$f")
+  while IFS= read -r unwanted; do
+    if grep -qF -- "$unwanted" "$OUT/$name.stderr"; then
+      echo "FAIL (unwanted warning text) $name: '$unwanted'"; grep -nF -- "$unwanted" "$OUT/$name.stderr" | head -5 | sed 's/^/    /'; warn_ok=0
+    fi
+  done < <(grep -oP '^// not-warning: \K.*' "$f")
+  if [[ $warn_ok == 0 ]]; then fail=$((fail+1)); failed+=("$name"); continue; fi
   # `// trap: <text>`: the program must stop with a runtime trap whose message contains <text>
   trap_want=$(grep -oP '^// trap: \K.*' "$f" || true)
   if [[ -n "$trap_want" ]]; then

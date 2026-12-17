@@ -21,5 +21,5 @@ with `#` between probes are comments.
 - `tests/stdlib/probe.py write` runs the probes, then rewrites `missing.txt` and the book's
   coverage table. Run it after you implement a member or add probes.
 
-Foundation (`String(format:)`, `components(separatedBy:)`, …) is covered by `tests/run` and the
-book's strings chapter, not here.
+Foundation (`String(format:)`, `components(separatedBy:)`, …) is not Swift's standard library and
+is deprecated (#427); `tests/run/foundation_strings.swift` covers it, not the probes here.

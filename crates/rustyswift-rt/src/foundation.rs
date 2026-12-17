@@ -5,6 +5,11 @@
 //!
 //! Lengths and offsets count `Character`s, like the rest of the runtime (Foundation counts
 //! UTF-16 code units). A `Character` is in a set when every Unicode scalar of it is.
+//!
+//! Deprecated (#427): Rust std is the library. Each item names its std (or core Swift)
+//! replacement in its `#[deprecated]` note, which rustc shows at every use; see
+//! `docs/design/proposals/rust-std-library.md`.
+#![allow(deprecated)]
 
 use crate::character::Character;
 use crate::string::StrPiece;
@@ -22,6 +27,7 @@ const CONTROL: u16 = 1 << 8;
 /// Foundation's `CharacterSet`: a set of Unicode scalars, described by classes
 /// (`.whitespaces`, `.letters`, …), listed scalars (`CharacterSet(charactersIn:)`), unions
 /// and an inversion.
+#[deprecated(note = "test each `Unicode.Scalar` with Rust's methods instead: `std.primitive.char.is_whitespace`, `is_numeric`, `is_alphabetic`, `is_alphanumeric`, or a `[Unicode.Scalar]` list's `as_slice()`")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CharacterSet {
     classes: u16,
@@ -167,12 +173,16 @@ impl Separator for CharacterSet {
 /// Foundation's `String` methods.
 pub trait FoundationString {
     /// `s.trimmingCharacters(in: .whitespaces)`
+    #[deprecated(note = "use Rust's `trim()`, or `trim_matches(_:)` with a `Unicode.Scalar` test such as `std.primitive.char.is_whitespace`")]
     fn trimmingCharacters__in<S: std::borrow::Borrow<CharacterSet>>(&self, set: S) -> String;
     /// `s.capitalized`: each word's first letter uppercased, the rest lowercased
+    #[deprecated(note = "uppercase each word's first letter with `prefix(1).uppercased()` and `dropFirst().lowercased()` (Rust's `to_uppercase()` and `to_lowercase()`)")]
     fn capitalized(&self) -> String;
     /// `s.padding(toLength: 8, withPad: ".", startingAt: 0)`
+    #[deprecated(note = "append `String(repeating:count:)`, or take `prefix(_:)`; Rust's `format!` widths are not available yet")]
     fn padding__toLength_withPad_startingAt<P: StrPiece>(&self, n: i64, pad: P, start: i64) -> String;
     /// `s.range(of: "ll")`: `nil` when not found (or when the text searched for is empty)
+    #[deprecated(note = "use `firstRange(of:)`, or Rust's `find(_:)` for a byte offset")]
     fn range__of<P: StrPiece>(&self, p: P) -> Option<std::ops::Range<i64>>;
 }
 
@@ -309,6 +319,7 @@ pub fn ts_format_arg<T: ToFormatArg + ?Sized>(x: &T) -> FormatArg {
 /// %@ %c %%`, with the flags `- + 0 space #`, a width and a precision (`%5.2f`, `%-8s`, `%04d`).
 /// Positional arguments (`%1$d`) and `*` widths are not supported. A conversion whose argument is
 /// missing or of the wrong kind is a runtime error, where Foundation's behavior is undefined.
+#[deprecated(note = "use string interpolation; Rust's `format!` is not available yet")]
 #[track_caller]
 pub fn ts_format<P: StrPiece>(f: P, args: &[FormatArg]) -> String {
     f.with_str(|f| format_with(f, args))

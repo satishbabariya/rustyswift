@@ -22,7 +22,7 @@ print("a::b".split(separator: ":", maxSplits: 5, omittingEmptySubsequences: fals
 
 // #262: the pieces of a split are Strings, so `last == "*"` lifts the literal.
 let head = halves[0].split(separator: " ").map { String($0) }
-print(head.last == "*", head.first == "name", "x,y".components(separatedBy: ",").last == "y")
+print(head.last == "*", head.first == "name", "x,y".split(separator: ",", omittingEmptySubsequences: false).last == "y")
 
 // #263: a literal ternary branch takes the other branch's numeric type.
 func width(_ lo: Double, _ hi: Double, _ buckets: Int) -> Double {
