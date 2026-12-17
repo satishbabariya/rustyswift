@@ -12,7 +12,7 @@ differs from the text below:
 | 5. Casts and protocols | [#377](https://github.com/satishbabariya/rustyswift/pull/377), with `==`/`hash` on a base in [#386](https://github.com/satishbabariya/rustyswift/pull/386) and protocols adopted through inherited members in [#389](https://github.com/satishbabariya/rustyswift/pull/389) | [step 5](../decisions/346-inheritance-step5.md), [`Equatable`/`Hashable`](../decisions/346-class-equatable-hashable.md), [#378](../decisions/378-adopt-inherited-member.md) |
 | 6. Libraries | [#381](https://github.com/satishbabariya/rustyswift/pull/381), with a library's `==` on a client's subclasses in [#390](https://github.com/satishbabariya/rustyswift/pull/390) | [step 6](../decisions/346-inheritance-step6.md), [library `==`](../decisions/346-library-class-eq.md) |
 | 7. Generic classes | [#393](https://github.com/satishbabariya/rustyswift/pull/393) | [step 7](../decisions/346-inheritance-step7.md) |
-| 8. Docs and cleanup | this one's PR | [step 8](../decisions/346-inheritance-step8.md) |
+| 8. Docs and cleanup | [#406](https://github.com/satishbabariya/rustyswift/pull/406) | [step 8](../decisions/346-inheritance-step8.md) |
 
 Section 14 of [classes.md](../classes.md) now summarizes the design as implemented. What is
 still an error is listed in the book ([Classes](../../book/reference/classes.md#inheritance)).
