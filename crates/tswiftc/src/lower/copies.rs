@@ -26,6 +26,7 @@ impl Lcx<'_> {
         let a = liveness::analyze(file);
         self.moves = a.moves.into_iter().map(|m| (m.span, m)).collect();
         self.capture_copies = a.capture_copies;
+        self.borrowed_fors = a.borrowed_fors;
         for item in &file.items {
             let (name, inherits) = match &item.kind {
                 ItemKind::Struct(d) => (&d.name.name, &d.inherits),
@@ -36,6 +37,17 @@ impl Lcx<'_> {
                 self.noncopyable.insert(name.clone());
             }
         }
+    }
+
+    /// Whether `for … in seq` borrows `seq` (C1 in the proposal): the liveness analysis found it
+    /// used again or not owned, and the body does not change it. A generic collection and a
+    /// range are not consumed by a loop anyway, and a property of a class is read as a copy.
+    pub fn borrows_for(&self, seq: &Expr) -> bool {
+        self.implicit_copies
+            && self.borrowed_fors.contains(&seq.span)
+            && self.borrowable_place(seq)
+            && !self.is_generic_collection(seq)
+            && !self.type_of(seq).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
     }
 
     /// Whether the moved expression `e` (an identifier, `self`, `$0` or a member path) is copied.
@@ -92,6 +104,10 @@ impl Lcx<'_> {
     fn stored_property(&self, e: &Expr) -> bool {
         let (owner, name) = match &e.kind {
             ExprKind::Member(base, name) => {
+                // a tuple's element (`r.job`, `p.0`)
+                if base_is_tuple(self, base) {
+                    return true;
+                }
                 let owner = match &base.kind {
                     ExprKind::SelfValue => self.self_type_name(),
                     _ => self.type_of(base).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t))),
@@ -104,6 +120,16 @@ impl Lcx<'_> {
         let Some(owner) = owner else { return false };
         self.ix.structs.get(&owner).is_some_and(|s| s.fields.iter().any(|(f, _)| f == name))
             || self.ix.classes.get(&owner).is_some_and(|c| c.props.iter().any(|p| &p.name == name))
+    }
+
+    /// Whether `for … in seq` can borrow `seq` in place: a local or parameter, or a stored
+    /// property (not a computed one, whose value is new).
+    fn borrowable_place(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(id, _) => self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) || self.stored_property(e),
+            ExprKind::Member(b, _) => self.stored_property(e) && (matches!(b.kind, ExprKind::SelfValue) || self.borrowable_place(b)),
+            _ => false,
+        }
     }
 
     /// Whether `b` moves `name` where it is used again (an `@escaping` parameter that is then
@@ -137,4 +163,8 @@ impl Lcx<'_> {
             _ => true,
         }
     }
+}
+
+fn base_is_tuple(l: &Lcx<'_>, base: &Expr) -> bool {
+    l.type_of(base).is_some_and(|t| matches!(l.norm_ty(&t).kind, TypeKind::Tuple(..)))
 }

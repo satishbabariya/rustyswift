@@ -335,18 +335,24 @@ fn runtime_dir() -> Option<PathBuf> {
 }
 
 /// `--emit-implicit-copies`: one line per move that implicit copies would turn into a copy,
-/// `file:line:col: copy `name` (used later | not owned)`, in source order.
+/// `file:line:col: copy `name` (used later | not owned)`, and per `for` loop that would borrow
+/// its sequence, `file:line:col: borrow `xs` (for loop)`, in source order.
 fn print_implicit_copies(units: &[module::Unit], file: &tswift_syntax::ast::File) {
-    for site in liveness::analyze(file).moves {
-        if !site.needs_copy() {
-            continue;
-        }
-        let Some(u) = units.iter().find(|u| u.lo <= site.span.lo && site.span.lo < u.hi()) else { continue };
-        let before = &u.src[..(site.span.lo - u.lo) as usize];
+    let a = liveness::analyze(file);
+    let mut out: Vec<(tswift_syntax::Span, &str, &str)> = a
+        .moves
+        .iter()
+        .filter(|s| s.needs_copy())
+        .map(|s| (s.span, "copy", if s.kind == liveness::MoveKind::NotOwned { "not owned" } else { "used later" }))
+        .collect();
+    out.extend(a.borrowed_fors.iter().map(|&sp| (sp, "borrow", "for loop")));
+    out.sort_by_key(|(sp, ..)| (sp.lo, sp.hi));
+    for (span, what, why) in out {
+        let Some(u) = units.iter().find(|u| u.lo <= span.lo && span.lo < u.hi()) else { continue };
+        let before = &u.src[..(span.lo - u.lo) as usize];
         let line = before.matches('\n').count() + 1;
         let col = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
-        let why = if site.kind == liveness::MoveKind::NotOwned { "not owned" } else { "used later" };
-        eprintln!("{}:{line}:{col}: copy `{}` ({why})", u.path.display(), &u.src[(site.span.lo - u.lo) as usize..(site.span.hi - u.lo) as usize]);
+        eprintln!("{}:{line}:{col}: {what} `{}` ({why})", u.path.display(), &u.src[(span.lo - u.lo) as usize..(span.hi - u.lo) as usize]);
     }
 }
 

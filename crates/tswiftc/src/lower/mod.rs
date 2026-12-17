@@ -399,6 +399,8 @@ pub struct Lcx<'a> {
     pub moves: HashMap<tswift_syntax::Span, crate::liveness::MoveSite>,
     /// with `implicit_copies`: per closure body, the captures a `move` closure copies
     pub capture_copies: HashMap<tswift_syntax::Span, Vec<String>>,
+    /// `for` loops that borrow their sequence (`liveness::Analysis::borrowed_fors`)
+    pub borrowed_fors: HashSet<tswift_syntax::Span>,
     /// with `implicit_copies`: arguments being lowered for a `borrowing` parameter
     pub borrowed_args: HashSet<tswift_syntax::Span>,
     /// with `implicit_copies`: the crate's `~Copyable` types, which are never copied implicitly
@@ -489,6 +491,7 @@ impl<'a> Lcx<'a> {
             implicit_copies: false,
             moves: HashMap::new(),
             capture_copies: HashMap::new(),
+            borrowed_fors: HashSet::new(),
             borrowed_args: HashSet::new(),
             noncopyable: HashSet::new(),
             generic_bounds: HashMap::new(),

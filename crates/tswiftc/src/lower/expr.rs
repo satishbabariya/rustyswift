@@ -3255,7 +3255,7 @@ impl<'a> Lcx<'a> {
             });
             let v = match up {
                 Some(d) => self.rb.method(v, &format!("__self_{d}"), esp, ThinVec::new(), esp),
-                None if is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..)) => self.rb.method(v, "clone", esp, ThinVec::new(), esp),
+                None if (is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..))) && !(self.implicit_copies && is_clone(&v)) => self.rb.method(v, "clone", esp, ThinVec::new(), esp),
                 None => v,
             };
             args.push(v);
@@ -3850,6 +3850,10 @@ impl<'a> Lcx<'a> {
     /// runtime or std function or method is copied (`seen.insert(w)`, `a.union(b)`), as in Swift.
     /// Crate functions keep tswift's move semantics.
     fn foreign_copy(&mut self, e: &Expr, v: PExpr) -> PExpr {
+        // (`--implicit-copies` copied it already)
+        if self.implicit_copies && is_clone(&v) {
+            return v;
+        }
         let named = match &e.kind {
             ExprKind::Ident(..) => true,
             // `E.a` is a new value (an enum case or a static), not a place to copy from (#271)

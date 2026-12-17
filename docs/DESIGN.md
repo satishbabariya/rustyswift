@@ -863,6 +863,25 @@ A `switch` or `if case` over a place the function does not own (`switch self`) m
 and copies each binding that is moved, not the whole value. With an unknown type the move is
 copied. That fails for a function value whose type is not inferred (`118_comparator_builders`).
 
+**Borrowed `for` loops (C1).** Under the flag, `for x in xs` borrows `xs`, as
+`for x in borrow xs`, when all of these hold:
+- `xs` is used again after the loop, in the loop, or is not owned (`self.items` in a method);
+- the body does not change it: no assignment into it, no `&xs`, and no mutating method called on
+  it (the program's own `mutating func`s, and the standard library's: `append`, `remove`, `sort`,
+  …);
+- it is a place of its own: a `let`/`var`, a parameter, or a stored property of `self` (a pattern
+  binding may already be a reference into its matched value). A computed property returns a new
+  value, which the loop may as well consume;
+- it is not a variable a closure captured. An async closure's future cannot borrow from the
+  closure, so the loop iterates a copy.
+
+The loop's element is then a borrow, and a move of the element is a copy. The liveness analysis
+decides in two runs: the first finds these loops, and the second treats them as borrowing, which
+makes their elements borrowed. Borrowing a sequence rather than moving it only adds a use of it,
+so the second run does not change the decision. A generic collection and a range are not consumed
+by a loop anyway, so they iterate as before. `--emit-implicit-copies` prints these loops as
+``borrow `xs` (for loop)``.
+
 `tests/implicit_copies/run.sh`, run by `tests/run.sh`, checks the flag. It rewrites each
 conformance program that uses an ownership spelling as plain Swift (`strip.py`), compiles it with
 `--implicit-copies`, and compares the output with Swift's. Known failures are in its
