@@ -257,10 +257,10 @@ print(total.cents, wallet.sorted(by: <).map { $0.cents }, wallet.reduce(Money(ce
 599 [1, 5] 6
 ```
 
-A compound assignment (`+=`) to a class value that is stored in a class's property
-(`wallet.total += m`) is an error for now: write `wallet.total = wallet.total + m`. So is an
-operator of another module's class, and a `==` or `<` (of a `Comparable` class) between a class
-and another type.
+A compound assignment to a class value stored in a class's property (`wallet.total += m`) reads
+the property, applies the operator, and stores the result back, as Swift does. An operator of
+another module's class, and a `==` or `<` (of a `Comparable` class) between a class and another
+type, are errors for now.
 
 ## Printing
 

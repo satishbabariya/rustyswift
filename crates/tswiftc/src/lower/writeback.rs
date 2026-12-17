@@ -132,7 +132,7 @@ impl Lcx<'_> {
     }
 
     /// `let mut __vN = <the property's value>;`, with `__vN` bound for later lookups.
-    fn writeback_get(&mut self, p: &Expr, st: &mut ThinVec<r::Stmt>) -> Expr {
+    pub(super) fn writeback_get(&mut self, p: &Expr, st: &mut ThinVec<r::Stmt>) -> Expr {
         let sp = self.sp(p.span);
         let ty = self.type_of(p);
         let mut v = self.expr(p);
@@ -152,7 +152,7 @@ impl Lcx<'_> {
     }
 
     /// `p = __vN;` through the setter.
-    fn writeback_set(&mut self, p: &Expr, v: &Expr, st: &mut ThinVec<r::Stmt>) {
+    pub(super) fn writeback_set(&mut self, p: &Expr, v: &Expr, st: &mut ThinVec<r::Stmt>) {
         let set = mk(ExprKind::Assign(AssignOp::Assign, Box::new(p.clone()), Box::new(v.clone())), p.span);
         let s = self.expr(&set);
         st.push(self.rb.semi(s));
