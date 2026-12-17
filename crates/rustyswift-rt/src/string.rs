@@ -307,8 +307,10 @@ pub trait SwiftString {
     /// Swift `drop(while:)`.
     fn drop__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Foundation `components(separatedBy:)`: keeps empty pieces.
+    #[deprecated(note = "use Rust's `split(_:)`, as in `s.split(borrow sep).map { String($0) }`, or `split(separator:omittingEmptySubsequences: false)`")]
     fn components__separatedBy<P: crate::foundation::Separator>(&self, sep: P) -> Vec<String>;
     /// Foundation `replacingOccurrences(of:with:)`.
+    #[deprecated(note = "use `replacing(_:with:)`, or Rust's `replace(_:_:)`")]
     fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
     /// Swift `replacing(_:with:)`: every match replaced (whole clusters, canonical
     /// equivalence), like `replacingOccurrences(of:with:)`.

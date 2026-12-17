@@ -59,7 +59,8 @@ struct Floor: Collection {
             (0..<shelves).map { s in
                 let loc = Location(aisle: a, shelf: s)
                 guard let stock = self[loc] else { return "  .   " }
-                return "\(loc):\(stock.quantity)".padding(toLength: 6, withPad: " ", startingAt: 0)
+                let label = "\(loc):\(stock.quantity)"
+                return String((label + String(repeating: " ", count: 6)).prefix(6))
             }.joined(separator: "|")
         }.joined(separator: "\n")
     }

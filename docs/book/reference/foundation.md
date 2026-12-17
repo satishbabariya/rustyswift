@@ -1,9 +1,80 @@
-# Foundation-style string APIs
+# Foundation-style string APIs (deprecated)
 
-RustySwift has no Foundation. `import Foundation` is accepted and ignored. The runtime does provide the
-string APIs that Swift programs most often take from Foundation, without depending on it. This page
-lists everything that is supported. Anything else from Foundation (`Date`, `URL`, `NumberFormatter`,
-`NSRegularExpression`, `Scanner`, `Data`) is not available.
+RustySwift has no Foundation: Rust's std is the standard library
+([#427](https://github.com/satishbabariya/rustyswift/issues/427)). `import Foundation` is accepted
+and ignored. The runtime still has the Foundation-style string APIs listed on this page, but they
+are **deprecated** and will be removed. Each use gets a warning that names the replacement:
+
+```text
+warning: use of deprecated method `trimmingCharacters(in:)`: use Rust's `trim()`, or `trim_matches(_:)` with a `Unicode.Scalar` test such as `std.primitive.char.is_whitespace`
+ --> main.swift:2:9
+  |
+2 | print(s.trimmingCharacters(in: .whitespaces))
+  |         ^^^^^^^^^^^^^^^^^^
+  |
+  = note: `@allow(deprecated)` on a declaration silences this warning inside it
+```
+
+`@allow(deprecated)` on a function, method or type silences the warning inside it, and
+`-A deprecated` silences it for the whole program.
+
+## Replacements
+
+Where Swift's standard library has the operation, its name is listed first; the Rust std
+spelling follows. A `Unicode.Scalar` is Rust's `char`, so Rust's `char` tests
+(`std.primitive.char.is_whitespace`, `is_numeric`, …) and lists of scalars work as patterns.
+
+| deprecated | replacement |
+|---|---|
+| `s.trimmingCharacters(in: .whitespacesAndNewlines)` | `s.trim()` |
+| `s.trimmingCharacters(in: set)` | `s.trim_matches(test)`, with `test` a `Unicode.Scalar` test or `scalars.as_slice()` |
+| `s.components(separatedBy: ",")` | `s.split(separator: ",", omittingEmptySubsequences: false)`, or Rust's `s.split(borrow ",").map { String($0) }` |
+| `s.components(separatedBy: set)` | `s.split(test).map { String($0) }` |
+| `CharacterSet.whitespaces`, `.whitespacesAndNewlines` | `std.primitive.char.is_whitespace`, or a `[Unicode.Scalar]` list |
+| `.decimalDigits`, `.letters`, `.alphanumerics` | `std.primitive.char.is_numeric`, `is_alphabetic`, `is_alphanumeric` |
+| `.uppercaseLetters`, `.lowercaseLetters`, `.controlCharacters` | `std.primitive.char.is_uppercase`, `is_lowercase`, `is_control` |
+| `.punctuationCharacters`, `.symbols` | `c.is_ascii_punctuation()` (std has no Unicode punctuation category) |
+| `CharacterSet(charactersIn: ",;")` | `let seps: [Unicode.Scalar] = [",", ";"]`, used as `seps.as_slice()` |
+| `set.contains(c)`, `union`, `inverted` | a `(Unicode.Scalar) -> Bool` function using `||` and `!` |
+| `s.capitalized` | `s.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }.joined(separator: " ")` |
+| `s.padding(toLength: n, withPad: " ", startingAt: 0)` | `String((s + String(repeating: " ", count: n)).prefix(n))` |
+| `s.range(of: "ll")` | `s.firstRange(of: "ll")`, or Rust's `s.find(borrow "ll")` (a byte offset) |
+| `s.replacingOccurrences(of: "a", with: "b")` | `s.replacing("a", with: "b")`, or Rust's `s.replace(borrow "a", borrow "b")` |
+| `String(format: "%.2f", x)` | string interpolation; widths and precision wait for Rust's `format!` |
+
+```swift
+let raw = "  Hello, World! \n"
+print("[" + raw.trim() + "]")
+print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
+let seps: [Unicode.Scalar] = [",", ";"]
+let text = "a,b;c"
+print(text.split(seps.as_slice()).map { String($0) })
+func isIdent(_ c: Unicode.Scalar) -> Bool { c.is_alphanumeric() || c == "_" }
+print("x_1".chars().all(isIdent))
+let words = "hello wORLD"
+print(words.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }.joined(separator: " "))
+let s = "hello"
+if let r = s.firstRange(of: "ll") {
+    print(s[r])
+}
+print(String((s + String(repeating: ".", count: 8)).prefix(8)) + "|")
+```
+
+```output
+[Hello, World!]
+["a", "b", "", "c"]
+["a", "b", "c"]
+true
+Hello World
+ll
+hello...|
+```
+
+Rust's methods count bytes and match `Unicode.Scalar`s, where the Foundation-style APIs counted
+`Character`s. The Swift spellings (`split(separator:)`, `firstRange(of:)`, `count`) keep
+`Character` semantics.
+
+## The deprecated APIs
 
 | API | notes |
 |---|---|
@@ -19,32 +90,10 @@ lists everything that is supported. Anything else from Foundation (`Date`, `URL`
 | `s.padding(toLength:withPad:startingAt:)` | pads or truncates |
 | `s.range(of: "text")` | an optional range of the string's indices; `nil` for empty text |
 | `s.replacingOccurrences(of:with:)` | |
-| `s.contains("text")`, `s.hasPrefix(_:)`, `s.hasSuffix(_:)` | standard library in Swift, listed for completeness |
-| `s.lowercased()`, `s.uppercased()` | |
 | `String(format: "…", args…)` | see below |
 
-```swift
-let raw = "  Hello, World! \n"
-print("[" + raw.trimmingCharacters(in: .whitespacesAndNewlines) + "]")
-print("a1b22c".components(separatedBy: .decimalDigits))
-print("a,b;c".components(separatedBy: CharacterSet(charactersIn: ",;")))
-let ident = CharacterSet.letters.union(.decimalDigits)
-print("x1".unicodeScalars.allSatisfy { ident.contains($0) })
-print("hello wORLD".capitalized, "ab".padding(toLength: 5, withPad: ".", startingAt: 0))
-let s = "hello"
-if let r = s.range(of: "ll") {
-    print(s[r])
-}
-```
-
-```output
-[Hello, World!]
-["a", "b", "", "c"]
-["a", "b", "c"]
-true
-Hello World ab...
-ll
-```
+`s.contains("text")`, `s.hasPrefix(_:)`, `s.hasSuffix(_:)`, `s.lowercased()` and `s.uppercased()`
+are Swift's standard library, not Foundation, and are not deprecated.
 
 ## `String(format:)`
 
@@ -59,20 +108,6 @@ width and a precision:
 - `%%`: a percent sign.
 
 Length modifiers (`%ld`, `%lld`) are accepted and ignored, because every integer is 64-bit.
-
-```swift
-let name = "Ada"
-print(String(format: "%d %s %.2f %05d %x", 3, name, 1.5, 42, 255))
-for (item, qty, price) in [("apples", 3, 1.25), ("kiwis", 12, 0.5)] {
-    print(String(format: "%-8s%4d x %6.2f", item, qty, price))
-}
-```
-
-```output
-3 Ada 1.50 00042 ff
-apples     3 x   1.25
-kiwis     12 x   0.50
-```
 
 ## Differences from Foundation
 

@@ -1,5 +1,15 @@
 // The Foundation-style string subset of the runtime: CharacterSet, trimmingCharacters(in:),
 // components(separatedBy:) with a set, capitalized, padding, range(of:), String(format:) (#278).
+// All of it is deprecated in favor of Rust std (#427); each use warns and names the replacement.
+// warning: use of deprecated method `trimmingCharacters(in:)`: use Rust's `trim()`
+// warning: use of deprecated struct `CharacterSet`: test each `Unicode.Scalar` with Rust's methods
+// warning: use of deprecated method `components(separatedBy:)`: use Rust's `split(_:)`
+// warning: use of deprecated method `capitalized`
+// warning: use of deprecated method `padding(toLength:withPad:startingAt:)`
+// warning: use of deprecated method `range(of:)`: use `firstRange(of:)`, or Rust's `find(_:)`
+// warning: use of deprecated method `replacingOccurrences(of:with:)`: use `replacing(_:with:)`
+// warning: use of deprecated initializer `String(format:)`: use string interpolation
+// warning: --> tests/run/foundation_strings.swift:16:16
 import Foundation
 
 let raw = "  Hello, World! \n"
