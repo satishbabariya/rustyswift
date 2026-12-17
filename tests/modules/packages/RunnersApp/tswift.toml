@@ -1,0 +1,7 @@
+# Adopting a library protocol with closure members (#380).
+[package]
+name = "RunnersApp"
+type = "bin"
+
+[dependencies]
+Runners = { path = "../Runners" }

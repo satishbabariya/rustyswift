@@ -38,3 +38,15 @@ Paths `T::m` are renamed to `T__Ext::m`.
   `any P`: "a protocol with a generic requirement ('f') cannot be used as 'any P' yet". The `async`
   error already existed.
 - A generic or `async` member of a class hierarchy is still an error.
+
+**Across modules (#380).** Whether a library erased a protocol depends on whether its own code
+uses `any P`, and a client cannot see that in the interface. So a library (`--crate-type lib`)
+always erases its **public** protocols, used as `any P` or not. A protocol with a generic member
+is left as it is, and that is no error unless the library uses `any P`. A client then erases its
+impls of every imported public protocol:
+- `extern_protocol_sigs` lowers the requirements' signatures from the interface;
+- `T__Ext` comes with the library's glob import.
+
+A library's `open class` traits are handled the same way, through `hier_extern` (#346, step 6).
+`tests/modules/packages/Runners` and `RunnersApp` cover two protocols: one the library uses as
+`any Runner`, and one it does not.

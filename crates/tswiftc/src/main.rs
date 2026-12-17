@@ -215,6 +215,7 @@ impl Callbacks for TswiftCallbacks {
             lcx.main_file = Some((main.lo, main.hi()));
         }
         lcx.extern_items = externals.iter().flat_map(|u| u.file.items.iter().cloned()).collect();
+        lcx.library = lib_only;
         // each interface item's crate (`libGeometry.tswiftmodule` → `Geometry`), for its globals
         lcx.extern_crates = externals
             .iter()

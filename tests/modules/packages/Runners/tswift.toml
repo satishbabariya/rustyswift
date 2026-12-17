@@ -1,0 +1,4 @@
+# A library whose public protocols have closure members (#380).
+[package]
+name = "Runners"
+type = "lib"

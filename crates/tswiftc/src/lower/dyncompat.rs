@@ -28,6 +28,8 @@ use rustc_ast::visit::{self, Visitor};
 use rustc_ast_pretty::pprust;
 use thin_vec::ThinVec;
 
+use tswift_syntax::ast::*;
+
 use super::Lcx;
 
 /// The suffix of the extension trait that holds a trait's Swift-facing closure members.
@@ -245,6 +247,37 @@ impl Lcx<'_> {
         Some(format!("{head} {{ self.__dyn_{}({}) }}", f.ident.name, args.join(", ")))
     }
 
+    /// The requirements of the imported libraries' protocols, as trait method signatures:
+    /// (protocol, method). Only methods are erased, so the other requirements are left out.
+    fn extern_protocol_sigs(&mut self) -> Vec<(String, Box<r::Fn>)> {
+        let protos: Vec<Item> = self.extern_items.iter().filter(|it| matches!(it.kind, ItemKind::Protocol(_)) && it.vis == Visibility::Public).cloned().collect();
+        let mut out = vec![];
+        let diags = self.diags.len();
+        for it in &protos {
+            let ItemKind::Protocol(p) = &it.kind else { continue };
+            self.self_types.push(p.name.name.clone());
+            for m in &p.members {
+                if m.mods.is_static {
+                    continue;
+                }
+                let f = match &m.kind {
+                    ItemKind::Func(f) => FuncDecl { body: None, ..f.clone() },
+                    ItemKind::Var(v) if v.getter.is_none() => {
+                        let (PatternKind::Ident(id), Some(ty)) = (&v.pattern.kind, &v.ty) else { continue };
+                        FuncDecl { name: id.clone(), generics: Generics::default(), params: vec![], effects: Effects::default(), ret: Some(ty.clone()), body: None }
+                    }
+                    _ => continue,
+                };
+                if let Some(func) = self.func(m, &f, super::item::FnKind::TraitItem) {
+                    out.push((p.name.name.clone(), func));
+                }
+            }
+            self.self_types.pop();
+        }
+        self.diags.truncate(diags);
+        out
+    }
+
     /// The pass (see the module documentation).
     pub fn erase_closure_members(&mut self, items: &mut ThinVec<Box<r::Item>>) {
         let mut uses = DynUses(HashSet::new());
@@ -267,7 +300,21 @@ impl Lcx<'_> {
             }
         }
         // the traits that must be dyn-compatible: those used as `dyn T`, and their supertraits
-        let mut need: HashSet<String> = uses.0.into_iter().filter(|n| supers.contains_key(n)).collect();
+        let used: HashSet<String> = uses.0.into_iter().filter(|n| supers.contains_key(n)).collect();
+        let mut need = used.clone();
+        // a library's public protocols, used as `any P` or not: a client cannot tell from the
+        // interface whether the library erased them, so a library always does (#380)
+        if self.library {
+            for it in items.iter() {
+                if let r::ItemKind::Trait(t) = &it.kind
+                    && matches!(it.vis.kind, r::VisibilityKind::Public)
+                    && self.ix.protocols.contains_key(t.ident.name.as_str())
+                    && !self.is_class(t.ident.name.as_str())
+                {
+                    need.insert(t.ident.name.to_string());
+                }
+            }
+        }
         loop {
             let more: Vec<String> = need.iter().flat_map(|n| supers.get(n).cloned().unwrap_or_default()).filter(|s| supers.contains_key(s) && !need.contains(s)).collect();
             if more.is_empty() {
@@ -279,13 +326,17 @@ impl Lcx<'_> {
         let mut erased: HashMap<String, HashMap<String, (Vec<Erase>, Option<String>)>> = HashMap::new();
         // a library's dispatch traits, which the library erased (its classes are `dyn` there):
         // the impls of a subclass in this crate follow
+        let mut extern_sigs: Vec<(String, Box<r::Fn>)> = vec![];
         for (c, h) in &self.hier_extern {
-            for f in &h.extern_sigs {
-                if let Some(Ok((params, ret))) = erasure(f)
-                    && f.sig.decl.inputs.first().is_some_and(|p| p.is_self())
-                {
-                    erased.entry(format!("{c}__Class")).or_default().insert(f.ident.name.to_string(), (params, ret));
-                }
+            extern_sigs.extend(h.extern_sigs.iter().map(|f| (format!("{c}__Class"), f.clone())));
+        }
+        // and its public protocols, which a library always erases (#380)
+        extern_sigs.extend(self.extern_protocol_sigs());
+        for (t, f) in &extern_sigs {
+            if let Some(Ok((params, ret))) = erasure(f)
+                && f.sig.decl.inputs.first().is_some_and(|p| p.is_self())
+            {
+                erased.entry(t.clone()).or_default().insert(f.ident.name.to_string(), (params, ret));
             }
         }
         if need.is_empty() && erased.is_empty() {
@@ -323,7 +374,7 @@ impl Lcx<'_> {
                         kept.push(b);
                         erased.entry(tname.clone()).or_default().insert(f.ident.name.to_string(), (params, ret));
                     }
-                    Some(Err(())) if !tname.ends_with("__Class") => {
+                    Some(Err(())) if !tname.ends_with("__Class") && used.contains(&tname) => {
                         // (a class hierarchy's members are checked where they are lowered)
                         let m = f.ident.name.to_string();
                         self.sess.dcx().span_err(
