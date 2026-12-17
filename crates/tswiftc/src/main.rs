@@ -1,6 +1,6 @@
 //! `tswiftc` – the tswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `tswiftc file.tswift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `tswiftc file.tswift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--implicit-copies] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.tswift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -53,6 +53,9 @@ struct TswiftCallbacks {
     /// `--emit-implicit-copies`: print the moves that implicit copies would turn into copies
     /// (`liveness.rs`); the generated code does not change
     emit_copies: bool,
+    /// `--implicit-copies` (or `TSWIFT_IMPLICIT_COPIES=1`): a move followed by a use of the same
+    /// binding is a copy (`lower/copies.rs`); off by default
+    implicit_copies: bool,
     /// the interface of a library, written once analysis succeeds
     interface: Option<(PathBuf, String)>,
     /// `--ide-facts <file>`: definitions and types for editors (`ide.rs`)
@@ -223,6 +226,7 @@ impl Callbacks for TswiftCallbacks {
         }
         lcx.extern_items = externals.iter().flat_map(|u| u.file.items.iter().cloned()).collect();
         lcx.library = lib_only;
+        lcx.implicit_copies = self.implicit_copies;
         // each interface item's crate (`libGeometry.tswiftmodule` → `Geometry`), for its globals
         lcx.extern_crates = externals
             .iter()
@@ -333,7 +337,7 @@ fn runtime_dir() -> Option<PathBuf> {
 /// `--emit-implicit-copies`: one line per move that implicit copies would turn into a copy,
 /// `file:line:col: copy `name` (used later | not owned)`, in source order.
 fn print_implicit_copies(units: &[module::Unit], file: &tswift_syntax::ast::File) {
-    for site in liveness::analyze(file) {
+    for site in liveness::analyze(file).moves {
         if !site.needs_copy() {
             continue;
         }
@@ -347,7 +351,7 @@ fn print_implicit_copies(units: &[module::Unit], file: &tswift_syntax::ast::File
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: tswiftc <file.tswift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: tswiftc <file.tswift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--implicit-copies] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -432,6 +436,12 @@ fn main() -> ExitCode {
     } else {
         false
     };
+    let implicit_copies = if let Some(i) = args.iter().position(|a| a == "--implicit-copies") {
+        args.remove(i);
+        true
+    } else {
+        std::env::var_os("TSWIFT_IMPLICIT_COPIES").is_some_and(|v| !v.is_empty() && v != "0")
+    };
     let ide_facts = match args.iter().position(|a| a == "--ide-facts") {
         Some(i) if i + 1 < args.len() => {
             let p = PathBuf::from(args.remove(i + 1));
@@ -479,7 +489,7 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
     }
-    let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, emit_copies, interface: None, ide_facts };
+    let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, interface: None, ide_facts };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
 }

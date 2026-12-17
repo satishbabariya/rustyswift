@@ -356,6 +356,10 @@ impl<'a> Lcx<'a> {
     /// `self` used as a whole value (`let c = self`, `return self`, an argument) behind a
     /// `&self` receiver is a copy, as in Swift: `(*self).clone()`.
     fn copy_self_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
+        // `--implicit-copies` decided already (`copies.rs`)
+        if self.implicit_copies && self.moves.contains_key(&e.span) {
+            return v;
+        }
         // (in an `extension Sequence`, `self` as a value is already a copy, #372)
         if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) && self.class_self().is_none() && !self.sequence_self {
             let sp = v.span;
@@ -365,7 +369,18 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
-        self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected))
+        let v = self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected));
+        // `--implicit-copies`: a move followed by a use is a copy (`copies.rs`)
+        if self.implicit_copies
+            && matches!(e.kind, ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::SelfValue | ExprKind::Dollar(..))
+            && self.implicit_copy(e, expected.is_some_and(|t| matches!(t.kind, TypeKind::Function { .. })))
+            && !is_clone(&v)
+            && !self.borrowed_args.contains(&e.span)
+        {
+            let sp = v.span;
+            return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
+        }
+        v
     }
 
     /// Run a recursive lowering step one level deeper; past `MAX_EXPR_DEPTH`, report (once)
@@ -4055,6 +4070,13 @@ impl<'a> Lcx<'a> {
                     self.expr(&a.value)
                 }
             },
+            ParamMode::Borrowing if self.implicit_copies && !self.borrowed_args.contains(&a.value.span) => {
+                // a borrowed argument is not moved: no implicit copy (`copies.rs`)
+                self.borrowed_args.insert(a.value.span);
+                let v = self.arg_for_param(a, p);
+                self.borrowed_args.remove(&a.value.span);
+                v
+            }
             ParamMode::Borrowing => match &a.value.kind {
                 ExprKind::Ownership(OwnershipOp::Borrow, _) => self.expr(&a.value),
                 // `borrowing Animal` is `&dyn Animal__Class`: `x.as_ref()` coerces from any
@@ -6675,4 +6697,14 @@ pub(super) fn subscript_accessor_name(params: &[Param], index: usize, which: &st
         labels.push(None);
     }
     mangle(&format!("ts_subscript_{which}{index}"), &labels)
+}
+
+/// `x.clone()` or `Clone::clone(&x)`: the lowering copied the value already.
+fn is_clone(e: &r::Expr) -> bool {
+    match &e.kind {
+        r::ExprKind::MethodCall(m) => m.seg.ident.name.as_str() == "clone",
+        r::ExprKind::Call(f, _) => matches!(&f.kind, r::ExprKind::Path(_, p) if p.segments.last().is_some_and(|s| s.ident.name.as_str() == "clone")),
+        r::ExprKind::Paren(i) => is_clone(i),
+        _ => false,
+    }
 }

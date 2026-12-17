@@ -9,6 +9,7 @@
 mod actor;
 mod attr;
 mod class;
+mod copies;
 mod default_fns;
 mod describe;
 mod dispatch;
@@ -105,6 +106,9 @@ pub struct FnCtx {
     /// `@escaping` async function parameters held as a shared closure (`ts_shared_async_fn<N>`):
     /// a task body that calls one gets its own reference, made when the task starts
     pub shared_async_fns: HashSet<String>,
+    /// every `@escaping` function parameter held as a shared closure (`ts_shared_fn<N>`): it
+    /// can be copied (`copies.rs`)
+    pub shared_fns: HashSet<String>,
     /// unannotated locals holding a Rust closure or a returned `impl FnMut` (`let f = makeAdder(2)`,
     /// `let g = { … }`): stored as a Swift closure value through `ts_shared_fn<N>`
     pub impl_fns: HashSet<String>,
@@ -389,6 +393,16 @@ pub struct Lcx<'a> {
     pub clone_protos: HashSet<String>,
     /// the items of imported tswift interfaces (indexed, not lowered)
     pub extern_items: Vec<Item>,
+    /// `--implicit-copies` (`copies.rs`): moves followed by a use become copies
+    pub implicit_copies: bool,
+    /// with `implicit_copies`: every move the liveness analysis found, by span
+    pub moves: HashMap<tswift_syntax::Span, crate::liveness::MoveSite>,
+    /// with `implicit_copies`: per closure body, the captures a `move` closure copies
+    pub capture_copies: HashMap<tswift_syntax::Span, Vec<String>>,
+    /// with `implicit_copies`: arguments being lowered for a `borrowing` parameter
+    pub borrowed_args: HashSet<tswift_syntax::Span>,
+    /// with `implicit_copies`: the crate's `~Copyable` types, which are never copied implicitly
+    pub noncopyable: HashSet<String>,
 }
 
 impl<'a> Lcx<'a> {
@@ -472,6 +486,11 @@ impl<'a> Lcx<'a> {
             public_globals: Vec::new(),
             extern_crates: Vec::new(),
             library: false,
+            implicit_copies: false,
+            moves: HashMap::new(),
+            capture_copies: HashMap::new(),
+            borrowed_args: HashSet::new(),
+            noncopyable: HashSet::new(),
             generic_bounds: HashMap::new(),
             clone_protos: HashSet::new(),
             extern_items: Vec::new(),
@@ -551,6 +570,9 @@ impl<'a> Lcx<'a> {
         items.push(prelude);
         self.async_sequence_bound = false;
 
+        if self.implicit_copies {
+            self.collect_moves(file);
+        }
         (self.actors, self.actor_free) = actor::collect(file);
         self.async_protocols = file
             .items

@@ -55,5 +55,12 @@ for f in tests/fail/*.tswift; do
   done < <(grep -oP '^// not-error: \K.*' "$f")
   if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "ok   $name (expected error)"; else fail=$((fail+1)); failed+=("$name"); fi
 done
+# implicit copies: the conformance programs as plain Swift, with `--implicit-copies`
+if tests/implicit_copies/run.sh > "$OUT/implicit_copies.log" 2>&1; then
+  pass=$((pass+1)); echo "ok   implicit_copies ($(tail -1 "$OUT/implicit_copies.log" | sed 's/^---- //'))"
+else
+  echo "FAIL implicit_copies"; sed 's/^/    /' "$OUT/implicit_copies.log" | tail -40
+  fail=$((fail+1)); failed+=("implicit_copies")
+fi
 echo "---- $pass passed, $fail failed ${failed[*]:-}"
 [[ $fail == 0 ]]

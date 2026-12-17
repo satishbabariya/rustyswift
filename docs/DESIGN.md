@@ -837,7 +837,36 @@ value, an element of a tuple or collection literal, an operand of an arithmetic 
 
 `borrowing`/`consuming` parameters, a `consuming` method's `self` and `consume x` are never
 reported (SE-0377). The analysis has no types, so it also reports moves of `Copyable` values
-and of computed properties; the lowering will filter those (step 2).
+and of computed properties; the lowering filters those.
+
+**Implicit copies (`lower/copies.rs`), off by default.** Step 2 of the proposal.
+`tswiftc --implicit-copies`, or `TSWIFT_IMPLICIT_COPIES=1` (which reaches `tswift build`), runs
+the analysis over the file and makes the lowering copy a moved expression (`.clone()`, as
+`copy x`) when it is used later or not owned. Without the flag, nothing here runs and the
+generated code is unchanged. The lowering uses the types it knows to decide:
+- a `Copyable` value (a number, `Bool`, a `Copyable` struct) is not copied;
+- a `~Copyable` value is never copied, so its move stays an error, as in Swift;
+- a function value is copied only from a stored property (an `Rc<dyn Fn>`), or as an `@escaping`
+  parameter, which is then held as a shared closure (`ts_shared_fn`, as for `copy f`, #396). An
+  `impl Fn` cannot be cloned;
+- a computed property returns a new value, so reading one copies nothing;
+- a class reference passed from a variable to a call is copied even at its last use. The
+  variable keeps its reference until its scope ends or it is reassigned, as Swift's lexical
+  lifetimes do; a `weak` reference elsewhere would otherwise see the object freed early
+  (`148_observer_weak_box`);
+- an argument for a `borrowing` parameter is not moved, and an expression the lowering copies
+  already (`Clone::clone(&self.left)`) is not copied twice;
+- a `move` closure (an escaping closure, a task) gets `let x = x.clone()` before it for each
+  capture used after it is created.
+
+A `switch` or `if case` over a place the function does not own (`switch self`) matches it in place
+and copies each binding that is moved, not the whole value. With an unknown type the move is
+copied. That fails for a function value whose type is not inferred (`118_comparator_builders`).
+
+`tests/implicit_copies/run.sh`, run by `tests/run.sh`, checks the flag. It rewrites each
+conformance program that uses an ownership spelling as plain Swift (`strip.py`), compiles it with
+`--implicit-copies`, and compares the output with Swift's. Known failures are in its
+`xfail.txt`.
 
 ## Evaluation order
 

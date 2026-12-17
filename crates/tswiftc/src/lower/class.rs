@@ -1133,6 +1133,16 @@ impl<'a> Lcx<'a> {
             };
             pre.push(self.rb.local(self.rb.pat_ident(&cap.name.name, false, csp), None, Some(val), None, csp));
         }
+        // `--implicit-copies`: a `move` closure gets its own copy of a capture that is used
+        // after it is created (`copies.rs`)
+        if is_move && self.implicit_copies {
+            for (n, id) in self.capture_copy_stmts(c) {
+                let v = self.place(&id, false);
+                let r = self.rb.addr_of(false, v, sp);
+                let val = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+                pre.push(self.rb.local(self.rb.pat_ident(&n, false, sp), None, Some(val), None, sp));
+            }
+        }
         // an escaping closure that uses `self` keeps the object alive (a strong capture, as
         // in Swift): it owns a reference instead of borrowing the method's `&self`
         if !explicit_self
