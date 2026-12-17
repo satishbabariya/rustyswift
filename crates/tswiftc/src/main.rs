@@ -1,6 +1,6 @@
 //! `tswiftc` – the tswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `tswiftc file.tswift [-o out] [--emit-ast-debug] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `tswiftc file.tswift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.tswift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -25,6 +25,7 @@ mod file_private;
 mod ide;
 mod inherit;
 mod index;
+mod liveness;
 mod lower;
 mod module;
 mod local_types;
@@ -49,6 +50,9 @@ struct TswiftCallbacks {
     /// the crate name to use when none is given (`--crate-name`)
     default_name: String,
     dump_ast: bool,
+    /// `--emit-implicit-copies`: print the moves that implicit copies would turn into copies
+    /// (`liveness.rs`); the generated code does not change
+    emit_copies: bool,
     /// the interface of a library, written once analysis succeeds
     interface: Option<(PathBuf, String)>,
     /// `--ide-facts <file>`: definitions and types for editors (`ide.rs`)
@@ -146,6 +150,9 @@ impl Callbacks for TswiftCallbacks {
                 let span = v.ty.as_ref().map_or(item.span, |t| t.span);
                 v.init = Some(tswift_syntax::ast::Expr { kind: tswift_syntax::ast::ExprKind::Nil, span });
             }
+        }
+        if self.emit_copies {
+            print_implicit_copies(&units, &file);
         }
         {
             let extern_files: Vec<&tswift_syntax::ast::File> = externals.iter().map(|u| &u.file).collect();
@@ -323,8 +330,24 @@ fn runtime_dir() -> Option<PathBuf> {
     None
 }
 
+/// `--emit-implicit-copies`: one line per move that implicit copies would turn into a copy,
+/// `file:line:col: copy `name` (used later | not owned)`, in source order.
+fn print_implicit_copies(units: &[module::Unit], file: &tswift_syntax::ast::File) {
+    for site in liveness::analyze(file) {
+        if !site.needs_copy() {
+            continue;
+        }
+        let Some(u) = units.iter().find(|u| u.lo <= site.span.lo && site.span.lo < u.hi()) else { continue };
+        let before = &u.src[..(site.span.lo - u.lo) as usize];
+        let line = before.matches('\n').count() + 1;
+        let col = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+        let why = if site.kind == liveness::MoveKind::NotOwned { "not owned" } else { "used later" };
+        eprintln!("{}:{line}:{col}: copy `{}` ({why})", u.path.display(), &u.src[(site.span.lo - u.lo) as usize..(site.span.hi - u.lo) as usize]);
+    }
+}
+
 fn usage() -> ExitCode {
-    eprintln!("usage: tswiftc <file.tswift | dir>... [-o <out>] [--emit-ast-debug] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: tswiftc <file.tswift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -403,6 +426,12 @@ fn main() -> ExitCode {
     } else {
         false
     };
+    let emit_copies = if let Some(i) = args.iter().position(|a| a == "--emit-implicit-copies") {
+        args.remove(i);
+        true
+    } else {
+        false
+    };
     let ide_facts = match args.iter().position(|a| a == "--ide-facts") {
         Some(i) if i + 1 < args.len() => {
             let p = PathBuf::from(args.remove(i + 1));
@@ -450,7 +479,7 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
     }
-    let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, interface: None, ide_facts };
+    let mut cb = TswiftCallbacks { inputs, default_name, dump_ast, emit_copies, interface: None, ide_facts };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
 }

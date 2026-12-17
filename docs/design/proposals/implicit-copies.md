@@ -1,10 +1,16 @@
 # Proposal: implicit copies
 
-**Status:** analysis for a decision. Nothing here is implemented. The ownership model (values move,
-copies are explicit, parameters are owned) was a deliberate early design decision
+**Status:** approved: option C, steps 1 to 3 of section 4, all off by default. Step 4 (on by
+default, and the lint) waits for the project owner's confirmation, since the ownership model
+(values move, copies are explicit, parameters are owned) was a deliberate early design decision
 ([differences-from-swift.md](../../book/differences-from-swift.md), Part 1, "Values move; copies
-are explicit"), and only the project owner can change it. This document measures what the model
-costs Swift code, and sets out the options.
+are explicit").
+
+Step 1, the liveness analysis, is implemented: `crates/tswiftc/src/liveness.rs`, printed by
+`tswiftc --emit-implicit-copies` (see "Liveness for implicit copies" in
+[DESIGN.md](../../DESIGN.md)).
+
+This document measures what the model costs Swift code, and sets out the options.
 
 ## 0. Summary
 

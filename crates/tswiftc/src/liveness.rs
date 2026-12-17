@@ -1,0 +1,1540 @@
+//! Liveness of local bindings: which moves of a value are followed by another use of it.
+//!
+//! Step 1 of [implicit copies](../../../docs/design/proposals/implicit-copies.md) (section 4).
+//! The analysis finds every place where a binding is **moved** (passed by value, bound, returned,
+//! stored, looped over) and classifies the move:
+//! - [`MoveKind::UsedLater`]: the binding is used again on some path after the move, or in a
+//!   later iteration of a loop. Under implicit copies this move becomes a copy.
+//! - [`MoveKind::NotOwned`]: the binding is not owned by the function (`self` in a non-consuming
+//!   method, an `inout` parameter, a variable captured by a closure, the element of a
+//!   `for … in borrow` loop). A move out of it is a copy wherever it is.
+//! - [`MoveKind::Last`]: the last use. The value moves.
+//!
+//! Explicitly `borrowing` and `consuming` parameters, a `consuming` method's `self`, and
+//! `consume x` are never copied implicitly, as in Swift (SE-0377). Their moves are not reported.
+//!
+//! The analysis works on the syntax tree alone. It does not know types, so it also reports moves
+//! of `Copyable` values (an `Int` argument), and it treats an operand of an arithmetic operator,
+//! an argument, and a member read in a moving position as moves. The lowering filters those with
+//! the type information it has. It does not change the generated code: `tswiftc
+//! --emit-implicit-copies` prints the copies it would insert.
+//!
+//! It runs in two passes:
+//! 1. [`Resolver`]: a forward walk that resolves each identifier use to a binding, records which
+//!    bindings each closure and local function captures, and which bindings a `defer` or a local
+//!    function reads (they stay live for the whole function).
+//! 2. [`Analyzer`]: per function body, closure body and the top-level code, a backward walk over
+//!    the structured control flow with a set of live bindings. Loops iterate to a fixed point.
+//!    `break`, `continue`, `return`, `throw`, `guard … else`, `switch` and `fallthrough`, and
+//!    `do`/`catch` each take the live set of their target.
+
+use std::collections::{HashMap, HashSet};
+
+use tswift_syntax::Span;
+use tswift_syntax::ast::*;
+
+type VarId = u32;
+type Live = HashSet<VarId>;
+
+/// How a move of a binding is classified; see the module documentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MoveKind {
+    Last,
+    UsedLater,
+    NotOwned,
+}
+
+/// One move of a binding (or of a member path rooted at one: `order.items`).
+#[derive(Clone, Debug)]
+pub struct MoveSite {
+    /// the moved expression: the identifier, or the whole member path
+    pub span: Span,
+    pub kind: MoveKind,
+}
+
+impl MoveSite {
+    /// Under implicit copies, this move becomes a copy.
+    pub fn needs_copy(&self) -> bool {
+        self.kind != MoveKind::Last
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// a `let`/`var`, an owned parameter, a pattern binding
+    Owned,
+    /// `self` in a non-consuming method, an `inout` parameter, a `for … in borrow` element
+    Borrowed,
+    /// `borrowing`/`consuming` parameters and `consuming` `self`: never copied implicitly
+    Explicit,
+}
+
+struct Var {
+    owner: Owner,
+    /// the function context (body or closure) that declares it
+    ctx: u32,
+    /// a top-level variable that a function reads: a global, not a local of `main`
+    global: bool,
+}
+
+/// The result of pass 1.
+#[derive(Default)]
+struct Resolved {
+    vars: Vec<Var>,
+    /// identifier expression (its `Ident` span) or `self` expression span → binding
+    uses: HashMap<Span, VarId>,
+    /// binding identifier span → binding
+    defs: HashMap<Span, VarId>,
+    /// a property named without `self.` (`items` for `self.items`): its span (a key of `uses`,
+    /// which maps it to `self`)
+    implicit_self: HashSet<Span>,
+    /// `if let x` / `guard let x` (no initializer): the binding identifier span → the outer `x`
+    shorthand: HashMap<Span, VarId>,
+    /// a closure expression's or local function's span → the outer bindings its body uses
+    captures: HashMap<Span, HashSet<VarId>>,
+    /// per context: bindings read by a `defer` or captured by a local function. They are live
+    /// for the whole context.
+    pinned: HashMap<u32, HashSet<VarId>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    /// the top-level statements
+    Main,
+    /// a top-level function, method, initializer or accessor
+    Func,
+    /// a closure or a local function
+    Closure,
+}
+
+struct Frame {
+    ctx: u32,
+    kind: FrameKind,
+    /// closure expression or local function span (the `captures` key)
+    key: Option<Span>,
+    /// index of the frame's first scope in `Resolver::scopes`
+    scope_base: usize,
+    /// a closure's `$0`, `$1`, …
+    dollars: HashMap<u32, VarId>,
+}
+
+/// Pass 1: resolve names.
+struct Resolver<'a> {
+    r: Resolved,
+    scopes: Vec<HashMap<String, VarId>>,
+    frames: Vec<Frame>,
+    next_ctx: u32,
+    /// inside a `defer` body of the current context
+    in_defer: u32,
+    /// a function context per body, in the order pass 2 analyzes them
+    bodies: Vec<Body<'a>>,
+    /// per type name: its properties (stored and computed, from its declaration and extensions)
+    props: HashMap<String, HashSet<String>>,
+    /// the type whose members are being resolved
+    cur_type: Option<String>,
+}
+
+/// One function context for pass 2.
+struct Body<'a> {
+    ctx: u32,
+    stmts: BodyStmts<'a>,
+    /// a single-expression body returns its value (`{ x }`, `var name: String { first }`)
+    implicit_return: bool,
+}
+
+enum BodyStmts<'a> {
+    Block(&'a Block),
+    /// the top-level code: statements and top-level `let`/`var`s, in order
+    Main(Vec<&'a Item>),
+}
+
+impl<'a> Resolver<'a> {
+    fn new() -> Self {
+        Resolver { r: Resolved::default(), scopes: vec![], frames: vec![], next_ctx: 0, in_defer: 0, bodies: vec![], props: HashMap::new(), cur_type: None }
+    }
+
+    fn ctx(&self) -> u32 {
+        self.frames.last().map_or(0, |f| f.ctx)
+    }
+
+    fn define(&mut self, name: &Ident, owner: Owner) -> VarId {
+        let id = self.r.vars.len() as VarId;
+        self.r.vars.push(Var { owner, ctx: self.ctx(), global: false });
+        self.r.defs.insert(name.span, id);
+        if let Some(s) = self.scopes.last_mut() {
+            s.insert(name.name.clone(), id);
+        }
+        id
+    }
+
+    fn define_self(&mut self, owner: Owner, span: Span) -> VarId {
+        self.define(&Ident { name: "self".into(), span }, owner)
+    }
+
+    fn lookup(&mut self, name: &str) -> Option<VarId> {
+        let (i, id) = self.scopes.iter().enumerate().rev().find_map(|(i, s)| s.get(name).map(|id| (i, *id)))?;
+        // every frame opened after the binding's scope captures it
+        let mut global = false;
+        for f in self.frames.iter().rev() {
+            if f.scope_base <= i {
+                break;
+            }
+            match f.kind {
+                FrameKind::Closure => {
+                    if let Some(k) = f.key {
+                        self.r.captures.entry(k).or_default().insert(id);
+                    }
+                }
+                FrameKind::Func => global = true,
+                FrameKind::Main => {}
+            }
+        }
+        if global {
+            self.r.vars[id as usize].global = true;
+        }
+        if self.in_defer > 0 {
+            let ctx = self.ctx();
+            self.r.pinned.entry(ctx).or_default().insert(id);
+        }
+        Some(id)
+    }
+
+    /// An identifier expression: a binding, or a property of `self` named without `self.`
+    /// (a property shadows a top-level variable, as in Swift; a local shadows the property).
+    fn resolve_ident(&mut self, id: &Ident) {
+        let found = self.scopes.iter().enumerate().rev().find_map(|(i, s)| s.get(&id.name).map(|_| i));
+        let func_base = self.frames.iter().rev().find(|f| f.kind == FrameKind::Func).map(|f| f.scope_base);
+        let outside = match (found, func_base) {
+            (None, _) => true,
+            (Some(i), Some(b)) => i < b,
+            (Some(_), None) => false,
+        };
+        let is_prop = self.cur_type.as_ref().and_then(|t| self.props.get(t)).is_some_and(|p| p.contains(&id.name));
+        if outside
+            && is_prop
+            && let Some(sv) = self.lookup("self")
+        {
+            self.r.uses.insert(id.span, sv);
+            self.r.implicit_self.insert(id.span);
+        } else if let Some(v) = self.lookup(&id.name) {
+            self.r.uses.insert(id.span, v);
+        }
+    }
+
+    /// `$0` in the innermost closure: a binding owned by it, made on first use
+    fn dollar(&mut self, n: u32, span: Span) {
+        let ctx = self.ctx();
+        let Some(f) = self.frames.last_mut() else { return };
+        if f.kind != FrameKind::Closure {
+            return;
+        }
+        let id = match f.dollars.get(&n) {
+            Some(&id) => id,
+            None => {
+                let id = self.r.vars.len() as VarId;
+                self.r.vars.push(Var { owner: Owner::Owned, ctx, global: false });
+                f.dollars.insert(n, id);
+                id
+            }
+        };
+        self.r.uses.insert(span, id);
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn open(&mut self, kind: FrameKind, key: Option<Span>) -> u32 {
+        let ctx = self.next_ctx;
+        self.next_ctx += 1;
+        self.frames.push(Frame { ctx, kind, key, scope_base: self.scopes.len(), dollars: HashMap::new() });
+        self.push_scope();
+        ctx
+    }
+
+    fn close(&mut self) {
+        self.pop_scope();
+        self.frames.pop();
+    }
+
+    // ── items
+
+    fn file(&mut self, file: &'a File) {
+        // the top-level variables first, so that a function declared before one sees it (and
+        // marks it global)
+        for item in &file.items {
+            let (name, members) = match &item.kind {
+                ItemKind::Struct(d) | ItemKind::Class(d) => (d.name.name.clone(), &d.members),
+                ItemKind::Enum(d) => (d.name.name.clone(), &d.members),
+                ItemKind::Protocol(d) => (d.name.name.clone(), &d.members),
+                ItemKind::Extension(d) => match type_name(&d.ty) {
+                    Some(n) => (n, &d.members),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let props = self.props.entry(name).or_default();
+            for m in members {
+                if let ItemKind::Var(v) = &m.kind
+                    && !m.mods.is_static
+                {
+                    pattern_names(&v.pattern, props);
+                }
+            }
+        }
+        let main = self.open(FrameKind::Main, None);
+        let mut main_items = vec![];
+        for item in &file.items {
+            match &item.kind {
+                ItemKind::Var(v) if v.getter.is_none() => {
+                    self.pattern_defs(&v.pattern, true, Owner::Owned);
+                    main_items.push(item);
+                }
+                ItemKind::Stmt(_) => main_items.push(item),
+                _ => {}
+            }
+        }
+        for item in &file.items {
+            self.member(item, false);
+        }
+        // the top-level code, in order (its scopes are flat: the variables are already defined)
+        for &item in &main_items {
+            match &item.kind {
+                ItemKind::Var(v) => {
+                    if let Some(e) = &v.init {
+                        self.expr(e);
+                    }
+                }
+                ItemKind::Stmt(s) => self.stmt(s),
+                _ => {}
+            }
+        }
+        self.bodies.push(Body { ctx: main, stmts: BodyStmts::Main(main_items), implicit_return: false });
+        self.close();
+    }
+
+    /// A member of a type, extension or the file. `self_owner` is `None` at the top level.
+    fn member(&mut self, item: &'a Item, in_type: bool) {
+        let self_owner = |mods: &Modifiers| {
+            if !in_type || mods.is_static {
+                None
+            } else if mods.is_consuming {
+                Some(Owner::Explicit)
+            } else {
+                Some(Owner::Borrowed)
+            }
+        };
+        match &item.kind {
+            ItemKind::Func(f) => {
+                if let Some(body) = &f.body {
+                    self.func_body(&f.params, self_owner(&item.mods), body, f.ret.is_some(), item.span);
+                }
+            }
+            ItemKind::Init(i) => {
+                if let Some(body) = &i.body {
+                    // `self` in an initializer is being built: not tracked
+                    self.func_body(&i.params, None, body, false, item.span);
+                }
+            }
+            ItemKind::Var(v) if !in_type => self.accessors(v),
+            ItemKind::Var(v) => {
+                if let Some(e) = &v.init {
+                    // a stored property's default value: its own little context
+                    self.open(FrameKind::Func, None);
+                    self.expr(e);
+                    self.close();
+                }
+                if let Some(g) = &v.getter {
+                    self.func_body(&[], self_owner(&item.mods), g, true, item.span);
+                }
+                for acc in [&v.setter, &v.will_set, &v.did_set].into_iter().flatten() {
+                    self.accessor(acc, self_owner(&item.mods), "newValue");
+                }
+            }
+            ItemKind::Subscript(s) => {
+                if let Some(g) = &s.getter {
+                    self.func_body(&s.params, self_owner(&item.mods), g, true, item.span);
+                }
+                if let Some(acc) = &s.setter {
+                    self.accessor(acc, self_owner(&item.mods), "newValue");
+                }
+            }
+            ItemKind::Struct(d) | ItemKind::Class(d) => {
+                let outer = self.cur_type.replace(d.name.name.clone());
+                for m in &d.members {
+                    self.member(m, true);
+                }
+                self.cur_type = outer;
+            }
+            ItemKind::Enum(d) => {
+                let outer = self.cur_type.replace(d.name.name.clone());
+                for m in &d.members {
+                    self.member(m, true);
+                }
+                self.cur_type = outer;
+            }
+            ItemKind::Protocol(d) => {
+                let outer = self.cur_type.replace(d.name.name.clone());
+                for m in &d.members {
+                    self.member(m, true);
+                }
+                self.cur_type = outer;
+            }
+            ItemKind::Extension(d) => {
+                let outer = std::mem::replace(&mut self.cur_type, type_name(&d.ty));
+                for m in &d.members {
+                    self.member(m, true);
+                }
+                self.cur_type = outer;
+            }
+            ItemKind::Deinit(b) => self.func_body(&[], Some(Owner::Borrowed), b, false, item.span),
+            _ => {}
+        }
+    }
+
+    fn accessors(&mut self, v: &'a VarDecl) {
+        if let Some(g) = &v.getter {
+            self.func_body(&[], None, g, true, g.span);
+        }
+        for acc in [&v.setter, &v.will_set, &v.did_set].into_iter().flatten() {
+            self.accessor(acc, None, "newValue");
+        }
+    }
+
+    fn accessor(&mut self, acc: &'a Accessor, self_owner: Option<Owner>, default: &str) {
+        let ctx = self.open(FrameKind::Func, None);
+        if let Some(o) = self_owner {
+            self.define_self(o, acc.span);
+        }
+        let name = acc.param.clone().unwrap_or(Ident { name: default.into(), span: acc.span });
+        self.define(&name, Owner::Owned);
+        self.block_inner(&acc.body);
+        self.bodies.push(Body { ctx, stmts: BodyStmts::Block(&acc.body), implicit_return: false });
+        self.close();
+    }
+
+    fn func_body(&mut self, ps: &'a [Param], self_owner: Option<Owner>, body: &'a Block, returns: bool, span: Span) {
+        let ctx = self.open(FrameKind::Func, None);
+        if let Some(o) = self_owner {
+            self.define_self(o, span);
+        }
+        for p in ps {
+            if let Some(d) = &p.default {
+                self.expr(d);
+            }
+            if let Some(n) = &p.name {
+                self.define(n, param_owner(p.mode));
+            }
+        }
+        self.block_inner(body);
+        self.bodies.push(Body { ctx, stmts: BodyStmts::Block(body), implicit_return: returns });
+        self.close();
+    }
+
+    // ── statements
+
+    fn block(&mut self, b: &'a Block) {
+        self.push_scope();
+        self.block_inner(b);
+        self.pop_scope();
+    }
+
+    fn block_inner(&mut self, b: &'a Block) {
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+    }
+
+    fn stmts(&mut self, ss: &'a [Stmt]) {
+        self.push_scope();
+        for s in ss {
+            self.stmt(s);
+        }
+        self.pop_scope();
+    }
+
+    fn stmt(&mut self, s: &'a Stmt) {
+        match &s.kind {
+            StmtKind::Item(item) => match &item.kind {
+                ItemKind::Var(v) => {
+                    if let Some(e) = &v.init {
+                        self.expr(e);
+                    }
+                    if v.getter.is_some() || v.setter.is_some() {
+                        self.accessors(v);
+                    }
+                    self.pattern_defs(&v.pattern, true, Owner::Owned);
+                }
+                ItemKind::Func(f) => {
+                    // a local function: callable before its declaration, so its name is not a
+                    // binding; its captures stay live for the whole enclosing context
+                    if let Some(body) = &f.body {
+                        let outer = self.ctx();
+                        let key = item.span;
+                        let ctx = self.open(FrameKind::Closure, Some(key));
+                                        for p in &f.params {
+                            if let Some(n) = &p.name {
+                                self.define(n, param_owner(p.mode));
+                            }
+                        }
+                        self.block_inner(body);
+                        self.bodies.push(Body { ctx, stmts: BodyStmts::Block(body), implicit_return: f.ret.is_some() });
+                        self.close();
+                        let caps = self.r.captures.get(&key).cloned().unwrap_or_default();
+                        self.r.pinned.entry(outer).or_default().extend(caps);
+                    }
+                }
+                _ => {}
+            },
+            StmtKind::Expr(e) | StmtKind::Throw(e) => self.expr(e),
+            StmtKind::Return(e) => {
+                if let Some(e) = e {
+                    self.expr(e);
+                }
+            }
+            StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Fallthrough => {}
+            StmtKind::Guard { conds, else_block } => {
+                // the bindings are visible after the guard: in the enclosing scope
+                self.push_scope();
+                for c in conds {
+                    self.cond(c);
+                }
+                let bound = self.scopes.pop().unwrap_or_default();
+                self.block(else_block);
+                if let Some(s) = self.scopes.last_mut() {
+                    s.extend(bound);
+                }
+            }
+            StmtKind::While { conds, body, .. } => {
+                self.push_scope();
+                for c in conds {
+                    self.cond(c);
+                }
+                self.block(body);
+                self.pop_scope();
+            }
+            StmtKind::Repeat { body, cond, .. } => {
+                self.block(body);
+                self.expr(cond);
+            }
+            StmtKind::For { pattern, seq, where_clause, body, .. } => {
+                self.expr(seq);
+                self.push_scope();
+                let owner = if is_borrow(seq) { Owner::Borrowed } else { Owner::Owned };
+                self.pattern_defs(pattern, true, owner);
+                if let Some(w) = where_clause {
+                    self.expr(w);
+                }
+                self.block(body);
+                self.pop_scope();
+            }
+            StmtKind::Do { body, catches } => {
+                self.block(body);
+                for c in catches {
+                    self.push_scope();
+                    if c.patterns.is_empty() {
+                        self.define(&Ident { name: "error".into(), span: c.span }, Owner::Owned);
+                    }
+                    for p in &c.patterns {
+                        self.pattern_defs(p, false, Owner::Owned);
+                    }
+                    if let Some(w) = &c.where_clause {
+                        self.expr(w);
+                    }
+                    self.block(&c.body);
+                    self.pop_scope();
+                }
+            }
+            StmtKind::Defer(b) => {
+                self.in_defer += 1;
+                self.block(b);
+                self.in_defer -= 1;
+            }
+            StmtKind::Labeled(_, s) => self.stmt(s),
+        }
+    }
+
+    fn cond(&mut self, c: &'a Condition) {
+        match c {
+            Condition::Expr(e) => self.expr(e),
+            Condition::OptionalBinding { pattern, init, .. } => {
+                match init {
+                    Some(e) => self.expr(e),
+                    None => {
+                        if let PatternKind::Ident(id) = &inner_pattern(pattern).kind
+                            && let Some(v) = self.lookup(&id.name)
+                        {
+                            self.r.shorthand.insert(id.span, v);
+                        }
+                    }
+                }
+                self.pattern_defs(pattern, true, Owner::Owned);
+            }
+            Condition::Case { pattern, init, .. } => {
+                self.expr(init);
+                let owner = if is_borrow(init) { Owner::Borrowed } else { Owner::Owned };
+                self.pattern_defs(pattern, false, owner);
+            }
+        }
+    }
+
+    /// Define the bindings of `p` (`binding`: a bare identifier binds, as under `let`).
+    fn pattern_defs(&mut self, p: &'a Pattern, binding: bool, owner: Owner) {
+        match &p.kind {
+            PatternKind::Ident(id) => {
+                if binding {
+                    self.define(id, owner);
+                } else if let Some(v) = self.lookup(&id.name) {
+                    self.r.uses.insert(id.span, v);
+                }
+            }
+            PatternKind::Binding { inner, .. } => self.pattern_defs(inner, true, owner),
+            PatternKind::Tuple(ps) => {
+                for p in ps {
+                    self.pattern_defs(p, binding, owner);
+                }
+            }
+            PatternKind::EnumCase { payload, .. } => {
+                for a in payload.iter().flatten() {
+                    self.pattern_defs(&a.pattern, binding, owner);
+                }
+            }
+            PatternKind::OptionalSome(p) | PatternKind::Typed(p, _) | PatternKind::Cast(p, _) => self.pattern_defs(p, binding, owner),
+            PatternKind::Literal(e) => self.expr(e),
+            PatternKind::Range { lo, hi, .. } => {
+                for e in [lo, hi].into_iter().flatten() {
+                    self.expr(e);
+                }
+            }
+            PatternKind::Wildcard | PatternKind::Is(_) => {}
+        }
+    }
+
+    // ── expressions
+
+    fn expr(&mut self, e: &'a Expr) {
+        match &e.kind {
+            ExprKind::Ident(id, _) => self.resolve_ident(id),
+            ExprKind::Dollar(n, _) => self.dollar(*n, e.span),
+            ExprKind::SelfValue => {
+                if let Some(v) = self.lookup("self") {
+                    self.r.uses.insert(e.span, v);
+                }
+            }
+            ExprKind::Member(b, _)
+            | ExprKind::ForceUnwrap(b)
+            | ExprKind::OptionalChain(b)
+            | ExprKind::Unary(_, b)
+            | ExprKind::Cast(b, _, _)
+            | ExprKind::InOut(b)
+            | ExprKind::Try(_, b)
+            | ExprKind::Await(b)
+            | ExprKind::Ownership(_, b)
+            | ExprKind::Paren(b) => self.expr(b),
+            ExprKind::Call(c, args) | ExprKind::Subscript(c, args) => {
+                self.expr(c);
+                for a in args {
+                    self.expr(&a.value);
+                }
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Ternary(a, b, c) => {
+                self.expr(a);
+                self.expr(b);
+                self.expr(c);
+            }
+            ExprKind::Tuple(args) => {
+                for a in args {
+                    self.expr(&a.value);
+                }
+            }
+            ExprKind::Array(es) => {
+                for e in es {
+                    self.expr(e);
+                }
+            }
+            ExprKind::Dictionary(kvs) => {
+                for (k, v) in kvs {
+                    self.expr(k);
+                    self.expr(v);
+                }
+            }
+            ExprKind::Str(parts) => {
+                for p in parts {
+                    if let StrPart::Interp(e) = p {
+                        self.expr(e);
+                    }
+                }
+            }
+            ExprKind::Range(lo, hi, _) => {
+                for e in [lo, hi].into_iter().flatten() {
+                    self.expr(e);
+                }
+            }
+            ExprKind::Closure(c) => {
+                let ctx = self.open(FrameKind::Closure, Some(e.span));
+                // `[x]` reads `x` when the closure is created
+                for cap in &c.captures {
+                    if let Some(v) = self.lookup(&cap.name.name) {
+                        self.r.uses.insert(cap.name.span, v);
+                    }
+                }
+                        for p in c.params.iter().flatten() {
+                    if let Some(n) = &p.name {
+                        self.define(n, param_owner(p.mode));
+                    }
+                }
+                self.block_inner(&c.body);
+                self.bodies.push(Body { ctx, stmts: BodyStmts::Block(&c.body), implicit_return: true });
+                self.close();
+            }
+            ExprKind::If(i) => self.if_expr(i),
+            ExprKind::Switch(s) => {
+                self.expr(&s.subject);
+                let owner = if is_borrow(&s.subject) { Owner::Borrowed } else { Owner::Owned };
+                for case in &s.cases {
+                    self.push_scope();
+                    for item in &case.items {
+                        self.pattern_defs(&item.pattern, false, owner);
+                        if let Some(w) = &item.where_clause {
+                            self.expr(w);
+                        }
+                    }
+                    self.stmts(&case.body);
+                    self.pop_scope();
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Nil
+            | ExprKind::Super
+            | ExprKind::SelfType
+            | ExprKind::Discard
+            | ExprKind::ImplicitMember(_)
+            | ExprKind::OperatorRef(_)
+            | ExprKind::Error => {}
+        }
+    }
+
+    fn if_expr(&mut self, i: &'a IfExpr) {
+        self.push_scope();
+        for c in &i.conds {
+            self.cond(c);
+        }
+        self.block(&i.then_block);
+        self.pop_scope();
+        match &i.else_branch {
+            Some(ElseBranch::If(e)) => self.expr(e),
+            Some(ElseBranch::Block(b)) => self.block(b),
+            None => {}
+        }
+    }
+}
+
+/// `Foo`, `Foo<T>` → `Foo`
+fn type_name(t: &Type) -> Option<String> {
+    match &t.kind {
+        TypeKind::Path(segs) => segs.last().map(|s| s.name.name.clone()),
+        _ => None,
+    }
+}
+
+fn pattern_names(p: &Pattern, out: &mut HashSet<String>) {
+    match &p.kind {
+        PatternKind::Ident(id) => {
+            out.insert(id.name.clone());
+        }
+        PatternKind::Binding { inner, .. } | PatternKind::Typed(inner, _) => pattern_names(inner, out),
+        PatternKind::Tuple(ps) => {
+            for p in ps {
+                pattern_names(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn param_owner(mode: ParamMode) -> Owner {
+    match mode {
+        ParamMode::Owned => Owner::Owned,
+        ParamMode::Inout => Owner::Borrowed,
+        ParamMode::Borrowing | ParamMode::Consuming => Owner::Explicit,
+    }
+}
+
+/// `borrow x` (possibly in parentheses)
+fn is_borrow(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ownership(OwnershipOp::Borrow, _) => true,
+        ExprKind::Paren(b) => is_borrow(b),
+        _ => false,
+    }
+}
+
+/// `let x` → `x`, `x?` → `x`
+fn inner_pattern(p: &Pattern) -> &Pattern {
+    match &p.kind {
+        PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => inner_pattern(inner),
+        _ => p,
+    }
+}
+
+/// Whether `p` binds a name (a `case let x` arm moves the matched value).
+fn binds(p: &Pattern, binding: bool) -> bool {
+    match &p.kind {
+        PatternKind::Ident(_) => binding,
+        PatternKind::Binding { inner, .. } => binds(inner, true),
+        PatternKind::Tuple(ps) => ps.iter().any(|p| binds(p, binding)),
+        PatternKind::EnumCase { payload, .. } => payload.iter().flatten().any(|a| binds(&a.pattern, binding)),
+        PatternKind::OptionalSome(p) | PatternKind::Typed(p, _) | PatternKind::Cast(p, _) => binds(p, binding),
+        _ => false,
+    }
+}
+
+/// Whether `p` contains an `as`/`is` pattern.
+fn casts(p: &Pattern) -> bool {
+    match &p.kind {
+        PatternKind::Is(_) | PatternKind::Cast(..) => true,
+        PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => casts(inner),
+        PatternKind::Tuple(ps) => ps.iter().any(casts),
+        PatternKind::EnumCase { payload, .. } => payload.iter().flatten().any(|a| casts(&a.pattern)),
+        _ => false,
+    }
+}
+
+/// Where an expression's value goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// it is read in place (an operand of `==`, an interpolation)
+    Read,
+    /// it is the base of a member access, method call or subscript: read in place, and `x!`
+    /// there unwraps by reference
+    Base,
+    /// it is moved (a by-value argument, a binding, a returned or stored value)
+    Move,
+}
+
+/// A `break`/`continue` target.
+struct Target {
+    label: Option<String>,
+    /// a loop (`continue` goes to `head`) rather than a `switch`, `if` or `do`
+    is_loop: bool,
+    exit: Live,
+    head: Live,
+}
+
+/// Pass 2: per context, a backward walk with the set of live bindings.
+struct Analyzer<'a> {
+    r: &'a Resolved,
+    ctx: u32,
+    sites: &'a mut HashMap<Span, MoveSite>,
+    targets: Vec<Target>,
+    /// bindings live everywhere in the current region: a `defer`'s and local functions' reads
+    /// (whole context), a `catch` body's (its `do` body)
+    pinned: Vec<Live>,
+    /// the live set at the start of the next `case` body, for `fallthrough`
+    fallthrough: Live,
+}
+
+impl Analyzer<'_> {
+    fn var(&self, v: VarId) -> &Var {
+        &self.r.vars[v as usize]
+    }
+
+    fn tracked(&self, v: VarId) -> bool {
+        !self.var(v).global
+    }
+
+    fn is_live(&self, v: VarId, live: &Live) -> bool {
+        live.contains(&v) || self.pinned.iter().any(|p| p.contains(&v))
+    }
+
+    fn record(&mut self, span: Span, kind: MoveKind) {
+        let site = self.sites.entry(span).or_insert(MoveSite { span, kind });
+        site.kind = site.kind.max(kind);
+    }
+
+    /// A move of binding `v` (or a member path rooted at it), at `span`.
+    fn moved(&mut self, v: VarId, span: Span, live: &mut Live) {
+        if !self.tracked(v) {
+            return;
+        }
+        let var = self.var(v);
+        let kind = if var.ctx != self.ctx {
+            // captured: the closure cannot give its copy away
+            (var.owner != Owner::Explicit).then_some(MoveKind::NotOwned)
+        } else {
+            match var.owner {
+                Owner::Explicit => None,
+                Owner::Borrowed => Some(MoveKind::NotOwned),
+                Owner::Owned if self.is_live(v, live) => Some(MoveKind::UsedLater),
+                Owner::Owned => Some(MoveKind::Last),
+            }
+        };
+        if let Some(k) = kind {
+            self.record(span, k);
+        }
+        live.insert(v);
+    }
+
+    fn read(&self, v: VarId, live: &mut Live) {
+        live.insert(v);
+    }
+
+    fn defs(&self, p: &Pattern, live: &mut Live) {
+        match &p.kind {
+            PatternKind::Ident(id) => {
+                if let Some(v) = self.r.defs.get(&id.span) {
+                    live.remove(v);
+                }
+            }
+            PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) | PatternKind::Cast(inner, _) => self.defs(inner, live),
+            PatternKind::Tuple(ps) => {
+                for p in ps {
+                    self.defs(p, live);
+                }
+            }
+            PatternKind::EnumCase { payload, .. } => {
+                for a in payload.iter().flatten() {
+                    self.defs(&a.pattern, live);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The expressions a pattern reads (literals, ranges, a bare name compared against).
+    fn pattern_reads(&mut self, p: &Pattern, live: Live) -> Live {
+        match &p.kind {
+            PatternKind::Ident(id) => {
+                let mut live = live;
+                if let Some(&v) = self.r.uses.get(&id.span) {
+                    self.read(v, &mut live);
+                }
+                live
+            }
+            PatternKind::Literal(e) => self.expr(e, Use::Read, live),
+            PatternKind::Range { lo, hi, .. } => {
+                let mut live = live;
+                for e in [hi, lo].into_iter().flatten() {
+                    live = self.expr(e, Use::Read, live);
+                }
+                live
+            }
+            PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) | PatternKind::Cast(inner, _) => self.pattern_reads(inner, live),
+            PatternKind::Tuple(ps) => ps.iter().rev().fold(live, |l, p| self.pattern_reads(p, l)),
+            PatternKind::EnumCase { payload, .. } => payload.iter().flatten().rev().fold(live, |l, a| self.pattern_reads(&a.pattern, l)),
+            PatternKind::Wildcard | PatternKind::Is(_) => live,
+        }
+    }
+
+    // ── statements (each takes the live set after it and returns the one before it)
+
+    fn block(&mut self, b: &Block, out: Live) -> Live {
+        self.stmts(&b.stmts, Use::Read, out)
+    }
+
+    /// `tail`: where the value of a trailing expression statement goes (an `if` or `switch`
+    /// used as a value, a single-expression body)
+    fn stmts(&mut self, ss: &[Stmt], tail: Use, out: Live) -> Live {
+        let mut live = out;
+        for (i, s) in ss.iter().enumerate().rev() {
+            let last = i + 1 == ss.len();
+            live = match &s.kind {
+                StmtKind::Expr(e) if last => self.expr(e, tail, live),
+                _ => self.stmt(s, None, live),
+            };
+        }
+        live
+    }
+
+    fn stmt(&mut self, s: &Stmt, label: Option<&Ident>, out: Live) -> Live {
+        match &s.kind {
+            StmtKind::Item(item) => match &item.kind {
+                ItemKind::Var(v) => {
+                    let mut live = out;
+                    self.defs(&v.pattern, &mut live);
+                    match &v.init {
+                        Some(e) => self.expr(e, Use::Move, live),
+                        None => live,
+                    }
+                }
+                _ => out,
+            },
+            StmtKind::Expr(e) => self.expr(e, Use::Read, out),
+            StmtKind::Return(e) => match e {
+                Some(e) => self.expr(e, Use::Move, Live::new()),
+                None => Live::new(),
+            },
+            StmtKind::Throw(e) => self.expr(e, Use::Move, Live::new()),
+            StmtKind::Break(l) => self.target(l.as_ref(), false).map(|t| t.exit.clone()).unwrap_or_default(),
+            StmtKind::Continue(l) => self.target(l.as_ref(), true).map(|t| t.head.clone()).unwrap_or_default(),
+            StmtKind::Fallthrough => self.fallthrough.clone(),
+            StmtKind::Guard { conds, else_block } => {
+                let else_in = self.block(else_block, Live::new());
+                self.conds(conds, out, &else_in)
+            }
+            StmtKind::While { conds, body, .. } => {
+                let mut head = out.clone();
+                loop {
+                    self.targets.push(Target { label: label.map(|l| l.name.clone()), is_loop: true, exit: out.clone(), head: head.clone() });
+                    let body_in = self.block(body, head.clone());
+                    self.targets.pop();
+                    let new = &self.conds(conds, body_in, &out) | &head;
+                    if new == head {
+                        return head;
+                    }
+                    head = new;
+                }
+            }
+            StmtKind::Repeat { body, cond, .. } => {
+                let mut head = Live::new();
+                loop {
+                    let after_body = self.expr(cond, Use::Read, &head | &out);
+                    self.targets.push(Target { label: label.map(|l| l.name.clone()), is_loop: true, exit: out.clone(), head: after_body.clone() });
+                    let body_in = self.block(body, after_body);
+                    self.targets.pop();
+                    let new = &body_in | &head;
+                    if new == head {
+                        return head;
+                    }
+                    head = new;
+                }
+            }
+            StmtKind::For { pattern, seq, where_clause, body, .. } => {
+                let mut head = out.clone();
+                loop {
+                    self.targets.push(Target { label: label.map(|l| l.name.clone()), is_loop: true, exit: out.clone(), head: head.clone() });
+                    let body_in = self.block(body, head.clone());
+                    self.targets.pop();
+                    let mut l = match where_clause {
+                        Some(w) => self.expr(w, Use::Read, &body_in | &head),
+                        None => body_in,
+                    };
+                    self.defs(pattern, &mut l);
+                    let new = &l | &head;
+                    if new == head {
+                        break;
+                    }
+                    head = new;
+                }
+                let u = if is_borrow(seq) || matches!(seq.kind, ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)) { Use::Read } else { Use::Move };
+                self.expr(seq, u, head)
+            }
+            StmtKind::Do { body, catches } => {
+                let mut catch_in = Live::new();
+                for c in catches.iter().rev() {
+                    let mut l = self.block(&c.body, out.clone());
+                    if let Some(w) = &c.where_clause {
+                        l = self.expr(w, Use::Read, l);
+                    }
+                    for p in &c.patterns {
+                        self.defs(p, &mut l);
+                    }
+                    if c.patterns.is_empty()
+                        && let Some(v) = self.r.defs.get(&c.span)
+                    {
+                        // the implicit `error`
+                        l.remove(v);
+                    }
+                    catch_in.extend(l);
+                }
+                self.pinned.push(catch_in.clone());
+                self.targets.push(Target { label: label.map(|l| l.name.clone()), is_loop: false, exit: out.clone(), head: Live::new() });
+                let body_in = self.block(body, out);
+                self.targets.pop();
+                self.pinned.pop();
+                &body_in | &catch_in
+            }
+            // the bindings a `defer` reads are pinned for the whole context
+            StmtKind::Defer(_) => out,
+            StmtKind::Labeled(l, s) => match &s.kind {
+                StmtKind::While { .. } | StmtKind::Repeat { .. } | StmtKind::For { .. } | StmtKind::Do { .. } => self.stmt(s, Some(l), out),
+                _ => {
+                    self.targets.push(Target { label: Some(l.name.clone()), is_loop: false, exit: out.clone(), head: Live::new() });
+                    let live = self.stmt(s, None, out);
+                    self.targets.pop();
+                    live
+                }
+            },
+        }
+    }
+
+    fn target(&self, label: Option<&Ident>, cont: bool) -> Option<&Target> {
+        self.targets.iter().rev().find(|t| match label {
+            Some(l) => t.label.as_deref() == Some(l.name.as_str()),
+            None => t.is_loop || (!cont && t.label.is_none()),
+        })
+    }
+
+    /// The conditions of an `if`, `guard` or `while`, evaluated in order: each one that fails
+    /// goes to `fail` (the `else` branch, or the loop exit); `then` is live after the last.
+    fn conds(&mut self, conds: &[Condition], then: Live, fail: &Live) -> Live {
+        let mut live = then;
+        for c in conds.iter().rev() {
+            live = &live | fail;
+            live = match c {
+                Condition::Expr(e) => self.expr(e, Use::Read, live),
+                Condition::OptionalBinding { pattern, init, .. } => {
+                    self.defs(pattern, &mut live);
+                    match init {
+                        Some(e) => self.expr(e, Use::Move, live),
+                        None => {
+                            if let PatternKind::Ident(id) = &inner_pattern(pattern).kind
+                                && let Some(&v) = self.r.shorthand.get(&id.span)
+                            {
+                                self.moved(v, id.span, &mut live);
+                            }
+                            live
+                        }
+                    }
+                }
+                Condition::Case { pattern, init, .. } => {
+                    self.defs(pattern, &mut live);
+                    live = self.pattern_reads(pattern, live);
+                    let u = if binds(pattern, false) { Use::Move } else { Use::Read };
+                    self.expr(init, u, live)
+                }
+            };
+        }
+        live
+    }
+
+    // ── expressions (backward: the operands evaluated last are visited first)
+
+    fn expr(&mut self, e: &Expr, u: Use, out: Live) -> Live {
+        let mut live = out;
+        match &e.kind {
+            ExprKind::Ident(id, _) => {
+                if let Some(&v) = self.r.uses.get(&id.span) {
+                    match u {
+                        Use::Move => self.moved(v, id.span, &mut live),
+                        _ => self.read(v, &mut live),
+                    }
+                }
+                live
+            }
+            ExprKind::SelfValue | ExprKind::Dollar(..) => {
+                if let Some(&v) = self.r.uses.get(&e.span) {
+                    match u {
+                        Use::Move => self.moved(v, e.span, &mut live),
+                        _ => self.read(v, &mut live),
+                    }
+                }
+                live
+            }
+            ExprKind::Member(base, _) => {
+                if u == Use::Move
+                    && let Some(v) = self.path_root(base)
+                {
+                    // moving a stored property moves part of the binding
+                    self.moved(v, e.span, &mut live);
+                    live
+                } else {
+                    self.expr(base, Use::Base, live)
+                }
+            }
+            ExprKind::Call(callee, args) => {
+                let arg_use = if is_print(callee) { Use::Read } else { Use::Move };
+                // the receiver of a method call is borrowed (`&self`/`&mut self`) while the
+                // arguments are evaluated: `base = base.combine(base)` copies the argument
+                let receiver = match &callee.kind {
+                    ExprKind::Member(base, _) => self.path_root(base),
+                    _ => None,
+                };
+                if let Some(v) = receiver {
+                    live.insert(v);
+                }
+                for a in args.iter().rev() {
+                    live = self.expr(&a.value, arg_use, live);
+                }
+                match &callee.kind {
+                    ExprKind::Member(base, _) => self.expr(base, Use::Base, live),
+                    _ => self.expr(callee, Use::Base, live),
+                }
+            }
+            ExprKind::Subscript(base, args) => {
+                // an element read is a copy already (`ts_get`); a key is moved
+                // (`dict[key]`), and an index is an `Int`
+                if let Some(v) = self.path_root(base) {
+                    live.insert(v);
+                }
+                for a in args.iter().rev() {
+                    live = self.expr(&a.value, Use::Move, live);
+                }
+                self.expr(base, Use::Base, live)
+            }
+            ExprKind::Binary(op, a, b) => {
+                let u = match op {
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Identical
+                    | BinOp::NotIdentical
+                    | BinOp::PatternMatch
+                    | BinOp::RangeHalfOpen
+                    | BinOp::RangeClosed => Use::Read,
+                    _ => Use::Move,
+                };
+                live = self.expr(b, u, live);
+                self.expr(a, u, live)
+            }
+            ExprKind::Assign(op, lhs, rhs) => {
+                if *op == AssignOp::Assign {
+                    self.assigned(lhs, &mut live);
+                } else {
+                    live = self.expr(lhs, Use::Base, live);
+                }
+                live = self.expr(rhs, Use::Move, live);
+                if *op == AssignOp::Assign {
+                    // the place's base and indices (`a.b[i] = …`) are read
+                    live = self.place_reads(lhs, live);
+                }
+                live
+            }
+            ExprKind::Ternary(c, a, b) => {
+                let la = self.expr(a, u, live.clone());
+                let lb = self.expr(b, u, live);
+                self.expr(c, Use::Read, &la | &lb)
+            }
+            ExprKind::Cast(b, ..) | ExprKind::Unary(_, b) | ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::Paren(b) => self.expr(b, u, live),
+            // `x!` as a value is `x.unwrap()`, which moves `x`; as a base, `x.as_ref().unwrap()`
+            ExprKind::ForceUnwrap(b) => self.expr(b, if u == Use::Base { Use::Base } else { Use::Move }, live),
+            ExprKind::OptionalChain(b) | ExprKind::InOut(b) => self.expr(b, Use::Base, live),
+            ExprKind::Ownership(op, b) => match op {
+                OwnershipOp::Consume => {
+                    // an explicit move: never copied
+                    if let ExprKind::Ident(id, _) = &b.kind
+                        && let Some(&v) = self.r.uses.get(&id.span)
+                    {
+                        live.insert(v);
+                        live
+                    } else {
+                        self.expr(b, Use::Read, live)
+                    }
+                }
+                OwnershipOp::Copy | OwnershipOp::Borrow => self.expr(b, Use::Read, live),
+            },
+            ExprKind::Tuple(args) => {
+                for a in args.iter().rev() {
+                    live = self.expr(&a.value, Use::Move, live);
+                }
+                live
+            }
+            ExprKind::Array(es) => {
+                for e in es.iter().rev() {
+                    live = self.expr(e, Use::Move, live);
+                }
+                live
+            }
+            ExprKind::Dictionary(kvs) => {
+                for (k, v) in kvs.iter().rev() {
+                    live = self.expr(v, Use::Move, live);
+                    live = self.expr(k, Use::Move, live);
+                }
+                live
+            }
+            ExprKind::Str(parts) => {
+                for p in parts.iter().rev() {
+                    if let StrPart::Interp(e) = p {
+                        live = self.expr(e, Use::Read, live);
+                    }
+                }
+                live
+            }
+            ExprKind::Range(lo, hi, _) => {
+                for e in [hi, lo].into_iter().flatten() {
+                    live = self.expr(e, Use::Read, live);
+                }
+                live
+            }
+            ExprKind::Closure(c) => {
+                // creating the closure reads what it captures (`[x]` included)
+                if let Some(caps) = self.r.captures.get(&e.span) {
+                    live.extend(caps.iter().copied().filter(|v| self.tracked(*v)));
+                }
+                for cap in &c.captures {
+                    if let Some(&v) = self.r.uses.get(&cap.name.span) {
+                        live.insert(v);
+                    }
+                }
+                live
+            }
+            ExprKind::If(i) => self.if_expr(i, u, live),
+            ExprKind::Switch(s) => {
+                let mut all = Live::new();
+                let mut next = Live::new();
+                let mut any_binds = false;
+                for case in s.cases.iter().rev() {
+                    self.fallthrough = next.clone();
+                    self.targets.push(Target { label: None, is_loop: false, exit: live.clone(), head: Live::new() });
+                    let body_in = self.stmts(&case.body, u, live.clone());
+                    self.targets.pop();
+                    let mut case_in = Live::new();
+                    for item in &case.items {
+                        let mut l = body_in.clone();
+                        if let Some(w) = &item.where_clause {
+                            l = self.expr(w, Use::Read, l);
+                        }
+                        self.defs(&item.pattern, &mut l);
+                        l = self.pattern_reads(&item.pattern, l);
+                        // a `case let b as Box` arm casts the (class) value, which copies it
+                        any_binds |= binds(&item.pattern, false) && !casts(&item.pattern);
+                        case_in.extend(l);
+                    }
+                    if case.items.is_empty() {
+                        case_in = body_in;
+                    }
+                    next = case_in.clone();
+                    all.extend(case_in);
+                }
+                let su = if any_binds { Use::Move } else { Use::Read };
+                self.expr(&s.subject, su, all)
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Nil
+            | ExprKind::Super
+            | ExprKind::SelfType
+            | ExprKind::Discard
+            | ExprKind::ImplicitMember(_)
+            | ExprKind::OperatorRef(_)
+            | ExprKind::Error => live,
+        }
+    }
+
+    fn if_expr(&mut self, i: &IfExpr, u: Use, out: Live) -> Live {
+        let then_in = self.stmts(&i.then_block.stmts, u, out.clone());
+        let else_in = match &i.else_branch {
+            Some(ElseBranch::If(e)) => self.expr(e, u, out),
+            Some(ElseBranch::Block(b)) => self.stmts(&b.stmts, u, out),
+            None => out,
+        };
+        self.conds(&i.conds, then_in, &else_in)
+    }
+
+    /// The binding a member path is rooted at: `a`, `a.b.c`, `self.items`
+    fn path_root(&self, e: &Expr) -> Option<VarId> {
+        match &e.kind {
+            ExprKind::Ident(id, _) => self.r.uses.get(&id.span).copied(),
+            ExprKind::SelfValue => self.r.uses.get(&e.span).copied(),
+            ExprKind::Member(b, _) | ExprKind::Paren(b) => self.path_root(b),
+            _ => None,
+        }
+    }
+
+    /// `x = …` ends the old value of `x` (it is dead before the assignment); `(a, b) = …` too
+    fn assigned(&self, lhs: &Expr, live: &mut Live) {
+        match &lhs.kind {
+            ExprKind::Ident(id, _) => {
+                if let Some(v) = self.r.uses.get(&id.span)
+                    && !self.r.implicit_self.contains(&id.span)
+                {
+                    live.remove(v);
+                }
+            }
+            ExprKind::Tuple(args) => {
+                for a in args {
+                    self.assigned(&a.value, live);
+                }
+            }
+            ExprKind::Paren(b) => self.assigned(b, live),
+            _ => {}
+        }
+    }
+
+    /// What storing into `lhs` reads: the base of `a.b = …` or `a[i] = …`, and the indices
+    fn place_reads(&mut self, lhs: &Expr, live: Live) -> Live {
+        match &lhs.kind {
+            ExprKind::Ident(..) | ExprKind::Discard => live,
+            ExprKind::Tuple(args) => args.iter().rev().fold(live, |l, a| self.place_reads(&a.value, l)),
+            ExprKind::Paren(b) => self.place_reads(b, live),
+            _ => self.expr(lhs, Use::Base, live),
+        }
+    }
+}
+
+/// `print(…)` and `debugPrint(…)` read their arguments
+fn is_print(callee: &Expr) -> bool {
+    matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == "print" || id.name == "debugPrint")
+}
+
+/// Every move in `file`, by span. See the module documentation.
+pub fn analyze(file: &File) -> Vec<MoveSite> {
+    let mut res = Resolver::new();
+    res.file(file);
+    let Resolver { r, bodies, .. } = res;
+    let mut sites = HashMap::new();
+    for b in &bodies {
+        let mut an = Analyzer { r: &r, ctx: b.ctx, sites: &mut sites, targets: vec![], pinned: vec![], fallthrough: Live::new() };
+        if let Some(p) = r.pinned.get(&b.ctx) {
+            an.pinned.push(p.clone());
+        }
+        match &b.stmts {
+            BodyStmts::Block(blk) => {
+                let single = b.implicit_return && blk.stmts.len() == 1;
+                an.stmts(&blk.stmts, if single { Use::Move } else { Use::Read }, Live::new());
+            }
+            BodyStmts::Main(items) => {
+                let mut live = Live::new();
+                for &item in items.iter().rev() {
+                    live = match &item.kind {
+                        ItemKind::Var(v) => {
+                            an.defs(&v.pattern, &mut live);
+                            match &v.init {
+                                Some(e) => an.expr(e, Use::Move, live),
+                                None => live,
+                            }
+                        }
+                        ItemKind::Stmt(s) => an.stmt(s, None, live),
+                        _ => live,
+                    };
+                }
+            }
+        }
+    }
+    let mut out: Vec<MoveSite> = sites.into_values().collect();
+    out.sort_by_key(|s| (s.span.lo, s.span.hi));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The copies implicit copies would insert in `src`: `line:text` (`!` marks "not owned").
+    fn copies(src: &str) -> Vec<String> {
+        let (file, diags) = tswift_syntax::parse_file(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        analyze(&file)
+            .into_iter()
+            .filter(|s| s.needs_copy())
+            .map(|s| {
+                let line = src[..s.span.lo as usize].matches('\n').count() + 1;
+                let text = &src[s.span.lo as usize..s.span.hi as usize];
+                format!("{line}:{text}{}", if s.kind == MoveKind::NotOwned { "!" } else { "" })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_move_before_a_later_use_is_a_copy() {
+        let src = "func f(_ a: [Int]) {\n    let b = a\n    print(a, b)\n    let c = b\n    take(c)\n}\n";
+        assert_eq!(copies(src), ["2:a"]);
+    }
+
+    #[test]
+    fn a_reassignment_ends_the_old_value() {
+        let src = "func f() {\n    var s = \"a\"\n    take(s)\n    s = \"b\"\n    take(s)\n}\n";
+        assert_eq!(copies(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_move_in_a_loop_is_a_copy_when_the_next_iteration_uses_it() {
+        let src = "func f(_ xs: [String]) {\n    for _ in 0..<3 {\n        take(xs)\n    }\n}\n";
+        assert_eq!(copies(src), ["3:xs"]);
+        let src = "func f(_ xs: [String]) {\n    var ys = xs\n    while ys.count > 0 {\n        take(ys)\n        ys = []\n    }\n}\n";
+        assert_eq!(copies(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_for_loop_consumes_its_sequence_unless_it_borrows_it() {
+        let src = "func f(_ xs: [String]) {\n    for x in xs { take(x) }\n    for x in borrow xs { take(x) }\n    print(xs)\n}\n";
+        assert_eq!(copies(src), ["2:xs", "3:x!"]);
+    }
+
+    #[test]
+    fn branches_and_early_exits() {
+        let src = "func f(_ s: String, _ c: Bool) -> String {\n    if c {\n        return s\n    }\n    take(s)\n    return s\n}\n";
+        assert_eq!(copies(src), ["5:s"]);
+        let src = "func f(_ o: String?) {\n    guard let v = o else { return }\n    take(v)\n    print(o)\n}\n";
+        assert_eq!(copies(src), ["2:o"]);
+        let src = "func f(_ o: String?) {\n    if let o { take(o) }\n    print(o)\n}\n";
+        assert_eq!(copies(src), ["2:o"]);
+    }
+
+    #[test]
+    fn explicit_ownership_is_never_copied() {
+        let src = "func f(_ a: borrowing String, _ b: consuming String, _ c: String) {\n    take(a)\n    take(b)\n    take(consume c)\n    print(a, b, c)\n}\n";
+        assert_eq!(copies(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_property_of_self_is_not_owned() {
+        let src = "struct S {\n    var name: String\n    func f() -> String {\n        take(name)\n        return self.name\n    }\n    consuming func g() -> String { name }\n}\n";
+        assert_eq!(copies(src), ["4:name!", "5:self.name!"]);
+    }
+
+    #[test]
+    fn a_local_shadows_a_property() {
+        let src = "struct S {\n    var name: String\n    func f(_ name: String) {\n        take(name)\n    }\n}\n";
+        assert_eq!(copies(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_closure_reads_its_captures_and_cannot_give_them_away() {
+        let src = "func f(_ s: String) {\n    let g = { take(s) }\n    take(s)\n    g()\n}\n";
+        assert_eq!(copies(src), ["2:s!"]);
+        let src = "func f(_ xs: [String]) {\n    let ys = xs.map { $0 + $0 }\n    print(ys)\n}\n";
+        assert_eq!(copies(src), ["2:$0"]);
+    }
+
+    #[test]
+    fn a_receiver_is_borrowed_during_its_arguments() {
+        let src = "func f(_ a: V) -> V {\n    var b = a\n    b = b.combine(b)\n    return b\n}\n";
+        assert_eq!(copies(src), ["3:b"]);
+    }
+
+    #[test]
+    fn a_member_path_moves_part_of_its_root() {
+        let src = "func f(_ p: P) {\n    take(p.name)\n    take(p.name)\n}\n";
+        assert_eq!(copies(src), ["2:p.name"]);
+    }
+
+    #[test]
+    fn a_switch_moves_its_subject_only_when_an_arm_binds() {
+        let src = "func f(_ e: E) {\n    switch e {\n    case .a(let x): take(x)\n    default: break\n    }\n    switch e {\n    case .b: break\n    default: break\n    }\n    print(e)\n}\n";
+        assert_eq!(copies(src), ["2:e"]);
+    }
+
+    #[test]
+    fn a_defer_keeps_what_it_reads_alive() {
+        let src = "func f(_ s: String) {\n    defer { print(s) }\n    take(s)\n}\n";
+        assert_eq!(copies(src), ["3:s"]);
+    }
+
+    #[test]
+    fn a_catch_body_reads_what_the_do_body_moves() {
+        let src = "func f(_ s: String) {\n    do {\n        try g(s)\n    } catch {\n        print(s)\n    }\n}\n";
+        assert_eq!(copies(src), ["3:s"]);
+    }
+
+    #[test]
+    fn top_level_code_and_globals() {
+        // `g` is read by a function: a global, not tracked
+        let src = "let g = \"x\"\nfunc f() { print(g) }\ntake(g)\ntake(g)\nlet a = \"y\"\ntake(a)\ntake(a)\n";
+        assert_eq!(copies(src), ["6:a"]);
+    }
+
+    #[test]
+    fn a_force_unwrap_moves_unless_it_is_a_base() {
+        let src = "func f(_ o: String?) {\n    print(o!.count)\n    print(o!)\n    print(o)\n}\n";
+        assert_eq!(copies(src), ["3:o"]);
+    }
+}
