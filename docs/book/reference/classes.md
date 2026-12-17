@@ -258,9 +258,9 @@ print(total.cents, wallet.sorted(by: <).map { $0.cents }, wallet.reduce(Money(ce
 ```
 
 A compound assignment to a class value stored in a class's property (`wallet.total += m`) reads
-the property, applies the operator, and stores the result back, as Swift does. An operator of
-another module's class, and a `==` or `<` (of a `Comparable` class) between a class and another
-type, are errors for now.
+the property, applies the operator, and stores the result back, as Swift does. A `==` or `<`
+(of a `Comparable` class) between a class and another type is an error for now. A library's
+public operators work on its classes in a client, as its `==` does.
 
 ## Printing
 
