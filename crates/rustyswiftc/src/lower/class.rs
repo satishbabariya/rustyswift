@@ -849,7 +849,7 @@ impl<'a> Lcx<'a> {
     /// `impl<__T: ?Sized + P> P for Rc<__T>`: a class reference conforms to its object's
     /// class protocols, so `T: P` accepts a `C` (an `Rc<C>`) as well as an `any P`.
     /// Each requirement forwards: `fn m(&self, a: A) -> R { P::m(&**self, a) }`.
-    pub fn class_protocol_forwarder(&mut self, name: &Ident, reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, only_classes: bool) -> Box<r::Item> {
+    pub fn class_protocol_forwarder(&mut self, name: &Ident, reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, only_classes: bool, public: bool) -> Box<r::Item> {
         let nsp = self.sp(name.span);
         let mut items = ThinVec::new();
         for mut f in reqs {
@@ -875,7 +875,16 @@ impl<'a> Lcx<'a> {
             let sized = self.rb.trait_bound(self.rb.path(&["Sized"], nsp), true);
             let mut b = thin_vec![sized, self.rb.trait_bound(path, false)];
             if only_classes {
-                b.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "Class"], nsp), false));
+                // a protocol with generic or `async` requirements is no supertrait of a dispatch
+                // trait, so `Rc<dyn C__Class>` conforms through this impl too (`ClassObject`),
+                // with `impl P for dyn C__Class` (`hier_static_protocol_impls`), when a class
+                // of a hierarchy conforms to it (or may, in a client of a public protocol)
+                let bound = if self.static_protocol(&name.name) && (public || self.ix.classes.keys().any(|c| self.in_hierarchy(c) && self.ix.owners_for(c).contains(&name.name))) {
+                    "ClassObject"
+                } else {
+                    "Class"
+                };
+                b.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", bound], nsp), false));
             }
             b
         };
@@ -888,9 +897,9 @@ impl<'a> Lcx<'a> {
     }
 
     /// `impl<__T: ?Sized + P + Class> P for Rc<__T>` for a protocol that is not class-constrained
-    /// but that a class conforms to. `None` when a requirement cannot be forwarded through a
+    /// but that a class conforms to (`+ ClassObject` for a `static_protocol`). `None` when a requirement cannot be forwarded through a
     /// shared reference (`mutating`, `consuming`, or `Self` in its signature).
-    pub fn class_conformance_forwarder(&mut self, name: &Ident, members: &[Item], reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span) -> Option<Box<r::Item>> {
+    pub fn class_conformance_forwarder(&mut self, name: &Ident, members: &[Item], reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, public: bool) -> Option<Box<r::Item>> {
         for m in members {
             if m.mods.is_mutating || m.mods.is_consuming {
                 return None;
@@ -906,7 +915,7 @@ impl<'a> Lcx<'a> {
                 return None;
             }
         }
-        Some(self.class_protocol_forwarder(name, reqs, sp, true))
+        Some(self.class_protocol_forwarder(name, reqs, sp, true, public))
     }
 
     // ───────────────────────────────────────────── casts

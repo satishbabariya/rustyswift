@@ -2160,6 +2160,7 @@ impl<'a> Lcx<'a> {
         // requirements a class reference (`Rc<T>`) forwards to its object (class protocols)
         let mut forward: Vec<Box<r::Fn>> = vec![];
         let mut forwardable = true;
+        let mut generic_req = false;
         let mut preds = ThinVec::new();
         for req in &p.where_clause {
             self.requirement(req, &mut preds);
@@ -2248,8 +2249,13 @@ impl<'a> Lcx<'a> {
                         f.body = df.body.clone();
                     }
                     if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
-                        if m.mods.is_static || !f.generics.params.is_empty() {
+                        if m.mods.is_static {
                             forwardable = false;
+                        }
+                        // a generic requirement forwards to a class's object, but makes no
+                        // existential (`Rc<dyn P>`, `any P`)
+                        if !f.generics.params.is_empty() {
+                            generic_req = true;
                         }
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
@@ -2342,7 +2348,7 @@ impl<'a> Lcx<'a> {
         self.self_types.pop();
         // `[any P]` is `Vec<Box<dyn P>>`: Swift copies such values, so `Box<dyn P>` is `Clone`
         // through a hidden supertrait every conformer gets from a blanket impl (#123, #201)
-        let clone_glue = !class_proto && forwardable && self.clone_protos.contains(&p.name.name);
+        let clone_glue = !class_proto && forwardable && !generic_req && self.clone_protos.contains(&p.name.name);
         let mut bounds = bounds;
         bounds.extend(subscript_bounds);
         let pub_ = if it.vis == Visibility::Public { "pub " } else { "" };
@@ -2422,13 +2428,13 @@ impl<'a> Lcx<'a> {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
             // too (for `T: P`), when every requirement can be forwarded through a shared reference.
             // A public protocol gets it for the classes of client modules too (#201)
-            if let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp) {
+            if let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp, it.vis == Visibility::Public) {
                 out.push(f);
             }
         }
         if class_proto {
-            if forwardable {
-                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false));
+            if forwardable && !generic_req {
+                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false));
             } else {
                 self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");
             }

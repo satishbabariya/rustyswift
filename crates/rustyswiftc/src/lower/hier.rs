@@ -67,6 +67,10 @@ pub struct HierClass {
     /// the return types of the methods the class declares, by Rust name (a covariant
     /// override's slots convert its body's result, #350)
     rets: HashMap<String, Option<Type>>,
+    /// the members that meet a requirement of a protocol with generic or `async` requirements
+    /// (`static_protocol`): the requirement's signature, and the method that dispatches it (a
+    /// slot, an entry or a body); the `impl P for X`s call it
+    static_wits: Vec<(Box<r::Fn>, String)>,
 }
 
 /// The note on an error for a shape of class inheritance that rustyswift does not implement yet.
@@ -371,7 +375,13 @@ impl<'a> Lcx<'a> {
         }
         let external = self.ix.external.contains(&d);
         let wit = |ps: &[String]| ps.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(key)));
-        if wit(&self.chain_protocols(&d)) {
+        let chain = self.chain_protocols(&d);
+        // a requirement of a protocol with generic or `async` requirements, which is not a
+        // supertrait (`static_protocol`): the member keeps a slot (or an entry), renamed
+        if chain.iter().any(|p| self.static_protocol(p) && self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(key))) {
+            return Some(format!("ts_{d}_{key}"));
+        }
+        if wit(&chain) {
             return None;
         }
         // the protocols the classes of `d`'s subtree adopt (of `d`'s crate)
@@ -637,10 +647,36 @@ impl<'a> Lcx<'a> {
         self.slot_alias(c, &key)
     }
 
-    /// The protocol of `protos` a member witnesses a requirement of.
+    /// The protocol of `protos` a member witnesses a requirement of, among those that can be
+    /// supertraits of a dispatch trait (not `static_protocol`).
     fn witness_of(&self, protos: &[String], m: &Item) -> Option<String> {
         let k = super::item::member_key(m)?;
-        protos.iter().find(|p| self.ix.protocols.get(*p).is_some_and(|pi| pi.is_witness(&k))).cloned()
+        protos.iter().find(|p| !self.static_protocol(p) && self.ix.protocols.get(*p).is_some_and(|pi| pi.is_witness(&k))).cloned()
+    }
+
+    /// Does protocol `p` (or one it refines) have a generic or `async` requirement? Then it is
+    /// not dyn-compatible, so it cannot be a supertrait of a class's dispatch trait. A class of
+    /// a hierarchy conforms to it through `impl P for X` (`hier_static_protocol_impls`),
+    /// whose requirements call the members' slots or entries.
+    pub fn static_protocol(&self, p: &str) -> bool {
+        self.ix.owners_for(p).iter().any(|q| {
+            let Some(pi) = self.ix.protocols.get(q) else { return false };
+            pi.methods.iter().any(|k| {
+                pi.is_witness(k)
+                    && self.ix.methods.get(k).and_then(|v| v.first()).map(|f| f.base.clone()).is_some_and(|base| {
+                        self.ix.methods_by_base.get(&base).is_some_and(|v| {
+                            v.iter().any(|(o, f)| o == q && f.mangled == *k && !f.is_static && (f.is_async || !f.generics.is_empty()))
+                        })
+                    })
+            })
+        })
+    }
+
+    /// Does member `m` of class `c` meet a requirement of a `static_protocol` that a class of
+    /// `c`'s hierarchy adopts?
+    fn static_witness(&self, c: &str, m: &Item) -> bool {
+        let Some(k) = super::item::member_key(m) else { return false };
+        self.hierarchy_protocols(c).iter().any(|p| self.static_protocol(p) && self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(&k)))
     }
 
     /// The superclasses of `c`, root first.
@@ -988,6 +1024,7 @@ impl<'a> Lcx<'a> {
         }
         let chain_protos = self.chain_protocols(&cname);
         let mut witnesses: Vec<Box<r::Fn>> = vec![];
+        let mut static_wits: Vec<(Box<r::Fn>, String)> = vec![];
         if has_conditional {
             self.err(name.span, format!("conditional extensions of a class in a hierarchy are not supported in rustyswift yet {IN_PROGRESS}"));
         }
@@ -1095,13 +1132,15 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd, (&generics_text, &params_text))),
                 _ if m.mods.is_static => {
-                    if self.witness_of(&chain_protos, m).is_some() {
+                    let key = super::item::member_key(m).unwrap_or_default();
+                    if chain_protos.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(&key))) {
                         self.err(m.span, format!("a static protocol requirement of a class in a hierarchy is not supported in rustyswift yet {IN_PROGRESS}"));
                     }
                     self.member_into(m, &mut inherent, FnKind::Method, false)
                 }
                 ItemKind::Func(_) | ItemKind::Var(_) => {
                     let witness = self.witness_of(&chain_protos, m).is_some();
+                    let static_wit = !is_override && self.static_witness(&cname, m);
                     let mut tmp = ThinVec::new();
                     self.member_into(m, &mut tmp, FnKind::Method, false);
                     for a in tmp {
@@ -1109,6 +1148,12 @@ impl<'a> Lcx<'a> {
                             inherent.push(a);
                             continue;
                         };
+                        if static_wit {
+                            // the `impl P for X`s call the slot or entry (the alias)
+                            let n = f.ident.name.to_string();
+                            let target = if dispatch { self.slot_alias_of(&cname, m, &n).unwrap_or_else(|| n.clone()) } else { n.clone() };
+                            static_wits.push((f.clone(), target));
+                        }
                         if (dispatch || is_override) && not_dyn_compatible(f) {
                             // a generic or `async` method: in an extension trait, dispatched by
                             // the object's class (`ext_entry`)
@@ -1125,6 +1170,9 @@ impl<'a> Lcx<'a> {
                             bodies.insert(n.clone());
                             if !is_override {
                                 let mut entry = f.clone();
+                                if let Some(alias) = self.slot_alias_of(&cname, m, &n) {
+                                    entry.ident = self.rb.ident(&alias, f.ident.span);
+                                }
                                 if dispatch && plain_async(f) {
                                     // an `async` method: a boxed-future slot, which a generic
                                     // subclass and another module's subclass can override
@@ -1206,6 +1254,7 @@ impl<'a> Lcx<'a> {
             let item = Item { attrs: vec![], vis: it.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
             let mut tmp = ThinVec::new();
             self.member_into(&item, &mut tmp, FnKind::Method, false);
+            let static_wit = self.static_witness(&cname, &item);
             for a in tmp {
                 let r::AssocItemKind::Fn(f) = &a.kind else { continue };
                 let n = f.ident.name.to_string();
@@ -1213,8 +1262,12 @@ impl<'a> Lcx<'a> {
                 body.ident = self.rb.ident(&format!("__{cname}__{n}"), f.ident.span);
                 let b = self.rb.assoc(r::AssocItemKind::Fn(body), false, nsp);
                 if dispatch { trait_items.push(b) } else { inherent.push(b) }
-                bodies.insert(n);
-                witnesses.push(f.clone());
+                bodies.insert(n.clone());
+                if static_wit {
+                    static_wits.push((f.clone(), format!("__{cname}__{n}")));
+                } else {
+                    witnesses.push(f.clone());
+                }
             }
         }
         if info.default_init && sup.is_none() {
@@ -1259,7 +1312,7 @@ impl<'a> Lcx<'a> {
             // the protocols this class adopts are supertraits: `dyn C__Class` conforms, and a
             // subclass inherits the conformance
             let inherited = sup.as_ref().map(|p| self.chain_protocols(p)).unwrap_or_default();
-            for q in chain_protos.iter().filter(|q| !inherited.contains(q)) {
+            for q in chain_protos.iter().filter(|q| !inherited.contains(q) && !self.static_protocol(q)) {
                 bounds.push(self.rb.trait_bound(self.rb.path(&[q], nsp), false));
             }
             let id = self.rb.ident(&format!("{cname}__Class"), nsp);
@@ -1287,7 +1340,7 @@ impl<'a> Lcx<'a> {
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets, static_wits }));
         out
     }
 
@@ -1386,6 +1439,7 @@ impl<'a> Lcx<'a> {
         let mut slots = vec![];
         let mut bodies = HashSet::new();
         let mut witnesses: Vec<Box<r::Fn>> = vec![];
+        let mut static_wits: Vec<(Box<r::Fn>, String)> = vec![];
         let mut has_deinit = false;
         let mut sigs = vec![];
         let mut slot_members = HashMap::new();
@@ -1415,6 +1469,7 @@ impl<'a> Lcx<'a> {
             }
             let is_override = m.mods.subclassing_mod("override").is_some();
             let witness = self.witness_of(&chain_protos, &m).is_some();
+            let static_wit = !is_override && self.static_witness(c, &m);
             let mut tmp = ThinVec::new();
             self.member_into(&m, &mut tmp, FnKind::Method, false);
             for a in tmp {
@@ -1422,6 +1477,10 @@ impl<'a> Lcx<'a> {
                 let mut f = f.clone();
                 f.body = None;
                 let n = f.ident.name.to_string();
+                if static_wit {
+                    let target = self.slot_alias_of(c, &m, &n).unwrap_or_else(|| n.clone());
+                    static_wits.push((f.clone(), target));
+                }
                 if not_dyn_compatible(&f) {
                     // a generic or `async` method: in the library's `C__Ext`, not a slot; an
                     // `async` one has a boxed-future slot (`async_slot`)
@@ -1476,6 +1535,7 @@ impl<'a> Lcx<'a> {
             let item = Item { attrs: vec![], vis: decl.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
             let mut tmp = ThinVec::new();
             self.member_into(&item, &mut tmp, FnKind::Method, false);
+            let static_wit = self.static_witness(c, &item);
             for a in tmp {
                 let r::AssocItemKind::Fn(f) = &a.kind else { continue };
                 let mut f = f.clone();
@@ -1484,8 +1544,12 @@ impl<'a> Lcx<'a> {
                 let mut body = f.clone();
                 body.ident = self.rb.ident(&format!("__{c}__{n}"), f.ident.span);
                 sigs.push(body);
-                bodies.insert(n);
-                witnesses.push(f);
+                bodies.insert(n.clone());
+                if static_wit {
+                    static_wits.push((f, format!("__{c}__{n}")));
+                } else {
+                    witnesses.push(f);
+                }
             }
         }
         self.generic_names.pop();
@@ -1495,7 +1559,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets, static_wits })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -1652,6 +1716,10 @@ impl<'a> Lcx<'a> {
         let (g, gp) = self.gp(x);
         let slot_names: HashSet<String> = up.iter().filter_map(|y| self.hier_class(y)).flat_map(|h| h.slots.iter().map(|f| f.ident.name.to_string())).collect();
         for p in self.chain_protocols(x) {
+            if self.static_protocol(&p) {
+                out.extend(self.hier_static_protocol_impls(x, kind, up, &p, sp));
+                continue;
+            }
             let Some(pi) = self.ix.protocols.get(&p).cloned() else { continue };
             let reqs: Vec<Box<r::Fn>> = wits.iter().filter(|f| pi.is_witness(f.ident.name.as_str())).cloned().collect();
             let mut items = ThinVec::new();
@@ -1731,11 +1799,70 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    /// The conformance of class `x` to a `static_protocol` `p`: `impl P for X`, and
+    /// `impl P for dyn X__Class` for a class with subclasses; the protocol's blanket impl for
+    /// `Rc<__T: P + ClassObject>` makes the references conform. `P` has generic or `async`
+    /// requirements, so it is not a supertrait of the dispatch trait; each requirement calls,
+    /// on the object, the member that dispatches it: its slot, its entry in `C__Ext` (renamed
+    /// by `slot_alias`, so that the call is not ambiguous) or its body.
+    fn hier_static_protocol_impls(&mut self, x: &str, kind: ClassKind, up: &[String], p: &str, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let Some(pi) = self.ix.protocols.get(p).cloned() else { return ThinVec::new() };
+        // the nearest declaration of each requirement
+        let mut wits: Vec<(Box<r::Fn>, String)> = vec![];
+        for y in up {
+            for (mut f, target) in self.hier_class(y).map(|h| h.static_wits.clone()).unwrap_or_default() {
+                if wits.iter().any(|(w, _)| w.ident.name == f.ident.name) || !pi.is_witness(f.ident.name.as_str()) {
+                    continue;
+                }
+                self.subst_fn(x, y, &mut f);
+                wits.push((f, target));
+            }
+        }
+        let mut items = ThinVec::new();
+        for (req, target) in &wits {
+            let mut f = req.clone();
+            let this = self.rb.deref(self.rb.expr_ident("self", sp), sp);
+            let mut args = ThinVec::new();
+            for q in req.sig.decl.inputs.iter().skip(1) {
+                if let r::PatKind::Ident(_, id, _) = &q.pat.kind {
+                    args.push(self.rb.expr_ident(id.name.as_str(), sp));
+                }
+            }
+            let mut call = self.rb.method(self.rb.paren(this, sp), target, sp, args, sp);
+            if req.sig.header.coroutine_marker.is_some() {
+                call = self.rb.await_(call, sp);
+            }
+            f.body = Some(self.rb.block_of_expr(call));
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
+        }
+        let (g, gp) = self.gp(x);
+        let mut targets = vec![format!("{x}{gp}")];
+        if kind == ClassKind::Dispatch {
+            targets.push(format!("dyn {x}__Class{gp}"));
+        }
+        let mut out = ThinVec::new();
+        for t in targets {
+            let src = format!("impl{g} {p} for {t} {{}}");
+            if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
+                if let r::ItemKind::Impl(i) = &mut imp.kind {
+                    i.items = items.clone();
+                }
+                out.push(imp);
+            }
+        }
+        out
+    }
+
     /// `impl<__X: ?Sized + C__Class> C__Class for Rc<__X>`: a reference to a `C` (or to a
     /// subclass) is itself a `C__Class`, so `T: C` (`T: C__Class`) accepts `Rc<Dog>` and
     /// `Rc<dyn C__Class>` alike. Every slot forwards to the object.
     fn hier_rc_blanket(&mut self, c: &str, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
-        let preds: Vec<String> = self.chain_protocols(c).into_iter().filter(|p| !self.ix.class_protocols.contains(p)).map(|p| format!("::std::rc::Rc<__X>: {p}")).collect();
+        let preds: Vec<String> = self
+            .chain_protocols(c)
+            .into_iter()
+            .filter(|p| !self.ix.class_protocols.contains(p) && !self.static_protocol(p))
+            .map(|p| format!("::std::rc::Rc<__X>: {p}"))
+            .collect();
         let wh = if preds.is_empty() { String::new() } else { format!(" where {}", preds.join(", ")) };
         let (g, p) = self.gp(c);
         let more = g.strip_prefix('<').and_then(|t| t.strip_suffix('>')).map(|t| format!(", {t}")).unwrap_or_default();
