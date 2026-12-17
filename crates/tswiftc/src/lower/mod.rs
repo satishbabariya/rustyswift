@@ -314,6 +314,8 @@ pub struct Lcx<'a> {
     /// the type arguments written on the type of a static call or construction about to be
     /// resolved (`Box<Double>(value: 1)`, `Box<Double>.make(1)`), for its arguments' types (#391)
     pub static_owner_args: Option<Vec<Type>>,
+    /// protocols an `as?` / `as!` / `is` casts from to a class (`object_cast_impls`, #392)
+    pub object_cast_protos: HashSet<String>,
     /// labels of the optional chains being lowered (innermost last): `a?` breaks out of it
     /// (with whether the chain mutates: `a?.b = v`, `xs?.append(1)`)
     pub chain_labels: Vec<(String, bool)>,
@@ -438,6 +440,7 @@ impl<'a> Lcx<'a> {
             class_hashers: HashSet::new(),
             super_call: false,
             static_owner_args: None,
+            object_cast_protos: HashSet::new(),
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),
@@ -654,6 +657,8 @@ impl<'a> Lcx<'a> {
             items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, msp));
         }
 
+        // after every body is lowered: casts in the top-level code record protocols too
+        self.object_cast_impls(&mut items, sp);
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);
         let attrs = self.crate_attrs(sp);

@@ -683,6 +683,17 @@ pub fn ts_downcast_dyn<T: ?Sized + 'static, U: ?Sized + ClassObject>(object: &Rc
     b.downcast::<Rc<T>>().ok().map(|b| *b)
 }
 
+/// `x as? C` where `x` is an `any P` of a protocol that is not class-constrained: `object` is
+/// the class object `x` holds, if it holds one (`P::__ts_object`, generated).
+pub fn ts_downcast_object<T: Class>(object: Option<Rc<dyn ClassObject>>) -> Option<Rc<T>> {
+    object.and_then(|o| ts_downcast::<T, dyn ClassObject>(&o))
+}
+
+/// [`ts_downcast_object`] to a class with subclasses: `T` is its dispatch trait object.
+pub fn ts_downcast_dyn_object<T: ?Sized + 'static>(object: Option<Rc<dyn ClassObject>>) -> Option<Rc<T>> {
+    object.and_then(|o| ts_downcast_dyn::<T, dyn ClassObject>(&o))
+}
+
 // ───────────────────────────────────────────────────────────── printing
 
 impl<T: ?Sized + ClassObject> SwiftDescription for Rc<T> {

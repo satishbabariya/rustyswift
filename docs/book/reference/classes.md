@@ -396,6 +396,8 @@ true 9.0
 
 `as?`, `as!` and `is` convert a class existential (or `AnyObject`) back to a class: a class object
 knows its class at run time. `as?` gives `nil` and `as!` traps when the object is of another class.
+They also work from an `any P` of any protocol to a class: an `any P` that holds a value of a
+struct or an enum is not of that class.
 
 ```swift
 protocol Animal: AnyObject {
@@ -750,4 +752,5 @@ body, so a method can call other methods on the same object.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
 - A class cannot declare `mutating` methods, operators other than `==`, or property observers
   yet. It can declare subscripts.
-- `is`, `as?` and `as!` work only between class references.
+- `is`, `as?` and `as!` work only to class types (from a class reference, `AnyObject` or an
+  `any P`); a cast to a struct or an enum is an error.

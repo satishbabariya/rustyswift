@@ -503,19 +503,8 @@ impl<'a> Lcx<'a> {
             return self.rb.err_expr(sp);
         }
         let r_ = self.cast_source(inner, sp);
-        let dt = {
-            let args = match &self.norm_ty(ty).kind {
-                TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.clone()).unwrap_or_default(),
-                _ => vec![],
-            };
-            if args.is_empty() && self.ix.hierarchy.generics.contains_key(target) {
-                let t = self.ix.hierarchy.generics[target].first().cloned().unwrap_or_default();
-                self.err(ty.span, format!("generic parameter '{t}' could not be inferred in cast to '{target}'"));
-                return self.rb.err_expr(sp);
-            }
-            let args = args.iter().map(|a| self.ty(a, TyPos::Other)).collect();
-            let b = self.rb.trait_bound(self.path_with_args(&format!("{target}__Class"), args, sp), false);
-            self.rb.ty_dyn(thin_vec![b], sp)
+        let Some(dt) = self.dispatch_cast_ty(target, ty, sp) else {
+            return self.rb.err_expr(sp);
         };
         let mut path = self.rb.global_path(&["tswift_rt", "ts_downcast_dyn"], sp);
         path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
@@ -531,6 +520,23 @@ impl<'a> Lcx<'a> {
             }
             CastKind::AsOptional => d,
         }
+    }
+
+    /// `dyn C__Class<Args>`, the type a downcast to the dispatch class `ty` asks for; `None`
+    /// (reported) when a generic class is named without its arguments.
+    pub fn dispatch_cast_ty(&mut self, target: &str, ty: &Type, sp: rustc_span::Span) -> Option<Box<r::Ty>> {
+        let args = match &self.norm_ty(ty).kind {
+            TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.clone()).unwrap_or_default(),
+            _ => vec![],
+        };
+        if args.is_empty() && self.ix.hierarchy.generics.contains_key(target) {
+            let t = self.ix.hierarchy.generics[target].first().cloned().unwrap_or_default();
+            self.err(ty.span, format!("generic parameter '{t}' could not be inferred in cast to '{target}'"));
+            return None;
+        }
+        let args = args.iter().map(|a| self.ty(a, TyPos::Other)).collect();
+        let b = self.rb.trait_bound(self.path_with_args(&format!("{target}__Class"), args, sp), false);
+        Some(self.rb.ty_dyn(thin_vec![b], sp))
     }
 
     /// The operand of a downcast, as `&Rc<…>`. A value of a class with subclasses may be a

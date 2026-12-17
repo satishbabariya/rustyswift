@@ -119,6 +119,63 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `any P` (or `P`) for a crate protocol `P` that is not class-constrained: `P`.
+    fn plain_existential(&self, t: &Type) -> Option<String> {
+        let t = self.norm_ty(t);
+        let inner = match &t.kind {
+            TypeKind::Any(ps) if ps.len() == 1 => &ps[0],
+            _ => &t,
+        };
+        let TypeKind::Path(segs) = &inner.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let n = &seg.name.name;
+        (self.ix.protocols.contains_key(n) && !self.ix.class_protocols.contains(n) && !self.is_class(n) && !self.ix.external.contains(n) && !self.is_generic_name(n)).then(|| n.clone())
+    }
+
+    /// The hidden `__ts_object` of each protocol that an `as?` / `as!` / `is` casts from to a
+    /// class (#392): `None` by default; the class object itself in the impls for class
+    /// references (`impl<__T: P + Class> P for Rc<__T>`, whose `?Sized` goes, since a `Class` is
+    /// sized, and `impl P for Rc<dyn C__Class>`).
+    pub fn object_cast_impls(&mut self, items: &mut ThinVec<Box<r::Item>>, sp: rustc_span::Span) {
+        if self.object_cast_protos.is_empty() {
+            return;
+        }
+        let ret = "::std::option::Option<::std::rc::Rc<dyn ::tswift_rt::ClassObject>>";
+        let parse_fn = |this: &Self, body: &str| -> Option<Box<r::AssocItem>> {
+            let src = format!("trait __T {{ fn __ts_object(&self) -> {ret} {{ {body} }} }}");
+            match crate::tokens::parse_items(&this.sess.psess, &src, sp).pop().map(|i| i.kind) {
+                Some(r::ItemKind::Trait(t)) => t.items.into_iter().next(),
+                _ => None,
+            }
+        };
+        let default = parse_fn(self, "::std::option::Option::None");
+        let object = parse_fn(self, "::std::option::Option::Some(::std::rc::Rc::clone(self) as ::std::rc::Rc<dyn ::tswift_rt::ClassObject>)");
+        for it in items.iter_mut() {
+            match &mut it.kind {
+                r::ItemKind::Trait(t) if self.object_cast_protos.contains(t.ident.name.as_str()) => {
+                    t.items.extend(default.clone());
+                }
+                r::ItemKind::Impl(im) => {
+                    let Some(tr) = &im.of_trait else { continue };
+                    let Some(tname) = tr.trait_ref.path.segments.last().map(|s| s.ident.name.to_string()) else { continue };
+                    if !self.object_cast_protos.contains(&tname) {
+                        continue;
+                    }
+                    let r::TyKind::Path(_, p) = &im.self_ty.kind else { continue };
+                    let rc = p.segments.len() >= 2 && p.segments.last().is_some_and(|s| s.ident.name.as_str() == "Rc") && p.segments.iter().any(|s| s.ident.name.as_str() == "rc");
+                    if !rc {
+                        continue;
+                    }
+                    for gp in im.generics.params.iter_mut() {
+                        gp.bounds.retain(|b| !matches!(b, r::GenericBound::Trait(t) if matches!(t.modifiers.polarity, r::BoundPolarity::Maybe(_))));
+                    }
+                    im.items.extend(object.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// The Swift module name classes print with (`module.Class`): the crate name.
     pub fn module_name(&self) -> String {
         let n = self.sess.opts.crate_name.clone().unwrap_or_default();
@@ -831,6 +888,35 @@ impl<'a> Lcx<'a> {
             }
             let wrapped = (**wrapped).clone();
             return Some(self.optional_class_cast(inner, kind, ty, &wrapped, &target, sp));
+        }
+        // from an `any P` of a protocol that is not class-constrained (#392): the class object it
+        // holds, through the protocol's hidden `__ts_object` (`object_cast_impls`)
+        if let Some(p) = it.as_ref().and_then(|t| self.plain_existential(t)) {
+            if kind == CastKind::As {
+                return None;
+            }
+            self.object_cast_protos.insert(p);
+            let v = self.place(inner, false);
+            let o = self.rb.method(v, "__ts_object", sp, ThinVec::new(), sp);
+            let (f, t) = if self.is_dispatch_class(&target) {
+                let Some(t) = self.dispatch_cast_ty(&target, ty, sp) else {
+                    return Some(self.rb.err_expr(sp));
+                };
+                ("ts_downcast_dyn_object", t)
+            } else {
+                ("ts_downcast_object", self.class_target_ty(ty, "cast", ty.span))
+            };
+            let mut path = self.rb.global_path(&["tswift_rt", f], sp);
+            path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(t))] })));
+            let d = self.rb.call(self.rb.expr_path(path), thin_vec![o], sp);
+            return Some(match kind {
+                CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
+                CastKind::AsForce => {
+                    let msg = format!("Could not cast value to '{}.{target}'", self.module_name());
+                    self.rb.method(d, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+                }
+                _ => d,
+            });
         }
         if self.is_dispatch_class(&target) {
             return Some(self.dispatch_cast(inner, kind, &target, ty, sp));
