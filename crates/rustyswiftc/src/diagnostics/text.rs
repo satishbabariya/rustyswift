@@ -35,6 +35,14 @@ pub fn rewrite_message(msg: &str) -> String {
                     Some(inner) if after[close + 1..].starts_with(" not covered") || after[close + 1..].starts_with(" and ") => {
                         out.push_str(&format!(".some({})", rewrite_code(inner)));
                     }
+                    // "cannot find type `HashMap` in this scope": the name as the program wrote
+                    // it, not the core type the Rust one stands for (`Dictionary`, #427)
+                    _ if (out.ends_with("cannot find type `") || out.ends_with("undeclared type `"))
+                        && !code.is_empty()
+                        && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+                    {
+                        out.push_str(code);
+                    }
                     // "the trait `P` is not implemented for `X`": `X` is a type
                     _ if out.ends_with("implemented for `") => {
                         let old = TYPE_SUBJECT.with(|f| f.replace(true));
@@ -283,6 +291,10 @@ fn tokenize(s: &str) -> Vec<Tok> {
         } else if c == '{' && let Some(len) = opaque_brace(&s[i..]) {
             toks.push(Tok::Opaque(s[i..i + len].to_string()));
             i += len;
+        } else if s[i..].starts_with("&& ") || s[i..].starts_with("|| ") {
+            // a logical operator in an example (`a < b && b < c`), not a reference type
+            toks.push(Tok::Other(s[i..i + 2].to_string()));
+            i += 2;
         } else if let Some(p) = PUNCTS.iter().find(|p| s[i..].starts_with(**p)) {
             toks.push(Tok::Punct(p));
             i += p.len();
@@ -1061,6 +1073,14 @@ mod tests {
         );
         assert_eq!(rewrite_message("expected `&str`, found `String`"), "expected `borrowing String`, found `String`");
         assert_eq!(rewrite_message("expected `&str`, found `i64`"), "expected `String`, found `Int`");
+        // a missing type is named as written, not as the core type it stands for (#427)
+        assert_eq!(rewrite_message("cannot find type `HashMap` in this scope"), "cannot find type `HashMap` in this scope");
+        assert_eq!(rewrite_message("use of undeclared type `HashMap`"), "use of undeclared type `HashMap`");
+        // `&&` in an example is a logical operator, not two references (#427)
+        assert_eq!(
+            rewrite_message("use parentheses or split the comparison (`a < b && b < c`)"),
+            "use parentheses or split the comparison (`a < b && b < c`)"
+        );
         code("Copy", "Copyable");
         code("std::fmt::Display", "CustomStringConvertible");
         code("T: PartialEq", "T: Equatable");
