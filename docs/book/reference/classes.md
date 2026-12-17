@@ -768,12 +768,42 @@ subscript or property override cannot narrow its type yet. These shapes are erro
 - generic or static subscripts in a hierarchy;
 - a `where` clause on a generic class in a hierarchy that constrains more than its own type
   parameters (`where S.Element: Equatable`); `where T: P` works;
-- a generic or `async` method of a generic class in a hierarchy, or one that meets a protocol
-  requirement, and a client's override of a library class's generic method; a member of a
-  hierarchy that returns a `some` type.
+- a generic or `async` method that meets a protocol requirement; a client's override of a
+  library class's generic method; an override of a generic method that uses its class's type
+  parameters, in a subclass that fixes them (`IntBox: Box<Int>`); a member of a hierarchy that
+  returns a `some` type.
 
-Generic and `async` methods of the other classes of a hierarchy work, and are dispatched on the
-object's class as in Swift. Another module's subclass can override an `open` `async` method.
+Generic and `async` methods of the other classes of a hierarchy work, generic classes included,
+and are dispatched on the object's class as in Swift. Another module's subclass can override an
+`open` `async` method.
+
+```swift
+class Box<T> {
+    let value: T
+    init(value: T) { self.value = value }
+    func tag<U: CustomStringConvertible>(_ u: U) -> String { "box " + u.description }
+    func load() async -> T { value }
+}
+
+class Labeled<T>: Box<T> {
+    override func tag<U: CustomStringConvertible>(_ u: U) -> String { "labeled " + super.tag(u) }
+}
+
+final class IntBox: Box<Int> {
+    override func load() async -> Int { (await super.load()) * 10 }
+}
+
+let boxes: [Box<Int>] = [Box(value: 1), Labeled(value: 2), IntBox(value: 3)]
+for b in borrow boxes {
+    print(b.tag("x"), await b.load())
+}
+```
+
+```output
+box x 1
+labeled box x 2
+box x 30
+```
 
 ```swift,fail
 class Animal: Sequence {
