@@ -1,0 +1,30 @@
+// Downcasts from an `any P` of a protocol that is not class-constrained to a class, with or
+// without subclasses (#392).
+protocol Describable { func describe() -> String }
+class Box: Describable {
+    let id: Int
+    init(id: Int) { self.id = id }
+    func describe() -> String { "box \(id)" }
+}
+class Sub: Box {
+    override func describe() -> String { "sub \(id)" }
+    func extra() -> String { "extra \(id)" }
+}
+final class Leaf: Sub {}
+final class Lone: Describable { func describe() -> String { "lone" } }
+struct Plain: Describable { func describe() -> String { "plain" } }
+
+let items: [any Describable] = [Box(id: 1), Sub(id: 2), Leaf(id: 3), Lone(), Plain()]
+for d in borrow items {
+    var s = d.describe() + ":"
+    if let x = d as? Sub { s += " " + x.extra() }
+    if d is Box { s += " box" }
+    if d is Leaf { s += " leaf" }
+    if let l = d as? Lone { s += " " + l.describe() }
+    print(s)
+}
+let one: any Describable = Leaf(id: 9)
+let forced = one as! Box
+print(forced.describe(), (one as? Sub)?.extra() ?? "-")
+func check(_ d: borrowing any Describable) -> Bool { d is Sub }
+print(check(Plain()), check(Sub(id: 4)))
