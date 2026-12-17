@@ -188,6 +188,7 @@ Control flow
 - `if`/`guard`/`while` condition lists → let-chains (edition 2024). `if let x = e` → `if let Some(x) = e`. `if let x` → `if let Some(x) = x`.
 - `guard let x = e else { … }` → `let Some(x) = e else { … };`. `guard cond else { … }` → `if !(cond) { … }`.
 - `switch` → `'__sw: { match … }`. An unlabeled `break` inside a case → `break '__sw`. `default` → `_`. `case a, b` → or-pattern. `where` → guard.
+  A `switch` whose cases are `as`/`is` patterns over a class value (`case let b as Box where …`, `case is A, is B`) is rewritten first (`Lcx::cast_switch_chain`) to the `if let b = x as? Box, … else if x is A || x is B … else` chain and lowered as an `if`, inside the same labeled block. The subject must be a name or member path, since it is cast once per case, and other patterns cannot be mixed in.
 - `repeat { } while c` → `loop { body; if !(c) { break } }`, with `continue` rewritten so it still reaches the condition.
 - `for x in seq where c` → `for x in seq { if !(c) { continue } … }`.
 
@@ -201,10 +202,12 @@ Types and protocols
 - `protocol` → trait (`associatedtype` → `type`). A protocol extension in the same file → default methods.
 - `extension T` → impl. `extension T: P` → `impl P for T`. Extensions on foreign types → a generated extension trait.
 - Built-in conformances:
-  - `Equatable` → `derive(PartialEq)`; `Hashable` → `derive(PartialEq, Eq, Hash)`
+  - `Equatable` → `derive(PartialEq)`; `Hashable` → `derive(PartialEq, Eq, Hash)`. A struct with `Double`/`Float` (or optional ones) stored properties gets written-out `Eq` and `Hash` impls instead. They hash each float with `tswift_rt::HashFloat` (its bits, with `-0.0` as `0.0`, so values that are `==` hash alike).
   - `Copyable`/`Clone` → `derive(Clone, Copy)` / `derive(Clone)`
   - `CustomStringConvertible` → `impl Display` using `description`. This also applies through a
-    crate protocol that refines it (`protocol Named: CustomStringConvertible`). On a value whose
+    crate protocol that refines it (`protocol Named: CustomStringConvertible`), and the type's
+    `SwiftDescription` impl forwards to that `description` in both cases. As a generic bound, it
+    is `Display + SwiftDescription`, so a `[T]` or `T?` of such a `T` prints too. On a value whose
     type is a generic parameter or `some P` bound to it, `x.description` is
     `ToString::to_string(&x)` (#306). A closure over the elements of a `[T]` (`xs.map { … }`)
     gets `T` as its parameter type, so `$0.description` works there too.
@@ -2689,6 +2692,9 @@ no fit otherwise leaves the call to the ordinary label lookup.
   covered, as are public ones, whose names a library's client computes from its interface. Not
   overloaded: inits with the labels of a protocol `init` requirement the type conforms to (the
   witness is found by its labels).
+- *All-unlabeled lists.* `f(_:)` beside `f(_:_:)` (and `init(_:)` beside `init(_:_:)`) have
+  different Swift names but the same Rust name, since `index::mangle` drops unlabeled
+  parameters. `overloads::same_rust_name` puts them in one set, so each gets its hashed name.
 - *Type arguments of constructed values (#327).* `type_of` binds a generic type's parameters
   from the arguments of the `init` a construction calls (`Node(1)` is `Node<Int>`, `Bag(1, 2)`
   with `init(_ xs: T...)` is `Bag<Int>`) and a generic enum's from a case's payload

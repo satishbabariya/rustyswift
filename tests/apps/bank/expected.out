@@ -1,0 +1,51 @@
+== log ==
+opened checking CHK-101 (Alice): $1200.00
+opened savings SAV-102 (Alice): $5000.00
+opened checking CHK-103 (Bob): $300.00
+opened credit CRD-104 (Bob): $0.00
+opened savings SAV-105 (Carol): $250.50
+ok: bob deposits 45
+ok: bob deposits $12.34
+transfer $150.00 CHK-101 -> CHK-103
+ok: alice pays bob
+failed: bob overdraws: insufficient funds: needed $600.00, available $507.34
+ok: alice uses overdraft
+ok: bob charges card
+failed: bob charges more: credit limit of $1000.00 exceeded
+ok: carol withdraws 1
+ok: carol withdraws 2
+failed: carol withdraws 3: only 2 withdrawals allowed per month
+failed: unknown account: no account CHK-999
+transfer $400.00 SAV-102 -> CRD-104
+ok: savings to card
+== month end ==
+checking CHK-101 (Alice): -$55.00
+savings SAV-102 (Alice): $4609.20
+checking CHK-103 (Bob): $502.34
+credit CRD-104 (Bob): -$406.00
+savings SAV-105 (Carol): $200.70
+== history of CHK-103 ==
+  deposit $45.00 -> $345.00
+  deposit $12.34 -> $357.34
+  transfer in $150.00 -> $507.34
+  fee $5.00 -> $502.34
+== by owner ==
+Alice: 2 accounts (checking, savings), net $4554.20
+Bob: 2 accounts (checking, credit), net $96.34
+Carol: 1 accounts (savings), net $200.70
+deposits $5312.24, debt $461.00
+== sets and dictionaries ==
+inserted bob again: false
+flagged: ["CHK-101", "CHK-103", "CRD-104", "SAV-105"]
+contains carol: true contains alice savings: false
+CHK-103: overdraft cleared
+CRD-104: high utilization
+same account equal: true different: false
+== downcasts ==
+CHK-101 is checking, available $145.00
+SAV-102 earns 240 bp
+CHK-103 is checking, available $502.34
+CRD-104 limit $1000.00, available $594.00
+SAV-105 earns 120 bp
+failed: deposit to closed: account SAV-105 is closed
+account TMP-1 (Dan): $0.00 is account open: true

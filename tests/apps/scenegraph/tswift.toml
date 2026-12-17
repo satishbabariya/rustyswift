@@ -1,0 +1,4 @@
+# A 2D scene graph: a class hierarchy of nodes, transforms, visitors and an ASCII rasterizer.
+[package]
+name = "scenegraph"
+type = "bin"

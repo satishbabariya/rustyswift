@@ -1,0 +1,55 @@
+== outline ==
+root/ at (0, 0)
+  box sky at (0, 0) area 96
+  box ground at (0, 8) area 48
+  house/ at (3, 4)
+    box walls at (3, 5) area 18
+    wedge roof at (3, 2) area 9
+    box door at (5, 6) area 4
+  circle sun at (18, 3) area 19.63
+== bounds ==
+scene: [0, 0 24x10]
+house: [3, 2 6x6]
+group house at (3, 4)
+door size 2x2, area 4
+missing: none
+== areas ==
+shapes: 6
+red: 18
+green: 48
+blue: 96
+yellow: 23.63
+black: 9
+== render ==
+BBBBBBBBBBBBBBBBBBBBBBBB
+BBBBBBBBBBBBBBBBYYYYBBBB
+BBB#####BBBBBBBBYYYYBBBB
+BBB###BBBBBBBBBBYYYYBBBB
+...#............YYYY....
+...RRRRRR...............
+...RRYYRR...............
+...RRYYRR...............
+GGGGGGGGGGGGGGGGGGGGGGGG
+GGGGGGGGGGGGGGGGGGGGGGGG
+R=14 G=48 B=76 Y=20 #=9
+== hit testing ==
+(18, 3) -> root/sun
+(5.5, 7.5) -> root/house/door
+(4.5, 5.2) -> root/house/walls
+(1, 1) -> root/sky
+(30, 30) -> nothing
+== edit ==
+scene: [0, 0 24x8]
+BBBBBBBBBBBBBBBBBBBBBBBB
+BBBBBBBBBBBBBBBBBBBBBBBB
+BBBBBBBBBBBBB#####BBBBBB
+BBBBBBBBBBBBB###BBBBBBBB
+.............#..........
+.............RRRRRR.....
+.............RRYYRR.....
+.............RRYYRR.....
+........................
+........................
+box with area 6
+circle with radius 1
+other: group c at (0, 0)

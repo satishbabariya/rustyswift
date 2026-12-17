@@ -1,0 +1,4 @@
+# A build-pipeline library: open Job and Reporter classes that clients subclass.
+[package]
+name = "PipeKit"
+type = "lib"

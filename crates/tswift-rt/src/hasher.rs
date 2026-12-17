@@ -33,3 +33,33 @@ impl Hasher {
         state.write_u64(h.state.finish());
     }
 }
+
+/// Hashing of a floating-point stored property in a synthesized `Hashable` conformance: Rust's
+/// floats are not `Hash`, Swift's are. `0.0` and `-0.0` are equal, so they hash alike.
+pub trait HashFloat {
+    fn ts_hash_float<H: std::hash::Hasher>(&self, state: &mut H);
+}
+
+impl HashFloat for f64 {
+    fn ts_hash_float<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(if *self == 0.0 { 0 } else { self.to_bits() });
+    }
+}
+
+impl HashFloat for f32 {
+    fn ts_hash_float<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u32(if *self == 0.0 { 0 } else { self.to_bits() });
+    }
+}
+
+impl<T: HashFloat> HashFloat for Option<T> {
+    fn ts_hash_float<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Some(v) => {
+                state.write_u8(1);
+                v.ts_hash_float(state);
+            }
+            None => state.write_u8(0),
+        }
+    }
+}

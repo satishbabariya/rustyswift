@@ -690,6 +690,36 @@ impl<'a> Lcx<'a> {
         if user_hash {
             derives.retain(|d| *d != "Hash");
         }
+        // a synthesized `Hashable` with `Double`/`Float` stored properties: Rust's floats are not
+        // `Eq + Hash`, so the impls are written out, hashing each float by its bits
+        let mut float_hash: Option<Vec<(String, bool)>> = None;
+        if derives.contains(&"Hash")
+            && let Nominal::Struct(_) = n
+        {
+            let is_float = |t: &Type| {
+                let t = match &t.kind {
+                    TypeKind::Optional(i) => &**i,
+                    _ => t,
+                };
+                matches!(type_head_name(t).as_deref(), Some("Double" | "Float" | "Float32" | "Float64"))
+            };
+            let fields: Vec<(String, bool)> = members
+                .iter()
+                .filter_map(|m| match &m.kind {
+                    ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => Some(crate::index::stored_names(&v.pattern, v.ty.as_ref())),
+                    _ => None,
+                })
+                .flatten()
+                .map(|(f, t)| {
+                    let fl = t.as_ref().is_some_and(|t| is_float(t) || is_float(&self.norm_ty(t)));
+                    (f, fl)
+                })
+                .collect();
+            if fields.iter().any(|(_, fl)| *fl) {
+                derives.retain(|d| *d != "Hash" && *d != "Eq");
+                float_hash = Some(fields);
+            }
+        }
 
         // generics for the type and its impls
         let g = self.generics(generics, vec![]);
@@ -802,7 +832,18 @@ impl<'a> Lcx<'a> {
                 };
                 let sp = m.span;
                 let self_field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
-                let body = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp };
+                // a stored closure (`Rc<dyn Fn>`) witnessing `var accepts: (Event) -> Bool { get }`:
+                // the getter returns a closure that calls it, `{ a in self.accepts(a) }`
+                let body = if let TypeKind::Function { params, .. } = &self.norm_ty(&ty).kind {
+                    let names: Vec<Ident> = (0..params.len()).map(|i| Ident { name: format!("__a{i}"), span: sp }).collect();
+                    let args = names.iter().map(|n| Arg { label: None, value: Expr { kind: ExprKind::Ident(n.clone(), vec![]), span: sp }, span: sp }).collect();
+                    let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Paren(Box::new(self_field)), span: sp }), args), span: sp };
+                    let cparams = names.into_iter().map(|n| ClosureParam { name: Some(n), mode: ParamMode::Owned, ty: None, span: sp }).collect();
+                    let c = Closure { captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
+                    Expr { kind: ExprKind::Closure(Box::new(c)), span: sp }
+                } else {
+                    Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp }
+                };
                 let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span: sp }], span: sp };
                 let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
                 Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
@@ -968,6 +1009,14 @@ impl<'a> Lcx<'a> {
             let src = "impl ::std::hash::Hash for __TsSelf { fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) { \
                        ::tswift_rt::Hasher::ts_hash_with(state, |h| Self::hash__into(self, h)) } }";
             out.extend(self.glue_impl(src, &g, &self_ty, |_, _| {}, sp));
+        }
+        if let Some(fields) = float_hash {
+            let body: String = fields
+                .iter()
+                .map(|(f, fl)| if *fl { format!("::tswift_rt::HashFloat::ts_hash_float(&self.{f}, state);") } else { format!("::std::hash::Hash::hash(&self.{f}, state);") })
+                .collect();
+            let src = format!("impl ::std::cmp::Eq for __TsSelf {{}} impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
+            out.extend(self.glue_impl(&src, &g, &self_ty, |_, _| {}, sp));
         }
         if display_from_description {
             out.push(self.display_impl(&g, &self_ty, true, sp));

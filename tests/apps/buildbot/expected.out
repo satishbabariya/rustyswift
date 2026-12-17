@@ -1,0 +1,58 @@
+== plan ==
+1. compile compile-core
+2. compile compile-net after compile-core
+3. strict compile compile-app after compile-core, compile-net
+4. tests test after compile-core, compile-net, compile-app
+5. archive archive after test
+
+== release ==
+  compile-core: ok
+  compile-net: ok
+  compile-app: ok
+  test: ok
+  archive: ok
+all 5 jobs passed (cost 10)
+files: build/app.o build/core.o build/net.o dist/app.tgz out/archive out/test src/app.swift src/core.swift src/net.swift
+archive: build/app.o+build/core.o+build/net.o
+
+release:
+ .
+ .
+ .
+ t
+ a
+ => pass
+
+== job kinds ==
+compile: core net app
+ship: test archive
+strict: ["app"], cost if all run: 10
+
+== broken ==
+### release
+- [x] compile-core
+- [x] compile-net
+- [ ] **compile-app**: app still has a TODO
+- [ ] ~~test~~ (compile-app failed)
+- [ ] ~~archive~~ (test failed)
+_failed: compile-app_
+log:
+  wrote build/core.o
+  compile-core: ok
+  wrote build/net.o
+  compile-net: ok
+  compile-app: FAILED: app still has a TODO
+
+== sets of jobs ==
+in both: ["compile-core", "test"]
+nightly only: ["command docs"]
+all: 6
+runs: archive=1 compile-app=1 compile-core=2 compile-net=1 docs=1 test=2
+
+== errors ==
+two jobs are named compile-core
+loose: compile-ui needs compile-widgets, which is not a job
+loop: dependency cycle among compile-a, compile-b, compile-c
+### nothing to archive
+- [ ] **archive**: nothing to archive
+_failed: archive_

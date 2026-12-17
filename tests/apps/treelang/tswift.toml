@@ -1,0 +1,4 @@
+# A small expression language whose syntax tree is a class hierarchy, evaluated with casts.
+[package]
+name = "treelang"
+type = "bin"

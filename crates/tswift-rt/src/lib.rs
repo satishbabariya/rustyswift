@@ -150,7 +150,7 @@ pub use collection::{
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
-pub use hasher::Hasher;
+pub use hasher::{HashFloat, Hasher};
 pub use foundation::{CharacterSet, FormatArg, ToFormatArg, ts_format, ts_format_arg};
 pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};

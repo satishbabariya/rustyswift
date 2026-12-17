@@ -438,7 +438,13 @@ impl<'a> Parser<'a> {
             if self.eat_kw(Keyword::Case) {
                 let mut items = Vec::new();
                 loop {
-                    let pattern = self.parse_pattern();
+                    let mut pattern = self.parse_pattern();
+                    // `case let shape as Circle:`
+                    if self.eat_kw(Keyword::As) {
+                        let ty = self.parse_type();
+                        let span = pattern.span.to(ty.span);
+                        pattern = Pattern { kind: PatternKind::Cast(Box::new(pattern), ty), span };
+                    }
                     let where_clause = if self.eat_kw(Keyword::Where) { Some(self.parse_expr()) } else { None };
                     items.push(CaseItem { pattern, where_clause });
                     if !self.eat(TokenKind::Comma) {

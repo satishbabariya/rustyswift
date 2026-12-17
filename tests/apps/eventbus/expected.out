@@ -1,0 +1,39 @@
+listeners: fraud-guard, big-spender, auditor, order-log, revenue, first-shipment
+  publish #1 order.created(120) [large]
+    big event created for 120
+handled: 3
+  publish #2 payment.card(120) [large]
+    big event card for 120
+handled: 4
+  publish #3 payment.wire(900) [large,review]
+    fraud-guard blocks #3 payment.wire(900) [large,review]
+handled: 1
+  publish #4 shipping.label(0) [small]
+    first shipment: #4 shipping.label(0) [small]
+handled: 1
+  publish #5 shipping.dispatched(0) [small]
+handled: 0
+  publish #6 audit.nightly(3) [small]
+handled: 0
+unsubscribe big-spender: true again: false
+listeners: fraud-guard, auditor, order-log, revenue
+order log: ["order created 120", "order cancelled 120"]
+revenue: 495
+auditor saw 6:
+   #1 order.created(120) [large]
+   #2 payment.card(120) [large]
+   #7 payment.card(40) [small]
+   #8 payment.card(260) [large]
+   #9 payment.card(75) [small]
+   #10 order.cancelled(120) [large]
+deliveries: auditor=6 big-spender=2 first-shipment=1 fraud-guard=5 order-log=2 revenue=4
+replayed: 4 ids: [2, 3, 8, 9]
+order: 2 events, total 240
+payment: 5 events, total 1395
+shipping: 2 events, total 0
+audit: 1 events, total 3
+auditor (priority 0) accepts probe: true
+fraud-guard (priority 100) accepts probe: true
+late (priority 0) accepts probe: false
+stats: inner:2 order-100:1 order-150:1 order-20:1 order-300:2 order-600:1 payment-140:1
+gate: dropped:2 passed:2

@@ -42,6 +42,12 @@ fn labels(f: &FuncDecl) -> Vec<Option<String>> {
     f.params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect()
 }
 
+/// `f(_:)` and `f(_:_:)`: two label lists with no labels get the same Rust name (the base
+/// name), so they are renamed as an overload set too.
+fn same_rust_name(a: &[Option<String>], b: &[Option<String>]) -> bool {
+    a.iter().all(Option::is_none) && b.iter().all(Option::is_none)
+}
+
 /// The way `f(_:)` is written in diagnostics.
 pub fn signature(base: &str, labels: &[Option<String>]) -> String {
     let ls: String = labels.iter().map(|l| format!("{}:", l.as_deref().unwrap_or("_"))).collect();
@@ -359,7 +365,7 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             let all: Vec<(&InitKey, Candidate)> = groups.iter().flat_map(|(k, v)| v.iter().map(move |at| (k, at))).map(|(k, at)| (k, candidate_of(String::new(), &decls[at].params, &decls[at].generics))).collect();
             for (x, (ka, a)) in all.iter().enumerate() {
                 for (kb, b) in &all[x + 1..] {
-                    if ka.0 == kb.0 && ka.1 != kb.1 && overlap(a, b) {
+                    if ka.0 == kb.0 && ka.1 != kb.1 && (overlap(a, b) || same_rust_name(&ka.1, &kb.1)) {
                         linked.insert((*ka).clone());
                         linked.insert((*kb).clone());
                     }
@@ -430,7 +436,7 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
                 // a `static func` and an instance method of one name share the type's Rust
                 // namespace: they need names of their own too
                 let same_scope = ka.0 == kb.0 && ka.2 == kb.2;
-                let by_labels = ka.1 == kb.1 && ka.3 != kb.3 && overlap(a, b);
+                let by_labels = ka.1 == kb.1 && ka.3 != kb.3 && (overlap(a, b) || same_rust_name(&ka.3, &kb.3));
                 let by_static = ka.1 != kb.1 && ka.3 == kb.3;
                 if same_scope && (by_labels || by_static) {
                     linked.insert((*ka).clone());

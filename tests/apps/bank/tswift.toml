@@ -1,0 +1,4 @@
+# A bank: an Account class hierarchy, Hashable accounts in Sets and Dictionaries, overloads.
+[package]
+name = "bank"
+type = "bin"

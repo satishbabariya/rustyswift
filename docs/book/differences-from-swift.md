@@ -101,7 +101,8 @@ Swift programs assume in practice.
 
 `is`, `as?` and `as!` are not supported, except in `catch` clauses (the error is a
 `Box<dyn Error>` that can be downcast) and from a class reference to a class (a class object
-knows its class; see [Classes](reference/classes.md#casts)). There is no `Any` and no `Mirror`;
+knows its class, so `as`/`is` patterns work in a `switch` over one too; see
+[Classes](reference/classes.md#casts)). There is no `Any` and no `Mirror`;
 `type(of: x)` is the static type of `x` (printing it prints the type's name).
 
 **Why:** Rust values carry no type metadata. Generics are compiled per type, and `any P` is a trait

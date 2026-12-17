@@ -429,6 +429,49 @@ false woof
 true meow
 ```
 
+A `switch` over a class value can use `as` and `is` patterns, with `where` clauses, as in Swift.
+It runs as the chain of `if let x = node as? Box` / `node is Group` tests the cases spell, in
+order, and `default` (or `_`) runs when none matches:
+
+```swift
+class Node {}
+final class Box: Node {
+    let side: Int
+    init(side: Int) { self.side = side }
+}
+final class Circle: Node {}
+final class Group: Node {}
+
+func describe(_ node: Node) -> String {
+    switch node {
+    case let box as Box where box.side > 9:
+        return "big box"
+    case let box as Box:
+        return "box \(box.side)"
+    case is Circle, is Group:
+        return "round or grouped"
+    default:
+        return "node"
+    }
+}
+
+let nodes: [Node] = [Box(side: 12), Box(side: 2), Group(), Node()]
+for n in borrow nodes {
+    print(describe(copy n))
+}
+```
+
+```output
+big box
+box 2
+round or grouped
+node
+```
+
+The value switched over must be a name or a property (`switch node`, `switch self.root`; bind an
+expression with `let` first), and `as`/`is` cases cannot be mixed with other patterns in one
+`switch`.
+
 Values that are not class references have no run-time type information, so `is`, `as?` and `as!`
 on them are errors.
 

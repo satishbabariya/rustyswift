@@ -237,8 +237,11 @@ impl<'a> Lcx<'a> {
         sp: rustc_span::Span,
     ) -> Option<Box<r::Item>> {
         let names: Vec<&str> = conformances.iter().filter_map(|t| head(t)).collect();
-        let csc = names.contains(&"CustomStringConvertible");
-        let cdsc = names.contains(&"CustomDebugStringConvertible");
+        // directly, or through a protocol refining it (`struct A: Named`, `protocol Named:
+        // CustomStringConvertible`)
+        let inherited = |p: &str| names.iter().any(|n| self.ix.protocols.contains_key(*n) && self.ix.owners_for(n).iter().any(|o| o == p));
+        let csc = names.contains(&"CustomStringConvertible") || inherited("CustomStringConvertible");
+        let cdsc = names.contains(&"CustomDebugStringConvertible") || inherited("CustomDebugStringConvertible");
         if !csc && !cdsc && !self.printable.contains(&name.name) {
             return None;
         }
