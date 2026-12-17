@@ -75,6 +75,46 @@ pear 3
 0 1
 ```
 
+`import` brings a std module's items into the file's scope, so they need no path:
+`import std.collections` imports every public item of `std::collections`, and
+`import std.collections.BTreeMap` imports one item. Importing a trait (`import std.io.Read`) makes
+its methods callable. A path of two segments (`std.fs`) is always a module; a longer path is a
+module when it is one of std's nested modules (`std.sync.mpsc`, `std.collections.hash_map`, …)
+and one item otherwise.
+
+```swift
+import std.collections
+import std.cmp
+
+var stock = BTreeMap<String, Int>()
+stock.insert("pear", 3)
+stock.insert("apple", 5)
+var q = VecDeque<Int>.new()
+q.push_back(1)
+print(stock.len(), q.len(), max(2, 7), std.cmp.max(2, 7))
+```
+
+```output
+2 1 7 7
+```
+
+Swift's core names win over imported ones: after `import std.cmp`, `max` is still Swift's
+`max`, and `Result`, `Error` and `String` always mean the Swift types. The std item with that name
+stays reachable by its path (`std.cmp.max`, `std.io.Result<T>`, `std.io.Error`). Importing such an
+item by name is an error:
+
+```swift,fail
+import std.mem.swap
+```
+
+```error
+`swap` is a Swift core name; call `std.mem.swap` by its path instead
+```
+
+The core names are the built-in types, the standard protocols, and the free functions `abs`,
+`assert`, `ceil`, `fatalError`, `floor`, `max`, `min`, `pow`, `precondition`, `readLine`, `sqrt`,
+`swap` and `zip`. The program's own declarations win over both.
+
 A path also works in an expression: a dotted name whose first part is `std`, `core`, `alloc` or an
 imported crate, and is not a local, type or function of the program, is a Rust path. Rust
 functions have no argument labels, so a call by path takes none.
@@ -170,8 +210,9 @@ yourself with the same toolchain can be passed directly with `--extern name=path
 `import` brings a crate's names into scope, as it does for a Swift module: `import serde` makes
 every public name of `serde` visible (including its `Serialize` and `Deserialize` derives), and
 `import serde_json.to_string` imports a single item. Without an import, a crate's items are
-reached by path: `serde_json.to_string(borrow p)`. An `import` of something that is not a crate
-passed to the compiler (`import Foundation`) is still accepted and ignored.
+reached by path: `serde_json.to_string(borrow p)`. An `import` of something that is neither a
+crate passed to the compiler nor `std` or `core` (`import Foundation`) is still accepted and
+ignored.
 
 This program round-trips a struct through JSON. Because it needs crates, the doc tests skip it;
 `tests/interop/run.sh` compiles and runs the same code:
