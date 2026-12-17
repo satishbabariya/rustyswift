@@ -621,8 +621,10 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
   operand is copied, as for a struct's operator. `sorted(by: <)` over class values is
   `{ $0 < $1 }`. A compound operator on a class value stored in a class's property
   (`w.m += x`) gets the property, applies the operator to the copy and sets it back, as a
-  property with a setter does (#366). Not supported: the operators of another module's class
-  (the client would need the library's trait).
+  property with a setter does (#366). A library's operators on its classes are its traits'
+  (the root's `pub trait __TsOp_add`): a client's use calls `::Lib::__TsOp_add::add(a, b)` when
+  the library's interface declares the operator (`extern_op_crate`), and a client's own
+  operator on a library class is the client's trait.
 - **Across modules:** a library's public `==` (`<`) is public. A global one is named
   `ts_op_eq_C` (`ts_op_lt_C`), so a client finds it from the library's interface. A client's subclass of a
   library class gets `PartialEq` (and `Hash`) from the library's `==` and `hash(into:)`
@@ -811,9 +813,7 @@ found while implementing:
 Not implemented yet:
 
 - `Sendable` classes as `Arc` (section 17);
-- another module's class operators (section 16); property
-  observers declared in a class
-  (subscripts: #235);
+- property observers declared in a class (subscripts: #235);
 - `@derive` on a class;
 - `weak`/`unowned` locals;
 - capture initializers (`[x = expr]`);

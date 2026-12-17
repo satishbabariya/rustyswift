@@ -29,6 +29,7 @@ operator is Rust's `Add` on the struct. A class value is an `Rc<C>`, and the orp
 **Not supported** (errors saying so; `w.m += x` into a class's property came later, in
 `346-class-operator-assign.md`):
 - An operator of another module's class. The client would have to call the library's trait,
-  and the library's interface does not carry it yet.
+  and the library's interface does not carry it yet. (Lifted later:
+  `346-extern-class-operators.md`.)
 
 Test: `tests/run/class_operators`.
