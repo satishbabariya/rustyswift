@@ -507,6 +507,86 @@ too big: 5
 
 Standard-library methods such as `map` do not rethrow: a closure passed to them cannot throw.
 
+## Errors from Rust std
+
+Rust std functions return a `Result`, so `try` works on them directly. In an untyped `throws`
+function, and at top level, any std error is thrown as `any Error`; `catch let e as std.io.Error`
+gets it back:
+
+```swift
+func load(_ path: String) throws -> String {
+    try std.fs.read_to_string(path)
+}
+do {
+    _ = try load("/no/such/file")
+} catch let e as std.io.Error {
+    print("io:", e.kind())
+} catch {
+    print(error)
+}
+```
+
+```output
+io: entity not found
+```
+
+A function with typed throws, `throws(AppError)`, can only throw an `AppError`. To use `try` on a
+std call there, give `AppError` an initializer that takes the std error, unlabeled: `try` then
+converts the error with it. Each such `init(_:)` of a type that conforms to `Error` works this way
+(it is Rust's `From`):
+
+```swift
+enum AppError: Error {
+    case io(std.io.ErrorKind)
+    case badNumber(String)
+    init(_ e: std.io.Error) { self = .io(e.kind()) }
+    init(_ e: std.num.ParseIntError) { self = .badNumber(e.to_string()) }
+}
+
+func load(_ path: String) throws(AppError) -> String {
+    try std.fs.read_to_string(path)
+}
+func number(_ s: String) throws(AppError) -> Int {
+    let n: Int = try s.parse()
+    return n
+}
+
+do {
+    _ = try load("/no/such/file")
+} catch .io(let kind) {
+    print("io:", kind)
+} catch {
+    print(error)
+}
+do {
+    _ = try number("4x")
+} catch {
+    print(error)
+}
+```
+
+```output
+io: entity not found
+badNumber("invalid digit found in string")
+```
+
+Store what you need from the std error (`e.kind()`, `e.to_string()`) rather than the error itself:
+many std errors, `std.io.Error` among them, cannot be copied, and every RustySwift enum can be.
+
+Without such an initializer, the call is an error:
+
+```swift,fail
+enum AppError: Error { case failed }
+
+func load(_ path: String) throws(AppError) -> String {
+    try std.fs.read_to_string(path)
+}
+```
+
+```error
+`?` couldn't convert the error to `AppError`
+```
+
 ## Not supported
 
 - A trap (`fatalError`, an overflow, `x!` on `nil`, an index out of range) is not an error: it

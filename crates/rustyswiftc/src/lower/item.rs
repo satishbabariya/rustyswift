@@ -247,6 +247,46 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    /// `init(_ e: std.io.Error)` on an error type: `impl From<std::io::Error> for AppError`, so
+    /// that `try` (Rust's `?`) in a `throws(AppError)` function converts the error with that
+    /// initializer (#427). Only an unlabeled, single-parameter, non-failable, non-throwing,
+    /// non-generic initializer of a non-generic type, whose parameter is not the type itself;
+    /// one impl per parameter type.
+    fn error_from_inits(&mut self, name: &str, generics: &Generics, members: &[&Item], g: &r::Generics, self_ty: &r::Ty, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let mut out = vec![];
+        if !generics.params.is_empty() {
+            return out;
+        }
+        let mut seen = HashSet::new();
+        for m in members {
+            let ItemKind::Init(i) = &m.kind else { continue };
+            if i.failable || i.effects.throws.is_some() || i.effects.is_async || !i.generics.params.is_empty() || i.params.len() != 1 {
+                continue;
+            }
+            let p = &i.params[0];
+            if p.label.is_some() || p.variadic || !matches!(p.mode, ParamMode::Owned | ParamMode::Consuming) {
+                continue;
+            }
+            if type_head_name(&p.ty).is_some_and(|h| h == name || h == "Self") {
+                continue;
+            }
+            let ty = self.ty(&p.ty, TyPos::Other);
+            if !seen.insert(rustc_ast_pretty::pprust::ty_to_string(&ty)) {
+                continue;
+            }
+            let alias = format!("__ts_from_{name}_{}", seen.len());
+            let asp = self.sp(m.span);
+            out.push(self.rb.type_alias(self.rb.ident(&alias, asp), r::Generics::default(), ty, false, asp));
+            let src = format!(
+                "impl ::std::convert::From<{alias}> for __TsSelf {{ fn from(e: {alias}) -> Self {{ Self::{}(e) }} }}",
+                crate::index::init_mangled(i)
+            );
+            out.extend(self.glue_impl(&src, g, self_ty, |_, _| {}, asp));
+        }
+        let _ = sp;
+        out
+    }
+
     /// Is `name` a crate given to the compiler with `--extern` (not the runtime)?
     pub fn is_extern_crate(&self, name: &str) -> bool {
         name != "rustyswift_rt" && self.sess.opts.externs.get(name).is_some()
@@ -1173,6 +1213,7 @@ impl<'a> Lcx<'a> {
             let eg = self.error_generics(&g, &[&["std", "fmt", "Debug"], &["std", "fmt", "Display"]], sp);
             let path = self.rb.global_path(&["std", "error", "Error"], sp);
             out.push(self.rb.impl_(eg, Some(path), self_ty.clone(), ThinVec::new(), sp));
+            out.extend(self.error_from_inits(&name.name, generics, &all_members, &g, &self_ty, sp));
         }
         for (x_item, xd) in conditional {
             let xsp = self.sp(x_item.span);
