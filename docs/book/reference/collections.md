@@ -126,8 +126,11 @@ print(a)
 
 ### Iterating
 
-`for x in xs` consumes the array; `for x in borrow xs` or `xs.iter()` borrows it. `enumerated()`,
-`indices`, `zip` and `reversed()` work as in Swift.
+`for x in xs` consumes the array; `for x in borrow xs` or `xs.iter()` borrows it. An array (or a
+set, or a dictionary) of class references is the exception. Iterating a variable copies it, an
+`Rc` bump per element, so the objects are not released in the middle of the loop, and the
+variable stays usable after it. `enumerated()`, `indices`, `zip` and `reversed()` work as in
+Swift.
 
 ```swift
 let xs = ["a", "b", "c"]

@@ -709,6 +709,11 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    choose. Swift does not guarantee the earlier point, so only `deinit` side-effect order can differ.
    Also, **top-level variables are locals of `main`** and are destroyed at exit with their `deinit`s.
    Swift never destroys globals. The pending tests put their objects in functions to stay faithful.
+   A `for` loop over class references (an array, a set, an optional or a dictionary of them)
+   does not release its objects one by one as it consumes the sequence, which would run their
+   `deinit`s in the middle of the loop (#394). A variable is iterated by a copy, so its objects
+   live as long as it does. Any other sequence is held by the loop until it ends
+   (`ts_keep_alive`), as Swift's iterator holds the collection's buffer.
 4. **No inheritance** (section 14). `final` is implied, and `override`/`super`/`required`/`open` are errors.
 5. **Exclusivity is always checked dynamically.** Swift diagnoses some conflicts at compile time
    (local variables, struct properties). For class properties both check at run time. tswift's

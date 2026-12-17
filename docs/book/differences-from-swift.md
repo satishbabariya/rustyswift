@@ -46,6 +46,8 @@ the signature. A borrowing default would need implicit copies whenever the calle
 ### `for x in xs` consumes `xs`
 
 **Why:** it is Rust's `IntoIterator`. Loop over `borrow xs` (or `xs.iter()`) to keep the collection.
+A variable of class references is the exception: the loop iterates a copy (an `Rc` bump per
+element), so no object is released, and no `deinit` runs, in the middle of the loop.
 
 ### `borrowing`, `consuming`, `consume` and `copy` apply to every type
 

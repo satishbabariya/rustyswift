@@ -155,7 +155,30 @@ impl<'a> Lcx<'a> {
                 } else {
                     iter
                 };
+                // a sequence of class references is not consumed element by element, which
+                // would run a `deinit` in the middle of the loop (#394): a variable is iterated
+                // by a copy, so its objects live as long as it does (to the end of its scope, or
+                // of the program for a top-level one), and any other sequence is kept by the loop
+                // until it ends (`ts_keep_alive`), as Swift's iterator keeps the buffer
+                let classes = !generic_collection && !matches!(seq.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)) && (elem.as_ref().is_some_and(|t| self.is_class_ref(t))
+                        || self.type_of(seq).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Dictionary(k, v) if self.is_class_ref(k) || self.is_class_ref(v))));
+                // (a variable: a local, not a property read through implicit `self`, which is
+                // already a copy)
+                let named = classes && matches!(seq.kind, ExprKind::Ident(..)) && matches!(&iter.kind, r::ExprKind::Path(None, p) if p.segments.len() == 1);
+                let iter = if named {
+                    let isp = iter.span;
+                    let r = self.rb.addr_of(false, iter, isp);
+                    self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], isp)
+                } else {
+                    iter
+                };
                 let iter = if generic_collection { iter } else { self.for_in_iter(iter) };
+                let iter = if classes && !named {
+                    let isp = iter.span;
+                    self.rb.call_global(&["tswift_rt", "ts_keep_alive"], thin_vec![iter], isp)
+                } else {
+                    iter
+                };
                 let scope = self.scope_save();
                 let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
                 let pat = if *is_case {
