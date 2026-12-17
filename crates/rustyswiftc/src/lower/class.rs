@@ -36,6 +36,16 @@ pub struct ClassRoot {
     pub prop: ClassProp,
 }
 
+/// Rust methods that return a shared borrow into their receiver. On a class's `var` property of a
+/// Rust type they run on a copy of the property, since the borrow cannot outlive the access
+/// (#444). Methods that borrow mutably (`entry`, `iter_mut`, `drain`) are not here: on a copy
+/// they would change the copy.
+const RUST_BORROWING_METHODS: &[&str] = &[
+    "get", "get_key_value", "first", "last", "front", "back", "peek", "iter", "keys", "values", "range", "as_ref", "as_str",
+    "as_slice", "as_path", "as_deref", "as_bytes", "to_str", "borrow", "lock", "read", "chars", "bytes", "lines", "split",
+    "first_key_value", "last_key_value", "file_name", "extension", "parent",
+];
+
 impl<'a> Lcx<'a> {
     /// `impl Debug for C`: a struct or enum holding a class reference derives `Debug`, and
     /// `Rc<C>: Debug` needs `C: Debug`. It writes what `print` shows (`main.C` or `description`).
@@ -514,6 +524,11 @@ impl<'a> Lcx<'a> {
         Some(self.class_access(&pbase, &class, &prop, &pname, "read", sp, |this| this.expr(&projected)))
     }
 
+    /// [`Lcx::as_member`] for other modules.
+    pub fn as_member_pub(&self, e: &Expr) -> Option<(Expr, Ident)> {
+        self.as_member(e)
+    }
+
     /// `recv.p.<method>("C.p", |__p| inner)`, where `inner` sees the property as `(*__p)`.
     fn class_access(
         &mut self,
@@ -680,6 +695,13 @@ impl<'a> Lcx<'a> {
             Some(super::tyenv::Recv::Crate(n)) => self.method_on(&n, &name.name, args).is_some_and(|f| f.mutating),
             _ => super::expr::MUTATING_BUILTINS.contains(&name.name.as_str()),
         };
+        // any method of a Rust type on a `var` property (`queue.push_back(x)`, `rx.try_recv()`):
+        // the lowering cannot tell whether it takes `&mut self`, and the property's value may not
+        // be copyable, so it runs on the property in place, in one modify access (#444)
+        // A method that returns a borrow into the value (`front()`, `get(k)`, `iter()`) cannot
+        // run inside the access, so it still runs on a copy.
+        let mutating = mutating
+            || (!RUST_BORROWING_METHODS.contains(&name.name.as_str()) && self.rust_class_prop(base, &name.name).is_some_and(|(.., p)| p.kind == PropKind::Var));
         if !mutating {
             return None;
         }

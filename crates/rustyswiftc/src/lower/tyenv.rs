@@ -1139,6 +1139,23 @@ impl<'a> Lcx<'a> {
     }
 
     fn call_type(&self, callee: &Expr, args: &[Arg]) -> Option<Type> {
+        // `std.collections.BTreeMap<String, Int>()`, `std.collections.VecDeque<Int>.new()`: the
+        // Rust type, by its path (#442, #444)
+        let spec = match &callee.kind {
+            ExprKind::Specialize(..) if args.is_empty() => Some(callee),
+            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::Specialize(..)) && matches!(n.name.as_str(), "new" | "with_capacity" | "default") => Some(&**b),
+            _ => None,
+        };
+        if let Some(spec) = spec
+            && let ExprKind::Specialize(p, gargs) = &spec.kind
+            && let Some(path) = self.crate_path(p)
+            && path.len() >= 2
+            && path.last().is_some_and(|n| n.name.chars().next().is_some_and(|c| c.is_uppercase()))
+        {
+            let last = path.len() - 1;
+            let segs = path.into_iter().enumerate().map(|(i, name)| PathSegment { name, generic_args: if i == last { gargs.clone() } else { vec![] } }).collect();
+            return Some(Type { kind: TypeKind::Path(segs), span: callee.span });
+        }
         match &callee.kind {
             // `[Int]()`, `[String: Int]()`, `[Int](seq)`
             ExprKind::Array(_) | ExprKind::Dictionary(_) => {
