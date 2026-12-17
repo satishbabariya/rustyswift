@@ -34,6 +34,10 @@ pub const METHOD_RENAMES: &[(&str, &str)] = &[
     ("intersection", "ts_intersection"),
 ];
 
+/// std types whose associated functions take text as `&str` or `AsRef<Path>`/`AsRef<OsStr>`:
+/// a string literal passed to one is a `&str` (`Path.new("data")`, #427).
+const STD_STR_OWNERS: &[&str] = &["Path", "PathBuf", "OsStr", "OsString", "Command", "File", "CString"];
+
 /// Swift default arguments in the runtime become overloads by arity: (method, argc) → name.
 pub const ARITY_RENAMES: &[(&str, usize, &str)] = &[
     ("dropFirst", 1, "ts_dropFirst_1"),
@@ -1299,6 +1303,13 @@ impl<'a> Lcx<'a> {
                     || self.globals.contains_key(n)
                     || self.global_cells.contains_key(n)
                     || self.implicit_member(n).is_some();
+                // `fs.read_to_string(p)` after `import std.fs`: the module by its full path (#427)
+                if !is_crate
+                    && !shadowed
+                    && let Some(full) = self.ix.imported_modules.get(n)
+                {
+                    return Some(full.iter().map(|s| Ident { name: s.clone(), span: id.span }).collect());
+                }
                 (is_crate && !shadowed).then(|| vec![id.clone()])
             }
             ExprKind::Member(b, n) => {
@@ -1708,6 +1719,20 @@ impl<'a> Lcx<'a> {
             let mname = renamed.as_deref().unwrap_or(rename_method(&name.name));
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
         }
+    }
+
+    /// Is `t` a known type that is neither the program's nor a Swift core one: a std or crate type
+    /// (`BTreeMap<String, Int>`, `std.collections.VecDeque<Int>`, `mpsc.Receiver<Job>`).
+    pub fn is_foreign_type(&self, t: &Type) -> bool {
+        let t = self.norm_ty(t);
+        let TypeKind::Path(segs) = &t.kind else { return false };
+        let n = &segs[0].name.name;
+        if segs.len() > 1 {
+            return matches!(n.as_str(), "std" | "core" | "alloc") || self.ix.imported_modules.contains_key(n) || self.is_extern_crate(n);
+        }
+        // (Swift types the runtime provides without a `builtin_type` entry)
+        const SWIFT_TYPES: &[&str] = &["Self", "Error", "Never", "Void", "Any", "AnyObject", "Task", "TaskGroup", "ThrowingTaskGroup", "AsyncStream", "AsyncThrowingStream", "CheckedContinuation", "UnsafeContinuation", "Unicode", "StaticString"];
+        !self.is_generic_name(n) && !self.ix.types.contains(n) && !self.ix.protocols.contains_key(n) && builtin_type(n).is_none() && !SWIFT_TYPES.contains(&n.as_str())
     }
 
     /// Is `t` a generic parameter (or `some P`) constrained to `proto`, directly or through a
@@ -2872,6 +2897,9 @@ impl<'a> Lcx<'a> {
                 // instance method: resolved against the receiver's type when it is known
                 let recv_ty = self.type_of(base);
                 let recv = recv_ty.as_ref().map_or(if self.builtin_looking(base) { Recv::Builtin(String::new()) } else { Recv::Unknown }, |t| self.recv_of(t));
+                // a value of a std type that is not a core one (`BTreeMap`, `VecDeque`): its
+                // methods are Rust's, not the runtime's Swift ones of the same name (#427)
+                let foreign_recv = recv == Recv::Unknown && recv_ty.as_ref().is_some_and(|t| self.is_foreign_type(t));
                 let ce = expected.filter(|t| self.numeric_of(t).is_some()).cloned();
                 let saved = std::mem::replace(&mut self.call_expected, ce);
                 self.ref_closure_call = false;
@@ -2953,6 +2981,7 @@ impl<'a> Lcx<'a> {
                     Some(f) => super::shadowing_ext_name(self.ix, &f.owner, &f.base, &f.mangled)
                         .or_else(|| super::std_collision_name(self.ix, &f.owner, &f.mangled))
                         .unwrap_or_else(|| rename_method(&f.mangled).to_string()),
+                    None if foreign_recv && !self.ix.methods.contains_key(&mname) => mname.clone(),
                     None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
                         // `insert(x)` is the runtime's only on a known `Set` (a foreign Rust type
                         // such as `BTreeSet` keeps its own `insert`)
@@ -2961,6 +2990,9 @@ impl<'a> Lcx<'a> {
                         Some((_, _, r)) if recv != Recv::Unknown || !self.ix.methods.contains_key(&mname) => r.to_string(),
                         // `(1...10).sum()` of the program's `extension Sequence` (#347)
                         _ if !matches!(recv, Recv::Crate(_)) && let Some(n) = self.foreign_ext_member(&mname) => n,
+                        // `env.args().count()`: Swift's `count` is a property, so a call with no
+                        // arguments on a value of a Rust type is Rust's `Iterator::count` (#427)
+                        None if mname == "count" && args.is_empty() && recv == Recv::Unknown && !self.ix.methods.contains_key(&mname) => mname.clone(),
                         _ => rename_method(&mname).to_string(),
                     },
                 };
@@ -3630,7 +3662,12 @@ impl<'a> Lcx<'a> {
         {
             *call_labels.last_mut().expect("closure") = Some(l.to_string());
         }
-        let name = mangle(base, &call_labels);
+        let name = match callee {
+            // `drop(tx)` with no `func drop(_:)` of the program is Rust's `drop`, which ends a
+            // value early (a channel's sender, a lock's guard, #427)
+            Callee::Free if base == "drop" && call_labels.iter().all(|l| l.is_none()) => base.to_string(),
+            _ => mangle(base, &call_labels),
+        };
         let lowered = self.foreign_args(base, args, &callee);
         (name, lowered, None)
     }
@@ -3777,6 +3814,12 @@ impl<'a> Lcx<'a> {
                 Callee::Method(Recv::Builtin(t), _) if t.is_empty() => !self.ix.methods_by_base.contains_key(base),
                 _ => false,
             });
+        // `result.expect("message")`: Rust's `Option`/`Result::expect` takes a `&str`; so do the
+        // constructors of std's path, OS-string, process and file types (`Path.new("data")`,
+        // `File.open("notes.txt")`) (#427)
+        let imported = imported
+            || (base == "expect" && matches!(args, [a] if a.label.is_none()) && matches!(callee, Callee::Method(..)) && !self.ix.methods_by_base.contains_key(base))
+            || matches!(callee, Callee::Static(o) if STD_STR_OWNERS.contains(&o.as_str()) && !self.ix.types.contains(o) && args.iter().all(|a| a.label.is_none()));
         let mut ref_call = false;
         for (i, a) in args.iter().enumerate() {
             if imported && let Some(text) = self.str_literal_text(&a.value) {

@@ -354,6 +354,19 @@ impl<'a> Lcx<'a> {
             let ssp = self.sp(seg.name.span);
             let args: ThinVec<_> = seg.generic_args.iter().map(|t| self.ty(t, TyPos::Other)).collect();
             let builtin = if i == 0 { builtin_type(&seg.name.name) } else { None };
+            // `fs.File` after `import std.fs`: the module by its full path (#427)
+            if i == 0
+                && builtin.is_none()
+                && segs.len() > 1
+                && seg.generic_args.is_empty()
+                && !self.ix.types.contains(&seg.name.name)
+                && !self.is_generic_name(&seg.name.name)
+                && let Some(full) = self.ix.imported_modules.get(&seg.name.name)
+            {
+                out.push(r::PathSegment::path_root(ssp));
+                out.extend(full.iter().map(|s| self.rb.segment(s, ssp, None)));
+                continue;
+            }
             match builtin {
                 Some(b) => {
                     for (j, s) in b.iter().enumerate() {

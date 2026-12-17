@@ -98,6 +98,35 @@ print(stock.len(), q.len(), max(2, 7), std.cmp.max(2, 7))
 2 1 7 7
 ```
 
+An imported module's own name names it too: after `import std.fs`, `fs.read_to_string(path)` and
+the type `fs.File` need no `std.` in front (`import std.sync.mpsc` gives `mpsc.channel()`).
+
+A value of a std type that is not one of Swift's core types (`BTreeMap`, `VecDeque`,
+`mpsc.Receiver`) has Rust's methods only, under their Rust names, even where the runtime gives a
+core type a Swift method of the same name: `remove`, `contains`, `keys` and `values` of a
+`BTreeMap` are Rust's. A stored property can take its type from such a construction
+(`var byName = BTreeMap<String, Int>()`). A string literal passed to `Path.new`, `PathBuf.from`,
+`File.open` or `Command.new`, or to `expect` on a Rust `Option` or `Result`, is a Rust `&str`.
+
+```swift
+import std.fs
+import std.collections
+
+struct Index {
+    var byName = BTreeMap<String, Int>()
+}
+var ix = Index()
+ix.byName.insert("b", 2)
+ix.byName.insert("a", 1)
+print(ix.byName.remove(borrow "b"), ix.byName.keys().count())
+print(fs.read_to_string("/no/such/file").is_err())
+```
+
+```output
+Optional(2) 1
+true
+```
+
 Swift's core names win over imported ones: after `import std.cmp`, `max` is still Swift's
 `max`, and `Result`, `Error` and `String` always mean the Swift types. The std item with that name
 stays reachable by its path (`std.cmp.max`, `std.io.Result<T>`, `std.io.Error`). Importing such an

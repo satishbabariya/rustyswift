@@ -200,7 +200,7 @@ impl<'a> Lcx<'a> {
 
     /// `import std.collections` → `use ::std::collections::*;` and `import std.collections.BTreeMap`
     /// → `use ::std::collections::BTreeMap;` (#427). A path is a module, and imported with a glob,
-    /// when it is `std.<one segment>` or in [`STD_MODULES`]. A file with a glob also gets explicit
+    /// when it is `std.<one segment>` or in [`crate::index::STD_MODULES`]. A file with a glob also gets explicit
     /// `use`s of the runtime's core free functions (`max`, `swap`, …), so that they beat a std
     /// function of the same name (`std::cmp::max`): Swift core names win.
     fn std_import(&mut self, it: &Item, path: &[Ident]) -> Vec<Box<r::Item>> {
@@ -216,7 +216,7 @@ impl<'a> Lcx<'a> {
         }
         let sp = self.sp(it.span);
         let lo = sp.shrink_to_lo();
-        let glob = segs.len() == 2 || STD_MODULES.contains(&segs[1..].join(".").as_str());
+        let glob = segs.len() == 2 || crate::index::STD_MODULES.contains(&segs[1..].join(".").as_str());
         if !glob && CORE_FUNCTIONS.contains(&segs[segs.len() - 1]) {
             let name = segs[segs.len() - 1];
             self.err(path[path.len() - 1].span, format!("`{name}` is a Swift core name; call `{}` by its path instead", segs.join(".")));
@@ -3270,30 +3270,3 @@ fn mentions_self_ty(d: &r::FnDecl) -> bool {
 /// that imports a std module, so the Swift meaning wins (#427).
 const CORE_FUNCTIONS: &[&str] =
     &["abs", "assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt", "swap", "zip", "Character", "UTF8", "UTF16", "UTF32"];
-
-/// The modules of `std` and `core` below the first level (`std.collections.hash_map`), which
-/// `import` brings in with a glob; any other path of three or more segments is one item.
-/// `tests/run/import_std_modules.swift` imports every entry, so the gate catches a module a
-/// toolchain update removes.
-const STD_MODULES: &[&str] = &[
-    "collections.binary_heap",
-    "collections.btree_map",
-    "collections.btree_set",
-    "collections.hash_map",
-    "collections.hash_set",
-    "collections.linked_list",
-    "collections.vec_deque",
-    "f32.consts",
-    "f64.consts",
-    "io.prelude",
-    "os.fd",
-    "os.raw",
-    "os.unix",
-    "os.unix.ffi",
-    "os.unix.fs",
-    "os.unix.net",
-    "os.unix.process",
-    "sync.atomic",
-    "sync.mpsc",
-];
-
