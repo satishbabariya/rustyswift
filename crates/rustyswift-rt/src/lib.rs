@@ -123,6 +123,7 @@ pub use character::{Character, UnicodeScalarInit, ts_unicode_scalar};
 pub use class::{
     AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
     KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_identical,
+    ClassError, ts_error_object,
     ts_keep_alive, ts_object_addr, ts_strong,
 };
 pub use errors::{Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_top, ts_uncatch, ts_unhandled};

@@ -222,8 +222,8 @@ and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer 
 generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`) and subclasses of a
 library's `open` classes, generic ones included.
 These are errors for now: a hierarchy's conformances to the standard library protocols other
-than `Equatable`, `Hashable`, `Comparable`, `Identifiable`, `Sendable` and the description
-protocols (those work, generic classes included), or to protocols with associated types or
+than `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable` and
+the description protocols (those work, generic classes included), or to protocols with associated types or
 static requirements; a `where` clause on a generic class in a hierarchy that constrains more
 than its type parameters (`where S.Element: Equatable`; `where T: P` works). Two more are errors,
 each message saying what to

@@ -65,6 +65,8 @@ pub enum BreakKind {
 #[derive(Default)]
 pub struct FnCtx {
     pub throws: bool,
+    /// `throws(E)`: `E`
+    pub throws_ty: Option<Type>,
     /// Swift return type (for Optional promotion of `return` values)
     pub ret: Option<Type>,
     pub breakables: Vec<Breakable>,

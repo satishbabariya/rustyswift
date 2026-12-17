@@ -518,6 +518,20 @@ impl<'a> Lcx<'a> {
 
     fn throw_expr(&mut self, e: &Expr, sp: rustc_span::Span) -> Box<r::Expr> {
         let v = self.expr(e);
+        let do_typed = self.fns.last().and_then(|f| f.do_labels.last().cloned()).map(|(_, typed)| typed);
+        let fn_typed = self.fns.last().and_then(|f| f.throws_ty.clone());
+        let v = match (do_typed, fn_typed) {
+            (Some(true), _) => v,
+            // `throws(Failure)` and a thrown `Timeout`: a reference of `Failure`
+            (None, Some(t)) => match (self.class_of_type(&t), self.type_of(e).and_then(|x| self.class_of_type(&x))) {
+                (Some(d), Some(c)) if d != c && self.is_dispatch_class(&d) => {
+                    let dt = self.dispatch_ty_of(&d, &t, sp);
+                    self.rb.cast(self.rb.paren(v, sp), dt, sp)
+                }
+                _ => v,
+            },
+            _ => self.class_error_value(e, v, sp),
+        };
         let do_target = self.fns.last().and_then(|f| f.do_labels.last().cloned());
         match do_target {
             Some((label, typed)) => {
@@ -727,6 +741,10 @@ impl<'a> Lcx<'a> {
                 self.fcx().locals.insert("error".into());
                 if let Some(t) = &body_err {
                     self.bind_var("error", Some(t.clone()));
+                } else if !typed {
+                    // an untyped error: `any Error` (`error as? Failure` takes a thrown class object)
+                    let any = Type { kind: TypeKind::Any(vec![crate::index::named_type("Error")]), span: c.span };
+                    self.bind_var("error", Some(any));
                 }
                 let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident("error", false, csp)], csp);
                 let guard = c.where_clause.as_ref().map(|w| self.expr(w));
@@ -747,12 +765,33 @@ impl<'a> Lcx<'a> {
                         let e = self.gensym("err");
                         let psp = self.sp(p.span);
                         let t = self.ty(ty, super::ty::TyPos::Other);
-                        let is = self.method_turbofish(self.rb.expr_ident(&e, psp), "is", t.clone(), ThinVec::new(), psp);
+                        // a thrown class object (`ClassError`): its object, downcast
+                        let class = self.class_of_type(ty);
+                        let object = |this: &mut Self| {
+                            let r_ = this.rb.addr_of(false, this.rb.deref(this.rb.expr_ident(&e, psp), psp), psp);
+                            let o = this.rb.call_global(&["rustyswift_rt", "ts_error_object"], thin_vec![r_], psp);
+                            this.object_downcast(o, class.as_deref().unwrap_or_default(), ty, psp)
+                        };
+                        let is = match &class {
+                            Some(_) => {
+                                let d = object(self);
+                                self.rb.method(d, "is_some", psp, ThinVec::new(), psp)
+                            }
+                            None => self.method_turbofish(self.rb.expr_ident(&e, psp), "is", t.clone(), ThinVec::new(), psp),
+                        };
                         let mut pre = ThinVec::new();
                         if let PatternKind::Cast(inner, _) = &p.kind {
-                            let dc = self.method_turbofish(self.rb.expr_ident(&e, psp), "downcast", t, ThinVec::new(), psp);
-                            let un = self.rb.method(dc, "unwrap", psp, ThinVec::new(), psp);
-                            let v = self.rb.deref(un, psp);
+                            let v = match &class {
+                                Some(_) => {
+                                    let d = object(self);
+                                    self.rb.method(d, "unwrap", psp, ThinVec::new(), psp)
+                                }
+                                None => {
+                                    let dc = self.method_turbofish(self.rb.expr_ident(&e, psp), "downcast", t, ThinVec::new(), psp);
+                                    let un = self.rb.method(dc, "unwrap", psp, ThinVec::new(), psp);
+                                    self.rb.deref(un, psp)
+                                }
+                            };
                             let ip = self.pat_irrefutable(inner, false);
                             self.unshadow(inner);
                             self.bind_pattern(inner, Some(ty));

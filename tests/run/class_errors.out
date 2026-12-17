@@ -1,0 +1,10 @@
+0
+failure 1
+timeout 2
+other plain!
+is failure
+as? 1 false
+class_errors.Failure
+timeout 3
+true
+typed 7 true

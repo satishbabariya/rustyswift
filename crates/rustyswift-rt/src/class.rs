@@ -694,6 +694,33 @@ pub fn ts_downcast_dyn_object<T: ?Sized + 'static>(object: Option<Rc<dyn ClassOb
     object.and_then(|o| ts_downcast_dyn::<T, dyn ClassObject>(&o))
 }
 
+/// A class object thrown as an error (`throw Failure()`, `class Failure: Error`): the `any Error`
+/// holds a reference to it. `Rc<C>` cannot implement `std::error::Error` (both are foreign to
+/// the program), so the program wraps the object in this one type, and a `catch let e as C` or
+/// `error as? C` takes the object out and downcasts it ([`ts_error_object`]).
+#[derive(Clone)]
+pub struct ClassError(pub Rc<dyn ClassObject>);
+
+impl std::fmt::Debug for ClassError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.ts_object_description())
+    }
+}
+
+impl std::fmt::Display for ClassError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.ts_object_description())
+    }
+}
+
+impl std::error::Error for ClassError {}
+
+/// The class object an `any Error` holds, if it holds one (a thrown [`ClassError`]); downcast it
+/// with [`ts_downcast_object`] or [`ts_downcast_dyn_object`].
+pub fn ts_error_object(e: &(dyn std::error::Error + 'static)) -> Option<Rc<dyn ClassObject>> {
+    e.downcast_ref::<ClassError>().map(|c| Rc::clone(&c.0))
+}
+
 // ───────────────────────────────────────────────────────────── printing
 
 impl<T: ?Sized + ClassObject> SwiftDescription for Rc<T> {

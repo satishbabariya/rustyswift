@@ -1,4 +1,4 @@
-// error: the conformance of a class in a hierarchy to 'Codable' is not supported in rustyswift yet
+// error: the conformance of a class in a hierarchy to 'Sequence' is not supported in rustyswift yet
 // not-error: which a superclass declares before adopting it
 // error: a static protocol requirement of a class in a hierarchy is not supported in rustyswift yet
 // error: 'Animal' is not convertible to 'Dog'; did you mean to use 'as!' to force downcast?
@@ -7,7 +7,7 @@
 protocol Speaker { func speak() -> String }
 protocol Maker { static func make() -> Self }
 
-class Animal: Codable {
+class Animal: Sequence {
     let n: Int
     init(n: Int) { self.n = n }
     func speak() -> String { "..." }
