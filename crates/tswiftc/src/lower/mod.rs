@@ -28,7 +28,7 @@ mod stmt;
 mod stream;
 mod task;
 mod ty;
-mod tyenv;
+pub(crate) mod tyenv;
 mod writeback;
 
 use std::collections::{HashMap, HashSet};

@@ -1,0 +1,7 @@
+# A client of the generic class hierarchy of Boxes (#346, step 7).
+[package]
+name = "BoxesApp"
+type = "bin"
+
+[dependencies]
+Boxes = { path = "../Boxes" }

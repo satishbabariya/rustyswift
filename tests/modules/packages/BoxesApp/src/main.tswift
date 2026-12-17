@@ -1,0 +1,11 @@
+// Expected output written by hand from Swift's semantics (no Swift toolchain is available, #5).
+import Boxes
+
+let b: Box<Int> = makeBox()
+print(b.get(), b.value)
+let s = Box(value: "s")
+print(unwrap(s))
+let boxes: [Box<Int>] = [IntBox(), Box(value: 1)]
+print(boxes.map { $0.get() })
+if let i = boxes[0] as? IntBox { print("IntBox", i.value) }
+print(boxes[1])

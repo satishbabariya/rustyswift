@@ -43,6 +43,11 @@ pub struct Hierarchy {
     pub final_classes: HashSet<String>,
     /// `open class`
     pub open_classes: HashSet<String>,
+    /// a generic class → its type parameters' names
+    pub generics: HashMap<String, Vec<String>>,
+    /// class → the type arguments of its superclass (`class IntBox: Box<Int>` → `[Int]`), in
+    /// terms of its own type parameters
+    pub super_args: HashMap<String, Vec<Type>>,
 }
 
 impl Hierarchy {
@@ -58,7 +63,18 @@ impl Hierarchy {
             if it.mods.subclassing_mod("open").is_some() {
                 h.open_classes.insert(name.clone());
             }
-            if let Some(sup) = s.inherits.iter().filter_map(type_head_name).find(|n| classes.contains(n) && *n != name) {
+            if !s.generics.params.is_empty() {
+                h.generics.insert(name.clone(), s.generics.params.iter().map(|p| p.name.name.clone()).collect());
+            }
+            if let Some(t) = s.inherits.iter().find(|t| type_head_name(t).is_some_and(|n| classes.contains(&n) && n != name))
+                && let Some(sup) = type_head_name(t)
+            {
+                if let TypeKind::Path(segs) = &t.kind
+                    && let Some(last) = segs.last()
+                    && !last.generic_args.is_empty()
+                {
+                    h.super_args.insert(name.clone(), last.generic_args.clone());
+                }
                 h.subclasses.entry(sup.clone()).or_default().push(name.clone());
                 h.superclass.insert(name, sup);
             }
@@ -75,6 +91,38 @@ impl Hierarchy {
         } else {
             ClassKind::Plain
         }
+    }
+
+    /// The type arguments of ancestor `a` as seen from `class`, in terms of `class`'s own type
+    /// parameters (`class Sub<U>: Box<[U]>` → `Box`'s are `[[U]]`); empty when `a` is not generic.
+    pub fn ancestor_args(&self, class: &str, a: &str) -> Vec<Type> {
+        let mut at = class.to_string();
+        // the substitution from `at`'s parameters to `class`'s terms
+        let mut map: HashMap<String, Type> = HashMap::new();
+        let mut seen = HashSet::new();
+        while let Some(sup) = self.superclass.get(&at).cloned() {
+            if !seen.insert(at.clone()) {
+                break;
+            }
+            let args: Vec<Type> = self.super_args.get(&at).map(|v| v.iter().map(|t| crate::lower::tyenv::subst(t, &map, None)).collect()).unwrap_or_default();
+            map = self.generics.get(&sup).map(|ps| ps.iter().cloned().zip(args.iter().cloned()).collect()).unwrap_or_default();
+            if sup == a {
+                return args;
+            }
+            at = sup;
+        }
+        vec![]
+    }
+
+    /// The map from ancestor `a`'s type parameters to their arguments as seen from `class`.
+    pub fn ancestor_subst(&self, class: &str, a: &str) -> HashMap<String, Type> {
+        let args = self.ancestor_args(class, a);
+        self.generics.get(a).map(|ps| ps.iter().cloned().zip(args).collect()).unwrap_or_default()
+    }
+
+    /// Is `class` or one of its superclasses generic?
+    pub fn generic_chain(&self, class: &str) -> bool {
+        self.generics.contains_key(class) || self.ancestors(class).iter().any(|a| self.generics.contains_key(a))
     }
 
     /// The superclass chain of `class`, nearest first (stops at a cycle).
@@ -118,6 +166,9 @@ struct Member {
     labels: Vec<Option<String>>,
     params: Vec<String>,
     ret: Option<String>,
+    /// the parameter and result types, for a generic superclass's substitution
+    param_tys: Vec<Type>,
+    ret_ty: Option<Type>,
     is_static: bool,
     is_final: bool,
     /// declared in an extension of the class
@@ -149,6 +200,21 @@ impl Member {
         }
     }
 
+    /// This member of a generic class as a subclass sees it (`T` replaced by the arguments).
+    fn substituted(&self, map: &HashMap<String, Type>) -> Member {
+        if map.is_empty() {
+            return self.clone();
+        }
+        let mut m = self.clone();
+        m.param_tys = self.param_tys.iter().map(|t| crate::lower::tyenv::subst(t, map, None)).collect();
+        m.params = m.param_tys.iter().zip(&self.params).map(|(t, old)| format!("{}{}", type_text(t), if old.ends_with("...") { "..." } else { "" })).collect();
+        m.ret_ty = self.ret_ty.as_ref().map(|t| crate::lower::tyenv::subst(t, map, None));
+        if let Some(t) = &m.ret_ty {
+            m.ret = Some(type_text(t));
+        }
+        m
+    }
+
     /// The same declaration as `other` for overriding: kind, name, labels and parameter types.
     fn same_slot(&self, other: &Member) -> bool {
         self.kind == other.kind && self.name == other.name && (self.kind == MemberKind::Property || (self.labels == other.labels && self.params == other.params))
@@ -164,6 +230,8 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
             labels: params.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect(),
             params: params.iter().map(|p| format!("{}{}", type_text(&p.ty), if p.variadic { "..." } else { "" })).collect(),
             ret,
+            param_tys: params.iter().map(|p| p.ty.clone()).collect(),
+            ret_ty: None,
             is_static: m.mods.is_static,
             is_final: m.mods.is_final,
             in_extension,
@@ -176,6 +244,7 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
         match &m.kind {
             ItemKind::Func(f) => {
                 let mut x = base(MemberKind::Method, f.name.name.clone(), &f.params, Some(f.ret.as_ref().map_or("()".to_string(), type_text)));
+                x.ret_ty = f.ret.clone();
                 x.span = f.name.span;
                 out.push(x);
             }
@@ -186,6 +255,7 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
             }
             ItemKind::Subscript(s) => {
                 let mut x = base(MemberKind::Subscript, "subscript".into(), &s.params, Some(type_text(&s.ret)));
+                x.ret_ty = Some(s.ret.clone());
                 x.span = s.kw_span;
                 x.settable = s.setter.is_some();
                 out.push(x);
@@ -196,6 +266,7 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
                     // `var size = 0`: the initializer's literal or constructed type
                     let ty = ty.or_else(|| v.init.as_ref().and_then(|e| crate::index::swift_literal_type(e).or_else(|| crate::index::constructed_type(e))));
                     let mut x = base(MemberKind::Property, n, &[], ty.as_ref().map(type_text));
+                    x.ret_ty = ty.clone();
                     if let PatternKind::Ident(id) = &v.pattern.kind {
                         x.span = id.span;
                     }
@@ -412,15 +483,21 @@ fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Membe
             diags.push(Diagnostic::error(sp, "'required' may only be used on 'init' declarations"));
         }
         let overriding = m.mods.subclassing_mod("override");
+        // a generic ancestor's members as this class sees them
+        let seen = |a: &String| -> Vec<Member> {
+            let map = h.ancestor_subst(class, a);
+            members.get(a).map(|ms| ms.iter().map(|x| x.substituted(&map)).collect()).unwrap_or_default()
+        };
         // the overridden declaration: the nearest ancestor's (an init: the superclass's own)
-        let found: Option<(&String, &Member)> = if m.kind == MemberKind::Init {
+        let found: Option<(&String, Member)> = if m.kind == MemberKind::Init {
             // the superclass's own inits, or (when it declares no designated init) those it inherits
             let has_designated = |c: &String| members.get(c).is_some_and(|ms| ms.iter().any(|x| x.kind == MemberKind::Init && !x.convenience));
             let from = direct.and_then(|d| if has_designated(d) { Some(d) } else { ancestors.iter().find(|a| has_designated(a)) });
-            from.and_then(|d| members.get(d).and_then(|ms| ms.iter().find(|x| x.same_slot(m)).map(|x| (d, x))))
+            from.and_then(|d| seen(d).into_iter().find(|x| x.same_slot(m)).map(|x| (d, x)))
         } else {
-            ancestors.iter().find_map(|a| members.get(a).and_then(|ms| ms.iter().find(|x| x.same_slot(m) && x.is_static == m.is_static)).map(|x| (a, x)))
+            ancestors.iter().find_map(|a| seen(a).into_iter().find(|x| x.same_slot(m) && x.is_static == m.is_static).map(|x| (a, x)))
         };
+        let found = found.as_ref().map(|(a, x)| (*a, x));
         let Some(osp) = overriding else {
             // no `override`: it must not redeclare an inherited member
             if let Some((_, base)) = found {
@@ -984,8 +1061,17 @@ pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
             convenience.insert(c.clone(), own_conv);
             continue;
         };
-        let sup_d = designated.get(&sup).cloned().unwrap_or_default();
-        let sup_c = convenience.get(&sup).cloned().unwrap_or_default();
+        // a generic superclass's inits as this class sees them (`init(value: T)` → `init(value: Int)`)
+        let map = h.ancestor_subst(c, &sup);
+        let subst_init = |(i, m): &(InitDecl, Modifiers)| {
+            let mut i = i.clone();
+            for p in i.params.iter_mut() {
+                p.ty = crate::lower::tyenv::subst(&p.ty, &map, None);
+            }
+            (i, m.clone())
+        };
+        let sup_d: Vec<(InitDecl, Modifiers)> = designated.get(&sup).map(|v| v.iter().map(subst_init).collect()).unwrap_or_default();
+        let sup_c: Vec<(InitDecl, Modifiers)> = convenience.get(&sup).map(|v| v.iter().map(subst_init).collect()).unwrap_or_default();
         // the implicit `super.init()`
         let zero = sup_d.iter().any(|(i, _)| i.params.is_empty() && !i.failable && i.effects.throws.is_none() && !i.effects.is_async);
         if zero {

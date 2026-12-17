@@ -442,8 +442,7 @@ impl<'a> Lcx<'a> {
                 }
                 // `borrowing Animal` (a class with subclasses) is `&dyn Animal__Class` (`hier.rs`)
                 (_, ParamMode::Borrowing) if let Some(c) = self.class_of_type(&p.ty).filter(|c| self.is_dispatch_class(c)) => {
-                    let b = self.rb.trait_bound(self.rb.path(&[&format!("{c}__Class")], psp), false);
-                    self.rb.ty_dyn(thin_vec![b], psp)
+                    self.dyn_class_ty_of(&c, &p.ty, psp)
                 }
                 _ => self.ty(&p.ty, TyPos::Param),
             };

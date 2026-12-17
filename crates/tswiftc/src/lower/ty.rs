@@ -408,10 +408,18 @@ impl<'a> Lcx<'a> {
                     // `T: AnyObject`: a class reference
                     let path = self.rb.global_path(&["tswift_rt", "AnyObject"], sp);
                     out.push(self.rb.trait_bound(path, false));
-                } else if self.is_dispatch_class(name) && segs[0].generic_args.is_empty() && !self.is_generic_name(name) {
+                } else if self.is_dispatch_class(name) && !self.is_generic_name(name) {
                     // `T: Animal`, a class with subclasses: its dispatch trait, which a reference
-                    // to an `Animal` or a subclass implements (`hier.rs`, `hier_rc_blanket`)
-                    out.push(self.rb.trait_bound(self.rb.path(&[&format!("{name}__Class")], sp), false));
+                    // to an `Animal` or a subclass implements (`hier.rs`, `hier_rc_blanket`);
+                    // `T: Box<Int>`: `Box__Class<i64>`
+                    if segs[0].generic_args.is_empty() && self.ix.hierarchy.generics.contains_key(name) {
+                        self.err(p.span, format!("reference to generic type '{name}' requires arguments in <...>"));
+                    } else {
+                        let args: ThinVec<Box<r::Ty>> = segs[0].generic_args.iter().map(|a| self.ty(a, TyPos::Other)).collect();
+                        let args = if args.is_empty() { None } else { Some(args) };
+                        let path = self.rb.path_from_segments(thin_vec::thin_vec![self.rb.segment(&format!("{name}__Class"), sp, args)], sp);
+                        out.push(self.rb.trait_bound(path, false));
+                    }
                 } else if self.is_class(name) && !self.is_generic_name(name) && !self.ix.protocols.contains_key(name) {
                     self.err(p.span, format!("a generic constraint to '{name}', a class without subclasses, is not supported in tswift; use the type '{name}' itself"));
                 } else if name == "AnyObject" || name == "Any" || name == "Codable" {

@@ -135,7 +135,7 @@ pub fn is_comparison(op: BinOp) -> bool {
 }
 
 /// Replace type parameters by name (`T` → `Int`), and `Self` by `self_ty`.
-pub(super) fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type>) -> Type {
+pub(crate) fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type>) -> Type {
     let go = |t: &Type| Box::new(subst(t, map, self_ty));
     match &t.kind {
         TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && map.contains_key(&segs[0].name.name) => {
@@ -682,6 +682,26 @@ impl<'a> Lcx<'a> {
         self.member_type(&bt, &name.name)
     }
 
+    /// The substitution for a member of a value of type `owner` (`Box<Int>`): its type's
+    /// parameters bound to the arguments; for a member that a generic superclass declares, that
+    /// superclass's parameters as `owner` sees them (`class IntBox: Box<Int>`: `T` → `Int`).
+    fn owner_subst(&self, owner: &Type, declares: impl Fn(&str) -> bool) -> HashMap<String, Type> {
+        let TypeKind::Path(segs) = &owner.kind else { return HashMap::new() };
+        let [seg] = segs.as_slice() else { return HashMap::new() };
+        let n = &seg.name.name;
+        let own: HashMap<String, Type> = self.ix.structs.get(n).map(|i| i.generic_params.iter().cloned().zip(seg.generic_args.iter().cloned()).collect()).unwrap_or_default();
+        if !self.ix.hierarchy.generic_chain(n) || declares(n) {
+            return own;
+        }
+        let Some(d) = self.ix.hierarchy.ancestors(n).into_iter().find(|a| declares(a)) else { return own };
+        self.ix.hierarchy.ancestor_subst(n, &d).into_iter().map(|(k, t)| (k, subst(&t, &own, None))).collect()
+    }
+
+    /// Does type `c` itself declare a method named `base`?
+    fn declares_method(&self, c: &str, base: &str) -> bool {
+        self.ix.methods_by_base.get(base).is_some_and(|v| v.iter().any(|(o, _)| o == c))
+    }
+
     /// Type of property `name` on a value of type `owner`.
     pub fn member_type(&self, owner: &Type, name: &str) -> Option<Type> {
         let o = self.norm_ty(owner);
@@ -709,9 +729,9 @@ impl<'a> Lcx<'a> {
                 _ => self.ix.property_type("Dictionary", name)?.clone(),
             },
             TypeKind::Path(segs) if segs.len() == 1 => {
-                let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);
+                let n = &segs[0].name.name;
                 if let Some(info) = self.ix.structs.get(n) {
-                    let map: HashMap<String, Type> = info.generic_params.iter().cloned().zip(ga.iter().cloned()).collect();
+                    let map = self.owner_subst(&o, |c| self.ix.member_types.get(c).is_some_and(|m| m.contains_key(name)));
                     if let Some((_, Some(ft))) = info.fields.iter().find(|(f, _)| f == name) {
                         return Some(self.norm_ty(&subst(ft, &map, Some(&o))));
                     }
@@ -752,13 +772,8 @@ impl<'a> Lcx<'a> {
             return None;
         }
         let map = match owner.map(|o| self.norm_ty(o)) {
-            Some(Type { kind: TypeKind::Path(segs), .. }) if segs.len() == 1 => self
-                .ix
-                .structs
-                .get(&segs[0].name.name)
-                .map(|i| i.generic_params.iter().cloned().zip(segs[0].generic_args.iter().cloned()).collect())
-                .unwrap_or_default(),
-            _ => HashMap::new(),
+            Some(o) => self.owner_subst(&o, |c| self.declares_method(c, &f.base)),
+            None => HashMap::new(),
         };
         let t = subst(r, &map, owner);
         if matches!(t.kind, TypeKind::SelfType) {
@@ -772,15 +787,7 @@ impl<'a> Lcx<'a> {
     /// arguments, including a closure argument's result (#117).
     fn generic_method_ret(&self, f: &FuncInfo, owner: &Type, args: &[Arg]) -> Option<Type> {
         let r = f.ret.as_ref()?;
-        let mut owner_map: HashMap<String, Type> = match &owner.kind {
-            TypeKind::Path(segs) if segs.len() == 1 => self
-                .ix
-                .structs
-                .get(&segs[0].name.name)
-                .map(|i| i.generic_params.iter().cloned().zip(segs[0].generic_args.iter().cloned()).collect())
-                .unwrap_or_default(),
-            _ => HashMap::new(),
-        };
+        let mut owner_map: HashMap<String, Type> = self.owner_subst(owner, |c| self.declares_method(c, &f.base));
         let mapping = match_args(&f.params, args)?;
         let mut map: HashMap<String, Type> = HashMap::new();
         for (p, m) in f.params.iter().zip(mapping) {

@@ -600,6 +600,41 @@ print(total(copy polys), polys[0], polys[0] is Square)
 1.0 4-gon true
 ```
 
+A generic class can be a superclass or a subclass. A subclass names its superclass's type
+arguments (`IntBox: Box<Int>`) or passes on its own (`Sub<T>: Box<T>`), and the inherited
+members have the subclass's types:
+
+```swift
+class Box<T> {
+    var value: T
+    init(value: T) { self.value = value }
+    func get() -> T { value }
+}
+
+class IntBox: Box<Int> {
+    init() { super.init(value: 1) }
+    override func get() -> Int { value * 10 }
+}
+
+class Tagged<T>: Box<T> {
+    let tag: String
+    init(value: T, tag: String) {
+        self.tag = tag
+        super.init(value: value)
+    }
+}
+
+let boxes: [Box<Int>] = [IntBox(), Tagged(value: 2, tag: "t"), Box(value: 3)]
+print(boxes.map { $0.get() })
+let ib = IntBox()
+print(ib.value + 1, Tagged(value: "s", tag: "t").get(), ib.get())
+```
+
+```output
+[10, 2, 3]
+2 s 10
+```
+
 ### `open` and other modules
 
 As in Swift, `open` is the access level above `public`: an `open class` can be subclassed in
@@ -630,7 +665,9 @@ saying so:
 - a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
 - property observers on a class's own stored property (as for every class), as opposed to an
   `override` with observers;
-- generic classes in a hierarchy, and generic or static subscripts in one;
+- generic or static subscripts in a hierarchy;
+- a generic class in a hierarchy with a `where` clause, or conforming to `Equatable` or
+  `Hashable`, and a subclass of another module's generic class;
 - members of a hierarchy that are generic or `async`.
 
 ```swift,fail

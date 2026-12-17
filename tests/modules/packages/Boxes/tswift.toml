@@ -1,0 +1,4 @@
+# A library with a generic class hierarchy, used in BoxesApp (#346, step 7).
+[package]
+name = "Boxes"
+type = "lib"

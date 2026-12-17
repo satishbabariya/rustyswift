@@ -1,0 +1,29 @@
+12 2
+9 90
+90 intbox box(9)
+5 box(5)
+10 intbox box(1)
+7 sub(1) box(7)
+hi sub(2) box(hi)
+deep deep sub(9) box(deep)
+5 20
+2.5
+a Box<String>: deep deep
+not a Box<Int>
+true true false
+an IntBox: 18
+false
+box(true)
+intbox box(9)
+sub(9) box(deep)
+inheritance_generics.Box<Swift.Double>
+inheritance_generics.Sub<Swift.String>
+inheritance_generics.IntBox
+inheritance_generics.Deep
+b n
+s 2 1
+s ("s", 1)
+base
+wrapper
+wrapper
+2
