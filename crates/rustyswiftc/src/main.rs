@@ -56,6 +56,8 @@ struct RustySwiftCallbacks {
     /// `--implicit-copies` (or `RUSTYSWIFT_IMPLICIT_COPIES=1`): a move followed by a use of the same
     /// binding is a copy (`lower/copies.rs`); off by default
     implicit_copies: bool,
+    /// with `implicit_copies`: the parameters inferred `borrowing`
+    inferred_params: std::collections::HashSet<rustyswift_syntax::Span>,
     /// the interface of a library, written once analysis succeeds
     interface: Option<(PathBuf, String)>,
     /// `--ide-facts <file>`: definitions and types for editors (`ide.rs`)
@@ -218,17 +220,9 @@ impl Callbacks for RustySwiftCallbacks {
         // 3. lower
         let main = units.iter().find(|u| u.is_main).unwrap_or(&units[0]);
         let whole = rb.sp(rustyswift_syntax::Span::new(main.lo, main.hi()));
-        let mut lcx = lower::Lcx::new(rb, sess, &ix);
-        lcx.qualified = qualified;
-        lcx.overloads = overloads;
-        if units.len() > 1 {
-            lcx.main_file = Some((main.lo, main.hi()));
-        }
-        lcx.extern_items = externals.iter().flat_map(|u| u.file.items.iter().cloned()).collect();
-        lcx.library = lib_only;
-        lcx.implicit_copies = self.implicit_copies;
+        let extern_items: Vec<rustyswift_syntax::ast::Item> = externals.iter().flat_map(|u| u.file.items.iter().cloned()).collect();
         // each interface item's crate (`libGeometry.rustyswiftmodule` → `Geometry`), for its globals
-        lcx.extern_crates = externals
+        let extern_crates: Vec<String> = externals
             .iter()
             .flat_map(|u| {
                 let stem = u.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
@@ -236,6 +230,52 @@ impl Callbacks for RustySwiftCallbacks {
                 std::iter::repeat_n(name, u.file.items.len())
             })
             .collect();
+        let implicit_copies = self.implicit_copies;
+        let setup = |lcx: &mut lower::Lcx| {
+            lcx.qualified = qualified.clone();
+            lcx.overloads = overloads.clone();
+            if units.len() > 1 {
+                lcx.main_file = Some((main.lo, main.hi()));
+            }
+            lcx.extern_items = extern_items.clone();
+            lcx.library = lib_only;
+            lcx.implicit_copies = implicit_copies;
+            lcx.extern_crates = extern_crates.clone();
+        };
+        // `--implicit-copies`: parameters inferred `borrowing` (C2, `lower/copies.rs`). Every
+        // candidate starts borrowed; a trial lowering reports the ones it had to copy, which
+        // become owned, until none is copied (an owned parameter can make its callers' arguments
+        // copies, so this repeats)
+        if implicit_copies {
+            let mut inferred = {
+                let mut probe = lower::Lcx::new(rb, sess, &ix);
+                setup(&mut probe);
+                probe.param_candidates(&file)
+            };
+            for _ in 0..MAX_INFER_ROUNDS {
+                if inferred.is_empty() {
+                    break;
+                }
+                let trial_file = lower::with_borrowing_params(&file, &inferred);
+                let trial_ix = build(&trial_file);
+                let mut trial = lower::Lcx::new(rb, sess, &trial_ix);
+                setup(&mut trial);
+                trial.inferred_params = inferred.clone();
+                trial.lower_file(&trial_file, whole);
+                if trial.param_copies.is_empty() {
+                    break;
+                }
+                inferred.retain(|p| !trial.param_copies.contains(p));
+            }
+            if !inferred.is_empty() {
+                file = lower::with_borrowing_params(&file, &inferred);
+                ix = build(&file);
+                self.inferred_params = inferred;
+            }
+        }
+        let mut lcx = lower::Lcx::new(rb, sess, &ix);
+        setup(&mut lcx);
+        lcx.inferred_params = std::mem::take(&mut self.inferred_params);
         let k = lcx.lower_file(&file, whole);
         if emit(sess, &rb, &lcx.diags) {
             return Compilation::Stop;
@@ -334,19 +374,29 @@ fn runtime_dir() -> Option<PathBuf> {
     None
 }
 
+/// Trial lowerings to infer `borrowing` parameters at most (each round makes at least one more
+/// parameter owned; the rounds after the last leave the remaining copies in place).
+const MAX_INFER_ROUNDS: usize = 4;
+
 /// `--emit-implicit-copies`: one line per move that implicit copies would turn into a copy,
-/// `file:line:col: copy `name` (used later | not owned)`, in source order.
+/// `file:line:col: copy `name` (used later | not owned)`, and per `for` loop that would borrow
+/// its sequence, `file:line:col: borrow `xs` (for loop)`, in source order.
 fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::File) {
-    for site in liveness::analyze(file).moves {
-        if !site.needs_copy() {
-            continue;
-        }
-        let Some(u) = units.iter().find(|u| u.lo <= site.span.lo && site.span.lo < u.hi()) else { continue };
-        let before = &u.src[..(site.span.lo - u.lo) as usize];
+    let a = liveness::analyze(file, &Default::default());
+    let mut out: Vec<(rustyswift_syntax::Span, &str, &str)> = a
+        .moves
+        .iter()
+        .filter(|s| s.needs_copy())
+        .map(|s| (s.span, "copy", if s.kind == liveness::MoveKind::NotOwned { "not owned" } else { "used later" }))
+        .collect();
+    out.extend(a.borrowed_fors.iter().map(|&sp| (sp, "borrow", "for loop")));
+    out.sort_by_key(|(sp, ..)| (sp.lo, sp.hi));
+    for (span, what, why) in out {
+        let Some(u) = units.iter().find(|u| u.lo <= span.lo && span.lo < u.hi()) else { continue };
+        let before = &u.src[..(span.lo - u.lo) as usize];
         let line = before.matches('\n').count() + 1;
         let col = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
-        let why = if site.kind == liveness::MoveKind::NotOwned { "not owned" } else { "used later" };
-        eprintln!("{}:{line}:{col}: copy `{}` ({why})", u.path.display(), &u.src[(site.span.lo - u.lo) as usize..(site.span.hi - u.lo) as usize]);
+        eprintln!("{}:{line}:{col}: {what} `{}` ({why})", u.path.display(), &u.src[(span.lo - u.lo) as usize..(span.hi - u.lo) as usize]);
     }
 }
 
@@ -489,7 +539,7 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
     }
-    let mut cb = RustySwiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, interface: None, ide_facts };
+    let mut cb = RustySwiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, inferred_params: Default::default(), interface: None, ide_facts };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
 }

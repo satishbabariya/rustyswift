@@ -130,6 +130,15 @@ impl<'a> Lcx<'a> {
                     self.stmt_into(&w, out);
                     return;
                 }
+                // under implicit copies, a loop over a sequence that is used again (and that the
+                // body does not change) borrows it, as `for x in borrow xs` (`copies.rs`)
+                let borrowed_seq;
+                let seq = if let Some(op) = self.for_seq(seq) {
+                    borrowed_seq = Expr { kind: ExprKind::Ownership(op, Box::new(seq.clone())), span: seq.span };
+                    &borrowed_seq
+                } else {
+                    seq
+                };
                 let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
                 let rl = self.loop_label(label.as_deref());
                 let elem = self.elem_type(seq);

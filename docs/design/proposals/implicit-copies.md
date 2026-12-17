@@ -10,7 +10,11 @@ Step 1, the liveness analysis, is implemented: `crates/rustyswiftc/src/liveness.
 `rustyswiftc --emit-implicit-copies` (see "Liveness for implicit copies" in
 [DESIGN.md](../../DESIGN.md)). Step 2, the copies, is implemented behind
 `rustyswiftc --implicit-copies` (`RUSTYSWIFT_IMPLICIT_COPIES=1`), in `lower/copies.rs`; see "Implicit
-copies" in DESIGN.md.
+copies" in DESIGN.md. Step 3 is implemented behind the same flag: `for` loops borrow their
+sequence (C1), and parameters the function only reads are inferred `borrowing` (C2); see
+"Borrowed `for` loops" and "Inferred `borrowing` parameters" in DESIGN.md. PR 8 (C2 across
+libraries) is replaced by leaving `public` functions and functions used as values owned, so
+interfaces and function values keep the declared conventions.
 
 This document measures what the model costs Swift code, and sets out the options.
 

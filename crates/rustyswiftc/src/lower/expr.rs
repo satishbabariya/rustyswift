@@ -377,6 +377,10 @@ impl<'a> Lcx<'a> {
             && !is_clone(&v)
             && !self.borrowed_args.contains(&e.span)
         {
+            // a copy of a parameter whose borrow is being inferred: it is owned (`copies.rs`)
+            if let Some(o) = self.moves.get(&e.span).and_then(|m| m.origin) {
+                self.param_copies.insert(o);
+            }
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -3275,7 +3279,7 @@ impl<'a> Lcx<'a> {
             });
             let v = match up {
                 Some(d) => self.rb.method(v, &format!("__self_{d}"), esp, ThinVec::new(), esp),
-                None if is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..)) => self.rb.method(v, "clone", esp, ThinVec::new(), esp),
+                None if (is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..))) && !(self.implicit_copies && is_clone(&v)) => self.rb.method(v, "clone", esp, ThinVec::new(), esp),
                 None => v,
             };
             args.push(v);
@@ -3884,6 +3888,10 @@ impl<'a> Lcx<'a> {
     /// runtime or std function or method is copied (`seen.insert(w)`, `a.union(b)`), as in Swift.
     /// Crate functions keep rustyswift's move semantics.
     fn foreign_copy(&mut self, e: &Expr, v: PExpr) -> PExpr {
+        // (`--implicit-copies` copied it already)
+        if self.implicit_copies && is_clone(&v) {
+            return v;
+        }
         let named = match &e.kind {
             ExprKind::Ident(..) => true,
             // `E.a` is a new value (an enum case or a static), not a place to copy from (#271)
@@ -4123,8 +4131,8 @@ impl<'a> Lcx<'a> {
                     if borrowed { self.rb.addr_of(false, v, sp) } else { self.rb.method(v, "as_ref", sp, ThinVec::new(), sp) }
                 }
                 // a collection literal is typed by the parameter: `skipping: ["a"]` for a
-                // `borrowing Set<String>` is a Set
-                ExprKind::Array(_) | ExprKind::Dictionary(_) => {
+                // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`)
+                ExprKind::Array(_) | ExprKind::Dictionary(_) | ExprKind::ImplicitMember(_) => {
                     let v = self.expr_with(&a.value, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
                 }
@@ -5979,7 +5987,7 @@ fn written_args(t: &TypeRef) -> Option<Vec<Type>> {
     }
 }
 
-fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
+pub(super) fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
     match &t.kind {
         TypeKind::Path(segs) if segs.len() == 1 => cx.is_generic_name(&segs[0].name.name),
         // `C.Element`: an associated type of a type parameter

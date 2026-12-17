@@ -23,9 +23,12 @@ use crate::liveness::{self, MoveKind};
 impl Lcx<'_> {
     /// Run the liveness analysis over the whole file (`lower_file`).
     pub fn collect_moves(&mut self, file: &File) {
-        let a = liveness::analyze(file);
+        let a = liveness::analyze(file, &self.inferred_params);
         self.moves = a.moves.into_iter().map(|m| (m.span, m)).collect();
         self.capture_copies = a.capture_copies;
+        self.borrowed_fors = a.borrowed_fors;
+        self.capture_origins = a.capture_origins;
+        self.for_origins = a.for_origins;
         for item in &file.items {
             let (name, inherits) = match &item.kind {
                 ItemKind::Struct(d) => (&d.name.name, &d.inherits),
@@ -36,6 +39,30 @@ impl Lcx<'_> {
                 self.noncopyable.insert(name.clone());
             }
         }
+    }
+
+    /// How `for … in seq` iterates `seq` (C1 in the proposal), when the liveness analysis found
+    /// it used again or not owned, and the body does not change it: by a borrow (`Some(Borrow)`),
+    /// or by a copy (`Some(Copy)`) when its elements are of a generic type, which a borrow would
+    /// make `&T`. A generic collection and a range are not consumed by a loop anyway, and a
+    /// computed property is a new value: those iterate as written (`None`).
+    pub fn for_seq(&mut self, seq: &Expr) -> Option<OwnershipOp> {
+        if !self.implicit_copies
+            || !self.borrowed_fors.contains(&seq.span)
+            || !self.borrowable_place(seq)
+            || self.is_generic_collection(seq)
+            || self.type_of(seq).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
+        {
+            return None;
+        }
+        if self.elem_type(seq).is_some_and(|t| super::expr::type_is_generic(&self.norm_ty(&t), self)) {
+            // (a copy of an inferred borrow: the parameter is owned)
+            if let Some(&o) = self.for_origins.get(&seq.span) {
+                self.param_copies.insert(o);
+            }
+            return Some(OwnershipOp::Copy);
+        }
+        Some(OwnershipOp::Borrow)
     }
 
     /// Whether the moved expression `e` (an identifier, `self`, `$0` or a member path) is copied.
@@ -83,6 +110,12 @@ impl Lcx<'_> {
                     Some(t) => self.is_class_ref(&t) || self.copyable_by_clone(&t),
                     None => true,
                 };
+                if copy
+                    && let Some(&(_, o)) = self.capture_origins.get(&c.body.span).and_then(|os| os.iter().find(|(m, _)| *m == n))
+                {
+                    // an inferred borrow captured by an escaping closure: the parameter is owned
+                    self.param_copies.insert(o);
+                }
                 copy.then_some((n, id))
             })
             .collect()
@@ -92,6 +125,10 @@ impl Lcx<'_> {
     fn stored_property(&self, e: &Expr) -> bool {
         let (owner, name) = match &e.kind {
             ExprKind::Member(base, name) => {
+                // a tuple's element (`r.job`, `p.0`)
+                if base_is_tuple(self, base) {
+                    return true;
+                }
                 let owner = match &base.kind {
                     ExprKind::SelfValue => self.self_type_name(),
                     _ => self.type_of(base).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t))),
@@ -104,6 +141,16 @@ impl Lcx<'_> {
         let Some(owner) = owner else { return false };
         self.ix.structs.get(&owner).is_some_and(|s| s.fields.iter().any(|(f, _)| f == name))
             || self.ix.classes.get(&owner).is_some_and(|c| c.props.iter().any(|p| &p.name == name))
+    }
+
+    /// Whether `for … in seq` can borrow `seq` in place: a local or parameter, or a stored
+    /// property (not a computed one, whose value is new).
+    fn borrowable_place(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(id, _) => self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) || self.stored_property(e),
+            ExprKind::Member(b, _) => self.stored_property(e) && (matches!(b.kind, ExprKind::SelfValue) || self.borrowable_place(b)),
+            _ => false,
+        }
     }
 
     /// Whether `b` moves `name` where it is used again (an `@escaping` parameter that is then
@@ -137,4 +184,201 @@ impl Lcx<'_> {
             _ => true,
         }
     }
+}
+
+fn base_is_tuple(l: &Lcx<'_>, base: &Expr) -> bool {
+    l.type_of(base).is_some_and(|t| matches!(l.norm_ty(&t).kind, TypeKind::Tuple(..)))
+}
+
+// ───────────────────────────────────────────── inferred `borrowing` parameters (C2)
+
+impl Lcx<'_> {
+    /// The parameters (name spans) that may be inferred `borrowing` (C2 in the proposal): an
+    /// owned parameter of a function or of a struct's or enum's method, whose type is copied by
+    /// `clone()` (a `String`, an array, a dictionary, a `Set`, the program's own struct or enum).
+    /// Left owned, as declared:
+    /// - initializers (they store their arguments), subscripts and accessors;
+    /// - members of classes, actors and protocols, and methods named like a protocol requirement
+    ///   (a witness's signature is the protocol's);
+    /// - `public` and `open` functions (a library's interface keeps its declared conventions);
+    /// - `async` functions, operators, and functions used as values (`xs.map(f)`);
+    /// - parameters with a default value, variadic ones, and other types (numbers and `Copyable`
+    ///   types gain nothing; class references, functions, optionals, tuples and generic types
+    ///   are not inferred).
+    pub fn param_candidates(&self, file: &File) -> std::collections::HashSet<rustyswift_syntax::Span> {
+        let mut reqs = std::collections::HashSet::new();
+        let mut classes = std::collections::HashSet::new();
+        for item in file.items.iter().chain(self.extern_items.iter()) {
+            match &item.kind {
+                ItemKind::Protocol(p) => {
+                    classes.insert(p.name.name.clone());
+                    for m in &p.members {
+                        if let ItemKind::Func(f) = &m.kind {
+                            reqs.insert(f.name.name.clone());
+                        }
+                    }
+                }
+                ItemKind::Class(d) => {
+                    classes.insert(d.name.name.clone());
+                }
+                _ => {}
+            }
+        }
+        let mut values = std::collections::HashSet::new();
+        fn_values(file, &mut values);
+        let mut out = std::collections::HashSet::new();
+        for item in &file.items {
+            let members: Vec<&Item> = match &item.kind {
+                ItemKind::Func(_) => vec![item],
+                ItemKind::Struct(d) => d.members.iter().collect(),
+                ItemKind::Enum(d) => d.members.iter().collect(),
+                ItemKind::Extension(d) => match crate::index::type_head_name(&d.ty) {
+                    Some(n) if !classes.contains(&n) && !self.ix.classes.contains_key(&n) => d.members.iter().collect(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            for m in members {
+                let ItemKind::Func(f) = &m.kind else { continue };
+                let name = &f.name.name;
+                if f.body.is_none()
+                    || f.effects.is_async
+                    || m.vis == Visibility::Public
+                    || m.mods.subclassing_mod("open").is_some()
+                    || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    || reqs.contains(name)
+                    || values.contains(name)
+                {
+                    continue;
+                }
+                for p in &f.params {
+                    if let Some(n) = &p.name
+                        && p.mode == ParamMode::Owned
+                        && p.default.is_none()
+                        && !p.variadic
+                        && self.inferable_type(&p.ty, &f.generics)
+                    {
+                        out.insert(n.span);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn inferable_type(&self, t: &Type, generics: &Generics) -> bool {
+        match &t.kind {
+            TypeKind::Array(e) => !matches!(e.kind, TypeKind::Function { .. }),
+            TypeKind::Dictionary(..) => true,
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let n = segs[0].name.name.as_str();
+                if generics.params.iter().any(|g| g.name.name == n) {
+                    return false;
+                }
+                match n {
+                    "String" | "Set" | "Array" | "Dictionary" => true,
+                    _ => {
+                        (self.ix.structs.contains_key(n) || self.ix.enums.contains_key(n))
+                            && !self.ix.classes.contains_key(n)
+                            && self.copyable_by_clone(t)
+                    }
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The functions named where they are not called: used as values (`xs.map(f)`, `let g = f`).
+fn fn_values(file: &File, out: &mut std::collections::HashSet<String>) {
+    let mut callees = std::collections::HashSet::new();
+    let mut named: Vec<(rustyswift_syntax::Span, String)> = vec![];
+    let mut visit = |e: &Expr| {
+        match &e.kind {
+            ExprKind::Call(c, _) => {
+                callees.insert(c.span);
+            }
+            ExprKind::Ident(id, _) => named.push((e.span, id.name.clone())),
+            ExprKind::Member(_, id) => named.push((e.span, id.name.clone())),
+            _ => {}
+        }
+        true
+    };
+    fn items(its: &[Item], f: &mut dyn FnMut(&Expr) -> bool) {
+        for it in its {
+            match &it.kind {
+                ItemKind::Func(d) => {
+                    if let Some(b) = &d.body {
+                        super::class::walk_block(b, f);
+                    }
+                    for p in &d.params {
+                        if let Some(e) = &p.default {
+                            super::class::walk_expr(e, f);
+                        }
+                    }
+                }
+                ItemKind::Init(d) => {
+                    if let Some(b) = &d.body {
+                        super::class::walk_block(b, f);
+                    }
+                }
+                ItemKind::Var(v) => {
+                    if let Some(e) = &v.init {
+                        super::class::walk_expr(e, f);
+                    }
+                    for b in [&v.getter].into_iter().flatten() {
+                        super::class::walk_block(b, f);
+                    }
+                    for a in [&v.setter, &v.will_set, &v.did_set].into_iter().flatten() {
+                        super::class::walk_block(&a.body, f);
+                    }
+                }
+                ItemKind::Subscript(s) => {
+                    for b in [&s.getter].into_iter().flatten() {
+                        super::class::walk_block(b, f);
+                    }
+                    if let Some(a) = &s.setter {
+                        super::class::walk_block(&a.body, f);
+                    }
+                }
+                ItemKind::Struct(d) | ItemKind::Class(d) => items(&d.members, f),
+                ItemKind::Enum(d) => items(&d.members, f),
+                ItemKind::Extension(d) => items(&d.members, f),
+                ItemKind::Protocol(d) => items(&d.members, f),
+                ItemKind::Stmt(s) => {
+                    super::class::walk_stmt(s, f);
+                }
+                ItemKind::Deinit(b) => {
+                    super::class::walk_block(b, f);
+                }
+                _ => {}
+            }
+        }
+    }
+    items(&file.items, &mut visit);
+    out.extend(named.into_iter().filter(|(sp, _)| !callees.contains(sp)).map(|(_, n)| n));
+}
+
+/// `file` with the parameters in `params` (name spans) declared `borrowing`.
+pub fn with_borrowing_params(file: &File, params: &std::collections::HashSet<rustyswift_syntax::Span>) -> File {
+    fn items(its: &mut [Item], params: &std::collections::HashSet<rustyswift_syntax::Span>) {
+        for it in its {
+            match &mut it.kind {
+                ItemKind::Func(f) => {
+                    for p in &mut f.params {
+                        if p.name.as_ref().is_some_and(|n| params.contains(&n.span)) {
+                            p.mode = ParamMode::Borrowing;
+                        }
+                    }
+                }
+                ItemKind::Struct(d) => items(&mut d.members, params),
+                ItemKind::Enum(d) => items(&mut d.members, params),
+                ItemKind::Extension(d) => items(&mut d.members, params),
+                _ => {}
+            }
+        }
+    }
+    let mut f = file.clone();
+    items(&mut f.items, params);
+    f
 }

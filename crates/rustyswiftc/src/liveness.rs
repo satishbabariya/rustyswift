@@ -19,6 +19,10 @@
 //! the type information it has. It does not change the generated code: `rustyswiftc
 //! --emit-implicit-copies` prints the copies it would insert.
 //!
+//! It also finds the `for` loops that can borrow their sequence (C1 in the proposal):
+//! [`Analysis::borrowed_fors`], decided by a first run of both passes, which a second run then
+//! treats as `for x in borrow xs`.
+//!
 //! It runs in two passes:
 //! 1. [`Resolver`]: a forward walk that resolves each identifier use to a binding, records which
 //!    bindings each closure and local function captures, and which bindings a `defer` or a local
@@ -54,6 +58,9 @@ pub struct MoveSite {
     pub field: bool,
     /// an argument of a call (the callee may drop it), rather than a stored or returned value
     pub arg: bool,
+    /// the moved value is (part of) a parameter whose borrow is being inferred (C2): the
+    /// parameter's name span
+    pub origin: Option<Span>,
 }
 
 /// The result of [`analyze`].
@@ -65,6 +72,16 @@ pub struct Analysis {
     /// created, or that the enclosing function does not own. A closure that owns its captures
     /// (`move`) must get copies of them.
     pub capture_copies: HashMap<Span, Vec<String>>,
+    /// the sequences of `for` loops that borrow (C1 in the proposal): the sequence is used again
+    /// after the loop, or is not owned, and the loop body does not change it. The loop iterates
+    /// it as `for x in borrow xs`, and its element is a borrow.
+    pub borrowed_fors: HashSet<Span>,
+    /// per closure (its body's span): the captures of [`Analysis::capture_copies`] that are (part
+    /// of) a parameter whose borrow is being inferred, with that parameter's name span
+    pub capture_origins: HashMap<Span, Vec<(String, Span)>>,
+    /// the borrowed `for` sequences ([`Analysis::borrowed_fors`]) rooted at a parameter whose
+    /// borrow is being inferred: sequence span → the parameter's name span
+    pub for_origins: HashMap<Span, Span>,
 }
 
 impl MoveSite {
@@ -91,6 +108,12 @@ struct Var {
     ctx: u32,
     /// a top-level variable that a function reads: a global, not a local of `main`
     global: bool,
+    /// a `let`/`var`, a parameter or `self`: a place of its own (a pattern binding may be a
+    /// reference into the matched value)
+    simple: bool,
+    /// a parameter whose borrow is being inferred, or a binding that borrows from one: the
+    /// parameter's name span
+    origin: Option<Span>,
 }
 
 /// The result of pass 1.
@@ -111,6 +134,11 @@ struct Resolved {
     /// per context: bindings read by a `defer` or captured by a local function. They are live
     /// for the whole context.
     pinned: HashMap<u32, HashSet<VarId>>,
+    /// see [`Analysis::for_origins`]
+    for_origins: HashMap<Span, Span>,
+    /// the places that change a binding: an assignment to it (or into it: `a.b[i] = …`), `&x`,
+    /// a mutating method call on it. Their spans, per binding.
+    mutated: HashMap<VarId, Vec<Span>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,6 +176,14 @@ struct Resolver<'a> {
     props: HashMap<String, HashSet<String>>,
     /// the type whose members are being resolved
     cur_type: Option<String>,
+    /// the names of the mutating methods: the program's own, and the standard library's
+    mutating: HashSet<String>,
+    /// `for` sequences that borrow (see [`Analysis::borrowed_fors`])
+    borrowed_fors: &'a HashSet<Span>,
+    /// the parameters (name spans) whose borrow is being inferred
+    inferred: &'a HashSet<Span>,
+    /// the origin of the bindings being defined (see [`Var::origin`])
+    cur_origin: Option<Span>,
 }
 
 /// One function context for pass 2.
@@ -165,8 +201,57 @@ enum BodyStmts<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    fn new() -> Self {
-        Resolver { r: Resolved::default(), scopes: vec![], frames: vec![], next_ctx: 0, in_defer: 0, bodies: vec![], props: HashMap::new(), cur_type: None }
+    fn new(borrowed_fors: &'a HashSet<Span>, inferred: &'a HashSet<Span>) -> Self {
+        let mutating = MUTATING.iter().map(|s| s.to_string()).collect();
+        Resolver {
+            r: Resolved::default(),
+            scopes: vec![],
+            frames: vec![],
+            next_ctx: 0,
+            in_defer: 0,
+            bodies: vec![],
+            props: HashMap::new(),
+            cur_type: None,
+            mutating,
+            borrowed_fors,
+            inferred,
+            cur_origin: None,
+        }
+    }
+
+    /// The origin of the place `e` is rooted at, when the bindings matched from it are borrows.
+    fn place_origin(&self, e: &Expr) -> Option<Span> {
+        let e = match &e.kind {
+            ExprKind::Ownership(OwnershipOp::Borrow, b) => b,
+            _ => e,
+        };
+        self.place_root(e).and_then(|v| self.r.vars[v as usize].origin)
+    }
+
+    /// `pattern_defs` with the bindings borrowing from `subject` when `owner` is `Borrowed`
+    fn borrowed_defs(&mut self, p: &'a Pattern, binding: bool, owner: Owner, subject: &Expr) {
+        let outer = self.cur_origin;
+        if owner == Owner::Borrowed {
+            self.cur_origin = self.place_origin(subject);
+        }
+        self.pattern_defs(p, binding, owner);
+        self.cur_origin = outer;
+    }
+
+    /// The binding a place is rooted at (`a`, `a.b[i]`, `self.items`, `items`), once resolved.
+    fn place_root(&self, e: &Expr) -> Option<VarId> {
+        match &e.kind {
+            ExprKind::Ident(id, _) => self.r.uses.get(&id.span).copied(),
+            ExprKind::SelfValue => self.r.uses.get(&e.span).copied(),
+            ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) | ExprKind::Paren(b) => self.place_root(b),
+            _ => None,
+        }
+    }
+
+    fn mutates(&mut self, place: &Expr, span: Span) {
+        if let Some(v) = self.place_root(place) {
+            self.r.mutated.entry(v).or_default().push(span);
+        }
     }
 
     fn ctx(&self) -> u32 {
@@ -175,7 +260,7 @@ impl<'a> Resolver<'a> {
 
     fn define(&mut self, name: &Ident, owner: Owner) -> VarId {
         let id = self.r.vars.len() as VarId;
-        self.r.vars.push(Var { name: name.name.clone(), owner, ctx: self.ctx(), global: false });
+        self.r.vars.push(Var { name: name.name.clone(), owner, ctx: self.ctx(), global: false, simple: false, origin: self.cur_origin });
         self.r.defs.insert(name.span, id);
         if let Some(s) = self.scopes.last_mut() {
             s.insert(name.name.clone(), id);
@@ -184,7 +269,21 @@ impl<'a> Resolver<'a> {
     }
 
     fn define_self(&mut self, owner: Owner, span: Span) -> VarId {
-        self.define(&Ident { name: "self".into(), span }, owner)
+        let v = self.define(&Ident { name: "self".into(), span }, owner);
+        self.r.vars[v as usize].simple = true;
+        v
+    }
+
+    /// A parameter, or the names a `let`/`var` declares: places of their own.
+    fn define_simple(&mut self, p: &'a Pattern, owner: Owner) {
+        self.pattern_defs(p, true, owner);
+        let mut names = HashSet::new();
+        pattern_idents(p, &mut names);
+        for sp in names {
+            if let Some(&v) = self.r.defs.get(&sp) {
+                self.r.vars[v as usize].simple = true;
+            }
+        }
     }
 
     fn lookup(&mut self, name: &str) -> Option<VarId> {
@@ -263,7 +362,7 @@ impl<'a> Resolver<'a> {
             Some(&id) => id,
             None => {
                 let id = self.r.vars.len() as VarId;
-                self.r.vars.push(Var { name: format!("${n}"), owner: Owner::Owned, ctx, global: false });
+                self.r.vars.push(Var { name: format!("${n}"), owner: Owner::Owned, ctx, global: false, simple: false, origin: None });
                 f.dollars.insert(n, id);
                 id
             }
@@ -315,6 +414,11 @@ impl<'a> Resolver<'a> {
                 {
                     pattern_names(&v.pattern, props);
                 }
+                if let ItemKind::Func(f) = &m.kind
+                    && m.mods.is_mutating
+                {
+                    self.mutating.insert(f.name.name.clone());
+                }
             }
         }
         let main = self.open(FrameKind::Main, None);
@@ -322,7 +426,7 @@ impl<'a> Resolver<'a> {
         for item in &file.items {
             match &item.kind {
                 ItemKind::Var(v) if v.getter.is_none() => {
-                    self.pattern_defs(&v.pattern, true, Owner::Owned);
+                    self.define_simple(&v.pattern, Owner::Owned);
                     main_items.push(item);
                 }
                 ItemKind::Stmt(_) => main_items.push(item),
@@ -458,7 +562,13 @@ impl<'a> Resolver<'a> {
                 self.expr(d);
             }
             if let Some(n) = &p.name {
-                self.define(n, param_owner(p.mode));
+                let inferred = p.mode == ParamMode::Borrowing && self.inferred.contains(&n.span);
+                let v = self.define(n, if inferred { Owner::Borrowed } else { param_owner(p.mode) });
+                let var = &mut self.r.vars[v as usize];
+                var.simple = true;
+                if inferred {
+                    var.origin = Some(n.span);
+                }
             }
         }
         self.block_inner(body);
@@ -498,7 +608,7 @@ impl<'a> Resolver<'a> {
                     if v.getter.is_some() || v.setter.is_some() {
                         self.accessors(v);
                     }
-                    self.pattern_defs(&v.pattern, true, Owner::Owned);
+                    self.define_simple(&v.pattern, Owner::Owned);
                 }
                 ItemKind::Func(f) => {
                     // a local function: callable before its declaration, so its name is not a
@@ -555,8 +665,13 @@ impl<'a> Resolver<'a> {
             StmtKind::For { pattern, seq, where_clause, body, .. } => {
                 self.expr(seq);
                 self.push_scope();
-                let owner = if is_borrow(seq) { Owner::Borrowed } else { Owner::Owned };
-                self.pattern_defs(pattern, true, owner);
+                let owner = if is_borrow(seq) || self.borrowed_fors.contains(&seq.span) { Owner::Borrowed } else { Owner::Owned };
+                if self.borrowed_fors.contains(&seq.span)
+                    && let Some(o) = self.place_origin(seq)
+                {
+                    self.r.for_origins.insert(seq.span, o);
+                }
+                self.borrowed_defs(pattern, true, owner, seq);
                 if let Some(w) = where_clause {
                     self.expr(w);
                 }
@@ -608,7 +723,7 @@ impl<'a> Resolver<'a> {
             Condition::Case { pattern, init, .. } => {
                 self.expr(init);
                 let owner = if is_borrow(init) || self.not_owned_place(init) { Owner::Borrowed } else { Owner::Owned };
-                self.pattern_defs(pattern, false, owner);
+                self.borrowed_defs(pattern, false, owner, init);
             }
         }
     }
@@ -656,12 +771,15 @@ impl<'a> Resolver<'a> {
                     self.r.uses.insert(e.span, v);
                 }
             }
+            ExprKind::InOut(b) => {
+                self.expr(b);
+                self.mutates(b, e.span);
+            }
             ExprKind::Member(b, _)
             | ExprKind::ForceUnwrap(b)
             | ExprKind::OptionalChain(b)
             | ExprKind::Unary(_, b)
             | ExprKind::Cast(b, _, _)
-            | ExprKind::InOut(b)
             | ExprKind::Try(_, b)
             | ExprKind::Await(b)
             | ExprKind::Ownership(_, b)
@@ -671,8 +789,25 @@ impl<'a> Resolver<'a> {
                 for a in args {
                     self.expr(&a.value);
                 }
+                if matches!(e.kind, ExprKind::Call(..)) {
+                    match &c.kind {
+                        ExprKind::Member(base, m) if self.mutating.contains(&m.name) => self.mutates(base, e.span),
+                        // a mutating method of `self` called without `self.`
+                        ExprKind::Ident(id, _) if self.mutating.contains(&id.name) && !self.r.uses.contains_key(&id.span) => {
+                            if let Some(&v) = self.scopes.iter().rev().find_map(|s| s.get("self")) {
+                                self.r.mutated.entry(v).or_default().push(e.span);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
-            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
+            ExprKind::Assign(_, a, b) => {
+                self.expr(a);
+                self.expr(b);
+                self.mutates(a, e.span);
+            }
+            ExprKind::Binary(_, a, b) => {
                 self.expr(a);
                 self.expr(b);
             }
@@ -733,7 +868,7 @@ impl<'a> Resolver<'a> {
                 for case in &s.cases {
                     self.push_scope();
                     for item in &case.items {
-                        self.pattern_defs(&item.pattern, false, owner);
+                        self.borrowed_defs(&item.pattern, false, owner, &s.subject);
                         if let Some(w) = &item.where_clause {
                             self.expr(w);
                         }
@@ -776,6 +911,22 @@ fn type_name(t: &Type) -> Option<String> {
     match &t.kind {
         TypeKind::Path(segs) => segs.last().map(|s| s.name.name.clone()),
         _ => None,
+    }
+}
+
+/// The identifier spans a `let`/`var` pattern declares.
+fn pattern_idents(p: &Pattern, out: &mut HashSet<Span>) {
+    match &p.kind {
+        PatternKind::Ident(id) => {
+            out.insert(id.span);
+        }
+        PatternKind::Binding { inner, .. } | PatternKind::Typed(inner, _) => pattern_idents(inner, out),
+        PatternKind::Tuple(ps) => {
+            for p in ps {
+                pattern_idents(p, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -869,6 +1020,7 @@ struct Analyzer<'a> {
     ctx: u32,
     sites: &'a mut HashMap<Span, MoveSite>,
     capture_copies: &'a mut HashMap<Span, Vec<String>>,
+    capture_origins: &'a mut HashMap<Span, Vec<(String, Span)>>,
     /// the member paths moved so far (`MoveSite::field`)
     member_spans: HashSet<Span>,
     /// the call arguments seen so far (`MoveSite::arg`)
@@ -879,6 +1031,10 @@ struct Analyzer<'a> {
     pinned: Vec<Live>,
     /// the live set at the start of the next `case` body, for `fallthrough`
     fallthrough: Live,
+    /// see [`Analysis::borrowed_fors`]
+    borrowed_fors: &'a HashSet<Span>,
+    /// `for` loops whose body does not change the sequence: (sequence span, its move site)
+    for_candidates: &'a mut Vec<(Span, Span)>,
 }
 
 impl Analyzer<'_> {
@@ -894,10 +1050,10 @@ impl Analyzer<'_> {
         live.contains(&v) || self.pinned.iter().any(|p| p.contains(&v))
     }
 
-    fn record(&mut self, span: Span, kind: MoveKind) {
+    fn record(&mut self, span: Span, kind: MoveKind, origin: Option<Span>) {
         let field = self.r.implicit_self.contains(&span) || self.member_spans.contains(&span);
         let arg = self.arg_spans.contains(&span);
-        let site = self.sites.entry(span).or_insert(MoveSite { span, kind, field, arg });
+        let site = self.sites.entry(span).or_insert(MoveSite { span, kind, field, arg, origin });
         site.kind = site.kind.max(kind);
     }
 
@@ -919,7 +1075,8 @@ impl Analyzer<'_> {
             }
         };
         if let Some(k) = kind {
-            self.record(span, k);
+            let origin = self.var(v).origin;
+            self.record(span, k, origin);
         }
         live.insert(v);
     }
@@ -1065,7 +1222,24 @@ impl Analyzer<'_> {
                     }
                     head = new;
                 }
-                let u = if is_borrow(seq) || matches!(seq.kind, ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)) { Use::Read } else { Use::Move };
+                let borrowed = self.borrowed_fors.contains(&seq.span);
+                if !borrowed
+                    && !is_borrow(seq)
+                    && let Some(v) = self.path_root(seq)
+                    && self.tracked(v)
+                    // (a closure's captured value: an async closure's future cannot borrow from
+                    // the closure, so it iterates a copy)
+                    && self.var(v).ctx == self.ctx
+                    && self.var(v).simple
+                    && !self.r.mutated.get(&v).is_some_and(|ms| ms.iter().any(|m| within(*m, body.span)))
+                {
+                    let site = match &seq.kind {
+                        ExprKind::Ident(id, _) => id.span,
+                        _ => seq.span,
+                    };
+                    self.for_candidates.push((seq.span, site));
+                }
+                let u = if borrowed || is_borrow(seq) || matches!(seq.kind, ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)) { Use::Read } else { Use::Move };
                 self.expr(seq, u, head)
             }
             StmtKind::Do { body, catches } => {
@@ -1315,6 +1489,15 @@ impl Analyzer<'_> {
                         })
                         .map(|&v| self.var(v).name.clone())
                         .collect();
+                    let origins: Vec<(String, Span)> = caps.iter().filter_map(|&v| self.var(v).origin.map(|o| (self.var(v).name.clone(), o))).collect();
+                    if !origins.is_empty() {
+                        let entry = self.capture_origins.entry(c.body.span).or_default();
+                        for o in origins {
+                            if !entry.contains(&o) {
+                                entry.push(o);
+                            }
+                        }
+                    }
                     if !copies.is_empty() {
                         let entry = self.capture_copies.entry(c.body.span).or_default();
                         copies.retain(|n| !entry.contains(n));
@@ -1451,14 +1634,51 @@ fn is_print(callee: &Expr) -> bool {
 }
 
 /// Every move in `file`, and the captures closures must copy. See the module documentation.
-pub fn analyze(file: &File) -> Analysis {
-    let mut res = Resolver::new();
+///
+/// A `for` loop borrows its sequence when the sequence is used again (or not owned) and the body
+/// does not change it ([`Analysis::borrowed_fors`]). That is decided by a first run; the second
+/// run treats those loops as `for x in borrow xs`, which makes their elements borrows. Borrowing
+/// rather than moving the sequence only adds a use of it, so the decision does not change.
+///
+/// `inferred`: the parameters (name spans) whose borrow is being inferred (C2). They are declared
+/// `borrowing` in `file`, and are analyzed as borrowed but not explicit: a move of one (or of a
+/// part of it, or of a binding that borrows from it) is a copy, with [`MoveSite::origin`] set.
+pub fn analyze(file: &File, inferred: &HashSet<Span>) -> Analysis {
+    let (first, candidates) = run(file, &HashSet::new(), inferred);
+    let sites: HashMap<Span, MoveKind> = first.moves.iter().map(|m| (m.span, m.kind)).collect();
+    let borrowed: HashSet<Span> = candidates.into_iter().filter(|(_, site)| sites.get(site).is_some_and(|k| *k != MoveKind::Last)).map(|(seq, _)| seq).collect();
+    if borrowed.is_empty() {
+        return first;
+    }
+    let (mut a, _) = run(file, &borrowed, inferred);
+    a.borrowed_fors = borrowed;
+    a
+}
+
+fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> (Analysis, Vec<(Span, Span)>) {
+    let mut res = Resolver::new(borrowed_fors, inferred);
     res.file(file);
-    let Resolver { r, bodies, .. } = res;
+    let Resolver { mut r, bodies, .. } = res;
+    let for_origins = std::mem::take(&mut r.for_origins);
     let mut sites = HashMap::new();
     let mut capture_copies = HashMap::new();
+    let mut capture_origins = HashMap::new();
+    let mut for_candidates = vec![];
     for b in &bodies {
-        let mut an = Analyzer { r: &r, ctx: b.ctx, sites: &mut sites, capture_copies: &mut capture_copies, member_spans: HashSet::new(), arg_spans: HashSet::new(), targets: vec![], pinned: vec![], fallthrough: Live::new() };
+        let mut an = Analyzer {
+            r: &r,
+            ctx: b.ctx,
+            sites: &mut sites,
+            capture_copies: &mut capture_copies,
+            capture_origins: &mut capture_origins,
+            member_spans: HashSet::new(),
+            arg_spans: HashSet::new(),
+            targets: vec![],
+            pinned: vec![],
+            fallthrough: Live::new(),
+            borrowed_fors,
+            for_candidates: &mut for_candidates,
+        };
         if let Some(p) = r.pinned.get(&b.ctx) {
             an.pinned.push(p.clone());
         }
@@ -1487,27 +1707,47 @@ pub fn analyze(file: &File) -> Analysis {
     }
     let mut moves: Vec<MoveSite> = sites.into_values().collect();
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
-    Analysis { moves, capture_copies }
+    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new(), capture_origins, for_origins }, for_candidates)
 }
+
+/// Whether span `a` lies within `b`.
+fn within(a: Span, b: Span) -> bool {
+    b.lo <= a.lo && a.hi <= b.hi
+}
+
+/// The standard library's mutating methods, by name: a `for` loop whose body calls one on its
+/// sequence does not borrow it.
+const MUTATING: &[&str] = &[
+    "append", "insert", "remove", "removeAll", "removeFirst", "removeLast", "removeSubrange", "removeValue", "popFirst", "popLast", "sort", "reverse", "shuffle", "swapAt",
+    "updateValue", "merge", "formUnion", "formIntersection", "formSymmetricDifference", "subtract", "replaceSubrange", "reserveCapacity", "partition", "next", "toggle", "negate",
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// The copies implicit copies would insert in `src`: `line:text` (`!` marks "not owned").
+    /// A `for` loop that borrows its sequence is `line:borrow xs`.
     fn copies(src: &str) -> Vec<String> {
         let (file, diags) = rustyswift_syntax::parse_file(src);
         assert!(diags.is_empty(), "{diags:?}");
-        analyze(&file)
+        let a = analyze(&file, &HashSet::new());
+        let at = |sp: Span| (src[..sp.lo as usize].matches('\n').count() + 1, &src[sp.lo as usize..sp.hi as usize]);
+        let mut out: Vec<(u32, String)> = a
             .moves
             .into_iter()
             .filter(|s| s.needs_copy())
             .map(|s| {
-                let line = src[..s.span.lo as usize].matches('\n').count() + 1;
-                let text = &src[s.span.lo as usize..s.span.hi as usize];
-                format!("{line}:{text}{}", if s.kind == MoveKind::NotOwned { "!" } else { "" })
+                let (line, text) = at(s.span);
+                (s.span.lo, format!("{line}:{text}{}", if s.kind == MoveKind::NotOwned { "!" } else { "" }))
             })
-            .collect()
+            .collect();
+        out.extend(a.borrowed_fors.iter().map(|&sp| {
+            let (line, text) = at(sp);
+            (sp.lo, format!("{line}:borrow {text}"))
+        }));
+        out.sort();
+        out.into_iter().map(|(_, s)| s).collect()
     }
 
     #[test]
@@ -1533,7 +1773,35 @@ mod tests {
     #[test]
     fn a_for_loop_consumes_its_sequence_unless_it_borrows_it() {
         let src = "func f(_ xs: [String]) {\n    for x in xs { take(x) }\n    for x in borrow xs { take(x) }\n    print(xs)\n}\n";
-        assert_eq!(copies(src), ["2:xs", "3:x!"]);
+        assert_eq!(copies(src), ["2:borrow xs", "2:x!", "3:x!"]);
+        // the last use: the loop consumes the sequence, and owns its elements
+        let src = "func f(_ xs: [String]) {\n    print(xs)\n    for x in xs { take(x) }\n}\n";
+        assert_eq!(copies(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn moves_of_an_inferred_borrow_name_their_parameter() {
+        // `p` is declared `borrowing` by the inference: its moves, and those of the bindings
+        // that borrow from it, are copies that name it
+        let src = "func f(_ p: borrowing Node) -> Node {\n    switch p {\n    case .leaf(let s):\n        print(s)\n    case .pair(let a, _):\n        return a\n    }\n    return p\n}\n";
+        let (file, diags) = rustyswift_syntax::parse_file(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        let ItemKind::Func(f) = &file.items[0].kind else { panic!() };
+        let p = f.params[0].name.as_ref().unwrap().span;
+        let a = analyze(&file, &HashSet::from([p]));
+        let moved: Vec<(&str, bool)> = a.moves.iter().map(|m| (&src[m.span.lo as usize..m.span.hi as usize], m.origin == Some(p))).collect();
+        assert_eq!(moved, [("a", true), ("p", true)]);
+        // declared `borrowing`, it is explicit: never copied itself, and nothing names it
+        let a = analyze(&file, &HashSet::new());
+        assert!(a.moves.iter().all(|m| m.origin.is_none() && &src[m.span.lo as usize..m.span.hi as usize] != "p"));
+    }
+
+    #[test]
+    fn a_loop_that_changes_its_sequence_iterates_a_copy() {
+        let src = "func f() {\n    var xs = [\"a\"]\n    for x in xs { xs.append(x) }\n    print(xs)\n}\n";
+        assert_eq!(copies(src), ["3:xs"]);
+        let src = "struct S {\n    var items: [String]\n    mutating func add(_ s: String) {}\n    mutating func f() {\n        for x in items { add(x) }\n    }\n    func g() {\n        for x in items { print(x) }\n    }\n}\n";
+        assert_eq!(copies(src), ["5:items!", "8:borrow items"]);
     }
 
     #[test]
@@ -1613,7 +1881,7 @@ mod tests {
     fn a_closure_copies_the_captures_used_after_it() {
         let src = "func f(_ s: String, _ t: String) {\n    let g = { take(s); take(t) }\n    print(s)\n    g()\n}\n";
         let (file, _) = rustyswift_syntax::parse_file(src);
-        let caps: Vec<Vec<String>> = analyze(&file).capture_copies.into_values().collect();
+        let caps: Vec<Vec<String>> = analyze(&file, &HashSet::new()).capture_copies.into_values().collect();
         assert_eq!(caps, [vec!["s".to_string()]]);
     }
 
@@ -1621,7 +1889,7 @@ mod tests {
     fn arguments_and_properties_are_marked() {
         let src = "struct S {\n    var name: String\n    func f(_ a: String) {\n        take(name)\n        let b = a\n        print(b)\n    }\n}\n";
         let (file, _) = rustyswift_syntax::parse_file(src);
-        let moves = analyze(&file).moves;
+        let moves = analyze(&file, &HashSet::new()).moves;
         let at = |text: &str| moves.iter().find(|m| &src[m.span.lo as usize..m.span.hi as usize] == text).map(|m| (m.field, m.arg));
         assert_eq!(at("name"), Some((true, true)));
         assert_eq!(at("a"), Some((false, false)));

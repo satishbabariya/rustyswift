@@ -10,6 +10,7 @@ mod actor;
 mod attr;
 mod class;
 mod copies;
+pub use copies::with_borrowing_params;
 mod default_fns;
 mod describe;
 mod dispatch;
@@ -401,6 +402,17 @@ pub struct Lcx<'a> {
     pub moves: HashMap<rustyswift_syntax::Span, crate::liveness::MoveSite>,
     /// with `implicit_copies`: per closure body, the captures a `move` closure copies
     pub capture_copies: HashMap<rustyswift_syntax::Span, Vec<String>>,
+    /// `for` loops that borrow their sequence (`liveness::Analysis::borrowed_fors`)
+    pub borrowed_fors: HashSet<rustyswift_syntax::Span>,
+    /// with `implicit_copies`: per closure body, its captures that borrow from a parameter whose
+    /// borrow is being inferred (`liveness::Analysis::capture_origins`)
+    pub capture_origins: HashMap<rustyswift_syntax::Span, Vec<(String, rustyswift_syntax::Span)>>,
+    /// parameters (name spans) declared `borrowing` by inference (C2, `copies.rs`)
+    pub inferred_params: HashSet<rustyswift_syntax::Span>,
+    /// `liveness::Analysis::for_origins`
+    pub for_origins: HashMap<rustyswift_syntax::Span, rustyswift_syntax::Span>,
+    /// out: the inferred parameters the lowering had to copy, which must be owned instead
+    pub param_copies: HashSet<rustyswift_syntax::Span>,
     /// with `implicit_copies`: arguments being lowered for a `borrowing` parameter
     pub borrowed_args: HashSet<rustyswift_syntax::Span>,
     /// with `implicit_copies`: the crate's `~Copyable` types, which are never copied implicitly
@@ -491,6 +503,11 @@ impl<'a> Lcx<'a> {
             implicit_copies: false,
             moves: HashMap::new(),
             capture_copies: HashMap::new(),
+            borrowed_fors: HashSet::new(),
+            capture_origins: HashMap::new(),
+            inferred_params: HashSet::new(),
+            for_origins: HashMap::new(),
+            param_copies: HashSet::new(),
             borrowed_args: HashSet::new(),
             noncopyable: HashSet::new(),
             generic_bounds: HashMap::new(),
