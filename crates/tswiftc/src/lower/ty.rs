@@ -78,6 +78,8 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "Sendable" => &[&["{{root}}", "std", "marker", "Send"]],
         // a generic constraint `S: Sequence`, with `S.Element` its element type (#120)
         "Sequence" => &[&["{{root}}", "tswift_rt", "Sequence"]],
+        // `I: IteratorProtocol`, with `I.Element` (#359)
+        "IteratorProtocol" => &[&["{{root}}", "tswift_rt", "IteratorProtocol"]],
         // the collection protocols, each with its `Index` (#330)
         "Collection" => &[&["{{root}}", "tswift_rt", "Collection"]],
         "BidirectionalCollection" => &[&["{{root}}", "tswift_rt", "BidirectionalCollection"]],
@@ -330,7 +332,37 @@ impl<'a> Lcx<'a> {
                         }
                     }
                 }
-                None => out.push(self.rb.segment(&seg.name.name, ssp, Some(args))),
+                None => {
+                    // `W<Bag>` with `struct W<S: Sequence>` and a class `Bag`: the field holds the
+                    // object wrapped (`W<ClassSeq<Bag>>`, #359)
+                    let mut args = args;
+                    if i == 0
+                        && let Some(info) = self.ix.structs.get(&seg.name.name)
+                        && !info.generic_bounds.is_empty()
+                    {
+                        for (j, a) in seg.generic_args.iter().enumerate() {
+                            let Some((_, b)) = info.generic_bounds.get(j) else { continue };
+                            let want = if b.iter().any(|p| p == "Sequence") {
+                                "ClassSeq"
+                            } else if b.iter().any(|p| p == "IteratorProtocol") {
+                                "ClassIter"
+                            } else {
+                                continue;
+                            };
+                            if self.class_sequence_kind_of(a) == Some(want)
+                                && let r::TyKind::Path(None, p) = &args[j].kind
+                                && let Some(last) = p.segments.last()
+                                && last.ident.name.as_str() == "Rc"
+                                && let Some(ga) = &last.args
+                                && let r::GenericArgs::AngleBracketed(ab) = &**ga
+                                && let Some(r::AngleBracketedArg::Arg(r::GenericArg::Type(storage))) = ab.args.first()
+                            {
+                                args[j] = self.rb.ty_global_generic(&["tswift_rt", want], thin_vec::thin_vec![storage.clone()], ssp);
+                            }
+                        }
+                    }
+                    out.push(self.rb.segment(&seg.name.name, ssp, Some(args)))
+                }
             }
         }
         self.rb.path_from_segments(out, sp)

@@ -897,6 +897,20 @@ where
     type Element = I::Item;
 }
 
+/// Swift `IteratorProtocol` as a generic constraint: `struct Steps<I: IteratorProtocol>` is
+/// `struct Steps<I: ::tswift_rt::IteratorProtocol>`, and `it.next()` steps it. Every Rust
+/// `Iterator` is one, with its `Item` as the `Element` (#359).
+pub trait IteratorProtocol: Iterator<Item = <Self as IteratorProtocol>::Element> {
+    /// Swift `Element`.
+    type Element: Clone + 'static;
+}
+impl<I: Iterator> IteratorProtocol for I
+where
+    I::Item: Clone + 'static,
+{
+    type Element = I::Item;
+}
+
 /// `Array(s)` for a generic `S: Sequence`: the elements of a copy of `s`, in order (Swift does
 /// not consume `s`).
 pub fn ts_sequence_array<S: Sequence + Clone>(s: &S) -> Vec<S::Element> {
@@ -1045,6 +1059,19 @@ impl<C: SwiftClassSequence + ?Sized> IntoIterator for &ClassSeq<C> {
         C::ts_class_iter(&self.0)
     }
 }
+/// A field typed `S: Sequence` that holds a class's object reads as the object.
+impl<C: ?Sized> std::ops::Deref for ClassSeq<C> {
+    type Target = std::rc::Rc<C>;
+    fn deref(&self) -> &std::rc::Rc<C> {
+        &self.0
+    }
+}
+impl<C: ToSwiftArray + ?Sized> ToSwiftArray for ClassSeq<C> {
+    type Element = C::Element;
+    fn ts_to_array(&self) -> Vec<C::Element> {
+        self.0.ts_to_array()
+    }
+}
 impl<C: ?Sized> std::fmt::Debug for ClassSeq<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ClassSeq<_>")
@@ -1065,6 +1092,12 @@ impl<C: SwiftClassIterator + ?Sized> Iterator for ClassIter<C> {
     type Item = C::Element;
     fn next(&mut self) -> Option<C::Element> {
         self.0.ts_next()
+    }
+}
+impl<C: ?Sized> std::ops::Deref for ClassIter<C> {
+    type Target = std::rc::Rc<C>;
+    fn deref(&self) -> &std::rc::Rc<C> {
+        &self.0
     }
 }
 impl<C: ?Sized> std::fmt::Debug for ClassIter<C> {

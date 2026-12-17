@@ -376,3 +376,53 @@ final class Counter: IteratorProtocol {
 print(Array(AnyIterator(Counter())))
 ---
 [100, 200, 300]
+
+=== Sequence | your own: a class stored in a generic field
+final class Bag: Sequence {
+    var items: [Int] = [1, 2]
+    func add(_ x: Int) { items.append(x) }
+    func makeIterator() -> IndexingIterator<[Int]> { items.makeIterator() }
+}
+struct Wrapper<S: Sequence> {
+    let base: S
+}
+struct Labeled<S> where S: Sequence {
+    let base: S
+    let label: String
+    init(_ base: S, label: String) {
+        self.base = base
+        self.label = label
+    }
+}
+func make() -> Wrapper<Bag> { Wrapper(base: Bag()) }
+let w = make()
+w.base.add(3)
+print(Array(w.base), w.base.map { $0 * 10 })
+let l = Labeled(Bag(), label: "bag")
+print(l.label, Array(l.base))
+---
+[1, 2, 3] [10, 20, 30]
+bag [1, 2]
+
+=== IteratorProtocol | a generic type over an iterator
+struct Pairs<I: IteratorProtocol> {
+    var base: I
+    mutating func nextPair() -> (I.Element, I.Element)? {
+        guard let a = base.next(), let b = base.next() else { return nil }
+        return (a, b)
+    }
+}
+final class Counter: IteratorProtocol {
+    var n = 0
+    func next() -> Int? {
+        n += 1
+        return n <= 4 ? n : nil
+    }
+}
+var p = Pairs(base: [1, 2, 3, 4, 5].makeIterator())
+print(p.nextPair()!, p.nextPair()!, p.nextPair() == nil)
+var q = Pairs(base: Counter())
+print(q.nextPair()!, q.nextPair()!)
+---
+(1, 2) (3, 4) true
+(1, 2) (3, 4)

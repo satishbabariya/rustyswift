@@ -35,7 +35,7 @@ BOOK = os.path.join(ROOT, "docs", "book", "reference", "stdlib-coverage.md")
 AREAS = [
     "Array", "ArraySlice", "ContiguousArray", "Dictionary", "Set", "String", "Substring",
     "Character", "Int", "Fixed-width integers", "Double", "Float", "Bool", "Optional", "Result",
-    "Range", "stride", "Sequence", "AnySequence", "AnyIterator", "Collection", "BidirectionalCollection", "RandomAccessCollection",
+    "Range", "stride", "Sequence", "IteratorProtocol", "AnySequence", "AnyIterator", "Collection", "BidirectionalCollection", "RandomAccessCollection",
     "RangeReplaceableCollection", "MutableCollection", "Synthesized conformances", "Global functions",
 ]
 

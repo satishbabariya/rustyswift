@@ -1284,11 +1284,21 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
     also `some Sequence`), each argument of `zip`, the receiver of `.lazy`
     (`ClassSeq(Rc::clone(&obj)).lazy()`), and `AnySequence(object)`. A `borrowing` parameter
     gets `&ClassSeq(Rc::clone(&obj))`.
+  - A field typed by a type parameter constrained to `Sequence` (`struct W<S: Sequence> { let s: S }`)
+    holds the object wrapped too: a memberwise argument is wrapped (`StructInfo.generic_bounds`),
+    an explicit init's arguments see its type's bounds, and the type `W<Bag>` is lowered as
+    `W<ClassSeq<Bag>>` (`ty.rs`, `type_path`). `ClassSeq` (and `ClassIter`) deref to the `Rc<C>`,
+    so the field still reads as the object (`w.s.add(1)`), and forward `ToSwiftArray`.
+  - An object nested inside such a parameter's type (`[S]` given `[Bag]`, `S?`, a tuple) is not
+    wrapped; it is an error that says so (`check_nested_class_seq`) rather than rustc's "does not
+    conform".
   - The algorithms reach `C` by autoderef, and the runtime forwards `ToSwiftArray` for `Rc<C>`.
 - A class that is an iterator also implements `SwiftClassIterator` (`ts_next(&self)`: a class's
   `next()` reads `&self`). The newtype `ClassIter<C>(Rc<C>)` is a Rust `Iterator` that steps the
-  object, so copies share the iteration as in Swift; `AnyIterator(object)` and an
-  `I: IteratorProtocol` argument wrap the object in it. A class that is its own iterator
+  object, so copies share the iteration as in Swift; `AnyIterator(object)`, an
+  `I: IteratorProtocol` argument and a field typed by such a parameter wrap the object in it.
+  `IteratorProtocol` as a constraint is the runtime trait of that name, implemented for every
+  `Iterator` with `I.Element` its `Item`. A class that is its own iterator
   (`Sequence, IteratorProtocol`) iterates `ClassIter(Rc::clone(this))`; its storage's algorithms
   and `ToSwiftArray` step `&self` with `iter::from_fn`.
 - In the type's own body and extensions, an unresolved bare name is an implicit-`self` member

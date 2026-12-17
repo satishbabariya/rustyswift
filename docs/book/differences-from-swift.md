@@ -257,6 +257,14 @@ own sequences, but an extension for one element type (`where Element == Int`) re
 non-generic sequence of yours only when its element type can be read from its iterator's `next()`;
 `extension Collection` members are available on all of them and on your own collections.
 
+### Class sequences inside generic containers
+
+A class object that is a sequence can be stored in a field typed by a `Sequence`-constrained type
+parameter (`let base: S`), but not inside an Array, Optional or tuple of that parameter
+(`let all: [S]` given `[Bag]`); that is an error saying so. Store each object in its own field, or
+pass `Array(object)`. **Why:** the object is wrapped (`ClassSeq`) where it meets the parameter, and
+the wrapping does not reach into other values yet.
+
 ### Conformers of a protocol must be copyable
 
 `any P` values are copied like other values, and so every type conforming to `P` must be

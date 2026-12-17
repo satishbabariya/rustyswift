@@ -3043,7 +3043,16 @@ impl<'a> Lcx<'a> {
                 let bind_args: &[Arg] = if matches!(callee, Callee::Free) { args } else { &[] };
                 let gmap = self.generic_bindings(f, generic_expected.as_ref(), bind_args);
                 let mut out = ThinVec::new();
-                let saved_bounds = std::mem::replace(&mut self.callee_bounds, f.generic_bounds.clone());
+                let mut bounds = f.generic_bounds.clone();
+                // an initializer's arguments may be typed by its type's parameters (`init(s: S)` in
+                // `struct W<S: Sequence>`)
+                if let Callee::Static(owner) = &callee
+                    && base == "init"
+                    && let Some(info) = self.ix.structs.get(owner)
+                {
+                    bounds.extend(info.generic_bounds.iter().cloned());
+                }
+                let saved_bounds = std::mem::replace(&mut self.callee_bounds, bounds);
                 for (p, m) in f.params.iter().zip(mapping) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
@@ -3108,7 +3117,14 @@ impl<'a> Lcx<'a> {
                         }
                     };
                     let v = match single {
-                        Some(i) => self.wrap_class_seq_arg(v, &args[i], p),
+                        Some(i) => {
+                            let bounds = self.callee_bounds.clone();
+                            if self.check_nested_class_seq(&p.ty, &args[i].value, &bounds) {
+                                v
+                            } else {
+                                self.wrap_class_seq_arg(v, &args[i], p)
+                            }
+                        }
                         None => v,
                     };
                     out.push(v);
@@ -3445,7 +3461,63 @@ impl<'a> Lcx<'a> {
     /// collection), `ClassIter` when it is only an iterator.
     pub fn class_sequence_kind(&self, value: &Expr) -> Option<&'static str> {
         let t = self.type_of(value)?;
-        let TypeKind::Path(segs) = &self.norm_ty(&t).kind else { return None };
+        self.class_sequence_kind_of(&t)
+    }
+
+    /// A class's object that is a sequence or an iterator, nested inside `value`'s type (`[Bag]`,
+    /// `Bag?`) where the parameter's type nests a type parameter constrained to `Sequence` or
+    /// `IteratorProtocol` (`[S]`): not wrapped yet, so an honest error instead of rustc's
+    /// "does not conform" (#359).
+    pub fn check_nested_class_seq(&mut self, param_ty: &Type, value: &Expr, bounds: &[(String, Vec<String>)]) -> bool {
+        let seq_params: Vec<String> = bounds
+            .iter()
+            .filter(|(_, b)| b.iter().any(|p| p == "Sequence" || p == "IteratorProtocol"))
+            .map(|(n, _)| n.clone())
+            .collect();
+        if seq_params.is_empty() || matches!(&param_ty.kind, TypeKind::Path(s) if s.len() == 1 && seq_params.contains(&s[0].name.name)) {
+            return false;
+        }
+        if !crate::index::mentions_any(param_ty, &seq_params) {
+            return false;
+        }
+        let Some(vt) = self.type_of(value) else { return false };
+        let mut found = None;
+        self.find_class_seq(&vt, &mut found);
+        let Some(c) = found else { return false };
+        let shown = crate::nested::qualified_name(&c);
+        self.err_with_note(
+            value.span,
+            format!("storing class '{shown}' as a sequence inside another type (an Array, an Optional, a tuple) is not supported yet"),
+            "store the object in a field or parameter typed by the type parameter itself, or pass `Array(object)`",
+        );
+        true
+    }
+
+    fn find_class_seq(&self, t: &Type, found: &mut Option<String>) {
+        if found.is_some() {
+            return;
+        }
+        if self.class_sequence_kind_of(t).is_some() {
+            if let TypeKind::Path(s) = &self.norm_ty(t).kind {
+                *found = s.first().map(|s| s.name.name.clone());
+            }
+            return;
+        }
+        match &t.kind {
+            TypeKind::Array(e) | TypeKind::Optional(e) => self.find_class_seq(e, found),
+            TypeKind::Dictionary(k, v) => {
+                self.find_class_seq(k, found);
+                self.find_class_seq(v, found);
+            }
+            TypeKind::Tuple(ts, _) => ts.iter().for_each(|t| self.find_class_seq(t, found)),
+            TypeKind::Path(segs) => segs.iter().flat_map(|s| &s.generic_args).for_each(|t| self.find_class_seq(t, found)),
+            _ => {}
+        }
+    }
+
+    /// [`class_sequence_kind`](Self::class_sequence_kind) of a type.
+    pub fn class_sequence_kind_of(&self, t: &Type) -> Option<&'static str> {
+        let TypeKind::Path(segs) = &self.norm_ty(t).kind else { return None };
         let [seg] = segs.as_slice() else { return None };
         let c = &seg.name.name;
         if !self.ix.classes.contains_key(c) {
@@ -3761,6 +3833,25 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 };
                 let v = self.expr_expect(&a.value, if generic { fn_ctx.as_ref() } else { fty.as_ref() });
+                // a class's object stored in a field typed `S: Sequence` (`I: IteratorProtocol`) (#359)
+                if let Some(fty) = fty
+                    && generic
+                {
+                    let bounds = info.generic_bounds.clone();
+                    self.check_nested_class_seq(fty, &a.value, &bounds);
+                }
+                let v = match fty {
+                    Some(fty) if generic => {
+                        let saved = std::mem::replace(&mut self.callee_bounds, info.generic_bounds.clone());
+                        let w = self.class_seq_wrapper(fty, &a.value);
+                        self.callee_bounds = saved;
+                        match w {
+                            Some(w) => self.rb.call_global(&["tswift_rt", w], thin_vec![v], sp),
+                            None => v,
+                        }
+                    }
+                    _ => v,
+                };
                 fields.push((self.rb.ident(fname, self.sp(a.span)), v));
             } else if let Some(d) = info.field_defaults.get(fname) {
                 // a default that may construct its own struct again is a function (#362)
