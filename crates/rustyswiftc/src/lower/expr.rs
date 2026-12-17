@@ -3181,6 +3181,22 @@ impl<'a> Lcx<'a> {
         std::iter::once(c.to_string()).chain(self.ix.hierarchy.ancestors(c)).find(|k| declares(k))
     }
 
+    /// The crate of the library that declares operator `op` (with `arity` operands) for its class
+    /// `c`: in the class, or as a global function with an operand of the class. `None` when the
+    /// operator is this crate's own (`func + (a: Lib.C, b: Int)` here).
+    fn extern_op_crate(&self, c: &str, op: &str, arity: usize) -> Option<String> {
+        self.extern_items.iter().zip(&self.extern_crates).find_map(|(it, k)| {
+            let found = match &it.kind {
+                ItemKind::Class(d) if d.name.name == c => {
+                    d.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == op && f.params.len() == arity && m.mods.is_static))
+                }
+                ItemKind::Func(f) => f.name.name == op && f.params.len() == arity && f.params.iter().any(|p| crate::index::type_head_name(&p.ty).as_deref() == Some(c)),
+                _ => false,
+            };
+            found.then(|| k.clone())
+        })
+    }
+
     /// A use of an operator function with a class operand (`a + b`, `-a`, `a += b`, and `a < b`
     /// for a class that is not `Comparable`): a call of the crate-local trait's method,
     /// `crate::__TsOp_add::add(a, b)`, which picks the overload by the operand types
@@ -3200,12 +3216,12 @@ impl<'a> Lcx<'a> {
                 return None;
             }
         }
-        if let Some(o) = owner.as_ref().filter(|o| self.ix.external.contains(*o)) {
-            self.err(operands[0].span, format!("operator `{op}` of another module's class '{o}' is not supported in rustyswift yet"));
-            return Some(self.rb.err_expr(sp));
-        }
         let method = if kind == super::item::OpKind::Lt { "lt" } else { method };
-        self.class_op_traits.insert(method.to_string(), kind);
+        // a library's operator is its trait's: `::Lib::__TsOp_add::add(a, b)`
+        let krate = owner.as_ref().filter(|o| self.ix.external.contains(*o)).and_then(|o| self.extern_op_crate(o, op, arity));
+        if krate.is_none() {
+            self.class_op_traits.insert(method.to_string(), kind);
+        }
         // the operator function's parameter types type literal operands (`v * 3`)
         let mut ctx: Vec<Option<Type>> = match operands {
             [l, r_] => match self.user_op_params(l, r_, op) {
@@ -3269,7 +3285,10 @@ impl<'a> Lcx<'a> {
             args.push(v);
         }
         let tr = format!("__TsOp_{method}");
-        let callee = self.rb.expr_path(self.rb.path(&["crate", &tr, method], sp));
+        let callee = match &krate {
+            Some(k) => self.rb.expr_path(self.rb.global_path(&[k, &tr, method], sp)),
+            None => self.rb.expr_path(self.rb.path(&["crate", &tr, method], sp)),
+        };
         let Some(target) = stored else {
             return Some(self.rb.call(callee, args, sp));
         };
