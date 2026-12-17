@@ -1321,7 +1321,7 @@ impl<'a> Lcx<'a> {
     /// The arguments of a call to a Rust function of another crate. Rust has no argument labels;
     /// a string literal is a `&str` (`serde_json.from_str("{}")`), as the function most likely
     /// takes one.
-    pub fn crate_fn_args(&mut self, args: &[Arg]) -> ThinVec<PExpr> {
+    pub fn crate_fn_args(&mut self, args: &[Arg], escaping: bool) -> ThinVec<PExpr> {
         let mut out = ThinVec::new();
         for a in args {
             if let Some(l) = &a.label {
@@ -1329,6 +1329,11 @@ impl<'a> Lcx<'a> {
             }
             if let Some(text) = self.str_literal_text(&a.value) {
                 out.push(self.rb.str_lit(&text, self.sp(a.value.span)));
+            } else if escaping && matches!(a.value.kind, ExprKind::Closure(_)) {
+                self.closure_escaping = true;
+                let v = self.expr(&a.value);
+                self.closure_escaping = false;
+                out.push(v);
             } else {
                 out.push(self.expr(&a.value));
             }
@@ -2612,7 +2617,11 @@ impl<'a> Lcx<'a> {
         // `serde_json.to_string(x)`, `std.cmp.max(a, b)`: a function of a crate, by its path
         if let Some(path) = self.crate_path(callee).filter(|p| p.len() >= 2) {
             let f = self.crate_path_expr(&path, self.sp(callee.span));
-            let lowered = self.crate_fn_args(args);
+            // `thread.spawn { … }`: the closure outlives the function, so it owns its captures,
+            // as an `@escaping` closure does; a capture used afterwards is copied (#427)
+            let names: Vec<&str> = path.iter().map(|i| i.name.as_str()).collect();
+            let escaping = matches!(names.as_slice(), ["std", "thread", "spawn"]);
+            let lowered = self.crate_fn_args(args, escaping);
             return self.rb.call(f, lowered, sp);
         }
         // `f(3)` on a value whose type declares `callAsFunction`: `f.callAsFunction(3)` (#154)

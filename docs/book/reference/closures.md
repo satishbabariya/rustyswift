@@ -221,6 +221,31 @@ value moved into closure here
 
 Capture a copy instead: `let n = copy name` before the closure, and use `n` inside it.
 
+The closure passed to `std.thread.spawn` is escaping in the same way: it runs on another thread,
+after the function may have returned, so it owns what it captures. A captured `Arc` that the
+function uses again is copied, which is the new reference to the shared value a thread needs:
+
+```swift
+func run() -> Int {
+    let total = std.sync.Arc.new(std.sync.Mutex.new([Int]()))
+    var workers: [std.thread.JoinHandle<Void>] = []
+    for i in 1...3 {
+        workers.append(std.thread.spawn {
+            total.lock().unwrap().push(i * i)
+        })
+    }
+    for w in workers {
+        w.join().unwrap()
+    }
+    return total.lock().unwrap().iter().sum()
+}
+print(run())
+```
+
+```output
+14
+```
+
 Mark a closure parameter `@escaping` when the function stores it or returns it. A closure passed
 for it owns its captures (it is a `move` closure), and the function can store the parameter in a
 property, variable or collection. A closure that a function returns can be stored the same way, and
