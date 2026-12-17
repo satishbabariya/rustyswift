@@ -1,0 +1,15 @@
+base b1 Base 1
+base bs base/Base
+mid base b1 Mid 2
+mid base bs mid base/Mid
+mid base leaf b1 Mid 3
+mid base leaf bs mid base/Mid
+mid base leaf b1 Mid 4
+mid base Mid
+woof1
+yip woof1
+yip woof1 cat cat!2
+box box2 boxx
+int2 int22 int2x
+int3 int32
+plain 5

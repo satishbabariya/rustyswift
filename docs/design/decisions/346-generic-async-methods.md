@@ -39,7 +39,8 @@ such methods lower as before.
 - a generic or `async` method of a generic class in a hierarchy (the extension trait would need
   the class's parameters). Now supported ([below](#generic-classes)), except an override, in a
   subclass that fixes the class's parameters, of a generic method that uses them;
-- one that meets a protocol requirement (the `impl P` would need the same dispatch);
+- one that meets a protocol requirement (the `impl P` would need the same dispatch). Now
+  supported ([below](#protocol-witnesses));
 - a client's override of a library class's generic method. The library's entry knows only the
   library's classes, so it would call the library's body. A client's subclass that does not
   override the method works (`tests/modules/packages/CopiersApp`, `BadCopiersApp`). A client can
@@ -103,3 +104,35 @@ time.
 **Tests:** `tests/run/inheritance_generic_class_methods`, `tests/fail/inherit_unsupported`,
 `tests/modules/packages/BoxesApp` (a library's generic and `async` methods of a generic class,
 called by the library, and a client's override of the `async` one).
+
+## Protocol witnesses
+
+A generic or `async` method of a class in a hierarchy that meets a protocol requirement was an
+error. The protocols a class adopts are supertraits of its dispatch trait, and the protocol's
+method is the member's slot. A protocol with a generic or `async` requirement is not
+dyn-compatible, though, so it cannot be a supertrait of `C__Class`. Such a protocol (a
+*static protocol*, `static_protocol`, also when a protocol it refines has such a requirement)
+now takes another path:
+
+- **It is not a supertrait.** The members that meet its requirements are ordinary members:
+  slots, or entries in `C__Ext` for generic and `async` ones. `slot_alias` renames them
+  (`ts_Base_load`), as for #378, so that a call on a class value is not ambiguous with the
+  protocol's method. A call on a class value uses the alias, and a call on `T: P` uses the
+  protocol.
+- **The conformance.** Each concrete class implements `P` with every requirement calling, on the
+  object, the member that dispatches it: the alias, a leaf's own method, or a stored property's
+  getter body (`hier_static_protocol_impls`). A class with subclasses also gets
+  `impl P for dyn C__Class`. An `async` requirement awaits.
+- **References.** The protocol's forwarder `impl<__T: ?Sized + P + Class> P for Rc<__T>` is
+  bounded by `ClassObject` instead of `Class` when a class of a hierarchy conforms to the
+  protocol, or when the protocol is public. Then it covers `Rc<dyn C__Class>` too, and a client
+  needs no impl for `Rc<…>`, which the orphan rule would refuse for a library's protocol.
+  A generic requirement no longer blocks this forwarder. It still blocks an existential
+  (`any P`) and class-constrained protocols. So a class without a hierarchy now conforms to such
+  a protocol through `Rc<C>` too.
+
+**Tests:** `tests/run/inheritance_static_protocols`. It covers a 3-level chain with `async`,
+generic, plain and property requirements, a protocol adopted by a subclass for members its
+superclass declares, a leaf's own witnesses, a generic class, and a class without a hierarchy.
+`tests/modules/packages/CopiersApp` covers a library's class adopting such a protocol, the
+client's subclasses passed to the library's generic function.

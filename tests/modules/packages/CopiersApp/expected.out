@@ -22,3 +22,5 @@ memo memo#7 memo memo#x postcard(letter [<e>])
 memo memo#7 memo memo#x letter [<f>]
 postcard(letter [<p>])
 <a>[<b>][<c>]letter [<d>]postcard(letter [<e>])letter [<f>]
+postcard(letter [<q>]) memo memo#0 [<r>] memo memo#0
+letter [<s>] memo memo#0
