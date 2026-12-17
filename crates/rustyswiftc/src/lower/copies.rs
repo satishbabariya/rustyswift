@@ -191,7 +191,7 @@ impl Lcx<'_> {
                 // (`any Error` is a `Box<dyn Error>`, which cannot be cloned)
                 // (an enum without payloads is `Copyable` automatically)
                 let plain_enum = self.ix.enums.get(n).is_some_and(|cs| !cs.is_empty() && cs.iter().all(|(_, c)| c.payload.is_none()));
-                !(plain_enum || numeric_rust(n).is_some() || n == "Error" || n == "Bool" || self.noncopyable.contains(n) || self.ix.conformances.get(n).is_some_and(|ps| ps.iter().any(|p| p == "Copyable")))
+                !(plain_enum || numeric_rust(n).is_some() || n == "Error" || n == "Bool" || n == "Character" || self.noncopyable.contains(n) || self.ix.conformances.get(n).is_some_and(|ps| ps.iter().any(|p| p == "Copyable")))
             }
             TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.copyable_by_clone(t)) && !ts.iter().any(|t| matches!(t.kind, TypeKind::Function { .. })),
             _ => true,
