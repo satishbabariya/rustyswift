@@ -124,7 +124,7 @@ follows. Every example was compiled and run with `rustyswiftc` at the commit of 
 | `s.padding(toLength: n, withPad: " ", startingAt: 0)` | `String((s + String(repeating: " ", count: n)).prefix(n))` | Rust's `format!("{:<n$}")` needs macros (section 4) |
 | `s.range(of: "ll")` | `s.firstRange(of: "ll")`; Rust: `s.find(borrow "ll")` | `find` returns a byte offset, not a `String.Index` |
 | `s.replacingOccurrences(of: "a", with: "b")` | `s.replacing("a", with: "b")`; Rust: `s.replace(borrow "a", borrow "b")` | |
-| `String(format: "%.2f", x)` | string interpolation, `"\(x)"` | width, precision and radix need Rust's `format!` (section 4) |
+| `String(format: "%.2f", x)` | `"\(x, format: ".2")"`, `String(x, format: ".2")` | Rust's format spec, lowered to `format!` |
 | `s.contains`, `hasPrefix`, `hasSuffix`, `lowercased`, `uppercased` | unchanged | core Swift, not Foundation |
 
 The examples, as one program:
@@ -235,8 +235,9 @@ here are not handled".
    `FnMut(char) -> bool`; a named function or `std.primitive.char.is_…` does.
 5. **Printing.** A `Result` whose error type has no Swift description prints with Rust's `Debug`
    (`Ok(7)`, not `success(7)`).
-6. **Macros.** `format!`, `write!` and `println!` are not available, so width, precision and radix
-   formatting have no replacement yet. `String(format:)` stays (deprecated) until they are.
+6. **Formatting.** Done: `"\(x, format: ".2")"` and `String(x, format: ".2")` take Rust's format
+   spec and lower to `format!` ([decision note](../decisions/427-format-spec.md)). Other Rust
+   macros (`write!`, `vec!`) remain unavailable.
 
 ## 5. Implementation plan
 
