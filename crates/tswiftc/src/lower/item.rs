@@ -800,7 +800,43 @@ impl<'a> Lcx<'a> {
         for (i, w) in &witnesses {
             routed.entry(*i).or_default().push(w);
         }
-        let mut inherent: Vec<&Item> = vec![];
+        // stored-property defaults that may construct the struct again: `static func
+        // __default_<field>() -> T { default }`, called by memberwise constructions (#362)
+        let mut default_fns: Vec<Item> = vec![];
+        if let Nominal::Struct(_) = n {
+            for m in members {
+                if let ItemKind::Var(v) = &m.kind
+                    && v.getter.is_none()
+                    && !m.mods.is_static
+                    && let Some(d) = &v.init
+                    && let [(fname, ty)] = crate::index::stored_names(&v.pattern, v.ty.as_ref()).as_slice()
+                    && self.default_out_of_line(&name.name, fname)
+                {
+                    // an unannotated property has its initializer's type (an unknown one is
+                    // reported with the struct's fields)
+                    let indexed = self.ix.structs.get(&name.name).and_then(|i| i.fields.iter().find(|(f, _)| f == fname)).and_then(|(_, t)| t.clone());
+                    let Some(fty) = ty.clone().or(indexed).or_else(|| self.type_of(d)) else { continue };
+                    let fty = &fty;
+                    // a closure is returned in a one-element array (see `default_fn_wrapped`)
+                    let (ret, body) = if self.default_fn_wrapped(fty) {
+                        (Type { kind: TypeKind::Array(Box::new(fty.clone())), span: fty.span }, Expr { kind: ExprKind::Array(vec![d.clone()]), span: d.span })
+                    } else {
+                        (fty.clone(), d.clone())
+                    };
+                    let f = FuncDecl {
+                        name: Ident { name: Self::default_fn_name(fname), span: d.span },
+                        generics: Generics::default(),
+                        params: vec![],
+                        effects: Effects::default(),
+                        ret: Some(ret),
+                        body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span: d.span }], span: d.span }),
+                    };
+                    let mods = Modifiers { is_static: true, ..Default::default() };
+                    default_fns.push(Item { attrs: vec![], vis: Visibility::Default, mods, kind: ItemKind::Func(f), span: m.span });
+                }
+            }
+        }
+        let mut inherent: Vec<&Item> = default_fns.iter().collect();
         for m in &all_members {
             let stored = matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static);
             let target = if stored && witnesses.iter().any(|(_, w)| member_key(w) == member_key(m)) { None } else { route(self, m) };

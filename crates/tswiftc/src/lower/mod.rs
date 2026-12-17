@@ -9,6 +9,7 @@
 mod actor;
 mod attr;
 mod class;
+mod default_fns;
 mod describe;
 mod dispatch;
 mod element_ref;
@@ -291,9 +292,12 @@ pub struct Lcx<'a> {
     pub globals: HashMap<String, Type>,
     /// recursion depth of `expr_with` / `type_of` (see `tyenv::DepthGuard`)
     pub depth_guard: tyenv::DepthGuard,
-    /// (struct, field) defaults being inlined into a memberwise construction, so a default
-    /// that constructs its own struct without that field is reported, not expanded forever
+    /// (struct, field) defaults being inlined into a memberwise construction (see
+    /// `default_fns`): re-entering one is reported instead of expanding forever
     pub inlining_defaults: Vec<(String, String)>,
+    /// (struct, field) defaults that may construct their own struct again; they are lowered to
+    /// a function `__default_<field>()` instead of being inlined (#362, see `default_fns.rs`)
+    pub out_of_line_defaults: Option<std::rc::Rc<HashSet<(String, String)>>>,
     /// protocol-extension members that shadow a member of a protocol they refine (#121), by
     /// that ancestor protocol: (refining protocol, member). They go into the ancestor's impl
     /// for each type conforming to the refining protocol.
@@ -389,6 +393,7 @@ impl<'a> Lcx<'a> {
             globals: HashMap::new(),
             depth_guard: Default::default(),
             inlining_defaults: Vec::new(),
+            out_of_line_defaults: None,
             shadow_exts: HashMap::new(),
             rebind_elsewhere: None,
             global_cells: HashMap::new(),

@@ -3649,8 +3649,21 @@ impl<'a> Lcx<'a> {
                 let v = self.expr_expect(&a.value, if generic { fn_ctx.as_ref() } else { fty.as_ref() });
                 fields.push((self.rb.ident(fname, self.sp(a.span)), v));
             } else if let Some(d) = info.field_defaults.get(fname) {
-                // the default is inlined at each construction; one that constructs its own
-                // struct without this field would expand forever (each level doubling)
+                // a default that may construct its own struct again is a function (#362)
+                if self.default_out_of_line(tname, fname) {
+                    let mut p = self.type_ref_path(t, csp);
+                    p.segments.push(r::PathSegment::from_ident(self.rb.ident(&Self::default_fn_name(fname), csp)));
+                    let mut v = self.rb.call(self.rb.expr_path(p), ThinVec::new(), sp);
+                    if fty.as_ref().is_some_and(|t| self.default_fn_wrapped(t)) {
+                        // `__default_f().pop().unwrap()`
+                        let popped = self.rb.method(v, "pop", sp, ThinVec::new(), sp);
+                        v = self.rb.method(popped, "unwrap", sp, ThinVec::new(), sp);
+                    }
+                    fields.push((self.rb.ident(fname, csp), v));
+                    continue;
+                }
+                // any other default is inlined at each construction; re-entering one means
+                // `default_fns` missed a construction, and it would expand forever
                 let key = (tname.to_string(), fname.clone());
                 if self.inlining_defaults.contains(&key) {
                     self.err_with_note(

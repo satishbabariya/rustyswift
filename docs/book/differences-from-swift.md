@@ -325,11 +325,6 @@ literal. A client can use a library type's `public static var` only when its typ
 the initializer as written (a literal, a type's initializer) or from an annotation; annotate it in
 the library otherwise.
 
-A stored property's default value is evaluated at each construction that omits it. So a default
-that constructs its own struct without passing that property is an error, even when it does so only
-on some runs (`var kids: [V] = flag ? [V()] : []`). Pass the property explicitly inside the default
-(`[V(kids: [])]`).
-
 ### Async code runs on one thread, in a fixed order
 
 `async` functions, `await`, tasks, `async let`, task groups and actors work as in Swift (see
