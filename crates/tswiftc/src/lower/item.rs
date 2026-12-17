@@ -2903,7 +2903,7 @@ fn underivable_ty(t: &Type) -> bool {
 }
 
 /// The names of the `borrowing` parameters.
-fn borrow_param_names(params: &[Param]) -> std::collections::HashSet<String> {
+pub(super) fn borrow_param_names(params: &[Param]) -> std::collections::HashSet<String> {
     params.iter().filter(|p| p.mode == ParamMode::Borrowing).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect()
 }
 

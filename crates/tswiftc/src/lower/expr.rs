@@ -3554,11 +3554,14 @@ impl<'a> Lcx<'a> {
             },
             ParamMode::Borrowing => match &a.value.kind {
                 ExprKind::Ownership(OwnershipOp::Borrow, _) => self.expr(&a.value),
-                // `borrowing Animal` is `&dyn Animal__Class`: `&*x` coerces from any subclass
+                // `borrowing Animal` is `&dyn Animal__Class`: `x.as_ref()` coerces from any
+                // subclass, and takes a borrowed `Rc` (a `for x in borrow xs` element) too; a
+                // `borrowing` parameter passed on is already `&dyn` (#379)
                 _ if self.class_of_type(&p.ty).is_some_and(|c| self.is_dispatch_class(&c)) => {
+                    let borrowed = self.is_borrowed_dyn_param(&a.value);
                     let v = self.place(&a.value, false);
-                    let d = self.rb.deref(v, sp);
-                    self.rb.addr_of(false, d, sp)
+                    // (a method call: the receiver, not the parameter's type, picks the `Rc`)
+                    if borrowed { self.rb.addr_of(false, v, sp) } else { self.rb.method(v, "as_ref", sp, ThinVec::new(), sp) }
                 }
                 _ => {
                     let v = self.place(&a.value, false);
@@ -5773,10 +5776,11 @@ impl Lcx<'_> {
             };
             let rr = self.rb.addr_of(false, r, sp);
             // a reference to a class of a hierarchy is an `Rc`, and `Rc::as_ref` also takes a
-            // borrowed one (the element of a `for x in borrow xs` loop); `self` and the
-            // `inout`/`borrowing` parameters (`(*p)`) keep `Deref::deref`
-            let param = matches!(&base.kind, ExprKind::Ident(n, _) if self.fns.last().is_some_and(|f| f.deref_names.contains(&n.name)));
-            let d = if !param && !matches!(base.kind, ExprKind::SelfValue) && class.as_deref().is_some_and(|c| self.in_hierarchy(c)) {
+            // borrowed one (the element of a `for x in borrow xs` loop, an `inout` parameter);
+            // a `borrowing` parameter of a dispatch class is already the object (#379)
+            let d = if self.is_borrowed_dyn_param(base) {
+                rr
+            } else if !matches!(base.kind, ExprKind::SelfValue) && class.as_deref().is_some_and(|c| self.in_hierarchy(c)) {
                 self.rb.call_global(&["std", "rc", "Rc", "as_ref"], thin_vec![rr], sp)
             } else {
                 self.rb.call_global(&["std", "ops", "Deref", "deref"], thin_vec![rr], sp)
@@ -5789,6 +5793,14 @@ impl Lcx<'_> {
 }
 
 impl Lcx<'_> {
+    /// A `borrowing` parameter of a class with subclasses: `&dyn C__Class`, used as `(*p)`.
+    fn is_borrowed_dyn_param(&self, e: &Expr) -> bool {
+        let ExprKind::Ident(n, g) = &e.kind else { return false };
+        g.is_empty()
+            && self.fns.last().is_some_and(|f| f.borrow_params.contains(&n.name) && f.deref_names.contains(&n.name))
+            && self.class_of_expr(e).is_some_and(|c| self.is_dispatch_class(&c))
+    }
+
     /// The indices of a call of generic subscript `info` (#235): each against its parameter's
     /// type, unless that mentions the subscript's own parameters.
     fn generic_subscript_args(&mut self, info: &crate::index::SubscriptInfo, args: &[Arg]) -> ThinVec<PExpr> {

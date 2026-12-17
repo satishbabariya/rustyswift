@@ -1143,6 +1143,7 @@ impl<'a> Lcx<'a> {
         self.fns.push(FnCtx {
             throws,
             deref_names,
+            borrow_params: super::item::borrow_param_names(&init.params),
             locals: init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
             vars: self.param_env(&init.params),
             init: Some(InitCtx { fields, failable: init.failable, throws }),
