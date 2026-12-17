@@ -31,7 +31,7 @@ func makeJobs() -> [Job] {
 }
 
 func runPool(workers: Int, jobs: [Job]) -> (reports: [Report], stats: Stats, started: Int) {
-    var pool = Pool(size: workers)
+    let pool = Pool(size: workers)
     for job in jobs {
         pool.submit(job)
     }

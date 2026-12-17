@@ -1996,6 +1996,14 @@ impl<'a> Lcx<'a> {
         {
             return self.place(e, false);
         }
+        // `workers.append(…)` in a class init: the property's local, not a copy of it (#444)
+        if let ExprKind::Ident(n, g) = &e.kind
+            && g.is_empty()
+            && self.implicit_member_of(n) == Some(crate::index::MemberKind::Field)
+            && self.fns.last().is_some_and(|f| f.class_init.is_some() && f.init.as_ref().is_some_and(|i| i.fields.contains(&n.name)))
+        {
+            return self.place(e, false);
+        }
         if self.is_class_recv(e) {
             return self.class_recv(e);
         }
@@ -2020,6 +2028,34 @@ impl<'a> Lcx<'a> {
             return self.place(base, false);
         }
         self.index_value(base)
+    }
+
+    /// `e` is a stored property of a class whose type is a Rust type, not one of Swift's core
+    /// types or a type of the program (`let rx: std.sync.mpsc.Receiver<Int>`), read as the receiver
+    /// of method `method` that does not consume it (not `into_…`): (object, property name, class,
+    /// property) (#444).
+    pub(super) fn rust_class_prop(&self, e: &Expr, method: &str) -> Option<(Expr, Ident, String, crate::index::ClassProp)> {
+        if method.starts_with("into") {
+            return None;
+        }
+        let (pbase, pname) = self.as_member_pub(e)?;
+        if self.class_subst.iter().any(|(s, _)| *s == pname.span) {
+            return None;
+        }
+        let (class, prop) = self.class_prop_of(&pbase, &pname.name)?;
+        if class.is_empty() {
+            return None;
+        }
+        let t = self.norm_ty(prop.ty.as_ref()?);
+        let rust = match &t.kind {
+            TypeKind::Path(segs) => {
+                let n = segs[0].name.name.as_str();
+                (segs.len() > 1 && !self.ix.types.contains(n) && !self.is_generic_name(n))
+                    || (segs.len() == 1 && builtin_type(n).is_none() && !self.ix.types.contains(n) && !self.is_generic_name(n) && !self.ix.external.contains(n))
+            }
+            _ => false,
+        };
+        rust.then_some((pbase, pname, class, prop))
     }
 
     /// rvalue `a[i]` → `::rustyswift_rt::SubscriptGet::ts_get(&a, i)` (a copy, like Swift)
@@ -2659,6 +2695,7 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.task_call(callee, args, sp) {
             return v;
         }
+
         if let Some(v) = self.stream_call(callee, args, sp) {
             return v;
         }
@@ -2997,7 +3034,19 @@ impl<'a> Lcx<'a> {
                 if mutating {
                     self.check_mutated_chain(base);
                 }
-                let r = if mutating && (through_subscript(base) || through_unwrap(base)) { self.place(base, true) } else { self.recv_value(base) };
+                let r = if mutating && (through_subscript(base) || through_unwrap(base)) {
+                    self.place(base, true)
+                } else if let Some((pbase, pname, class, prop)) = self.rust_class_prop(base, &name.name)
+                    && prop.kind == crate::index::PropKind::Let
+                {
+                    // a class's `let` property of a Rust type is borrowed in place:
+                    // `self.rx.try_recv()`, not a copy (#444)
+                    let bsp = self.sp(base.span);
+                    let recv = self.class_recv(&pbase);
+                    self.class_field(recv, &class, &prop.name, self.sp(pname.span), bsp)
+                } else {
+                    self.recv_value(base)
+                };
                 // the program's `extension Sequence` member (#372), or one of Swift's Sequence
                 // algorithms (#384), on a value of a generic `S: Sequence`:
                 // `::rustyswift_rt::SeqRef(&s).m()`

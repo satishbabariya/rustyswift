@@ -22,7 +22,7 @@ struct Stats {
 ///
 /// The queue is an `mpsc` receiver behind `Arc<Mutex<…>>`, the usual Rust shape for a channel
 /// with several consumers; results come back on a second channel.
-struct Pool: ~Copyable {
+final class Pool {
     let size: Int
     private var sender: mpsc.Sender<Job>?
     private let reports: mpsc.Receiver<Report>
@@ -54,7 +54,7 @@ struct Pool: ~Copyable {
     }
 
     /// Closes the queue, waits for every worker and returns the reports in job order.
-    mutating func finish() -> [Report] {
+    func finish() -> [Report] {
         sender = nil
         var handled = 0
         while let handle = workers.popLast() {

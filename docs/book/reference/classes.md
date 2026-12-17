@@ -574,6 +574,42 @@ Simultaneous accesses to Counter.value
 
 Accesses to *different* properties of one object never conflict.
 
+## Properties of Rust types
+
+Reading a stored property gives a copy, as in Swift. When a Rust method is called on a property
+whose type is a Rust type, the method instead runs on the property itself. This lets a class hold
+values that cannot be copied, such as a channel's `Receiver`, a `JoinHandle` or a `File`:
+
+- On a `let` property, the method borrows the value in place.
+- On a `var` property, the method runs inside one modify access. This is the same access as a
+  `mutating` call, so `queue.push_back(x)` changes the property and not a copy.
+- A method that returns a borrow into the value (`get`, `front`, `iter`, `keys`, …) still runs
+  on a copy of a `var` property, because the borrow cannot outlive the access.
+- A method that consumes the value (`into_…`) runs on a copy.
+
+```swift
+final class Inbox {
+    let rx: std.sync.mpsc.Receiver<Int>
+    var log = std.collections.VecDeque<Int>.new()
+    init(rx: std.sync.mpsc.Receiver<Int>) { self.rx = rx }
+    func drain() {
+        while let n = rx.try_recv().ok() {
+            log.push_back(n)
+        }
+    }
+}
+let (tx, rx) = std.sync.mpsc.channel<Int>()
+tx.send(1).unwrap()
+tx.send(2).unwrap()
+let inbox = Inbox(rx: rx)
+inbox.drain()
+print(inbox.log.len(), inbox.log.front())
+```
+
+```output
+2 Optional(1)
+```
+
 ## Inheritance
 
 Swift's guidance applies: share behavior with protocols (and protocol extensions) and
