@@ -258,10 +258,12 @@ A conditional `Equatable`/`Hashable` conformance (`extension Box: Equatable wher
 requires every type parameter to conform, not only the ones the `where` clause names. A protocol
 extension with a `where` clause cannot give a default for a requirement of the protocol; it can add
 new members. **Why:** Rust derives bound every type parameter, and Rust has no specialization.
-`extension Sequence` members are available on Arrays, Strings, ranges, Sets, Dictionaries and your
-own sequences, but an extension for one element type (`where Element == Int`) reaches a
-non-generic sequence of yours only when its element type can be read from its iterator's `next()`;
-`extension Collection` members are available on all of them and on your own collections.
+An `extension Sequence` member that returns `Self` exists only for sequences that can be copied,
+so a lazy sequence does not have it. When an `extension Sequence` and an `extension Collection`
+both declare a member, a call on a value whose type tswift cannot tell (a destructured `zip`
+element) picks the `Collection` one, and is an error if the value is not a collection. **Why:**
+the members are lowered once, for every sequence, through the runtime's `SequenceView` trait;
+returning `Self` needs a copy, and the choice between the two members is made while lowering.
 
 ### Class sequences inside generic containers
 

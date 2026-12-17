@@ -537,6 +537,16 @@ impl<'a> Lcx<'a> {
                 if self.fns.last().is_some_and(|f| f.init.is_some()) {
                     self.err(e.span, "`self` can only be used to assign stored properties inside an `init` (tswift v0)");
                 }
+                // `self` as a value in an `extension Sequence` (`zip(self, xs)`, `f(self)`): a copy
+                // of its elements, as an Array (#372)
+                if self.sequence_self && self.fns.last().is_some_and(|f| f.self_ref) {
+                    let s = self.rb.expr_ident("self", sp);
+                    // in a member that returns `Self` (which requires `Self: Clone`): a copy of it
+                    if self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|t| matches!(t.kind, TypeKind::SelfType)) {
+                        return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![s], sp);
+                    }
+                    return self.rb.call_global(&["tswift_rt", "SequenceView", "ts_to_array"], thin_vec![s], sp);
+                }
                 let v = self.rb.expr_ident("self", sp);
                 if self.fns.last().is_some_and(|f| f.self_ref) {
                     // the receiver is `&self` / `&mut self`: `self` the value is `*self`
@@ -1819,6 +1829,12 @@ impl<'a> Lcx<'a> {
         if self.is_class_recv(e) {
             return self.class_recv(e);
         }
+        // the receiver `self` in an `extension Sequence` is the sequence itself, not a copy (#372)
+        if self.sequence_self && matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) {
+            let sp = self.sp(e.span);
+            let d = self.rb.deref(self.rb.expr_ident("self", sp), sp);
+            return self.rb.paren(d, sp);
+        }
         self.expr(e)
     }
 
@@ -1852,6 +1868,11 @@ impl<'a> Lcx<'a> {
             let a = self.generic_subscript_args(&info, args);
             let b = self.place(base, false);
             return self.rb.method(b, &subscript_accessor(&info, "get"), sp, a, sp);
+        }
+        // `self[i]` in an `extension Sequence`: a sequence has no subscripts (#372)
+        if self.sequence_self && matches!(base.kind, ExprKind::SelfValue) {
+            self.err_with_note(base.span, "value of type 'Self' has no subscripts", "`Self` is any `Sequence`; extend `Collection` (or `Array`) to use subscripts");
+            return self.rb.err_expr(sp);
         }
         // `c[i]` on a generic collection: `::tswift_rt::Collection::ts_subscript(&c, i)` (#330)
         if args.len() == 1 && args[0].label.is_none() && self.is_generic_collection(base) {
@@ -2079,7 +2100,7 @@ impl<'a> Lcx<'a> {
     /// `extension Collection`)? Its subscript and `for … in` go through `::tswift_rt::Collection` (#330).
     pub fn is_generic_collection(&self, e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::SelfValue => self.collection_self,
+            ExprKind::SelfValue => self.collection_self || self.sequence_self,
             ExprKind::Paren(x) => self.is_generic_collection(x),
             _ => self.type_of(e).is_some_and(|t| match &self.norm_ty(&t).kind {
                 TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => {
@@ -2088,6 +2109,44 @@ impl<'a> Lcx<'a> {
                 _ => false,
             }),
         }
+    }
+
+    /// Is `e` statically a collection (an Array, a String, a range, a Set, a Dictionary, the
+    /// program's own collection, a generic collection: `Some(true)`) or a sequence that is not one
+    /// (`AnySequence`, a lazy or zipped sequence, the program's own sequence, a generic sequence:
+    /// `Some(false)`)? `None` when its type is not known (#372).
+    pub fn known_collection(&self, e: &Expr) -> Option<bool> {
+        if matches!(e.kind, ExprKind::SelfValue) && (self.collection_self || self.sequence_self) {
+            return Some(self.collection_self);
+        }
+        let t = self.type_of(e)?;
+        match &self.norm_ty(&t).kind {
+            TypeKind::Array(_) | TypeKind::Dictionary(..) => Some(true),
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let n = segs[0].name.name.as_str();
+                let coll = |ps: &[String]| ps.iter().any(|p| super::is_collection_protocol(p));
+                if self.is_generic_name(n) {
+                    Some(coll(&self.generic_protocols(n)))
+                } else if self.ix.types.contains(n) {
+                    Some(self.ix.conformances.get(n).is_some_and(|ps| coll(ps)))
+                } else if matches!(n, "String" | "Substring" | "Set" | "ArraySlice" | "Range" | "ClosedRange") {
+                    Some(true)
+                } else if matches!(n, "AnySequence" | "AnyIterator" | "UnfoldSequence" | "StrideTo" | "StrideThrough" | "Zip2Sequence" | "EnumeratedSequence" | "PartialRangeFrom")
+                    || n.starts_with("Lazy")
+                {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Is `e` a value of one of the function's type parameters (`s` with `S: Sequence`)?
+    fn is_generic_value(&self, e: &Expr) -> bool {
+        !matches!(e.kind, ExprKind::SelfValue)
+            && self.type_of(e).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)))
     }
 
     /// `for x in borrow ring` over the program's own collection type (#330): iterated by its
@@ -2100,6 +2159,11 @@ impl<'a> Lcx<'a> {
 
     /// `::tswift_rt::Collection::ts_elems(&c)`: a generic collection's elements, by value.
     pub fn collection_elems(&mut self, e: &Expr, sp: rustc_span::Span) -> PExpr {
+        // `for x in self` in an `extension Sequence`: `::tswift_rt::SequenceView::ts_elems(self)` (#372)
+        if matches!(e.kind, ExprKind::SelfValue) && self.sequence_self {
+            let s = self.rb.expr_ident("self", sp);
+            return self.rb.call_global(&["tswift_rt", "SequenceView", "ts_elems"], thin_vec![s], sp);
+        }
         let b = if matches!(e.kind, ExprKind::SelfValue) { self.rb.expr_ident("self", sp) } else {
             let p = self.place(e, false);
             let psp = p.span;
@@ -2628,6 +2692,18 @@ impl<'a> Lcx<'a> {
                 let saved = std::mem::replace(&mut self.call_expected, ce);
                 self.ref_closure_call = false;
                 let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
+                // `kind()` on `self` in an `extension Sequence` is the extension's own member, not
+                // one of an `extension Array` of the same name (#372)
+                let info = match info {
+                    Some(f) if self.sequence_self && matches!(base.kind, ExprKind::SelfValue) && f.owner != "Sequence" => self
+                        .ix
+                        .methods_by_base
+                        .get(&f.base)
+                        .and_then(|v| v.iter().find(|(o, g)| o == "Sequence" && g.mangled == f.mangled))
+                        .map(|(_, g)| g.clone())
+                        .or(Some(f)),
+                    i => i,
+                };
                 let ref_call = std::mem::take(&mut self.ref_closure_call);
                 if info.is_none() {
                     self.label_mismatch(&name.name, args, &Callee::Method(recv.clone(), recv_ty), sp);
@@ -2644,6 +2720,15 @@ impl<'a> Lcx<'a> {
                     self.check_mutated_chain(base);
                 }
                 let r = if mutating && (through_subscript(base) || through_unwrap(base)) { self.place(base, true) } else { self.recv_value(base) };
+                // the program's `extension Sequence` member on a value of a generic `S: Sequence`:
+                // `::tswift_rt::SeqRef(&s).m()` (#372)
+                let r = if info.as_ref().is_some_and(|f| f.owner == "Sequence" && !self.ix.protocols.contains_key("Sequence")) && self.known_collection(base) == Some(false) && self.is_generic_value(base) {
+                    let rsp = r.span;
+                    let b = self.rb.addr_of(false, r, rsp);
+                    self.rb.call_global(&["tswift_rt", "SeqRef"], thin_vec![b], rsp)
+                } else {
+                    r
+                };
                 let rethrows = info.as_ref().is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
                 let throws = match (&info, &recv) {
                     (Some(f), _) => f.throws,
@@ -2669,6 +2754,17 @@ impl<'a> Lcx<'a> {
                         _ if !matches!(recv, Recv::Crate(_)) && let Some(n) = self.foreign_ext_member(&mname) => n,
                         _ => rename_method(&mname).to_string(),
                     },
+                };
+                // a member both the program's `extension Sequence` and `extension Collection`
+                // declare: the Collection one on a collection, and on a receiver of unknown type
+                // (most are collections; for one that is not, rustc reports it) (#372)
+                let twin_key = match &info {
+                    Some(f) => (f.owner == "Sequence" || super::is_collection_protocol(&f.owner)).then(|| f.mangled.clone()),
+                    None => Some(crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
+                };
+                let mname = match twin_key {
+                    Some(k) if super::sequence_twin(self.ix, &name.name, &k) && self.known_collection(base) == Some(false) => format!("ts_seq_{mname}"),
+                    _ => mname,
                 };
                 // an element closure that was lent its element: the borrowing form (`element_ref.rs`)
                 let mname = match super::element_ref::ref_method(&mname) {
@@ -3022,8 +3118,8 @@ impl<'a> Lcx<'a> {
                 let own: Vec<FuncInfo> = self.ix.methods_on(owner, base).into_iter().cloned().collect();
                 if own.is_empty() { all(self) } else { own }
             }
-            // a String's members include those of the program's `extension Collection` (#330)
-            Callee::Method(Recv::Builtin(owner), _) if owner == "String" || owner == "Substring" => ["String", "Collection", "BidirectionalCollection"]
+            // a String's members include those of the program's `extension Collection` (#330) and `extension Sequence` (#372)
+            Callee::Method(Recv::Builtin(owner), _) if owner == "String" || owner == "Substring" => ["String", "Sequence", "Collection", "BidirectionalCollection"]
                 .iter()
                 .filter(|o| **o == "String" || !self.ix.protocols.contains_key(**o))
                 .flat_map(|o| self.ix.methods_on(if *o == "String" { owner } else { o }, base))
@@ -3712,6 +3808,16 @@ impl<'a> Lcx<'a> {
                     // `Array(c)` with `C: Collection`: `::tswift_rt::ts_collection_array(&c)` (#330)
                     let f = if coll { "ts_collection_array" } else { "ts_sequence_array" };
                     return self.rb.call_global(&["tswift_rt", f], thin_vec![r], sp);
+                }
+                // `Array(self)` / `Set(self)` in an `extension Sequence`: through `SequenceView` (#372)
+                ("Array" | "Set", [a]) if a.label.is_none() && self.sequence_self && matches!(a.value.kind, ExprKind::SelfValue) => {
+                    let s = self.rb.expr_ident("self", sp);
+                    let arr = self.rb.call_global(&["tswift_rt", "SequenceView", "ts_to_array"], thin_vec![s], sp);
+                    if b == "Set" {
+                        let r = self.rb.addr_of(false, arr, sp);
+                        return self.rb.call_global(&["tswift_rt", "ts_set"], thin_vec![r], sp);
+                    }
+                    return arr;
                 }
                 ("Array" | "Set", [a]) if a.label.is_none() => {
                     // `Array(seq)` / `Set(seq)` copy the elements: `::tswift_rt::ts_array(&seq)`

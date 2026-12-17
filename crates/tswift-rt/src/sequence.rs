@@ -1105,3 +1105,116 @@ impl<C: ?Sized> std::fmt::Debug for ClassIter<C> {
         f.write_str("ClassIter<_>")
     }
 }
+
+/// Swift `Sequence` as an `extension Sequence` body sees `self` (#372): elements by value, read
+/// from `&self` without consuming or copying the sequence. The compiler implements the
+/// extension's trait for every `__S: SequenceView`, so its members reach Arrays, Strings,
+/// ranges, Sets, Dictionaries, `AnySequence`/`AnyIterator`, lazy sequences, class sequences and
+/// the program's own sequences alike, and generic code over them.
+///
+/// Not in the prelude: concrete receivers keep the faster prelude traits; this one is named by
+/// path or reached through a bound.
+pub trait SequenceView {
+    /// Swift `Element`.
+    type Element: Clone + 'static;
+    /// The elements, in order, by value.
+    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
+    /// Swift `underestimatedCount` (`0` unless the sequence knows its length).
+    fn underestimatedCount(&self) -> i64 {
+        self.ts_elems().size_hint().0 as i64
+    }
+    /// `Array(self)`.
+    fn ts_to_array(&self) -> Vec<Self::Element> {
+        self.ts_elems().collect()
+    }
+    /// Swift `lazy`: reads the elements of `self` when they are needed.
+    fn lazy(&self) -> crate::lazy::Lazy<impl Iterator<Item = Self::Element> + '_> {
+        crate::lazy::Lazy::new(self.ts_elems())
+    }
+    /// Swift `joined()` on a sequence of strings.
+    fn joined(&self) -> String
+    where
+        Self::Element: crate::string::StrPiece,
+    {
+        let mut out = String::new();
+        for s in self.ts_elems() {
+            crate::string::StrPiece::with_str(&s, |s| out.push_str(s));
+        }
+        out
+    }
+    /// Swift `joined(separator:)` on a sequence of strings.
+    fn joined__separator<P: crate::string::StrPiece>(&self, sep: P) -> String
+    where
+        Self::Element: crate::string::StrPiece,
+    {
+        sep.with_str(|sep| {
+            let mut out = String::new();
+            for (i, s) in self.ts_elems().enumerate() {
+                if i > 0 {
+                    out.push_str(sep);
+                }
+                crate::string::StrPiece::with_str(&s, |s| out.push_str(s));
+            }
+            out
+        })
+    }
+    seq_core!();
+    seq_search!();
+    seq_array_like!();
+}
+
+/// Every collection is a sequence (Arrays, `ArraySlice`, Strings, ranges of integers, Sets,
+/// Dictionaries, the program's own collections, and references to them).
+impl<C: crate::collection::Collection + ?Sized> SequenceView for C {
+    type Element = C::Element;
+    fn ts_elems(&self) -> impl Iterator<Item = C::Element> + '_ {
+        crate::collection::Collection::ts_elems(self)
+    }
+}
+impl<T: Clone + 'static> SequenceView for AnySequence<T> {
+    type Element = T;
+    fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
+        (self.0)()
+    }
+}
+/// The remaining elements, read through the shared iteration state (as Swift's `AnyIterator`).
+impl<T: Clone + 'static> SequenceView for AnyIterator<T> {
+    type Element = T;
+    fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
+        std::iter::from_fn(move || self.next())
+    }
+}
+impl<T> SequenceView for std::ops::RangeFrom<T>
+where
+    std::ops::RangeFrom<T>: Iterator<Item = T> + Clone,
+    T: Clone + 'static,
+{
+    type Element = T;
+    fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
+        self.clone()
+    }
+}
+impl<C: SwiftClassSequence + ?Sized> SequenceView for ClassSeq<C>
+where
+    <C::Iter as Iterator>::Item: Clone + 'static,
+{
+    type Element = <C::Iter as Iterator>::Item;
+    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_ {
+        C::ts_class_iter(&self.0)
+    }
+}
+
+/// A value of a generic `S: Sequence` (any cloneable `IntoIterator`), borrowed as a
+/// [`SequenceView`], so generic code can call the program's `extension Sequence` members on it:
+/// `s.total()` is `SeqRef(&s).total()`. Each read iterates a copy of `s` (#372).
+pub struct SeqRef<'a, S: ?Sized>(pub &'a S);
+
+impl<S: IntoIterator + Clone> SequenceView for SeqRef<'_, S>
+where
+    S::Item: Clone + 'static,
+{
+    type Element = S::Item;
+    fn ts_elems(&self) -> impl Iterator<Item = S::Item> + '_ {
+        self.0.clone().into_iter()
+    }
+}

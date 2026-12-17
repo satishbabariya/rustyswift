@@ -790,9 +790,12 @@ print(3.times("ab"), [7, 8, 9].second()!)
 ababab 8
 ```
 
-`extension Sequence` adds its members to Arrays, Strings, ranges, Sets and Dictionaries, with
-`Element` the element type (`Character` for a String). Except on an Array, the methods run on an
-Array of the elements, so they cannot be `mutating` there. `for x in self` iterates a copy, as in Swift.
+`extension Sequence` adds its members to every sequence: Arrays, Strings, ranges, Sets,
+Dictionaries, `AnySequence`, `AnyIterator`, lazy sequences, your own sequences, and values of a
+generic `S: Sequence` or `C: Collection`. `Element` is the element type (`Character` for a
+String). A member reads its receiver in place; `for x in self` does not consume it, as in Swift.
+In the body, `self` is any sequence: a collection member such as `self.count` or `self[0]` is an
+error there, as in Swift (extend `Collection` for those).
 
 ```swift
 extension Sequence where Element: Comparable {
@@ -805,12 +808,23 @@ extension Sequence where Element: Comparable {
         return true
     }
 }
+extension Sequence where Element == Int {
+    func total() -> Int { reduce(0, +) }
+}
+func doubledTotal<S: Sequence>(_ s: S) -> Int where S.Element == Int { s.total() * 2 }
+let odd: Set<Int> = [1, 3]
 print([1, 2, 5].isAscending(), [3, 1].isAscending(), "abc".isAscending())
+print((1...4).total(), odd.total(), [1, 2].lazy.map { $0 * 10 }.total(), doubledTotal(0..<4))
 ```
 
 ```output
 true false true
+10 4 30 12
 ```
+
+When an `extension Sequence` and an `extension Collection` declare a member with the same name, a
+collection gets the `Collection` one and any other sequence the `Sequence` one, as Swift picks the
+more specific extension.
 
 `extension Collection` (or `BidirectionalCollection`, …) adds its members to every collection:
 Arrays, Strings, Sets, Dictionaries, ranges and your own [collections](#the-collection-protocols).
@@ -835,7 +849,7 @@ The built-in types can be extended for one element type, as in Swift. The member
 type only, `[Int]` here and not `[String]`, and two such extensions may declare members with
 the same name. `extension [Double]` is the same as
 `extension Array where Element == Double`. An `extension Sequence where Element == Int` adds its
-members to `[Int]`, not to Strings:
+members to every sequence of `Int`s, and one `where Element == Character` to Strings:
 
 ```swift
 extension Array where Element == Int {
