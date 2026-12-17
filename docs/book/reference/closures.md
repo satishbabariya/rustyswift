@@ -246,6 +246,30 @@ print(run())
 14
 ```
 
+A value that the function does not use again is not copied: the closure takes it. This also holds
+for a value that cannot be copied, such as a channel's `Receiver`. A `[rx]` capture-list entry is
+taken in the same way when `rx` is not used after the closure is created. The `thread.spawn`
+closure runs once, so a `for` loop in it can consume the captured value it iterates:
+
+```swift
+func run() -> Int {
+    let (tx, rx) = std.sync.mpsc.channel<Int>()
+    let worker = std.thread.spawn {
+        var total = 0
+        for n in rx { total += n }
+        return total
+    }
+    for i in 1...4 { tx.send(i).unwrap() }
+    drop(tx)
+    return worker.join().unwrap()
+}
+print(run())
+```
+
+```output
+10
+```
+
 Mark a closure parameter `@escaping` when the function stores it or returns it. A closure passed
 for it owns its captures (it is a `move` closure), and the function can store the parameter in a
 property, variable or collection. A closure that a function returns can be stored the same way, and

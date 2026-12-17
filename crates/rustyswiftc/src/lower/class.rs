@@ -1212,6 +1212,9 @@ impl<'a> Lcx<'a> {
             let v = self.place(&id, false);
             let r = self.rb.addr_of(false, v, csp);
             let val = match cap.ownership {
+                // `[rx]` of a local not used after the closure is created: the closure takes it
+                // (a `Receiver` cannot be copied, #443)
+                None if self.last_captures.contains(&cap.name.span) => self.place(&id, false),
                 None => self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], csp),
                 Some(RefOwnership::Weak) => {
                     let s = self.rb.call_global(&["rustyswift_rt", "ts_strong"], thin_vec![r], csp);

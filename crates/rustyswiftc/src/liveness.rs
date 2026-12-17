@@ -87,6 +87,9 @@ pub struct Analysis {
     /// `copy x` expressions (their spans) of an owned local `x` that is not used after them:
     /// moving `x` would do (the `unneeded-copy` lint)
     pub last_copies: HashSet<Span>,
+    /// capture-list entries `[x]` (the name's span) of an owned local `x` that is not used after
+    /// the closure is created: the closure can take `x` itself instead of a copy (#443)
+    pub last_captures: HashSet<Span>,
 }
 
 impl MoveSite {
@@ -144,6 +147,10 @@ struct Resolved {
     /// the places that change a binding: an assignment to it (or into it: `a.b[i] = …`), `&x`,
     /// a mutating method call on it. Their spans, per binding.
     mutated: HashMap<VarId, Vec<Span>>,
+    /// closures (expression spans) passed to `std.thread.spawn`, and their contexts: such a
+    /// closure owns its captures and runs once, so it can give them away (#443)
+    once_closures: HashSet<Span>,
+    once_ctx: HashSet<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -809,6 +816,9 @@ impl<'a> Resolver<'a> {
             | ExprKind::Paren(b) => self.expr(b),
             ExprKind::Call(c, args) | ExprKind::Subscript(c, args) => {
                 self.expr(c);
+                if matches!(e.kind, ExprKind::Call(..)) && is_thread_spawn(c) {
+                    self.r.once_closures.extend(args.iter().filter(|a| matches!(a.value.kind, ExprKind::Closure(_))).map(|a| a.value.span));
+                }
                 for a in args {
                     self.expr(&a.value);
                 }
@@ -869,6 +879,9 @@ impl<'a> Resolver<'a> {
             }
             ExprKind::Closure(c) => {
                 let ctx = self.open(FrameKind::Closure, Some(e.span));
+                if self.r.once_closures.contains(&e.span) {
+                    self.r.once_ctx.insert(ctx);
+                }
                 // `[x]` reads `x` when the closure is created
                 for cap in &c.captures {
                     if let Some(v) = self.lookup(&cap.name.name) {
@@ -1085,6 +1098,8 @@ struct Analyzer<'a> {
     for_candidates: &'a mut Vec<(Span, Span)>,
     /// `copy x` of an owned local (the `copy` expression's span): whether `x` is used after it
     copy_sites: &'a mut HashMap<Span, bool>,
+    /// capture-list entries of an owned local (the name's span): whether it is used afterwards
+    capture_sites: &'a mut HashMap<Span, bool>,
 }
 
 impl Analyzer<'_> {
@@ -1114,8 +1129,14 @@ impl Analyzer<'_> {
         }
         let var = self.var(v);
         let kind = if var.ctx != self.ctx {
-            // captured: the closure cannot give its copy away
-            (var.owner != Owner::Explicit).then_some(MoveKind::NotOwned)
+            if self.r.once_ctx.contains(&self.ctx) && var.owner == Owner::Owned {
+                // captured by a `thread.spawn` closure, which owns its copy and runs once: its
+                // last use there moves it (`for n in rx`, #443)
+                Some(if self.is_live(v, live) { MoveKind::UsedLater } else { MoveKind::Last })
+            } else {
+                // captured: the closure cannot give its copy away
+                (var.owner != Owner::Explicit).then_some(MoveKind::NotOwned)
+            }
         } else {
             match var.owner {
                 Owner::Explicit => None,
@@ -1540,6 +1561,18 @@ impl Analyzer<'_> {
                 live
             }
             ExprKind::Closure(c) => {
+                // `[x]` of an owned local that is not used after the closure is created (#443)
+                for cap in &c.captures {
+                    if let Some(&v) = self.r.uses.get(&cap.name.span)
+                        && cap.ownership.is_none()
+                        && self.tracked(v)
+                        && self.var(v).ctx == self.ctx
+                        && self.var(v).owner == Owner::Owned
+                    {
+                        let used_later = self.is_live(v, &live);
+                        *self.capture_sites.entry(cap.name.span).or_insert(false) |= used_later;
+                    }
+                }
                 // creating the closure reads what it captures (`[x]` included); a `move` closure
                 // needs a copy of a capture that is used afterwards
                 if let Some(caps) = self.r.captures.get(&e.span) {
@@ -1718,6 +1751,18 @@ fn arg_span(e: &Expr) -> Span {
     }
 }
 
+/// `std.thread.spawn` / `thread.spawn` (after `import std.thread`)
+fn is_thread_spawn(callee: &Expr) -> bool {
+    match &callee.kind {
+        ExprKind::Member(b, m) if m.name == "spawn" => match &b.kind {
+            ExprKind::Ident(t, _) => t.name == "thread",
+            ExprKind::Member(s, t) => t.name == "thread" && matches!(&s.kind, ExprKind::Ident(n, _) if n.name == "std"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// `print(…)` and `debugPrint(…)` read their arguments
 fn is_print(callee: &Expr) -> bool {
     matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == "print" || id.name == "debugPrint")
@@ -1755,6 +1800,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> 
     let mut capture_origins = HashMap::new();
     let mut for_candidates = vec![];
     let mut copy_sites = HashMap::new();
+    let mut capture_sites = HashMap::new();
     for b in &bodies {
         let mut an = Analyzer {
             r: &r,
@@ -1770,6 +1816,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> 
             borrowed_fors,
             for_candidates: &mut for_candidates,
             copy_sites: &mut copy_sites,
+            capture_sites: &mut capture_sites,
         };
         if let Some(p) = r.pinned.get(&b.ctx) {
             an.pinned.push(p.clone());
@@ -1800,7 +1847,8 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> 
     let mut moves: Vec<MoveSite> = sites.into_values().collect();
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
     let last_copies = copy_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
-    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new(), capture_origins, for_origins, last_copies }, for_candidates)
+    let last_captures = capture_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
+    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new(), capture_origins, for_origins, last_copies, last_captures }, for_candidates)
 }
 
 /// Whether span `a` lies within `b`.
