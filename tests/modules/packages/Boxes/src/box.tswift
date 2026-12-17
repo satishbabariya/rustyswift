@@ -1,0 +1,14 @@
+open class Box<T> {
+    public var value: T
+    public init(value: T) { self.value = value }
+    open func get() -> T { value }
+}
+
+public class IntBox: Box<Int> {
+    public init() { super.init(value: 5) }
+    public override func get() -> Int { value * 2 }
+}
+
+public func makeBox() -> Box<Int> { IntBox() }
+
+public func unwrap<T>(_ b: Box<T>) -> T { b.get() }

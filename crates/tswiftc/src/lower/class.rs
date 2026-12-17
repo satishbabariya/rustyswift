@@ -849,7 +849,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Path(segs)
                 if segs.len() == 1 && self.is_dispatch_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) =>
             {
-                Some(self.dispatch_ty(&segs[0].name.name, sp))
+                Some(self.dispatch_ty_of(&segs[0].name.name, t, sp))
             }
             TypeKind::Path(segs) if segs.len() == 1 && self.is_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) => {
                 let p = self.type_path(segs, sp);
@@ -1720,6 +1720,14 @@ impl<'a> Lcx<'a> {
                 self.err_with_note(*nspan, format!("type '{x}' does not conform to protocol 'Hashable'"), "a class gets no synthesized `hash(into:)`: declare `func hash(into hasher: inout Hasher)`");
             }
             let Some(d) = eq else { continue };
+            if plain.is_none() && self.ix.hierarchy.generic_chain(x) {
+                // reported once, at the class that declares `==`
+                if &d == x {
+                    let p = if hashable { "Hashable" } else { "Equatable" };
+                    self.err(*nspan, format!("'{p}' on a generic class in a class hierarchy is not supported in tswift yet {}", super::hier::IN_PROGRESS));
+                }
+                continue;
+            }
             let ceq = self.class_eqs[&d].clone();
             let operand = |v: &str, borrowed: bool| {
                 let r = if self.is_dispatch_class(&d) { format!("{d}__Class::__self_{d}({v})") } else { format!("{v}.__tswift_self.get()") };

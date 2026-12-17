@@ -53,6 +53,10 @@ pub struct HierClass {
     sp: rustc_span::Span,
     /// the class name's span, for errors found at the end of the crate
     name_span: tswift_syntax::Span,
+    /// the class's type parameters with their bounds, as an impl header (`<T: Clone + 'static>`),
+    /// and as arguments (`<T>`); empty for a class that is not generic
+    pub generics_text: String,
+    pub params_text: String,
     /// a library class's trait methods (slots and bodies), for the erasure of their closure
     /// parameters (`dyncompat.rs`); empty for the crate's own classes
     pub extern_sigs: Vec<Box<r::Fn>>,
@@ -60,7 +64,7 @@ pub struct HierClass {
     slot_members: HashMap<String, String>,
 }
 
-const IN_PROGRESS: &str = "(class inheritance is in progress: docs/design/proposals/class-inheritance.md)";
+pub(super) const IN_PROGRESS: &str = "(class inheritance is in progress: docs/design/proposals/class-inheritance.md)";
 
 /// `self.<name>(args…)` forwarding to another method with the signature of `f`.
 fn forward_body(rb: &crate::rb::Rb, f: &r::Fn, target: &str, sp: rustc_span::Span) -> Box<r::Block> {
@@ -115,11 +119,119 @@ impl<'a> Lcx<'a> {
         (self.is_dispatch_class(c) && self.fns.last().is_some_and(|f| f.self_ref)).then(|| c.clone())
     }
 
-    /// `Rc<dyn C__Class>`
+    /// `Rc<dyn C__Class>`; for a generic class, with its own parameters (`Rc<dyn C__Class<T>>`,
+    /// in its own members)
     pub fn dispatch_ty(&self, c: &str, sp: rustc_span::Span) -> Box<r::Ty> {
-        let b = self.rb.trait_bound(self.rb.path(&[&format!("{c}__Class")], sp), false);
+        let args = self.own_param_tys(c, sp);
+        self.dispatch_ty_with(c, args, sp)
+    }
+
+    /// `Rc<dyn C__Class<args…>>`
+    pub fn dispatch_ty_with(&self, c: &str, args: ThinVec<Box<r::Ty>>, sp: rustc_span::Span) -> Box<r::Ty> {
+        let b = self.rb.trait_bound(self.path_with_args(&format!("{c}__Class"), args, sp), false);
         let d = self.rb.ty_dyn(thin_vec![b], sp);
         self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![d], sp)
+    }
+
+    /// `dyn C__Class<…>` for the Swift type `t` (`Box<Int>`), whose class has subclasses
+    pub fn dyn_class_ty_of(&mut self, c: &str, t: &Type, sp: rustc_span::Span) -> Box<r::Ty> {
+        let mut rc = self.dispatch_ty_of(c, t, sp);
+        match &mut rc.kind {
+            r::TyKind::Path(_, p) => match p.segments.last_mut().and_then(|s| s.args.take()).map(|a| *a) {
+                Some(r::GenericArgs::AngleBracketed(mut a)) => match a.args.pop() {
+                    Some(r::AngleBracketedArg::Arg(r::GenericArg::Type(t))) => t,
+                    _ => self.rb.ty_infer(sp),
+                },
+                _ => self.rb.ty_infer(sp),
+            },
+            _ => self.rb.ty_infer(sp),
+        }
+    }
+
+    /// `Rc<dyn C__Class<…>>` for the Swift type `t` (`Box<Int>`), whose class has subclasses
+    pub fn dispatch_ty_of(&mut self, c: &str, t: &Type, sp: rustc_span::Span) -> Box<r::Ty> {
+        let args: Vec<Type> = match &t.kind {
+            TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.clone()).unwrap_or_default(),
+            _ => vec![],
+        };
+        if args.is_empty() && self.ix.hierarchy.generics.contains_key(c) {
+            if self.self_types.last().is_some_and(|s| s == c) {
+                // `Box` in its own members is `Box<T>`
+                return self.dispatch_ty(c, sp);
+            }
+            // `Box` without its arguments (inferred in Swift): inferred here too
+            let n = self.ix.hierarchy.generics[c].len();
+            let tys = (0..n).map(|_| self.rb.ty_infer(sp)).collect();
+            return self.dispatch_ty_with(c, tys, sp);
+        }
+        let tys = args.iter().map(|a| self.ty(a, TyPos::Other)).collect();
+        self.dispatch_ty_with(c, tys, sp)
+    }
+
+    /// `name<args…>` (`name` when there are none)
+    fn path_with_args(&self, name: &str, args: ThinVec<Box<r::Ty>>, sp: rustc_span::Span) -> r::Path {
+        let args = if args.is_empty() { None } else { Some(args) };
+        self.rb.path_from_segments(thin_vec![self.rb.segment(name, sp, args)], sp)
+    }
+
+    /// A generic class's own parameters as types (`T`, `U`).
+    fn own_param_tys(&self, c: &str, sp: rustc_span::Span) -> ThinVec<Box<r::Ty>> {
+        self.ix.hierarchy.generics.get(c).map(|ps| ps.iter().map(|p| self.rb.ty_name(p, sp)).collect()).unwrap_or_default()
+    }
+
+    /// `name<T…>` with the own parameters of class `c` (`Box<T>`, `Box__Fields<T>`)
+    fn own_ty(&self, c: &str, name: &str, sp: rustc_span::Span) -> Box<r::Ty> {
+        let args = self.own_param_tys(c, sp);
+        self.rb.ty_path(self.path_with_args(name, args, sp))
+    }
+
+    /// The type arguments of ancestor `a` as class `c` sees them, lowered (`[i64]` for
+    /// `class IntBox: Box<Int>`).
+    fn ancestor_arg_tys(&mut self, c: &str, a: &str, _sp: rustc_span::Span) -> ThinVec<Box<r::Ty>> {
+        let args = self.ix.hierarchy.ancestor_args(c, a);
+        args.iter().map(|t| self.ty(t, TyPos::Other)).collect()
+    }
+
+    /// `{a}{suffix}<args…>` for ancestor `a` of `c` (`Box__Fields<i64>`)
+    fn ancestor_ty(&mut self, c: &str, a: &str, suffix: &str, sp: rustc_span::Span) -> Box<r::Ty> {
+        let args = self.ancestor_arg_tys(c, a, sp);
+        self.rb.ty_path(self.path_with_args(&format!("{a}{suffix}"), args, sp))
+    }
+
+    /// `<i64, String>` (empty when there are none), for generated source text
+    fn args_text(&mut self, c: &str, a: &str, sp: rustc_span::Span) -> String {
+        if c == a {
+            return self.hier_class(c).map(|h| h.params_text.clone()).unwrap_or_else(|| {
+                self.ix.hierarchy.generics.get(c).map(|ps| format!("<{}>", ps.join(", "))).unwrap_or_default()
+            });
+        }
+        let tys = self.ancestor_arg_tys(c, a, sp);
+        if tys.is_empty() {
+            return String::new();
+        }
+        format!("<{}>", tys.iter().map(|t| rustc_ast_pretty::pprust::ty_to_string(t)).collect::<Vec<_>>().join(", "))
+    }
+
+    /// The impl header generics and the arguments of class `x` as source text (`<T: … +
+    /// 'static>`, `<T>`); both empty for a non-generic class.
+    fn gp(&self, x: &str) -> (String, String) {
+        self.hier_class(x).map(|h| (h.generics_text.clone(), h.params_text.clone())).unwrap_or_default()
+    }
+
+    /// Substitutes the parameters of ancestor `d` with its arguments as `x` sees them, in a
+    /// slot or witness signature of `d` (`fn get(&self) -> T` → `-> i64` for `IntBox: Box<Int>`).
+    fn subst_fn(&mut self, x: &str, d: &str, f: &mut r::Fn) {
+        if x == d {
+            return;
+        }
+        let Some(ps) = self.ix.hierarchy.generics.get(d).cloned() else { return };
+        let sp = f.sig.span;
+        let args = self.ancestor_arg_tys(x, d, sp);
+        let map: HashMap<String, Box<r::Ty>> = ps.into_iter().zip(args).collect();
+        if map.iter().all(|(k, v)| matches!(&v.kind, r::TyKind::Path(None, p) if p.segments.len() == 1 && p.segments[0].args.is_none() && p.segments[0].ident.name.as_str() == k)) {
+            return;
+        }
+        r::mut_visit::MutVisitor::visit_fn_decl(&mut TySubst { map }, &mut f.sig.decl);
     }
 
     /// The field of stored property `prop` declared by `class`, on a receiver: `recv.prop`, or
@@ -314,7 +426,15 @@ impl<'a> Lcx<'a> {
         if src == target || !self.ix.hierarchy.ancestors(&src).contains(&target) {
             return None;
         }
-        let t = self.dispatch_ty(&target, sp);
+        // a generic superclass's arguments are inferred (from the one impl of the source's
+        // class): the expected type may name a callee's parameters (`func f<T>(_: Box<T>)`)
+        let t = match self.ix.hierarchy.generics.get(&target) {
+            Some(ps) => {
+                let tys = ps.iter().map(|_| self.rb.ty_infer(sp)).collect();
+                self.dispatch_ty_with(&target, tys, sp)
+            }
+            None => self.dispatch_ty(&target, sp),
+        };
         match (opt, src_opt) {
             (false, false) => {
                 let v = self.expr_with(e, None);
@@ -366,7 +486,7 @@ impl<'a> Lcx<'a> {
                 self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp)
             };
             let p = self.rb.paren(v, sp);
-            let t = self.dispatch_ty(target, sp);
+            let t = self.dispatch_ty_of(target, ty, sp);
             let up = self.rb.cast(p, t, sp);
             return match kind {
                 CastKind::AsOptional => self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![up], sp),
@@ -384,7 +504,17 @@ impl<'a> Lcx<'a> {
         }
         let r_ = self.cast_source(inner, sp);
         let dt = {
-            let b = self.rb.trait_bound(self.rb.path(&[&format!("{target}__Class")], sp), false);
+            let args = match &self.norm_ty(ty).kind {
+                TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.clone()).unwrap_or_default(),
+                _ => vec![],
+            };
+            if args.is_empty() && self.ix.hierarchy.generics.contains_key(target) {
+                let t = self.ix.hierarchy.generics[target].first().cloned().unwrap_or_default();
+                self.err(ty.span, format!("generic parameter '{t}' could not be inferred in cast to '{target}'"));
+                return self.rb.err_expr(sp);
+            }
+            let args = args.iter().map(|a| self.ty(a, TyPos::Other)).collect();
+            let b = self.rb.trait_bound(self.path_with_args(&format!("{target}__Class"), args, sp), false);
             self.rb.ty_dyn(thin_vec![b], sp)
         };
         let mut path = self.rb.global_path(&["tswift_rt", "ts_downcast_dyn"], sp);
@@ -545,13 +675,28 @@ impl<'a> Lcx<'a> {
         let sup = self.ix.hierarchy.superclass.get(&cname).cloned();
         let mut out = ThinVec::new();
 
-        // not yet: generic hierarchies (step 7), conformances (step 5), subscripts (step 4)
         let sup_ty = sup.as_ref().and_then(|n| s.inherits.iter().find(|t| type_head_name(t).as_deref() == Some(n.as_str())));
-        let generic_sup = sup_ty.is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.iter().any(|g| !g.generic_args.is_empty())));
-        if !s.generics.params.is_empty() || generic_sup {
-            self.err(name.span, format!("generic classes in a class hierarchy are not supported in tswift yet {IN_PROGRESS}"));
-            return out;
+        // a generic class, or a subclass of one (step 7): its type parameters, and the type
+        // arguments of its ancestors (`class IntBox: Box<Int>`)
+        let generic_chain = self.ix.hierarchy.generic_chain(&cname);
+        if generic_chain {
+            if let Some(a) = self.ix.hierarchy.ancestors(&cname).into_iter().find(|a| self.ix.external.contains(a)) {
+                let what = if self.ix.hierarchy.generics.contains_key(&a) { format!("the generic class '{a}' of another module") } else { format!("'{a}' of another module in a generic class") };
+                self.err(name.span, format!("subclassing {what} is not supported in tswift yet {IN_PROGRESS}"));
+                return out;
+            }
+            if !s.generics.where_clause.is_empty() {
+                self.err(name.span, format!("a `where` clause on a generic class in a hierarchy is not supported in tswift yet {IN_PROGRESS}"));
+                return out;
+            }
         }
+        // `<T: Clone + 'static>` (a class object is `'static`)
+        let mut g = self.generics(&s.generics, vec![]);
+        for p in g.params.iter_mut() {
+            let lsp = p.ident.span;
+            p.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, lsp) }));
+        }
+        let (generics_text, params_text) = generics_texts(&g);
         let mut custom_description = false;
         for c in conformances {
             if sup_ty.is_some_and(|t| std::ptr::eq(t, *c)) {
@@ -588,18 +733,24 @@ impl<'a> Lcx<'a> {
             own.push(self.rb.field_def(Some(self.rb.ident(&p.name, psp)), ty, public, psp));
         }
         let mut fields = ThinVec::new();
-        let self_ty = self.rb.ty_name(&cname, nsp);
+        let self_ty = self.own_ty(&cname, &cname, nsp);
         let selfref = self.rb.ty_global_generic(&["tswift_rt", "SelfRef"], thin_vec![self_ty.clone()], nsp);
         fields.push(self.rb.field_def(Some(self.rb.ident("__tswift_self", nsp)), selfref, false, nsp));
         for a in self.root_first(&cname) {
-            let t = self.rb.ty_name(&format!("{a}__Fields"), nsp);
+            let t = self.ancestor_ty(&cname, &a, "__Fields", nsp);
             fields.push(self.rb.field_def(Some(self.rb.ident(&format!("__f_{a}"), nsp)), t, false, nsp));
         }
-        let g = self.rb.generics(ThinVec::new(), ThinVec::new(), nsp);
         if dispatch {
+            if !g.params.is_empty() {
+                // the parameters may be used by a subclass only (`class Named<B>: Pair<String, B>`)
+                let ps: ThinVec<Box<r::Ty>> = self.own_param_tys(&cname, nsp);
+                let tup = self.rb.ty_tuple(ps, nsp);
+                let ph = self.rb.ty_global_generic(&["std", "marker", "PhantomData"], thin_vec![tup], nsp);
+                own.push(self.rb.field_def(Some(self.rb.ident("__ts_params", nsp)), ph, false, nsp));
+            }
             let fs = r::ItemKind::Struct(self.rb.ident(&format!("{cname}__Fields"), nsp), g.clone(), r::VariantData::Struct { fields: own, recovered: r::Recovered::No });
             out.push(self.rb.item(fs, r::AttrVec::new(), public, sp));
-            let t = self.rb.ty_name(&format!("{cname}__Fields"), nsp);
+            let t = self.own_ty(&cname, &format!("{cname}__Fields"), nsp);
             fields.push(self.rb.field_def(Some(self.rb.ident(&format!("__f_{cname}"), nsp)), t, false, nsp));
         } else {
             fields.extend(own);
@@ -619,7 +770,7 @@ impl<'a> Lcx<'a> {
         let mut has_deinit = false;
         if dispatch {
             let src = format!(
-                "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class>; }}"
+                "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields{params_text}; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class{params_text}>; }}"
             );
             if let Some(r::ItemKind::Trait(t)) = crate::tokens::parse_items(&self.sess.psess, &src, nsp).pop().map(|i| i.kind) {
                 trait_items.extend(t.items);
@@ -665,7 +816,7 @@ impl<'a> Lcx<'a> {
                     let a = self.rb.assoc(r::AssocItemKind::Fn(f), false, msp);
                     if dispatch { trait_items.push(a) } else { inherent.push(a) }
                 }
-                ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd)),
+                ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd, (&generics_text, &params_text))),
                 _ if m.mods.is_static => {
                     if self.witness_of(&chain_protos, m).is_some() {
                         self.err(m.span, format!("a static protocol requirement of a class in a hierarchy is not supported in tswift yet {IN_PROGRESS}"));
@@ -778,7 +929,10 @@ impl<'a> Lcx<'a> {
 
         if dispatch {
             let parent = match &sup {
-                Some(p) => self.rb.path(&[&format!("{p}__Class")], nsp),
+                Some(p) => {
+                    let args = self.ancestor_arg_tys(&cname, p, nsp);
+                    self.path_with_args(&format!("{p}__Class"), args, nsp)
+                }
                 None => self.rb.global_path(&["tswift_rt", "ClassObject"], nsp),
             };
             let mut bounds = thin_vec![self.rb.trait_bound(parent, false)];
@@ -795,21 +949,21 @@ impl<'a> Lcx<'a> {
             out.push(self.rb.trait_(id, g.clone(), bounds, trait_items, public, sp));
             // `x === y` on a `borrowing` parameter (`&dyn C__Class`)
             let src = format!(
-                "impl ::tswift_rt::ObjectRef for dyn {cname}__Class {{ fn ts_object_id(&self) -> ::std::option::Option<::tswift_rt::ObjectIdentifier> {{ ::tswift_rt::ts_object_addr(self) }} }}"
+                "impl{generics_text} ::tswift_rt::ObjectRef for dyn {cname}__Class{params_text} {{ fn ts_object_id(&self) -> ::std::option::Option<::tswift_rt::ObjectIdentifier> {{ ::tswift_rt::ts_object_addr(self) }} }}"
             );
             out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
         }
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, extern_sigs: vec![], slot_members }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, extern_sigs: vec![], slot_members }));
         out
     }
 
     /// The `SubscriptGet` / `SubscriptSet` impls of a forwarding subscript (`inherit.rs`,
     /// `subscripts_to_methods`) on `dyn C__Class` (a dispatch class) or `C` (a leaf), which call
     /// the subscript's dispatched methods.
-    fn hier_subscript_impls(&mut self, cname: &str, dispatch: bool, sd: &SubscriptDecl) -> ThinVec<Box<r::Item>> {
+    fn hier_subscript_impls(&mut self, cname: &str, dispatch: bool, sd: &SubscriptDecl, (g, gp): (&str, &str)) -> ThinVec<Box<r::Item>> {
         let sp = self.sp(sd.kw_span);
         let fwd = |b: Option<&Block>| match b.and_then(|b| b.stmts.first()).map(|s| &s.kind) {
             Some(StmtKind::Expr(Expr { kind: ExprKind::Call(c, _), .. })) => match &c.kind {
@@ -828,14 +982,14 @@ impl<'a> Lcx<'a> {
         let names: Vec<String> = (0..tys.len()).map(|i| format!("__i{i}")).collect();
         let (idx, pat) = if tys.len() == 1 { (tys[0].clone(), names[0].clone()) } else { (format!("({})", tys.join(", ")), format!("({})", names.join(", "))) };
         let args = names.join(", ");
-        let target = if dispatch { format!("dyn {cname}__Class") } else { cname.to_string() };
+        let target = if dispatch { format!("dyn {cname}__Class{gp}") } else { format!("{cname}{gp}") };
         let mut src = format!(
-            "impl ::tswift_rt::SubscriptGet<{idx}> for {target} {{ type Value = {ret}; fn ts_get(&self, {pat}: {idx}) -> {ret} {{ self.{get}({args}) }} }}"
+            "impl{g} ::tswift_rt::SubscriptGet<{idx}> for {target} {{ type Value = {ret}; fn ts_get(&self, {pat}: {idx}) -> {ret} {{ self.{get}({args}) }} }}"
         );
         if let Some(set) = set {
             for t in [target.clone(), format!("&{target}")] {
                 src.push_str(&format!(
-                    " impl ::tswift_rt::SubscriptSet<{idx}, {ret}> for {t} {{ fn ts_set(&mut self, {pat}: {idx}, __v: {ret}) {{ self.{set}({args}, __v) }} }}"
+                    " impl{g} ::tswift_rt::SubscriptSet<{idx}, {ret}> for {t} {{ fn ts_set(&mut self, {pat}: {idx}, __v: {ret}) {{ self.{set}({args}, __v) }} }}"
                 ));
             }
         }
@@ -975,7 +1129,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, extern_sigs: sigs, slot_members })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text: String::new(), params_text: String::new(), extern_sigs: sigs, slot_members })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -1002,9 +1156,11 @@ impl<'a> Lcx<'a> {
             }
             // nearest first: `x`, its superclass, …
             let up: Vec<String> = std::iter::once(x.clone()).chain(self.ix.hierarchy.ancestors(x)).collect();
+            let (g, p) = self.gp(x);
             for d in &chain {
+                let a = self.args_text(x, d, sp);
                 let src = format!(
-                    "impl {d}__Class for {x} {{ fn __f_{d}(&self) -> &{d}__Fields {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class> {{ self.__tswift_self.get() }} }}"
+                    "impl{g} {d}__Class{a} for {x}{p} {{ fn __f_{d}(&self) -> &{d}__Fields{a} {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class{a}> {{ self.__tswift_self.get() }} }}"
                 );
                 let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { continue };
                 let (slots, members) = self.hier_class(d).map(|h| (h.slots.clone(), h.slot_members.clone())).unwrap_or_default();
@@ -1015,6 +1171,7 @@ impl<'a> Lcx<'a> {
                     let over = up.iter().take_while(|y| *y != d).find(|y| self.hier_class(y).is_some_and(|h| h.bodies.contains(&n)));
                     if let Some(y) = over {
                         let mut f = slot.clone();
+                        self.subst_fn(x, d, &mut f);
                         f.body = Some(forward_body(&self.rb, &slot, &format!("__{y}__{n}"), slot.sig.span));
                         extra.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, slot.sig.span));
                     }
@@ -1027,7 +1184,7 @@ impl<'a> Lcx<'a> {
             // `deinit`: the class's own body, then each superclass's (Swift's order)
             let deinits: Vec<String> = up.iter().filter(|y| self.hier_class(y).is_some_and(|h| h.has_deinit)).map(|y| format!("self.__{y}__deinit();")).collect();
             if !deinits.is_empty() {
-                let src = format!("impl ::std::ops::Drop for {x} {{ fn drop(&mut self) {{ {} }} }}", deinits.join(" "));
+                let src = format!("impl{g} ::std::ops::Drop for {x}{p} {{ fn drop(&mut self) {{ {} }} }}", deinits.join(" "));
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }
             out.extend(self.hier_class_impl(x, kind, &up, sp));
@@ -1046,16 +1203,25 @@ impl<'a> Lcx<'a> {
         let qual = format!("{}.{}", self.module_name(), crate::nested::qualified_name(crate::file_private::source_name(x)));
         let custom = up.iter().any(|y| self.hier_class(y).is_some_and(|h| h.custom_description));
         let mut casts = String::new();
+        let (g, p) = self.gp(x);
         for d in up.iter().filter(|d| *d != x || kind == ClassKind::Dispatch) {
             if self.is_dispatch_class(d) {
+                let a = self.args_text(x, d, sp);
                 casts.push_str(&format!(
-                    "if __t == ::std::any::TypeId::of::<dyn {d}__Class>() {{ return ::std::option::Option::Some(::std::boxed::Box::new(self as ::std::rc::Rc<dyn {d}__Class>)); }} "
+                    "if __t == ::std::any::TypeId::of::<dyn {d}__Class{a}>() {{ return ::std::option::Option::Some(::std::boxed::Box::new(self as ::std::rc::Rc<dyn {d}__Class{a}>)); }} "
                 ));
             }
         }
-        let mut src = format!("impl ::tswift_rt::Class for {x} {{ const NAME: &'static str = {qual:?}; ");
+        let mut src = format!("impl{g} ::tswift_rt::Class for {x}{p} {{ const NAME: &'static str = {qual:?}; ");
         if custom {
             src.push_str("fn ts_description(&self) -> ::std::string::String { self.description() } ");
+        } else if let Some(ps) = self.ix.hierarchy.generics.get(x) {
+            // `main.Box<Swift.Int>`
+            let parts: Vec<String> = ps.iter().map(|t| format!("&::tswift_rt::swift_type_name::<{t}>()")).collect();
+            src.push_str(&format!(
+                "fn ts_description(&self) -> ::std::string::String {{ ::std::string::String::from(Self::NAME) + \"<\" + {} + \">\" }} ",
+                parts.join(" + \", \" + ")
+            ));
         }
         if !casts.is_empty() {
             src.push_str(&format!(
@@ -1065,13 +1231,13 @@ impl<'a> Lcx<'a> {
         src.push('}');
         if custom {
             // `Rc<X>: Display` (and `Rc<dyn X__Class>`) for `T: CustomStringConvertible`
-            let mut targets = vec![x.to_string()];
+            let mut targets = vec![format!("{x}{p}")];
             if kind == ClassKind::Dispatch {
-                targets.push(format!("dyn {x}__Class"));
+                targets.push(format!("dyn {x}__Class{p}"));
             }
             for t in targets {
                 src.push_str(&format!(
-                    " impl ::std::fmt::Display for {t} {{ fn fmt(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ __f.write_str(&self.description()) }} }}"
+                    " impl{g} ::std::fmt::Display for {t} {{ fn fmt(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ __f.write_str(&self.description()) }} }}"
                 ));
             }
         }
@@ -1087,12 +1253,14 @@ impl<'a> Lcx<'a> {
         // the witnesses of the chain, nearest first, one per name
         let mut wits: Vec<Box<r::Fn>> = vec![];
         for y in up {
-            for f in self.hier_class(y).map(|h| h.witnesses.clone()).unwrap_or_default() {
+            for mut f in self.hier_class(y).map(|h| h.witnesses.clone()).unwrap_or_default() {
                 if !wits.iter().any(|w| w.ident.name == f.ident.name) {
+                    self.subst_fn(x, y, &mut f);
                     wits.push(f);
                 }
             }
         }
+        let (g, gp) = self.gp(x);
         let slot_names: HashSet<String> = up.iter().filter_map(|y| self.hier_class(y)).flat_map(|h| h.slots.iter().map(|f| f.ident.name.to_string())).collect();
         for p in self.chain_protocols(x) {
             let Some(pi) = self.ix.protocols.get(&p).cloned() else { continue };
@@ -1102,13 +1270,14 @@ impl<'a> Lcx<'a> {
             // self.ts_Animal_speak() }`, which dispatches
             let mut renamed: Vec<Box<r::Fn>> = vec![];
             for y in up {
-                let Some(h) = self.hier_class(y) else { continue };
-                for slot in &h.slots {
-                    let Some(n) = h.slot_members.get(slot.ident.name.as_str()) else { continue };
+                let Some((slots, members)) = self.hier_class(y).map(|h| (h.slots.clone(), h.slot_members.clone())) else { continue };
+                for slot in &slots {
+                    let Some(n) = members.get(slot.ident.name.as_str()) else { continue };
                     if !pi.is_witness(n) || reqs.iter().chain(renamed.iter()).any(|f| f.ident.name.as_str() == n) {
                         continue;
                     }
                     let mut f = slot.clone();
+                    self.subst_fn(x, y, &mut f);
                     f.ident = self.rb.ident(n, slot.ident.span);
                     f.body = Some(forward_body(&self.rb, slot, slot.ident.name.as_str(), slot.sig.span));
                     renamed.push(f);
@@ -1134,7 +1303,7 @@ impl<'a> Lcx<'a> {
                 f.body = Some(forward_body(&self.rb, req, &format!("__{y}__{n}"), req.sig.span));
                 items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
             }
-            let src = format!("impl {p} for {x} {{}}");
+            let src = format!("impl{g} {p} for {x}{gp} {{}}");
             if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
                 if let r::ItemKind::Impl(i) = &mut imp.kind {
                     i.items = items;
@@ -1143,7 +1312,7 @@ impl<'a> Lcx<'a> {
             }
             if self.clone_protos.contains(&p) {
                 let src = format!(
-                    "impl __TsClone_{p} for {x} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} }}"
+                    "impl{g} __TsClone_{p} for {x}{gp} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} }}"
                 );
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }
@@ -1155,7 +1324,7 @@ impl<'a> Lcx<'a> {
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
                 }
                 // (`__TsClone_P` comes from the blanket impl for `Clone` types)
-                let src = format!("impl {p} for ::std::rc::Rc<dyn {x}__Class> {{}}");
+                let src = format!("impl{g} {p} for ::std::rc::Rc<dyn {x}__Class{gp}> {{}}");
                 if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
                     if let r::ItemKind::Impl(i) = &mut imp.kind {
                         i.items = items;
@@ -1173,8 +1342,10 @@ impl<'a> Lcx<'a> {
     fn hier_rc_blanket(&mut self, c: &str, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
         let preds: Vec<String> = self.chain_protocols(c).into_iter().filter(|p| !self.ix.class_protocols.contains(p)).map(|p| format!("::std::rc::Rc<__X>: {p}")).collect();
         let wh = if preds.is_empty() { String::new() } else { format!(" where {}", preds.join(", ")) };
+        let (g, p) = self.gp(c);
+        let more = g.strip_prefix('<').and_then(|t| t.strip_suffix('>')).map(|t| format!(", {t}")).unwrap_or_default();
         let src = format!(
-            "impl<__X: ?::std::marker::Sized + {c}__Class> {c}__Class for ::std::rc::Rc<__X>{wh} {{ fn __f_{c}(&self) -> &{c}__Fields {{ {c}__Class::__f_{c}(&**self) }} fn __self_{c}(&self) -> ::std::rc::Rc<dyn {c}__Class> {{ {c}__Class::__self_{c}(&**self) }} }}"
+            "impl<__X: ?::std::marker::Sized + {c}__Class{p}{more}> {c}__Class{p} for ::std::rc::Rc<__X>{wh} {{ fn __f_{c}(&self) -> &{c}__Fields{p} {{ {c}__Class::__f_{c}(&**self) }} fn __self_{c}(&self) -> ::std::rc::Rc<dyn {c}__Class{p}> {{ {c}__Class::__self_{c}(&**self) }} }}"
         );
         let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { return ThinVec::new() };
         let slots = self.hier_class(c).map(|h| h.slots.clone()).unwrap_or_default();
@@ -1276,7 +1447,14 @@ impl<'a> Lcx<'a> {
         let asp = body.stmts.get(k).map_or(bsp.shrink_to_hi(), |s| self.sp(s.span).shrink_to_lo());
 
         // this level's fields, and the allocation
-        let own_lit = |this: &mut Self| -> Vec<(rustc_span::Ident, PExpr)> { info.props.iter().map(|p| (this.rb.ident(&p.name, asp), this.field_init_value(p, asp))).collect() };
+        let generic = self.ix.hierarchy.generics.contains_key(&cname);
+        let own_lit = |this: &mut Self| -> Vec<(rustc_span::Ident, PExpr)> {
+            let mut v: Vec<(rustc_span::Ident, PExpr)> = info.props.iter().map(|p| (this.rb.ident(&p.name, asp), this.field_init_value(p, asp))).collect();
+            if generic && dispatch {
+                v.push((this.rb.ident("__ts_params", asp), this.rb.expr_global(&["std", "marker", "PhantomData"], asp)));
+            }
+            v
+        };
         let ancestors = self.root_first(&cname);
         let fparams = |this: &mut Self, n: usize| -> ThinVec<r::Param> {
             (0..n).map(|i| this.rb.param(this.rb.pat_ident(&format!("__f{i}"), false, asp), this.rb.ty_infer(asp), asp)).collect()
@@ -1369,10 +1547,15 @@ impl<'a> Lcx<'a> {
         }
 
         // the part function: `fn __part_init…<__S: C__Class, __F: FnOnce(A__Fields, …, C__Fields) -> Rc<__S>>(…, alloc_: __F)`
-        let mut levels: Vec<String> = ancestors.iter().map(|a| format!("{a}__Fields")).collect();
-        levels.push(format!("{cname}__Fields"));
+        let mut levels: Vec<String> = vec![];
+        for a in &ancestors {
+            let args = self.args_text(&cname, a, ksp);
+            levels.push(format!("{a}__Fields{args}"));
+        }
+        let own = self.args_text(&cname, &cname, ksp);
+        levels.push(format!("{cname}__Fields{own}"));
         let src = format!(
-            "fn __g<__S: {cname}__Class, __F: ::std::ops::FnOnce({}) -> ::std::rc::Rc<__S>>() {{}}",
+            "fn __g<__S: {cname}__Class{own}, __F: ::std::ops::FnOnce({}) -> ::std::rc::Rc<__S>>() {{}}",
             levels.join(", ")
         );
         let mut pg = generics.clone();
@@ -1408,7 +1591,7 @@ impl<'a> Lcx<'a> {
         let mut path = self.rb.path(&["Self", &part_name], ksp);
         path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
             span: ksp,
-            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_name(&cname, ksp))), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp)))],
+            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(self.own_ty(&cname, &cname, ksp))), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp)))],
         })));
         let mut v = self.rb.call(self.rb.expr_path(path), args, ksp);
         if init.effects.is_async {
@@ -1478,6 +1661,25 @@ fn super_init_call(s: &Stmt) -> Option<(Expr, Option<TryKind>)> {
         return None;
     }
     Some((Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span: c.span }), args.clone()), span: inner.span }, k))
+}
+
+/// Replaces the type parameters named in `map` (`T` → `i64`).
+struct TySubst {
+    map: HashMap<String, Box<r::Ty>>,
+}
+
+impl r::mut_visit::MutVisitor for TySubst {
+    fn visit_ty(&mut self, t: &mut r::Ty) {
+        if let r::TyKind::Path(None, p) = &t.kind
+            && p.segments.len() == 1
+            && p.segments[0].args.is_none()
+            && let Some(n) = self.map.get(p.segments[0].ident.name.as_str())
+        {
+            *t = (**n).clone();
+            return;
+        }
+        r::mut_visit::walk_ty(self, t);
+    }
 }
 
 /// Renames the outermost method call of a lowered `self.m(…)` to the body `__Owner__m`.
@@ -1566,4 +1768,19 @@ impl PartCall {
             _ => {}
         }
     }
+}
+
+/// A class's lowered generics as source text: the impl header (`<T: ::std::clone::Clone +
+/// 'static>`) and the arguments (`<T>`); both empty for no parameters.
+fn generics_texts(g: &r::Generics) -> (String, String) {
+    if g.params.is_empty() {
+        return (String::new(), String::new());
+    }
+    let header: Vec<String> = g
+        .params
+        .iter()
+        .map(|p| if p.bounds.is_empty() { p.ident.to_string() } else { format!("{}: {}", p.ident, rustc_ast_pretty::pprust::bounds_to_string(&p.bounds)) })
+        .collect();
+    let names: Vec<String> = g.params.iter().map(|p| p.ident.to_string()).collect();
+    (format!("<{}>", header.join(", ")), format!("<{}>", names.join(", ")))
 }

@@ -1,0 +1,7 @@
+import Boxes
+
+// error-at: main.tswift:5
+// error: subclassing the generic class 'Box' of another module is not supported in tswift yet
+class StrBox: Box<String> {
+    override func get() -> String { "mine" }
+}

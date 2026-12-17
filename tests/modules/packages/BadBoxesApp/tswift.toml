@@ -1,0 +1,7 @@
+# Subclassing a library's generic class is not supported yet (#346, step 7).
+[package]
+name = "BadBoxesApp"
+type = "bin"
+
+[dependencies]
+Boxes = { path = "../Boxes" }
