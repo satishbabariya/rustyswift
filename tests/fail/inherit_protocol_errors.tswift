@@ -1,4 +1,4 @@
-// error: the conformance of a class in a hierarchy to 'Comparable' is not supported in tswift yet
+// error: the conformance of a class in a hierarchy to 'Codable' is not supported in tswift yet
 // not-error: which a superclass declares before adopting it
 // error: a static protocol requirement of a class in a hierarchy is not supported in tswift yet
 // error: 'Animal' is not convertible to 'Dog'; did you mean to use 'as!' to force downcast?
@@ -7,7 +7,7 @@
 protocol Speaker { func speak() -> String }
 protocol Maker { static func make() -> Self }
 
-class Animal: Comparable {
+class Animal: Codable {
     let n: Int
     init(n: Int) { self.n = n }
     func speak() -> String { "..." }

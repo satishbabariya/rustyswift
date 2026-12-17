@@ -1,7 +1,7 @@
 // error: type 'A' does not conform to protocol 'Equatable'
 // error: type 'H' does not conform to protocol 'Hashable'
 // error: type 'Sub' does not conform to protocol 'Hashable'
-// error: operator function `<` on a class is not supported in tswift yet; a class can declare `==`
+// error: operator function `+` on a class is not supported in tswift yet; a class can declare `==` and `<`
 // error: an `==` on class 'M' must compare two values of 'M' in tswift
 class A: Equatable {
     let n = 1
@@ -13,7 +13,7 @@ final class H: Hashable {
 }
 final class M {
     init() {}
-    static func < (l: M, r: M) -> Bool { true }
+    static func + (l: M, r: M) -> M { l }
     static func == (l: M, r: Int) -> Bool { true }
 }
 class Base { init() {} }

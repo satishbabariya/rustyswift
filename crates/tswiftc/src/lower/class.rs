@@ -1184,8 +1184,8 @@ impl<'a> Lcx<'a> {
             match &m.kind {
                 ItemKind::Func(_) if m.mods.is_mutating => self.err(m.span, "'mutating' is not valid on instance methods in classes"),
                 ItemKind::Func(_) if m.mods.is_consuming => self.err(m.span, "'consuming' is not valid on instance methods in classes"),
-                ItemKind::Func(f) if is_operator_name(&f.name.name) && f.name.name != "==" => {
-                    self.err(m.span, format!("operator function `{}` on a class is not supported in tswift yet; a class can declare `==`", f.name.name))
+                ItemKind::Func(f) if is_operator_name(&f.name.name) && !matches!(f.name.name.as_str(), "==" | "<") => {
+                    self.err(m.span, format!("operator function `{}` on a class is not supported in tswift yet; a class can declare `==` and `<`", f.name.name))
                 }
                 ItemKind::Func(f) if f.name.name == "hash" && !m.mods.is_static && matches!(f.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "into")) => {
                     self.class_hashers.insert(name.name.clone());
@@ -1200,12 +1200,12 @@ impl<'a> Lcx<'a> {
             }
         }
 
-        let eq_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == "==")).collect();
+        let eq_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if matches!(f.name.name.as_str(), "==" | "<"))).collect();
         // a class with a superclass or subclasses (`hier.rs`)
         if self.in_hierarchy(&name.name) {
             all_members.retain(|m| !matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name)));
             let mut out = self.hier_class_item(it, s, &all_members, &conformances, !conditional.is_empty());
-            // `static func ==`: its body function, on the storage (`Animal::ts_op_eq`)
+            // `static func ==` and `<`: their body functions, on the storage (`Animal::ts_op_eq`)
             let nsp = self.sp(name.span);
             let (g, self_ty) = match self.hier_generics(&name.name).filter(|g| !g.params.is_empty()) {
                 // `impl<T: …> Node<T>`
@@ -1842,13 +1842,18 @@ impl<'a> Lcx<'a> {
             let own: Vec<String> = self.ix.conformances.get(x).cloned().unwrap_or_default();
             let conforms = |p: &str| owners.iter().any(|o| o == p);
             let hashable = conforms("Hashable");
-            let equatable = hashable || conforms("Equatable");
+            let comparable = conforms("Comparable");
+            let equatable = hashable || comparable || conforms("Equatable");
             let eq = chain.iter().find(|c| self.class_eqs.contains_key(*c)).cloned();
+            let lt = chain.iter().find(|c| self.class_lts.contains_key(*c)).cloned();
             let hasher = chain.iter().find(|c| self.class_hashers.contains(*c)).cloned();
             let declares = |p: &str| own.iter().any(|o| o == p);
+            if comparable && lt.is_none() && declares("Comparable") {
+                self.err_with_note(*nspan, format!("type '{x}' does not conform to protocol 'Comparable'"), "a class gets no synthesized `<`: declare `static func < (lhs: Self, rhs: Self) -> Bool`");
+            }
             if equatable && eq.is_none() {
-                if declares("Equatable") || declares("Hashable") {
-                    let p = if declares("Equatable") { "Equatable" } else { "Hashable" };
+                if declares("Equatable") || declares("Hashable") || declares("Comparable") {
+                    let p = ["Equatable", "Hashable", "Comparable"].into_iter().find(|p| declares(p)).unwrap_or("Equatable");
                     self.err_with_note(
                         *nspan,
                         format!("type '{x}' does not conform to protocol '{p}'"),
@@ -1860,7 +1865,12 @@ impl<'a> Lcx<'a> {
             if hashable && hasher.is_none() && declares("Hashable") {
                 self.err_with_note(*nspan, format!("type '{x}' does not conform to protocol 'Hashable'"), "a class gets no synthesized `hash(into:)`: declare `func hash(into hasher: inout Hasher)`");
             }
-            let Some(d) = eq else { continue };
+            let Some(d) = eq else {
+                if lt.as_ref() == Some(x) && !comparable {
+                    self.err_with_note(*nspan, format!("a `<` on class '{x}' needs an `==` too in tswift"), "declare `static func == (lhs: Self, rhs: Self) -> Bool`: the `<` of a class orders its values only together with its `==`");
+                }
+                continue;
+            };
             let ceq = self.class_eqs[&d].clone();
             let operand = |v: &str, borrowed: bool| {
                 let r = if self.is_dispatch_class(&d) { format!("{d}__Class::__self_{d}({v})") } else { format!("{v}.__tswift_self.get()") };
@@ -1872,6 +1882,22 @@ impl<'a> Lcx<'a> {
                 operand("self", ceq.borrowed[0]),
                 operand("__rhs", ceq.borrowed[1])
             );
+            // `<` alone gives the order, as for a struct's `PartialOrd`: Less if a < b, Greater
+            // if b < a, else Equal
+            if let Some(l) = &lt {
+                let clt = self.class_lts[l].clone();
+                let operand = |v: &str, borrowed: bool| {
+                    let r = if self.is_dispatch_class(l) { format!("{l}__Class::__self_{l}({v})") } else { format!("{v}.__tswift_self.get()") };
+                    if borrowed { format!("&{r}") } else { r }
+                };
+                let call = |a: &str, b: &str| format!("{}({}, {})", clt.call, operand(a, clt.borrowed[0]), operand(b, clt.borrowed[1]));
+                src.push_str(&format!(
+                    " impl ::std::cmp::PartialOrd for __TsSelf {{ fn partial_cmp(&self, __rhs: &Self) -> ::std::option::Option<::std::cmp::Ordering> {{ \
+                     ::std::option::Option::Some(if {} {{ ::std::cmp::Ordering::Less }} else if {} {{ ::std::cmp::Ordering::Greater }} else {{ ::std::cmp::Ordering::Equal }}) }} }}",
+                    call("self", "__rhs"),
+                    call("__rhs", "self")
+                ));
+            }
             if hashable {
                 src.push_str(" impl ::std::cmp::Eq for __TsSelf {}");
                 if hasher.is_some() {
@@ -1932,15 +1958,21 @@ impl<'a> Lcx<'a> {
                         let ItemKind::Func(f) = &m.kind else { continue };
                         if f.name.name == "==" && m.mods.is_static && f.params.len() == 2 {
                             self.class_eqs.entry(c.clone()).or_insert(super::ClassEq { call: format!("::{krate}::{c}::ts_op_eq"), borrowed: borrowed(f) });
+                        } else if f.name.name == "<" && m.mods.is_static && f.params.len() == 2 {
+                            self.class_lts.entry(c.clone()).or_insert(super::ClassEq { call: format!("::{krate}::{c}::ts_op_lt"), borrowed: borrowed(f) });
                         } else if f.name.name == "hash" && !m.mods.is_static && matches!(f.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "into")) {
                             self.class_hashers.insert(c.clone());
                         }
                     }
                 }
-                ItemKind::Func(f) if f.name.name == "==" && f.params.len() == 2 => {
+                ItemKind::Func(f) if matches!(f.name.name.as_str(), "==" | "<") && f.params.len() == 2 => {
                     let head = |t: &Type| type_head_name(t).filter(|n| self.is_class(n));
                     if let Some(c) = head(&f.params[0].ty).filter(|c| head(&f.params[1].ty).as_ref() == Some(c)) {
-                        self.class_eqs.entry(c.clone()).or_insert(super::ClassEq { call: format!("::{krate}::ts_op_eq_{c}"), borrowed: borrowed(f) });
+                        if f.name.name == "==" {
+                            self.class_eqs.entry(c.clone()).or_insert(super::ClassEq { call: format!("::{krate}::ts_op_eq_{c}"), borrowed: borrowed(f) });
+                        } else {
+                            self.class_lts.entry(c.clone()).or_insert(super::ClassEq { call: format!("::{krate}::ts_op_lt_{c}"), borrowed: borrowed(f) });
+                        }
                     }
                 }
                 _ => {}

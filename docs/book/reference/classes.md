@@ -207,8 +207,30 @@ true false
 2 true
 ```
 
-Other operators on a class (`<`, `+`, …) and a `==` between a class and another type are errors
-for now.
+A `Comparable` class declares `static func <` (or a global `func <` on two of its values) next to
+its `==`. Then `<`, `>`, `<=`, `>=`, `sort()`, `sorted()`, `min()` and `max()` work on its
+references. In a hierarchy, a base's `<` orders its subclasses' values. Two values of different
+classes compare as their nearest common superclass, as for `==`.
+
+```swift
+class Task: Comparable {
+    let priority: Int
+    init(priority: Int) { self.priority = priority }
+    static func == (lhs: Task, rhs: Task) -> Bool { lhs.priority == rhs.priority }
+    static func < (lhs: Task, rhs: Task) -> Bool { lhs.priority < rhs.priority }
+}
+final class Chore: Task {}
+
+let tasks: [Task] = [Chore(priority: 3), Task(priority: 1), Chore(priority: 2)]
+print(tasks.sorted().map { $0.priority }, Task(priority: 5) > Chore(priority: 4))
+```
+
+```output
+[1, 2, 3] true
+```
+
+A class's `<` needs an `==` in tswift, even without `Comparable`. Other operators on a class
+(`+`, …) and a `==` or `<` between a class and another type are errors for now.
 
 ## Printing
 
@@ -702,9 +724,10 @@ overridable storage, so that a client can override it with observers or accessor
 Class inheritance follows its [design](../../design/proposals/class-inheritance.md), which also
 lists what tswift leaves out on purpose: metatypes, overridden `class` members, covariant
 overrides. These shapes are errors for now, each one saying so:
-- conformances of a class in a hierarchy to `Comparable` and the other standard library
-  protocols except `Equatable`, `Hashable`, `CustomStringConvertible` and
-  `CustomDebugStringConvertible`; protocols with associated types or static requirements;
+- conformances of a class in a hierarchy to the standard library protocols other than
+  `Equatable`, `Hashable`, `Comparable`, `Identifiable`, `Sendable`, `CustomStringConvertible` and
+  `CustomDebugStringConvertible` (`Codable`, …); protocols with associated types or static
+  requirements;
 - a client's subclass adopting a protocol whose requirement is met by a member of a library's
   class (declare the conformance in the library);
 - a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
@@ -716,7 +739,7 @@ overrides. These shapes are errors for now, each one saying so:
 - members of a hierarchy that are generic or `async`.
 
 ```swift,fail
-class Animal: Comparable {
+class Animal: Codable {
     let name = "animal"
     init() {}
 }
@@ -725,7 +748,7 @@ final class Dog: Animal {}
 ```
 
 ```error
-the conformance of a class in a hierarchy to 'Comparable' is not supported in tswift yet
+the conformance of a class in a hierarchy to 'Codable' is not supported in tswift yet
 ```
 
 ## How classes map to Rust
@@ -750,7 +773,7 @@ body, so a method can call other methods on the same object.
 - Inheritance has no metatypes, no overridden `class` members and no covariant overrides, and a few shapes are still errors; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- A class cannot declare `mutating` methods, operators other than `==`, or property observers
-  yet. It can declare subscripts.
+- A class cannot declare `mutating` methods, operators other than `==` and `<`, or property
+  observers yet. It can declare subscripts. Its `<` needs an `==`.
 - `is`, `as?` and `as!` work only to class types (from a class reference, `AnyObject` or an
   `any P`); a cast to a struct or an enum is an error.

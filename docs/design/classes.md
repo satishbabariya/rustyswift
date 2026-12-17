@@ -489,6 +489,7 @@ differs from it:
   `Equatable` and `Hashable`, and another module's generic classes;
 - [`Equatable` and `Hashable`](decisions/346-class-equatable-hashable.md), and
   [a library's `==` on a client's subclasses](decisions/346-library-class-eq.md);
+- [`Comparable`](decisions/346-class-comparable.md);
 - [protocols adopted through inherited members](decisions/378-adopt-inherited-member.md);
 - [the lowering-identity check](decisions/346-inheritance-lowering-check.md).
 
@@ -602,12 +603,19 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
   hash like `Animal`s. `hash(into:)` is an ordinary method, so an override is dispatched. With
   operands of two different classes (`dog == animal`), both are lent as references of the
   nearest common superclass, as Swift's overload resolution does.
-- **Across modules:** a library's public `==` is public. A global one is named
-  `ts_op_eq_C`, so a client finds it from the library's interface. A client's subclass of a
+- **`<`** (`Comparable`) works the same way: `static func <` or a global `func <` on two values
+  of the class becomes `C::ts_op_lt` (or `ts_op_lt`), and the class gets `PartialOrd` from the
+  nearest `<` of its chain. `partial_cmp` is `Less` if `a < b`, `Greater` if `b < a`, else
+  `Equal`, as for a struct. So `<`, `>`, `<=`, `>=`, `sort()`, `min()` and `max()` work, and
+  mixed operands are lent as the nearest common superclass. `PartialOrd` extends `PartialEq`,
+  so a class with a `<` must have an `==` in its chain (an error otherwise; Swift allows a lone
+  `<` outside `Comparable`). A `Comparable` class without a `<` is Swift's error.
+- **Across modules:** a library's public `==` (`<`) is public. A global one is named
+  `ts_op_eq_C` (`ts_op_lt_C`), so a client finds it from the library's interface. A client's subclass of a
   library class gets `PartialEq` (and `Hash`) from the library's `==` and `hash(into:)`
   (`extern_class_eqs`).
-- **Not supported:** other operator functions on classes (`<`, `+`, …), a `==` between a class
-  and another type, and a generic global `==` on a class. Each is an error saying so.
+- **Not supported:** other operator functions on classes (`+`, …), a `==` or `<` between a
+  class and another type, and a generic global `==` or `<` on a class. Each is an error saying so.
 - `@derive(PartialEq, Hash)` on a class is allowed and gives **structural** equality over the
   properties (`SelfRef` compares equal and hashes to nothing). That is not Swift.
 - `===` is always available and never conflicts with `==`.
@@ -790,7 +798,7 @@ found while implementing:
 Not implemented yet:
 
 - `Sendable` classes as `Arc` (section 17);
-- operators other than `==` (section 16), and property observers declared in a class
+- operators other than `==` and `<` (section 16), and property observers declared in a class
   (subscripts: #235);
 - `@derive` on a class;
 - `weak`/`unowned` locals;

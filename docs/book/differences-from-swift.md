@@ -221,11 +221,12 @@ and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer 
 (`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints, `deinit` chains,
 generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`) and subclasses of a
 library's `open` classes, generic ones included.
-These are errors for now: a hierarchy's conformances to `Comparable` and
-the other standard library protocols (`Equatable`, `Hashable` and the description protocols
-work, generic classes included), or to protocols with associated types or static requirements;
-a `where` clause on a generic class in a hierarchy that constrains more than its type parameters
-(`where S.Element: Equatable`; `where T: P` works). Two more are errors, each message saying what to
+These are errors for now: a hierarchy's conformances to the standard library protocols other
+than `Equatable`, `Hashable`, `Comparable`, `Identifiable`, `Sendable` and the description
+protocols (those work, generic classes included), or to protocols with associated types or
+static requirements; a `where` clause on a generic class in a hierarchy that constrains more
+than its type parameters (`where S.Element: Equatable`; `where T: P` works). Two more are errors,
+each message saying what to
 write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only
 `Puppy`: write `Puppy`), and a client's subclass adopting a protocol through a method that a
 library's class declares (declare the conformance in the library). The second is because the
@@ -237,15 +238,17 @@ is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class
 remaining parts of inheritance are being built on it. See [Classes](reference/classes.md) and
 [the proposal](../design/proposals/class-inheritance.md).
 
-### A class's `==` compares two values of the class
+### A class's `==` and `<` compare two values of the class
 
-A class is `Equatable` and `Hashable` as in Swift: through a `static func ==` in the class or a
-global `func ==`, and `hash(into:)`. That `==` must take two values of the class: a `==` between
-a class and another type, or a generic global `==` on a class, is an error.
+A class is `Equatable`, `Hashable` and `Comparable` as in Swift: through a `static func ==` and
+`static func <` in the class or global ones, and `hash(into:)`. That `==` or `<` must take two
+values of the class: a `==` or `<` between a class and another type, or a generic global one on
+a class, is an error. A class's `<` also needs an `==` (from the class or a superclass), even
+when the class is not `Comparable`; Swift allows a lone `<`.
 
-**Why:** a class's `==` becomes Rust's `PartialEq` on the class's storage, which compares two
-values of one type. `Rc<C>`, an `Rc` of any class of its hierarchy, `Set` and `Dictionary` all
-use that one impl.
+**Why:** a class's `==` becomes Rust's `PartialEq` on the class's storage, and its `<` becomes
+`PartialOrd`, which extends `PartialEq`. Each compares two values of one type. `Rc<C>`, an `Rc`
+of any class of its hierarchy, `Set`, `Dictionary` and `sort()` all use these impls.
 
 ### An `ArraySlice` is a copy
 
@@ -411,7 +414,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| `Sendable` classes; operators other than `==`, and observers, declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| `Sendable` classes; operators other than `==` and `<`, and observers, declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | `lazy` properties | not decided | |
 | a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |

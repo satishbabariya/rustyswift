@@ -2044,10 +2044,10 @@ impl<'a> Lcx<'a> {
                     let c = self.operand_ctx(&[l, r_], expected);
                     (c.clone(), c)
                 } else if is_comparison(op) {
-                    // `dog == animal`: Swift compares them as the nearest common superclass, which
-                    // has the `==`; each operand is lent as a new reference of that class, so
+                    // `dog == animal` (`dog < animal`): Swift compares them as the nearest common
+                    // superclass, which has the `==` (`<`); each operand is lent as a new reference of that class, so
                     // neither is consumed
-                    if matches!(op, BinOp::Eq | BinOp::Ne)
+                    if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge)
                         && let Some(j) = self.class_join_of(&[l, r_])
                         && self.is_dispatch_class(&j)
                     {

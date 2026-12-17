@@ -1,0 +1,10 @@
+// error: type 'A' does not conform to protocol 'Comparable'
+// error: a `<` on class 'L' needs an `==` too in tswift
+class A: Comparable {
+    static func == (a: A, b: A) -> Bool { true }
+}
+class B: A {}
+final class L {
+    let v = 1
+    static func < (a: L, b: L) -> Bool { a.v < b.v }
+}
