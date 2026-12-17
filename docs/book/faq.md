@@ -62,10 +62,10 @@ package's `rustyswift.toml`. See [Rust interop](reference/rust-interop.md) and
 ### Can I use Foundation, SwiftUI or other Apple frameworks?
 
 No. `import Foundation` is accepted and ignored. The standard library is Rust's `std`; the core
-types (`String`, `Array`, `Dictionary`, `Set`, `Optional`) keep Swift's names on top of it. The
-runtime still has a few Foundation-style string APIs (`CharacterSet`, `trimmingCharacters(in:)`,
-`String(format:)`), but they are deprecated; [Foundation-style string APIs](reference/foundation.md)
-lists them and their std replacements.
+types (`String`, `Array`, `Dictionary`, `Set`, `Optional`) keep Swift's names on top of it.
+Foundation's string APIs (`CharacterSet`, `trimmingCharacters(in:)`, `String(format:)`) are not
+available; [Coming from Foundation](reference/strings.md#coming-from-foundation) lists their std
+replacements.
 
 ### Why does `"café" == "cafe\u{301}"` print `true`?
 

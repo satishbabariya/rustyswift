@@ -102,7 +102,8 @@ core name; call it as `std.mem.swap`".
 ## 3. Migration from the Foundation-style layer
 
 Every Foundation-style API that RustySwift supports
-([foundation.md](../../book/reference/foundation.md)) and its replacement. Where Swift's own
+(the former `foundation.md`; the table now lives in
+[Coming from Foundation](../../book/reference/strings.md#coming-from-foundation)) and its replacement. Where Swift's own
 standard library has the operation under a core name, that is listed first; the Rust std spelling
 follows. Every example was compiled and run with `rustyswiftc` at the commit of this proposal.
 
@@ -259,5 +260,5 @@ Each step is one PR and keeps the gate green.
 5. **Errors from std calls in Swift words**: gap 1 of section 4 (the `From` error), and `borrow`
    help for gap 3.
 6. **Rust macros** used as expressions (`format!`), which unblocks removing `String(format:)`.
-7. **Removal.** Delete `rustyswift_rt::foundation`, `lower/foundation.rs`, the `CharacterSet`
+7. **Removal** (done). Delete `rustyswift_rt::foundation`, `lower/foundation.rs`, the `CharacterSet`
    typing in `lower/tyenv.rs`, and `foundation.md`, once no test, app, example or doc uses them.

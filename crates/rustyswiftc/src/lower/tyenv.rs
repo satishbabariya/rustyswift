@@ -671,10 +671,6 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 };
             }
-            // `CharacterSet.letters` (#278)
-            if tname == "CharacterSet" && !self.ix.types.contains(&tname) && super::foundation::CHARACTER_SETS.contains(&name.name.as_str()) {
-                return Some(named_type(&tname));
-            }
             return self.ix.property_type(&tname, &name.name).filter(|t| !mentions(t, &[])).map(|t| self.norm_ty(t));
         }
         // a local initialized from a labeled tuple literal: `t.a` is element `i` of its type,
@@ -765,8 +761,6 @@ impl<'a> Lcx<'a> {
                     ("String", "count") => named_type("Int"),
                     ("String", "isEmpty") => named_type("Bool"),
                     ("String", "first" | "last") => mk(TypeKind::Optional(Box::new(named_type("Character")))),
-                    ("String", "capitalized") => named_type("String"),
-                    ("CharacterSet", "inverted") => named_type("CharacterSet"),
                     _ => self.ix.property_type(n, name)?.clone(),
                 }
             }
@@ -1074,23 +1068,22 @@ impl<'a> Lcx<'a> {
             (TypeKind::Array(e), "remove") => (**e).clone(),
             (TypeKind::Array(_), "sorted" | "filter" | "shuffled" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "reversed") => o.clone(),
             // the runtime's `reversed()`/`filter` on a String return a String
-            (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased" | "replacing" | "replacingOccurrences" | "trimmingCharacters" | "padding")
+            (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased" | "replacing")
                 if self.is_type_named(&o, "String") =>
             {
                 named_type("String")
             }
             // `firstRange(of:)`: a range of `String.Index`es (`Int` offsets)
-            (TypeKind::Path(_), "firstRange" | "range") if self.is_type_named(&o, "String") => {
+            (TypeKind::Path(_), "firstRange") if self.is_type_named(&o, "String") => {
                 let range = Type {
                     kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Range".into(), span: Span::DUMMY }, generic_args: vec![named_type("Int")] }]),
                     span: Span::DUMMY,
                 };
                 mk(TypeKind::Optional(Box::new(range)))
             }
-            (TypeKind::Path(_), "union") if self.is_type_named(&o, "CharacterSet") => o.clone(),
             (TypeKind::Path(_), "sorted") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("Character")))),
-            // the runtime's `split`/`components(separatedBy:)` on a String return `[String]` (#262)
-            (TypeKind::Path(_), "split" | "components") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("String")))),
+            // the runtime's `split` on a String returns `[String]` (#262)
+            (TypeKind::Path(_), "split") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("String")))),
             (TypeKind::Array(_), "joined") => named_type("String"),
             // `(offset: Int, element: T)`
             (TypeKind::Array(e), "enumerated") if args.is_empty() => mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(
@@ -1423,10 +1416,6 @@ impl<'a> Lcx<'a> {
                 return None;
             }
             return Some(self.infer_struct_args(&n, ty, args));
-        }
-        // the runtime's `CharacterSet(charactersIn:)` (#278)
-        if n == "CharacterSet" && !self.ix.types.contains(&n) {
-            return Some(ty);
         }
         None
     }

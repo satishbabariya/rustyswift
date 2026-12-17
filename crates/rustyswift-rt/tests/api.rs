@@ -5,8 +5,6 @@
 
 // The code mirrors what the compiler emits, so several style lints do not apply.
 #![allow(non_snake_case, unused_parens)]
-// the Foundation-style APIs are deprecated (#427) and still tested here
-#![allow(deprecated)]
 #![allow(
     clippy::just_underscores_and_digits,
     clippy::needless_borrows_for_generic_args,
@@ -275,8 +273,8 @@ fn strings() {
     assert_eq!("cab".to_string().sorted(), vec!['a', 'b', 'c']);
     assert_eq!("a b  c".to_string().split__separator(' '), strs(&["a", "b", "c"]));
     assert_eq!("a,b,,c".to_string().split__separator(String::from(",")), strs(&["a", "b", "c"]));
-    assert_eq!("a,b,,c".to_string().components__separatedBy(","), strs(&["a", "b", "", "c"]));
-    assert_eq!(s.replacingOccurrences__of_with("World", String::from("rustyswift")), "Hello, rustyswift");
+    assert_eq!("a,b,,c".to_string().split__separator_omittingEmptySubsequences(",", false), strs(&["a", "b", "", "c"]));
+    assert_eq!(s.replacing___with("World", String::from("rustyswift")), "Hello, rustyswift");
     assert!(s.contains__where(|__0| __0 == ','));
     assert_eq!(s.count__where(|__0| __0 == 'l'), 3);
     // a `str` receiver works too (no inherent `str::contains` interference)
@@ -686,7 +684,7 @@ fn prelude_brings_no_ambiguity() {
     let _ = (s.ts_contains("a"), s.ts_map(|__0| __0), s.ts_filter(|__0| __0 != 'a'), s.ts_reduce(0, |__0, _| __0 + 1));
     let _ = (s.sorted(), s.reversed(), s.enumerated(), s.prefix(1), s.suffix(1), s.dropFirst(), s.dropLast());
     let _ = (s.uppercased(), s.lowercased(), s.hasPrefix("a"), s.hasSuffix("c"), s.description());
-    let _ = (s.split__separator(" "), s.components__separatedBy(","), s.replacingOccurrences__of_with("a", "b"));
+    let _ = (s.split__separator(" "), s.replacing___with("a", "b"));
     s.ts_append("d");
     let _ = (s.removeLast(), s.popLast());
 

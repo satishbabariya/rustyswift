@@ -361,10 +361,10 @@ collection, and Arrays are the one result type the rest of the language already 
 
 `import Foundation` is ignored. The standard library is Rust's std: files, IO, processes, time,
 threads and collections beyond the core ones are std's, with Rust names. The core types (`String`,
-`Array`, `Dictionary`, `Set`, `Optional`) keep Swift's names and members. The runtime's
-Foundation-style string APIs (`CharacterSet`, `trimmingCharacters(in:)`, `String(format:)` and a
-few more) are deprecated: each use warns and names its replacement, listed in
-[Foundation-style string APIs](reference/foundation.md). **Why:** RustySwift compiles to Rust
+`Array`, `Dictionary`, `Set`, `Optional`) keep Swift's names and members. Foundation's string
+APIs (`CharacterSet`, `trimmingCharacters(in:)`, `String(format:)` and the rest) are not available;
+[Coming from Foundation](reference/strings.md#coming-from-foundation) lists their std
+replacements. **Why:** RustySwift compiles to Rust
 without Apple's frameworks, and re-creating Foundation would duplicate std
 ([#427](https://github.com/satishbabariya/rustyswift/issues/427)).
 
@@ -445,7 +445,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
-| `String(format:)` | deprecated; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
+| `String(format:)` | removed; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |
 | a protocol requirement that is a generic subscript; two subscripts with the same index types that differ only in labels | not decided | |
 | printing a value of a generic type's parameter in a protocol requirement's implementation or in `description` (other methods and generic functions can) | needs `T: CustomStringConvertible` for now | [#233](https://github.com/satishbabariya/rustyswift/issues/233) |

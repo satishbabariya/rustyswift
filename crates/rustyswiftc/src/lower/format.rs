@@ -15,7 +15,23 @@ pub fn is_format_spec_call(args: &[Arg]) -> bool {
     matches!(args, [a, f] if a.label.is_none() && f.label.as_ref().is_some_and(|l| l.name == "format"))
 }
 
+/// Foundation's `String(format: f, a, …)`: the first argument is labeled `format`. It was
+/// removed with the rest of the Foundation-style layer (#427).
+pub fn is_printf_format_call(args: &[Arg]) -> bool {
+    args.first().is_some_and(|a| a.label.as_ref().is_some_and(|l| l.name == "format")) && args[1..].iter().all(|a| a.label.is_none())
+}
+
 impl Lcx<'_> {
+    /// `String(format: "%.2f", x)`: an error that names the replacement.
+    pub fn printf_format_removed(&mut self, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        self.err_with_note(
+            args[0].value.span,
+            "`String(format:)` is Foundation and is not available",
+            "use a Rust format spec instead: `\"\\(x, format: \".2\")\"` or `String(x, format: \">8\")`",
+        );
+        self.rb.err_expr(sp)
+    }
+
     pub fn string_format_spec(&mut self, args: &[Arg], sp: rustc_span::Span) -> PExpr {
         let Some(spec) = self.str_literal_text(&args[1].value) else {
             self.err(args[1].value.span, "the format must be a string literal, such as `\".2\"` or `\">8\"`");

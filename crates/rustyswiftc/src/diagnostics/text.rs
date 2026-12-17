@@ -9,14 +9,6 @@
 /// Rewrite a whole diagnostic message: code spans (`` `…` ``) get [`rewrite_code`],
 /// then Rust-specific prose is rephrased.
 pub fn rewrite_message(msg: &str) -> String {
-    // `String(format:)` lowers to the runtime's deprecated `ts_format` (#427)
-    let deprecated;
-    let msg = if msg.starts_with("use of deprecated function `rustyswift_rt::") && msg.contains("ts_format`") {
-        deprecated = format!("use of deprecated initializer `String(format:)`{}", &msg[msg.find("ts_format`").unwrap() + "ts_format`".len()..]);
-        deprecated.as_str()
-    } else {
-        msg
-    };
     // `&str` reads as `String` (a string literal's type), which makes "expected `&str`, found
     // `String`" say "expected `String`, found `String`": there, a `&str` is a borrowed string
     let fixed;
