@@ -1,7 +1,6 @@
-// Unsupported shapes of generic classes in hierarchies (#346, step 7), and Swift's errors for a
+// The unsupported shape of generic classes in hierarchies (#346), and Swift's errors for a
 // generic class named without its arguments.
-// error: a `where` clause on a generic class in a hierarchy is not supported in tswift yet
-// error: 'Equatable' on a generic class in a class hierarchy is not supported in tswift yet
+// error: a `where` clause on a generic class in a hierarchy that constrains more than its type parameters (`T: P`) is not supported in tswift yet
 // error: generic parameter 'T' could not be inferred in cast to 'Box'
 // error: reference to generic type 'Box' requires arguments in <...>
 // not-error: __Class
@@ -13,20 +12,12 @@ class Box<T> {
 
 class IntBox: Box<Int> {}
 
-class Checked<T> where T: Equatable {
-    var value: T
-    init(value: T) { self.value = value }
+class Has<S: Sequence> where S.Element: Equatable {
+    var s: S
+    init(_ s: S) { self.s = s }
 }
 
-class CheckedInt: Checked<Int> {}
-
-class Node<T: Equatable>: Equatable {
-    var v: T
-    init(_ v: T) { self.v = v }
-    static func == (l: Node<T>, r: Node<T>) -> Bool { l.v == r.v }
-}
-
-class Leaf: Node<Int> {}
+class HasInts: Has<[Int]> {}
 
 let a: AnyObject = IntBox(value: 1)
 if let b = a as? Box { print(b.value) }

@@ -485,6 +485,8 @@ differs from it:
   and printing;
 - [step 6](decisions/346-inheritance-step6.md): libraries and `open`;
 - [step 7](decisions/346-inheritance-step7.md): generic classes;
+- [generic hierarchies](decisions/346-inheritance-generic-leftovers.md): `where` clauses,
+  `Equatable` and `Hashable`, and another module's generic classes;
 - [`Equatable` and `Hashable`](decisions/346-class-equatable-hashable.md), and
   [a library's `==` on a client's subclasses](decisions/346-library-class-eq.md);
 - [protocols adopted through inherited members](decisions/378-adopt-inherited-member.md);
@@ -533,6 +535,7 @@ overrides a slot to call its own body. A property of an ancestor is
 
 **Generic classes** are dispatch traits with parameters (`Box__Class<T>`). A subclass spells its
 ancestors' parts with the arguments it gives them (`impl Box__Class<i64> for IntBox`).
+A `where T: P` clause is a bound on the parameter.
 
 **Libraries.** An `open class` exports its trait, its field struct and its part functions.
 `#[doc(hidden)]` hides the part functions. A client's subclass lowers like a subclass in the

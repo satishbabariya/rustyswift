@@ -57,6 +57,8 @@ pub struct HierClass {
     /// and as arguments (`<T>`); empty for a class that is not generic
     pub generics_text: String,
     pub params_text: String,
+    /// the same generics, lowered (`where` predicates on the parameters moved onto them)
+    pub generics: r::Generics,
     /// a library class's trait methods (slots and bodies), for the erasure of their closure
     /// parameters (`dyncompat.rs`); empty for the crate's own classes
     pub extern_sigs: Vec<Box<r::Fn>>,
@@ -217,6 +219,11 @@ impl<'a> Lcx<'a> {
     /// 'static>`, `<T>`); both empty for a non-generic class.
     fn gp(&self, x: &str) -> (String, String) {
         self.hier_class(x).map(|h| (h.generics_text.clone(), h.params_text.clone())).unwrap_or_default()
+    }
+
+    /// The lowered generics of class `c` of a hierarchy (empty when it is not generic).
+    pub(super) fn hier_generics(&self, c: &str) -> Option<r::Generics> {
+        self.hier_class(c).map(|h| h.generics.clone())
     }
 
     /// Substitutes the parameters of ancestor `d` with its arguments as `x` sees them, in a
@@ -686,24 +693,20 @@ impl<'a> Lcx<'a> {
         // a generic class, or a subclass of one (step 7): its type parameters, and the type
         // arguments of its ancestors (`class IntBox: Box<Int>`)
         let generic_chain = self.ix.hierarchy.generic_chain(&cname);
-        if generic_chain {
-            if let Some(a) = self.ix.hierarchy.ancestors(&cname).into_iter().find(|a| self.ix.external.contains(a)) {
-                let what = if self.ix.hierarchy.generics.contains_key(&a) { format!("the generic class '{a}' of another module") } else { format!("'{a}' of another module in a generic class") };
-                self.err(name.span, format!("subclassing {what} is not supported in tswift yet {IN_PROGRESS}"));
-                return out;
-            }
-            if !s.generics.where_clause.is_empty() {
-                self.err(name.span, format!("a `where` clause on a generic class in a hierarchy is not supported in tswift yet {IN_PROGRESS}"));
-                return out;
-            }
-        }
         // `<T: Clone + 'static>` (a class object is `'static`)
         let mut g = self.generics(&s.generics, vec![]);
         for p in g.params.iter_mut() {
             let lsp = p.ident.span;
             p.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, lsp) }));
         }
+        // `where T: P` is `T: P` on the parameter, so that the impls of the end of the crate,
+        // which are written as text, carry it (`generics_texts`)
+        if generic_chain && !merge_where_into_params(&mut g) {
+            self.err(name.span, format!("a `where` clause on a generic class in a hierarchy that constrains more than its type parameters (`T: P`) is not supported in tswift yet {IN_PROGRESS}"));
+            return out;
+        }
         let (generics_text, params_text) = generics_texts(&g);
+        let g_lowered = g.clone();
         let mut custom_description = false;
         for c in conformances {
             if sup_ty.is_some_and(|t| std::ptr::eq(t, *c)) {
@@ -761,6 +764,13 @@ impl<'a> Lcx<'a> {
             fields.push(self.rb.field_def(Some(self.rb.ident(&format!("__f_{cname}"), nsp)), t, false, nsp));
         } else {
             fields.extend(own);
+            if !g.params.is_empty() {
+                // a parameter that no field uses (`class Leaf<X>: Base`)
+                let ps: ThinVec<Box<r::Ty>> = self.own_param_tys(&cname, nsp);
+                let tup = self.rb.ty_tuple(ps, nsp);
+                let ph = self.rb.ty_global_generic(&["std", "marker", "PhantomData"], thin_vec![tup], nsp);
+                fields.push(self.rb.field_def(Some(self.rb.ident("__ts_params", nsp)), ph, false, nsp));
+            }
         }
         let st = r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No });
         out.push(self.rb.item(st, r::AttrVec::new(), public, sp));
@@ -963,7 +973,7 @@ impl<'a> Lcx<'a> {
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, extern_sigs: vec![], slot_members }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members }));
         out
     }
 
@@ -1031,7 +1041,19 @@ impl<'a> Lcx<'a> {
         let empty = |b: &Block| Block { stmts: vec![], span: b.span };
         let diags = self.diags.len();
         self.self_types.push(c.to_string());
-        self.push_generics(&Generics::default());
+        // a generic class's parameters, lowered as the library lowered them (`hier_class_item`)
+        let cgen = match &decl.kind {
+            ItemKind::Class(s) => s.generics.clone(),
+            _ => Generics::default(),
+        };
+        self.push_generics(&cgen);
+        let mut g = self.generics(&cgen, vec![]);
+        for p in g.params.iter_mut() {
+            let lsp = p.ident.span;
+            p.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, lsp) }));
+        }
+        merge_where_into_params(&mut g);
+        let (generics_text, params_text) = generics_texts(&g);
         // the conformances, as `hier_class_item` reads them in the library
         let mut custom_description = false;
         for t in items.iter().flat_map(|it| match &it.kind {
@@ -1136,7 +1158,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text: String::new(), params_text: String::new(), extern_sigs: sigs, slot_members })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -1481,6 +1503,9 @@ impl<'a> Lcx<'a> {
                 fs.push((self.rb.ident(&format!("__f_{a}"), asp), self.rb.expr_ident(&format!("__f{i}"), asp)));
             }
             fs.extend(own_lit(self));
+            if generic {
+                fs.push((self.rb.ident("__ts_params", asp), self.rb.expr_global(&["std", "marker", "PhantomData"], asp)));
+            }
             let lit = self.rb.struct_lit(self.rb.path(&[&cname], asp), fs, asp);
             let param = self.rb.param(self.rb.pat_ident("__this", false, asp), self.rb.ty_infer(asp), asp);
             let clo = self.rb.closure(thin_vec![param], None, lit, true, asp);
@@ -1775,6 +1800,29 @@ impl PartCall {
             _ => {}
         }
     }
+}
+
+/// Moves each `where` predicate of the form `T: P`, for a parameter `T`, onto the parameter's
+/// bounds. False (nothing moved) when another kind of predicate is left.
+fn merge_where_into_params(g: &mut r::Generics) -> bool {
+    let simple = |w: &r::WherePredicate| -> Option<(String, r::GenericBounds)> {
+        let r::WherePredicateKind::BoundPredicate(b) = &w.kind else { return None };
+        let r::TyKind::Path(None, p) = &b.bounded_ty.kind else { return None };
+        let [seg] = p.segments.as_slice() else { return None };
+        (b.bound_generic_params.is_empty() && seg.args.is_none()).then(|| (seg.ident.name.to_string(), b.bounds.clone()))
+    };
+    let preds: Vec<Option<(String, r::GenericBounds)>> = g.where_clause.predicates.iter().map(simple).collect();
+    if preds.iter().any(|p| p.as_ref().is_none_or(|(n, _)| !g.params.iter().any(|q| q.ident.name.as_str() == n))) {
+        return false;
+    }
+    for (n, bounds) in preds.into_iter().flatten() {
+        if let Some(q) = g.params.iter_mut().find(|q| q.ident.name.as_str() == n) {
+            q.bounds.extend(bounds);
+        }
+    }
+    g.where_clause.predicates.clear();
+    g.where_clause.has_where_token = false;
+    true
 }
 
 /// A class's lowered generics as source text: the impl header (`<T: ::std::clone::Clone +

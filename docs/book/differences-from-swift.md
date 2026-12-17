@@ -220,12 +220,12 @@ Single inheritance works for the common cases: a superclass, `override` of metho
 and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules, casts
 (`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints, `deinit` chains,
 generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`) and subclasses of a
-library's `open` classes.
+library's `open` classes, generic ones included.
 These are errors for now: a hierarchy's conformances to `Comparable` and
 the other standard library protocols (`Equatable`, `Hashable` and the description protocols
-work, except on a generic class), or to protocols with associated types or static requirements;
-a generic class in a hierarchy with a `where` clause; a subclass of another module's generic
-class. Two more are errors, each message saying what to
+work, generic classes included), or to protocols with associated types or static requirements;
+a `where` clause on a generic class in a hierarchy that constrains more than its type parameters
+(`where S.Element: Equatable`; `where T: P` works). Two more are errors, each message saying what to
 write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only
 `Puppy`: write `Puppy`), and a client's subclass adopting a protocol through a method that a
 library's class declares (declare the conformance in the library). The second is because the
