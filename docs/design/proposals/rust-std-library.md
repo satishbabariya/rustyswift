@@ -222,10 +222,9 @@ here are not handled".
 
 **Missing**, in order of how often it is hit:
 
-1. **Typed throws of the program's own error.** `func f() throws(AppError) { try std.fs.read(p) }`
-   fails with rustc's "`?` couldn't convert the error to `AppError`" and `From<Error>`. Plan: the
-   error says "catch the `std.io.Error` and throw an `AppError`", in Swift words. Converting
-   automatically through an `init(_: std.io.Error)` of `AppError` is a later option.
+1. **Typed throws of the program's own error.** Done: `try` converts with an unlabeled
+   `init(_ e: std.io.Error)` of `AppError`
+   ([decision note](../decisions/427-throws-from-init.md)).
 2. **`error` in a bare `catch` is `any Error`.** Swift infers the typed error of a `do` body whose
    calls all throw one type; RustySwift does not, and `error as? std.io.Error` is rejected (no
    runtime type information). `catch let e as std.io.Error` works and is what the book shows.
