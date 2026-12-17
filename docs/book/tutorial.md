@@ -404,7 +404,8 @@ same program written in Swift syntax.
 | Rust | RustySwift |
 |---|---|
 | `i64`, `f64`, `bool`, `String` | `Int`, `Double`, `Bool`, `String` |
-| `i8` … `u64`, `f32` | `Int8` … `UInt64`, `Float` (`UInt` is `u64`) |
+| `i8` … `u64`, `f32` | `Int8` … `UInt64`, `Float` |
+| `usize` | `UInt` (lengths, indices and counts of Rust std) |
 | `Vec<T>`, `HashMap<K, V>`, `HashSet<T>` | `[T]`, `[K: V]`, `Set<T>` |
 | `Option<T>`, `None`, `Some(x)` | `T?`, `nil`, `x` (wrapped automatically) or `.some(x)` |
 | `Result<T, E>` | `throws(E) -> T`, or `Result<T, E>` |

@@ -43,7 +43,7 @@ func runPool(workers: Int, jobs: [Job]) -> (reports: [Report], stats: Stats, sta
 /// A two-stage pipeline: a producer thread, a squaring stage and the main thread summing.
 func pipeline(count: Int) -> Int {
     let (numbersTx, numbersRx) = std.sync.mpsc.channel()
-    let (squaresTx, squaresRx) = std.sync.mpsc.sync_channel(4.try_into().unwrap())
+    let (squaresTx, squaresRx) = std.sync.mpsc.sync_channel(4)
     let producer = std.thread.spawn {
         for i in 1...count {
             numbersTx.send(i).unwrap()
@@ -69,7 +69,7 @@ func parallelSum(_ xs: [Int], parts: Int) -> Int {
     var sums = [Int](repeating: 0, count: parts)
     std.thread.scope { s in
         var handles: [std.thread.ScopedJoinHandle<Int>] = []
-        for slice in xs.chunks(chunk.try_into().unwrap()) {
+        for slice in xs.chunks(UInt(chunk)) {
             handles.append(s.spawn { slice.iter().sum() })
         }
         for (i, h) in handles.into_iter().enumerate() {

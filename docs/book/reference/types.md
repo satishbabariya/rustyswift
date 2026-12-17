@@ -8,7 +8,7 @@ underneath, and the forms of type you can write.
 | RustySwift | Rust | notes |
 |---|---|---|
 | `Int`, `Int8`, `Int16`, `Int32`, `Int64` | `i64`, `i8`, `i16`, `i32`, `i64` | `Int` is always 64 bits |
-| `UInt`, `UInt8`, `UInt16`, `UInt32`, `UInt64` | `u64`, `u8`, `u16`, `u32`, `u64` | |
+| `UInt`, `UInt8`, `UInt16`, `UInt32`, `UInt64` | `usize`, `u8`, `u16`, `u32`, `u64` | `UInt` is word-sized, as in Swift, and is Rust std's length and index type |
 | `Double`, `Float` | `f64`, `f32` | |
 | `Bool` | `bool` | |
 | `String` | `String` | grapheme-aware API from the runtime; see [Strings](strings.md) |

@@ -299,6 +299,8 @@ impl SwiftEmitter {
             })];
             kept.clear();
         }
+        // `line[at...]` with a byte offset from `find`: integer ranges on a String count
+        // characters; byte offsets take `bytes:` (#440, #445)
         // `guard += 1` on a `MutexGuard<Int>`: the operator applies to the value it refers to (#441)
         if let Some(rest) = title.strip_prefix("binary assignment operation `")
             && let Some((_, ty)) = rest.split_once("cannot be applied to type `")
@@ -629,7 +631,13 @@ fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> 
             "SubscriptGet" | "SubscriptSet" => Some((
                 format!("cannot subscript a value of type `{ty}` with an argument of type `{arg}`"),
                 format!("`{ty}` is not subscripted by `{arg}`"),
-                arg.ends_with('?').then(|| "unwrap the optional index first (`if let`, `guard let` or `??`)".to_string()),
+                if arg.ends_with('?') {
+                    Some("unwrap the optional index first (`if let`, `guard let` or `??`)".to_string())
+                } else if matches!(ty, "str" | "String" | "&str" | "&String") && arg.contains("<UInt>") {
+                    Some("an integer range in `s[r]` counts characters; `UInt` offsets from Rust methods (`find`, `len`) count bytes: slice by bytes with `s[bytes: r]`, or convert the bounds with `Int(…)` if they count characters".to_string())
+                } else {
+                    None
+                },
             )),
             "StrPiece" => Some((
                 format!("`{ty}` is not a `String`"),

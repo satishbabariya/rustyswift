@@ -120,7 +120,7 @@ macro_rules! int_random {
         }
     )*};
 }
-int_random!(i64, u64; i32, u32; i16, u16; i8, u8; u64, u64; u32, u32; u16, u16; u8, u8);
+int_random!(i64, u64; i32, u32; i16, u16; i8, u8; u64, u64; u32, u32; u16, u16; u8, u8; usize, usize);
 
 macro_rules! float_random {
     ($($t:ty, $sig:expr, $raw:expr);*) => {$(

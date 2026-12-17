@@ -675,11 +675,12 @@ fn rewrite_range_pattern(s: &str) -> Option<String> {
 
 fn primitive(name: &str) -> Option<&'static str> {
     Some(match name {
-        "i64" | "isize" => "Int",
+        "i64" => "Int",
         "i8" => "Int8",
         "i16" => "Int16",
         "i32" => "Int32",
-        "u64" | "usize" => "UInt",
+        "usize" => "UInt",
+        "u64" => "UInt64",
         "u8" => "UInt8",
         "u16" => "UInt16",
         "u32" => "UInt32",
@@ -1010,6 +1011,8 @@ mod tests {
         code("{integer}", "Int");
         code("{float}", "Double");
         code("usize", "UInt");
+        code("u64", "UInt64");
+        code("isize", "isize");
     }
 
     #[test]

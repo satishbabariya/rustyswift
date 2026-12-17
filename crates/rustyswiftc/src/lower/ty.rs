@@ -24,7 +24,8 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "Int16" => &["i16"],
         "Int32" => &["i32"],
         "Int64" => &["i64"],
-        "UInt" => &["u64"],
+        // word-sized, as in Swift: Rust's `usize` (lengths, indices, counts of Rust std, #440)
+        "UInt" => &["usize"],
         "UInt8" => &["u8"],
         "UInt16" => &["u16"],
         "UInt32" => &["u32"],

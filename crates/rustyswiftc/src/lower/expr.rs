@@ -1386,7 +1386,7 @@ impl<'a> Lcx<'a> {
     /// The arguments of a call to a Rust function of another crate. Rust has no argument labels;
     /// a string literal is a `&str` (`serde_json.from_str("{}")`), as the function most likely
     /// takes one.
-    pub fn crate_fn_args(&mut self, args: &[Arg], escaping: bool) -> ThinVec<PExpr> {
+    pub fn crate_fn_args(&mut self, args: &[Arg], escaping: bool, fname: &str) -> ThinVec<PExpr> {
         let mut out = ThinVec::new();
         for a in args {
             if let Some(l) = &a.label {
@@ -1394,6 +1394,10 @@ impl<'a> Lcx<'a> {
             }
             if let Some(text) = self.str_literal_text(&a.value) {
                 out.push(self.rb.str_lit(&text, self.sp(a.value.span)));
+            } else if is_int_literal(&a.value) && STD_INT_PARAM_FNS.contains(&fname) {
+                // `sync_channel(4)`, `std.process.exit(0)`: a std function whose integer
+                // parameter is not `Int`; rustc gives the literal that type (`usize`, `i32`, #440)
+                out.push(self.expr_with(&a.value, Some(&infer_ty())));
             } else if escaping && matches!(a.value.kind, ExprKind::Closure(_)) {
                 self.closure_escaping = true;
                 let v = self.expr(&a.value);
@@ -2102,6 +2106,21 @@ impl<'a> Lcx<'a> {
 
     /// rvalue `a[i]` → `::rustyswift_rt::SubscriptGet::ts_get(&a, i)` (a copy, like Swift)
     fn subscript_get(&mut self, base: &Expr, args: &[Arg], sp: rustc_span::Span) -> PExpr {
+        // `line[bytes: at...]`: a range of byte offsets (`UInt`, from `find`), sliced by bytes;
+        // a plain integer range counts characters (#445, #440)
+        if let [a] = args
+            && a.label.as_ref().is_some_and(|l| l.name == "bytes")
+            && !self.ix.subscripts.values().flatten().any(|s| s.params.first().and_then(|p| p.label.as_ref()).is_some_and(|l| l.name == "bytes"))
+        {
+            let b = self.place(base, false);
+            let br = self.rb.addr_of(false, b, sp);
+            let range = Type {
+                kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Range".into(), span: a.value.span }, generic_args: vec![crate::index::named_type("UInt")] }]),
+                span: a.value.span,
+            };
+            let r_ = self.expr_with(&a.value, Some(&range));
+            return self.rb.call_global(&["rustyswift_rt", "ts_byte_slice"], thin_vec![br, r_], sp);
+        }
         if let Some(d) = default_arg(args) {
             let kt = self.key_type(base);
             let b = self.place(base, false);
@@ -2768,7 +2787,8 @@ impl<'a> Lcx<'a> {
             } else if is_type && args.is_empty() {
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident("new", csp)));
             }
-            let lowered = self.crate_fn_args(args, false);
+            let fname = p.segments.last().map(|s| s.ident.name.as_str().to_string()).unwrap_or_default();
+            let lowered = self.crate_fn_args(args, false, &fname);
             return self.rb.call(self.rb.expr_path(p), lowered, sp);
         }
         // `serde_json.to_string(x)`, `std.cmp.max(a, b)`: a function of a crate, by its path
@@ -2782,7 +2802,8 @@ impl<'a> Lcx<'a> {
             // as an `@escaping` closure does; a capture used afterwards is copied (#427)
             let names: Vec<&str> = path.iter().map(|i| i.name.as_str()).collect();
             let escaping = matches!(names.as_slice(), ["std", "thread", "spawn"]);
-            let lowered = self.crate_fn_args(args, escaping);
+            let fname = path.last().map(|n| n.name.clone()).unwrap_or_default();
+            let lowered = self.crate_fn_args(args, escaping, &fname);
             return self.rb.call(f, lowered, sp);
         }
         // `f(3)` on a value whose type declares `callAsFunction`: `f.callAsFunction(3)` (#154)
@@ -6383,7 +6404,8 @@ fn builtin_constant(ty: &str, member: &str) -> Option<&'static [&'static str]> {
         ("Int" | "Int64", "min") => &["std", "primitive", "i64", "MIN"],
         ("Int32", "max") => &["std", "primitive", "i32", "MAX"],
         ("Int32", "min") => &["std", "primitive", "i32", "MIN"],
-        ("UInt" | "UInt64", "max") => &["std", "primitive", "u64", "MAX"],
+        ("UInt", "max") => &["std", "primitive", "usize", "MAX"],
+        ("UInt64", "max") => &["std", "primitive", "u64", "MAX"],
         ("UInt8", "max") => &["std", "primitive", "u8", "MAX"],
         ("Double", "pi") => &["std", "f64", "consts", "PI"],
         ("Double", "infinity") => &["std", "primitive", "f64", "INFINITY"],
@@ -7157,3 +7179,21 @@ const STR_PATTERN_METHODS: &[&str] = &[
     "strip_prefix",
     "strip_suffix",
 ];
+
+/// Rust std functions called by path (`std.process.exit`, `mpsc.sync_channel`,
+/// `VecDeque<Int>.with_capacity`) whose integer parameters have a fixed type other than `i64`: a
+/// literal argument is left for rustc to type. Elsewhere (a generic `Mutex.new(0)`,
+/// `std.cmp.max(3, 9)`) a literal is an `Int`, as in Swift (#440).
+const STD_INT_PARAM_FNS: &[&str] = &[
+    "exit", "sync_channel", "with_capacity", "with_capacity_and_hasher", "from_secs", "from_millis", "from_micros", "from_nanos",
+    "from_secs_f64", "sleep_ms", "repeat_n", "from_u32", "from_digit", "from_le_bytes", "from_be_bytes", "from_raw_os_error",
+];
+
+/// `4`, `-1`, `(4)`: an integer literal, possibly negated or parenthesized.
+fn is_int_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) => true,
+        ExprKind::Unary(UnOp::Neg, b) | ExprKind::Paren(b) => is_int_literal(b),
+        _ => false,
+    }
+}
