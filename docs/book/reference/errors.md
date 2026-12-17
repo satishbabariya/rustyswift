@@ -231,6 +231,28 @@ print(try Calc().run())
 -1
 ```
 
+A Rust function does not say that it throws, so for Rust code the compiler places `try` by
+position. In a method chain that starts with a call of a Rust function by path
+(`std.fs.metadata(p)`, `fs.read_to_string(p)` after `import std.fs`, `File.open(p)` for an
+imported Rust type), `try` applies to that call, the one that returns a `Result`, and the methods
+after it are called on its value:
+
+```swift
+import std.fs
+
+func size(_ path: String) throws -> UInt64 {
+    try std.fs.metadata(path).len()
+}
+print((try? size("/no/such")) == nil, try! fs.metadata("/").is_dir())
+```
+
+```output
+true true
+```
+
+A Rust method later in the chain that also returns a `Result` takes its own `try`:
+`try (try fs.File.open(p)).metadata()`.
+
 ## `try?` and `try!`
 
 `try? expr` turns an error into `nil` (Rust's `.ok()`); the result is an optional. `try! expr`

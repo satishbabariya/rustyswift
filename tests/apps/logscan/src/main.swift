@@ -102,7 +102,7 @@ do {
     }
     try file.flush()
     let back = try fs.read_to_string(borrow reportPath)
-    let size = (try fs.metadata(borrow reportPath)).len()
+    let size = try fs.metadata(borrow reportPath).len()
     print("")
     print("report \(reportPath.display()): \(back.lines().count()) lines, \(size) bytes")
     try fs.remove_dir_all(borrow reportDir)
