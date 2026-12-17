@@ -1,0 +1,10 @@
+shape s 0
+s: hi
+rect(shape r) 6
+r: hi
+square rect(shape q) 16
+[square] hi
+shape d 0
+d: hi
+44
+square rect(shape z)

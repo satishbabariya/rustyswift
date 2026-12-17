@@ -98,6 +98,29 @@ fn deref_forward_body(rb: &crate::rb::Rb, f: &r::Fn, tr: &str, sp: rustc_span::S
     rb.block_of_expr(rb.call(callee, args, sp))
 }
 
+/// `Box::pin(self.<target>(args…))`: a boxed-future slot forwarding to the `async` body
+/// `target`, with the signature of `f`.
+fn boxed_forward_body(rb: &crate::rb::Rb, f: &r::Fn, target: &str, sp: rustc_span::Span) -> Box<r::Block> {
+    let call = rb.block_expr(forward_body(rb, f, target, sp), None);
+    rb.block_of_expr(rb.call_global(&["std", "boxed", "Box", "pin"], thin_vec![call], sp))
+}
+
+/// Is a lowered method `async` with no generics of its own and no `impl` type in its signature?
+/// Declared `open`, it gets a boxed-future slot, so that another module's subclass can
+/// override it (`async_slot`).
+pub(super) fn plain_async(f: &r::Fn) -> bool {
+    let impl_ty = |t: &r::Ty| matches!(t.kind, r::TyKind::ImplTrait(..)) || matches!(&t.kind, r::TyKind::Ref(_, m, _) if matches!(m.kind, r::TyKind::ImplTrait(..)));
+    f.sig.header.coroutine_marker.is_some()
+        && f.generics.params.is_empty()
+        && !f.sig.decl.inputs.iter().any(|p| impl_ty(&p.ty))
+        && !matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if impl_ty(t))
+}
+
+/// The name of the boxed-future slot of an `open` `async` method `n` (`async_slot`).
+pub(super) fn async_slot_name(n: &str) -> String {
+    format!("__ts_async_{n}")
+}
+
 /// Does a lowered method use `impl Trait` (a closure parameter, an opaque result) or generic
 /// parameters? Then it cannot be a method of a dyn-compatible trait.
 fn not_dyn_compatible(f: &r::Fn) -> bool {
@@ -384,9 +407,40 @@ impl<'a> Lcx<'a> {
             && let Some(o) = self.ix.hierarchy.ancestors(c).into_iter().find(|a| self.ix.type_members.get(a).is_some_and(|ms| ms.contains_key(&key)))
             && self.ix.external.contains(&o)
         {
+            // an `open` `async` method dispatches through its boxed-future slot (`async_slot`)
+            if plain_async(f) {
+                return None;
+            }
             return Some(format!("overriding {what} method of another module's class is not supported in rustyswift yet {IN_PROGRESS}"));
         }
         None
+    }
+
+    /// The boxed-future slot of an `open` `async` method (lowered `f`, `plain_async`) that class
+    /// `c` declares: `fn __ts_async_m(&self, args…) -> Pin<Box<dyn Future<Output = R> + '_>>`,
+    /// whose default boxes `c`'s body. A trait object cannot have an `async` method, but it can
+    /// have this one, so the method dispatches on the object's class like a slot, to the
+    /// overrides of other modules' subclasses too. The entry (`m` in `C__Ext`) awaits it.
+    fn async_slot(&self, c: &str, f: &r::Fn) -> Box<r::Fn> {
+        let n = f.ident.name.to_string();
+        let sp = f.sig.span;
+        let out = match &f.sig.decl.output {
+            r::FnRetTy::Ty(t) => rustc_ast_pretty::pprust::ty_to_string(t),
+            r::FnRetTy::Default(_) => "()".to_string(),
+        };
+        let src = format!("fn __t() -> ::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = {out}> + '_>> {{}}");
+        let ty = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop().and_then(|i| match i.kind {
+            r::ItemKind::Fn(g) => Some(g.sig.decl.output.clone()),
+            _ => None,
+        });
+        let mut slot = Box::new(f.clone());
+        slot.sig.header.coroutine_marker = None;
+        if let Some(ty) = ty {
+            slot.sig.decl.output = ty;
+        }
+        slot.ident = self.rb.ident(&async_slot_name(&n), f.ident.span);
+        slot.body = Some(boxed_forward_body(&self.rb, f, &format!("__{c}__{n}"), sp));
+        slot
     }
 
     /// The body of the entry of a generic or `async` method `m` (lowered `f`) that class `c`
@@ -1004,7 +1058,19 @@ impl<'a> Lcx<'a> {
                             bodies.insert(n.clone());
                             if !is_override {
                                 let mut entry = f.clone();
-                                entry.body = Some(self.ext_entry(&cname, m, f, f.sig.span));
+                                if dispatch && m.mods.subclassing_mod("open").is_some() && plain_async(f) {
+                                    // an `open` `async` method: a boxed-future slot, which
+                                    // another module's subclass can override
+                                    let slot = self.async_slot(&cname, f);
+                                    let sn = slot.ident.name.to_string();
+                                    let call = self.rb.block_expr(forward_body(&self.rb, f, &sn, f.sig.span), None);
+                                    entry.body = Some(self.rb.block_of_expr(self.rb.await_(call, f.sig.span)));
+                                    slot_members.insert(sn, n.clone());
+                                    trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
+                                    slots.push(slot);
+                                } else {
+                                    entry.body = Some(self.ext_entry(&cname, m, f, f.sig.span));
+                                }
                                 let mut e = self.rb.assoc(r::AssocItemKind::Fn(entry), false, msp);
                                 e.attrs = a.attrs.clone();
                                 ext_items.push(e);
@@ -1287,7 +1353,14 @@ impl<'a> Lcx<'a> {
                 f.body = None;
                 let n = f.ident.name.to_string();
                 if not_dyn_compatible(&f) {
-                    // a generic or `async` method: in the library's `C__Ext`, not a slot
+                    // a generic or `async` method: in the library's `C__Ext`, not a slot; an
+                    // `open` `async` one has a boxed-future slot (`async_slot`)
+                    if !is_override && m.mods.subclassing_mod("open").is_some() && plain_async(&f) {
+                        let mut slot = self.async_slot(c, &f);
+                        slot.body = None;
+                        slot_members.insert(slot.ident.name.to_string(), n.clone());
+                        slots.push(slot);
+                    }
                     bodies.insert(n);
                     continue;
                 }
@@ -1390,12 +1463,14 @@ impl<'a> Lcx<'a> {
                 let mut extra = ThinVec::new();
                 for slot in slots {
                     let s = slot.ident.name.to_string();
+                    let s_is_async = members.get(&s).is_some_and(|n| s == async_slot_name(n));
                     let n = members.get(&s).cloned().unwrap_or(s);
                     let over = up.iter().take_while(|y| *y != d).find(|y| self.hier_class(y).is_some_and(|h| h.bodies.contains(&n)));
                     if let Some(y) = over {
                         let mut f = slot.clone();
                         self.subst_fn(x, d, &mut f);
-                        let mut body = forward_body(&self.rb, &slot, &format!("__{y}__{n}"), slot.sig.span);
+                        let target = format!("__{y}__{n}");
+                        let mut body = if s_is_async { boxed_forward_body(&self.rb, &slot, &target, slot.sig.span) } else { forward_body(&self.rb, &slot, &target, slot.sig.span) };
                         // a covariant override's result as the slot returns it (#350)
                         let to = self.hier_class(d).and_then(|h| h.rets.get(&n).cloned()).flatten();
                         let from = self.hier_class(y).and_then(|h| h.rets.get(&n).cloned()).flatten();

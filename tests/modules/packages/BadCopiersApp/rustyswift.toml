@@ -1,4 +1,4 @@
-# Overriding a library class's generic or `async` method in a client is not supported (#346).
+# Overriding a library class's generic method in a client is not supported (#346).
 [package]
 name = "BadCopiersApp"
 type = "bin"

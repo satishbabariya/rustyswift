@@ -39,12 +39,37 @@ such methods lower as before.
 - a generic or `async` method of a generic class in a hierarchy (the extension trait would need
   the class's parameters);
 - one that meets a protocol requirement (the `impl P` would need the same dispatch);
-- a client's override of a library class's generic or `async` method. The library's entry knows
-  only the library's classes, so it would call the library's body. A client's subclass that does
-  not override the method works (`tests/modules/packages/CopiersApp`, `BadCopiersApp`);
+- a client's override of a library class's generic method. The library's entry knows only the
+  library's classes, so it would call the library's body. A client's subclass that does not
+  override the method works (`tests/modules/packages/CopiersApp`, `BadCopiersApp`). A client can
+  override an `open` `async` method ([below](#open-async-methods-across-modules));
 - a member returning a `some` type.
 
 **Parser.** `await super.m()` parses: `super` can follow the contextual `await`.
 
 **Tests:** `tests/run/inheritance_generic_async_methods`, `tests/fail/inherit_unsupported`, and
 `tests/modules/packages/CopiersApp` and `BadCopiersApp`.
+
+## `open` `async` methods across modules
+
+A client's override of a library's `async` method was an error, like a generic one: the
+library's entry downcasts only to the library's classes. An `async` method without generics of
+its own can do better, because its future can be boxed, and a method returning
+`Pin<Box<dyn Future<Output = R> + '_>>` is dyn-compatible.
+
+**Lowering.** For an `open` `async` method `m` (no generics, no `impl` type in its signature) that
+dispatch class `C` declares:
+- `C__Class` has a slot `__ts_async_m(&self, args…) -> Pin<Box<dyn Future<Output = R> + '_>>`,
+  whose default is `Box::pin(self.__C__m(args…))`;
+- the entry `m` in `C__Ext` is `self.__ts_async_m(args…).await`, with no downcasts;
+- each concrete class implements the slot as any other, with the nearest body boxed:
+  `Box::pin(self.__D__m(args…))`.
+
+A client reads the slot from the library's interface (`extern_hier_class`), so its classes
+override it in their `impl C__Class`, and calls in the library reach their bodies. A generic
+method, and an `async` method that is not `open`, keep the closed-world entry: no other module
+can override them. Only `open` methods change, so programs without `open` lower as before.
+
+**Tests:** `tests/run/inheritance_open_async`, `tests/modules/packages/CopiersApp` (a client's
+hierarchy overriding a library's `async` method, called by the library too), `BadCopiersApp`
+(the generic override, still an error).

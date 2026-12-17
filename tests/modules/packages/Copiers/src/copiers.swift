@@ -24,3 +24,12 @@ public func copies(_ docs: [Doc]) -> [String] {
     }
     return out
 }
+
+// the library's own calls dispatch to a client's overrides
+public func rendered(_ docs: [Doc]) async -> String {
+    var out = ""
+    for d in borrow docs {
+        out += await d.render()
+    }
+    return out
+}

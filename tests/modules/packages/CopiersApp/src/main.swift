@@ -6,6 +6,17 @@ final class Note: Memo {
     func pin() -> String { "pinned " + title }
 }
 
+// a client's overrides of a library's `open` `async` method, in a hierarchy of its own
+class Letter: Memo {
+    override func render() async -> String { "letter " + (await super.render()) }
+}
+
+final class Postcard: Letter {
+    override func render() async -> String { "postcard(" + (await super.render()) + ")" }
+}
+
+final class Envelope: Letter {}
+
 let m: Memo = Memo(title: "m").copy()
 print(m.title, m.kind())
 print(Memo(title: "x").draft().title)
@@ -13,7 +24,7 @@ let n: Note = Note(title: "n").copy()
 print(n.pin())
 let asMemo: Memo = Note(title: "k")
 print(asMemo.copy().kind(), asMemo.draft().kind())
-let docs: [Doc] = [Doc(title: "a"), Memo(title: "b"), Note(title: "c")]
+let docs: [Doc] = [Doc(title: "a"), Memo(title: "b"), Note(title: "c"), Letter(title: "d"), Postcard(title: "e"), Envelope(title: "f")]
 for line in copies(copy docs) {
     print(line)
 }
@@ -28,4 +39,8 @@ func renderAll(_ docs: [Doc]) async {
     }
 }
 
-await renderAll(docs)
+await renderAll(copy docs)
+
+let letter: Letter = Postcard(title: "p")
+print(await letter.render())
+print(await rendered(docs))

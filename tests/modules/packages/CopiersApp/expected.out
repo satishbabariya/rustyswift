@@ -5,9 +5,20 @@ note memo
 doc: a
 memo: b (copy)
 note: c!
+memo: d (copy)
+memo: e (copy)
+memo: f (copy)
 no draft
 draft of b
 draft of c
+draft of d
+draft of e
+draft of f
 doc#7 doc#x <a>
 memo memo#7 memo memo#x [<b>]
 memo note#7 memo note#x [<c>]
+memo memo#7 memo memo#x letter [<d>]
+memo memo#7 memo memo#x postcard(letter [<e>])
+memo memo#7 memo memo#x letter [<f>]
+postcard(letter [<p>])
+<a>[<b>][<c>]letter [<d>]postcard(letter [<e>])letter [<f>]

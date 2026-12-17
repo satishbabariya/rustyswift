@@ -769,11 +769,11 @@ subscript or property override cannot narrow its type yet. These shapes are erro
 - a `where` clause on a generic class in a hierarchy that constrains more than its own type
   parameters (`where S.Element: Equatable`); `where T: P` works;
 - a generic or `async` method of a generic class in a hierarchy, or one that meets a protocol
-  requirement, and a client's override of a library class's generic or `async` method; a member
-  of a hierarchy that returns a `some` type.
+  requirement, and a client's override of a library class's generic method; a member of a
+  hierarchy that returns a `some` type.
 
 Generic and `async` methods of the other classes of a hierarchy work, and are dispatched on the
-object's class as in Swift.
+object's class as in Swift. Another module's subclass can override an `open` `async` method.
 
 ```swift,fail
 class Animal: Sequence {

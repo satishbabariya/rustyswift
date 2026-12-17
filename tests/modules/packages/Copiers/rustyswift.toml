@@ -1,5 +1,5 @@
 # A library with covariant overrides and generic and `async` methods, used and subclassed in
-# CopiersApp (#350, #346).
+# CopiersApp (#350, #346); a client overrides its `open` `async` method.
 [package]
 name = "Copiers"
 type = "lib"
