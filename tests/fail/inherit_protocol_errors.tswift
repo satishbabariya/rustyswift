@@ -1,5 +1,5 @@
 // error: the conformance of a class in a hierarchy to 'Comparable' is not supported in tswift yet
-// error: 'Dog' conforms to 'Speaker' through 'speak', which a superclass declares before adopting it
+// not-error: which a superclass declares before adopting it
 // error: a static protocol requirement of a class in a hierarchy is not supported in tswift yet
 // error: 'Animal' is not convertible to 'Dog'; did you mean to use 'as!' to force downcast?
 // error: a generic constraint to 'Puppy', a class without subclasses, is not supported in tswift

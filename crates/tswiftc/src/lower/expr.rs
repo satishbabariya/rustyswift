@@ -1612,7 +1612,7 @@ impl<'a> Lcx<'a> {
         } else {
             // computed property / zero-argument accessor (`n.abs` of an `extension Int`, #347)
             let own = matches!(self.type_of(base).map(|t| self.recv_of(&t)), Some(Recv::Crate(_)));
-            let renamed = if own { None } else { self.foreign_ext_member(&name.name) };
+            let renamed = self.receiver_slot(base, &name.name).or_else(|| if own { None } else { self.foreign_ext_member(&name.name) });
             let mname = renamed.as_deref().unwrap_or(rename_method(&name.name));
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
         }
@@ -2767,6 +2767,11 @@ impl<'a> Lcx<'a> {
                         _ if !matches!(recv, Recv::Crate(_)) && let Some(n) = self.foreign_ext_member(&mname) => n,
                         _ => rename_method(&mname).to_string(),
                     },
+                };
+                // a slot a protocol adopted lower in the hierarchy also requires (#378)
+                let mname = match info.as_ref().and_then(|f| self.receiver_slot(base, &f.mangled)) {
+                    Some(a) => a,
+                    None => mname,
                 };
                 // a member both the program's `extension Sequence` and `extension Collection`
                 // declare: the Collection one on a collection, and on a receiver of unknown type

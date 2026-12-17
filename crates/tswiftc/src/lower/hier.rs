@@ -24,7 +24,7 @@
 //! The trait impls of the concrete classes need every class of the hierarchy, so they are
 //! emitted after all items ([`Lcx::hier_impls`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rustc_ast as r;
 use thin_vec::{ThinVec, thin_vec};
@@ -56,6 +56,8 @@ pub struct HierClass {
     /// a library class's trait methods (slots and bodies), for the erasure of their closure
     /// parameters (`dyncompat.rs`); empty for the crate's own classes
     pub extern_sigs: Vec<Box<r::Fn>>,
+    /// a slot renamed by `slot_alias`: its member's Rust name (that of its bodies)
+    slot_members: HashMap<String, String>,
 }
 
 const IN_PROGRESS: &str = "(class inheritance is in progress: docs/design/proposals/class-inheritance.md)";
@@ -199,6 +201,67 @@ impl<'a> Lcx<'a> {
             work.extend(self.ix.hierarchy.subclasses.get(&x).cloned().unwrap_or_default());
         }
         out
+    }
+
+    /// The Rust name of the dispatch slot for member `key` (a method's mangled name or a
+    /// property's name) on a receiver of class `c`, when it is not `key` (#378). That is when
+    /// the class that declares the member, `D`, does not adopt a protocol requiring it, but a
+    /// class of its hierarchy does (`class Dog: Animal, Speaker` with `speak()` declared in
+    /// `Animal`). `Dog__Class` then has two methods `speak`, `Animal__Class`'s slot and
+    /// `Speaker`'s, and Rust calls `dog.speak()` ambiguous. So the slot is `ts_Animal_speak`, the
+    /// calls on the hierarchy's classes use it, and `impl Speaker` forwards to it.
+    ///
+    /// Only the classes of `D`'s own crate count, so a library and its clients agree on the name.
+    pub fn slot_alias(&self, c: &str, key: &str) -> Option<String> {
+        if self.ix.hierarchy.superclass.is_empty() || !self.in_hierarchy(c) {
+            return None;
+        }
+        let mut up = self.ix.hierarchy.ancestors(c);
+        up.reverse();
+        up.push(c.to_string());
+        let d = up.into_iter().find(|d| self.ix.type_members.get(d).is_some_and(|ms| ms.contains_key(key)))?;
+        if !self.is_dispatch_class(&d) {
+            return None;
+        }
+        let external = self.ix.external.contains(&d);
+        let wit = |ps: &[String]| ps.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(key)));
+        if wit(&self.chain_protocols(&d)) {
+            return None;
+        }
+        // the protocols the classes of `d`'s subtree adopt (of `d`'s crate)
+        let mut work = self.ix.hierarchy.subclasses.get(&d).cloned().unwrap_or_default();
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(x) = work.pop() {
+            if !seen.insert(x.clone()) || self.ix.external.contains(&x) != external {
+                continue;
+            }
+            if wit(&self.chain_protocols(&x)) {
+                return Some(format!("ts_{d}_{key}"));
+            }
+            work.extend(self.ix.hierarchy.subclasses.get(&x).cloned().unwrap_or_default());
+        }
+        None
+    }
+
+    /// `slot_alias` for a call or property read of member `key` on `base`, a value of a class of
+    /// a hierarchy or of a generic `T: Base`.
+    pub fn receiver_slot(&self, base: &Expr, key: &str) -> Option<String> {
+        if self.ix.hierarchy.superclass.is_empty() || (self.super_call && matches!(base.kind, ExprKind::SelfValue)) {
+            return None;
+        }
+        let c = self.class_of_expr(base).or_else(|| self.generic_class_of(base))?;
+        self.slot_alias(&c, key)
+    }
+
+    /// `slot_alias` for the lowered function `n` of member `m`: the method, or a computed
+    /// property's getter (its setter keeps its name; a protocol requiring the setter is
+    /// reported by `hier_protocol_impls`).
+    fn slot_alias_of(&self, c: &str, m: &Item, n: &str) -> Option<String> {
+        let key = super::item::member_key(m)?;
+        if n != key && n != super::expr::rename_method(&key) {
+            return None;
+        }
+        self.slot_alias(c, &key)
     }
 
     /// The protocol of `protos` a member witnesses a requirement of.
@@ -388,7 +451,10 @@ impl<'a> Lcx<'a> {
             self.err(e.span, format!("a reference to a superclass method (`super.{}`) is not supported in tswift yet; call it", member.name));
             return Some(self.rb.err_expr(sp));
         }
+        // (`SuperRename` renames the member's own name, not a `slot_alias`)
+        let outer = std::mem::replace(&mut self.super_call, true);
         let mut v = self.expr_with(&rewritten, expected);
+        self.super_call = outer;
         if matches!(kind, crate::index::MemberKind::Method | crate::index::MemberKind::Computed) {
             let mut r = SuperRename { owner, done: false };
             r.expr(&mut v);
@@ -548,6 +614,7 @@ impl<'a> Lcx<'a> {
         let mut trait_items: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         let mut inherent: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         let mut slots = vec![];
+        let mut slot_members = HashMap::new();
         let mut bodies = HashSet::new();
         let mut has_deinit = false;
         if dispatch {
@@ -640,6 +707,10 @@ impl<'a> Lcx<'a> {
                             if dispatch {
                                 let mut slot = f.clone();
                                 slot.body = Some(forward_body(&self.rb, f, &body_name, f.sig.span));
+                                if let Some(alias) = self.slot_alias_of(&cname, m, &n) {
+                                    slot.ident = self.rb.ident(&alias, f.ident.span);
+                                    slot_members.insert(alias, n.clone());
+                                }
                                 trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
                                 slots.push(slot);
                             } else {
@@ -731,7 +802,7 @@ impl<'a> Lcx<'a> {
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, extern_sigs: vec![] }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, extern_sigs: vec![], slot_members }));
         out
     }
 
@@ -820,6 +891,7 @@ impl<'a> Lcx<'a> {
         let mut witnesses: Vec<Box<r::Fn>> = vec![];
         let mut has_deinit = false;
         let mut sigs = vec![];
+        let mut slot_members = HashMap::new();
         for m in &members {
             let mut m = m.clone();
             match &mut m.kind {
@@ -855,11 +927,15 @@ impl<'a> Lcx<'a> {
                 let mut body = f.clone();
                 body.ident = self.rb.ident(&format!("__{c}__{n}"), f.ident.span);
                 sigs.push(body);
-                bodies.insert(n);
+                bodies.insert(n.clone());
                 if witness {
                     // the protocol's method is the slot
                     witnesses.push(f);
                 } else if !is_override {
+                    if let Some(alias) = self.slot_alias_of(c, &m, &n) {
+                        f.ident = self.rb.ident(&alias, f.ident.span);
+                        slot_members.insert(alias, n.clone());
+                    }
                     sigs.push(f.clone());
                     slots.push(f);
                 }
@@ -899,7 +975,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, extern_sigs: sigs })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, extern_sigs: sigs, slot_members })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -931,10 +1007,11 @@ impl<'a> Lcx<'a> {
                     "impl {d}__Class for {x} {{ fn __f_{d}(&self) -> &{d}__Fields {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class> {{ self.__tswift_self.get() }} }}"
                 );
                 let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { continue };
-                let slots = self.hier_class(d).map(|h| h.slots.clone()).unwrap_or_default();
+                let (slots, members) = self.hier_class(d).map(|h| (h.slots.clone(), h.slot_members.clone())).unwrap_or_default();
                 let mut extra = ThinVec::new();
                 for slot in slots {
-                    let n = slot.ident.name.to_string();
+                    let s = slot.ident.name.to_string();
+                    let n = members.get(&s).cloned().unwrap_or(s);
                     let over = up.iter().take_while(|y| *y != d).find(|y| self.hier_class(y).is_some_and(|h| h.bodies.contains(&n)));
                     if let Some(y) = over {
                         let mut f = slot.clone();
@@ -1021,6 +1098,25 @@ impl<'a> Lcx<'a> {
             let Some(pi) = self.ix.protocols.get(&p).cloned() else { continue };
             let reqs: Vec<Box<r::Fn>> = wits.iter().filter(|f| pi.is_witness(f.ident.name.as_str())).cloned().collect();
             let mut items = ThinVec::new();
+            // a requirement met by a slot renamed by `slot_alias` (#378): `fn speak(&self) {
+            // self.ts_Animal_speak() }`, which dispatches
+            let mut renamed: Vec<Box<r::Fn>> = vec![];
+            for y in up {
+                let Some(h) = self.hier_class(y) else { continue };
+                for slot in &h.slots {
+                    let Some(n) = h.slot_members.get(slot.ident.name.as_str()) else { continue };
+                    if !pi.is_witness(n) || reqs.iter().chain(renamed.iter()).any(|f| f.ident.name.as_str() == n) {
+                        continue;
+                    }
+                    let mut f = slot.clone();
+                    f.ident = self.rb.ident(n, slot.ident.span);
+                    f.body = Some(forward_body(&self.rb, slot, slot.ident.name.as_str(), slot.sig.span));
+                    renamed.push(f);
+                }
+            }
+            for f in &renamed {
+                items.push(self.rb.assoc(r::AssocItemKind::Fn(f.clone()), false, f.sig.span));
+            }
             for req in &reqs {
                 let n = req.ident.name.to_string();
                 if slot_names.contains(&n) {
@@ -1053,7 +1149,7 @@ impl<'a> Lcx<'a> {
             }
             if kind == ClassKind::Dispatch && !self.ix.class_protocols.contains(&p) {
                 let mut items = ThinVec::new();
-                for req in &reqs {
+                for req in reqs.iter().chain(renamed.iter()) {
                     let mut f = req.clone();
                     f.body = Some(deref_forward_body(&self.rb, req, &p, req.sig.span));
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));

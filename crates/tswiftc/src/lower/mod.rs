@@ -303,6 +303,8 @@ pub struct Lcx<'a> {
     pub lowered_classes: Vec<(String, tswift_syntax::Span, Option<(r::Generics, Box<r::Ty>)>)>,
     /// classes declaring `func hash(into:)`
     pub class_hashers: HashSet<String>,
+    /// lowering the `self.m(…)` a `super.m(…)` was rewritten to (`hier.rs`, `super_member`)
+    pub super_call: bool,
     /// labels of the optional chains being lowered (innermost last): `a?` breaks out of it
     /// (with whether the chain mutates: `a?.b = v`, `xs?.append(1)`)
     pub chain_labels: Vec<(String, bool)>,
@@ -423,6 +425,7 @@ impl<'a> Lcx<'a> {
             class_eqs: HashMap::new(),
             lowered_classes: vec![],
             class_hashers: HashSet::new(),
+            super_call: false,
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),

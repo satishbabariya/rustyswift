@@ -222,9 +222,10 @@ conformances to `Comparable` and the other standard library protocols (`Equatabl
 and the description protocols work), or to protocols with associated types or static
 requirements. Two more are errors, each message saying what to
 write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only
-`Puppy`: write `Puppy`), and a subclass adopting a protocol through a method that a superclass
-declared before (declare the conformance on the superclass). The second is because the class's
-dispatch trait and the protocol would both have the method, which Rust calls ambiguous.
+`Puppy`: write `Puppy`), and a client's subclass adopting a protocol through a method that a
+library's class declares (declare the conformance in the library). The second is because the
+library's dispatch trait and the protocol would both have the method, which Rust calls
+ambiguous; within one module the compiler renames the class's method to avoid it.
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the
