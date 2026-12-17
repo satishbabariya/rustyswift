@@ -214,9 +214,15 @@ passing `a` to a parameter that is not `borrowing`); `copy a` is a second refere
 object. Class objects are not `Sendable`.
 
 Single inheritance works for the common cases: a superclass, `override` of methods, properties
-and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules.
-Conformances in a hierarchy, casts to a class with subclasses, generic hierarchies and `open` are
-errors until the remaining steps land.
+and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules, casts
+(`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints and `deinit` chains.
+These are errors until the remaining steps land: generic hierarchies, `open`, and a hierarchy's
+conformances to `Equatable`, `Hashable` and the other standard library protocols, or to protocols
+with associated types or static requirements. Two more are errors, each message saying what to
+write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only
+`Puppy`: write `Puppy`), and a subclass adopting a protocol through a method that a superclass
+declared before (declare the conformance on the superclass). The second is because the class's
+dispatch trait and the protocol would both have the method, which Rust calls ambiguous.
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the

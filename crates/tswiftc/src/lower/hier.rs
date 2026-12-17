@@ -44,8 +44,15 @@ pub struct HierClass {
     slots: Vec<Box<r::Fn>>,
     /// the members this class declares a body for (`__C__m`), by Rust name
     bodies: HashSet<String>,
+    /// the members (and stored-property getters) that witness a protocol requirement: no slot,
+    /// the protocol's method is the slot; each concrete class's `impl P` calls the nearest body
+    witnesses: Vec<Box<r::Fn>>,
+    /// the class conforms to `CustomStringConvertible` (itself, or through a protocol)
+    custom_description: bool,
     has_deinit: bool,
     sp: rustc_span::Span,
+    /// the class name's span, for errors found at the end of the crate
+    name_span: tswift_syntax::Span,
 }
 
 const IN_PROGRESS: &str = "(class inheritance is in progress: docs/design/proposals/class-inheritance.md)";
@@ -60,6 +67,20 @@ fn forward_body(rb: &crate::rb::Rb, f: &r::Fn, target: &str, sp: rustc_span::Spa
     }
     let call = rb.method(rb.expr_ident("self", sp), target, sp, args, sp);
     rb.block_of_expr(call)
+}
+
+/// `Trait::name(&**self, args…)` forwarding to the object behind a reference (`Rc<X>`), with the
+/// signature of `f`.
+fn deref_forward_body(rb: &crate::rb::Rb, f: &r::Fn, tr: &str, sp: rustc_span::Span) -> Box<r::Block> {
+    let this = rb.deref(rb.deref(rb.expr_ident("self", sp), sp), sp);
+    let mut args = thin_vec![rb.addr_of(false, this, sp)];
+    for p in f.sig.decl.inputs.iter().skip(1) {
+        if let r::PatKind::Ident(_, id, _) = &p.pat.kind {
+            args.push(rb.expr_ident(id.name.as_str(), sp));
+        }
+    }
+    let callee = rb.expr_path(rb.path(&[tr, f.ident.name.as_str()], sp));
+    rb.block_of_expr(rb.call(callee, args, sp))
 }
 
 /// Does a lowered method use `impl Trait` (a closure parameter, an opaque result) or generic
@@ -150,6 +171,39 @@ impl<'a> Lcx<'a> {
         false
     }
 
+    /// The crate protocols class `c` conforms to, its superclasses' included (and the protocols
+    /// those refine).
+    pub fn chain_protocols(&self, c: &str) -> Vec<String> {
+        self.ix.owners_for(c).into_iter().skip(1).filter(|p| self.ix.protocols.contains_key(p) && !self.is_class(p)).collect()
+    }
+
+    /// The crate protocols any class of `c`'s hierarchy conforms to (its subclasses' too): a
+    /// stored property may witness a requirement of a protocol a subclass adopts.
+    fn hierarchy_protocols(&self, c: &str) -> Vec<String> {
+        let root = self.ix.hierarchy.ancestors(c).pop().unwrap_or_else(|| c.to_string());
+        let mut out: Vec<String> = vec![];
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut work = vec![root];
+        while let Some(x) = work.pop() {
+            if !seen.insert(x.clone()) {
+                continue;
+            }
+            for p in self.chain_protocols(&x) {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+            work.extend(self.ix.hierarchy.subclasses.get(&x).cloned().unwrap_or_default());
+        }
+        out
+    }
+
+    /// The protocol of `protos` a member witnesses a requirement of.
+    fn witness_of(&self, protos: &[String], m: &Item) -> Option<String> {
+        let k = super::item::member_key(m)?;
+        protos.iter().find(|p| self.ix.protocols.get(*p).is_some_and(|pi| pi.is_witness(&k))).cloned()
+    }
+
     /// The superclasses of `c`, root first.
     fn root_first(&self, c: &str) -> Vec<String> {
         let mut v = self.ix.hierarchy.ancestors(c);
@@ -217,6 +271,83 @@ impl<'a> Lcx<'a> {
             }
             (false, true) => None,
         }
+    }
+
+    // ───────────────────────────────────────────── downcasts
+
+    /// `x as? Animal`, `x is Animal`, `x as! Animal` for a class with subclasses:
+    /// `::tswift_rt::ts_downcast_dyn::<dyn Animal__Class, _>(&x)`, which asks the object's class
+    /// (`Class::ts_cast`). When `x` is statically an `Animal` or a subclass, it is an upcast, and
+    /// Swift's warning.
+    pub fn dispatch_cast(&mut self, inner: &Expr, kind: CastKind, target: &str, ty: &Type, sp: rustc_span::Span) -> PExpr {
+        let src = self.class_of_expr(inner);
+        if let Some(s) = src.clone().filter(|s| s == target || self.ix.hierarchy.ancestors(s).iter().any(|a| a == target)) {
+            let warn = match kind {
+                CastKind::AsOptional => Some(format!("conditional cast from '{s}' to '{target}' always succeeds")),
+                CastKind::Is => Some(format!("'is' test is always true")),
+                CastKind::AsForce => Some(format!("forced cast from '{s}' to '{target}' always succeeds; did you mean to use 'as'?")),
+                CastKind::As => None,
+            };
+            if let Some(w) = warn {
+                self.diags.push(tswift_syntax::Diagnostic::warning(ty.span, w));
+            }
+            // a cast reads its operand: the upcast is of a new reference (`as` moves, as an
+            // assignment does)
+            let v = if kind == CastKind::As {
+                self.expr_with(inner, None)
+            } else {
+                let r_ = self.cast_source(inner, sp);
+                self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp)
+            };
+            let p = self.rb.paren(v, sp);
+            let t = self.dispatch_ty(target, sp);
+            let up = self.rb.cast(p, t, sp);
+            return match kind {
+                CastKind::AsOptional => self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![up], sp),
+                CastKind::Is => {
+                    let some = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![up], sp);
+                    self.rb.method(some, "is_some", sp, ThinVec::new(), sp)
+                }
+                CastKind::AsForce | CastKind::As => up,
+            };
+        }
+        if kind == CastKind::As {
+            let s = src.unwrap_or_else(|| "value".into());
+            self.err(ty.span, format!("'{s}' is not convertible to '{target}'; did you mean to use 'as!' to force downcast?"));
+            return self.rb.err_expr(sp);
+        }
+        let r_ = self.cast_source(inner, sp);
+        let dt = {
+            let b = self.rb.trait_bound(self.rb.path(&[&format!("{target}__Class")], sp), false);
+            self.rb.ty_dyn(thin_vec![b], sp)
+        };
+        let mut path = self.rb.global_path(&["tswift_rt", "ts_downcast_dyn"], sp);
+        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+            span: sp,
+            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(dt)), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(sp)))],
+        })));
+        let d = self.rb.call(self.rb.expr_path(path), thin_vec![r_], sp);
+        match kind {
+            CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
+            CastKind::AsForce | CastKind::As => {
+                let msg = format!("Could not cast value to '{}.{target}'", self.module_name());
+                self.rb.method(d, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+            }
+            CastKind::AsOptional => d,
+        }
+    }
+
+    /// The operand of a downcast, as `&Rc<…>`. A value of a class with subclasses may be a
+    /// `borrowing` parameter (`&dyn S__Class`), so it is reached through its strong reference:
+    /// `&x.__self_S()`.
+    pub fn cast_source(&mut self, inner: &Expr, sp: rustc_span::Span) -> PExpr {
+        let v = self.place(inner, false);
+        if let Some(s) = self.class_of_expr(inner).filter(|s| self.is_dispatch_class(s)) {
+            // (method syntax: the receiver may be `&dyn S__Class`, `Rc<…>` or `&Rc<…>`)
+            let strong = self.rb.method(v, &format!("__self_{s}"), sp, ThinVec::new(), sp);
+            return self.rb.addr_of(false, strong, sp);
+        }
+        self.rb.addr_of(false, v, sp)
     }
 
     // ───────────────────────────────────────────── super
@@ -352,12 +483,28 @@ impl<'a> Lcx<'a> {
             self.err(name.span, format!("generic classes in a class hierarchy are not supported in tswift yet {IN_PROGRESS}"));
             return out;
         }
+        let mut custom_description = false;
         for c in conformances {
             if sup_ty.is_some_and(|t| std::ptr::eq(t, *c)) {
                 continue;
             }
-            self.err(c.span, format!("protocol conformances of a class in a hierarchy are not supported in tswift yet {IN_PROGRESS}"));
+            let n = type_head_name(c).unwrap_or_default();
+            match n.as_str() {
+                "CustomStringConvertible" if !self.ix.protocols.contains_key(&n) => custom_description = true,
+                "CustomDebugStringConvertible" if !self.ix.protocols.contains_key(&n) => {}
+                _ if self.ix.protocols.contains_key(&n) && !self.is_class(&n) => {
+                    if self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible") {
+                        custom_description = true;
+                    }
+                    if self.ix.protocols.get(&n).is_some_and(|p| !p.assoc_types.is_empty()) {
+                        self.err(c.span, format!("a protocol with associated types as a conformance of a class in a hierarchy is not supported in tswift yet {IN_PROGRESS}"));
+                    }
+                }
+                _ => self.err(c.span, format!("the conformance of a class in a hierarchy to '{n}' is not supported in tswift yet {IN_PROGRESS}")),
+            }
         }
+        let chain_protos = self.chain_protocols(&cname);
+        let mut witnesses: Vec<Box<r::Fn>> = vec![];
         if has_conditional {
             self.err(name.span, format!("conditional extensions of a class in a hierarchy are not supported in tswift yet {IN_PROGRESS}"));
         }
@@ -389,10 +536,7 @@ impl<'a> Lcx<'a> {
         let st = r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No });
         out.push(self.rb.item(st, r::AttrVec::new(), public, sp));
 
-        // `impl ::tswift_rt::Class for C`: the printed name
-        let qual = format!("{}.{}", self.module_name(), crate::nested::qualified_name(crate::file_private::source_name(&cname)));
-        let src = format!("impl ::tswift_rt::Class for {cname} {{ const NAME: &'static str = {qual:?}; }}");
-        out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
+        // (`impl ::tswift_rt::Class for C` needs the whole hierarchy: `hier_impls`)
         out.push(self.class_debug_impl(&g, &self_ty, sp));
 
         // members
@@ -444,8 +588,14 @@ impl<'a> Lcx<'a> {
                     if dispatch { trait_items.push(a) } else { inherent.push(a) }
                 }
                 ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd)),
-                _ if m.mods.is_static => self.member_into(m, &mut inherent, FnKind::Method, false),
+                _ if m.mods.is_static => {
+                    if self.witness_of(&chain_protos, m).is_some() {
+                        self.err(m.span, format!("a static protocol requirement of a class in a hierarchy is not supported in tswift yet {IN_PROGRESS}"));
+                    }
+                    self.member_into(m, &mut inherent, FnKind::Method, false)
+                }
                 ItemKind::Func(_) | ItemKind::Var(_) => {
+                    let witness = self.witness_of(&chain_protos, m).is_some();
                     let mut tmp = ThinVec::new();
                     self.member_into(m, &mut tmp, FnKind::Method, false);
                     for a in tmp {
@@ -462,13 +612,18 @@ impl<'a> Lcx<'a> {
                         }
                         let n = f.ident.name.to_string();
                         let body_name = format!("__{cname}__{n}");
-                        if dispatch || is_override {
+                        if dispatch || is_override || witness {
                             let mut body = f.clone();
                             body.ident = self.rb.ident(&body_name, f.ident.span);
                             let mut b = self.rb.assoc(r::AssocItemKind::Fn(body), false, msp);
                             b.attrs = a.attrs.clone();
                             if dispatch { trait_items.push(b) } else { inherent.push(b) }
                             bodies.insert(n.clone());
+                        }
+                        if witness {
+                            // the protocol's method is the slot (`impl P for X`, `hier_impls`)
+                            witnesses.push(f.clone());
+                            continue;
                         }
                         if !is_override {
                             if dispatch {
@@ -483,6 +638,33 @@ impl<'a> Lcx<'a> {
                     }
                 }
                 _ => self.member_into(m, &mut inherent, FnKind::Method, false),
+            }
+        }
+        // a stored property that witnesses a property requirement of a protocol of the
+        // hierarchy: a getter body `__C__p`, which the `impl P`s call
+        let hier_protos = self.hierarchy_protocols(&cname);
+        for p in &info.props {
+            let Some(pty) = p.ty.clone() else { continue };
+            if !hier_protos.iter().any(|q| self.ix.protocols.get(q).is_some_and(|pi| pi.properties.contains(&p.name) && pi.is_witness(&p.name))) {
+                continue;
+            }
+            let span = p.span;
+            let id = Ident { name: p.name.clone(), span };
+            let body = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span }), id.clone()), span };
+            let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span }], span };
+            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+            let item = Item { attrs: vec![], vis: it.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
+            let mut tmp = ThinVec::new();
+            self.member_into(&item, &mut tmp, FnKind::Method, false);
+            for a in tmp {
+                let r::AssocItemKind::Fn(f) = &a.kind else { continue };
+                let n = f.ident.name.to_string();
+                let mut body = f.clone();
+                body.ident = self.rb.ident(&format!("__{cname}__{n}"), f.ident.span);
+                let b = self.rb.assoc(r::AssocItemKind::Fn(body), false, nsp);
+                if dispatch { trait_items.push(b) } else { inherent.push(b) }
+                bodies.insert(n);
+                witnesses.push(f.clone());
             }
         }
         if info.default_init && sup.is_none() {
@@ -521,6 +703,12 @@ impl<'a> Lcx<'a> {
             if sup.is_none() {
                 bounds.push(self.rb.trait_bound(self.rb.global_path(&["std", "fmt", "Debug"], nsp), false));
             }
+            // the protocols this class adopts are supertraits: `dyn C__Class` conforms, and a
+            // subclass inherits the conformance
+            let inherited = sup.as_ref().map(|p| self.chain_protocols(p)).unwrap_or_default();
+            for q in chain_protos.iter().filter(|q| !inherited.contains(q)) {
+                bounds.push(self.rb.trait_bound(self.rb.path(&[q], nsp), false));
+            }
             let id = self.rb.ident(&format!("{cname}__Class"), nsp);
             out.push(self.rb.trait_(id, g.clone(), bounds, trait_items, public, sp));
             // `x === y` on a `borrowing` parameter (`&dyn C__Class`)
@@ -532,7 +720,7 @@ impl<'a> Lcx<'a> {
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, has_deinit, sp }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span }));
         out
     }
 
@@ -614,8 +802,145 @@ impl<'a> Lcx<'a> {
                 let src = format!("impl ::std::ops::Drop for {x} {{ fn drop(&mut self) {{ {} }} }}", deinits.join(" "));
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }
+            out.extend(self.hier_class_impl(x, kind, &up, sp));
+            out.extend(self.hier_protocol_impls(x, kind, &up, sp));
+            if kind == ClassKind::Dispatch {
+                out.extend(self.hier_rc_blanket(x, sp));
+            }
         }
         out
+    }
+
+    /// `impl ::tswift_rt::Class for X`: the printed name, the `description` of the class or a
+    /// superclass that conforms to `CustomStringConvertible`, and `ts_cast` to the dispatch
+    /// trait object of each class with subclasses among `X` and its superclasses (`as? Animal`).
+    fn hier_class_impl(&mut self, x: &str, kind: ClassKind, up: &[String], sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let qual = format!("{}.{}", self.module_name(), crate::nested::qualified_name(crate::file_private::source_name(x)));
+        let custom = up.iter().any(|y| self.hier_class(y).is_some_and(|h| h.custom_description));
+        let mut casts = String::new();
+        for d in up.iter().filter(|d| *d != x || kind == ClassKind::Dispatch) {
+            if self.is_dispatch_class(d) {
+                casts.push_str(&format!(
+                    "if __t == ::std::any::TypeId::of::<dyn {d}__Class>() {{ return ::std::option::Option::Some(::std::boxed::Box::new(self as ::std::rc::Rc<dyn {d}__Class>)); }} "
+                ));
+            }
+        }
+        let mut src = format!("impl ::tswift_rt::Class for {x} {{ const NAME: &'static str = {qual:?}; ");
+        if custom {
+            src.push_str("fn ts_description(&self) -> ::std::string::String { self.description() } ");
+        }
+        if !casts.is_empty() {
+            src.push_str(&format!(
+                "fn ts_cast(self: ::std::rc::Rc<Self>, __t: ::std::any::TypeId) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> {{ {casts}::std::option::Option::None }} "
+            ));
+        }
+        src.push('}');
+        if custom {
+            // `Rc<X>: Display` (and `Rc<dyn X__Class>`) for `T: CustomStringConvertible`
+            let mut targets = vec![x.to_string()];
+            if kind == ClassKind::Dispatch {
+                targets.push(format!("dyn {x}__Class"));
+            }
+            for t in targets {
+                src.push_str(&format!(
+                    " impl ::std::fmt::Display for {t} {{ fn fmt(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ __f.write_str(&self.description()) }} }}"
+                ));
+            }
+        }
+        crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
+    }
+
+    /// `impl P for X` for each crate protocol `X` conforms to (its own or a superclass's): each
+    /// requirement calls the nearest body (`self.__Dog__speak()`), so `(x as any P).speak()`
+    /// dispatches like `x.speak()`. For a class with subclasses and a protocol that is not
+    /// class-constrained, also `impl P for Rc<dyn X__Class>` (`any P` holds the reference).
+    fn hier_protocol_impls(&mut self, x: &str, kind: ClassKind, up: &[String], sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let mut out = ThinVec::new();
+        // the witnesses of the chain, nearest first, one per name
+        let mut wits: Vec<Box<r::Fn>> = vec![];
+        for y in up {
+            for f in self.hier_class(y).map(|h| h.witnesses.clone()).unwrap_or_default() {
+                if !wits.iter().any(|w| w.ident.name == f.ident.name) {
+                    wits.push(f);
+                }
+            }
+        }
+        let slot_names: HashSet<String> = up.iter().filter_map(|y| self.hier_class(y)).flat_map(|h| h.slots.iter().map(|f| f.ident.name.to_string())).collect();
+        for p in self.chain_protocols(x) {
+            let Some(pi) = self.ix.protocols.get(&p).cloned() else { continue };
+            let reqs: Vec<Box<r::Fn>> = wits.iter().filter(|f| pi.is_witness(f.ident.name.as_str())).cloned().collect();
+            let mut items = ThinVec::new();
+            for req in &reqs {
+                let n = req.ident.name.to_string();
+                if slot_names.contains(&n) {
+                    // reported once, at the class that adopts the protocol
+                    let adopted_above = self.ix.hierarchy.superclass.get(x).is_some_and(|s| self.chain_protocols(s).contains(&p));
+                    let Some(hsp) = self.hier_class(x).map(|h| h.name_span).filter(|_| !adopted_above) else { continue };
+                    self.err(
+                        hsp,
+                        format!("'{x}' conforms to '{p}' through '{n}', which a superclass declares before adopting it; this is not supported in tswift yet {IN_PROGRESS}"),
+                    );
+                    continue;
+                }
+                let Some(y) = up.iter().find(|y| self.hier_class(y).is_some_and(|h| h.bodies.contains(&n))) else { continue };
+                let mut f = req.clone();
+                f.body = Some(forward_body(&self.rb, req, &format!("__{y}__{n}"), req.sig.span));
+                items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
+            }
+            let src = format!("impl {p} for {x} {{}}");
+            if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
+                if let r::ItemKind::Impl(i) = &mut imp.kind {
+                    i.items = items;
+                }
+                out.push(imp);
+            }
+            if self.clone_protos.contains(&p) {
+                let src = format!(
+                    "impl __TsClone_{p} for {x} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} }}"
+                );
+                out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
+            }
+            if kind == ClassKind::Dispatch && !self.ix.class_protocols.contains(&p) {
+                let mut items = ThinVec::new();
+                for req in &reqs {
+                    let mut f = req.clone();
+                    f.body = Some(deref_forward_body(&self.rb, req, &p, req.sig.span));
+                    items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
+                }
+                // (`__TsClone_P` comes from the blanket impl for `Clone` types)
+                let src = format!("impl {p} for ::std::rc::Rc<dyn {x}__Class> {{}}");
+                if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
+                    if let r::ItemKind::Impl(i) = &mut imp.kind {
+                        i.items = items;
+                    }
+                    out.push(imp);
+                }
+            }
+        }
+        out
+    }
+
+    /// `impl<__X: ?Sized + C__Class> C__Class for Rc<__X>`: a reference to a `C` (or to a
+    /// subclass) is itself a `C__Class`, so `T: C` (`T: C__Class`) accepts `Rc<Dog>` and
+    /// `Rc<dyn C__Class>` alike. Every slot forwards to the object.
+    fn hier_rc_blanket(&mut self, c: &str, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let preds: Vec<String> = self.chain_protocols(c).into_iter().filter(|p| !self.ix.class_protocols.contains(p)).map(|p| format!("::std::rc::Rc<__X>: {p}")).collect();
+        let wh = if preds.is_empty() { String::new() } else { format!(" where {}", preds.join(", ")) };
+        let src = format!(
+            "impl<__X: ?::std::marker::Sized + {c}__Class> {c}__Class for ::std::rc::Rc<__X>{wh} {{ fn __f_{c}(&self) -> &{c}__Fields {{ {c}__Class::__f_{c}(&**self) }} fn __self_{c}(&self) -> ::std::rc::Rc<dyn {c}__Class> {{ {c}__Class::__self_{c}(&**self) }} }}"
+        );
+        let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { return ThinVec::new() };
+        let slots = self.hier_class(c).map(|h| h.slots.clone()).unwrap_or_default();
+        let mut items = ThinVec::new();
+        for slot in slots {
+            let mut f = slot.clone();
+            f.body = Some(deref_forward_body(&self.rb, &slot, &format!("{c}__Class"), slot.sig.span));
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, slot.sig.span));
+        }
+        if let r::ItemKind::Impl(i) = &mut imp.kind {
+            i.items.extend(items);
+        }
+        thin_vec![imp]
     }
 
     fn hier_class(&self, c: &str) -> Option<&HierClass> {

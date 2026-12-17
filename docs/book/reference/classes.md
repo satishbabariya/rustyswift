@@ -479,7 +479,9 @@ bit says yip, then woof (1 tricks)
 - A subclass value converts to its superclass type where one is expected: an annotated `let`, an
   argument, an element of `[Animal]`. Without an annotation, `[Dog(…), Cat(…)]` is an
   `[Animal]` (the nearest common superclass).
-- `x as? Puppy`, `as!` and `is` cast to a class without subclasses.
+- `as?`, `as!` and `is` cast to any class of the hierarchy, from a superclass, `AnyObject` or
+  another class type. A cast that always succeeds gets Swift's warning.
+- A `deinit` runs the subclass's body, then the superclass's, up to the root.
 
 Properties and subscripts are overridden like methods. A subclass can override a computed
 property, a subscript, or a stored property, either with observers or with a computed getter and
@@ -518,32 +520,74 @@ target: 20 -> 21
 - Changing part of an overridden property in place (`items.append(x)`, `items[i] = v`) goes
   through its getter and setter, so the overriding observers run, as in Swift.
 
+Conformances are inherited. A protocol adopted by a superclass is adopted by every subclass, and
+a requirement met by an overridable method dispatches to the override. A generic parameter can be
+constrained to a class with subclasses (`T: Animal`), and `print` shows the object's dynamic
+class, or its `description`:
+
+```swift
+protocol Shape {
+    func area() -> Double
+}
+
+class Polygon: Shape, CustomStringConvertible {
+    let sides: Int
+    init(sides: Int) { self.sides = sides }
+    func area() -> Double { 0 }
+    var description: String { "\(sides)-gon" }
+}
+
+class Square: Polygon {
+    let side: Double
+    init(side: Double) {
+        self.side = side
+        super.init(sides: 4)
+    }
+    override func area() -> Double { side * side }
+}
+
+func total<T: Polygon>(_ xs: [T]) -> Double { xs.map { $0.area() }.reduce(0, +) }
+
+let shapes: [any Shape] = [Polygon(sides: 3), Square(side: 2)]
+for s in borrow shapes {
+    print(s.area())
+}
+let polys: [Polygon] = [Square(side: 1), Polygon(sides: 5)]
+print(total(copy polys), polys[0], polys[0] is Square)
+```
+
+```output
+0.0
+4.0
+1.0 4-gon true
+```
+
 Class inheritance is being completed in steps
 ([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one
 saying so:
-- protocol conformances of a class in a hierarchy;
+- conformances of a class in a hierarchy to `Equatable`, `Hashable`, `Comparable` and the other
+  standard library protocols except `CustomStringConvertible` and
+  `CustomDebugStringConvertible`; protocols with associated types or static requirements;
+- a subclass adopting a protocol whose requirement is met by a member a superclass declared
+  before (declare the conformance on that superclass);
+- a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
 - property observers on a class's own stored property (as for every class), as opposed to an
   `override` with observers;
-- casts to a class that has subclasses (`x as? Animal`);
 - generic classes in a hierarchy, and generic or static subscripts in one;
 - members of a hierarchy that are generic or `async`;
 - `open` (subclassing across modules).
 
 ```swift,fail
-protocol Named {
-    var name: String { get }
-}
-
-class Animal {
+class Animal: Comparable {
     let name = "animal"
     init() {}
 }
 
-final class Dog: Animal, Named {}
+final class Dog: Animal {}
 ```
 
 ```error
-protocol conformances of a class in a hierarchy are not supported in tswift yet
+the conformance of a class in a hierarchy to 'Comparable' is not supported in tswift yet
 ```
 
 ## How classes map to Rust

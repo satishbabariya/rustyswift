@@ -880,6 +880,12 @@ impl<'a> Lcx<'a> {
                     if matches!(inner.kind, ExprKind::Array(_) | ExprKind::Dictionary(_)) {
                         return self.expr_with(inner, Some(ty));
                     }
+                    // `dog as Animal`: an upcast to a class with subclasses (a downcast is an error)
+                    if let Some(c) = self.class_of_type(ty).filter(|c| self.is_dispatch_class(c))
+                        && self.class_of_expr(inner).is_some()
+                    {
+                        return self.dispatch_cast(inner, CastKind::As, &c, ty, sp);
+                    }
                     // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
                     let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
                     let t = self.ty(ty, TyPos::Other);
