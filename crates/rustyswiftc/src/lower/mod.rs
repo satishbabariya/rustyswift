@@ -18,6 +18,7 @@ mod dyncompat;
 mod element_ref;
 mod expr;
 mod foundation;
+mod format;
 mod globals;
 mod hier;
 pub use globals::type_source;

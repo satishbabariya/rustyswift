@@ -37,10 +37,10 @@ spelling follows. A `Unicode.Scalar` is Rust's `char`, so Rust's `char` tests
 | `CharacterSet(charactersIn: ",;")` | `let seps: [Unicode.Scalar] = [",", ";"]`, used as `seps.as_slice()` |
 | `set.contains(c)`, `union`, `inverted` | a `(Unicode.Scalar) -> Bool` function using `||` and `!` |
 | `s.capitalized` | `s.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }.joined(separator: " ")` |
-| `s.padding(toLength: n, withPad: " ", startingAt: 0)` | `String((s + String(repeating: " ", count: n)).prefix(n))` |
+| `s.padding(toLength: n, withPad: " ", startingAt: 0)` | `"\(s, format: "<8")"` pads to 8; `String((s + String(repeating: " ", count: n)).prefix(n))` also truncates |
 | `s.range(of: "ll")` | `s.firstRange(of: "ll")`, or Rust's `s.find(borrow "ll")` (a byte offset) |
 | `s.replacingOccurrences(of: "a", with: "b")` | `s.replacing("a", with: "b")`, or Rust's `s.replace(borrow "a", borrow "b")` |
-| `String(format: "%.2f", x)` | string interpolation; widths and precision wait for Rust's `format!` |
+| `String(format: "%.2f", x)` | `"\(x, format: ".2")"` or `String(x, format: ".2")`: Rust's format spec ([Strings](strings.md#formatting-with-a-width-or-precision)) |
 
 ```swift
 let raw = "  Hello, World! \n"

@@ -8,7 +8,7 @@
 // warning: use of deprecated method `padding(toLength:withPad:startingAt:)`
 // warning: use of deprecated method `range(of:)`: use `firstRange(of:)`, or Rust's `find(_:)`
 // warning: use of deprecated method `replacingOccurrences(of:with:)`: use `replacing(_:with:)`
-// warning: use of deprecated initializer `String(format:)`: use string interpolation
+// warning: use of deprecated initializer `String(format:)`: use a format spec in the interpolation
 // warning: --> tests/run/foundation_strings.swift:16:16
 import Foundation
 

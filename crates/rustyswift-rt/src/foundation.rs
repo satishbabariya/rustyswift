@@ -179,7 +179,7 @@ pub trait FoundationString {
     #[deprecated(note = "uppercase each word's first letter with `prefix(1).uppercased()` and `dropFirst().lowercased()` (Rust's `to_uppercase()` and `to_lowercase()`)")]
     fn capitalized(&self) -> String;
     /// `s.padding(toLength: 8, withPad: ".", startingAt: 0)`
-    #[deprecated(note = "append `String(repeating:count:)`, or take `prefix(_:)`; Rust's `format!` widths are not available yet")]
+    #[deprecated(note = "use a format spec: `\"\\(s, format: \"<8\")\"` pads to 8 (`>8` on the left); `prefix(_:)` truncates")]
     fn padding__toLength_withPad_startingAt<P: StrPiece>(&self, n: i64, pad: P, start: i64) -> String;
     /// `s.range(of: "ll")`: `nil` when not found (or when the text searched for is empty)
     #[deprecated(note = "use `firstRange(of:)`, or Rust's `find(_:)` for a byte offset")]
@@ -319,7 +319,7 @@ pub fn ts_format_arg<T: ToFormatArg + ?Sized>(x: &T) -> FormatArg {
 /// %@ %c %%`, with the flags `- + 0 space #`, a width and a precision (`%5.2f`, `%-8s`, `%04d`).
 /// Positional arguments (`%1$d`) and `*` widths are not supported. A conversion whose argument is
 /// missing or of the wrong kind is a runtime error, where Foundation's behavior is undefined.
-#[deprecated(note = "use string interpolation; Rust's `format!` is not available yet")]
+#[deprecated(note = "use a format spec in the interpolation, `\"\\(x, format: \".2\")\"`, or `String(x, format: \">8.2\")` (Rust's format spec)")]
 #[track_caller]
 pub fn ts_format<P: StrPiece>(f: P, args: &[FormatArg]) -> String {
     f.with_str(|f| format_with(f, args))

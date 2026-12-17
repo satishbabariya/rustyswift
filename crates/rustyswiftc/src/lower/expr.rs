@@ -4329,6 +4329,8 @@ impl<'a> Lcx<'a> {
                 }
                 // `String(format: "%d", n)` (#278)
                 ("String", [_, ..]) if super::foundation::is_string_format(args) => return self.string_format(args, sp),
+                // `String(x, format: ".2")`, `"\(x, format: ".2")"`: Rust's format spec (#427)
+                ("String", [_, _]) if super::format::is_format_spec_call(args) => return self.string_format_spec(args, sp),
                 ("String", [a]) if a.label.is_none() => {
                     // Swift's `String(_:)`: joins a sequence of characters, else describes the
                     // value like `print` → `(&&&::rustyswift_rt::StringInit(&x)).ts_string()`
