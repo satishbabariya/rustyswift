@@ -1205,18 +1205,36 @@ the prelude traits; inside the bodies, calls on `self` resolve through the `__S`
 - In a body (`Lcx.sequence_self`): `for x in self` is `SequenceView::ts_elems(self)`; `Array(self)`
   and `Set(self)` are `SequenceView::ts_to_array(self)`; `self` as a value (`zip(self, xs)`,
   `f(self)`, `Dictionary(grouping: self, …)`) is a copy of its elements, `ts_to_array(self)`; a
-  member that returns (or takes) `Self` gets `where Self: Clone` and returns `self.clone()`.
+  member that returns (or takes) `Self` gets `where Self: ::tswift_rt::SeqCopy` and returns
+  `SeqCopy::ts_seq_copy(self)` (#384): `Clone` for most sequences; a `Lazy` copies by reading
+  its remaining elements into a fresh lazy sequence (`take_ref`), so the receiver is read.
   `self.count` and other collection members are Swift's "value of type 'Self' has no member"
   (`diagnostics`), `self[i]` is "has no subscripts".
 - A call on a value of a generic `S: Sequence` (any cloneable `IntoIterator`) wraps the receiver:
-  `::tswift_rt::SeqRef(&s).total()`. `C: Collection` reaches the blanket impl directly.
+  `::tswift_rt::SeqRef(&s).total()`. A standard algorithm on it (`s.max()`, `s.contains(x)`,
+  `s.map { … }`) is the UFCS call `::tswift_rt::SequenceView::max(&SeqRef(&s))`, since
+  `SequenceView` is not in scope (#384). `S.Element` is typed (`TyEnv::generic_seq_elem`) for
+  `for x in s`, closure parameters and algorithm results, so interpolating one adds
+  `where S::Element: SwiftDescription`. `C: Collection` reaches the blanket impl directly.
+- A String passed where a sequence is generic (`S: Sequence`, `some Sequence`, a `ClassSeq`-bounded
+  type argument, `zip`, `AnySequence(…)`) is wrapped as `::tswift_rt::ts_str_seq(s)`: `StrSeq` is
+  a String whose `IntoIterator` yields `Character`s (a Rust `String` is not `IntoIterator`).
+  `IntoStrSeq` makes the wrap idempotent; diagnostics print `StrSeq` as `String`.
 - A member that both an `extension Sequence` and an `extension Collection` declare (same name and
-  labels, `sequence_twin`): both traits apply to a collection, so the Sequence one is lowered as
-  `ts_seq_<name>`. A call uses it when the receiver is known not to be a collection
-  (`known_collection`: `AnySequence`, a lazy sequence, the program's own sequence, a generic
-  `S: Sequence`, `self` in an `extension Sequence`), and the Collection one otherwise, as Swift's
-  static dispatch picks the more specific extension. A call on `self` in an `extension Sequence`
-  names the Sequence member even when an `extension Array` declares one of the same name.
+  labels, `sequence_twin`): both traits apply to a collection. When every twin is non-mutating,
+  non-static and does not mention `Self` (`twin_probe`), the twins go into a separate trait
+  `<Ext>twin` implemented for a crate-local `__TsTwinProbe<'a, T>(&'a T)` (Collection one:
+  `impl … for __TsTwinProbe<'_, __C>`; Sequence one: `impl … for &__TsTwinProbe<'_, __S>`), and a
+  call is `(&crate::__TsTwinProbe(&x)).m()`: autoref method resolution picks the Collection
+  member when `x` is a collection and the Sequence one otherwise, as Swift's static dispatch picks
+  the more specific extension, whether or not tswift knows `x`'s type. The probe is local because
+  a runtime type would overlap (E0119: an upstream crate may add impls). Otherwise the Sequence
+  one is lowered as `ts_seq_<name>`, used when the receiver is known not to be a collection
+  (`known_collection`). A call on `self` in an `extension Sequence` names the Sequence member
+  even when an `extension Array` declares one of the same name.
+- A lazy sequence's `count` and `isEmpty` (`Lazy::ts_count`, `Lazy::isEmpty`) use the iterator's
+  exact `size_hint` when it has one, so `xs.lazy.map(f).count` does not call `f`, as in Swift;
+  otherwise they read the sequence.
 
 A member of an extension of a standard type (`extension String { func describe() }`) whose name
 an `extension Collection`/`Sequence` member also has is declared and called as
@@ -1416,11 +1434,12 @@ condition.
   - Not supported: a member's own `where` on its type's parameters
     (`func both() where First == Second`).
 - `Sequence` extension members reach every sequence through `SequenceView` (#372). A member
-  that returns `Self` is there only for sequences that are `Clone` (not a lazy sequence). A call
-  on a generic `S: Sequence` reads a copy of `s`; a String is not an `S: Sequence` argument.
-- A member that both an `extension Sequence` and an `extension Collection` declare is called as
-  the Collection one on a receiver whose type tswift does not know; on a sequence that is not a
-  collection, that is a rustc error where Swift compiles.
+  that returns `Self` on a lazy sequence reads it (the copy is a fresh lazy sequence of the
+  remaining elements). A call on a generic `S: Sequence` reads a copy of `s`.
+- A member that both an `extension Sequence` and an `extension Collection` declare, and that is
+  mutating, static or mentions `Self`, is called as the Collection one on a receiver whose type
+  tswift does not know; on a sequence that is not a collection, that is a rustc error where Swift
+  compiles. Other such twins are chosen by `__TsTwinProbe` and need no known type.
 - Every conformer of a protocol used as `any P` must be `Clone`; one holding an `any Error` or
   a composition `any P & Q` cannot conform (#201). Swift accepts it, since those are copyable there.
 - A shadowing extension member called on a receiver that tswift's type environment does not type

@@ -512,3 +512,77 @@ print((1...3).copy(), [1, 1, 2].distinctCount())
 ---
 ["0a", "1b"]
 [1, 2, 3] 2
+
+=== Sequence | a String passed as a generic Sequence
+func countAll<S: Sequence>(_ s: S) -> Int {
+    var n = 0
+    for _ in s { n += 1 }
+    return n
+}
+func letters(_ s: some Sequence) -> Int {
+    var n = 0
+    for _ in s { n += 1 }
+    return n
+}
+struct Wrapper<S: Sequence> {
+    var base: S
+}
+print(countAll("héllo"), letters("ab"))
+let w = Wrapper(base: "xyz")
+print(Array(w.base), w.base.count)
+print(zip("ab", [1, 2]).map { "\($0)\($1)" }, Array(AnySequence("cd")))
+---
+5 2
+["x", "y", "z"] 3
+["a1", "b2"] ["c", "d"]
+
+=== Sequence | count and isEmpty of a lazy sequence
+var calls = 0
+let doubled = [1, 2, 3, 4].lazy.map { (x: Int) -> Int in
+    calls += 1
+    return x * 2
+}
+print(doubled.count, calls)
+print([1, 2, 3, 4].lazy.filter { $0 > 1 }.count, [Int]().lazy.isEmpty)
+---
+4 0
+3 true
+
+=== Sequence | algorithms and interpolation on a generic Sequence's elements
+func describeAll<S: Sequence>(_ s: S) -> [String] { s.map { "<\($0)>" } }
+func joinedDesc<S: Sequence>(_ s: S) -> String {
+    var out = ""
+    for x in s { out += "\(x);" }
+    return out
+}
+func stats<S: Sequence>(_ s: S) -> (Int, Int?) where S.Element == Int { (s.filter { $0 > 1 }.count, s.max()) }
+func ordered<S: Sequence>(_ s: S) -> [S.Element] where S.Element: Comparable { s.sorted() }
+struct P {
+    var a: Int
+}
+print(describeAll([1.5, 2]), joinedDesc([P(a: 1)]), describeAll(1...2))
+print(stats([1, 2, 3]), ordered([3, 1, 2]), ordered("cab"))
+---
+["<1.5>", "<2.0>"] P(a: 1); ["<1>", "<2>"]
+(2, Optional(3)) [1, 2, 3] ["a", "b", "c"]
+
+=== Sequence | extension Sequence member returning Self on a lazy sequence
+extension Sequence {
+    func same() -> Self { self }
+}
+print(Array([1, 2].lazy.map { $0 * 3 }.same()), (1..<3).same())
+---
+[3, 6] 1..<3
+
+=== Sequence | extension Sequence and Collection twins on a destructured value
+extension Sequence {
+    func kind() -> String { "sequence" }
+}
+extension Collection {
+    func kind() -> String { "collection" }
+}
+for (a, b) in zip([AnySequence([1])], [[1]]) {
+    print(a.kind(), b.kind())
+}
+---
+sequence collection

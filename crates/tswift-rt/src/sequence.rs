@@ -1218,3 +1218,97 @@ where
         self.0.clone().into_iter()
     }
 }
+
+/// A `String` passed where a sequence is needed: an `S: Sequence` argument, `some Sequence`, a
+/// field typed `S: Sequence` (#384). A `String` cannot be a Rust `IntoIterator` (orphan rule),
+/// so the compiler wraps it; it iterates its `Character`s, as Swift's `String` does, and reads as
+/// the String everywhere else (`Deref`, printing, comparing).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct StrSeq(pub String);
+
+impl IntoIterator for StrSeq {
+    type Item = crate::Character;
+    type IntoIter = crate::string::IntoCharacters;
+    fn into_iter(self) -> Self::IntoIter {
+        crate::string::IntoCharacters::new(self.0)
+    }
+}
+impl<'a> IntoIterator for &'a StrSeq {
+    type Item = crate::Character;
+    type IntoIter = crate::string::Characters<'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        crate::string::Characters::new(&self.0)
+    }
+}
+impl std::ops::Deref for StrSeq {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+impl std::fmt::Debug for StrSeq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0, f)
+    }
+}
+impl std::fmt::Display for StrSeq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl ToSwiftArray for StrSeq {
+    type Element = crate::Character;
+    fn ts_to_array(&self) -> Vec<crate::Character> {
+        crate::string::Characters::new(&self.0).collect()
+    }
+}
+impl SequenceView for StrSeq {
+    type Element = crate::Character;
+    fn ts_elems(&self) -> impl Iterator<Item = crate::Character> + '_ {
+        crate::string::Characters::new(&self.0)
+    }
+}
+impl crate::describe::SwiftDescription for StrSeq {
+    fn description(&self) -> String {
+        self.0.clone()
+    }
+    fn debugDescription(&self) -> String {
+        crate::describe::SwiftDescription::debugDescription(&self.0)
+    }
+    fn ts_type_name(n: &mut crate::describe::TypeName) {
+        n.std("String")
+    }
+}
+
+/// What the compiler wraps as a [`StrSeq`]: a `String`, or a value that already is one (a field
+/// of a generic type that the type environment sees as `String`).
+pub trait IntoStrSeq {
+    /// The wrapped value.
+    fn ts_into_str_seq(self) -> StrSeq;
+}
+impl IntoStrSeq for String {
+    fn ts_into_str_seq(self) -> StrSeq {
+        StrSeq(self)
+    }
+}
+impl IntoStrSeq for StrSeq {
+    fn ts_into_str_seq(self) -> StrSeq {
+        self
+    }
+}
+/// `ts_str_seq(s)`: a `String` where a sequence is needed (#384).
+pub fn ts_str_seq<T: IntoStrSeq>(v: T) -> StrSeq {
+    v.ts_into_str_seq()
+}
+
+/// What an `extension Sequence` member that returns `Self` copies `self` with (#384): a clone,
+/// or, for a lazy sequence (whose closures cannot be cloned), the sequence itself, read once.
+pub trait SeqCopy {
+    /// Swift's copy of `self`.
+    fn ts_seq_copy(&self) -> Self;
+}
+impl<T: Clone> SeqCopy for T {
+    fn ts_seq_copy(&self) -> Self {
+        self.clone()
+    }
+}

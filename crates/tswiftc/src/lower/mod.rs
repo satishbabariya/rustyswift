@@ -245,6 +245,8 @@ pub struct Lcx<'a> {
     pub collection_self: bool,
     /// lowering the members of an `extension Sequence`: `self` is a `__S: ::tswift_rt::SequenceView` (#372)
     pub sequence_self: bool,
+    /// `__TsTwinProbe` is declared (#384)
+    pub twin_probe_declared: bool,
     /// `self_types.len()` while the members of an extension of a type or protocol declared
     /// outside the program (`extension Array`, `extension Sequence`) are lowered (#347)
     pub foreign_ext_depth: Option<usize>,
@@ -387,6 +389,7 @@ impl<'a> Lcx<'a> {
             async_sequence_bound: false,
             collection_self: false,
             sequence_self: false,
+            twin_probe_declared: false,
             foreign_ext_depth: None,
             foreign_ext_head: String::new(),
             closure_annotate: false,
@@ -789,6 +792,32 @@ pub fn sequence_twin(ix: &crate::index::Index, base: &str, mangled: &str) -> boo
     let Some(v) = ix.methods_by_base.get(base) else { return false };
     v.iter().any(|(o, f)| o == "Sequence" && f.mangled == mangled)
         && v.iter().any(|(o, f)| is_collection_protocol(o) && !ix.protocols.contains_key(o) && f.mangled == mangled)
+}
+
+/// A [`sequence_twin`] whose members can be chosen through `::tswift_rt::TwinProbe` (#384): none
+/// is `mutating` or `static`, and none names `Self` in its signature (the probe's impls forward
+/// to the extension traits with the same signature).
+pub fn twin_probe(ix: &crate::index::Index, base: &str, mangled: &str) -> bool {
+    if !sequence_twin(ix, base, mangled) {
+        return false;
+    }
+    let Some(v) = ix.methods_by_base.get(base) else { return false };
+    v.iter()
+        .filter(|(o, f)| (o == "Sequence" || is_collection_protocol(o)) && f.mangled == mangled)
+        .all(|(_, f)| !f.mutating && !f.is_static && !f.param_types.iter().chain(f.ret.iter()).any(mentions_self))
+}
+
+fn mentions_self(t: &tswift_syntax::ast::Type) -> bool {
+    use tswift_syntax::ast::TypeKind as K;
+    match &t.kind {
+        K::SelfType => true,
+        K::Path(segs) => segs.iter().any(|s| s.name.name == "Self" || s.generic_args.iter().any(mentions_self)),
+        K::Array(x) | K::Optional(x) => mentions_self(x),
+        K::Dictionary(k, v) => mentions_self(k) || mentions_self(v),
+        K::Tuple(xs, _) => xs.iter().any(mentions_self),
+        K::Function { params, ret, .. } => params.iter().any(mentions_self) || mentions_self(ret),
+        _ => false,
+    }
 }
 
 /// The lowered name of a method `mangled` (base name `base`) that the program declares in an

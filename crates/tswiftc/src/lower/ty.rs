@@ -349,6 +349,11 @@ impl<'a> Lcx<'a> {
                             } else {
                                 continue;
                             };
+                            // `W<String>` with `S: Sequence`: `W<StrSeq>` (#384)
+                            if want == "ClassSeq" && self.is_text_type(a) {
+                                args[j] = self.rb.ty_path(self.rb.global_path(&["tswift_rt", "StrSeq"], ssp));
+                                continue;
+                            }
                             if self.class_sequence_kind_of(a) == Some(want)
                                 && let r::TyKind::Path(None, p) = &args[j].kind
                                 && let Some(last) = p.segments.last()

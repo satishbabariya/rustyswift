@@ -123,6 +123,28 @@ impl<I: Iterator> Lazy<I> {
     pub fn forEach<F: FnMut(I::Item)>(&self, f: F) {
         self.take_ref().for_each(f)
     }
+
+    /// Swift `count` of a lazy collection (#384). A lazy `map` of a collection knows its count
+    /// without calling the closure, as in Swift; a `filter` evaluates every element.
+    #[track_caller]
+    pub fn ts_count(&self) -> i64 {
+        let it = self.take_ref();
+        match it.size_hint() {
+            (lo, Some(hi)) if lo == hi => lo as i64,
+            _ => it.count() as i64,
+        }
+    }
+
+    /// Swift `isEmpty` of a lazy collection (#384): evaluates at most the first element.
+    #[track_caller]
+    pub fn isEmpty(&self) -> bool {
+        let mut it = self.take_ref();
+        match it.size_hint() {
+            (_, Some(0)) => true,
+            (lo, _) if lo > 0 => false,
+            _ => it.next().is_none(),
+        }
+    }
 }
 
 impl<I: Iterator> IntoIterator for Lazy<I> {
@@ -186,5 +208,14 @@ where
     type Element = I::Item;
     fn ts_elems(&self) -> impl Iterator<Item = I::Item> + '_ {
         self.take_ref()
+    }
+}
+
+/// `return self` in an `extension Sequence` member on a lazy sequence: the remaining elements
+/// move to the result, so the receiver has been read (as after `for … in`).
+impl<I: Iterator> crate::sequence::SeqCopy for Lazy<I> {
+    #[track_caller]
+    fn ts_seq_copy(&self) -> Self {
+        Lazy::new(self.take_ref())
     }
 }
