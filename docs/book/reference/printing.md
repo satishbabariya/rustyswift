@@ -244,4 +244,5 @@ value: one
 
 - `dump`.
 - `print(…, to: &stream)`.
-- Formatting numbers (`String(format:)`); use interpolation and arithmetic.
+- Formatting numbers with a width or precision: `String(format:)` is deprecated and Rust's
+  `format!` is not available yet; use interpolation and arithmetic.

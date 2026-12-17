@@ -135,8 +135,8 @@ print(s.isEmpty, s.count)
 print(s.lowercased(), s.uppercased())
 print(s.hasPrefix("Hello"), s.hasSuffix("!"), s.contains("Ada"))
 print(s.prefix(5), s.suffix(4), s.dropFirst(7), s.dropLast(1))
-print("a,b,,c".split(separator: ","), "one two".components(separatedBy: " "))
-print(s.replacingOccurrences(of: "Ada", with: "Grace"), s.replacing("l", with: "L"))
+print("a,b,,c".split(separator: ","), "a,b,,c".split(separator: ",", omittingEmptySubsequences: false))
+print(s.replacing("Ada", with: "Grace"), s.replacing("l", with: "L"))
 print(String(s.reversed()))
 print(Int("42")! + 1, Int("4x") == nil)
 ```
@@ -146,15 +146,35 @@ false 11
 hello, ada! HELLO, ADA!
 true true true
 Hello Ada! Ada! Hello, Ada
-["a", "b", "c"] ["one", "two"]
+["a", "b", "c"] ["a", "b", "", "c"]
 Hello, Grace! HeLLo, Ada!
 !adA ,olleH
 43 true
 ```
 
-`trimmingCharacters(in:)`, `CharacterSet`, `capitalized`, `padding(toLength:withPad:startingAt:)`,
-`range(of:)` and `String(format:)` are covered in
-[Foundation-style string APIs](foundation.md).
+Every other method of Rust's `String` and `str` can be called by its Rust name
+([Rust interop](rust-interop.md#calling-rust-methods)). A `Unicode.Scalar` is Rust's `char`, so
+its methods and functions such as `std.primitive.char.is_numeric` work as patterns. Rust counts
+bytes: `find` returns a byte offset, not a `String.Index`.
+
+```swift
+let line = "  x=1; y=22 \n"
+print("[" + line.trim() + "]")
+let fields = line.trim().split(borrow "; ").map { String($0) }
+print(fields, line.find(borrow "y"))
+print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
+```
+
+```output
+[x=1; y=22]
+["x=1", "y=22"] Optional(7)
+["a", "b", "", "c"]
+```
+
+The Foundation-style `trimmingCharacters(in:)`, `CharacterSet`, `capitalized`,
+`padding(toLength:withPad:startingAt:)`, `range(of:)`, `replacingOccurrences(of:with:)` and
+`String(format:)` are deprecated; [Foundation-style string APIs](foundation.md) lists their
+replacements.
 
 ## Characters
 

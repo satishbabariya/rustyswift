@@ -37,11 +37,6 @@ print(s[s.index(after: i)...])
 ---
 c
 
-=== String | replacingOccurrences(of:with:)
-print("a-b-c".replacingOccurrences(of: "-", with: "+"))
----
-a+b+c
-
 === String | contains(_:) substring and character
 print("hello".contains("ell"), "hello".contains(Character("z")))
 ---

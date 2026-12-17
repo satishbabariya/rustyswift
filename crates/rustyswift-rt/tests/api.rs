@@ -5,6 +5,8 @@
 
 // The code mirrors what the compiler emits, so several style lints do not apply.
 #![allow(non_snake_case, unused_parens)]
+// the Foundation-style APIs are deprecated (#427) and still tested here
+#![allow(deprecated)]
 #![allow(
     clippy::just_underscores_and_digits,
     clippy::needless_borrows_for_generic_args,

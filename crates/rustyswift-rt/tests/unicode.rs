@@ -3,6 +3,8 @@
 //! compiler emits calls to.
 
 #![allow(non_snake_case, clippy::needless_borrows_for_generic_args, clippy::op_ref, clippy::useless_vec, clippy::manual_hash_one)]
+// the Foundation-style APIs are deprecated (#427) and still tested here
+#![allow(deprecated)]
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};

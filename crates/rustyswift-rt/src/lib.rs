@@ -153,6 +153,7 @@ pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
 pub use hasher::{HashFloat, Hasher};
+#[allow(deprecated)]
 pub use foundation::{CharacterSet, FormatArg, ToFormatArg, ts_format, ts_format_arg};
 pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
@@ -176,6 +177,7 @@ pub mod prelude {
         StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
     };
     pub use crate::errors::{CatchDyn as _, CatchSame as _};
+    #[allow(deprecated)]
     pub use crate::foundation::{CharacterSet, FoundationString as _};
     pub use crate::dictionary::{
         SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,

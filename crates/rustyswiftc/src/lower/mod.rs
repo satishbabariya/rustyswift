@@ -385,6 +385,9 @@ pub struct Lcx<'a> {
     pub public_globals: Vec<String>,
     /// the crate of each item of `extern_items` (`import Lib`)
     pub extern_crates: Vec<String>,
+    /// the source files (by start position) whose core free functions are already pinned
+    /// against an `import std.<module>` glob (`item.rs`, #427)
+    pub(crate) std_pinned: HashSet<rustc_span::BytePos>,
     /// the crate is a library (`--crate-type lib`): its public protocols are always erased
     /// (`dyncompat.rs`, #380)
     pub library: bool,
@@ -508,6 +511,7 @@ impl<'a> Lcx<'a> {
             own_cells: false,
             public_globals: Vec::new(),
             extern_crates: Vec::new(),
+            std_pinned: HashSet::new(),
             library: false,
             implicit_copies: false,
             moves: HashMap::new(),
