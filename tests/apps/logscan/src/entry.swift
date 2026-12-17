@@ -51,7 +51,7 @@ func parseEntry(_ line: String, file: String, number: Int) throws(AppError) -> E
     }
     // the message keeps its own spacing: everything after the component
     let afterComponent = line.find(borrow words[2])! + words[2].len()
-    let message = line[afterComponent...].trim().to_string()
+    let message = line[bytes: afterComponent...].trim().to_string()
     return Entry(time: words[0], level: level, component: words[2], message: message)
 }
 

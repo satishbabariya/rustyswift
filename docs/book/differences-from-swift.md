@@ -110,11 +110,19 @@ can be printed. Swift requires them to be `Sendable` instead. A `catch GraphErro
 on an untyped `throws` needs the type arguments to be known from the clause. With typed throws they
 always are.
 
-### `Int` is always 64 bits
+### `Int` is always 64 bits; `UInt` is word-sized
 
-`Int` is `i64` and `UInt` is `u64` on every target. Swift's `Int` is pointer-sized, which is 64 bits
-on every platform Swift ships on. **Why:** a fixed size is simpler to reason about and matches what
-Swift programs assume in practice.
+`Int` is `i64` on every target. Swift's `Int` is pointer-sized, which is 64 bits on every platform
+Swift ships on. **Why:** a fixed size is simpler to reason about and matches what Swift programs
+assume in practice.
+
+`UInt` is Rust's `usize`. It is word-sized, as Swift's `UInt` is, and it is the type of Rust std's
+lengths, indices, capacities and counts (`s.len()`, `xs.chunks(n)`, `sync_channel(n)`). `UInt64`
+is `u64`. An integer literal passed directly to a Rust method (`xs.chunks(2)`) takes the
+parameter's type, as in Rust; so does one passed to a std function whose parameter is a fixed
+integer type, such as `sync_channel(4)`, `std.process.exit(0)` and `Duration.from_millis(5)`.
+Any other integer literal passed to a Rust function is an `Int`, so `Mutex.new(0)` holds an
+`Int`. Convert other values explicitly, with `UInt(n)` or `Int(s.len())`.
 
 ### No runtime type information
 
@@ -348,8 +356,9 @@ gets rustc's "cannot find value" error; Swift says the declaration cannot close 
 
 String indices are character offsets, so an `Int` is accepted wherever Swift requires a
 `String.Index`, and each index operation walks the string from the start. **Why:** it keeps the
-index printable and comparable without a separate type. A range of Rust byte offsets (`usize`,
-from `find`) slices by bytes instead (`line[at...]`). Text inside a tuple (`(name, n) < (other,
+index printable and comparable without a separate type. Every integer range on a `String` counts
+characters. A range of Rust byte offsets (`UInt`, from `find`) slices by bytes only with an
+explicit label (`line[bytes: at...]`); without it, it is a compile error. Text inside a tuple (`(name, n) < (other,
 m)`) and in generic code (`T: Comparable` with `T = String`) is compared byte for byte, not
 canonically.
 

@@ -6,11 +6,29 @@
 |---|---|---|
 | `Int` | `i64` | −2⁶³ … 2⁶³−1 |
 | `Int8`, `Int16`, `Int32`, `Int64` | `i8` … `i64` | |
-| `UInt` | `u64` | 0 … 2⁶⁴−1 |
+| `UInt` | `usize` | 0 … 2⁶⁴−1 on 64-bit targets (word-sized, as in Swift) |
 | `UInt8`, `UInt16`, `UInt32`, `UInt64` | `u8` … `u64` | |
 
 **`Int` is 64 bits on every platform.** That is what Swift's `Int` is on every platform it ships
 on, and it is never Rust's default `i32`.
+
+**`UInt` is word-sized**, as in Swift: it is Rust's `usize`, the type of the lengths, indices and
+counts that Rust std returns and takes. `UInt64` is always 64 bits. An integer literal passed
+directly to a Rust function or method takes the type of its parameter:
+
+```swift
+let xs = [1, 2, 3, 4, 5]
+let n: UInt = xs.len()
+print(n, xs.chunks(2).count(), xs.chunks(UInt(3)).count(), type(of: n), type(of: UInt64(n)))
+let (tx, rx) = std.sync.mpsc.sync_channel<Int>(4)
+tx.send(9).unwrap()
+print(rx.recv().unwrap())
+```
+
+```output
+5 3 2 UInt UInt64
+9
+```
 
 ```swift
 print(Int.max, Int.min)

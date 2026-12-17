@@ -221,14 +221,15 @@ print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
 ["a", "b", "", "c"]
 ```
 
-A range of byte offsets slices the string by bytes. A byte offset is a `usize`, the type `find`
-and `len` return. A range of `Int`s still counts characters, as `String.Index` does. A byte
-offset inside a multi-byte character traps:
+An integer range always counts characters, as `String.Index` does. To slice by byte offsets,
+such as those `find` and `len` return (`UInt`), label the range `bytes:`. A byte offset inside a
+multi-byte character traps. A range of `UInt`s without the label is a compile error, so the same
+code never slices by characters for one integer type and by bytes for another:
 
 ```swift
 let line = "INFO http GET /users"
 let at = line.find("http").unwrap() + 4
-print(line[at...], "|", line[..<line.find(" ").unwrap()], "|", line[5..<9])
+print(line[bytes: at...], "|", line[bytes: ..<line.find(" ").unwrap()], "|", line[5..<9])
 ```
 
 ```output

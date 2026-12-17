@@ -782,30 +782,16 @@ string_range_get!(
     std::ops::RangeToInclusive<i64>,
     std::ops::RangeFull
 );
-macro_rules! string_byte_range_get {
-    ($($R:ty),*) => {$(
-        /// `s[r]` with a range of byte offsets (`usize`), as Rust's string search returns them
-        /// (`s.find("x")`): the bytes in between, as a `String` (#445). A bound inside a
-        /// character, or past the end, traps.
-        impl crate::subscript::SubscriptGet<$R> for str {
-            type Value = String;
-            #[track_caller]
-            fn ts_get(&self, r: $R) -> String {
-                match self.get(r) {
-                    Some(t) => t.to_string(),
-                    None => panic!("Fatal error: String byte offset is out of bounds or not on a character boundary"),
-                }
-            }
-        }
-    )*};
+/// `s[bytes: r]`: the bytes of `s` in the range `r` of byte offsets (`usize`), as Rust's string
+/// search returns them (`s.find("x")`), copied to a `String` (#445, #440). A bound inside a
+/// character, or past the end, traps. (A range of integers in `s[r]` counts characters.)
+#[track_caller]
+pub fn ts_byte_slice<R: std::slice::SliceIndex<str, Output = str>>(s: &str, r: R) -> String {
+    match s.get(r) {
+        Some(t) => t.to_string(),
+        None => panic!("Fatal error: String byte offset is out of bounds or not on a character boundary"),
+    }
 }
-string_byte_range_get!(
-    std::ops::Range<usize>,
-    std::ops::RangeInclusive<usize>,
-    std::ops::RangeFrom<usize>,
-    std::ops::RangeTo<usize>,
-    std::ops::RangeToInclusive<usize>
-);
 /// `s[i]` with a `String.Index`: the `Character` there.
 impl crate::subscript::SubscriptGet<i64> for str {
     type Value = Character;
