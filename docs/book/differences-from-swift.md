@@ -344,7 +344,8 @@ gets rustc's "cannot find value" error; Swift says the declaration cannot close 
 
 String indices are character offsets, so an `Int` is accepted wherever Swift requires a
 `String.Index`, and each index operation walks the string from the start. **Why:** it keeps the
-index printable and comparable without a separate type. Text inside a tuple (`(name, n) < (other,
+index printable and comparable without a separate type. A range of Rust byte offsets (`usize`,
+from `find`) slices by bytes instead (`line[at...]`). Text inside a tuple (`(name, n) < (other,
 m)`) and in generic code (`T: Comparable` with `T = String`) is compared byte for byte, not
 canonically.
 
