@@ -25,3 +25,9 @@ The source test is textual, so a program can be skipped without using inheritanc
 current corpus it selects 24 programs, every one a hierarchy or a test of inheritance errors
 (the base diagnostics add one more). Against the base before step 5 (`b179aec`), the check
 reports 660 identical and 0 differ. Identifiers named `open`, `override` or `super` (enum cases, methods) are not selected.
+
+**Follow-up.** The base compiler's diagnostics are now read only from their message lines
+(`error: …`, `warning: …`). Before, the whole base output was searched. That output includes
+rustc's source excerpts, so any program with a diagnostic quoting `final class` or `override`
+was skipped. Found with #391's test, whose lowering changed although the check reported
+0 differ.

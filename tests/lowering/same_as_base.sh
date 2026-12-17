@@ -77,7 +77,8 @@ while IFS= read -r f; do
   "$BIN" --emit-ast-debug "$f" --emit=metadata -o "$OUT/$key.base.rmeta" > /dev/null 2> "$OUT/$key.base" < /dev/null
   "$NEW" --emit-ast-debug "$f" --emit=metadata -o "$OUT/$key.new.rmeta" > /dev/null 2> "$OUT/$key.new" < /dev/null
   for v in base new; do python3 -c "$normalize" "$OUT/$key.$v"; done
-  if python3 -c "$uses_inheritance" "$f" || grep -qE "$inheritance" "$OUT/$key.base"; then
+  # (only the base's diagnostic messages: not rustc's source excerpts, nor the lowered Rust)
+  if python3 -c "$uses_inheritance" "$f" || grep -E '^(error|warning)(\[|:)' "$OUT/$key.base" | grep -qE "$inheritance"; then
     skipped=$((skipped+1)); continue
   fi
   if cmp -s "$OUT/$key.base" "$OUT/$key.new"; then
