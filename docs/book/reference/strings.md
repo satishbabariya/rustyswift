@@ -246,7 +246,7 @@ if let r = t.firstRange(of: "Swift") {
     t.replaceSubrange(r, with: "rustyswift")
 }
 print(t)
-t.removeSubrange(t.index(t.endIndex, offsetBy: -8)...)
+t.removeSubrange(t.index(t.endIndex, offsetBy: -12)...)
 print(t)
 ```
 

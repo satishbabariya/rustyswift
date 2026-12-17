@@ -123,6 +123,20 @@ An install looks like this:
     toolchain -> ~/.rustup/toolchains/nightly-2026-12-16-<target>
 ```
 
+### Coming from tswift
+
+The project used to be called tswift. Everything now uses the RustySwift name, and source files
+end in `.swift`:
+
+- the commands are `rustyswift` and `rustyswiftc`;
+- packages use a `rustyswift.toml` manifest;
+- the install directory is `~/.rustyswift`;
+- the environment variables are `RUSTYSWIFT_*` (for example `RUSTYSWIFT_HOME`);
+- library interfaces are `.rustyswiftmodule` files.
+
+The old names are not recognised any more. Rename `*.tswift` files to `*.swift` and `tswift.toml`
+to `rustyswift.toml`, then reinstall (see above).
+
 ## The `rustyswift` command
 
 | command | what it does |
