@@ -304,6 +304,8 @@ pub struct Lcx<'a> {
     /// classes with a `==` (`static func ==` in the class, or a global `func ==` on two of its
     /// values): the body function, called by the class's `PartialEq` impls (`class_eq_impls`)
     pub class_eqs: HashMap<String, ClassEq>,
+    /// classes with a `<`, likewise: called by the class's `PartialOrd` impls
+    pub class_lts: HashMap<String, ClassEq>,
     /// every class lowered in this crate, in order: its name, the span of the name, and for a
     /// plain class its generics and storage type (a hierarchy class has neither)
     pub lowered_classes: Vec<(String, tswift_syntax::Span, Option<(r::Generics, Box<r::Ty>)>)>,
@@ -436,6 +438,7 @@ impl<'a> Lcx<'a> {
             ref_closure_call: false,
             op_fn_names: HashMap::new(),
             class_eqs: HashMap::new(),
+            class_lts: HashMap::new(),
             lowered_classes: vec![],
             class_hashers: HashSet::new(),
             super_call: false,

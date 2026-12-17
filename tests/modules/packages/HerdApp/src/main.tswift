@@ -27,5 +27,7 @@ func run() {
     tags[Sheep(name: "q")] = 2
     print(tags.count, tags[Sheep(name: "q")] ?? 0)
     print(BigPen() == BigPen(), BigPen() == Pen(size: 3), Pen(size: 10) == BigPen())
+    let herd: [Lamb] = [Ram(name: "c"), Lamb(name: "a"), Lamb(name: "b")]
+    print(herd.sorted().map { $0.name }, Ram(name: "z") > Lamb(name: "y"), BigPen() < Pen(size: 11))
 }
 run()

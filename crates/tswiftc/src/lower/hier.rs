@@ -717,7 +717,9 @@ impl<'a> Lcx<'a> {
                 "CustomStringConvertible" if !self.ix.protocols.contains_key(&n) => custom_description = true,
                 "CustomDebugStringConvertible" if !self.ix.protocols.contains_key(&n) => {}
                 // (`class_eq_impls`)
-                "Equatable" | "Hashable" if !self.ix.protocols.contains_key(&n) => {}
+                "Equatable" | "Hashable" | "Comparable" if !self.ix.protocols.contains_key(&n) => {}
+                // markers: nothing to lower
+                "Identifiable" | "Sendable" if !self.ix.protocols.contains_key(&n) => {}
                 _ if self.ix.protocols.contains_key(&n) && !self.is_class(&n) => {
                     if self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible") {
                         custom_description = true;

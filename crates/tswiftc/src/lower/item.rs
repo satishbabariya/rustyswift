@@ -1664,9 +1664,9 @@ impl<'a> Lcx<'a> {
             return;
         }
         let fname = operator_fn_name(op, prefix).unwrap_or_default();
-        // a public `==` on two values of class `C` is public, and a global one's body is
-        // `ts_op_eq_C`, a name a client of the library can find (`extern_class_eqs`)
-        let class_eq = (kind == OpKind::Eq)
+        // a public `==` (`<`) on two values of class `C` is public, and a global one's body is
+        // `ts_op_eq_C` (`ts_op_lt_C`), a name a client of the library can find (`extern_class_eqs`)
+        let class_eq = matches!(kind, OpKind::Eq | OpKind::Lt)
             .then(|| {
                 let o = owner.map(|(n, _, _)| crate::index::named_type(n));
                 let head = |t: &Type| type_head_name(&o.as_ref().map_or_else(|| t.clone(), |o| replace_self(t, o))).filter(|n| self.is_class(n));
@@ -1726,24 +1726,30 @@ impl<'a> Lcx<'a> {
         // a `borrowing` operand: the body function takes `&V`; the trait method owns its operand
         // (or, for `==`/`<`, already holds a `&V`), so it lends it (#211)
         let borrowed = |i: usize| f.params.get(i).is_some_and(|p| p.mode == ParamMode::Borrowing);
-        // `==` on two values of a class: `PartialEq` on the class's storage (and on its dispatch
-        // trait object), emitted with the whole crate known (`class_eq_impls`)
-        if kind == OpKind::Eq {
+        // `==` (`<`) on two values of a class: `PartialEq` (`PartialOrd`) on the class's storage
+        // (and on its dispatch trait object), emitted with the whole crate known (`class_eq_impls`)
+        if matches!(kind, OpKind::Eq | OpKind::Lt) {
             let class_of = |t: &Type| type_head_name(t).filter(|n| self.is_class(n));
             let (lc, rc) = (class_of(&lhs), class_of(&fix(&f.params[1].ty)));
             if let Some(c) = lc.as_ref().or(rc.as_ref()) {
+                let known = if kind == OpKind::Eq { self.class_eqs.contains_key(c) } else { self.class_lts.contains_key(c) };
                 if lc != rc || owner.is_some_and(|(o, _, _)| o != c) {
-                    self.err(f.name.span, format!("an `==` on class '{c}' must compare two values of '{c}' in tswift, declared in '{c}' or at the top level"));
+                    self.err(f.name.span, format!("an `{op}` on class '{c}' must compare two values of '{c}' in tswift, declared in '{c}' or at the top level"));
                 } else if owner.is_none() && !f.generics.params.is_empty() {
-                    self.err(f.name.span, format!("a generic `==` on class '{c}' is not supported in tswift; declare `static func ==` in the class"));
-                } else if self.class_eqs.contains_key(c) {
-                    self.err(f.name.span, format!("invalid redeclaration of `==` for class '{c}'"));
+                    self.err(f.name.span, format!("a generic `{op}` on class '{c}' is not supported in tswift; declare `static func {op}` in the class"));
+                } else if known {
+                    self.err(f.name.span, format!("invalid redeclaration of `{op}` for class '{c}'"));
                 } else {
                     let call = match owner {
                         Some((o, _, _)) => format!("{o}::{fname}"),
                         None => fname.clone(),
                     };
-                    self.class_eqs.insert(c.clone(), crate::lower::ClassEq { call, borrowed: [borrowed(0), borrowed(1)] });
+                    let e = crate::lower::ClassEq { call, borrowed: [borrowed(0), borrowed(1)] };
+                    if kind == OpKind::Eq {
+                        self.class_eqs.insert(c.clone(), e);
+                    } else {
+                        self.class_lts.insert(c.clone(), e);
+                    }
                 }
                 return;
             }
