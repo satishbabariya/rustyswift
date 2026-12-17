@@ -332,6 +332,35 @@ not a number: x
 
 An error that no clause matches goes on to the enclosing `do` or out of the throwing function.
 
+Inside a catch-all, `error as? T`, `error is T` and `error as! T` test the error's type, for an
+error type of the program or a Rust one such as `std.io.Error`:
+
+```swift
+enum ParseError: Error { case empty }
+
+func readConfig() throws -> String {
+    try std.fs.read_to_string("/no/such/file")
+}
+
+do {
+    _ = try readConfig()
+} catch {
+    if let e = error as? std.io.Error {
+        print("io:", e.kind())
+    } else if error is ParseError {
+        print("parse error")
+    }
+}
+```
+
+```output
+io: entity not found
+```
+
+A cast to a type that can be copied gives a copy of the error. Many Rust errors, `std.io.Error`
+among them, cannot be copied: the cast then gives the error to read (call its methods, print it),
+not to keep after the `catch`.
+
 When every `try` in a `do` body calls a function declared `throws(E)` with the same `E`, and the
 body has no `throw` statement, the `do` throws `E`, as in Swift. A catch-all then binds `error` as
 an `E`, so it can be switched over exhaustively:

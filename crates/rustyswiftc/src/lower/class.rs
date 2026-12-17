@@ -946,6 +946,9 @@ impl<'a> Lcx<'a> {
     /// `….is_some()`, `x as! C` → `….expect(…)`, for a class `C` and a class existential or
     /// class reference `x`. `None` for any other cast.
     pub fn class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if kind != CastKind::As && self.class_of_type(ty).is_none() {
+            return self.error_value_cast(inner, kind, ty, sp);
+        }
         let target = self.class_of_type(ty)?;
         let it = self.type_of(inner).map(|t| self.norm_ty(&t));
         if let Some(TypeKind::Optional(wrapped)) = it.as_ref().map(|t| &t.kind) {
@@ -1011,6 +1014,43 @@ impl<'a> Lcx<'a> {
                 self.rb.method(d, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
             }
             CastKind::As => return None,
+        })
+    }
+
+    /// `error as? T`, `error is T`, `error as! T` for an `any Error` and a concrete type `T` that
+    /// is not a class (an enum or struct of the program, or a Rust error such as `std.io.Error`,
+    /// #427): `(&::rustyswift_rt::ts_error_cast::<T>(&*error)).ts_get()`, a copy of the error
+    /// when `T` can be copied and a borrow of it otherwise. `None` for any other cast.
+    fn error_value_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let it = self.type_of(inner).map(|t| self.norm_ty(&t))?;
+        if !self.is_error_existential(&it) {
+            return None;
+        }
+        // a concrete type: a path that is not a protocol (`any P`, `P`) or a generic parameter
+        let TypeKind::Path(segs) = &ty.kind else { return None };
+        let head = &segs[0].name.name;
+        if segs.len() == 1 && (self.ix.protocols.contains_key(head) || super::ty::builtin_protocol(head).is_some() || self.is_generic_name(head) || head == "Error") {
+            return None;
+        }
+        let target = self.ty(ty, TyPos::Other);
+        let v = self.place(inner, false);
+        let r_ = self.rb.addr_of(false, self.rb.deref(v, sp), sp);
+        let mut path = self.rb.global_path(&["rustyswift_rt", "errors", "ts_error_cast"], sp);
+        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+            span: sp,
+            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(target))],
+        })));
+        let c = self.rb.call(self.rb.expr_path(path), thin_vec![r_], sp);
+        let c = self.rb.addr_of(false, c, sp);
+        let d = self.rb.method(self.rb.paren(c, sp), "ts_get", sp, ThinVec::new(), sp);
+        Some(match kind {
+            CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
+            CastKind::AsForce => {
+                let name: Vec<&str> = segs.iter().map(|s| s.name.name.as_str()).collect();
+                let msg = format!("Could not cast value of type 'any Error' to '{}'", name.join("."));
+                self.rb.method(d, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+            }
+            _ => d,
         })
     }
 
