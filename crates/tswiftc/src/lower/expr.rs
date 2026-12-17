@@ -3240,6 +3240,9 @@ impl<'a> Lcx<'a> {
         let mut cands: Vec<FuncInfo> = match &callee {
             Callee::Free => self.ix.candidates(base, false).into_iter().cloned().collect(),
             Callee::Static(owner) if owner == "Self" => all(self),
+            // a class's own initializers (an inherited one is a forwarder with the superclass's
+            // type arguments substituted: `init(value: Double)` in `class Num: Holder<Double>`)
+            Callee::Static(owner) if base == "init" && self.ix.inits.get(owner).is_some_and(|v| !v.is_empty()) => self.ix.inits[owner].clone(),
             Callee::Static(owner) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
             Callee::Method(Recv::Crate(owner), _) => {
                 let own: Vec<FuncInfo> = self.ix.methods_on(owner, base).into_iter().cloned().collect();
@@ -3257,7 +3260,7 @@ impl<'a> Lcx<'a> {
         };
         // the receiver's type arguments, for parameters typed by its type parameters (#391):
         // `bx.put(4)` on a `Box<Double>` passes `4.0`
-        let owner_map = self.receiver_type_args(&callee);
+        let owner_map = self.receiver_type_args(base, &callee);
         // the initializer overload resolution chose (#326)
         if base == "init"
             && let Some(p) = self.init_pick.take()
@@ -3402,24 +3405,36 @@ impl<'a> Lcx<'a> {
     /// The type arguments of a call's receiver type, by the type's parameter names: a value of
     /// `Box<Double>` (`bx.put(4)`), or the type written at a static call or construction
     /// (`static_owner_args`). Empty when unknown or not fully known.
-    fn receiver_type_args(&mut self, callee: &Callee) -> std::collections::HashMap<String, Type> {
+    fn receiver_type_args(&mut self, base: &str, callee: &Callee) -> std::collections::HashMap<String, Type> {
         let written = self.static_owner_args.take();
-        let (owner, targs) = match callee {
+        let owner = match callee {
             Callee::Method(Recv::Crate(o), Some(t)) => match &self.norm_ty(t).kind {
-                TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == *o => (o.clone(), segs[0].generic_args.clone()),
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == *o => self.norm_ty(t),
                 _ => return Default::default(),
             },
-            Callee::Static(o) => match written {
-                Some(a) => (o.clone(), a),
-                None => return Default::default(),
-            },
+            Callee::Static(o) => {
+                let args = written.unwrap_or_default().iter().map(|t| self.norm_ty(t)).collect();
+                let mut t = crate::index::named_type(o);
+                if let TypeKind::Path(segs) = &mut t.kind {
+                    segs[0].generic_args = args;
+                }
+                t
+            }
             _ => return Default::default(),
         };
-        let Some(info) = self.ix.structs.get(&owner) else { return Default::default() };
-        if targs.len() != info.generic_params.len() || targs.iter().any(|t| matches!(t.kind, TypeKind::Infer)) {
+        let TypeKind::Path(segs) = &owner.kind else { return Default::default() };
+        let o = segs[0].name.name.clone();
+        let own = self.ix.structs.get(&o).map_or(0, |i| i.generic_params.len());
+        if !segs[0].generic_args.is_empty() && segs[0].generic_args.len() != own {
             return Default::default();
         }
-        info.generic_params.iter().cloned().zip(targs.into_iter().map(|t| self.norm_ty(&t))).collect()
+        // a member a superclass declares takes the superclass's arguments: `n.put(3)` on a
+        // `class Num: Holder<Double>`
+        let map = self.owner_subst(&owner, |c| self.declares_method(c, base));
+        if map.values().any(|t| matches!(t.kind, TypeKind::Infer)) {
+            return Default::default();
+        }
+        map
     }
 
     /// Arguments of a call that is not a crate function (runtime, std or foreign crate).
