@@ -445,7 +445,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
-| `String(format:)` | deprecated; widths and precision wait for Rust's `format!` | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
+| `String(format:)` | deprecated; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |
 | a protocol requirement that is a generic subscript; two subscripts with the same index types that differ only in labels | not decided | |
 | printing a value of a generic type's parameter in a protocol requirement's implementation or in `description` (other methods and generic functions can) | needs `T: CustomStringConvertible` for now | [#233](https://github.com/satishbabariya/rustyswift/issues/233) |

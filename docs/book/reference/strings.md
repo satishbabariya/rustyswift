@@ -56,6 +56,41 @@ a+b+c
 422.5
 ```
 
+## Formatting with a width or precision
+
+An interpolation can take a format: `"\(x, format: ".2")"`. `String(x, format: ".2")` is the same
+as a function call. The format is Rust's format spec, the part after the colon in
+`format!("{:>8.2}", x)`: a fill and alignment (`<`, `>`, `^`), a sign (`+`), `#`, `0`, a width, a
+precision, and a kind (`x`, `X`, `o`, `b`, `e`, `E`).
+
+```swift
+let price = 9.5
+let name = "Ada"
+print("Total: \(price, format: ".2")")
+print("[\(name, format: "<6")][\(name, format: ">6")][\(name, format: "*^7")]")
+print("\(42, format: "05") \(255, format: "x") \(255, format: "#X") \(5, format: "b")")
+print("\(1234.5, format: ".2e") \(7, format: "+")")
+for (item, qty, unit) in [("apples", 3, 1.25), ("kiwis", 12, 0.5)] {
+    print("\(item, format: "<8")\(qty, format: ">4") x \(unit, format: ">6.2")")
+}
+print(String(3.14159, format: ".3"))
+```
+
+```output
+Total: 9.50
+[Ada   ][   Ada][**Ada**]
+00042 ff 0xFF 101
+1.23e3 +7
+apples     3 x   1.25
+kiwis     12 x   0.50
+3.142
+```
+
+The value is printed with Rust's formatting (`Display`), which differs from `print` in one way: a
+`Double` with no fractional part and no precision prints without `.0` (`"\(1.0, format: ">4")"` is
+`"   1"`). A value must conform to `CustomStringConvertible` (`Display`): an optional cannot be
+formatted. The format must be a string literal.
+
 ## Counting and Unicode
 
 `count` is the number of grapheme clusters. A flag, a family emoji, or an `e` followed by a

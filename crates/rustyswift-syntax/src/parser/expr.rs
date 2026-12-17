@@ -899,7 +899,18 @@ impl<'a> Parser<'a> {
             self.error(span, "empty string interpolation");
             return mk(ExprKind::Error, span);
         }
-        let e = sub.parse_expr();
+        let mut e = sub.parse_expr();
+        // `\(x, format: ".2")`: `String(x, format: ".2")`, Rust's format spec (#427)
+        if sub.at(&TokenKind::Comma) && matches!(&sub.nth(1).kind, TokenKind::Ident { name, .. } if name == "format") && sub.nth(2).kind == TokenKind::Colon {
+            sub.bump();
+            let label = sub.parse_ident();
+            sub.bump();
+            let spec = sub.parse_expr();
+            let sp = e.span.to(spec.span);
+            let callee = mk(ExprKind::Ident(Ident { name: "String".into(), span: e.span.shrink_to_lo() }, vec![]), e.span.shrink_to_lo());
+            let args = vec![Arg { label: None, span: e.span, value: e }, Arg { label, span: spec.span, value: spec }];
+            e = mk(ExprKind::Call(Box::new(callee), args), sp);
+        }
         if !sub.at_eof() {
             if sub.at(&TokenKind::Comma) {
                 let sp = sub.span();
