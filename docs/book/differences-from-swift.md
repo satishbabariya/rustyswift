@@ -218,8 +218,9 @@ and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer 
 (`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints, `deinit` chains and
 subclasses of a library's `open` classes.
 These are errors until the remaining steps land: generic hierarchies, and a hierarchy's
-conformances to `Equatable`, `Hashable` and the other standard library protocols, or to protocols
-with associated types or static requirements. Two more are errors, each message saying what to
+conformances to `Comparable` and the other standard library protocols (`Equatable`, `Hashable`
+and the description protocols work), or to protocols with associated types or static
+requirements. Two more are errors, each message saying what to
 write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only
 `Puppy`: write `Puppy`), and a subclass adopting a protocol through a method that a superclass
 declared before (declare the conformance on the superclass). The second is because the class's
@@ -229,6 +230,16 @@ dispatch trait and the protocol would both have the method, which Rust calls amb
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the
 remaining parts of inheritance are being built on it. See [Classes](reference/classes.md) and
 [the proposal](../design/proposals/class-inheritance.md).
+
+### A class's `==` compares two values of the class
+
+A class is `Equatable` and `Hashable` as in Swift: through a `static func ==` in the class or a
+global `func ==`, and `hash(into:)`. That `==` must take two values of the class: a `==` between
+a class and another type, or a generic global `==` on a class, is an error.
+
+**Why:** a class's `==` becomes Rust's `PartialEq` on the class's storage, which compares two
+values of one type. `Rc<C>`, an `Rc` of any class of its hierarchy, `Set` and `Dictionary` all
+use that one impl.
 
 ### An `ArraySlice` is a copy
 
@@ -388,7 +399,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| `Sendable` classes; operators and observers declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| `Sendable` classes; operators other than `==`, and observers, declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | `lazy` properties | not decided | |
 | a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |

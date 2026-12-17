@@ -172,6 +172,44 @@ print(a.value, k === a)
 2 true
 ```
 
+## Equality and hashing
+
+As in Swift, a class gets no synthesized `==` or `hash(into:)`: an `Equatable` class declares
+`static func ==` (or a global `func ==` on two of its values), and a `Hashable` class also
+declares `hash(into:)`. Then `==`, `!=`, `contains`, `Set` and `Dictionary` keys work on its
+references. In a hierarchy, a base's `==` and `hash(into:)` serve its subclasses, and an
+overriding `hash(into:)` is dispatched.
+
+```swift
+final class Point: Hashable {
+    let x: Int
+    let y: Int
+    init(x: Int, y: Int) {
+        self.x = x
+        self.y = y
+    }
+    static func == (lhs: Point, rhs: Point) -> Bool { lhs.x == rhs.x && lhs.y == rhs.y }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(x)
+        hasher.combine(y)
+    }
+}
+
+let a = Point(x: 1, y: 2)
+let b = Point(x: 1, y: 2)
+print(a == b, a === b)
+let seen: Set<Point> = [copy a, copy b, Point(x: 0, y: 0)]
+print(seen.count, seen.contains(Point(x: 0, y: 0)))
+```
+
+```output
+true false
+2 true
+```
+
+Other operators on a class (`<`, `+`, …) and a `==` between a class and another type are errors
+for now.
+
 ## Printing
 
 A class prints as `module.Name`, as in Swift: in `shapes.tswift`, `print(Circle())` prints
@@ -584,8 +622,8 @@ overridable storage, so that a client can override it with observers or accessor
 Class inheritance is being completed in steps
 ([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one
 saying so:
-- conformances of a class in a hierarchy to `Equatable`, `Hashable`, `Comparable` and the other
-  standard library protocols except `CustomStringConvertible` and
+- conformances of a class in a hierarchy to `Comparable` and the other standard library
+  protocols except `Equatable`, `Hashable`, `CustomStringConvertible` and
   `CustomDebugStringConvertible`; protocols with associated types or static requirements;
 - a subclass adopting a protocol whose requirement is met by a member a superclass declared
   before (declare the conformance on that superclass);
@@ -630,6 +668,6 @@ body, so a method can call other methods on the same object.
 - Inheritance is partly supported; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- A class cannot declare `mutating` methods, operators, or property observers yet. It can declare
-  subscripts.
+- A class cannot declare `mutating` methods, operators other than `==`, or property observers
+  yet. It can declare subscripts.
 - `is`, `as?` and `as!` work only between class references.

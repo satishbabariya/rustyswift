@@ -161,6 +161,14 @@ pub enum ClassSelf {
     Unowned(String),
 }
 
+/// The `==` of a class: the Rust path of its body function (`Point::ts_op_eq`, or `ts_op_eq`
+/// for a global `func ==`) and whether each operand is `borrowing` (taken by reference).
+#[derive(Clone, Debug)]
+pub struct ClassEq {
+    pub call: String,
+    pub borrowed: [bool; 2],
+}
+
 /// A statement list (`{ … }`) being lowered: its `defer` blocks, and how many breakables and
 /// `do` blocks enclosed it (so an exit knows which scopes it leaves).
 #[derive(Clone, Default)]
@@ -287,6 +295,14 @@ pub struct Lcx<'a> {
     /// operator body functions emitted so far, per owner (`V::ts_op_mul`): an overload of the
     /// same operator with other operand types gets a numbered name (#144)
     pub op_fn_names: HashMap<String, usize>,
+    /// classes with a `==` (`static func ==` in the class, or a global `func ==` on two of its
+    /// values): the body function, called by the class's `PartialEq` impls (`class_eq_impls`)
+    pub class_eqs: HashMap<String, ClassEq>,
+    /// every class lowered in this crate, in order: its name, the span of the name, and for a
+    /// plain class its generics and storage type (a hierarchy class has neither)
+    pub lowered_classes: Vec<(String, tswift_syntax::Span, Option<(r::Generics, Box<r::Ty>)>)>,
+    /// classes declaring `func hash(into:)`
+    pub class_hashers: HashSet<String>,
     /// labels of the optional chains being lowered (innermost last): `a?` breaks out of it
     /// (with whether the chain mutates: `a?.b = v`, `xs?.append(1)`)
     pub chain_labels: Vec<(String, bool)>,
@@ -401,6 +417,9 @@ impl<'a> Lcx<'a> {
             closure_ref_param: None,
             ref_closure_call: false,
             op_fn_names: HashMap::new(),
+            class_eqs: HashMap::new(),
+            lowered_classes: vec![],
+            class_hashers: HashSet::new(),
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),
@@ -552,6 +571,7 @@ impl<'a> Lcx<'a> {
         if !self.hier.is_empty() {
             items.extend(self.hier_impls(sp));
         }
+        items.extend(self.class_eq_impls());
         if self.async_sequence_bound {
             // a method of a bound on an associated type (`S.AsyncIterator`) needs its trait in
             // scope. Only this trait: `AsyncSequence.makeAsyncIterator(self)` in scope would be

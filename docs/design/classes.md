@@ -23,7 +23,7 @@ tswift compiles them. Section 23 lists where the implementation differs from thi
 | Inheritance | **Not in v1.** Every class is `final`. Use protocols (with extensions) and composition. Section 14 gives the reasons and a v2 sketch. |
 | Protocols | Conformance forwarders on `Rc<C>`. A class-constrained protocol (`: AnyObject`) is also implemented on the storage, so `any P` is `Rc<dyn P>`, which can be weak and downcast. |
 | Printing | `module.Class` by default (`main.Counter`), or the class's `description`. |
-| Equality | Only a user-written `==` (no synthesis, as in Swift). `===` is identity. |
+| Equality | Only a user-written `==` and `hash(into:)` (no synthesis, as in Swift), in the class or global; `PartialEq`/`Hash` on the storage (section 16). `===` is identity. |
 | Threads | `Rc` is `!Send`: a class object cannot cross threads, and rustc enforces it. A `Sendable` final class with only `let` properties lowers to `Arc`. |
 | Moves | **Rust core:** a reference held in a local or a parameter *moves*. `copy x` is an O(1) second reference to the same object. Reading a stored property copies. |
 
@@ -168,7 +168,8 @@ Inside an instance method, `self` is `&C` (the storage).
 `SelfRef::get` traps inside `deinit`, because the object has no strong references left and
 `self` must not escape. Swift crashes there too.
 
-The same holds for the parameters of a lowered `==` (section 16), which are storage references (`&C`).
+The `PartialEq` impl of a class (section 16) turns its storage references (`&C`) back into `Rc<C>`
+the same way, to call the `==` body.
 
 ## 4. Property access
 
@@ -572,17 +573,34 @@ The open problem is the one in (1): knowing, at each use, which static class typ
 
 ## 16. Equality and hashing
 
-- Swift synthesizes no `Equatable`/`Hashable` for classes, and neither does tswift.
-  `class C: Equatable` needs a user-written `static func ==`:
+Swift synthesizes no `Equatable`/`Hashable` for classes, and neither does tswift. A class
+conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`, gets Swift's
+"type 'C' does not conform to protocol 'Equatable'" with a note saying what to declare.
+
+- **`==`** is `static func == (lhs: C, rhs: C) -> Bool` in the class or an extension, or a
+  global `func == (lhs: C, rhs: C) -> Bool`. Either way the body becomes a function taking the
+  two references (`C::ts_op_eq(lhs: Rc<C>, rhs: Rc<C>)`, or a free `ts_op_eq`; a `borrowing`
+  operand is `&Rc<C>`). `PartialEq` goes on the storage, which `Rc<C>: PartialEq` delegates to:
   ```rust
   impl ::std::cmp::PartialEq for C {
-      fn eq(&self, other: &Self) -> bool { let lhs = self; let rhs = other; /* body */ }
+      fn eq(&self, __rhs: &Self) -> bool { C::ts_op_eq(self.__tswift_self.get(), __rhs.__tswift_self.get()) }
   }
   ```
-  `lhs` and `rhs` are storage references, like `self` (section 3.3). `Rc<C>: PartialEq`
-  delegates to it, so `a == b` (via `Cmp(&a, &b).ts_eq()`) works on references.
-- `Hashable`: `func hash(into hasher: inout Hasher)` → `impl Hash for C` plus `impl Eq for C`.
-  The usual body is `hasher.combine(ObjectIdentifier(self))` → `::std::hash::Hash::hash(&self.__tswift_self.id(), state)`.
+  So `a == b` (`Cmp(&a, &b).ts_eq()`), `contains`, `firstIndex(of:)` and `T: Equatable` work on
+  references. The impls are emitted after the whole crate is lowered (`class_eq_impls`), because
+  a global `==` can come after the class.
+- **`Hashable`**: `func hash(into hasher: inout Hasher)` gives `impl Hash for C` (calling it
+  through `ts_hash_with`) plus `impl Eq for C`, so a class is a `Set` element and a `Dictionary`
+  key. The usual identity form, `hasher.combine(ObjectIdentifier(self))`, works too.
+- **In a hierarchy** (proposal section 5), each class gets the `==` of the nearest class of its
+  chain that has one. The impls go on each concrete storage and on `dyn C__Class`, and the
+  operands are upcast references of the declaring class (`Animal__Class::__self_Animal(self)`).
+  So a base's `==` compares subclass values, and `Rc<dyn Dog__Class>` and `Rc<Puppy>` compare and
+  hash like `Animal`s. `hash(into:)` is an ordinary method, so an override is dispatched. With
+  operands of two different classes (`dog == animal`), both are lent as references of the
+  nearest common superclass, as Swift's overload resolution does.
+- **Not supported:** other operator functions on classes (`<`, `+`, …), a `==` between a class
+  and another type, and a generic global `==` on a class. Each is an error saying so.
 - `@derive(PartialEq, Hash)` on a class is allowed and gives **structural** equality over the
   properties (`SelfRef` compares equal and hashes to nothing). That is not Swift.
 - `===` is always available and never conflicts with `==`.
@@ -760,7 +778,8 @@ found while implementing:
 Not implemented yet:
 
 - `Sendable` classes as `Arc` (section 17);
-- operators (`==`) and property observers declared in a class (subscripts: #235);
+- operators other than `==` (section 16), and property observers declared in a class
+  (subscripts: #235);
 - `@derive` on a class;
 - `weak`/`unowned` locals;
 - capture initializers (`[x = expr]`);
