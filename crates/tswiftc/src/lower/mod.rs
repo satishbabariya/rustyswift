@@ -243,6 +243,8 @@ pub struct Lcx<'a> {
     pub async_sequence_bound: bool,
     /// Inside an `extension Collection` (#330): `self` is a generic `C: ::tswift_rt::Collection`.
     pub collection_self: bool,
+    /// lowering the members of an `extension Sequence`: `self` is a `__S: ::tswift_rt::SequenceView` (#372)
+    pub sequence_self: bool,
     /// `self_types.len()` while the members of an extension of a type or protocol declared
     /// outside the program (`extension Array`, `extension Sequence`) are lowered (#347)
     pub foreign_ext_depth: Option<usize>,
@@ -382,6 +384,7 @@ impl<'a> Lcx<'a> {
             generic_protocols: HashMap::new(),
             async_sequence_bound: false,
             collection_self: false,
+            sequence_self: false,
             foreign_ext_depth: None,
             foreign_ext_head: String::new(),
             closure_annotate: false,
@@ -770,6 +773,19 @@ pub const STD_METHOD_NAMES: &[&str] = &[
 pub fn std_collision_name(ix: &crate::index::Index, owner: &str, mangled: &str) -> Option<String> {
     let foreign = !owner.is_empty() && !ix.types.contains(owner) && !ix.external.contains(owner);
     (foreign && STD_METHOD_NAMES.contains(&mangled)).then(|| format!("ts_{mangled}"))
+}
+
+/// Does the program's `extension Sequence` declare a member `mangled` (base name `base`) that one of
+/// its collection-protocol extensions declares too? Both extension traits apply to a collection,
+/// and Rust would call the pair ambiguous, so the Sequence one is lowered as `ts_seq_<name>` and a
+/// call picks by the receiver's static type: a collection's is the Collection one, as in Swift (#372).
+pub fn sequence_twin(ix: &crate::index::Index, base: &str, mangled: &str) -> bool {
+    if ix.protocols.contains_key("Sequence") {
+        return false;
+    }
+    let Some(v) = ix.methods_by_base.get(base) else { return false };
+    v.iter().any(|(o, f)| o == "Sequence" && f.mangled == mangled)
+        && v.iter().any(|(o, f)| is_collection_protocol(o) && !ix.protocols.contains_key(o) && f.mangled == mangled)
 }
 
 /// The lowered name of a method `mangled` (base name `base`) that the program declares in an

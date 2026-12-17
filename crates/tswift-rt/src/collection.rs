@@ -737,7 +737,7 @@ impl RangeReplaceableCollection for String {
 
 /// A position in a hashed collection's iteration order (stable while it is not mutated).
 macro_rules! hashed_collection {
-    ($ty:ty, [$($g:tt)*], $elem:ty, $nth:expr) => {
+    ($ty:ty, [$($g:tt)*], $elem:ty, $nth:expr, $elems:expr) => {
         impl<$($g)*> Collection for $ty {
             type Element = $elem;
             type Index = i64;
@@ -758,7 +758,8 @@ macro_rules! hashed_collection {
                 $nth(self, i as usize).unwrap_or_else(|| panic!("Fatal error: Index out of range"))
             }
             fn ts_elems(&self) -> impl Iterator<Item = $elem> + '_ {
-                (0..self.len()).map(move |i| $nth(self, i).expect("index"))
+                // in iteration order, which is the order of the indices (`$nth`), in one pass
+                $elems(self)
             }
             fn ts_count(&self) -> i64 {
                 self.len() as i64
@@ -781,8 +782,14 @@ fn map_nth<K: Clone, V: Clone>(m: &HashMap<K, V>, i: usize) -> Option<(K, V)> {
 fn set_nth<T: Clone>(s: &HashSet<T>, i: usize) -> Option<T> {
     s.iter().nth(i).cloned()
 }
-hashed_collection!(HashMap<K, V>, [K: Clone + Eq + Hash + 'static, V: Clone + 'static], (K, V), map_nth);
-hashed_collection!(HashSet<T>, [T: Clone + Eq + Hash + 'static], T, set_nth);
+fn map_elems<K: Clone, V: Clone>(m: &HashMap<K, V>) -> impl Iterator<Item = (K, V)> + '_ {
+    m.iter().map(|(k, v)| (k.clone(), v.clone()))
+}
+fn set_elems<T: Clone>(s: &HashSet<T>) -> impl Iterator<Item = T> + '_ {
+    s.iter().cloned()
+}
+hashed_collection!(HashMap<K, V>, [K: Clone + Eq + Hash + 'static, V: Clone + 'static], (K, V), map_nth, map_elems);
+hashed_collection!(HashSet<T>, [T: Clone + Eq + Hash + 'static], T, set_nth, set_elems);
 
 /// A range's index is its element: `startIndex` is the lower bound.
 macro_rules! range_collection {

@@ -1186,12 +1186,37 @@ type's member of the same name. A primary associated type (`protocol P<Element>`
 
 **`Sequence`.** `S: Sequence` lowers to the runtime trait `::tswift_rt::Sequence`
 (`trait Sequence: IntoIterator<Item = <Self as Sequence>::Element>`, with a blanket impl for every
-`IntoIterator`), so `S.Element` is `S::Element` and `for x in s` works. `extension Sequence { … }`
-is lowered as an `extension Array { … }` (an extension trait generic over `Element`, implemented
-for `Vec<Element>`), plus impls for `String`, `Range`, `RangeInclusive`, `HashSet` and `HashMap`
-whose methods delegate to the Array impl on `ts_array(self)` (`seq_ext_delegate`, #359), where the
-elements satisfy the extension's constraints. `for x in self` in a method that borrows `self`
-iterates a copy.
+`IntoIterator`), so `S.Element` is `S::Element` and `for x in s` works.
+
+`extension Sequence { … }` (#372) is lowered like `extension Collection`: an extension trait
+`Ext<Element>` with one blanket impl,
+`impl<Element, __S: ::tswift_rt::SequenceView<Element = Element>> Ext<Element> for __S`
+(`where Element == Int` is `SequenceView<Element = i64>`). `SequenceView` is the runtime's
+by-reference view of a sequence: `ts_elems(&self)` yields the elements by value, and the
+algorithms (`seq_core!`, `seq_search!`, `seq_array_like!`, plus `lazy`, `joined`,
+`underestimatedCount`) are provided methods. It is not in the prelude, so concrete receivers keep
+the prelude traits; inside the bodies, calls on `self` resolve through the `__S` bound.
+
+- Implementations: every `Collection` (Arrays, `ArraySlice`, Strings, integer ranges, Sets,
+  Dictionaries, the program's own collections, `&C`, `Rc<C>`), `AnySequence`, `AnyIterator`,
+  `RangeFrom`, `Lazy` (reading it consumes it, as `for … in` does), `ClassSeq`, and each of the
+  program's own sequences (a glue impl in `sequence_conformance_impls`). A member reads the
+  receiver in place: nothing is copied into an Array.
+- In a body (`Lcx.sequence_self`): `for x in self` is `SequenceView::ts_elems(self)`; `Array(self)`
+  and `Set(self)` are `SequenceView::ts_to_array(self)`; `self` as a value (`zip(self, xs)`,
+  `f(self)`, `Dictionary(grouping: self, …)`) is a copy of its elements, `ts_to_array(self)`; a
+  member that returns (or takes) `Self` gets `where Self: Clone` and returns `self.clone()`.
+  `self.count` and other collection members are Swift's "value of type 'Self' has no member"
+  (`diagnostics`), `self[i]` is "has no subscripts".
+- A call on a value of a generic `S: Sequence` (any cloneable `IntoIterator`) wraps the receiver:
+  `::tswift_rt::SeqRef(&s).total()`. `C: Collection` reaches the blanket impl directly.
+- A member that both an `extension Sequence` and an `extension Collection` declare (same name and
+  labels, `sequence_twin`): both traits apply to a collection, so the Sequence one is lowered as
+  `ts_seq_<name>`. A call uses it when the receiver is known not to be a collection
+  (`known_collection`: `AnySequence`, a lazy sequence, the program's own sequence, a generic
+  `S: Sequence`, `self` in an `extension Sequence`), and the Collection one otherwise, as Swift's
+  static dispatch picks the more specific extension. A call on `self` in an `extension Sequence`
+  names the Sequence member even when an `extension Array` declares one of the same name.
 
 A member of an extension of a standard type (`extension String { func describe() }`) whose name
 an `extension Collection`/`Sequence` member also has is declared and called as
@@ -1266,7 +1291,7 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
   for `&Self` (`for x in borrow s`, and what the algorithms read). A `consuming` or `mutating`
   `makeIterator()` is called on a copy for `&Self`. A type that declares both protocols is its own
   iterator; it is an `IntoIterator` already, and `&Self` iterates a copy.
-- `ToSwiftArray` (`Array(s)`, `Set(s)`, and `extension Sequence` members); `SwiftSequence`, the
+- `ToSwiftArray` (`Array(s)`, `Set(s)`) and `SequenceView` (`extension Sequence` members); `SwiftSequence`, the
   array algorithms on `ts_elems()` (`map`, `filter`, `reduce`, `contains`, `first(where:)`,
   `sorted()`, `min()`, `enumerated()`, `prefix`, …), plus the marker `UserSequence`, which adds
   `joined(separator:)` without overlapping the arrays' impl. A type that is its own iterator gets
@@ -1304,12 +1329,6 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
 - In the type's own body and extensions, an unresolved bare name is an implicit-`self` member
   (`map { … }` is `self.map { … }`), as in an extension of a standard type; a member
   `typealias` (`typealias Element = Int`) is its target in member signatures.
-- `extension Sequence` gets a delegating impl for each such type (as for ranges, below),
-  `impl<Element, __T0: Clone + 'static> Ext<Element> for Repeat<__T0> where Repeat<__T0>:
-  ToSwiftArray<Element = Element>, …`. For an extension for one element type
-  (`where Element == Int`), a non-generic sequence gets the impl only when its element type,
-  read from its iterator's `next()` (or `IndexingIterator<[E]>`, `AnyIterator<E>`), is that type:
-  Rust rejects an impl whose parameter-free bound does not hold.
 - `IndexingIterator<C>` is the runtime alias `IndexingIter<C>`, `std::vec::IntoIter<C::Element>`,
   which is what `makeIterator()` returns for an Array, a String or a collection of the program.
 - `AnyIterator<T>` is the runtime's `Rc<RefCell<Box<dyn Iterator<Item = T>>>>`: copies share the
@@ -1317,10 +1336,7 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
   `AnyIterator::from_fn(move || …)`, its closure typed `() -> T?`; `AnyIterator(base)` is
   `AnyIterator::new(base)`. `AnySequence<T>` holds `Rc<dyn Fn() -> AnyIterator<T>>`: built from a
   sequence (iterating a copy each time) or an iterator factory closure. Both get the algorithms,
-  `ToSwiftArray` and `extension Sequence` delegates.
-- Ranges, Sets and Dictionaries still reach `extension Sequence` members through a copy into an
-  Array: the members are lowered once, against `Vec<Element>`, and a generic lowering over
-  `S: Sequence` would need every call in their bodies to go through a trait bound.
+  `ToSwiftArray` and `SequenceView`.
 
 **Existentials (`any P`).** `any P` is `Box<dyn P>`; a class-constrained protocol's existential is
 `Rc<dyn P>` (see `docs/design/classes.md`). Wherever the expected type is `any P` (an annotated
@@ -1394,16 +1410,17 @@ condition.
       `impl Box<String>`, or the extension trait for `Vec<i64>`.
     - Overload sets are per constraint, so `[Int]` and `[String]` extensions may both declare
       `describe()`.
-    - `extension Sequence where Element == Int` gets no String impl.
+    - `extension Sequence where Element == Int` is the bound `SequenceView<Element = i64>`, so
+      it reaches every sequence of `Int`s, and `where Element == Character` reaches Strings.
   - In a protocol extension, `where Item == Int` is `Self: P<Item = i64>` on each default method.
   - Not supported: a member's own `where` on its type's parameters
     (`func both() where First == Second`).
-- `Sequence` extension members reach Arrays, Strings, ranges, Sets, Dictionaries,
-  `AnySequence`/`AnyIterator` and the program's own sequences (#359; `extension Collection`
-  reaches its own collections, #330). The
-  delegating impls are omitted when a member is `mutating`, returns `Self`, or has a
-  non-identifier parameter pattern, and a String gets none for one element type
-  (`where Element == Int`).
+- `Sequence` extension members reach every sequence through `SequenceView` (#372). A member
+  that returns `Self` is there only for sequences that are `Clone` (not a lazy sequence). A call
+  on a generic `S: Sequence` reads a copy of `s`; a String is not an `S: Sequence` argument.
+- A member that both an `extension Sequence` and an `extension Collection` declare is called as
+  the Collection one on a receiver whose type tswift does not know; on a sequence that is not a
+  collection, that is a rustc error where Swift compiles.
 - Every conformer of a protocol used as `any P` must be `Clone`; one holding an `any Error` or
   a composition `any P & Q` cannot conform (#201). Swift accepts it, since those are copyable there.
 - A shadowing extension member called on a receiver that tswift's type environment does not type

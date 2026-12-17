@@ -177,3 +177,14 @@ pub fn repeatElement___count<T: Clone>(element: T, count: i64) -> Vec<T> {
 pub fn swap<T>(a: &mut T, b: &mut T) {
     std::mem::swap(a, b)
 }
+
+/// Reading a lazy sequence through an `extension Sequence` member consumes it, as `for … in` does.
+impl<I: Iterator> crate::sequence::SequenceView for Lazy<I>
+where
+    I::Item: Clone + 'static,
+{
+    type Element = I::Item;
+    fn ts_elems(&self) -> impl Iterator<Item = I::Item> + '_ {
+        self.take_ref()
+    }
+}

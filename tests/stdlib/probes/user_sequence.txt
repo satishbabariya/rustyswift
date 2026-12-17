@@ -426,3 +426,89 @@ print(q.nextPair()!, q.nextPair()!)
 ---
 (1, 2) (3, 4) true
 (1, 2) (3, 4)
+
+=== Sequence | extension Sequence where Element == Character reaches a String
+extension Sequence where Element == Character {
+    func vowelCount() -> Int {
+        var n = 0
+        for c in self where "aeiou".contains(c) {
+            n += 1
+        }
+        return n
+    }
+}
+print("education".vowelCount())
+print(["a", "x", "e"].map { Character($0) }.vowelCount())
+---
+5
+2
+
+=== Sequence | extension Sequence member on lazy and type-erased sequences
+extension Sequence where Element == Int {
+    func total() -> Int { reduce(0, +) }
+}
+print([1, 2, 3, 4].lazy.map { $0 * 10 }.total())
+print(AnySequence([1, 2, 3, 4]).total())
+print(AnyIterator([1, 2, 3, 4].makeIterator()).total())
+print(zip([1, 2, 3, 4], [1, 2, 3, 4]).map { $0 * $1 }.total())
+---
+100
+10
+10
+30
+
+=== Sequence | extension Sequence member called from generic code
+extension Sequence where Element == Int {
+    func total() -> Int { reduce(0, +) }
+}
+extension Sequence {
+    func size() -> Int {
+        var n = 0
+        for _ in self { n += 1 }
+        return n
+    }
+}
+func twice<S: Sequence>(_ s: S) -> Int where S.Element == Int { s.total() * 2 }
+func sizeOf<C: Collection>(_ c: C) -> Int { c.size() }
+print(twice([1, 2, 3]), twice(1...4))
+print(sizeOf([1, 2]), sizeOf("abc"))
+---
+12 20
+2 3
+
+=== Sequence | extension Sequence and extension Collection members of the same name
+extension Sequence {
+    func kind() -> String { "sequence" }
+}
+extension Collection {
+    func kind() -> String { "collection" }
+}
+struct Countdown: Sequence {
+    let start: Int
+    func makeIterator() -> AnyIterator<Int> {
+        var n = start
+        return AnyIterator {
+            n -= 1
+            return n >= 0 ? n : nil
+        }
+    }
+}
+print([1].kind(), "a".kind(), (1...3).kind())
+print(Countdown(start: 2).kind(), AnySequence([1]).kind())
+---
+collection collection collection
+sequence sequence
+
+=== Sequence | extension Sequence body using self as a value
+extension Sequence {
+    func pairedWithIndex() -> [(Int, Element)] { Array(zip(0..., self)) }
+    func copy() -> [Element] { Array(self) }
+}
+extension Sequence where Element: Hashable {
+    func distinctCount() -> Int { Set(self).count }
+}
+print("ab".pairedWithIndex().map { "\($0.0)\($0.1)" })
+print((1...3).copy(), [1, 1, 2].distinctCount())
+---
+["0a", "1b"]
+[1, 2, 3] 2

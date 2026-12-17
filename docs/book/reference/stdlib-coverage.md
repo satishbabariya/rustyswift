@@ -7,7 +7,7 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**513 of 513 probes pass.**
+**518 of 518 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -28,7 +28,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Result | 8 | 8 |
 | Range | 17 | 17 |
 | stride | 4 | 4 |
-| Sequence | 70 | 70 |
+| Sequence | 75 | 75 |
 | IteratorProtocol | 1 | 1 |
 | AnySequence | 2 | 2 |
 | AnyIterator | 3 | 3 |
@@ -570,6 +570,11 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `your own: a class passed where a Sequence is required` | yes |
 | `your own: a class that is its own iterator` | yes |
 | `your own: a class stored in a generic field` | yes |
+| `extension Sequence where Element == Character reaches a String` | yes |
+| `extension Sequence member on lazy and type-erased sequences` | yes |
+| `extension Sequence member called from generic code` | yes |
+| `extension Sequence and extension Collection members of the same name` | yes |
+| `extension Sequence body using self as a value` | yes |
 
 ## IteratorProtocol
 

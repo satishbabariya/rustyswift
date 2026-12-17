@@ -615,6 +615,22 @@ fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> 
             _ => None,
         };
     }
+    // `self.count` in an `extension Sequence` (whose `self` is a `__S: SequenceView`, #372) or a
+    // member no collection has in an `extension Collection` (`__C`)
+    if let Some(rest) = title.strip_prefix("no method named `")
+        && let Some((m, rest)) = rest.split_once('`')
+        && let Some(p) = rest.strip_prefix(" found for type parameter `").and_then(|r| r.split_once('`')).map(|(p, _)| p)
+        && matches!(p, "__S" | "__C")
+    {
+        let m = text::demangle(m);
+        let m = m.strip_prefix("seq_").unwrap_or(&m);
+        let (label, help) = if p == "__S" {
+            ("`Self` is any `Sequence`", Some("extend `Collection` (or `Array`) to use collection members".to_string()))
+        } else {
+            ("`Self` is any `Collection`", None)
+        };
+        return Some((format!("value of type 'Self' has no member '{m}'"), label.to_string(), help));
+    }
     // `for v in group` over an async sequence: "the method `iter` exists for type `ForIn<X>`, but …"
     if let Some(rest) = title.strip_prefix("the method `iter` exists for type `ForIn<")
         && let Some((ty, _)) = rest.split_once(">`")

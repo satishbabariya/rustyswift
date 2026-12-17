@@ -353,3 +353,32 @@ fn result_catching() {
     let e = err.unwrap_err();
     assert_eq!(tswift_rt::SwiftDescription::description(&*e), "boom");
 }
+
+// ---------------------------------------------------------------- SequenceView (#372)
+
+/// An `extension Sequence where Element == Int` member as the compiler lowers it.
+fn total<S: tswift_rt::SequenceView<Element = i64>>(s: &S) -> i64 {
+    tswift_rt::SequenceView::ts_reduce(s, 0, |a, b| a + b)
+}
+
+#[test]
+fn sequence_view_reaches_every_sequence() {
+    assert_eq!(total(&vec![1, 2, 3]), 6);
+    assert_eq!(total(&(1i64..4)), 6);
+    assert_eq!(total(&(1i64..=3)), 6);
+    assert_eq!(total(&set([1, 2, 3])), 6);
+    assert_eq!(total(&tswift_rt::AnySequence::new(vec![1, 2, 3])), 6);
+    assert_eq!(total(&tswift_rt::AnyIterator::new(vec![1, 2, 3].into_iter())), 6);
+    assert_eq!(total(&tswift_rt::SeqRef(&vec![1, 2, 3])), 6);
+    let lazy = vec![1, 2, 3].lazy().ts_map(|x| x * 10);
+    assert_eq!(total(&lazy), 60);
+    let m: HashMap<i64, i64> = HashMap::from([(1, 10)]);
+    assert_eq!(tswift_rt::SequenceView::ts_to_array(&m), vec![(1, 10)]);
+    let text = String::from("héllo");
+    assert_eq!(tswift_rt::SequenceView::ts_elems(&text).count(), 5);
+    assert_eq!(tswift_rt::SequenceView::joined__separator(&strs(&["a", "b"]), "-"), "a-b");
+    // the receiver is read in place and stays usable
+    let r = 0i64..3;
+    assert_eq!(tswift_rt::SequenceView::underestimatedCount(&r), 3);
+    assert_eq!(total(&r), 3);
+}

@@ -590,7 +590,9 @@ impl<'a> Lcx<'a> {
                        fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::from_fn(move || ::tswift_rt::SwiftClassIterator::ts_next(self)) } } \
                        impl ::tswift_rt::sequence::UserSequence for __TsSelf {} \
                        impl ::tswift_rt::ToSwiftArray for __TsSelf { type Element = <Self as ::std::iter::Iterator>::Item; \
-                       fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::std::iter::from_fn(|| ::tswift_rt::SwiftClassIterator::ts_next(self)).collect() } }";
+                       fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::std::iter::from_fn(|| ::tswift_rt::SwiftClassIterator::ts_next(self)).collect() } } \
+                       impl ::tswift_rt::SequenceView for __TsSelf { type Element = <Self as ::std::iter::Iterator>::Item; \
+                       fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::from_fn(move || ::tswift_rt::SwiftClassIterator::ts_next(self)) } }";
             out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
             return out;
         }
@@ -658,7 +660,9 @@ impl<'a> Lcx<'a> {
             }
         }, sp));
         let src = "impl ::tswift_rt::ToSwiftArray for __TsSelf { type Element = <Self as ::std::iter::IntoIterator>::Item; \
-                   fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::std::iter::Iterator::collect(::std::iter::IntoIterator::into_iter(self)) } }";
+                   fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::std::iter::Iterator::collect(::std::iter::IntoIterator::into_iter(self)) } } \
+                   impl ::tswift_rt::SequenceView for __TsSelf { type Element = <Self as ::tswift_rt::ToSwiftArray>::Element; \
+                   fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::IntoIterator::into_iter(self) } }";
         out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
         out
     }
