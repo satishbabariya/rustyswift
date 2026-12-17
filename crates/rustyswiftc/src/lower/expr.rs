@@ -369,14 +369,20 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        let outer = self.copied.take();
         let v = self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected));
-        // `--implicit-copies`: a move followed by a use is a copy (`copies.rs`)
+        // the lowering of `e` lowered `e` itself again, and copied it there (`Promote::new(x.clone())`)
+        let copied_inside = self.copied == Some(e.span);
+        self.copied = outer;
+        // implicit copies: a move followed by a use is a copy (`copies.rs`)
         if self.implicit_copies
+            && !copied_inside
             && matches!(e.kind, ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::SelfValue | ExprKind::Dollar(..))
             && self.implicit_copy(e, expected.is_some_and(|t| matches!(t.kind, TypeKind::Function { .. })))
             && !is_clone(&v)
             && !self.borrowed_args.contains(&e.span)
         {
+            self.copied = Some(e.span);
             // a copy of a parameter whose borrow is being inferred: it is owned (`copies.rs`)
             if let Some(o) = self.moves.get(&e.span).and_then(|m| m.origin) {
                 self.param_copies.insert(o);
@@ -1728,7 +1734,13 @@ impl<'a> Lcx<'a> {
 
     /// Lower an expression used as a place (assignment target, `&x`, subscripts).
     pub fn place(&mut self, e: &Expr, mutable: bool) -> PExpr {
-        self.depth_guarded(e, |l| l.place_unguarded(e, mutable))
+        // a place is borrowed, never copied (`ts_set(&xs)`, not `ts_set(&xs.clone())`)
+        let fresh = self.implicit_copies && self.borrowed_args.insert(e.span);
+        let v = self.depth_guarded(e, |l| l.place_unguarded(e, mutable));
+        if fresh {
+            self.borrowed_args.remove(&e.span);
+        }
+        v
     }
 
     fn place_unguarded(&mut self, e: &Expr, mutable: bool) -> PExpr {

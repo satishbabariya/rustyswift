@@ -421,6 +421,9 @@ pub struct Lcx<'a> {
     pub param_copies: HashSet<rustyswift_syntax::Span>,
     /// with `implicit_copies`: arguments being lowered for a `borrowing` parameter
     pub borrowed_args: HashSet<rustyswift_syntax::Span>,
+    /// the expression `expr_with` copied last, so an enclosing lowering of the same expression
+    /// does not copy it again
+    pub copied: Option<rustyswift_syntax::Span>,
     /// with `implicit_copies`: the crate's `~Copyable` types, which are never copied implicitly
     pub noncopyable: HashSet<String>,
 }
@@ -518,6 +521,7 @@ impl<'a> Lcx<'a> {
             for_origins: HashMap::new(),
             param_copies: HashSet::new(),
             borrowed_args: HashSet::new(),
+            copied: None,
             noncopyable: HashSet::new(),
             generic_bounds: HashMap::new(),
             clone_protos: HashSet::new(),
