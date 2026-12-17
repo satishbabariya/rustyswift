@@ -114,6 +114,7 @@ impl<'a> Lcx<'a> {
                 self.rb.ty_global_generic(&["std", "vec", "Vec"], thin_vec::thin_vec![e], sp)
             }
             TypeKind::Dictionary(k, v) => {
+                self.check_hashable(k);
                 let k = self.ty(k, TyPos::Other);
                 let v = self.ty(v, TyPos::Other);
                 self.rb.ty_global_generic(&["std", "collections", "HashMap"], thin_vec::thin_vec![k, v], sp)
@@ -303,6 +304,12 @@ impl<'a> Lcx<'a> {
                 return self.ty_path_segs(&[seg], sp);
             }
         }
+        if let [seg] = segs
+            && seg.name.name == "Set"
+            && let [e] = seg.generic_args.as_slice()
+        {
+            self.check_hashable(e);
+        }
         let path = self.type_path(segs, sp);
         if segs.len() == 1 && segs[0].name.name == "Void" && segs[0].generic_args.is_empty() {
             return self.rb.ty_tuple(ThinVec::new(), sp);
@@ -318,6 +325,26 @@ impl<'a> Lcx<'a> {
             return self.rb.ty_path(path);
         }
         self.rb.ty_path(path)
+    }
+
+    /// Swift's error for a `Set` element or a `Dictionary` key that is a class of the crate
+    /// without `Hashable` (#402). rustc's would name `Eq`, and only where a value is built. A
+    /// class is never `Hashable` without declaring it (an ancestor's declaration counts).
+    fn check_hashable(&mut self, t: &Type) {
+        let TypeKind::Path(segs) = &t.kind else { return };
+        let [seg] = segs.as_slice() else { return };
+        let n = seg.name.name.as_str();
+        if !seg.generic_args.is_empty() || self.is_generic_name(n) || !self.ix.classes.contains_key(n) || self.ix.external.contains(n) {
+            return;
+        }
+        let chain: Vec<String> = std::iter::once(n.to_string()).chain(self.ix.hierarchy.ancestors(n)).collect();
+        if chain.iter().any(|c| self.ix.external.contains(c.as_str()) || self.ix.owners_for(c).iter().any(|o| o == "Hashable")) {
+            return;
+        }
+        let msg = format!("type '{n}' does not conform to protocol 'Hashable'");
+        if !self.diags.iter().any(|d| d.span == t.span && d.message == msg) {
+            self.err(t.span, msg);
+        }
     }
 
     /// A type path; the first segment may be a Swift builtin.
