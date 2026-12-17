@@ -811,6 +811,34 @@ local `[String]` indexed by an `Int`, is `{ let __h = i; s += &*Subscript::ts_at
 the element is borrowed, not copied first. The hoisted index is unobservable (a plain name has no
 side effects), and the borrows cannot overlap. Other shapes keep `s += &ts_get(…)`.
 
+**Liveness for implicit copies (`liveness.rs`).** Step 1 of the
+[implicit copies proposal](design/proposals/implicit-copies.md). It changes no generated code;
+`tswiftc --emit-implicit-copies` prints each copy the proposal would insert, as
+``file:line:col: copy `x` (used later | not owned)``. It works on the syntax tree, in two passes:
+- **Resolve.** A forward walk maps each identifier use to its binding. A property named without
+  `self.` (`items` in a method) is a use of `self`; a local shadows it, and it shadows a
+  top-level variable. A top-level variable read by a function is a global and is not tracked.
+  It also records what each closure and local function captures, and what a `defer` reads.
+- **Analyze.** A backward walk over each function, closure and the top-level code keeps the
+  set of live bindings. Loops iterate to a fixed point. `break`, `continue`, `return`,
+  `throw`, `guard … else`, `fallthrough` and `do`/`catch` take their target's live set. A
+  `defer`'s reads and a local function's captures are live throughout; a `catch` body's are
+  live throughout its `do` body.
+
+A move is a by-value argument (not `print`'s), a binding, a `return`, a stored or assigned
+value, an element of a tuple or collection literal, an operand of an arithmetic operator, a
+`for` sequence (not `borrow xs`), a `switch` subject with an arm that binds (not a cast), an
+`if let` initializer, `x!` as a value, and a subscript key. Each move is classified:
+- *used later*: the binding is live after it (or in the next iteration), or it is the receiver
+  of the same call (`b = b.combine(b)`);
+- *not owned*: `self` in a non-consuming method (and its properties), an `inout` parameter, a
+  captured variable inside the closure, a `for … in borrow` element;
+- *last use*: the value moves.
+
+`borrowing`/`consuming` parameters, a `consuming` method's `self` and `consume x` are never
+reported (SE-0377). The analysis has no types, so it also reports moves of `Copyable` values
+and of computed properties; the lowering will filter those (step 2).
+
 ## Evaluation order
 
 Swift evaluates operands left to right, and evaluates a call's arguments, and an assignment's
