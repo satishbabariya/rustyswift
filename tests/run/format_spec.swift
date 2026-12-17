@@ -13,3 +13,9 @@ for (n, it) in rows {
 }
 let c: Character = "z"
 print("\(c, format: ">3")", "\(1.0, format: "")", "\(name.count, format: "03")")
+// a width or precision named by an `Int` variable (`width$`), converted to Rust's `usize`
+let width = 9
+let digits = 3
+print("[\(name, format: ">width$")][\(price, format: "<width$.digits$")]")
+func cell(_ s: String, _ w: Int) -> String { "\(s, format: "^w$")" }
+print("[" + cell("mid", 7) + "]")

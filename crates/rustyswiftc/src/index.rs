@@ -250,6 +250,9 @@ pub struct Index {
     pub external: HashSet<String>,
     /// names imported one by one from crates (`import serde_json.from_str` → `from_str`)
     pub imported_items: HashSet<String>,
+    /// std modules brought in by `import std.fs`, `import std.sync.mpsc`: the module's own name
+    /// and its path (`fs` → `std.fs`), so that `fs.read_to_string(p)` names it (#427)
+    pub imported_modules: HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -659,7 +662,11 @@ impl Index {
                 }
             }
             ItemKind::Import(path) if owner.is_none() && path.len() >= 2 => {
-                self.imported_items.insert(path.last().map(|i| i.name.clone()).unwrap_or_default());
+                let segs: Vec<String> = path.iter().map(|i| i.name.clone()).collect();
+                if matches!(segs[0].as_str(), "std" | "core") && (segs.len() == 2 || STD_MODULES.contains(&segs[1..].join(".").as_str())) {
+                    self.imported_modules.insert(segs[segs.len() - 1].clone(), segs.clone());
+                }
+                self.imported_items.insert(segs[segs.len() - 1].clone());
             }
             ItemKind::Stmt(_) | ItemKind::Import(_) | ItemKind::AssociatedType(_) | ItemKind::Deinit(_) => {}
         }
@@ -911,3 +918,30 @@ fn generic_bounds(g: &Generics) -> Vec<(String, Vec<String>)> {
     }
     out
 }
+
+/// The modules of `std` and `core` below the first level (`std.collections.hash_map`), which
+/// `import` brings in with a glob; any other path of three or more segments is one item.
+/// `tests/run/import_std_modules.swift` imports every entry, so the gate catches a module a
+/// toolchain update removes.
+pub const STD_MODULES: &[&str] = &[
+    "collections.binary_heap",
+    "collections.btree_map",
+    "collections.btree_set",
+    "collections.hash_map",
+    "collections.hash_set",
+    "collections.linked_list",
+    "collections.vec_deque",
+    "f32.consts",
+    "f64.consts",
+    "io.prelude",
+    "os.fd",
+    "os.raw",
+    "os.unix",
+    "os.unix.ffi",
+    "os.unix.fs",
+    "os.unix.net",
+    "os.unix.process",
+    "sync.atomic",
+    "sync.mpsc",
+];
+

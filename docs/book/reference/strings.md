@@ -91,6 +91,19 @@ The value is printed with Rust's formatting (`Display`), which differs from `pri
 `"   1"`). A value must conform to `CustomStringConvertible` (`Display`): an optional cannot be
 formatted. The format must be a string literal.
 
+A width or precision can come from an `Int` variable, named in the spec with a `$` as in Rust
+(`"<width$"`, `".digits$"`):
+
+```swift
+let width = 8
+let digits = 1
+print("[\("Ada", format: ">width$")][\(2.25, format: "<width$.digits$")]")
+```
+
+```output
+[     Ada][2.2     ]
+```
+
 ## Counting and Unicode
 
 `count` is the number of grapheme clusters. A flag, a family emoji, or an `e` followed by a

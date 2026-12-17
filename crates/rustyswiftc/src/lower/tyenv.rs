@@ -30,6 +30,15 @@ pub enum Recv {
 
 /// The expected-type marker meaning "rustc knows the type here, we don't": an integer literal
 /// lowered against it stays unsuffixed so rustc infers it from its sibling.
+/// Rust methods that return an iterator (`s.split_whitespace()`, `map.keys()`): Swift's `map`,
+/// `filter` on their result are the runtime's eager ones, which return an Array (#427).
+const RUST_ITERATOR_METHODS: &[&str] = &[
+    "iter", "into_iter", "iter_mut", "chars", "bytes", "char_indices", "lines", "split_whitespace", "split_ascii_whitespace",
+    "split", "split_terminator", "rsplit", "splitn", "rsplitn", "matches", "keys", "values", "values_mut", "drain", "args", "vars",
+    "read_dir", "windows", "chunks", "rev", "skip", "take", "step_by", "enumerate", "zip", "chain", "peekable", "copied",
+    "cloned", "incoming", "components", "ancestors",
+];
+
 pub fn infer_ty() -> Type {
     Type { kind: TypeKind::Infer, span: Span::DUMMY }
 }
@@ -1058,6 +1067,16 @@ impl<'a> Lcx<'a> {
             };
             return Some(mk(TypeKind::Array(Box::new(r))));
         }
+        // `logs.flatMap { $0.entries }`: an Array, of the closure's elements when they are known
+        if let (TypeKind::Array(e), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (&o.kind, args)
+            && name == "flatMap"
+        {
+            let el = match self.closure_result_type(c, &[(**e).clone()]).map(|r| self.norm_ty(&r).kind) {
+                Some(TypeKind::Array(i)) => *i,
+                _ => infer_ty(),
+            };
+            return Some(mk(TypeKind::Array(Box::new(el))));
+        }
         let t = match (&o.kind, name) {
             (_, "contains" | "hasPrefix" | "hasSuffix" | "isEmpty") => named_type("Bool"),
             (TypeKind::Array(_), "firstIndex" | "lastIndex") => mk(TypeKind::Optional(Box::new(named_type("Int")))),
@@ -1220,7 +1239,16 @@ impl<'a> Lcx<'a> {
                 // `w.prefix(1).uppercased()`: Swift's case conversions return a String whatever
                 // the (text) receiver, unless a crate method of that name could be meant
                 let text_method = args.is_empty() && matches!(name.name.as_str(), "uppercased" | "lowercased") && !self.ix.methods.contains_key(&name.name);
+                // `line.split_whitespace().map { … }`: Swift's algorithms on a Rust iterator are
+                // eager and return an Array (#427)
+                let iter_algorithm = matches!(name.name.as_str(), "map" | "filter" | "compactMap" | "flatMap")
+                    && matches!(args, [Arg { value: Expr { kind: ExprKind::Closure(_), .. }, .. }])
+                    && !self.ix.methods.contains_key(&name.name)
+                    && matches!(&base.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Member(_, m) if RUST_ITERATOR_METHODS.contains(&m.name.as_str()) && !self.ix.methods.contains_key(&m.name)));
                 let Some(bt) = self.type_of(base) else {
+                    if iter_algorithm {
+                        return Some(mk(TypeKind::Array(Box::new(infer_ty()))));
+                    }
                     return text_method.then(|| named_type("String"));
                 };
                 self.method_ret(&bt, &name.name, args).or_else(|| text_method.then(|| named_type("String")))
@@ -1417,6 +1445,11 @@ impl<'a> Lcx<'a> {
             }
             return Some(self.infer_struct_args(&n, ty, args));
         }
+        // `BTreeMap<String, Int>()`: a type that is not the program's, constructed with its type
+        // arguments written (`new()`), is that type (#427)
+        if matches!(t, TypeRef::Named(..)) && !ty_has_no_args(&ty) && args.is_empty() && !self.ix.types.contains(&n) && !self.is_generic_name(&n) {
+            return Some(ty);
+        }
         None
     }
 }
@@ -1428,3 +1461,6 @@ pub struct ScopeSave {
     ref_captures: HashMap<String, super::RefOwnership>,
 }
 
+fn ty_has_no_args(t: &Type) -> bool {
+    matches!(&t.kind, TypeKind::Path(segs) if segs.iter().all(|s| s.generic_args.is_empty()))
+}
