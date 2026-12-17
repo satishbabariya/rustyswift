@@ -2659,6 +2659,7 @@ impl<'a> Lcx<'a> {
                         return v;
                     }
                     // static method
+                    self.static_owner_args = written_args(&t);
                     let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Static(tname.clone()));
                     if info.is_none() {
                         self.label_mismatch(&name.name, args, &Callee::Static(tname), sp);
@@ -3191,6 +3192,9 @@ impl<'a> Lcx<'a> {
             Callee::Method(Recv::Builtin(owner), _) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
             Callee::Method(Recv::Unknown, _) => all(self),
         };
+        // the receiver's type arguments, for parameters typed by its type parameters (#391):
+        // `bx.put(4)` on a `Box<Double>` passes `4.0`
+        let owner_map = self.receiver_type_args(&callee);
         // the initializer overload resolution chose (#326)
         if base == "init"
             && let Some(p) = self.init_pick.take()
@@ -3218,7 +3222,19 @@ impl<'a> Lcx<'a> {
                     bounds.extend(info.generic_bounds.iter().cloned());
                 }
                 let saved_bounds = std::mem::replace(&mut self.callee_bounds, bounds);
-                for (p, m) in f.params.iter().zip(mapping) {
+                let substituted: Vec<Param> = f
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let keys: Vec<String> = owner_map.keys().filter(|k| !f.generics.contains(k)).cloned().collect();
+                        if keys.is_empty() || !super::tyenv::mentions(&p.ty, &keys) {
+                            return p.clone();
+                        }
+                        let map: std::collections::HashMap<String, Type> = keys.iter().map(|k| (k.clone(), owner_map[k].clone())).collect();
+                        Param { ty: super::tyenv::subst(&p.ty, &map, None), ..p.clone() }
+                    })
+                    .collect();
+                for (p, m) in substituted.iter().zip(mapping) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
                         ArgMap::Arg(i) if matches!(args[i].value.kind, ExprKind::Closure(_)) && !gmap.is_empty() && p.mode == ParamMode::Owned => {
@@ -3311,6 +3327,29 @@ impl<'a> Lcx<'a> {
         let name = mangle(base, &call_labels);
         let lowered = self.foreign_args(base, args, &callee);
         (name, lowered, None)
+    }
+
+    /// The type arguments of a call's receiver type, by the type's parameter names: a value of
+    /// `Box<Double>` (`bx.put(4)`), or the type written at a static call or construction
+    /// (`static_owner_args`). Empty when unknown or not fully known.
+    fn receiver_type_args(&mut self, callee: &Callee) -> std::collections::HashMap<String, Type> {
+        let written = self.static_owner_args.take();
+        let (owner, targs) = match callee {
+            Callee::Method(Recv::Crate(o), Some(t)) => match &self.norm_ty(t).kind {
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == *o => (o.clone(), segs[0].generic_args.clone()),
+                _ => return Default::default(),
+            },
+            Callee::Static(o) => match written {
+                Some(a) => (o.clone(), a),
+                None => return Default::default(),
+            },
+            _ => return Default::default(),
+        };
+        let Some(info) = self.ix.structs.get(&owner) else { return Default::default() };
+        if targs.len() != info.generic_params.len() || targs.iter().any(|t| matches!(t.kind, TypeKind::Infer)) {
+            return Default::default();
+        }
+        info.generic_params.iter().cloned().zip(targs.into_iter().map(|t| self.norm_ty(&t))).collect()
     }
 
     /// Arguments of a call that is not a crate function (runtime, std or foreign crate).
@@ -3957,6 +3996,7 @@ impl<'a> Lcx<'a> {
             if info.inits.is_empty() || (!info.body_init && !explicit) {
                 return self.memberwise(t, &tname, &info, args, csp, sp);
             }
+            self.static_owner_args = written_args(t);
             let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(tname.clone()));
             if !info.inits.contains(&mname) {
                 let labels: String = args.iter().map(|a| format!("{}:", a.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
@@ -4019,6 +4059,18 @@ impl<'a> Lcx<'a> {
                 ai += 1;
                 // a field typed by the struct's own parameter (`value: T`) gives no context
                 let generic = fty.as_ref().is_some_and(|t| type_is_generic(t, self) || crate::index::mentions_any(t, &info.generic_params));
+                // `Box<Double>(value: 1)`: the field's type with the written arguments (#391)
+                let written = match (written_args(t), fty) {
+                    (Some(g), Some(ft)) if generic && g.len() == info.generic_params.len() && !g.iter().any(|a| matches!(a.kind, TypeKind::Infer)) => {
+                        let map: std::collections::HashMap<String, Type> = info.generic_params.iter().cloned().zip(g).collect();
+                        Some(super::tyenv::subst(ft, &map, None))
+                    }
+                    _ => None,
+                };
+                let (generic, fty) = match &written {
+                    Some(w) => (false, &Some(w.clone())),
+                    None => (generic, fty),
+                };
                 // a closure field over the struct's parameter (`f: (K) -> Int`) is still a stored
                 // closure: the parameters are the explicit arguments (`S<String>`) or inferred (#234)
                 let fn_ctx = match fty.as_ref().map(|t| self.norm_ty(t)) {
@@ -5368,6 +5420,14 @@ fn promotable(e: &Expr, cx: &Lcx<'_>) -> bool {
         },
         ExprKind::Member(b, _) => cx.type_ref_of(b).is_some_and(|t| matches!(t, TypeRef::Named(ref n, _) if cx.ix.enums.contains_key(n))),
         _ => false,
+    }
+}
+
+/// The type arguments written on a crate type (`Box<Double>`), if any.
+fn written_args(t: &TypeRef) -> Option<Vec<Type>> {
+    match t {
+        TypeRef::Named(_, g) if !g.is_empty() => Some(g.clone()),
+        _ => None,
     }
 }
 

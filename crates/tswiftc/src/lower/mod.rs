@@ -307,6 +307,9 @@ pub struct Lcx<'a> {
     pub class_hashers: HashSet<String>,
     /// lowering the `self.m(…)` a `super.m(…)` was rewritten to (`hier.rs`, `super_member`)
     pub super_call: bool,
+    /// the type arguments written on the type of a static call or construction about to be
+    /// resolved (`Box<Double>(value: 1)`, `Box<Double>.make(1)`), for its arguments' types (#391)
+    pub static_owner_args: Option<Vec<Type>>,
     /// labels of the optional chains being lowered (innermost last): `a?` breaks out of it
     /// (with whether the chain mutates: `a?.b = v`, `xs?.append(1)`)
     pub chain_labels: Vec<(String, bool)>,
@@ -429,6 +432,7 @@ impl<'a> Lcx<'a> {
             lowered_classes: vec![],
             class_hashers: HashSet::new(),
             super_call: false,
+            static_owner_args: None,
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),
