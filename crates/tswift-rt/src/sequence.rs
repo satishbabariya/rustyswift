@@ -1001,3 +1001,74 @@ impl<T> SwiftSequence for AnySequence<T> {
         (self.0)()
     }
 }
+
+/// A class of the program that is a sequence (#359): the compiler implements this for the
+/// class's storage `C`. `this` is the object, so a class that is its own iterator can hand out
+/// itself ([`ClassIter`]).
+pub trait SwiftClassSequence {
+    /// The iterator `makeIterator()` returns.
+    type Iter: Iterator;
+    /// Swift `makeIterator()` on the object.
+    fn ts_class_iter(this: &std::rc::Rc<Self>) -> Self::Iter;
+}
+
+/// A class of the program that is an iterator: its `next()` takes `&self` (a class's state is
+/// shared), so [`ClassIter`] can call it through the object.
+pub trait SwiftClassIterator {
+    /// Swift `Element`.
+    type Element;
+    /// Swift `next()`.
+    fn ts_next(&self) -> Option<Self::Element>;
+}
+
+/// A class object that is a sequence, as a Rust `IntoIterator` (which `Rc<C>` cannot be, by the
+/// orphan rule). The compiler wraps a class object passed where a sequence is needed: an
+/// `S: Sequence` argument, `zip`, `.lazy`, `AnySequence(object)`. A copy is another reference.
+pub struct ClassSeq<C: ?Sized>(pub std::rc::Rc<C>);
+
+impl<C: ?Sized> Clone for ClassSeq<C> {
+    fn clone(&self) -> Self {
+        ClassSeq(self.0.clone())
+    }
+}
+impl<C: SwiftClassSequence + ?Sized> IntoIterator for ClassSeq<C> {
+    type Item = <C::Iter as Iterator>::Item;
+    type IntoIter = C::Iter;
+    fn into_iter(self) -> C::Iter {
+        C::ts_class_iter(&self.0)
+    }
+}
+impl<C: SwiftClassSequence + ?Sized> IntoIterator for &ClassSeq<C> {
+    type Item = <C::Iter as Iterator>::Item;
+    type IntoIter = C::Iter;
+    fn into_iter(self) -> C::Iter {
+        C::ts_class_iter(&self.0)
+    }
+}
+impl<C: ?Sized> std::fmt::Debug for ClassSeq<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClassSeq<_>")
+    }
+}
+
+/// A class object that is an iterator, as a Rust `Iterator`: each step calls the object's
+/// `next()`, so copies share the iteration, as in Swift. A class that is its own iterator iterates
+/// through one of these, and the compiler wraps a class iterator passed to `AnyIterator(_:)`.
+pub struct ClassIter<C: ?Sized>(pub std::rc::Rc<C>);
+
+impl<C: ?Sized> Clone for ClassIter<C> {
+    fn clone(&self) -> Self {
+        ClassIter(self.0.clone())
+    }
+}
+impl<C: SwiftClassIterator + ?Sized> Iterator for ClassIter<C> {
+    type Item = C::Element;
+    fn next(&mut self) -> Option<C::Element> {
+        self.0.ts_next()
+    }
+}
+impl<C: ?Sized> std::fmt::Debug for ClassIter<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClassIter<_>")
+    }
+}

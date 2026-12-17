@@ -258,8 +258,33 @@ print(Array(Evens(limit: 8)), AnySequence([3, 1, 2]).sorted())
 [2, 4, 6, 8] [1, 2, 3]
 ```
 
-A class can be a sequence too, with the limits in
-[Differences from Swift](../differences-from-swift.md#your-own-sequences).
+A class can be a sequence or an iterator too, and can be its own iterator. Iterating an object
+that is its own iterator advances the object itself, as in Swift:
+
+```swift
+final class Ticker: Sequence, IteratorProtocol {
+    var n = 0
+    func next() -> Int? {
+        n += 1
+        return n <= 4 ? n : nil
+    }
+}
+
+func count<S: Sequence>(_ s: S) -> Int {
+    var c = 0
+    for _ in s { c += 1 }
+    return c
+}
+
+let t = Ticker()
+print(t.next()!, count(copy t), t.next() == nil)
+print(Array(Ticker().lazy.map { $0 * 10 }))
+```
+
+```output
+1 3 true
+[10, 20, 30, 40]
+```
 
 ### The collection protocols
 

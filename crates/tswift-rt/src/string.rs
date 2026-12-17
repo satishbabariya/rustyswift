@@ -914,23 +914,24 @@ impl<'a> ForInText for ForIn<&'a str> {
 }
 
 /// `for x in object` over a class object that is a sequence (#359): Rust's `IntoIterator`
-/// cannot be implemented for `Rc<C>`, so the loop iterates a copy of its elements. Priority 1.
+/// cannot be implemented for `Rc<C>`, so the loop asks the storage for its iterator
+/// ([`SwiftClassSequence`](crate::sequence::SwiftClassSequence)). Priority 1.
 pub trait ForInObject {
-    /// The element type.
-    type Element;
-    /// The elements of the wrapped object.
-    fn ts_iter(self) -> std::vec::IntoIter<Self::Element>;
+    /// The iterator.
+    type Iter: Iterator;
+    /// The iterator of the wrapped object.
+    fn ts_iter(self) -> Self::Iter;
 }
-impl<C: crate::sequence::ToSwiftArray + ?Sized> ForInObject for ForIn<std::rc::Rc<C>> {
-    type Element = C::Element;
-    fn ts_iter(self) -> std::vec::IntoIter<C::Element> {
-        self.0.into_inner().map(|c| c.ts_to_array()).unwrap_or_default().into_iter()
+impl<C: crate::sequence::SwiftClassSequence + ?Sized> ForInObject for ForIn<std::rc::Rc<C>> {
+    type Iter = C::Iter;
+    fn ts_iter(self) -> C::Iter {
+        C::ts_class_iter(&self.0.into_inner().expect("ForIn used twice"))
     }
 }
-impl<C: crate::sequence::ToSwiftArray + ?Sized> ForInObject for ForIn<&std::rc::Rc<C>> {
-    type Element = C::Element;
-    fn ts_iter(self) -> std::vec::IntoIter<C::Element> {
-        self.0.into_inner().map(|c| c.ts_to_array()).unwrap_or_default().into_iter()
+impl<C: crate::sequence::SwiftClassSequence + ?Sized> ForInObject for ForIn<&std::rc::Rc<C>> {
+    type Iter = C::Iter;
+    fn ts_iter(self) -> C::Iter {
+        C::ts_class_iter(self.0.into_inner().expect("ForIn used twice"))
     }
 }
 

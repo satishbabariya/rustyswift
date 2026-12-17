@@ -316,3 +316,63 @@ let evens = AnySequence { () -> AnyIterator<Int> in
 print(Array(evens), evens.reduce(0, +))
 ---
 [2, 4, 6] 12
+
+=== Sequence | your own: a class passed where a Sequence is required
+final class Bag: Sequence {
+    var items: [String] = []
+    func add(_ s: String) { items.append(s) }
+    func makeIterator() -> IndexingIterator<[String]> { items.makeIterator() }
+}
+func count<S: Sequence>(_ s: S) -> Int {
+    var c = 0
+    for _ in s { c += 1 }
+    return c
+}
+func makeBag() -> Bag {
+    let b = Bag()
+    b.add("x")
+    b.add("y")
+    return b
+}
+print(count(makeBag()))
+print(zip(makeBag(), [1, 2]).map { "\($0)\($1)" })
+print(Array(makeBag().lazy.map { $0.uppercased() }))
+print(Array(AnySequence(makeBag())))
+---
+2
+["x1", "y2"]
+["X", "Y"]
+["x", "y"]
+
+=== Sequence | your own: a class that is its own iterator
+final class Ticker: Sequence, IteratorProtocol {
+    var n = 0
+    func next() -> Int? {
+        n += 1
+        return n <= 5 ? n : nil
+    }
+}
+let t = Ticker()
+print(t.next()!, t.next()!)
+for x in t {
+    print(x)
+}
+print(Ticker().map { $0 * 2 })
+---
+1 2
+3
+4
+5
+[2, 4, 6, 8, 10]
+
+=== AnyIterator | wrapping a class iterator
+final class Counter: IteratorProtocol {
+    var n = 0
+    func next() -> Int? {
+        n += 1
+        return n <= 3 ? n * 100 : nil
+    }
+}
+print(Array(AnyIterator(Counter())))
+---
+[100, 200, 300]

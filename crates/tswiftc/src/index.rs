@@ -52,6 +52,9 @@ pub struct FuncInfo {
     pub failable: bool,
     /// the function's own generic parameter names
     pub generics: Vec<String>,
+    /// the protocols each of those parameters is constrained to (inline and in the `where`
+    /// clause), by name
+    pub generic_bounds: Vec<(String, Vec<String>)>,
     /// `mutating func`
     pub mutating: bool,
     /// `rethrows`: a call without `try` is unwrapped (its closure arguments do not throw)
@@ -322,6 +325,7 @@ impl Index {
             defaults: f_params.iter().map(|p| p.default.is_some()).collect(),
             failable: false,
             generics: vec![],
+            generic_bounds: vec![],
             mutating: false,
             rethrows: effects.rethrows,
             throws_ty: effects.throws.clone().flatten().map(|t| *t),
@@ -392,6 +396,7 @@ impl Index {
                 let mut info = Self::func_info(&f.name.name, &f.params, &f.effects, f.ret.as_ref(), item.mods.is_static);
                 info.mutating = item.mods.is_mutating;
                 info.generics = f.generics.params.iter().map(|p| p.name.name.clone()).collect();
+                info.generic_bounds = generic_bounds(&f.generics);
                 let name = info.mangled.clone();
                 match owner {
                     None => {
@@ -410,6 +415,7 @@ impl Index {
                 info.mangled = init_mangled(init);
                 info.failable = init.failable;
                 info.generics = init.generics.params.iter().map(|p| p.name.name.clone()).collect();
+                info.generic_bounds = generic_bounds(&init.generics);
                 let name = info.mangled.clone();
                 if let Some(owner) = owner {
                     if let Some(s) = self.structs.get_mut(owner) {
@@ -869,4 +875,30 @@ pub fn type_head_name(t: &Type) -> Option<String> {
         TypeKind::SelfType => Some("Self".into()),
         _ => None,
     }
+}
+
+/// Each generic parameter with the protocols it is constrained to, inline (`<S: Sequence>`) or in
+/// the `where` clause (`where S: Sequence`).
+fn generic_bounds(g: &Generics) -> Vec<(String, Vec<String>)> {
+    let names = |ts: &[Type]| -> Vec<String> {
+        let mut out = vec![];
+        for t in ts {
+            match &t.kind {
+                TypeKind::Composition(ps) => out.extend(ps.iter().filter_map(type_head_name)),
+                _ => out.extend(type_head_name(t)),
+            }
+        }
+        out
+    };
+    let mut out: Vec<(String, Vec<String>)> = g.params.iter().map(|p| (p.name.name.clone(), names(&p.bounds))).collect();
+    for r in &g.where_clause {
+        if let Requirement::Conforms(t, ps) = r
+            && let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && let Some((_, b)) = out.iter_mut().find(|(n, _)| *n == seg.name.name)
+        {
+            b.extend(names(ps));
+        }
+    }
+    out
 }
