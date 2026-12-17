@@ -89,6 +89,7 @@ tswift has Swift's four access levels, and each one is a Rust visibility:
 
 | tswift | visible in | Rust |
 |---|---|---|
+| `open` | like `public`; other modules can also subclass the class and override the member | `pub` |
 | `public` | every module that imports this one | `pub` |
 | `internal` (the default) | every file of this module | `pub(crate)` |
 | `fileprivate` | this file | private to the file's Rust module |
@@ -208,6 +209,44 @@ error[E0616]: property `label` of `Geometry.Point` is inaccessible due to its pr
 
 `tests/modules/` builds this library and two programs that use it; packages (next section) do the
 `--extern` bookkeeping.
+
+### Subclassing across modules
+
+A client subclasses a library's `open class` and overrides its `open` members, as in Swift
+(`tests/modules/packages/Zoo` and `ZooApp`):
+
+```swift,ignore
+// the library Zoo
+open class Animal {
+    public let name: String
+    public init(name: String) { self.name = name }
+    open func speak() -> String { "..." }
+    public func intro() -> String { "\(name) says \(speak())" }
+}
+
+// a client
+import Zoo
+
+class Cat: Animal {
+    override func speak() -> String { "meow" }
+}
+
+let pets: [Animal] = [Animal(name: "generic"), Cat(name: "tom")]
+for p in borrow pets {
+    print(p.intro())   // generic says ..., then tom says meow
+}
+```
+
+- `Cat` inherits `init(name:)` by Swift's rules, calls the library's initializer for the
+  library's part of the object, and overrides the slot of the library's dispatch trait.
+- A `public` class that is not `open`, and a member of an `open class` that is not `open`,
+  cannot be subclassed or overridden outside the library: "cannot inherit from non-open class
+  'Dog' outside of its defining module", "overriding non-open instance method outside of its
+  defining module".
+- The client compiles the library's classes from its interface with the same rules the library
+  used (inherited initializers, subscripts and overridable properties), so both agree on the Rust
+  names. Changing a class from `public` to `open` changes its Rust type, like any interface
+  change: rebuild the clients.
 
 ## Packages
 

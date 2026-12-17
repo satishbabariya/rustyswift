@@ -1046,13 +1046,7 @@ impl<'a> Lcx<'a> {
                 conformances.extend(xd.inherits.iter());
             }
         }
-        if let Some(msp) = it.mods.subclassing_mod("open") {
-            self.err(msp, "`open` is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)");
-        }
         for m in &all_members {
-            if let Some(msp) = m.mods.subclassing_mod("open") {
-                self.err(msp, "`open` is not supported in tswift yet (class inheritance is in progress: docs/design/proposals/class-inheritance.md)");
-            }
             match &m.kind {
                 ItemKind::Func(_) if m.mods.is_mutating => self.err(m.span, "'mutating' is not valid on instance methods in classes"),
                 ItemKind::Func(_) if m.mods.is_consuming => self.err(m.span, "'consuming' is not valid on instance methods in classes"),

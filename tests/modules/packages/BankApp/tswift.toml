@@ -1,0 +1,7 @@
+# Initializers of subclasses of a library class (#346, step 6).
+[package]
+name = "BankApp"
+type = "bin"
+
+[dependencies]
+Bank = { path = "../Bank" }

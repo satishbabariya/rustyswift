@@ -306,7 +306,13 @@ impl<'a> Parser<'a> {
                             self.bump();
                         }
                     }
-                    Some(m @ ("override" | "required" | "open")) => mods.subclassing.push((m.to_string(), t.span)),
+                    Some(m @ ("override" | "required" | "open")) => {
+                        // `open` is Swift's access level above `public`
+                        if m == "open" && vis == Visibility::Default {
+                            vis = Visibility::Public;
+                        }
+                        mods.subclassing.push((m.to_string(), t.span))
+                    }
                     Some("postfix") => {
                         let d = Diagnostic::error(t.span, "postfix operator functions are not supported in tswift");
                         self.emit(d);

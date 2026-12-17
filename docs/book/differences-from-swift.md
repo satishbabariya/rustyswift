@@ -215,8 +215,9 @@ object. Class objects are not `Sendable`.
 
 Single inheritance works for the common cases: a superclass, `override` of methods, properties
 and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules, casts
-(`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints and `deinit` chains.
-These are errors until the remaining steps land: generic hierarchies, `open`, and a hierarchy's
+(`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints, `deinit` chains and
+subclasses of a library's `open` classes.
+These are errors until the remaining steps land: generic hierarchies, and a hierarchy's
 conformances to `Equatable`, `Hashable` and the other standard library protocols, or to protocols
 with associated types or static requirements. Two more are errors, each message saying what to
 write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only

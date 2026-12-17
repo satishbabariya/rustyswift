@@ -1,0 +1,15 @@
+cat legs 4 -> 3
+tom (cat/animal, 3 legs) says meow (9, was ...) 1 cat tom#1
+generic (animal, 4 legs) says ... generic#0
+rex (animal, 4 legs) says woof rex#0
+tom (cat/animal, 3 legs) says meow (9, was ...) cat tom#0
+polly (bird, 2 legs) says hi, bye / tweet polly#0
+max (macaw, 2 legs) says ara / tweet max#0
+cat tom#0 polly#7
+rex! cat: tom?
+ARA / TWEET
+... woof meow (9, was ...) hi, bye / tweet ara / tweet
+meow (9, was ...)
+cat gone
+bye tmp
+end

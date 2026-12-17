@@ -1,0 +1,7 @@
+# Subclasses of a library's `open` classes (#346, step 6).
+[package]
+name = "ZooApp"
+type = "bin"
+
+[dependencies]
+Zoo = { path = "../Zoo" }

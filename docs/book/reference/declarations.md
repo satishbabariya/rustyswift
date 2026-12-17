@@ -798,7 +798,9 @@ print(ledger)
   other modules see; see [Modules, access control and packages](modules.md#access-control).
   `private(set)` is accepted and ignored.
 - `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
-  [Classes](classes.md). `lazy` is not supported, and `open` is not supported yet.
+  [Classes](classes.md). `lazy` is not supported.
+- `open` is the access level above `public`, for a class that other modules can subclass and
+  for the members they can override; see [Classes](classes.md#open-and-other-modules).
 - `import` brings a Rust crate's names into scope (`import serde`, `import serde_json.to_string`);
   see [Rust interop](rust-interop.md#using-rust-crates). An `import` of anything that is not a
   crate passed to the compiler, such as `import Foundation`, is accepted and ignored.

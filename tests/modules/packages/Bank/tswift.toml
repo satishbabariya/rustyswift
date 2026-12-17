@@ -1,0 +1,4 @@
+# A library `open` class with required, throwing and convenience inits, subclassed in BankApp (#346, step 6).
+[package]
+name = "Bank"
+type = "lib"

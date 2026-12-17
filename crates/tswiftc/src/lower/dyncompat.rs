@@ -275,11 +275,22 @@ impl Lcx<'_> {
             }
             need.extend(more);
         }
-        if need.is_empty() {
-            return;
-        }
         // erase the traits' methods; trait → erased method name → its erasure
         let mut erased: HashMap<String, HashMap<String, (Vec<Erase>, Option<String>)>> = HashMap::new();
+        // a library's dispatch traits, which the library erased (its classes are `dyn` there):
+        // the impls of a subclass in this crate follow
+        for (c, h) in &self.hier_extern {
+            for f in &h.extern_sigs {
+                if let Some(Ok((params, ret))) = erasure(f)
+                    && f.sig.decl.inputs.first().is_some_and(|p| p.is_self())
+                {
+                    erased.entry(format!("{c}__Class")).or_default().insert(f.ident.name.to_string(), (params, ret));
+                }
+            }
+        }
+        if need.is_empty() && erased.is_empty() {
+            return;
+        }
         let mut new_items: Vec<Box<r::Item>> = vec![];
         for it in items.iter_mut() {
             let r::ItemKind::Trait(t) = &mut it.kind else { continue };

@@ -124,17 +124,6 @@ impl Callbacks for TswiftCallbacks {
         // `where T == U`: one parameter replaces the other (#296); `extension Array where Element ==
         // Int` uses `Int` for `Element` (#304)
         same_type::rewrite(&mut units, &mut externals);
-        // a library's overloads by parameter type get the Rust names the library compiled
-        // them to, from their signatures (#301)
-        let mut extern_overloads = overloads::Overloads::new();
-        for i in 0..externals.len() {
-            let others: Vec<tswift_syntax::ast::File> = externals.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, u)| u.file.clone()).collect();
-            let others: Vec<&tswift_syntax::ast::File> = others.iter().collect();
-            let mut ignored = vec![];
-            for (k, v) in overloads::rename_with(&mut externals[i].file, &mut ignored, &others) {
-                extern_overloads.entry(k).or_default().extend(v);
-            }
-        }
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
         let file = module::combine(&units);
@@ -142,19 +131,6 @@ impl Callbacks for TswiftCallbacks {
         if errors {
             return Compilation::Stop;
         }
-        let build = |file: &tswift_syntax::ast::File| {
-            let mut ix = if externals.is_empty() {
-                index::Index::build(file)
-            } else {
-                let mut all = file.clone();
-                for u in &externals {
-                    all.items.extend(u.file.items.iter().cloned());
-                }
-                index::Index::build(&all)
-            };
-            ix.external = module::declared_types(&externals);
-            ix
-        };
         let mut file = file;
         // `Swift.min`, `Lib.f`: module qualification is dropped (#265)
         let qualified = file_private::strip_module_qualifiers(&mut file, &libraries, &module::declared_types(&externals));
@@ -171,23 +147,43 @@ impl Callbacks for TswiftCallbacks {
                 v.init = Some(tswift_syntax::ast::Expr { kind: tswift_syntax::ast::ExprKind::Nil, span });
             }
         }
+        {
+            let extern_files: Vec<&tswift_syntax::ast::File> = externals.iter().map(|u| &u.file).collect();
+            // class hierarchies: Swift's declaration errors (`docs/design/proposals/class-inheritance.md`)
+            if emit(sess, &rb, &inherit::check(&file, &extern_files)) {
+                return Compilation::Stop;
+            }
+        }
+        // the hierarchy passes run over the crate and its libraries' interfaces together: a
+        // client subclass sees a library class as the library compiled it (proposal 6.3)
+        if emit(sess, &rb, &inherit::rewrite_with_externals(&mut file, &mut externals)) {
+            return Compilation::Stop;
+        }
+        // a library's overloads by parameter type get the Rust names the library compiled
+        // them to, from their signatures (#301)
+        let mut extern_overloads = overloads::Overloads::new();
+        for i in 0..externals.len() {
+            let others: Vec<tswift_syntax::ast::File> = externals.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, u)| u.file.clone()).collect();
+            let others: Vec<&tswift_syntax::ast::File> = others.iter().collect();
+            let mut ignored = vec![];
+            for (k, v) in overloads::rename_with(&mut externals[i].file, &mut ignored, &others) {
+                extern_overloads.entry(k).or_default().extend(v);
+            }
+        }
+        let build = |file: &tswift_syntax::ast::File| {
+            let mut ix = if externals.is_empty() {
+                index::Index::build(file)
+            } else {
+                let mut all = file.clone();
+                for u in &externals {
+                    all.items.extend(u.file.items.iter().cloned());
+                }
+                index::Index::build(&all)
+            };
+            ix.external = module::declared_types(&externals);
+            ix
+        };
         let extern_files: Vec<&tswift_syntax::ast::File> = externals.iter().map(|u| &u.file).collect();
-        // class hierarchies: Swift's declaration errors (`docs/design/proposals/class-inheritance.md`)
-        if emit(sess, &rb, &inherit::check(&file, &extern_files)) {
-            return Compilation::Stop;
-        }
-        // their initializer rules: inherited and implicit initializers, `required`
-        // subscripts in hierarchies: methods that dispatch, plus forwarding subscripts
-        inherit::subscripts_to_methods(&mut file);
-        // stored properties that subclasses override: virtual (storage + computed property)
-        if emit(sess, &rb, &inherit::virtualize_overridden_stored(&mut file)) {
-            return Compilation::Stop;
-        }
-        if emit(sess, &rb, &inherit::synthesize_inits(&mut file)) {
-            return Compilation::Stop;
-        }
-        // inherited static members: `Sub.make()` → `Base.make()`
-        inherit::redirect_statics(&mut file);
         // functions that differ only in parameter types get one Rust name each (#266)
         let mut overload_diags = vec![];
         let mut overloads = overloads::rename_with(&mut file, &mut overload_diags, &extern_files);

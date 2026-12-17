@@ -1,0 +1,7 @@
+# Swift's access rules for subclassing across modules (#346, step 6).
+[package]
+name = "BadZooApp"
+type = "bin"
+
+[dependencies]
+Zoo = { path = "../Zoo" }
