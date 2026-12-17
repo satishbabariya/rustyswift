@@ -9,8 +9,11 @@
 # Every program of tests/run, tests/fail, tests/conformance, examples and the no-ICE corpus is
 # lowered by both compilers (`--emit-ast-debug`, metadata only) and the two outputs (the lowered
 # Rust and the diagnostics) are compared. rustc's diagnostics come in no fixed order, so they
-# are compared as a sorted list. A program that uses inheritance is skipped: one whose
-# output from either compiler mentions it (the base compiler rejects every use of it).
+# are compared as a sorted list. A program that uses inheritance is skipped. That is decided from
+# the program's source (a class whose inheritance clause names a class declared in the file, or
+# `override`, `super`, `open`), or from the base compiler's diagnostics about inheritance; never
+# from the new compiler's output, so a plain program that the new compiler wrongly lowers as a
+# hierarchy is reported, not skipped.
 set -u
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -35,8 +38,24 @@ cargo build -q -p tswiftc || exit 1
 NEW=$ROOT/target/debug/tswiftc
 
 # 2. lower everything with both
-# (the last alternative: the lowered Rust of a hierarchy, whose dispatch trait is `C__Class`)
-inheritance='class inheritance|cannot be subclassed|`super` is not supported|`override`|`required`|`open`|override|inherits from|superclass|final class|__Class\b'
+inheritance='class inheritance|cannot be subclassed|`super` is not supported|`override`|`required`|`open`|override|inherits from|superclass|final class'
+# exit 0 when the source uses inheritance (comments and string literals left out)
+uses_inheritance='
+import re, sys
+src = open(sys.argv[1], errors="replace").read()
+src = re.sub(r"/\*.*?\*/", " ", src, flags=re.S)
+src = re.sub(r"//[^\n]*", " ", src)
+src = re.sub(r"\"\"\".*?\"\"\"", "\"\"", src, flags=re.S)
+src = re.sub(r"\"(?:[^\"\\\n]|\\.)*\"", "\"\"", src)
+member = {"func", "var", "let", "subscript", "init", "deinit", "static", "final"}
+classes = {n for n in re.findall(r"\bclass\s+([A-Za-z_]\w*)", src) if n not in member}
+for name, sup in re.findall(r"\bclass\s+([A-Za-z_]\w*)\s*(?:<[^>{]*>)?\s*:\s*([A-Za-z_]\w*)", src):
+    if name not in member and sup in classes:
+        sys.exit(0)
+decl = r"(?:func|var|let|init|subscript|class|static|final|convenience|required|public|internal|fileprivate|private|override|open)\b"
+used = re.search(r"(?<![.\w])(?:override|open)[ \t]+" + decl, src) or re.search(r"(?<![.\w])super\s*[.\[]", src)
+sys.exit(0 if used else 1)
+'
 # the diagnostics as a sorted list of messages
 normalize='
 import re, sys
@@ -58,7 +77,7 @@ while IFS= read -r f; do
   "$BIN" --emit-ast-debug "$f" --emit=metadata -o "$OUT/$key.base.rmeta" > /dev/null 2> "$OUT/$key.base" < /dev/null
   "$NEW" --emit-ast-debug "$f" --emit=metadata -o "$OUT/$key.new.rmeta" > /dev/null 2> "$OUT/$key.new" < /dev/null
   for v in base new; do python3 -c "$normalize" "$OUT/$key.$v"; done
-  if grep -qE "$inheritance" "$OUT/$key.base" "$OUT/$key.new"; then
+  if python3 -c "$uses_inheritance" "$f" || grep -qE "$inheritance" "$OUT/$key.base"; then
     skipped=$((skipped+1)); continue
   fi
   if cmp -s "$OUT/$key.base" "$OUT/$key.new"; then
