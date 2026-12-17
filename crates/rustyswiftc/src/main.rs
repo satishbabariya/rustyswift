@@ -1,6 +1,6 @@
 //! `rustyswiftc` – the rustyswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `rustyswiftc file.swift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `rustyswiftc file.swift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.swift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -58,6 +58,8 @@ struct RustySwiftCallbacks {
     implicit_copies: bool,
     /// the `implicit-copy` lint's level (`-W implicit-copy`); `None`: allowed
     copy_lint: Option<rustyswift_syntax::diag::Level>,
+    /// the `unneeded-copy` lint's level (`-W unneeded-copy`); `None`: allowed
+    unneeded_lint: Option<rustyswift_syntax::diag::Level>,
     /// with `implicit_copies`: the parameters inferred `borrowing`
     inferred_params: std::collections::HashSet<rustyswift_syntax::Span>,
     /// the interface of a library, written once analysis succeeds
@@ -279,6 +281,7 @@ impl Callbacks for RustySwiftCallbacks {
         setup(&mut lcx);
         lcx.inferred_params = std::mem::take(&mut self.inferred_params);
         lcx.copy_lint = self.copy_lint;
+        lcx.unneeded_lint = self.unneeded_lint;
         let k = lcx.lower_file(&file, whole);
         if emit(sess, &rb, &lcx.diags) {
             return Compilation::Stop;
@@ -381,15 +384,16 @@ fn runtime_dir() -> Option<PathBuf> {
 /// `-Dimplicit-copy`, `--allow=implicit-copy`, …; the last one wins), which are taken out of
 /// `args` since rustc does not know the lint, or else from `RUSTYSWIFT_IMPLICIT_COPY_LINT`
 /// (`warn`, `deny`, `allow`). Allowed by default.
-fn take_copy_lint(args: &mut Vec<String>) -> Result<Option<rustyswift_syntax::diag::Level>, String> {
+fn take_copy_lint(args: &mut Vec<String>, lint: &str, env: &str) -> Result<Option<rustyswift_syntax::diag::Level>, String> {
     use rustyswift_syntax::diag::Level;
     let level = |flag: &str| match flag {
         "-W" | "--warn" | "warn" => Ok(Some(Level::Warning)),
         "-D" | "--deny" | "-F" | "--forbid" | "deny" | "forbid" => Ok(Some(Level::Error)),
         "-A" | "--allow" | "allow" => Ok(None),
-        _ => Err(format!("`RUSTYSWIFT_IMPLICIT_COPY_LINT` must be `warn`, `deny` or `allow`, not `{flag}`")),
+        _ => Err(format!("`{env}` must be `warn`, `deny` or `allow`, not `{flag}`")),
     };
-    let is_lint = |s: &str| s == "implicit-copy" || s == "implicit_copy";
+    let snake = lint.replace('-', "_");
+    let is_lint = |s: &str| s == lint || s == snake;
     let mut found = None;
     let mut i = 1;
     while i < args.len() {
@@ -412,7 +416,7 @@ fn take_copy_lint(args: &mut Vec<String>) -> Result<Option<rustyswift_syntax::di
     }
     match found {
         Some(l) => Ok(l),
-        None => match std::env::var("RUSTYSWIFT_IMPLICIT_COPY_LINT") {
+        None => match std::env::var(env) {
             Ok(v) if !v.is_empty() => level(v.as_str()),
             _ => Ok(None),
         },
@@ -446,7 +450,7 @@ fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -538,8 +542,9 @@ fn main() -> ExitCode {
     while let Some(i) = args.iter().position(|a| a == "--implicit-copies" || a == "--no-implicit-copies") {
         implicit_copies = args.remove(i) == "--implicit-copies";
     }
-    let copy_lint = match take_copy_lint(&mut args) {
-        Ok(level) => level,
+    let lints = take_copy_lint(&mut args, "implicit-copy", "RUSTYSWIFT_IMPLICIT_COPY_LINT").and_then(|c| Ok((c, take_copy_lint(&mut args, "unneeded-copy", "RUSTYSWIFT_UNNEEDED_COPY_LINT")?)));
+    let (copy_lint, unneeded_lint) = match lints {
+        Ok(levels) => levels,
         Err(e) => {
             eprintln!("error: {e}");
             return usage();
@@ -592,7 +597,7 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
     }
-    let mut cb = RustySwiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, copy_lint, inferred_params: Default::default(), interface: None, ide_facts };
+    let mut cb = RustySwiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, copy_lint, unneeded_lint, inferred_params: Default::default(), interface: None, ide_facts };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
 }

@@ -416,6 +416,11 @@ pub struct Lcx<'a> {
     pub copy_lint: Option<rustyswift_syntax::diag::Level>,
     /// the lint's first report carries a note on where it comes from
     pub copy_lint_noted: bool,
+    /// the `unneeded-copy` lint's level: an explicit `copy` that copies nothing the program needs
+    pub unneeded_lint: Option<rustyswift_syntax::diag::Level>,
+    pub unneeded_lint_noted: bool,
+    /// `copy x` at `x`'s last use (`liveness::Analysis::last_copies`)
+    pub last_copies: HashSet<rustyswift_syntax::Span>,
     /// with `implicit_copies`: the variables the call being lowered passes `inout`
     pub call_inout_roots: Vec<String>,
     /// `liveness::Analysis::for_origins`
@@ -521,6 +526,9 @@ impl<'a> Lcx<'a> {
             inferred_params: HashSet::new(),
             copy_lint: None,
             copy_lint_noted: false,
+            unneeded_lint: None,
+            unneeded_lint_noted: false,
+            last_copies: HashSet::new(),
             call_inout_roots: Vec::new(),
             for_origins: HashMap::new(),
             param_copies: HashSet::new(),

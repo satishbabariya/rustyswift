@@ -1,0 +1,4 @@
+tri [3, 4, 5]
+["tri"] tri:3
+tri
+sq:0
