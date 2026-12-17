@@ -63,7 +63,7 @@ unchanged:
 **`final` members.** The step-1 checks already reject overriding a `final` member. The member
 stays a dispatch slot. The proposal's inherent-only `final` members are an optimization that
 changes nothing observable, so it is left out. It could later let `final` members be generic or
-take closures (#360).
+take closures (#360), before #360 erased closure members.
 
 **Found on the way: #366.** A mutating access below a computed property with a setter
 (`s.p.append(x)`, `s.p[i] = v`) mutates a temporary. This is true on every type, not only in

@@ -11,7 +11,7 @@ class Animal: Named {
     let name: String
     init(name: String) { self.name = name }
     subscript<T>(i: T) -> Int { 0 }
-    func each(_ f: (Int) -> Void) { f(1) }
+    func each<T>(_ x: T) {}
 }
 
 class Dog: Animal {

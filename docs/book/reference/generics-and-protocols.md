@@ -661,6 +661,34 @@ for s in borrow shapes {
 3.0
 ```
 
+Requirements may take closures (`@escaping` or not) and return them, as in a visitor or a
+callback API. A protocol with a generic requirement (`func f<T>(_ x: T)`) or an `async` one cannot
+be used as `any P` yet; use a generic parameter or `some P` there.
+
+```swift
+protocol Visitor {
+    func visit(_ f: (Int) -> Void)
+    func counter() -> () -> Int
+}
+struct Digits: Visitor {
+    func visit(_ f: (Int) -> Void) { f(1); f(2) }
+    func counter() -> () -> Int {
+        var n = 0
+        return { n += 1; return n }
+    }
+}
+
+let v: any Visitor = Digits()
+var total = 0
+v.visit { total += $0 }
+let next = v.counter()
+print(total, next(), next())
+```
+
+```output
+3 1 2
+```
+
 A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value cannot be printed
 or compared, so a struct holding one gets no automatic `Debug` or `Equatable`.
 

@@ -12,12 +12,14 @@ mod class;
 mod default_fns;
 mod describe;
 mod dispatch;
+mod dyncompat;
 mod element_ref;
 mod expr;
 mod foundation;
 mod globals;
 mod hier;
 pub use globals::type_source;
+pub use dyncompat::EXT_SUFFIX;
 mod infer;
 mod item;
 mod overload;
@@ -234,6 +236,8 @@ pub struct Lcx<'a> {
     pub actor_reported: HashSet<(u32, u32)>,
     /// protocols with an `async` requirement (no `any P` yet)
     pub async_protocols: HashSet<String>,
+    /// protocol → a requirement of it that is generic or returns `some` (not usable as `any P`, #360)
+    pub generic_protocols: HashMap<String, String>,
     /// an `AsyncSequence`/`AsyncIteratorProtocol` constraint was lowered: the file imports
     /// `AsyncIteratorProtocol` so `it.next()` works on `S.AsyncIterator`
     pub async_sequence_bound: bool,
@@ -375,6 +379,7 @@ impl<'a> Lcx<'a> {
             actor_free: HashSet::new(),
             actor_reported: HashSet::new(),
             async_protocols: HashSet::new(),
+            generic_protocols: HashMap::new(),
             async_sequence_bound: false,
             collection_self: false,
             foreign_ext_depth: None,
@@ -501,6 +506,21 @@ impl<'a> Lcx<'a> {
                 _ => None,
             })
             .collect();
+        self.generic_protocols = file
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Protocol(p) => p
+                    .members
+                    .iter()
+                    .find_map(|m| match &m.kind {
+                        ItemKind::Func(f) if !f.generics.params.is_empty() || f.ret.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Some(_))) => Some(f.name.name.clone()),
+                        _ => None,
+                    })
+                    .map(|m| (p.name.name.clone(), m)),
+                _ => None,
+            })
+            .collect();
         self.compute_printable(file);
         self.compute_describe_params(file);
         self.compute_clone_protocols(file);
@@ -589,6 +609,8 @@ impl<'a> Lcx<'a> {
             items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, msp));
         }
 
+        // closure members of traits used as trait objects (#360)
+        self.erase_closure_members(&mut items);
         let attrs = self.crate_attrs(sp);
         r::Crate {
             id: r::DUMMY_NODE_ID,
