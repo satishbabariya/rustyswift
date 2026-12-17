@@ -257,6 +257,39 @@ impl SwiftEmitter {
             })];
             kept.clear();
         }
+        // E0072: a value type that stores itself (#371), in Swift's words
+        if let Some(rest) = title.strip_prefix("recursive type").or_else(|| title.strip_prefix("recursive types"))
+            && title.ends_with("infinite size")
+            && let Some(name) = rest.split('`').nth(1)
+        {
+            let primary = diag.span.primary_spans().first().copied();
+            let decl = primary.and_then(|sp| self.snippet(sp)).unwrap_or_default();
+            let is_enum = decl.split_whitespace().any(|w| w == "enum");
+            let msg = if is_enum {
+                format!("recursive enum '{name}' is not marked 'indirect'")
+            } else {
+                format!("value type '{name}' cannot have a stored property that recursively contains it")
+            };
+            diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            if let Some(sp) = primary {
+                span.push_primary_span(sp);
+            }
+            let label = if is_enum { format!("this case's payload contains '{name}'") } else { format!("this stored property contains '{name}'") };
+            for (sp, _) in diag.span.span_labels_raw() {
+                if Some(*sp) != primary {
+                    span.push_span_label(*sp, label.clone());
+                }
+            }
+            diag.span = span;
+            diag.code = None;
+            children = vec![help(if is_enum {
+                format!("mark it `indirect enum {name}`, or the case `indirect case`")
+            } else {
+                format!("store it in a class, an array (`[{name}]`) or an `indirect enum` instead")
+            })];
+            kept.clear();
+        }
         // a nested function that stayed a Rust `fn` item (generic, recursive, …) using a local
         if title == "can't capture dynamic environment in a fn item" {
             diag.messages = vec![(

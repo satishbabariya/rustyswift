@@ -27,8 +27,8 @@ the field (`[Node(value: 0, children: [])]`). No benchmark, app, conformance or 
 changes its lowering, apart from the new test.
 
 A struct that stores itself by value (`let supported: ClosedRange<Version>`) is still rejected, as
-a recursive type of infinite size (rustc E0072), as in Swift. The original fuzz input is now that
-error (`tests/fail/recursive_value_field_default.tswift`).
+in Swift ("value type 'Version' cannot have a stored property that recursively contains it", see
+#371). The original fuzz input is now that error (`tests/fail/recursive_value_field_default.tswift`).
 
 `Lcx::inlining_defaults` stays as a backstop. If an inlined default is re-entered because the
 graph missed a construction, tswiftc reports an error instead of expanding forever.

@@ -1,4 +1,4 @@
-// error: recursive type `Version` has infinite size
+// error: value type 'Version' cannot have a stored property that recursively contains it
 // Found by tswift-fuzz (#362): a struct holding a range of itself is a recursive value type,
 // rejected as in Swift. Its default constructs `Version` without `supported:`, which used to
 // be inlined forever until tswiftc ran out of memory.
