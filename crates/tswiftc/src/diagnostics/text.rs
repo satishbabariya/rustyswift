@@ -786,6 +786,9 @@ fn print_path(segs: &[String], args: &[Ty]) -> String {
             // a class type `C` is `Rc<C>` (docs/design/classes.md)
             ("Rc", [t]) => return print_ty(t),
             ("Field" | "Unowned", [t]) => return print_ty(t),
+            // the runtime's wrappers of a value passed as a sequence (#359, #384)
+            ("ClassSeq" | "ClassIter", [t]) => return print_ty(t),
+            ("StrSeq", []) => return "String".into(),
             ("WeakRef", [t]) => {
                 let inner = print_ty(t);
                 return if needs_parens_for_postfix(t) || matches!(t, Ty::Dyn(_)) { format!("({inner})?") } else { format!("{inner}?") };

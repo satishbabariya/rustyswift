@@ -246,6 +246,10 @@ impl<'a> Lcx<'a> {
     /// in Swift (#348). Returns the rewritten expression, or `None` when nothing is copied.
     pub fn copy_self_result(&self, e: &Expr) -> Option<Expr> {
         let wrap = |e: &Expr| Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(e.clone())), span: e.span };
+        // `self` in an `extension Sequence` is already a copy (`SeqCopy`, `ts_to_array`, #384)
+        if self.sequence_self && matches!(e.kind, ExprKind::SelfValue) {
+            return None;
+        }
         match &e.kind {
             ExprKind::Paren(x) => self.copy_self_result(x).map(|x| Expr { kind: ExprKind::Paren(Box::new(x)), span: e.span }),
             ExprKind::Ternary(c, a, b) => {
@@ -352,7 +356,8 @@ impl<'a> Lcx<'a> {
     /// `self` used as a whole value (`let c = self`, `return self`, an argument) behind a
     /// `&self` receiver is a copy, as in Swift: `(*self).clone()`.
     fn copy_self_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
-        if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) && self.class_self().is_none() {
+        // (in an `extension Sequence`, `self` as a value is already a copy, #372)
+        if matches!(e.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.self_ref) && self.class_self().is_none() && !self.sequence_self {
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -541,9 +546,9 @@ impl<'a> Lcx<'a> {
                 // of its elements, as an Array (#372)
                 if self.sequence_self && self.fns.last().is_some_and(|f| f.self_ref) {
                     let s = self.rb.expr_ident("self", sp);
-                    // in a member that returns `Self` (which requires `Self: Clone`): a copy of it
+                    // in a member that returns `Self` (which requires `Self: SeqCopy`): a copy of it
                     if self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|t| matches!(t.kind, TypeKind::SelfType)) {
-                        return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![s], sp);
+                        return self.rb.call_global(&["tswift_rt", "SeqCopy", "ts_seq_copy"], thin_vec![s], sp);
                     }
                     return self.rb.call_global(&["tswift_rt", "SequenceView", "ts_to_array"], thin_vec![s], sp);
                 }
@@ -2156,6 +2161,14 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is `e` a value of a type parameter constrained to Swift's `Sequence` (`s` with `S: Sequence`)?
+    fn is_generic_sequence_value(&self, e: &Expr) -> bool {
+        !self.ix.protocols.contains_key("Sequence")
+            && self.type_of(e).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1
+                && self.is_generic_name(&segs[0].name.name)
+                && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence")))
+    }
+
     /// Is `e` a value of one of the function's type parameters (`s` with `S: Sequence`)?
     fn is_generic_value(&self, e: &Expr) -> bool {
         !matches!(e.kind, ExprKind::SelfValue)
@@ -2576,10 +2589,12 @@ impl<'a> Lcx<'a> {
                 // `zip(object, xs)` with a class's object that is a sequence (#359)
                 if info.is_none() && id.name == "zip" && lowered.len() == args.len() {
                     for (v, a) in lowered.iter_mut().zip(args) {
-                        if self.class_sequence_kind(&a.value) == Some("ClassSeq") {
+                        // (and a String, #384)
+                        let w = if self.is_text_value(&a.value) { Some("ts_str_seq") } else { self.class_sequence_kind(&a.value).filter(|k| *k == "ClassSeq") };
+                        if let Some(w) = w {
                             let vsp = v.span;
                             let inner = std::mem::replace(v, self.rb.err_expr(vsp));
-                            *v = self.rb.call_global(&["tswift_rt", "ClassSeq"], thin_vec![inner], vsp);
+                            *v = self.rb.call_global(&["tswift_rt", w], thin_vec![inner], vsp);
                         }
                     }
                 }
@@ -2733,12 +2748,37 @@ impl<'a> Lcx<'a> {
                     self.check_mutated_chain(base);
                 }
                 let r = if mutating && (through_subscript(base) || through_unwrap(base)) { self.place(base, true) } else { self.recv_value(base) };
-                // the program's `extension Sequence` member on a value of a generic `S: Sequence`:
-                // `::tswift_rt::SeqRef(&s).m()` (#372)
-                let r = if info.as_ref().is_some_and(|f| f.owner == "Sequence" && !self.ix.protocols.contains_key("Sequence")) && self.known_collection(base) == Some(false) && self.is_generic_value(base) {
+                // the program's `extension Sequence` member (#372), or one of Swift's Sequence
+                // algorithms (#384), on a value of a generic `S: Sequence`:
+                // `::tswift_rt::SeqRef(&s).m()`
+                let seq_member = match &info {
+                    Some(f) => f.owner == "Sequence" && !self.ix.protocols.contains_key("Sequence"),
+                    None => self.is_generic_sequence_value(base),
+                };
+                let seq_wrapped = seq_member && self.known_collection(base) == Some(false) && self.is_generic_value(base);
+                let r = if seq_wrapped {
                     let rsp = r.span;
                     let b = self.rb.addr_of(false, r, rsp);
                     self.rb.call_global(&["tswift_rt", "SeqRef"], thin_vec![b], rsp)
+                } else {
+                    r
+                };
+                let twin_key = match &info {
+                    Some(f) => (f.owner == "Sequence" || super::is_collection_protocol(&f.owner)).then(|| f.mangled.clone()),
+                    None => Some(crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
+                };
+                // a member both an `extension Sequence` and an `extension Collection` declare: Rust
+                // picks the Collection one for a collection through the probe's impls, whatever the
+                // receiver's type (#384); `self` in an `extension Sequence` has only the Sequence one
+                let probe = !seq_wrapped
+                    && !(self.sequence_self && matches!(base.kind, ExprKind::SelfValue))
+                    && twin_key.as_ref().is_some_and(|k| super::twin_probe(self.ix, &name.name, k));
+                let r = if probe {
+                    let rsp = r.span;
+                    let inner = self.rb.addr_of(false, r, rsp);
+                    let p = self.rb.call(self.rb.expr_path(self.rb.path(&["crate", "__TsTwinProbe"], rsp)), thin_vec![inner], rsp);
+                    let p = self.rb.addr_of(false, p, rsp);
+                    self.rb.paren(p, rsp)
                 } else {
                     r
                 };
@@ -2769,14 +2809,12 @@ impl<'a> Lcx<'a> {
                     },
                 };
                 // a member both the program's `extension Sequence` and `extension Collection`
-                // declare: the Collection one on a collection, and on a receiver of unknown type
-                // (most are collections; for one that is not, rustc reports it) (#372)
-                let twin_key = match &info {
-                    Some(f) => (f.owner == "Sequence" || super::is_collection_protocol(&f.owner)).then(|| f.mangled.clone()),
-                    None => Some(crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
-                };
+                // declare that the probe cannot choose (`mutating`, or `Self` in its signature): the
+                // Collection one on a collection and on a receiver of unknown type (#372)
                 let mname = match twin_key {
-                    Some(k) if super::sequence_twin(self.ix, &name.name, &k) && self.known_collection(base) == Some(false) => format!("ts_seq_{mname}"),
+                    Some(k) if super::sequence_twin(self.ix, &name.name, &k) && !super::twin_probe(self.ix, &name.name, &k) && self.known_collection(base) == Some(false) => {
+                        format!("ts_seq_{mname}")
+                    }
                     _ => mname,
                 };
                 // an element closure that was lent its element: the borrowing form (`element_ref.rs`)
@@ -2805,6 +2843,13 @@ impl<'a> Lcx<'a> {
                     let mut a = thin_vec![self.rb.addr_of(mutable, b, sp)];
                     a.extend(lowered);
                     return self.rb.call_global(&["tswift_rt", tr, &mname], a, sp);
+                }
+                // a Sequence algorithm on a generic `S: Sequence`, through the view (not in the
+                // prelude): `::tswift_rt::SequenceView::ts_map(&SeqRef(&s), f)` (#384)
+                if info.is_none() && seq_wrapped {
+                    let mut a = thin_vec![self.rb.addr_of(false, r, sp)];
+                    a.extend(lowered);
+                    return self.rb.call_global(&["tswift_rt", "SequenceView", &mname], a, sp);
                 }
                 // `a.swapAt(0, a.count - 1)`: the arguments are evaluated before the
                 // receiver's mutable borrow starts, as in Swift
@@ -3408,14 +3453,15 @@ impl<'a> Lcx<'a> {
                     TypeKind::Array(e) => Some(*e),
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
-                    _ => None,
+                    // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
+                    _ => self.generic_seq_elem(&self.norm_ty(t)),
                 },
                 _ => None,
             };
             // (and a generic parameter: `xs.map { $0.description }` with `T: CustomStringConvertible`, #306)
             let crate_elem = recv_elem.as_ref().filter(|e| {
                 (!matches!(self.recv_of(e), Recv::Unknown)
-                    || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name))
+                    || matches!(&e.kind, TypeKind::Path(segs) if (1..=2).contains(&segs.len()) && self.is_generic_name(&segs[0].name.name))
                     // stored closures: `fs.map { apply($0, to: 1) }`
                     || matches!(e.kind, TypeKind::Function { .. }))
                     && self.class_of_type(e).is_none()
@@ -3569,7 +3615,22 @@ impl<'a> Lcx<'a> {
         if !want_seq && !want_iter {
             return None;
         }
+        // a String's Characters (#384)
+        if want_seq && self.is_text_value(value) {
+            return Some("ts_str_seq");
+        }
         self.class_sequence_kind(value).filter(|k| if *k == "ClassSeq" { want_seq } else { want_iter })
+    }
+
+    /// Is `value` a `String` or `Substring` (the standard ones)?
+    pub fn is_text_value(&self, value: &Expr) -> bool {
+        self.type_of(value).is_some_and(|t| self.is_text_type(&t))
+    }
+
+    /// Is `t` Swift's `String` or `Substring`?
+    pub fn is_text_type(&self, t: &Type) -> bool {
+        matches!(&self.norm_ty(t).kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty()
+            && matches!(s[0].name.name.as_str(), "String" | "Substring") && !self.ix.types.contains(&s[0].name.name))
     }
 
     /// `ClassSeq` when `value` is an object of a class of the program that is a sequence (or a
@@ -3867,6 +3928,8 @@ impl<'a> Lcx<'a> {
                     // `AnySequence(object)` / `AnyIterator(object)` of a class's object (#359)
                     let v = match self.class_sequence_kind(&a.value) {
                         Some(w) if !closure && (w == "ClassSeq") == (b == "AnySequence") => self.rb.call_global(&["tswift_rt", w], thin_vec![v], sp),
+                        // `AnySequence("abc")`: its Characters (#384)
+                        _ if !closure && b == "AnySequence" && self.is_text_value(&a.value) => self.rb.call_global(&["tswift_rt", "ts_str_seq"], thin_vec![v], sp),
                         _ => v,
                     };
                     let mut p = self.type_ref_path(t, csp);

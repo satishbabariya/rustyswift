@@ -232,7 +232,8 @@ impl<'a> Lcx<'a> {
                 if kind != FnKind::Free
                     && d == self.self_types.len()
                     && self.foreign_ext_head == "Sequence"
-                    && super::sequence_twin(self.ix, &f.name.name, &mangle(&f.name.name, &param_labels(&f.params))) =>
+                    && super::sequence_twin(self.ix, &f.name.name, &mangle(&f.name.name, &param_labels(&f.params)))
+                    && !super::twin_probe(self.ix, &f.name.name, &mangle(&f.name.name, &param_labels(&f.params))) =>
             {
                 format!("ts_seq_{name}")
             }
@@ -2474,18 +2475,23 @@ impl<'a> Lcx<'a> {
             let mut sig_fns: Vec<r::Fn> = Vec::new();
             let mut sigs = ThinVec::new();
             let mut impls = ThinVec::new();
+            let mut twin_sigs = ThinVec::new();
+            let mut twin_impls = ThinVec::new();
             for m in &members {
                 let mut with_body = ThinVec::new();
                 self.member_into(m, &mut with_body, FnKind::Method, false);
+                // a member its `extension Collection` twin shares: chosen through `TwinProbe` (#384)
+                let twin = seq_ext
+                    && matches!(&m.kind, ItemKind::Func(f) if super::twin_probe(self.ix, &f.name.name, &mangle(&f.name.name, &param_labels(&f.params))));
                 for mut a in with_body {
                     // a member of an `extension Sequence` that returns (or takes) `Self` copies the
-                    // sequence: it is there for the sequences that can be copied (#372)
+                    // sequence: a clone, or a lazy sequence's remaining elements (#372, #384)
                     if seq_ext
                         && coll_ext.is_none()
                         && let r::AssocItemKind::Fn(f) = &mut a.kind
                         && mentions_self_ty(&f.sig.decl)
                     {
-                        let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp), false);
+                        let clone = self.rb.trait_bound(self.rb.global_path(&["tswift_rt", "SeqCopy"], sp), false);
                         f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", sp), thin_vec![clone], sp));
                     }
                     if let r::AssocItemKind::Fn(f) = &a.kind {
@@ -2493,22 +2499,36 @@ impl<'a> Lcx<'a> {
                         sig.body = None;
                         strip_param_mut(&mut sig.sig.decl.inputs);
                         sig_fns.push(sig.clone());
-                        sigs.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(sig)), false, a.span));
+                        let sig = self.rb.assoc(r::AssocItemKind::Fn(Box::new(sig)), false, a.span);
+                        if twin { twin_sigs.push(sig) } else { sigs.push(sig) }
                     } else {
                         self.err(m.span, "only methods and computed properties can be added to a type from another crate");
                     }
                     a.vis = self.rb.vis(false, a.span);
-                    impls.push(a);
+                    if twin { twin_impls.push(a) } else { impls.push(a) }
                 }
             }
-            let tid = self.rb.ident(&tname, sp);
-            let trait_params: ThinVec<_> = implicit.iter().map(|n| self.rb.generic_param(self.rb.ident(n, sp), ThinVec::new())).collect();
-            let trait_generics = self.rb.generics(trait_params, ThinVec::new(), sp);
-            out.push(self.rb.trait_(tid, trait_generics, ThinVec::new(), sigs, false, sp));
-            let targs: ThinVec<_> = implicit.iter().map(|n| self.rb.ty_name(n, sp)).collect();
-            let seg = self.rb.segment(&tname, sp, Some(targs));
-            let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
-            out.push(self.rb.impl_(impl_generics, Some(tpath), self_ty, impls, sp));
+            // the members with a twin go in a trait of their own, which the probe implements too
+            for (tname, sigs, impls, twin) in [(tname.clone(), sigs, impls, false), (format!("{tname}twin"), twin_sigs, twin_impls, true)] {
+                if twin && sigs.is_empty() {
+                    continue;
+                }
+                let tid = self.rb.ident(&tname, sp);
+                let trait_params: ThinVec<_> = implicit.iter().map(|n| self.rb.generic_param(self.rb.ident(n, sp), ThinVec::new())).collect();
+                let trait_generics = self.rb.generics(trait_params, ThinVec::new(), sp);
+                let fns: Vec<r::Fn> = sigs.iter().filter_map(|a| match &a.kind {
+                    r::AssocItemKind::Fn(f) => Some((**f).clone()),
+                    _ => None,
+                }).collect();
+                out.push(self.rb.trait_(tid, trait_generics, ThinVec::new(), sigs, false, sp));
+                let targs: ThinVec<_> = implicit.iter().map(|n| self.rb.ty_name(n, sp)).collect();
+                let seg = self.rb.segment(&tname, sp, Some(targs));
+                let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
+                if twin && let Some(i) = self.twin_probe_impl(&fns, &impl_generics, &tpath, coll_ext.is_some(), &mut out, sp) {
+                    out.push(i);
+                }
+                out.push(self.rb.impl_(impl_generics.clone(), Some(tpath), self_ty.clone(), impls, sp));
+            }
         }
         self.collection_self = false;
         self.sequence_self = false;
@@ -2517,6 +2537,43 @@ impl<'a> Lcx<'a> {
         self.self_types.pop();
         self.generic_names.pop();
         out
+    }
+
+    /// The impl through which a call picks between an `extension Collection` member and its
+    /// `extension Sequence` twin (#384): `impl<'__a, …> Ext<Element> for TwinProbe<'__a, __C>`
+    /// (Collection) or `for &TwinProbe<'__a, __S>` (Sequence), each method forwarding to the
+    /// extension trait's: `Ext::<Element>::m(self.0, a)`.
+    fn twin_probe_impl(&mut self, sigs: &[r::Fn], g: &r::Generics, tpath: &r::Path, collection: bool, extra: &mut ThinVec<Box<r::Item>>, sp: rustc_span::Span) -> Option<Box<r::Item>> {
+        let (param, recv) = if collection { ("__C", "") } else { ("__S", "&") };
+        // the probe is the program's own type, so Rust knows that no Collection or `SequenceView`
+        // impl can make the two impls overlap
+        let decl = if std::mem::replace(&mut self.twin_probe_declared, true) {
+            ""
+        } else {
+            "#[doc(hidden)] pub struct __TsTwinProbe<'a, T: ?Sized>(pub &'a T);"
+        };
+        let src = format!("{decl} impl<'__a> __X for {recv}crate::__TsTwinProbe<'__a, {param}> {{}}");
+        let mut parsed = crate::tokens::parse_items(&self.sess.psess, &src, sp);
+        let imp_item = parsed.pop()?;
+        extra.extend(parsed);
+        let r::ItemKind::Impl(imp) = &imp_item.kind else { return None };
+        let mut generics = g.clone();
+        generics.params.insert(0, imp.generics.params.first()?.clone());
+        let mut items = ThinVec::new();
+        for f in sigs {
+            let mut args = thin_vec![self.rb.field(self.rb.expr_ident("self", sp), "0", sp, sp)];
+            for p in f.sig.decl.inputs.iter().skip(1) {
+                let r::PatKind::Ident(_, id, None) = &p.pat.kind else { return None };
+                args.push(self.rb.expr_ident(id.name.as_str(), sp));
+            }
+            let mut path = tpath.clone();
+            path.segments.push(self.rb.segment(f.ident.name.as_str(), sp, None));
+            let call = self.rb.call(self.rb.expr_path(path), args, sp);
+            let mut g = f.clone();
+            g.body = Some(self.rb.block(thin_vec![self.rb.tail(call)], sp));
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(Box::new(g)), false, sp));
+        }
+        Some(self.rb.impl_(generics, Some(tpath.clone()), imp.self_ty.clone(), items, sp))
     }
 
     // ───────────────────────────────────────────────── helpers

@@ -377,7 +377,8 @@ impl<'a> Lcx<'a> {
                     TypeKind::Array(e) => Some(*e),
                     _ if self.is_type_named(&t, "String") => Some(named_type("Character")),
                     TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(segs[0].generic_args[0].clone()),
-                    _ => None,
+                    // `for x in s` with `S: Sequence` (or a collection protocol): `S.Element` (#384)
+                    _ => self.generic_seq_elem(&t),
                 }
             }
         }
@@ -941,13 +942,32 @@ impl<'a> Lcx<'a> {
         match &t.kind {
             TypeKind::Array(e) => Some((**e).clone()),
             _ if self.is_type_named(t, "String") => Some(named_type("Character")),
-            _ => None,
+            _ => self.generic_seq_elem(t),
         }
+    }
+
+    /// `S.Element` for a type parameter `S` constrained to Swift's `Sequence` or a collection
+    /// protocol (#384).
+    pub fn generic_seq_elem(&self, t: &Type) -> Option<Type> {
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let n = &seg.name.name;
+        let std_seq = |p: &String| (p == "Sequence" || super::is_collection_protocol(p)) && !self.ix.protocols.contains_key(p);
+        if !seg.generic_args.is_empty() || !self.is_generic_name(n) || !self.generic_protocols(n).iter().any(std_seq) {
+            return None;
+        }
+        let mut segs = segs.clone();
+        segs.push(PathSegment { name: Ident { name: "Element".into(), span: seg.name.span }, generic_args: vec![] });
+        Some(mk(TypeKind::Path(segs)))
     }
 
     /// Return type of `recv.name(args)` for a receiver of type `owner`.
     pub fn method_ret(&self, owner: &Type, name: &str, args: &[Arg]) -> Option<Type> {
         let o = self.norm_ty(owner);
+        // a generic `S: Sequence` has an Array's algorithms, with Array results (#384)
+        if let Some(el) = self.generic_seq_elem(&o) {
+            return self.method_ret(&mk(TypeKind::Array(Box::new(el))), name, args);
+        }
         let owner_name = match self.recv_of(&o) {
             Recv::Crate(n) | Recv::Builtin(n) => n,
             Recv::Unknown => return None,
