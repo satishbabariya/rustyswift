@@ -74,7 +74,9 @@ pub struct Analysis {
     pub capture_copies: HashMap<Span, Vec<String>>,
     /// the sequences of `for` loops that borrow (C1 in the proposal): the sequence is used again
     /// after the loop, or is not owned, and the loop body does not change it. The loop iterates
-    /// it as `for x in borrow xs`, and its element is a borrow.
+    /// it as `for x in borrow xs`, and its element is a borrow. Also the subjects of `switch`es
+    /// over an owned variable that is used again after them and that no arm changes: the
+    /// `switch` matches it in place, and its bindings are borrows.
     pub borrowed_fors: HashSet<Span>,
     /// per closure (its body's span): the captures of [`Analysis::capture_copies`] that are (part
     /// of) a parameter whose borrow is being inferred, with that parameter's name span
@@ -82,6 +84,9 @@ pub struct Analysis {
     /// the borrowed `for` sequences ([`Analysis::borrowed_fors`]) rooted at a parameter whose
     /// borrow is being inferred: sequence span → the parameter's name span
     pub for_origins: HashMap<Span, Span>,
+    /// `copy x` expressions (their spans) of an owned local `x` that is not used after them:
+    /// moving `x` would do (the `unneeded-copy` lint)
+    pub last_copies: HashSet<Span>,
 }
 
 impl MoveSite {
@@ -881,7 +886,8 @@ impl<'a> Resolver<'a> {
             ExprKind::If(i) => self.if_expr(i),
             ExprKind::Switch(s) => {
                 self.expr(&s.subject);
-                let owner = if is_borrow(&s.subject) || self.not_owned_place(&s.subject) { Owner::Borrowed } else { Owner::Owned };
+                // (a subject the first run found used again is matched in place: `borrowed_fors`)
+                let owner = if is_borrow(&s.subject) || self.not_owned_place(&s.subject) || self.borrowed_fors.contains(&s.subject.span) { Owner::Borrowed } else { Owner::Owned };
                 for case in &s.cases {
                     self.push_scope();
                     for item in &case.items {
@@ -1012,6 +1018,17 @@ fn binds(p: &Pattern, binding: bool) -> bool {
     }
 }
 
+/// Whether `p` binds a `var` (which a borrowed match cannot give).
+fn binds_var(p: &Pattern) -> bool {
+    match &p.kind {
+        PatternKind::Binding { is_let, inner } => !is_let || binds_var(inner),
+        PatternKind::Tuple(ps) => ps.iter().any(binds_var),
+        PatternKind::EnumCase { payload, .. } => payload.iter().flatten().any(|a| binds_var(&a.pattern)),
+        PatternKind::OptionalSome(p) | PatternKind::Typed(p, _) | PatternKind::Cast(p, _) => binds_var(p),
+        _ => false,
+    }
+}
+
 /// Whether `p` contains an `as`/`is` pattern.
 fn casts(p: &Pattern) -> bool {
     match &p.kind {
@@ -1065,6 +1082,8 @@ struct Analyzer<'a> {
     borrowed_fors: &'a HashSet<Span>,
     /// `for` loops whose body does not change the sequence: (sequence span, its move site)
     for_candidates: &'a mut Vec<(Span, Span)>,
+    /// `copy x` of an owned local (the `copy` expression's span): whether `x` is used after it
+    copy_sites: &'a mut HashMap<Span, bool>,
 }
 
 impl Analyzer<'_> {
@@ -1471,7 +1490,20 @@ impl Analyzer<'_> {
                         self.expr(b, Use::Read, live)
                     }
                 }
-                OwnershipOp::Copy | OwnershipOp::Borrow => self.expr(b, Use::Read, live),
+                OwnershipOp::Copy => {
+                    // a copy of an owned local at its last use copies nothing the program needs
+                    if let ExprKind::Ident(id, _) = &strip_parens(b).kind
+                        && let Some(&v) = self.r.uses.get(&id.span)
+                        && self.tracked(v)
+                        && self.var(v).ctx == self.ctx
+                        && self.var(v).owner == Owner::Owned
+                    {
+                        let used_later = self.is_live(v, &live);
+                        *self.copy_sites.entry(e.span).or_insert(false) |= used_later;
+                    }
+                    self.expr(b, Use::Read, live)
+                }
+                OwnershipOp::Borrow => self.expr(b, Use::Read, live),
             },
             ExprKind::Tuple(args) => {
                 for a in args.iter().rev() {
@@ -1573,7 +1605,23 @@ impl Analyzer<'_> {
                 }
                 // matching a place the function does not own binds borrows (each one is copied
                 // where it is moved), so the subject is not copied as a whole
-                let su = if any_binds && !self.not_owned_place(&s.subject) { Use::Move } else { Use::Read };
+                let in_place = self.borrowed_fors.contains(&s.subject.span);
+                let su = if any_binds && !in_place && !self.not_owned_place(&s.subject) { Use::Move } else { Use::Read };
+                // an owned variable that is used again after the `switch` is matched in place, as
+                // a `for` loop borrows its sequence: its bindings borrow, and each one is copied
+                // where it is moved, instead of the whole value being copied. Not when an arm
+                // changes it (a borrow would be alive), and not a captured variable.
+                if su == Use::Move
+                    && let ExprKind::Ident(id, _) = &s.subject.kind
+                    && let Some(v) = self.path_root(&s.subject)
+                    && self.tracked(v)
+                    && self.var(v).ctx == self.ctx
+                    && self.var(v).simple
+                    && !self.r.mutated.get(&v).is_some_and(|ms| ms.iter().any(|m| within(*m, e.span)))
+                    && !s.cases.iter().any(|c| c.items.iter().any(|i| binds_var(&i.pattern) || casts(&i.pattern)))
+                {
+                    self.for_candidates.push((s.subject.span, id.span));
+                }
                 match &strip_parens(&s.subject).kind {
                     // a tuple of places is matched element by element
                     ExprKind::Tuple(es) if su == Use::Move => {
@@ -1705,6 +1753,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> 
     let mut capture_copies = HashMap::new();
     let mut capture_origins = HashMap::new();
     let mut for_candidates = vec![];
+    let mut copy_sites = HashMap::new();
     for b in &bodies {
         let mut an = Analyzer {
             r: &r,
@@ -1719,6 +1768,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> 
             fallthrough: Live::new(),
             borrowed_fors,
             for_candidates: &mut for_candidates,
+            copy_sites: &mut copy_sites,
         };
         if let Some(p) = r.pinned.get(&b.ctx) {
             an.pinned.push(p.clone());
@@ -1748,7 +1798,8 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> 
     }
     let mut moves: Vec<MoveSite> = sites.into_values().collect();
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
-    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new(), capture_origins, for_origins }, for_candidates)
+    let last_copies = copy_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
+    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new(), capture_origins, for_origins, last_copies }, for_candidates)
 }
 
 /// Whether span `a` lies within `b`.
@@ -1895,8 +1946,16 @@ mod tests {
 
     #[test]
     fn a_switch_moves_its_subject_only_when_an_arm_binds() {
-        let src = "func f(_ e: E) {\n    switch e {\n    case .a(let x): take(x)\n    default: break\n    }\n    switch e {\n    case .b: break\n    default: break\n    }\n    print(e)\n}\n";
+        // (a `var` binding: the subject is copied as a whole, not matched in place)
+        let src = "func f(_ e: E) {\n    switch e {\n    case .a(var x): take(x)\n    default: break\n    }\n    switch e {\n    case .b: break\n    default: break\n    }\n    print(e)\n}\n";
         assert_eq!(copies(src), ["2:e"]);
+    }
+
+    #[test]
+    fn a_switch_over_a_variable_used_again_matches_it_in_place() {
+        // the bindings borrow; a moved one is copied (not the whole subject)
+        let src = "func f(_ e: E) {\n    switch e {\n    case .a(let x): take(x)\n    default: break\n    }\n    print(e)\n}\n";
+        assert_eq!(copies(src), ["2:borrow e", "3:x!"]);
     }
 
     #[test]

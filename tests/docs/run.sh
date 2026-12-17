@@ -10,6 +10,7 @@
 #
 #   explicit           with `--no-implicit-copies` (the explicit ownership model)
 #   lint               with `-D implicit-copy` (every implicit copy is an error)
+#   unneeded           with `-D unneeded-copy` (every unneeded explicit copy is an error)
 #
 # A sample whose first line is `// file: <name>.swift` is a multi-file module: each such line
 # starts a new file, and the files are compiled together (`rustyswiftc <dir>`).
@@ -66,7 +67,7 @@ for dirpath, _, files in sorted(os.walk(root)):
             kind = parts[1] if len(parts) > 1 else 'run'
             if kind not in ('run', 'fail', 'trap', 'ignore'):
                 sys.exit(f'{rel}:{line}: unknown sample kind `{kind}`')
-            options = {'explicit': '--no-implicit-copies', 'lint': '-D implicit-copy'}
+            options = {'explicit': '--no-implicit-copies', 'lint': '-D implicit-copy', 'unneeded': '-D unneeded-copy'}
             for o in parts[2:]:
                 if o not in options:
                     sys.exit(f'{rel}:{line}: unknown sample option `{o}`')

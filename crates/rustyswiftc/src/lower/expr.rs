@@ -188,6 +188,13 @@ impl<'a> Lcx<'a> {
         {
             return self.rb.expr_ident(&id.name, self.sp(e.span));
         }
+        // an owned variable used again after the `switch` is matched in place (`match &s`); its
+        // bindings borrow, and each is copied where it is moved (`liveness.rs`)
+        if self.implicit_copies && matches!(e.kind, ExprKind::Ident(..)) && self.borrowed_fors.contains(&e.span) {
+            let p = self.place(e, false);
+            let psp = p.span;
+            return self.rb.addr_of(false, p, psp);
+        }
         // `switch (state, input)` in a method: a stored property of `self` in a tuple subject is
         // matched through a reference (`(&self.state, input)`), as `switch state` matches the
         // place, instead of being moved out of `self` (#141)
@@ -997,6 +1004,10 @@ impl<'a> Lcx<'a> {
                 }
                 OwnershipOp::Consume => self.expr_with(inner, expected),
                 OwnershipOp::Copy => {
+                    if self.implicit_copies && self.last_copies.contains(&e.span) {
+                        let text = path_text_of(inner);
+                        self.note_unneeded_copy(e.span, inner, format!("{text} is not used after this, so it can move instead"));
+                    }
                     let i = self.expr(inner);
                     // (a copy already: an implicit copy of `inner`)
                     if self.implicit_copies && is_clone(&i) {
@@ -4170,6 +4181,19 @@ impl<'a> Lcx<'a> {
                 let v = self.rb.method(v, "clone", sp, ThinVec::new(), sp);
                 self.rb.addr_of(false, v, sp)
             }
+            // `copy x` lent to a `borrowing` parameter (declared or inferred): the copy would be
+            // borrowed and dropped, so `x` itself is lent
+            ParamMode::Borrowing
+                if self.implicit_copies
+                    && let ExprKind::Ownership(OwnershipOp::Copy, inner) = &a.value.kind
+                    && plain_place(inner)
+                    && !place_root_name(inner).is_some_and(|n| self.call_inout_roots.contains(&n) || self.global_cell(&n).is_some()) =>
+            {
+                let text = path_text_of(inner);
+                self.note_unneeded_copy(a.value.span, inner, format!("{text} is lent to a `borrowing` parameter, which cannot change or keep it"));
+                let lent = Arg { value: (**inner).clone(), ..a.clone() };
+                self.arg_for_param(&lent, p)
+            }
             ParamMode::Borrowing if self.implicit_copies && !self.borrowed_args.contains(&a.value.span) => {
                 // a borrowed argument is not moved: no implicit copy (`copies.rs`)
                 self.borrowed_args.insert(a.value.span);
@@ -5974,6 +5998,20 @@ fn is_simple_index(e: &Expr) -> bool {
 /// A place, or a member of a closure's `$0` (`$0.team`), for a tuple comparison's borrows.
 /// A variable or a stored-property path (`s`, `p.name`): borrowed in place where the lowering
 /// takes a reference anyway (no subscript, no call)
+/// `` `x` `` for a place, for a diagnostic; "the value" otherwise
+fn path_text_of(e: &Expr) -> String {
+    fn go(e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Ident(id, _) => Some(id.name.clone()),
+            ExprKind::SelfValue => Some("self".into()),
+            ExprKind::Member(b, n) => Some(format!("{}.{}", go(b)?, n.name)),
+            ExprKind::Paren(b) => go(b),
+            _ => None,
+        }
+    }
+    go(e).map_or_else(|| "the value".into(), |t| format!("`{t}`"))
+}
+
 fn plain_place(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Ident(_, g) => g.is_empty(),

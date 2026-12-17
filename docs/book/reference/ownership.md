@@ -132,6 +132,28 @@ help: write the copy explicitly: `copy xs`
 
 `rustyswiftc --emit-implicit-copies` prints the same list without compiling.
 
+The `unneeded-copy` lint is the other direction: it reports an explicit `copy x` that copies
+nothing the program needs, which code written for `--no-implicit-copies` often has. A copy lent
+to a `borrowing` parameter (declared, or inferred because the function only reads it) is one: the
+compiler lends `x` itself instead. A copy at `x`'s last use is another: `x` could move. It is
+allowed by default; `-W unneeded-copy` or `-D unneeded-copy` turn it on
+(`RUSTYSWIFT_UNNEEDED_COPY_LINT=warn` for `rustyswift build`):
+
+```swift,fail,unneeded
+func total(_ v: [Int]) -> Int { v.reduce(0, +) }
+let xs = [1, 2]
+print(total(copy xs))
+let ys = copy xs
+print(ys)
+```
+
+```error
+unneeded copy of `xs`
+`xs` is lent to a `borrowing` parameter, which cannot change or keep it
+`xs` is not used after this, so it can move instead
+help: remove `copy`
+```
+
 ## `Copyable` types
 
 A `Copyable` type is copied instead of moved, bit for bit, like an `Int`. These types are
@@ -391,9 +413,11 @@ example) is copied out of the borrow, so you can use it as a plain value.
 
 ## Pattern bindings
 
-A `switch` over a value used again afterwards matches a copy of it; a `switch` over `self` in a
-method, or over a borrowed parameter, matches in place, and the bindings are borrows (copied where
-they are moved). `switch borrow x` matches in place explicitly.
+A `switch` over a variable that is used again afterwards matches it in place, as does a `switch`
+over `self` in a method or over a borrowed parameter: the bindings are borrows, and each one is
+copied only where it is moved. (A `switch` whose arms change the variable, or bind with `var`,
+matches a copy of it instead.) A `switch` over a value at its last use moves it, and its bindings
+own their parts. `switch borrow x` matches in place explicitly.
 
 ```swift
 enum Token {

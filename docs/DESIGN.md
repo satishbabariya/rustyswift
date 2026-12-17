@@ -883,6 +883,18 @@ root `inout`. Copies the lowering makes in either mode (a `Copyable` value, the 
 writes for its own reasons, such as `Clone::clone(&self.left)`) are not reported. Only the
 final lowering reports; the C2 trial lowerings do not.
 
+**The `unneeded-copy` lint.** Allowed by default, with the same flags (`-W unneeded-copy`, …,
+`RUSTYSWIFT_UNNEEDED_COPY_LINT`). It reports an explicit `copy x` that copies nothing the program
+needs, with a fix that removes `copy`:
+- `copy x` passed to a `borrowing` parameter, declared or inferred (C2). The lowering lends `x`
+  itself (`f(&x)`, not `f(&x.clone())`), unless `x` is a global or the same call passes `x`
+  `inout`, where the copy keeps the borrows apart;
+- `copy x` of an owned local at its last use (`liveness::Analysis::last_copies`): `x` could
+  move. The copy is still made, so a class object's lifetime does not change.
+
+It exists to clean up code written for `--no-implicit-copies`. A `copy` that the `implicit-copy`
+lint suggests is never reported: that copy is needed.
+
 **Borrowed `for` loops (C1).** By default, `for x in xs` borrows `xs`, as
 `for x in borrow xs`, when all of these hold:
 - `xs` is used again after the loop, in the loop, or is not owned (`self.items` in a method);
@@ -901,6 +913,14 @@ makes their elements borrowed. Borrowing a sequence rather than moving it only a
 so the second run does not change the decision. A generic collection and a range are not consumed
 by a loop anyway, so they iterate as before. `--emit-implicit-copies` prints these loops as
 ``borrow `xs` (for loop)``.
+
+**`switch` in place.** A `switch` over an owned local variable that is used again after it is
+matched in place (`match &s`), as a borrowed loop's sequence is, instead of matching a copy of the
+whole value (`match s.clone()`): its bindings are borrows, and each binding that is moved is
+copied. The same two runs decide it (the subject is in `borrowed_fors`), with the loop's
+conditions: the variable is a `let`/`var` or parameter of the same function, and no arm changes
+it. A `switch` with a `var` binding or a cast pattern matches a copy, as before. A `switch` at
+the variable's last use moves it, and the bindings own their parts.
 
 **Inferred `borrowing` parameters (C2).** By default, a parameter that the function only
 reads is lowered as if it were declared `borrowing` (`&T`), so its callers pass a borrow, not a

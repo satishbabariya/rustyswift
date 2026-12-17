@@ -29,6 +29,7 @@ impl Lcx<'_> {
         self.borrowed_fors = a.borrowed_fors;
         self.capture_origins = a.capture_origins;
         self.for_origins = a.for_origins;
+        self.last_copies = a.last_copies;
         for item in &file.items {
             let (name, inherits) = match &item.kind {
                 ItemKind::Struct(d) => (&d.name.name, &d.inherits),
@@ -453,6 +454,30 @@ impl Lcx<'_> {
         if !self.copy_lint_noted {
             self.copy_lint_noted = true;
             d = d.with_note("the `implicit-copy` lint is on (`-W implicit-copy` or `-D implicit-copy`); `--no-implicit-copies` makes moves explicit instead");
+        }
+        self.diags.push(d);
+    }
+}
+
+// ───────────────────────────────────────────── the `unneeded-copy` lint
+
+impl Lcx<'_> {
+    /// Report an explicit `copy x` (at `span`) that copies nothing the program needs, when the
+    /// `unneeded-copy` lint is on (`-W unneeded-copy`); the fix writes `x` (at `inner`).
+    pub fn note_unneeded_copy(&mut self, span: rustyswift_syntax::Span, inner: &Expr, why: String) {
+        let Some(level) = self.unneeded_lint else { return };
+        let text = path_text(inner).unwrap_or_else(|| "the value".into());
+        if self.diags.iter().any(|d| d.span == span && d.message.starts_with("unneeded copy of")) {
+            return;
+        }
+        let mut d = rustyswift_syntax::Diagnostic::error(span, format!("unneeded copy of `{text}`")).with_label(span, why);
+        d.level = level;
+        if path_text(inner).is_some() {
+            d = d.with_suggestion(span, text.clone(), "remove `copy`");
+        }
+        if !self.unneeded_lint_noted {
+            self.unneeded_lint_noted = true;
+            d = d.with_note("the `unneeded-copy` lint is on (`-W unneeded-copy` or `-D unneeded-copy`)");
         }
         self.diags.push(d);
     }
