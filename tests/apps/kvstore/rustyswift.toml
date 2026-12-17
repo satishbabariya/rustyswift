@@ -1,0 +1,5 @@
+# A key-value store over Rust std collections (BTreeMap, HashMap, VecDeque), driven by a command
+# script named on the command line (std.env), with `import std.<module>` and format specs.
+[package]
+name = "kvstore"
+type = "bin"

@@ -1,0 +1,5 @@
+# A worker pool over Rust std: std.thread, std.sync (Mutex, Arc, mpsc channels, atomics),
+# std.time.Instant. Results are collected and sorted, so the output does not depend on scheduling.
+[package]
+name = "jobpool"
+type = "bin"

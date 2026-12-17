@@ -1,0 +1,11 @@
+# api server, day 1
+2026-03-01T08:00:01 INFO  http   GET /users 200 12ms
+2026-03-01T08:00:02 INFO  http   GET /users/7 200 8ms
+2026-03-01T08:00:05 WARN  db     slow query on users (220ms)
+2026-03-01T08:00:09 INFO  http   POST /orders 201 45ms
+2026-03-01T08:00:10 ERROR http   POST /orders 500 3ms
+
+2026-03-01T08:01:00 INFO  cache  hit ratio 0.82
+2026-03-01T08:01:30 ERROR db     connection reset by peer
+2026-03-01T08:01:31 INFO  db     reconnected after 1 attempt
+2026-03-01T08:02:00 INFO  http   GET /health 200 1ms

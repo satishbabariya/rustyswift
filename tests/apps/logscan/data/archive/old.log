@@ -1,0 +1,2 @@
+2026-02-28T23:59:58 INFO  http   GET /users 200 10ms
+2026-02-28T23:59:59 ERROR http   GET /users 503 0ms

@@ -1,0 +1,7 @@
+2026-03-01T09:00:00 INFO  queue  picked job 41
+2026-03-01T09:00:03 INFO  queue  finished job 41
+2026-03-01T09:00:04 DEBUG queue  heartbeat
+2026-03-01T09:00:07 WARN  queue  job 42 retried
+this line is not a log line
+2026-03-01T09:00:09 INFO  queue  finished job 42
+2026-03-01T09:00:10 FATAL queue  out of memory

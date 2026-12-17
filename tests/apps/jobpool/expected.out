@@ -1,0 +1,53 @@
+12 jobs
+
+== 1 worker(s) ==
+#01 168 primes below 1000
+#02 1229 primes below 10000
+#03 5133 primes below 50000
+#04 collatz(27) takes 111 steps
+#05 collatz(97) takes 118 steps
+#06 collatz(871) takes 178 steps
+#07 9 distinct words, top: the=3 brown=1 dog=1
+#08 8 distinct words, top: be=2 to=2 is=1
+#09 3 distinct words, top: a=3 rose=3 is=2
+#10 fletcher16 = 0xc8f0
+error: job 11 rejected: malformed input
+#12 fletcher16 = 0x5ada
+completed 11, failed 1, cost 1060, started 12
+per-worker total 12 over 1 workers
+
+== 3 worker(s) ==
+#01 168 primes below 1000
+#02 1229 primes below 10000
+#03 5133 primes below 50000
+#04 collatz(27) takes 111 steps
+#05 collatz(97) takes 118 steps
+#06 collatz(871) takes 178 steps
+#07 9 distinct words, top: the=3 brown=1 dog=1
+#08 8 distinct words, top: be=2 to=2 is=1
+#09 3 distinct words, top: a=3 rose=3 is=2
+#10 fletcher16 = 0xc8f0
+error: job 11 rejected: malformed input
+#12 fletcher16 = 0x5ada
+completed 11, failed 1, cost 1060, started 12
+per-worker total 12 over 3 workers
+
+== 4 worker(s) ==
+#01 168 primes below 1000
+#02 1229 primes below 10000
+#03 5133 primes below 50000
+#04 collatz(27) takes 111 steps
+#05 collatz(97) takes 118 steps
+#06 collatz(871) takes 178 steps
+#07 9 distinct words, top: the=3 brown=1 dog=1
+#08 8 distinct words, top: be=2 to=2 is=1
+#09 3 distinct words, top: a=3 rose=3 is=2
+#10 fletcher16 = 0xc8f0
+error: job 11 rejected: malformed input
+#12 fletcher16 = 0x5ada
+completed 11, failed 1, cost 1060, started 12
+per-worker total 12 over 4 workers
+
+pipeline sum of squares 1...100 = 338350
+scoped sum 1...1000 = 500500
+finished within a minute: true
