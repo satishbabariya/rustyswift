@@ -1,0 +1,92 @@
+# fruit stock
+> set apple 12
+> set banana 7
+> set cherry 120
+> set date 3.5
+> set elder "flower tea"
+> get apple
+  apple = 12
+> get fig
+  error: no key `fig`
+> incr apple 5
+  apple = 17
+> incr banana
+  banana = 8
+> incr elder
+  error: `elder` holds text, not a number
+> list
+  apple      17
+  banana     8
+  cherry     120
+  date       3.50
+  elder      "flower tea"
+> range b d
+  banana     8
+  cherry     120
+> count
+  5 keys
+# a transaction that is rolled back
+> begin
+  transaction 1 open
+> set fig 9
+> del apple
+> list
+  banana     8
+  cherry     120
+  date       3.50
+  elder      "flower tea"
+  fig        9
+> rollback
+  rolled back, depth 0
+> list
+  apple      17
+  banana     8
+  cherry     120
+  date       3.50
+  elder      "flower tea"
+# a nested transaction that is committed
+> begin
+  transaction 1 open
+> incr cherry -20
+  cherry = 100
+> begin
+  transaction 2 open
+> set grape 40
+> commit
+  committed, depth 1
+> commit
+  committed, depth 0
+> list
+  apple      17
+  banana     8
+  cherry     100
+  date       3.50
+  elder      "flower tea"
+  grape      40
+# prefix scans and stats
+> set app:name kv
+> set app:version 2
+> prefix app:
+  app:name   "kv"
+  app:version 2
+> stats
+  decimal    1
+  int        5
+  text       2
+  sum     170.500
+  mean     28.417
+  max  +1.0e2
+> history
+  1. incr cherry
+  2. set grape
+  3. set app:name
+  4. set app:version
+> top 3
+  apple      1 reads
+> del nothing
+  error: no key `nothing`
+> frobnicate
+  error: usage: unknown command `frobnicate`
+> incr date
+  date = 4.50
+4 command(s) failed; 8 keys at the end

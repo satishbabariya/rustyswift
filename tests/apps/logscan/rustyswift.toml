@@ -1,0 +1,4 @@
+# A log-processing CLI over Rust std: std.fs, std.io BufRead, std.path, `throws` with std errors.
+[package]
+name = "logscan"
+type = "bin"

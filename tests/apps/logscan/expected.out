@@ -1,0 +1,33 @@
+skip data/notes.txt (not .log or .csv)
+
+== files ==
+data/api.log: 9 entries, 2 skipped, 0 bad (stem api)
+data/archive/old.log: 2 entries, 0 skipped, 0 bad (stem old)
+data/worker.log: 6 entries, 0 skipped, 1 bad (stem worker)
+  data/worker.log:5: unknown level `line`
+
+== levels ==
+debug    1 #
+info    10 ##########
+warn     2 ##
+error    3 ###
+fatal    1 #
+
+== components with problems ==
+db: error at 2026-03-01T08:01:30 — connection reset by peer
+http: error at 2026-03-01T08:00:10 — POST /orders 500 3ms
+queue: fatal at 2026-03-01T09:00:10 — out of memory
+
+== latency ==
+/health    n=1 mean=   1.00 p50=  1 max=  1
+/orders    n=3 mean=  33.33 p50= 45 max= 52
+/search    n=2 mean= 112.50 p50= 95 max=130
+/users     n=2 mean=  13.50 p50= 12 max= 15
+/users/7   n=2 mean=   5.00 p50=  2 max=  8
+2 of 10 requests failed
+
+report out-report/summary.txt: 3 lines, 56 bytes
+report removed: true
+
+== failures ==
+data/missing.log: I/O error (entity not found): No such file or directory (os error 2)

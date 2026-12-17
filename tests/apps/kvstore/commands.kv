@@ -1,0 +1,39 @@
+# fruit stock
+set apple 12
+set banana 7
+set cherry 120
+set date 3.5
+set elder "flower tea"
+get apple
+get fig
+incr apple 5
+incr banana
+incr elder
+list
+range b d
+count
+# a transaction that is rolled back
+begin
+set fig 9
+del apple
+list
+rollback
+list
+# a nested transaction that is committed
+begin
+incr cherry -20
+begin
+set grape 40
+commit
+commit
+list
+# prefix scans and stats
+set app:name kv
+set app:version 2
+prefix app:
+stats
+history
+top 3
+del nothing
+frobnicate
+incr date

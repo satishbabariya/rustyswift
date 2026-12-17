@@ -2,7 +2,9 @@
 # Larger programs (300–800 lines each): tests/apps/<name>/ is a rustyswift package (rustyswift.toml,
 # sources in src/, several files, often a library package next to it). A package with an
 # `expected.out` is an app: it is built from scratch with `rustyswift build`, run, and its stdout must
-# equal `expected.out`. A package without one is a library that apps depend on.
+# equal `expected.out`. A package without one is a library that apps depend on. An app runs in its
+# own directory (so it can read input files kept next to it), with the words of its `args` file,
+# if it has one, as command-line arguments.
 #
 # Prints a table of build (compile) time and run time per app.
 #
@@ -33,9 +35,11 @@ for d in tests/apps/*/; do
   fi
   t1=$(now)
   pkg=$(grep -oP '^name\s*=\s*"\K[^"]+' "$d/rustyswift.toml" | head -1)
-  bin="$d/.build/debug/$pkg"
+  bin="$ROOT/$d/.build/debug/$pkg"
+  args=()
+  [[ -f "$d/args" ]] && read -ra args < "$d/args"
   t2=$(now)
-  "$bin" > "$log.stdout" 2> "$log.stderr"; code=$?
+  (cd "$d" && "$bin" "${args[@]}") > "$log.stdout" 2> "$log.stderr"; code=$?
   t3=$(now)
   if [[ $code != 0 ]]; then
     echo "FAIL (exit $code) $name"; sed 's/^/    /' "$log.stderr" | tail -20
