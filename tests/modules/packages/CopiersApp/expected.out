@@ -8,3 +8,6 @@ note: c!
 no draft
 draft of b
 draft of c
+doc#7 doc#x <a>
+memo memo#7 memo memo#x [<b>]
+memo note#7 memo note#x [<c>]

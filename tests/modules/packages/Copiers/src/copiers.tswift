@@ -4,6 +4,8 @@ open class Doc {
     open func copy() -> Doc { Doc(title: title) }
     open func draft() -> Doc? { nil }
     open func kind() -> String { "doc" }
+    open func stamp<T: CustomStringConvertible>(_ t: T) -> String { kind() + "#" + t.description }
+    open func render() async -> String { "<" + title + ">" }
 }
 
 open class Memo: Doc {
@@ -11,6 +13,8 @@ open class Memo: Doc {
     open override func copy() -> Memo { Memo(title: title + " (copy)") }
     open override func draft() -> Memo { Memo(title: "draft of " + title) }
     open override func kind() -> String { "memo" }
+    open override func stamp<T: CustomStringConvertible>(_ t: T) -> String { "memo " + super.stamp(t) }
+    open override func render() async -> String { "[" + (await super.render()) + "]" }
 }
 
 public func copies(_ docs: [Doc]) -> [String] {
