@@ -625,8 +625,8 @@ saying so:
 - conformances of a class in a hierarchy to `Comparable` and the other standard library
   protocols except `Equatable`, `Hashable`, `CustomStringConvertible` and
   `CustomDebugStringConvertible`; protocols with associated types or static requirements;
-- a subclass adopting a protocol whose requirement is met by a member a superclass declared
-  before (declare the conformance on that superclass);
+- a client's subclass adopting a protocol whose requirement is met by a member of a library's
+  class (declare the conformance in the library);
 - a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
 - property observers on a class's own stored property (as for every class), as opposed to an
   `override` with observers;

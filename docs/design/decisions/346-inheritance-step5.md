@@ -41,6 +41,7 @@ were not detected before; they differ from the base only by the new `ts_cast` me
 - That rule needs the protocol to be known where the member is declared. A subclass adopting a
   protocol whose requirement is a method a superclass declared before is therefore an error that
   says to declare the conformance on the superclass. It is reported once, at the adopting class.
+  (#378 lifts this within a crate: [378-adopt-inherited-member.md](378-adopt-inherited-member.md).)
 - A stored property that meets a property requirement gets a getter body, as a computed one.
 - A non-class protocol also gets `impl P for Rc<dyn A__Class>` (deref forwarders), because the
   generic `Rc<__T: P + Class>` forwarder does not cover a trait object.
