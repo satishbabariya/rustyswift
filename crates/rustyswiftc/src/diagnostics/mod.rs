@@ -556,6 +556,14 @@ impl SwiftEmitter {
             });
         }
 
+        // a closure that outlives its function (`thread.spawn { … }`): Swift's capture list
+        // gives it its own copy; Rust's `move` keyword does not exist in RustySwift (#427)
+        if let Some(rest) = msg.strip_prefix("to force the closure to take ownership of `")
+            && let Some((name, _)) = rest.split_once('`')
+        {
+            return Rewritten::Help(format!("to give the closure its own `{name}`, capture it: `{{ [{name}] in … }}`"));
+        }
+
         // trait-bound suggestions: the insertion point is computed from the Rust generics
         // and can corrupt the rustyswift declaration; say it in words instead.
         if msg.starts_with("consider restricting") || msg.starts_with("consider further restricting") {
