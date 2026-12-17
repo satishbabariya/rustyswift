@@ -37,7 +37,8 @@ such methods lower as before.
 
 **Still errors**, each saying so:
 - a generic or `async` method of a generic class in a hierarchy (the extension trait would need
-  the class's parameters);
+  the class's parameters). Now supported ([below](#generic-classes)), except an override, in a
+  subclass that fixes the class's parameters, of a generic method that uses them;
 - one that meets a protocol requirement (the `impl P` would need the same dispatch);
 - a client's override of a library class's generic method. The library's entry knows only the
   library's classes, so it would call the library's body. A client's subclass that does not
@@ -58,7 +59,7 @@ its own can do better, because its future can be boxed, and a method returning
 `Pin<Box<dyn Future<Output = R> + '_>>` is dyn-compatible.
 
 **Lowering.** For an `open` `async` method `m` (no generics, no `impl` type in its signature) that
-dispatch class `C` declares:
+dispatch class `C` declares (since [generic classes](#generic-classes), every `async` method):
 - `C__Class` has a slot `__ts_async_m(&self, args…) -> Pin<Box<dyn Future<Output = R> + '_>>`,
   whose default is `Box::pin(self.__C__m(args…))`;
 - the entry `m` in `C__Ext` is `self.__ts_async_m(args…).await`, with no downcasts;
@@ -73,3 +74,32 @@ can override them. Only `open` methods change, so programs without `open` lower 
 **Tests:** `tests/run/inheritance_open_async`, `tests/modules/packages/CopiersApp` (a client's
 hierarchy overriding a library's `async` method, called by the library too), `BadCopiersApp`
 (the generic override, still an error).
+
+## Generic classes
+
+A generic or `async` method of a generic class in a hierarchy was an error: the extension trait
+would need the class's parameters. Now:
+
+- **`async` methods** without generics of their own get the boxed-future slot of the previous
+  section, in every dispatch class and not only for `open` methods: a slot of `Box__Class<T>`
+  needs no downcast, so a subclass that fixes `T` (`IntBox: Box<Int>`) overrides it like any
+  slot. The client reads every such slot from the interface, since the library makes one for
+  each `async` method.
+- **The extension trait** has the class's generics: `trait Box__Ext<T: …>: Box__Class<T>`, with
+  `impl<__X: ?Sized + Box__Class<T>, T: …> Box__Ext<T> for __X`.
+- **The entry of a generic method** downcasts to each overriding class named with the entry's
+  parameters (`ext_downcast_args`): `dyn Labeled__Class<T>` for `class Labeled<T>: Box<T>`, and
+  `IntBox` when it overrides a method whose signature does not mention `T`. Each of the
+  subclass's parameters must be passed to the class as is, and each parameter the method's
+  signature mentions must be one of the subclass's, so the subclass's body has the entry's
+  signature.
+
+**Still an error:** an override in a subclass that fixes a parameter the method uses
+(`override func pair<U>(_ u: U) -> (Int, U)` in `IntBox: Box<Int>`), or passes it inside another
+type (`Wrap<E>: Box<[E]>`), or adds a parameter of its own (`Pair<A, B>: Box<A>`). The entry
+would have to convert its arguments and result from `T` to `Int`, which it knows only at run
+time.
+
+**Tests:** `tests/run/inheritance_generic_class_methods`, `tests/fail/inherit_unsupported`,
+`tests/modules/packages/BoxesApp` (a library's generic and `async` methods of a generic class,
+called by the library, and a client's override of the `async` one).

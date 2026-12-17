@@ -8,3 +8,7 @@ strbox box lab named pair box
 true 7 n named pair
 a Box<Double>: 2.5 x
 BoxesApp.Labeled<Swift.Int>
+fetching lab
+strbox box#1 lab#1 named pair#1 box#1 
+fetching z
+4 int box#t 10

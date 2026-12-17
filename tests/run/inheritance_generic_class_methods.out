@@ -1,0 +1,6 @@
+box 7 1 1 box
+l box 7 2 2 labeled box
+*s box 7 3 3 labeled box
+int box 7 4 104 int
+int box 7 5 105 int
+small tt 11

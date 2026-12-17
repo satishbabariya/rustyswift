@@ -396,13 +396,22 @@ impl<'a> Lcx<'a> {
         if !matches!(m.kind, ItemKind::Func(_)) || matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if matches!(t.kind, r::TyKind::ImplTrait(..))) {
             return Some(format!("a member of a class in a hierarchy cannot be generic, `async` or return `some` type in rustyswift yet {IN_PROGRESS}"));
         }
-        if self.ix.hierarchy.generic_chain(c) {
-            return Some(format!("{what} method of a generic class in a hierarchy is not supported in rustyswift yet {IN_PROGRESS}"));
-        }
         if witness {
             return Some(format!("{what} method of a class in a hierarchy that meets a protocol requirement is not supported in rustyswift yet {IN_PROGRESS}"));
         }
         let key = super::item::member_key(m)?;
+        let origin = self.ix.hierarchy.ancestors(c).into_iter().rev().find(|a| self.ix.type_members.get(a).is_some_and(|ms| ms.contains_key(&key)));
+        if m.mods.subclassing_mod("override").is_some()
+            && !plain_async(f)
+            && let Some(o) = &origin
+            && !self.ix.external.contains(o)
+            && self.ext_downcast_args(c, o, &key).is_none()
+        {
+            // the entry downcasts the object to `c`, which it names with its own parameters
+            return Some(format!(
+                "overriding a generic method that uses its class's type parameters, in a subclass that fixes them, is not supported in rustyswift yet {IN_PROGRESS}"
+            ));
+        }
         if m.mods.subclassing_mod("override").is_some()
             && let Some(o) = self.ix.hierarchy.ancestors(c).into_iter().find(|a| self.ix.type_members.get(a).is_some_and(|ms| ms.contains_key(&key)))
             && self.ix.external.contains(&o)
@@ -443,6 +452,63 @@ impl<'a> Lcx<'a> {
         slot
     }
 
+    /// The parameters of class `o` that the signature of its method `key` (mangled) mentions.
+    fn class_params_used(&self, o: &str, key: &str) -> Vec<String> {
+        let ops = self.ix.hierarchy.generics.get(o).cloned().unwrap_or_default();
+        if ops.is_empty() {
+            return vec![];
+        }
+        let Some(base) = self.ix.methods.get(key).and_then(|v| v.first()).map(|f| f.base.clone()) else { return ops };
+        let Some((_, f)) = self.ix.methods_by_base.get(&base).and_then(|v| v.iter().find(|(c, f)| c == o && f.mangled == key && !f.is_static)) else {
+            return ops;
+        };
+        let mut words: HashSet<String> = HashSet::new();
+        for t in f.param_types.iter().chain(f.ret.iter()) {
+            let text = crate::overloads::type_text(t);
+            words.extend(text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string));
+        }
+        ops.into_iter().filter(|p| words.contains(p) && !f.generics.contains(p)).collect()
+    }
+
+    /// The arguments that name subclass `d` with the parameters of its ancestor `o`, in the entry
+    /// of a generic method `key` that `o` declares (`<T>` for `class Labeled<T>: Box<T>`, empty
+    /// for a class without parameters). Each of `d`'s parameters must be passed to `o` as is,
+    /// and each parameter of `o` that the method's signature mentions must be one of `d`'s, its
+    /// own: then `d`'s body has the entry's signature. `None` otherwise (`IntBox: Box<Int>` for
+    /// a method that mentions `T`, `Wrap<U>: Box<[U]>`): the entry cannot call `d`'s body.
+    fn ext_downcast_args(&self, d: &str, o: &str, key: &str) -> Option<String> {
+        let dps = self.ix.hierarchy.generics.get(d).cloned().unwrap_or_default();
+        let ops = self.ix.hierarchy.generics.get(o).cloned().unwrap_or_default();
+        let args = self.ix.hierarchy.ancestor_args(d, o);
+        let used = self.class_params_used(o, key);
+        // the parameter of `d` each argument is, if it is one
+        let bare: Vec<Option<String>> = (0..ops.len())
+            .map(|i| match args.get(i).map(|a| &a.kind) {
+                Some(TypeKind::Path(segs)) => match segs.as_slice() {
+                    [seg] if seg.generic_args.is_empty() && dps.contains(&seg.name.name) => Some(seg.name.name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let mut mapped: Vec<String> = vec![];
+        for p in &dps {
+            let at: Vec<usize> = (0..ops.len()).filter(|i| bare[*i].as_ref() == Some(p)).collect();
+            let pick = at.iter().copied().find(|i| used.contains(&ops[*i])).or(at.first().copied())?;
+            mapped.push(ops[pick].clone());
+        }
+        for (i, q) in ops.iter().enumerate() {
+            if used.contains(q) {
+                let p = bare[i].as_ref()?;
+                // `d`'s parameter stands for `q` in the call
+                if mapped.get(dps.iter().position(|x| x == p)?) != Some(q) {
+                    return None;
+                }
+            }
+        }
+        Some(if mapped.is_empty() { String::new() } else { format!("<{}>", mapped.join(", ")) })
+    }
+
     /// The body of the entry of a generic or `async` method `m` (lowered `f`) that class `c`
     /// declares: the body of the nearest override for the object's class, which it asks for
     /// with a downcast to each class of the crate that overrides it, most derived first, then
@@ -471,10 +537,11 @@ impl<'a> Lcx<'a> {
         let aw = if f.sig.header.coroutine_marker.is_some() { ".await" } else { "" };
         let mut src = String::new();
         for o in &over {
+            let a = self.ext_downcast_args(o, c, &key).unwrap_or_default();
             let cast = if self.is_dispatch_class(o) {
-                format!("::rustyswift_rt::ts_downcast_dyn::<dyn {o}__Class, _>(&__obj)")
+                format!("::rustyswift_rt::ts_downcast_dyn::<dyn {o}__Class{a}, _>(&__obj)")
             } else {
-                format!("::rustyswift_rt::ts_downcast::<{o}, _>(&__obj)")
+                format!("::rustyswift_rt::ts_downcast::<{o}{a}, _>(&__obj)")
             };
             src.push_str(&format!("if let ::std::option::Option::Some(__o) = {cast} {{ return __o.__{o}__{n}({args}){aw}; }} "));
         }
@@ -1058,9 +1125,9 @@ impl<'a> Lcx<'a> {
                             bodies.insert(n.clone());
                             if !is_override {
                                 let mut entry = f.clone();
-                                if dispatch && m.mods.subclassing_mod("open").is_some() && plain_async(f) {
-                                    // an `open` `async` method: a boxed-future slot, which
-                                    // another module's subclass can override
+                                if dispatch && plain_async(f) {
+                                    // an `async` method: a boxed-future slot, which a generic
+                                    // subclass and another module's subclass can override
                                     let slot = self.async_slot(&cname, f);
                                     let sn = slot.ident.name.to_string();
                                     let call = self.rb.block_expr(forward_body(&self.rb, f, &sn, f.sig.span), None);
@@ -1204,13 +1271,16 @@ impl<'a> Lcx<'a> {
             out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
             if !ext_items.is_empty() {
                 // `trait C__Ext: C__Class`, for every `C__Class` (a trait object, a reference)
+                // (a generic class's: `trait C__Ext<T>: C__Class<T>`)
                 let id = self.rb.ident(&format!("{cname}__Ext"), nsp);
-                let b = self.rb.trait_bound(self.rb.path(&[&format!("{cname}__Class")], nsp), false);
+                let args = self.own_param_tys(&cname, nsp);
+                let b = self.rb.trait_bound(self.path_with_args(&format!("{cname}__Class"), args, nsp), false);
                 let mut t = self.rb.trait_(id, g.clone(), thin_vec![b], std::mem::take(&mut ext_items), public, sp);
                 // (its `async fn`s are not `Send`: rustyswift's tasks are not)
                 t.attrs.push(self.rb.attr_list(self.sess, "allow", &["async_fn_in_trait"], false, nsp));
                 out.push(t);
-                let src = format!("impl<__X: ?::std::marker::Sized + {cname}__Class> {cname}__Ext for __X {{}}");
+                let more = generics_text.strip_prefix('<').and_then(|g| g.strip_suffix('>')).map(|g| format!(", {g}")).unwrap_or_default();
+                let src = format!("impl<__X: ?::std::marker::Sized + {cname}__Class{params_text}{more}> {cname}__Ext{params_text} for __X {{}}");
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
             }
         }
@@ -1354,8 +1424,8 @@ impl<'a> Lcx<'a> {
                 let n = f.ident.name.to_string();
                 if not_dyn_compatible(&f) {
                     // a generic or `async` method: in the library's `C__Ext`, not a slot; an
-                    // `open` `async` one has a boxed-future slot (`async_slot`)
-                    if !is_override && m.mods.subclassing_mod("open").is_some() && plain_async(&f) {
+                    // `async` one has a boxed-future slot (`async_slot`)
+                    if !is_override && plain_async(&f) {
                         let mut slot = self.async_slot(c, &f);
                         slot.body = None;
                         slot_members.insert(slot.ident.name.to_string(), n.clone());
