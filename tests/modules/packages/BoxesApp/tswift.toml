@@ -1,4 +1,4 @@
-# A client of the generic class hierarchy of Boxes (#346, step 7).
+# A client of the generic class hierarchy of Boxes, which it uses and subclasses (#346).
 [package]
 name = "BoxesApp"
 type = "bin"

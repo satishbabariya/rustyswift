@@ -60,7 +60,8 @@ error for now: "subclassing the generic class 'Box' of another module is not sup
 tswift yet". `extern_hier_class` would need the library class's generics and its arguments in
 the impl shapes above. The same error covers a generic client class under a library class.
 
-**Still errors** (each saying so):
+**Still errors** (each saying so; the first two and the library case above are implemented
+since, see [generic hierarchies](346-inheritance-generic-leftovers.md)):
 - a `where` clause on a generic class in a hierarchy. The clause would have to be repeated on the
   trait, the storage and every impl;
 - `Equatable` or `Hashable` on a generic class in a hierarchy. The `PartialEq` and `Hash`

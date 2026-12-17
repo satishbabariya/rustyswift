@@ -1207,8 +1207,15 @@ impl<'a> Lcx<'a> {
             let mut out = self.hier_class_item(it, s, &all_members, &conformances, !conditional.is_empty());
             // `static func ==`: its body function, on the storage (`Animal::ts_op_eq`)
             let nsp = self.sp(name.span);
-            let self_ty = self.rb.ty_name(&name.name, nsp);
-            let g = self.rb.generics(ThinVec::new(), ThinVec::new(), nsp);
+            let (g, self_ty) = match self.hier_generics(&name.name).filter(|g| !g.params.is_empty()) {
+                // `impl<T: …> Node<T>`
+                Some(g) => {
+                    let args = g.params.iter().map(|p| self.rb.ty_name(p.ident.name.as_str(), nsp)).collect();
+                    let path = self.rb.path_from_segments(thin_vec![self.rb.segment(&name.name, nsp, Some(args))], nsp);
+                    (g, self.rb.ty_path(path))
+                }
+                None => (self.rb.generics(ThinVec::new(), ThinVec::new(), nsp), self.rb.ty_name(&name.name, nsp)),
+            };
             let (mut assoc, mut items) = (ThinVec::new(), ThinVec::new());
             for m in &eq_members {
                 if let ItemKind::Func(f) = &m.kind {
@@ -1854,14 +1861,6 @@ impl<'a> Lcx<'a> {
                 self.err_with_note(*nspan, format!("type '{x}' does not conform to protocol 'Hashable'"), "a class gets no synthesized `hash(into:)`: declare `func hash(into hasher: inout Hasher)`");
             }
             let Some(d) = eq else { continue };
-            if plain.is_none() && self.ix.hierarchy.generic_chain(x) {
-                // reported once, at the class that declares `==`
-                if &d == x {
-                    let p = if hashable { "Hashable" } else { "Equatable" };
-                    self.err(*nspan, format!("'{p}' on a generic class in a class hierarchy is not supported in tswift yet {}", super::hier::IN_PROGRESS));
-                }
-                continue;
-            }
             let ceq = self.class_eqs[&d].clone();
             let operand = |v: &str, borrowed: bool| {
                 let r = if self.is_dispatch_class(&d) { format!("{d}__Class::__self_{d}({v})") } else { format!("{v}.__tswift_self.get()") };
@@ -1884,6 +1883,22 @@ impl<'a> Lcx<'a> {
             }
             let targets: Vec<(r::Generics, Box<r::Ty>)> = match plain {
                 Some((g, t)) => vec![(g.clone(), t.clone())],
+                None if self.ix.hierarchy.generic_chain(x) => {
+                    // a generic class, or a subclass of one: `impl<T: …> PartialEq for Node<T>`
+                    // and for `dyn Node__Class<T>`
+                    let g = self.hier_generics(x).unwrap_or_else(|| self.rb.generics(ThinVec::new(), ThinVec::new(), sp));
+                    let args: ThinVec<Box<r::Ty>> = g.params.iter().map(|p| self.rb.ty_name(p.ident.name.as_str(), sp)).collect();
+                    let with_args = |this: &Self, n: &str| {
+                        let a = if args.is_empty() { None } else { Some(args.clone()) };
+                        this.rb.path_from_segments(thin_vec![this.rb.segment(n, sp, a)], sp)
+                    };
+                    let mut v = vec![(g.clone(), self.rb.ty_path(with_args(self, x)))];
+                    if self.is_dispatch_class(x) {
+                        let b = self.rb.trait_bound(with_args(self, &format!("{x}__Class")), false);
+                        v.push((g, self.rb.ty_dyn(thin_vec![b], sp)));
+                    }
+                    v
+                }
                 None => {
                     let g = self.rb.generics(ThinVec::new(), ThinVec::new(), sp);
                     let mut v = vec![(g.clone(), self.rb.ty_name(x, sp))];

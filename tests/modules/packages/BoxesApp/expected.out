@@ -3,3 +3,8 @@ s
 [10, 1]
 IntBox 5
 Boxes.Box<Swift.Int>
+strbox box lab named pair box
+["str a", "b", "c", "d"]
+true 7 n named pair
+a Box<Double>: 2.5 x
+BoxesApp.Labeled<Swift.Int>

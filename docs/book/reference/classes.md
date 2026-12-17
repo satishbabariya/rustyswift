@@ -711,8 +711,8 @@ overrides. These shapes are errors for now, each one saying so:
 - property observers on a class's own stored property (as for every class), as opposed to an
   `override` with observers;
 - generic or static subscripts in a hierarchy;
-- a generic class in a hierarchy with a `where` clause, or conforming to `Equatable` or
-  `Hashable`, and a subclass of another module's generic class;
+- a `where` clause on a generic class in a hierarchy that constrains more than its own type
+  parameters (`where S.Element: Equatable`); `where T: P` works;
 - members of a hierarchy that are generic or `async`.
 
 ```swift,fail
