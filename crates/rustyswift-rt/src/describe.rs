@@ -509,6 +509,45 @@ impl<T: SwiftDescription, E: SwiftDescription> SwiftDescription for Result<T, E>
         n.arg::<E>();
     }
 }
+/// Rust std's error types (and `std.io.ErrorKind`), so that a `Result` holding one prints the way
+/// Swift prints a `Result`: `success(7)`, `failure(ParseIntError { kind: InvalidDigit })` (#427).
+/// `description` is the error's `Display` text (what `print(error)` shows), and
+/// `debugDescription`, used inside a container or an enum payload, is its `Debug` form.
+macro_rules! std_error_description {
+    ($($t:ty => $name:literal),* $(,)?) => {$(
+        impl SwiftDescription for $t {
+            fn description(&self) -> String {
+                self.to_string()
+            }
+            fn debugDescription(&self) -> String {
+                format!("{self:?}")
+            }
+            fn ts_type_name(n: &mut TypeName) {
+                n.raw($name);
+            }
+        }
+    )*};
+}
+std_error_description! {
+    std::io::Error => "std.io.Error",
+    std::io::ErrorKind => "std.io.ErrorKind",
+    std::num::ParseIntError => "std.num.ParseIntError",
+    std::num::ParseFloatError => "std.num.ParseFloatError",
+    std::num::TryFromIntError => "std.num.TryFromIntError",
+    std::str::ParseBoolError => "std.str.ParseBoolError",
+    std::str::Utf8Error => "std.str.Utf8Error",
+    std::string::FromUtf8Error => "std.string.FromUtf8Error",
+    std::char::ParseCharError => "std.char.ParseCharError",
+    std::char::TryFromCharError => "std.char.TryFromCharError",
+    std::fmt::Error => "std.fmt.Error",
+    std::env::VarError => "std.env.VarError",
+    std::net::AddrParseError => "std.net.AddrParseError",
+    std::time::SystemTimeError => "std.time.SystemTimeError",
+    std::sync::mpsc::RecvError => "std.sync.mpsc.RecvError",
+    std::sync::mpsc::TryRecvError => "std.sync.mpsc.TryRecvError",
+    std::ffi::NulError => "std.ffi.NulError",
+}
+
 /// `any Error` (`Box<dyn Error>`, untyped `throws`): the error's own text (its `Display`, which
 /// for a rustyswift error type is its Swift `description`). Swift would print the dynamic type's
 /// qualified `debugDescription` inside a container (`failure(main.E.bad)`); there is no runtime

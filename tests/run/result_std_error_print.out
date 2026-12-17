@@ -1,0 +1,6 @@
+success(7)
+failure(ParseIntError { kind: InvalidDigit })
+failure(Os { code: 2, kind: NotFound, message: "No such file or directory" })
+No such file or directory (os error 2) entity not found [NotFound]
+success(true) [Swift.Result<Swift.Int, std.num.ParseIntError>.success(7)]
+failure(ParseIntError { kind: InvalidDigit })
