@@ -379,7 +379,7 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── return / throw / break
 
     /// `Box::new(v) as Box<dyn FnMut(A) -> R + '_>`: one type for every returned closure (#218)
-    fn box_dyn_fn(&mut self, v: Box<r::Expr>, swift_ty: &Type) -> Box<r::Expr> {
+    pub(super) fn box_dyn_fn(&mut self, v: Box<r::Expr>, swift_ty: &Type) -> Box<r::Expr> {
         let sp = v.span;
         let TypeKind::Function { params, effects, ret } = self.norm_ty(swift_ty).kind else { return v };
         let inputs: ThinVec<_> = params.iter().map(|t| self.ty(t, TyPos::Other)).collect();
@@ -387,11 +387,27 @@ impl<'a> Lcx<'a> {
         let ret_ty = if effects.throws.is_some() { self.result_ty(ret_ty, &effects, sp) } else { ret_ty };
         let path = self.rb.fn_trait_path("FnMut", inputs, Some(ret_ty), sp);
         let bound = self.rb.trait_bound(path, false);
-        let anon = r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::UnderscoreLifetime, sp) });
+        // (`'static`: a returned closure owns its captures; the cast also drops the lifetime a
+        // getter's opaque closure type carries, `return listener.accepts`, #395)
+        let anon = r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) });
         let dynt = self.rb.ty_dyn(thin_vec![bound, anon], sp);
         let boxed_ty = self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec![dynt], sp);
         let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
         self.rb.cast(b, boxed_ty, sp)
+    }
+
+    /// A function value whose Rust type is an opaque `impl FnMut` that may carry a borrow of
+    /// its receiver: a function-typed property read through its getter (`f.accepts`), or a
+    /// method's result (`f.negated()`).
+    pub(super) fn borrowed_fn_value(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Paren(i) => self.borrowed_fn_value(i),
+            ExprKind::Member(..) => self.fn_property_getter(e),
+            // `handle` for `self.handle`
+            ExprKind::Ident(id, _) => self.implicit_member_of(id).is_some() && self.impl_fn_value(e),
+            ExprKind::Call(c, _) => matches!(c.kind, ExprKind::Member(..)) && self.impl_fn_value(e),
+            _ => false,
+        }
     }
 
     fn return_expr(&mut self, v: Option<&Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
@@ -425,8 +441,11 @@ impl<'a> Lcx<'a> {
         // `return { b in … }` from a closure whose result is a function type: an `Rc<dyn Fn>` (#142)
         let boxed = self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }));
         let val = v.map(|e| if boxed { self.expr_expect(e, ret.as_ref()) } else { self.expr_unboxed(e, ret.as_ref()) });
+        // a closure read from a property, or returned by a method, of a borrowed value has an
+        // opaque type tied to that borrow: boxed, it is a plain `'static` closure (#395)
+        let borrowed_fn = v.is_some_and(|e| self.borrowed_fn_value(e));
         let val = match (val, ret.as_ref()) {
-            (Some(x), Some(rt)) if self.fns.last().is_some_and(|f| f.box_fn_ret) => Some(self.box_dyn_fn(x, rt)),
+            (Some(x), Some(rt)) if borrowed_fn || self.fns.last().is_some_and(|f| f.box_fn_ret) => Some(self.box_dyn_fn(x, rt)),
             (val, _) => val,
         };
         let val = if throws {

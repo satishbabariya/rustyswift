@@ -275,7 +275,11 @@ are distinct Rust methods, and the choice must be made while lowering.
 A conditional `Equatable`/`Hashable` conformance (`extension Box: Equatable where T: Equatable`)
 requires every type parameter to conform, not only the ones the `where` clause names. A protocol
 extension with a `where` clause cannot give a default for a requirement of the protocol; it can add
-new members. **Why:** Rust derives bound every type parameter, and Rust has no specialization.
+new members. A type with a conditional `CustomStringConvertible` conformance prints its
+`description` when the condition holds; otherwise it prints Rust's debug form of its fields
+(`Stack { items: [Token { id: 1 }] }`), where Swift prints `Stack<Token>(items: [main.Token(id:
+1)])`. **Why:** Rust derives bound every type parameter, and Rust has no specialization, so the
+type cannot have both a conditional and a fallback printing impl.
 An `extension Sequence` member that returns `Self`, called on a lazy sequence, reads that
 sequence: the result is a lazy sequence of its remaining elements, and the original cannot be read
 again. When an `extension Sequence` and an `extension Collection` both declare a member that is

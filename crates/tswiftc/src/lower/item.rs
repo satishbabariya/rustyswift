@@ -263,7 +263,9 @@ impl<'a> Lcx<'a> {
                     TypeKind::Function { params, effects, .. } if params.len() <= 6 => Some((p.name.as_ref()?.name.clone(), params.len(), effects.is_async)),
                     _ => None,
                 })
-                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) } else { used_in_nested_closure(b, n) })
+                // (and one the body copies, `let first = copy change`: a second reference to the
+                // shared closure, as Swift closures are reference values, #396)
+                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) } else { used_in_nested_closure(b, n) || copied_in(b, n) })
                 .collect(),
             None => vec![],
         };
@@ -301,8 +303,10 @@ impl<'a> Lcx<'a> {
         // own generic parameters without a `CustomStringConvertible` constraint: printing one
         // in the body adds a `SwiftDescription` bound (#216)
         // a method of a generic type in its inherent impl: the type's parameters too (#233)
-        // (not `description`: the generated `Display` impl calls it with no bound)
-        let type_params = if kind == FnKind::Method && !matches!(f.name.name.as_str(), "description" | "debugDescription") {
+        // (`description` too: the generated `Display` and `SwiftDescription` impls, which call
+        // it, get its bounds, #397)
+        let is_description = kind == FnKind::Method && matches!(f.name.name.as_str(), "description" | "debugDescription") && f.params.is_empty();
+        let type_params = if kind == FnKind::Method {
             self.inherent_type_params.take()
         } else {
             None
@@ -387,6 +391,9 @@ impl<'a> Lcx<'a> {
                 })
                 .collect();
             for t in needs.into_iter().filter(|t| !printable.contains(&super::expr::path_key(t))) {
+                if is_description && !self.description_bounds.iter().any(|d| super::expr::path_key(d) == super::expr::path_key(&t)) {
+                    self.description_bounds.push(t.clone());
+                }
                 let tsp = self.sp(t.span);
                 let ty = self.ty(&t, TyPos::Other);
                 let path = self.rb.global_path(&["tswift_rt", "SwiftDescription"], tsp);
@@ -498,6 +505,11 @@ impl<'a> Lcx<'a> {
             // `var title: String { name }`: a copy of the borrowed `self`'s property (#348)
             let copied = self.copy_self_result(e);
             let v = self.expr_unboxed(copied.as_ref().unwrap_or(e), ret);
+            // `func keep(_ f: any Filter) -> (Int) -> Bool { f.accepts }` (#395)
+            let v = match ret {
+                Some(rt) if copied.is_none() && matches!(self.norm_ty(rt).kind, TypeKind::Function { .. }) && self.borrowed_fn_value(e) => self.box_dyn_fn(v, rt),
+                _ => v,
+            };
             let v = if throws { self.ok(v) } else { v };
             stmts.push(self.rb.tail(v));
         } else {
@@ -551,6 +563,21 @@ impl<'a> Lcx<'a> {
             }
         }
 
+        // `extension Box: CustomStringConvertible where T: CustomStringConvertible`: the type
+        // prints through `description` when the condition holds (its `Display` and
+        // `SwiftDescription` impls carry the `where` clause; #397)
+        let is_describe = |c: &Type| matches!(type_head_name(c).as_deref(), Some("CustomStringConvertible" | "CustomDebugStringConvertible"));
+        let cond_describe: Vec<&ExtensionDecl> = conditional
+            .iter()
+            .map(|(_, xd)| *xd)
+            .filter(|xd| xd.inherits.iter().any(is_describe) && crate::same_type::ext_substitution(&generics.params.iter().map(|p| p.name.name.clone()).collect::<Vec<_>>(), &xd.where_clause).0.is_empty())
+            .collect();
+        if cond_describe.len() > 1 {
+            self.err(cond_describe[1].inherits.iter().find(|c| is_describe(c)).map_or(it.span, |c| c.span), "only one conditional conformance to `CustomStringConvertible` is supported per type");
+        }
+        for xd in cond_describe.iter().take(1) {
+            conformances.extend(xd.inherits.iter().filter(|c| is_describe(c)));
+        }
         // conforming to `P: Q` conforms to `Q` too (#70): add the crate protocols `P` inherits
         let named: Vec<String> = conformances.iter().filter_map(|c| type_head_name(c)).collect();
         let mut parents: Vec<String> = vec![];
@@ -833,18 +860,33 @@ impl<'a> Lcx<'a> {
                 let sp = m.span;
                 let self_field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
                 // a stored closure (`Rc<dyn Fn>`) witnessing `var accepts: (Event) -> Bool { get }`:
-                // the getter returns a closure that calls it, `{ a in self.accepts(a) }`
-                let body = if let TypeKind::Function { params, .. } = &self.norm_ty(&ty).kind {
+                // the getter returns a closure that calls a second reference to it,
+                // `let f = copy self.accepts; return { a in f(a) }`, so it does not borrow `self` (#395)
+                let stmts = if let TypeKind::Function { params, .. } = &self.norm_ty(&ty).kind {
+                    let f = Ident { name: "__witness_f".into(), span: sp };
+                    let copy = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp };
+                    let bind = VarDecl {
+                        is_let: true,
+                        pattern: Pattern { kind: PatternKind::Ident(f.clone()), span: sp },
+                        ty: Some(ty.clone()),
+                        init: Some(copy),
+                        getter: None,
+                        setter: None,
+                        will_set: None,
+                        did_set: None,
+                    };
+                    let bind = Item { attrs: vec![], vis: Visibility::Default, mods: Default::default(), kind: ItemKind::Var(bind), span: sp };
                     let names: Vec<Ident> = (0..params.len()).map(|i| Ident { name: format!("__a{i}"), span: sp }).collect();
                     let args = names.iter().map(|n| Arg { label: None, value: Expr { kind: ExprKind::Ident(n.clone(), vec![]), span: sp }, span: sp }).collect();
-                    let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Paren(Box::new(self_field)), span: sp }), args), span: sp };
+                    let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(f, vec![]), span: sp }), args), span: sp };
                     let cparams = names.into_iter().map(|n| ClosureParam { name: Some(n), mode: ParamMode::Owned, ty: None, span: sp }).collect();
                     let c = Closure { captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
-                    Expr { kind: ExprKind::Closure(Box::new(c)), span: sp }
+                    let clo = Expr { kind: ExprKind::Closure(Box::new(c)), span: sp };
+                    vec![Stmt { kind: StmtKind::Item(Box::new(bind)), span: sp }, Stmt { kind: StmtKind::Return(Some(clo)), span: sp }]
                 } else {
-                    Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp }
+                    vec![Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp }), span: sp }]
                 };
-                let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span: sp }], span: sp };
+                let getter = Block { stmts, span: sp };
                 let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
                 Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
             })
@@ -906,10 +948,28 @@ impl<'a> Lcx<'a> {
             let by_method = super::describe::describe_methods(&names, &inherent);
             (own, by_method)
         });
+        self.description_bounds.clear();
         for m in &inherent {
             self.member_into(m, &mut assoc, FnKind::Method, matches!(n, Nominal::Struct(_)));
         }
         self.inherent_type_params = None;
+        // the impls that call `description` need what it prints to be printable (#397), and a
+        // conditional `extension Box: CustomStringConvertible where T: …` conformance's bounds
+        let desc_g = {
+            let mut dg = match cond_describe.first() {
+                Some(xd) => self.generics(generics, xd.where_clause.iter().collect()),
+                None => g.clone(),
+            };
+            for t in std::mem::take(&mut self.description_bounds) {
+                let tsp = self.sp(t.span);
+                let ty = self.ty(&t, TyPos::Other);
+                let path = self.rb.global_path(&["tswift_rt", "SwiftDescription"], tsp);
+                let b = self.rb.trait_bound(path, false);
+                dg.where_clause.predicates.push(self.rb.where_bound(ty, thin_vec![b], tsp));
+                dg.where_clause.has_where_token = true;
+            }
+            dg
+        };
         if let Nominal::Enum(e) = n {
             if let Some(rt) = raw_type {
                 self.raw_value_members(e, rt, &mut assoc);
@@ -1019,7 +1079,7 @@ impl<'a> Lcx<'a> {
             out.extend(self.glue_impl(&src, &g, &self_ty, |_, _| {}, sp));
         }
         if display_from_description {
-            out.push(self.display_impl(&g, &self_ty, true, sp));
+            out.push(self.display_impl(&desc_g, &self_ty, true, sp));
         }
         // Swift-format printing (`Point(x: 1, y: 2)`, `circle(radius: 2.0)`)
         let body = match n {
@@ -1036,7 +1096,7 @@ impl<'a> Lcx<'a> {
             ),
             Nominal::Enum(e) => super::describe::DescribeBody::Enum(&e.cases),
         };
-        let described = match self.description_impl(name, generics, &g, &self_ty, &conformances, body, sp) {
+        let described = match self.description_impl(name, generics, &desc_g, &self_ty, &conformances, body, sp) {
             Some(i) => {
                 out.push(i);
                 true
@@ -1100,6 +1160,10 @@ impl<'a> Lcx<'a> {
             for c in &xd.inherits {
                 let cname = type_head_name(c).unwrap_or_default();
                 let TypeKind::Path(segs) = &c.kind else { continue };
+                // (`CustomStringConvertible`: the printing impls above carry the condition)
+                if matches!(cname.as_str(), "CustomStringConvertible" | "CustomDebugStringConvertible") && subst.is_empty() {
+                    continue;
+                }
                 if KNOWN_PROTOCOLS.contains(&cname.as_str()) {
                     self.err(c.span, format!("conditional conformance to `{cname}` is not supported yet; declare it on the type"));
                     continue;
@@ -2957,6 +3021,20 @@ fn used_in_nested_closure(b: &Block, name: &str) -> bool {
                 }
                 !found
             });
+        }
+        !found
+    });
+    found
+}
+
+/// Whether `b` copies `name` (`copy name`).
+fn copied_in(b: &Block, name: &str) -> bool {
+    let mut found = false;
+    super::class::walk_block(b, &mut |e| {
+        if let ExprKind::Ownership(OwnershipOp::Copy, inner) = &e.kind
+            && matches!(&inner.kind, ExprKind::Ident(id, _) if id.name == name)
+        {
+            found = true;
         }
         !found
     });

@@ -6008,11 +6008,51 @@ impl<'a> Lcx<'a> {
     /// Is `e` a function value that Rust holds as a closure or `impl FnMut`, not as the stored
     /// `Rc<dyn Fn>`: a function-typed parameter, a local bound to a closure literal or to such a
     /// value, a crate function's name, or a call of a crate function returning a function type.
+    /// Is `e` a read of a function-typed property through its getter (`impl FnMut`), not a
+    /// stored closure (`Rc<dyn Fn>`): a computed property of the value's type, or a protocol's
+    /// requirement read from `any P` or a generic `T: P` (#395)?
+    pub(super) fn fn_property_getter(&self, e: &Expr) -> bool {
+        let ExprKind::Member(b, n) = &e.kind else { return false };
+        if matches!(b.kind, ExprKind::Super) || self.type_ref_of(b).is_some() {
+            return false;
+        }
+        let is_fn = |t: &Type| matches!(self.norm_ty(t).kind, TypeKind::Function { .. });
+        let required = |p: &str| self.ix.protocols.get(p).is_some_and(|pi| pi.properties.contains(&n.name)) && self.ix.property_type(p, &n.name).is_some_and(is_fn);
+        // `self.handle` in a protocol extension
+        if matches!(b.kind, ExprKind::SelfValue)
+            && let Some(p) = self.self_types.last().filter(|p| self.ix.protocols.contains_key(*p))
+        {
+            return self.ix.owners_for(p).iter().any(|o| required(o));
+        }
+        let Some(bt) = self.type_of(b).map(|t| self.norm_ty(&t)) else { return false };
+        match &bt.kind {
+            TypeKind::Any(ps) => ps.iter().filter_map(crate::index::type_head_name).any(|p| self.ix.owners_for(&p).iter().any(|o| required(o))),
+            TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => {
+                self.generic_protocols(&segs[0].name.name).iter().any(|p| self.ix.owners_for(p).iter().any(|o| required(o)))
+            }
+            _ => match self.recv_of(&bt) {
+                // `self.handle` in a protocol extension
+                Recv::Crate(o) if self.ix.protocols.contains_key(&o) => self.ix.owners_for(&o).iter().any(|p| required(p)),
+                Recv::Crate(o) => {
+                    self.ix.type_members.get(&o).and_then(|m| m.get(&n.name)).is_some_and(|k| matches!(k, crate::index::MemberKind::Computed))
+                        && self.ix.property_type(&o, &n.name).is_some_and(is_fn)
+                }
+                _ => false,
+            },
+        }
+    }
+
     pub(super) fn impl_fn_value(&self, e: &Expr) -> bool {
         let f = self.fns.last();
         let local = |n: &str| f.is_some_and(|f| f.locals.contains(n) || f.vars.contains_key(n));
         match &e.kind {
             ExprKind::Paren(i) => self.impl_fn_value(i),
+            ExprKind::Member(..) => self.fn_property_getter(e),
+            // `handle` for `self.handle` (a getter's closure)
+            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_some() => {
+                let m = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }), id.clone()), span: e.span };
+                self.fn_property_getter(&m)
+            }
             ExprKind::Ident(id, _) => {
                 f.is_some_and(|f| f.fn_params.contains(&id.name) || f.impl_fns.contains(&id.name))
                     || !local(&id.name) && self.ix.funcs_by_base.contains_key(&id.name)
