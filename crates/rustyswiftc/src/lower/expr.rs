@@ -2111,7 +2111,7 @@ impl<'a> Lcx<'a> {
                     Some(t) => self.rb.str_lit(&t, self.sp(r_.span)),
                     None => {
                         // borrowed in place, not copied
-                        let v = if cmp_place(r_) { self.place(r_, false) } else { self.expr(r_) };
+                        let v = if self.implicit_copies && plain_place(r_) { self.place(r_, false) } else { self.expr(r_) };
                         let vsp = v.span;
                         self.rb.addr_of(false, v, vsp)
                     }
@@ -4308,7 +4308,7 @@ impl<'a> Lcx<'a> {
                 ("String", [a]) if a.label.is_none() => {
                     // Swift's `String(_:)`: joins a sequence of characters, else describes the
                     // value like `print` → `(&&&::rustyswift_rt::StringInit(&x)).ts_string()`
-                    let v = if self.implicit_copies && cmp_place(&a.value) { self.place(&a.value, false) } else { self.expr(&a.value) };
+                    let v = if self.implicit_copies && plain_place(&a.value) { self.place(&a.value, false) } else { self.expr(&a.value) };
                     let vsp = v.span;
                     let r = self.rb.addr_of(false, v, vsp);
                     let mut w = self.rb.call_global(&["rustyswift_rt", "StringInit"], thin_vec![r], sp);
@@ -5954,6 +5954,17 @@ fn is_simple_index(e: &Expr) -> bool {
 /// An expression naming existing storage (a variable, property or element), as opposed
 /// to a temporary value.
 /// A place, or a member of a closure's `$0` (`$0.team`), for a tuple comparison's borrows.
+/// A variable or a stored-property path (`s`, `p.name`): borrowed in place where the lowering
+/// takes a reference anyway (no subscript, no call)
+fn plain_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_, g) => g.is_empty(),
+        ExprKind::SelfValue => true,
+        ExprKind::Member(b, _) | ExprKind::Paren(b) => plain_place(b),
+        _ => false,
+    }
+}
+
 fn cmp_place(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Dollar(..) => true,
