@@ -1691,6 +1691,9 @@ impl<'a> Lcx<'a> {
     pub fn class_eq_impls(&mut self) -> ThinVec<Box<r::Item>> {
         let mut out = ThinVec::new();
         let classes = std::mem::take(&mut self.lowered_classes);
+        if classes.iter().any(|(x, _, _)| self.ix.hierarchy.ancestors(x).iter().any(|a| self.ix.external.contains(a))) {
+            self.extern_class_eqs();
+        }
         for (x, nspan, plain) in &classes {
             let sp = self.sp(*nspan);
             let chain: Vec<String> = std::iter::once(x.clone()).chain(self.ix.hierarchy.ancestors(x)).collect();
@@ -1754,6 +1757,40 @@ impl<'a> Lcx<'a> {
             }
         }
         out
+    }
+
+    /// The `==` and `hash(into:)` of imported libraries' classes, from their interfaces: a
+    /// client's subclass uses them (`::Lib::Sheep::ts_op_eq`, or `::Lib::ts_op_eq_Sheep` for a
+    /// global `func ==`).
+    fn extern_class_eqs(&mut self) {
+        let items = std::mem::take(&mut self.extern_items);
+        let crates = std::mem::take(&mut self.extern_crates);
+        let borrowed = |f: &FuncDecl| [0, 1].map(|i| f.params.get(i).is_some_and(|p| p.mode == ParamMode::Borrowing));
+        for (i, item) in items.iter().enumerate() {
+            let Some(krate) = crates.get(i) else { continue };
+            match &item.kind {
+                ItemKind::Class(s) => {
+                    let c = &s.name.name;
+                    for m in &s.members {
+                        let ItemKind::Func(f) = &m.kind else { continue };
+                        if f.name.name == "==" && m.mods.is_static && f.params.len() == 2 {
+                            self.class_eqs.entry(c.clone()).or_insert(super::ClassEq { call: format!("::{krate}::{c}::ts_op_eq"), borrowed: borrowed(f) });
+                        } else if f.name.name == "hash" && !m.mods.is_static && matches!(f.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "into")) {
+                            self.class_hashers.insert(c.clone());
+                        }
+                    }
+                }
+                ItemKind::Func(f) if f.name.name == "==" && f.params.len() == 2 => {
+                    let head = |t: &Type| type_head_name(t).filter(|n| self.is_class(n));
+                    if let Some(c) = head(&f.params[0].ty).filter(|c| head(&f.params[1].ty).as_ref() == Some(c)) {
+                        self.class_eqs.entry(c.clone()).or_insert(super::ClassEq { call: format!("::{krate}::ts_op_eq_{c}"), borrowed: borrowed(f) });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.extern_items = items;
+        self.extern_crates = crates;
     }
 
     /// The std calls copy a named argument they are given (see `foreign_copy`).

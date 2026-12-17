@@ -1,0 +1,7 @@
+# The library's `==` and `hash(into:)` on subclasses declared here (#346).
+[package]
+name = "HerdApp"
+type = "bin"
+
+[dependencies]
+Herd = { path = "../Herd" }

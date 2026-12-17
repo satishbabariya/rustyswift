@@ -599,6 +599,10 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
   hash like `Animal`s. `hash(into:)` is an ordinary method, so an override is dispatched. With
   operands of two different classes (`dog == animal`), both are lent as references of the
   nearest common superclass, as Swift's overload resolution does.
+- **Across modules:** a library's public `==` is public. A global one is named
+  `ts_op_eq_C`, so a client finds it from the library's interface. A client's subclass of a
+  library class gets `PartialEq` (and `Hash`) from the library's `==` and `hash(into:)`
+  (`extern_class_eqs`).
 - **Not supported:** other operator functions on classes (`<`, `+`, …), a `==` between a class
   and another type, and a generic global `==` on a class. Each is an error saying so.
 - `@derive(PartialEq, Hash)` on a class is allowed and gives **structural** equality over the
