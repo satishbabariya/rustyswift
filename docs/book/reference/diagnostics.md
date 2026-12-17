@@ -17,10 +17,13 @@ and how to fix them. Each example is compiled by the doc tests, so the messages 
 
 ### `use of moved value` / `borrow of moved value` (E0382)
 
-The value was moved (assigned, passed to an owned parameter, captured by an escaping closure,
-consumed by a `for` loop) and then used again.
+The value was moved (assigned, passed to a `consuming` parameter, `consume`d, captured by an
+escaping closure, consumed by a `for` loop) and then used again. By default the compiler copies a
+value that is used again, so this error appears for a value that cannot be copied (a `consuming`
+parameter or `consume x`, a value captured by a closure that changes it) and in
+`--no-implicit-copies` mode, where it is the error for every use after a move:
 
-```swift,fail
+```swift,fail,explicit
 func total(_ v: [Int]) -> Int { v.count }
 
 let xs = [1, 2]
@@ -41,6 +44,10 @@ let n = total(copy xs)
 2. If the code after the move needs its own value, pass `copy xs`.
 3. For a loop, iterate `borrow xs` instead of `xs`.
 4. For your own small types, conform to `Copyable`.
+
+The `implicit-copy` lint (`-W implicit-copy`) is the other side of this error: in the default
+mode it reports each place where the compiler inserted a copy instead, with the same `copy xs`
+fix written out.
 
 ### `cannot move out of … which is behind a shared reference` (E0507)
 

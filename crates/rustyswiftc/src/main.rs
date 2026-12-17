@@ -1,6 +1,6 @@
 //! `rustyswiftc` – the rustyswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `rustyswiftc file.swift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--implicit-copies] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `rustyswiftc file.swift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.swift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -56,6 +56,8 @@ struct RustySwiftCallbacks {
     /// `--implicit-copies` (or `RUSTYSWIFT_IMPLICIT_COPIES=1`): a move followed by a use of the same
     /// binding is a copy (`lower/copies.rs`); off by default
     implicit_copies: bool,
+    /// the `implicit-copy` lint's level (`-W implicit-copy`); `None`: allowed
+    copy_lint: Option<rustyswift_syntax::diag::Level>,
     /// with `implicit_copies`: the parameters inferred `borrowing`
     inferred_params: std::collections::HashSet<rustyswift_syntax::Span>,
     /// the interface of a library, written once analysis succeeds
@@ -276,6 +278,7 @@ impl Callbacks for RustySwiftCallbacks {
         let mut lcx = lower::Lcx::new(rb, sess, &ix);
         setup(&mut lcx);
         lcx.inferred_params = std::mem::take(&mut self.inferred_params);
+        lcx.copy_lint = self.copy_lint;
         let k = lcx.lower_file(&file, whole);
         if emit(sess, &rb, &lcx.diags) {
             return Compilation::Stop;
@@ -374,6 +377,48 @@ fn runtime_dir() -> Option<PathBuf> {
     None
 }
 
+/// The `implicit-copy` lint's level, from rustc-style lint flags naming it (`-W implicit-copy`,
+/// `-Dimplicit-copy`, `--allow=implicit-copy`, …; the last one wins), which are taken out of
+/// `args` since rustc does not know the lint, or else from `RUSTYSWIFT_IMPLICIT_COPY_LINT`
+/// (`warn`, `deny`, `allow`). Allowed by default.
+fn take_copy_lint(args: &mut Vec<String>) -> Result<Option<rustyswift_syntax::diag::Level>, String> {
+    use rustyswift_syntax::diag::Level;
+    let level = |flag: &str| match flag {
+        "-W" | "--warn" | "warn" => Ok(Some(Level::Warning)),
+        "-D" | "--deny" | "-F" | "--forbid" | "deny" | "forbid" => Ok(Some(Level::Error)),
+        "-A" | "--allow" | "allow" => Ok(None),
+        _ => Err(format!("`RUSTYSWIFT_IMPLICIT_COPY_LINT` must be `warn`, `deny` or `allow`, not `{flag}`")),
+    };
+    let is_lint = |s: &str| s == "implicit-copy" || s == "implicit_copy";
+    let mut found = None;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].clone();
+        let flag = ["-W", "-D", "-A", "-F", "--warn", "--deny", "--allow", "--forbid"].into_iter().find(|f| a == *f || a.starts_with(f));
+        if let Some(f) = flag {
+            if a == f && args.get(i + 1).is_some_and(|n| is_lint(n)) {
+                found = Some(level(f)?);
+                args.drain(i..i + 2);
+                continue;
+            }
+            let rest = a[f.len()..].trim_start_matches('=');
+            if is_lint(rest) {
+                found = Some(level(f)?);
+                args.remove(i);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    match found {
+        Some(l) => Ok(l),
+        None => match std::env::var("RUSTYSWIFT_IMPLICIT_COPY_LINT") {
+            Ok(v) if !v.is_empty() => level(v.as_str()),
+            _ => Ok(None),
+        },
+    }
+}
+
 /// Trial lowerings to infer `borrowing` parameters at most (each round makes at least one more
 /// parameter owned; the rounds after the last leave the remaining copies in place).
 const MAX_INFER_ROUNDS: usize = 4;
@@ -401,7 +446,7 @@ fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--implicit-copies] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -486,11 +531,19 @@ fn main() -> ExitCode {
     } else {
         false
     };
-    let implicit_copies = if let Some(i) = args.iter().position(|a| a == "--implicit-copies") {
-        args.remove(i);
-        true
-    } else {
-        std::env::var_os("RUSTYSWIFT_IMPLICIT_COPIES").is_some_and(|v| !v.is_empty() && v != "0")
+    // implicit copies are on by default; `--no-implicit-copies` (or `RUSTYSWIFT_IMPLICIT_COPIES=0`)
+    // restores explicit copies, and `--implicit-copies` (or the variable set to anything else)
+    // asks for them explicitly. The last flag wins over the variable.
+    let mut implicit_copies = std::env::var_os("RUSTYSWIFT_IMPLICIT_COPIES").is_none_or(|v| v != "0");
+    while let Some(i) = args.iter().position(|a| a == "--implicit-copies" || a == "--no-implicit-copies") {
+        implicit_copies = args.remove(i) == "--implicit-copies";
+    }
+    let copy_lint = match take_copy_lint(&mut args) {
+        Ok(level) => level,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return usage();
+        }
     };
     let ide_facts = match args.iter().position(|a| a == "--ide-facts") {
         Some(i) if i + 1 < args.len() => {
@@ -539,7 +592,7 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
     }
-    let mut cb = RustySwiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, inferred_params: Default::default(), interface: None, ide_facts };
+    let mut cb = RustySwiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, copy_lint, inferred_params: Default::default(), interface: None, ide_facts };
     let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
     code
 }

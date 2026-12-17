@@ -160,7 +160,7 @@ Ownership (Rust core)
 - Parameters are owned by default. `borrowing T` → `&T`, `inout T` → `&mut T` (call site `&x` → `&mut x`), `consuming T` → `T`.
 - Method receivers: plain → `&self`, `mutating` → `&mut self`, `consuming` → `self`, `static` → none.
 - `consume x` → `x`, `copy x` → `x.clone()`, `borrow x` → `&x`.
-- `for x in xs` follows Rust `IntoIterator` (consumes `xs`). Write `for x in borrow xs` or `xs.iter()` to borrow.
+- `for x in xs` follows Rust `IntoIterator`: it borrows `xs` when `xs` is used again (C1, below), and consumes it otherwise. `for x in borrow xs` or `xs.iter()` always borrows.
 
 Names
 - Argument labels are mangled into the Rust item name. `func move(from a: P, to b: P)` → `fn move__from_to`.
@@ -839,11 +839,14 @@ value, an element of a tuple or collection literal, an operand of an arithmetic 
 reported (SE-0377). The analysis has no types, so it also reports moves of `Copyable` values
 and of computed properties; the lowering filters those.
 
-**Implicit copies (`lower/copies.rs`), off by default.** Step 2 of the proposal.
-`rustyswiftc --implicit-copies`, or `RUSTYSWIFT_IMPLICIT_COPIES=1` (which reaches `rustyswift build`), runs
-the analysis over the file and makes the lowering copy a moved expression (`.clone()`, as
-`copy x`) when it is used later or not owned. Without the flag, nothing here runs and the
-generated code is unchanged. The lowering uses the types it knows to decide:
+**Implicit copies (`lower/copies.rs`), on by default.** Steps 2 and 4 of the proposal. The
+compiler runs the analysis over the file and makes the lowering copy a moved expression
+(`.clone()`, as `copy x`) when it is used later or not owned. `rustyswiftc --no-implicit-copies`,
+or `RUSTYSWIFT_IMPLICIT_COPIES=0` (which reaches `rustyswift build`), turns this off, with C1 and
+C2 below: nothing here runs, every move is explicit, and a use after a move is rustc's E0382
+(`--implicit-copies` is still accepted, and the last of the two flags wins). Explicit `copy`,
+`consume`, `borrowing` and `consuming` mean the same in both modes. The lowering uses the types
+it knows to decide:
 - a `Copyable` value (a number, `Bool`, a `Copyable` struct) is not copied;
 - a `~Copyable` value is never copied, so its move stays an error, as in Swift;
 - a function value is copied only from a stored property (an `Rc<dyn Fn>`), or as an `@escaping`
@@ -860,10 +863,27 @@ generated code is unchanged. The lowering uses the types it knows to decide:
   capture used after it is created.
 
 A `switch` or `if case` over a place the function does not own (`switch self`) matches it in place
-and copies each binding that is moved, not the whole value. With an unknown type the move is
-copied. That fails for a function value whose type is not inferred (`118_comparator_builders`).
+and copies each binding that is moved, not the whole value. A tuple subject (`switch (a, b)`) is
+matched element by element: an element the function does not own binds borrows. With an unknown
+type the move is copied, unless it is a function value (an `impl Fn` cannot be cloned) or its
+last use. A payload-less enum and an `Error` existential are not copied (the first is `Copyable`,
+the second is not `Clone`). A `Sequence`'s `self` in its own iterator methods is never copied.
+An argument borrowed for a `borrowing` parameter of a call that also passes its root `inout`
+(`f(&xs, xs.count)` with `xs` borrowed) is a copy, as Swift's exclusivity requires.
 
-**Borrowed `for` loops (C1).** Under the flag, `for x in xs` borrows `xs`, as
+**The `implicit-copy` lint.** Allowed by default. `-W implicit-copy` reports each inserted copy
+as a warning (`-D implicit-copy` as an error, and `-A`, `--warn=`, `--deny=` and `--allow=` are
+accepted too; `RUSTYSWIFT_IMPLICIT_COPY_LINT=warn|deny|allow` reaches `rustyswift build`). The
+diagnostic points at the copied expression, says why (`xs` is used again later; it is not owned here; it is a class reference the variable
+keeps; a closure gets its own copy; a loop iterates a copy) and suggests
+`copy xs`, which makes the copy explicit and silences it. It covers the copies of moved
+expressions, the copies a borrowed `for` loop makes of its elements, the copies made before
+an escaping closure for its captures, and the borrow-and-copy of an argument passed with its
+root `inout`. Copies the lowering makes in either mode (a `Copyable` value, the copies it
+writes for its own reasons, such as `Clone::clone(&self.left)`) are not reported. Only the
+final lowering reports; the C2 trial lowerings do not.
+
+**Borrowed `for` loops (C1).** By default, `for x in xs` borrows `xs`, as
 `for x in borrow xs`, when all of these hold:
 - `xs` is used again after the loop, in the loop, or is not owned (`self.items` in a method);
 - the body does not change it: no assignment into it, no `&xs`, and no mutating method called on
@@ -882,7 +902,7 @@ so the second run does not change the decision. A generic collection and a range
 by a loop anyway, so they iterate as before. `--emit-implicit-copies` prints these loops as
 ``borrow `xs` (for loop)``.
 
-**Inferred `borrowing` parameters (C2).** Under the flag, a parameter that the function only
+**Inferred `borrowing` parameters (C2).** By default, a parameter that the function only
 reads is lowered as if it were declared `borrowing` (`&T`), so its callers pass a borrow, not a
 copy. The inference asks the lowering itself rather than repeating its rules:
 1. `param_candidates` (`copies.rs`) picks the owned parameters that could be borrowed (below).
@@ -908,10 +928,13 @@ program's own non-`Copyable` struct or enum. These stay owned, as declared:
   clients agree with it;
 - `async` functions, operators, and functions used as values (`xs.map(f)`).
 
-`tests/implicit_copies/run.sh`, run by `tests/run.sh`, checks the flag. It rewrites each
-conformance program that uses an ownership spelling as plain Swift (`strip.py`), compiles it with
-`--implicit-copies`, and compares the output with Swift's. Known failures are in its
-`xfail.txt`.
+`tests/implicit_copies/run.sh`, run by `tests/run.sh`, checks the default mode on Swift as
+written. It rewrites each conformance program that uses an ownership spelling as plain Swift
+(`strip.py`), compiles it, and compares the output with Swift's. Known failures are in its
+`xfail.txt`. The conformance corpus and `tests/run` keep their explicit spellings and run in
+the default mode too; `tests/fail` programs that test the explicit model's errors pass
+`--no-implicit-copies` in a `// flags:` header, and so do book samples marked
+`swift,fail,explicit` (`swift,fail,lint` passes `-D implicit-copy`).
 
 ## Evaluation order
 

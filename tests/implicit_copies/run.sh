@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Implicit copies (docs/design/proposals/implicit-copies.md, step 2): every conformance program
-# that uses an ownership spelling is rewritten as plain Swift (`strip.py`: no `copy`, `borrowing`,
-# `borrow` or `Copyable`), compiled with `--implicit-copies`, run, and its stdout compared with
-# the program's .out (Swift's output).
+# Implicit copies (docs/design/proposals/implicit-copies.md): every conformance program that uses
+# an ownership spelling is rewritten as plain Swift (`strip.py`: no `copy`, `borrowing`, `borrow`
+# or `Copyable`), compiled in the default mode (implicit copies on; `--implicit-copies` is passed
+# anyway, so the test does not depend on the default), run, and its stdout compared with the
+# program's .out (Swift's output).
 #
 # xfail.txt lists known failures, one per line: `<name> <reason>`. A listed program that fails is
 # XFAIL; one that passes is XPASS and fails the run, so the entry is removed.

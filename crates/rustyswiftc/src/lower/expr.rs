@@ -369,18 +369,25 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        let outer = self.copied.take();
         let v = self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected));
-        // `--implicit-copies`: a move followed by a use is a copy (`copies.rs`)
+        // the lowering of `e` lowered `e` itself again, and copied it there (`Promote::new(x.clone())`)
+        let copied_inside = self.copied == Some(e.span);
+        self.copied = outer;
+        // implicit copies: a move followed by a use is a copy (`copies.rs`)
         if self.implicit_copies
+            && !copied_inside
             && matches!(e.kind, ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::SelfValue | ExprKind::Dollar(..))
             && self.implicit_copy(e, expected.is_some_and(|t| matches!(t.kind, TypeKind::Function { .. })))
             && !is_clone(&v)
             && !self.borrowed_args.contains(&e.span)
         {
+            self.copied = Some(e.span);
             // a copy of a parameter whose borrow is being inferred: it is owned (`copies.rs`)
             if let Some(o) = self.moves.get(&e.span).and_then(|m| m.origin) {
                 self.param_copies.insert(o);
             }
+            self.note_moved_copy(e);
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -672,7 +679,7 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Unary(op, inner) => {
                 let i = self.expr_with(inner, expected);
-                let i = if is_place_like(inner) && self.has_user_op(inner, if *op == UnOp::Neg { "-" } else { "!" }) { self.rb.method(i, "clone", sp, ThinVec::new(), sp) } else { i };
+                let i = if is_place_like(inner) && !(self.implicit_copies && is_clone(&i)) && self.has_user_op(inner, if *op == UnOp::Neg { "-" } else { "!" }) { self.rb.method(i, "clone", sp, ThinVec::new(), sp) } else { i };
                 match op {
                     UnOp::Neg => self.rb.unary(r::UnOp::Neg, i, sp),
                     UnOp::Not | UnOp::BitNot => self.rb.unary(r::UnOp::Not, i, sp),
@@ -861,7 +868,10 @@ impl<'a> Lcx<'a> {
                             Some(t) => self.rb.str_lit(&t, self.sp(rhs.span)),
                             None if let Some(v) = self.appended_element(l, rhs, &mut pre, sp) => v,
                             None => {
-                                let v = self.expr(rhs);
+                                // a local other than the target is borrowed in place, not copied
+                                let local = self.implicit_copies && matches!(&rhs.kind, ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_none())
+                                    && place_root_name(rhs) != place_root_name(l);
+                                let v = if local { self.place(rhs, false) } else { self.expr(rhs) };
                                 let vsp = v.span;
                                 rhs_by_ref = true;
                                 self.rb.addr_of(false, v, vsp)
@@ -874,7 +884,7 @@ impl<'a> Lcx<'a> {
                         self.expr_with(rhs, Some(&ctx))
                     }
                 };
-                let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
+                let rhs_v = if *op != AssignOp::Assign && is_place_like(rhs) && !(self.implicit_copies && is_clone(&rhs_v)) && self.has_user_op(rhs, "") { self.rb.method(rhs_v, "clone", sp, ThinVec::new(), sp) } else { rhs_v };
                 // `ws[0] += ws[1]`, `s += s`: an overloaded compound assignment takes `&mut` of the
                 // target before evaluating its right side, but Swift reads the right side before
                 // the inout access begins; a right side that reads the target is bound first (#335).
@@ -988,6 +998,10 @@ impl<'a> Lcx<'a> {
                 OwnershipOp::Consume => self.expr_with(inner, expected),
                 OwnershipOp::Copy => {
                     let i = self.expr(inner);
+                    // (a copy already: an implicit copy of `inner`)
+                    if self.implicit_copies && is_clone(&i) {
+                        return i;
+                    }
                     self.rb.method(i, "clone", sp, ThinVec::new(), sp)
                 }
                 OwnershipOp::Borrow => {
@@ -1727,7 +1741,13 @@ impl<'a> Lcx<'a> {
 
     /// Lower an expression used as a place (assignment target, `&x`, subscripts).
     pub fn place(&mut self, e: &Expr, mutable: bool) -> PExpr {
-        self.depth_guarded(e, |l| l.place_unguarded(e, mutable))
+        // a place is borrowed, never copied (`ts_set(&xs)`, not `ts_set(&xs.clone())`)
+        let fresh = self.implicit_copies && self.borrowed_args.insert(e.span);
+        let v = self.depth_guarded(e, |l| l.place_unguarded(e, mutable));
+        if fresh {
+            self.borrowed_args.remove(&e.span);
+        }
+        v
     }
 
     fn place_unguarded(&mut self, e: &Expr, mutable: bool) -> PExpr {
@@ -2090,7 +2110,8 @@ impl<'a> Lcx<'a> {
                 let b = match self.str_literal_text(r_) {
                     Some(t) => self.rb.str_lit(&t, self.sp(r_.span)),
                     None => {
-                        let v = self.expr(r_);
+                        // borrowed in place, not copied
+                        let v = if self.implicit_copies && plain_place(r_) { self.place(r_, false) } else { self.expr(r_) };
                         let vsp = v.span;
                         self.rb.addr_of(false, v, vsp)
                     }
@@ -2186,8 +2207,9 @@ impl<'a> Lcx<'a> {
                 let (a, b) = if user {
                     // (`$0 * $0` in a closure too, #144)
                     let named = |e: &Expr| is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..));
-                    let a = if named(l) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
-                    let b = if named(r_) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
+                    // (an implicit copy made it a copy already)
+                    let a = if named(l) && !(self.implicit_copies && is_clone(&a)) { self.rb.method(a, "clone", op_sp, ThinVec::new(), op_sp) } else { a };
+                    let b = if named(r_) && !(self.implicit_copies && is_clone(&b)) { self.rb.method(b, "clone", op_sp, ThinVec::new(), op_sp) } else { b };
                     (a, b)
                 } else {
                     (a, b)
@@ -3498,6 +3520,11 @@ impl<'a> Lcx<'a> {
                         Param { ty: super::tyenv::subst(&p.ty, &map, None), ..p.clone() }
                     })
                     .collect();
+                let inout_roots: Vec<String> = args.iter().filter_map(|a| match &a.value.kind {
+                    ExprKind::InOut(b) => place_root_name(b),
+                    _ => None,
+                }).collect();
+                let outer_roots = std::mem::replace(&mut self.call_inout_roots, inout_roots);
                 for (p, m) in substituted.iter().zip(mapping) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
@@ -3581,6 +3608,7 @@ impl<'a> Lcx<'a> {
                     };
                     out.push(v);
                 }
+                self.call_inout_roots = outer_roots;
                 self.callee_bounds = saved_bounds;
                 self.hoist_inout_conflicts(&f.params, args, &mut out);
                 return (f.mangled.clone(), out, Some(f.clone()));
@@ -3900,7 +3928,7 @@ impl<'a> Lcx<'a> {
         };
         // a value of a generic parameter type is copied too: `T` carries an implicit `Clone`
         // bound, and `out.append(x)` must leave `x` usable (#182)
-        if named && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_ty(&t), self)) {
+        if named && !(self.implicit_copies && is_clone(&v)) && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_ty(&t), self)) {
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -4112,6 +4140,20 @@ impl<'a> Lcx<'a> {
                     self.expr(&a.value)
                 }
             },
+            // a borrow of a variable that the same call also passes `inout` would conflict with
+            // it: an implicit copy is lent instead (`f(&names, names[0])`)
+            ParamMode::Borrowing
+                if self.implicit_copies
+                    && !matches!(a.value.kind, ExprKind::Ownership(..))
+                    && place_root_name(&a.value).is_some_and(|n| self.call_inout_roots.contains(&n)) =>
+            {
+                if let Some(text) = place_root_name(&a.value) {
+                    self.note_implicit_copy(a.value.span, &text, None, format!("`{text}` is also passed `inout` to this call, so a copy is lent"));
+                }
+                let v = self.expr_with(&a.value, Some(&p.ty));
+                let v = self.rb.method(v, "clone", sp, ThinVec::new(), sp);
+                self.rb.addr_of(false, v, sp)
+            }
             ParamMode::Borrowing if self.implicit_copies && !self.borrowed_args.contains(&a.value.span) => {
                 // a borrowed argument is not moved: no implicit copy (`copies.rs`)
                 self.borrowed_args.insert(a.value.span);
@@ -4131,8 +4173,12 @@ impl<'a> Lcx<'a> {
                     if borrowed { self.rb.addr_of(false, v, sp) } else { self.rb.method(v, "as_ref", sp, ThinVec::new(), sp) }
                 }
                 // a collection literal is typed by the parameter: `skipping: ["a"]` for a
-                // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`)
+                // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`, `.at(5)`)
                 ExprKind::Array(_) | ExprKind::Dictionary(_) | ExprKind::ImplicitMember(_) => {
+                    let v = self.expr_with(&a.value, Some(&p.ty));
+                    self.rb.addr_of(false, v, sp)
+                }
+                ExprKind::Call(c, _) if matches!(c.kind, ExprKind::ImplicitMember(_)) => {
                     let v = self.expr_with(&a.value, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
                 }
@@ -4168,6 +4214,9 @@ impl<'a> Lcx<'a> {
                     && self.type_of(&a.value).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange"))) =>
             {
                 let v = self.expr_with(&a.value, expect);
+                if self.implicit_copies && is_clone(&v) {
+                    return v;
+                }
                 self.rb.method(v, "clone", sp, ThinVec::new(), sp)
             }
             ParamMode::Owned | ParamMode::Consuming if p.escaping && self.impl_fn_value(&a.value) => self.expr_with(&a.value, None),
@@ -4259,7 +4308,7 @@ impl<'a> Lcx<'a> {
                 ("String", [a]) if a.label.is_none() => {
                     // Swift's `String(_:)`: joins a sequence of characters, else describes the
                     // value like `print` → `(&&&::rustyswift_rt::StringInit(&x)).ts_string()`
-                    let v = self.expr(&a.value);
+                    let v = if self.implicit_copies && plain_place(&a.value) { self.place(&a.value, false) } else { self.expr(&a.value) };
                     let vsp = v.span;
                     let r = self.rb.addr_of(false, v, vsp);
                     let mut w = self.rb.call_global(&["rustyswift_rt", "StringInit"], thin_vec![r], sp);
@@ -5089,8 +5138,12 @@ impl<'a> Lcx<'a> {
                             && place_root(i).is_some_and(|r| chain_bound.contains(&r)) =>
                         {
                             let v = self.expr(i);
-                            let vsp = v.span;
-                            self.rb.method(v, "clone", vsp, ThinVec::new(), vsp)
+                            if self.implicit_copies && is_clone(&v) {
+                                v
+                            } else {
+                                let vsp = v.span;
+                                self.rb.method(v, "clone", vsp, ThinVec::new(), vsp)
+                            }
                         }
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
@@ -5901,6 +5954,17 @@ fn is_simple_index(e: &Expr) -> bool {
 /// An expression naming existing storage (a variable, property or element), as opposed
 /// to a temporary value.
 /// A place, or a member of a closure's `$0` (`$0.team`), for a tuple comparison's borrows.
+/// A variable or a stored-property path (`s`, `p.name`): borrowed in place where the lowering
+/// takes a reference anyway (no subscript, no call)
+fn plain_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_, g) => g.is_empty(),
+        ExprKind::SelfValue => true,
+        ExprKind::Member(b, _) | ExprKind::Paren(b) => plain_place(b),
+        _ => false,
+    }
+}
+
 fn cmp_place(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Dollar(..) => true,
@@ -5983,6 +6047,16 @@ fn promotable(e: &Expr, cx: &Lcx<'_>) -> bool {
 fn written_args(t: &TypeRef) -> Option<Vec<Type>> {
     match t {
         TypeRef::Named(_, g) if !g.is_empty() => Some(g.clone()),
+        _ => None,
+    }
+}
+
+/// The variable a place is rooted at: `names` in `names[0]`, `self` in `self.a.b`
+fn place_root_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(id, _) => Some(id.name.clone()),
+        ExprKind::SelfValue => Some("self".into()),
+        ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) => place_root_name(b),
         _ => None,
     }
 }

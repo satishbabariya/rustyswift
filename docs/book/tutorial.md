@@ -98,30 +98,20 @@ print(p.x, p.y, p.isOrigin)
 0 0 true
 ```
 
-### The big difference: values move
+### The big difference: a copy is a clone
 
-In Swift, `let b = a` copies `a` (lazily, with copy-on-write for arrays and strings). In RustySwift,
-it **moves** `a`, exactly like Rust. After the move, `a` can no longer be used, and the compiler
-tells you so:
+In Swift, `let b = a` copies `a` lazily: the array's storage is shared, with a reference count,
+and copied on the first write (copy-on-write). RustySwift has no garbage collector, no reference
+counting and no copy-on-write. Each value has exactly one owner, as in Rust: that is what lets the
+program be checked by Rust's borrow checker and compiled to the same code as the equivalent Rust
+program.
 
-```swift,fail
-let a = ["x", "y"]
-let b = a
-print(a.count)
-```
-
-```error
-error[E0382]: borrow of moved value: `a`
-move occurs because `a` has type `[String]`, which is not `Copyable`
-let b = copy a
-```
-
-The last line is the fix the compiler suggests. `copy a` is an explicit copy (a deep clone): after
-it, `a` and `b` are two independent arrays.
+So `let b = a` **moves** `a` when this is its last use, and **copies** it (a deep clone) when `a`
+is used again. The program means what it means in Swift:
 
 ```swift
 let a = ["x", "y"]
-var b = copy a
+var b = a
 b.append("z")
 print(a, b)
 ```
@@ -130,10 +120,26 @@ print(a, b)
 ["x", "y"] ["x", "y", "z"]
 ```
 
-Why? RustySwift has no garbage collector, no reference counting, and no copy-on-write. Each value has
-exactly one owner. That is the whole point of the language: the program you write is checked by
-Rust's borrow checker and compiled to the same code as the equivalent Rust program. Copies cost
-something, so they are written down.
+A copy costs time proportional to the size of the value, so the compiler avoids them: a value is
+moved at its last use, a function that only reads a parameter borrows it, and a loop borrows the
+array it walks. To see the copies that remain, turn on the `implicit-copy` lint (`-W implicit-copy`
+makes them warnings; the example uses `-D implicit-copy`, which makes them errors):
+
+```swift,fail,lint
+let a = ["x", "y"]
+var b = a
+b.append("z")
+print(a, b)
+```
+
+```error
+error: implicit copy of `a`
+`a` is used again later, so it is copied here
+help: write the copy explicitly: `copy a`
+```
+
+`copy a` is the explicit form of the copy, and silences the lint. With `--no-implicit-copies` the
+compiler never copies on its own: a use after a move is an error, which suggests `copy a`.
 
 Small values are still copied implicitly. `Int`, `Double`, `Bool`, `Character`, and any struct
 or enum that conforms to `Copyable` (and contains only `Copyable` values) are copied on
@@ -159,10 +165,10 @@ Enums without associated values are `Copyable` automatically.
 
 ### Passing values to functions
 
-Moving also happens when you pass a value to a function. A parameter is **owned** by default: the
-function takes the value, and the caller cannot use it afterwards. When a function only needs to
-read its argument, declare the parameter `borrowing`. When it needs to change the caller's value,
-use `inout`, as in Swift.
+A parameter with no convention is borrowed when the function only reads it, and owned when the
+function keeps it (stores it, returns it). The caller does not need to know: it copies an argument
+only when the function keeps it and the caller uses the value again. `borrowing` and `consuming`
+say it explicitly. When a function needs to change the caller's value, use `inout`, as in Swift.
 
 ```swift
 struct Item {
@@ -170,10 +176,10 @@ struct Item {
     var price: Int
 }
 
-// Reads the array: the caller keeps it.
-func total(_ items: borrowing [Item]) -> Int {
+// Reads the array: it is borrowed, and the caller keeps it.
+func total(_ items: [Item]) -> Int {
     var sum = 0
-    for item in items.iter() {
+    for item in items {
         sum += item.price
     }
     return sum
@@ -197,22 +203,23 @@ print(total(cart))
 825
 ```
 
-The three parameter conventions are:
+The parameter conventions are:
 
 | parameter | meaning | call site |
 |---|---|---|
-| `x: T` or `x: consuming T` | the function takes ownership | `f(x)` (moves `x`), or `f(copy x)` |
+| `x: T` | owned or borrowed, as the function's body needs | `f(x)` |
+| `x: consuming T` | the function takes ownership | `f(x)` (moves `x`, or copies it if it is used again) |
 | `x: borrowing T` | the function reads `x`; the caller keeps it | `f(x)` or `f(borrow x)` |
 | `x: inout T` | the function may change the caller's `x` | `f(&x)` |
 
 ### Loops borrow or consume
 
-`for x in xs` takes the array apart, so `xs` is gone after the loop. To loop over an array and keep
-it, write `for x in borrow xs` (or `xs.iter()`):
+`for x in xs` borrows `xs` when `xs` is used after the loop (and the loop does not change it),
+and takes it apart otherwise, at its last use:
 
 ```swift
 let names = ["ann", "bob"]
-for n in borrow names {
+for n in names {
     print("hello \(n)")
 }
 print(names.count)
@@ -421,11 +428,13 @@ same program written in Swift syntax.
 
 ### Ownership is Rust's
 
-Assignment and argument passing move. A `Copyable` type is copied. The borrow checker's error is
-reported in Swift terms, but it is rustc's error:
+Assignment and argument passing move. A `Copyable` type is copied; any other value is cloned
+where it is used again, and the `implicit-copy` lint lists those clones. With
+`--no-implicit-copies`, a use after a move is rustc's borrow-checker error, reported in Swift
+terms:
 
-```swift,fail
-func consumeAll(_ v: [Int]) -> Int { v.count }
+```swift,fail,explicit
+func consumeAll(_ v: consuming [Int]) -> Int { v.count }
 
 let v = [1, 2, 3]
 let n = consumeAll(v)

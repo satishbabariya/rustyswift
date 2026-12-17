@@ -60,6 +60,9 @@ impl Lcx<'_> {
             if let Some(&o) = self.for_origins.get(&seq.span) {
                 self.param_copies.insert(o);
             }
+            if let Some(text) = path_text(seq) {
+                self.note_implicit_copy(seq.span, &text, Some(seq.span), format!("the loop iterates a copy of `{text}`: it is used again, and a borrow of its elements of a generic type would be a reference"));
+            }
             return Some(OwnershipOp::Copy);
         }
         Some(OwnershipOp::Borrow)
@@ -69,6 +72,10 @@ impl Lcx<'_> {
     /// `fn_expected`: it is passed where a function is expected.
     pub fn implicit_copy(&mut self, e: &Expr, fn_expected: bool) -> bool {
         let Some(m) = self.moves.get(&e.span) else { return false };
+        // `self` in an `extension Sequence` is already a copy (#372)
+        if matches!(e.kind, ExprKind::SelfValue) && self.sequence_self {
+            return false;
+        }
         let (kind, field, arg) = (m.kind, m.field, m.arg);
         // a function value that is not a stored closure (`Rc<dyn Fn>`) is an `impl Fn`, which
         // cannot be cloned
@@ -80,7 +87,9 @@ impl Lcx<'_> {
         if field && !self.stored_property(e) {
             return false;
         }
-        let Some(t) = self.type_of(e) else { return kind != MoveKind::Last };
+        // (a function value of unknown type held as a Rust closure, `let f = then(a, b)`: an
+        // `impl Fn` cannot be cloned, and the calls that take one borrow it)
+        let Some(t) = self.type_of(e) else { return kind != MoveKind::Last && !self.impl_fn_value(e) };
         let t = self.norm_ty(&t);
         if self.is_class_ref(&t) {
             // passed on at its last use, the reference may be the object's last strong one, and
@@ -176,9 +185,13 @@ impl Lcx<'_> {
     fn copyable_by_clone(&self, t: &Type) -> bool {
         match &t.kind {
             TypeKind::Function { .. } | TypeKind::Suppressed(_) => false,
+            TypeKind::Any(ts) if ts.iter().any(|t| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Error")) => false,
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = segs[0].name.name.as_str();
-                !(numeric_rust(n).is_some() || n == "Bool" || self.noncopyable.contains(n) || self.ix.conformances.get(n).is_some_and(|ps| ps.iter().any(|p| p == "Copyable")))
+                // (`any Error` is a `Box<dyn Error>`, which cannot be cloned)
+                // (an enum without payloads is `Copyable` automatically)
+                let plain_enum = self.ix.enums.get(n).is_some_and(|cs| !cs.is_empty() && cs.iter().all(|(_, c)| c.payload.is_none()));
+                !(plain_enum || numeric_rust(n).is_some() || n == "Error" || n == "Bool" || n == "Character" || self.noncopyable.contains(n) || self.ix.conformances.get(n).is_some_and(|ps| ps.iter().any(|p| p == "Copyable")))
             }
             TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.copyable_by_clone(t)) && !ts.iter().any(|t| matches!(t.kind, TypeKind::Function { .. })),
             _ => true,
@@ -241,7 +254,8 @@ impl Lcx<'_> {
             for m in members {
                 let ItemKind::Func(f) = &m.kind else { continue };
                 let name = &f.name.name;
-                if f.body.is_none()
+                // (a `case .circle(var r)` over a borrow cannot bind a mutable copy in Rust)
+                if f.body.as_ref().is_none_or(binds_var_in_case)
                     || f.effects.is_async
                     || m.vis == Visibility::Public
                     || m.mods.subclassing_mod("open").is_some()
@@ -287,6 +301,29 @@ impl Lcx<'_> {
             _ => false,
         }
     }
+}
+
+/// Whether `b` has a `switch` arm or `if case` that binds with `var`.
+fn binds_var_in_case(b: &Block) -> bool {
+    fn var_pat(p: &Pattern) -> bool {
+        match &p.kind {
+            PatternKind::Binding { is_let, inner } => !is_let || var_pat(inner),
+            PatternKind::Tuple(ps) => ps.iter().any(var_pat),
+            PatternKind::EnumCase { payload, .. } => payload.iter().flatten().any(|a| var_pat(&a.pattern)),
+            PatternKind::OptionalSome(p) | PatternKind::Typed(p, _) | PatternKind::Cast(p, _) => var_pat(p),
+            _ => false,
+        }
+    }
+    let mut found = false;
+    super::class::walk_block(b, &mut |e| {
+        match &e.kind {
+            ExprKind::Switch(s) => found |= s.cases.iter().any(|c| c.items.iter().any(|i| var_pat(&i.pattern))),
+            ExprKind::If(i) => found |= i.conds.iter().any(|c| matches!(c, Condition::Case { pattern, .. } if var_pat(pattern))),
+            _ => {}
+        }
+        !found
+    });
+    found
 }
 
 /// The functions named where they are not called: used as values (`xs.map(f)`, `let g = f`).
@@ -381,4 +418,54 @@ pub fn with_borrowing_params(file: &File, params: &std::collections::HashSet<rus
     let mut f = file.clone();
     items(&mut f.items, params);
     f
+}
+
+// ───────────────────────────────────────────── the `implicit-copy` lint
+
+impl Lcx<'_> {
+    /// The `implicit-copy` lint for a moved expression the lowering copies (`expr_with`).
+    pub fn note_moved_copy(&mut self, e: &Expr) {
+        if self.copy_lint.is_none() {
+            return;
+        }
+        let Some(text) = path_text(e) else { return };
+        let why = match self.moves.get(&e.span).map(|m| m.kind) {
+            Some(MoveKind::NotOwned) => format!("`{text}` is not owned here (a property of `self`, a borrowed value, a captured variable), so it is copied"),
+            Some(MoveKind::Last) => format!("`{text}` is a class reference: the variable keeps its own reference until its scope ends"),
+            _ => format!("`{text}` is used again later, so it is copied here"),
+        };
+        self.note_implicit_copy(e.span, &text, Some(e.span), why);
+    }
+
+    /// Report an inserted copy when the `implicit-copy` lint is on (`-W implicit-copy`).
+    /// `fix`: the span of the expression that `copy` can be written in front of.
+    pub fn note_implicit_copy(&mut self, span: rustyswift_syntax::Span, text: &str, fix: Option<rustyswift_syntax::Span>, why: String) {
+        let Some(level) = self.copy_lint else { return };
+        // (an expression the lowering visits twice is reported once)
+        if self.diags.iter().any(|d| d.span == span && d.message.starts_with("implicit copy of")) {
+            return;
+        }
+        let mut d = rustyswift_syntax::Diagnostic::error(span, format!("implicit copy of `{text}`")).with_label(span, why);
+        d.level = level;
+        if let Some(f) = fix {
+            d = d.with_suggestion(f, format!("copy {text}"), "write the copy explicitly");
+        }
+        if !self.copy_lint_noted {
+            self.copy_lint_noted = true;
+            d = d.with_note("the `implicit-copy` lint is on (`-W implicit-copy` or `-D implicit-copy`); `--no-implicit-copies` makes moves explicit instead");
+        }
+        self.diags.push(d);
+    }
+}
+
+/// The source form of a copied place: `x`, `self`, `$0`, `a.b.c`
+fn path_text(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(id, _) => Some(id.name.clone()),
+        ExprKind::SelfValue => Some("self".into()),
+        ExprKind::Dollar(n, _) => Some(format!("${n}")),
+        ExprKind::Member(b, n) => Some(format!("{}.{}", path_text(b)?, n.name)),
+        ExprKind::Paren(b) => path_text(b),
+        _ => None,
+    }
 }

@@ -1,3 +1,5 @@
+// flags: --no-implicit-copies
+// (the explicit model; with implicit copies this compiles: tests/run/implicit_copies_default.swift)
 // error: borrow of moved value: `xs`
 // error: has type `[Int]`, which is not `Copyable`
 // error: declaring this parameter `borrowing`

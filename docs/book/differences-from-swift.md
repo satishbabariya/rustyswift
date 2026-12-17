@@ -12,22 +12,28 @@ The examples here are compiled by the doc tests, like every other chapter.
 
 ## Part 1: differences by design
 
-### Values move; copies are explicit
+### A copy is a real copy
 
-`let b = a` moves `a` unless its type is `Copyable`; `copy a` makes a copy. Swift copies implicitly
-and uses copy-on-write to make that cheap. A getter, subscript or method that returns one of
-its own stored properties (`var title: String { name }`) returns a copy, as in Swift, since the
-property stays in the value.
+`let b = a` copies `a` when `a` is used again, and moves it otherwise, so Swift code that uses a
+value after passing it on compiles and behaves as in Swift. The difference is the cost: Swift's
+copy is a reference-count increment, with the elements copied on the first write
+(copy-on-write); RustySwift's copy is a `clone()` of the whole value, made where the compiler
+inserts it. A getter, subscript or method that returns one of its own stored properties
+(`var title: String { name }`) returns a copy, as in Swift, since the property stays in the value.
 
 **Why:** RustySwift has no reference counting and no garbage collector, and every value has one owner.
 That is what lets rustc's borrow checker verify the program and compile it to the same code as
-Rust. Copy-on-write needs a reference count on every array, string and dictionary. See
+Rust. Copy-on-write needs a reference count on every array, string and dictionary. To keep copies
+rare, the compiler moves a value at its last use, borrows a parameter the function only reads,
+and borrows the collection of a `for` loop that is used again. The `implicit-copy` lint
+(`-W implicit-copy`) shows every copy, and `--no-implicit-copies` turns them off: every move is
+then explicit, and a use after a move is an error. See
 [Values and ownership](reference/ownership.md).
 
 ```swift
 let a = [1, 2]
-let b = copy a
-let c = a          // moves `a`; `a` cannot be used after this line
+let b = a          // a copy: `a` is used below
+let c = a          // the last use of `a`: a move
 print(b, c)
 ```
 
@@ -35,24 +41,35 @@ print(b, c)
 [1, 2] [1, 2]
 ```
 
-### Parameters are owned by default
+### Parameter conventions are inferred
 
-A parameter `x: T` takes ownership. Swift borrows by default and copies when it must. To borrow,
-write `borrowing T`.
+A parameter `x: T` with no convention is owned if the function keeps it (stores it, returns it,
+captures it in an escaping closure, passes it to an owned parameter), and borrowed (`&T`)
+otherwise. Swift borrows by default and copies when the callee keeps the value; RustySwift decides
+per function, so a caller copies only for a function that keeps its argument. `public` functions,
+protocol requirements and their implementations, initializers, class members, `async` functions
+and functions used as values keep the declared convention (owned, unless written `borrowing`).
 
-**Why:** this is Rust's default (`fn f(x: T)`), and it makes every transfer of ownership visible in
-the signature. A borrowing default would need implicit copies whenever the callee keeps the value.
+**Why:** this is Rust's model (`fn f(x: T)` or `fn f(x: &T)`) chosen for you. A function's
+inferred convention depends on its body, so it is not inferred where a signature is a contract:
+across a library's interface, a protocol, or a function value's type.
 
-### `for x in xs` consumes `xs`
+### `for x in xs` borrows or consumes `xs`
 
-**Why:** it is Rust's `IntoIterator`. Loop over `borrow xs` (or `xs.iter()`) to keep the collection.
-A variable of class references is the exception: the loop iterates a copy (an `Rc` bump per
-element), so no object is released, and no `deinit` runs, in the middle of the loop.
+The loop borrows `xs` when `xs` is used again and the body does not change it, and consumes it
+otherwise (at its last use). A loop whose body changes the collection iterates a copy, as in
+Swift.
+
+**Why:** it is Rust's `IntoIterator`, over `&xs` or `xs`. A variable of class references that the
+loop consumes is iterated by a copy (an `Rc` bump per element), so no object is released, and no
+`deinit` runs, in the middle of the loop.
 
 ### `borrowing`, `consuming`, `consume` and `copy` apply to every type
 
-In Swift they matter mostly for `~Copyable` types. In RustySwift every non-`Copyable` type behaves like
-a Swift `~Copyable` type, except that it can always be copied explicitly with `copy`.
+In Swift they matter mostly for `~Copyable` types. In RustySwift they work on every type, with
+Swift's meaning: a `borrowing` or `consuming` parameter, and a value after `consume`, are never
+copied implicitly. With `--no-implicit-copies`, every non-`Copyable` type behaves like a Swift
+`~Copyable` type, except that it can always be copied explicitly with `copy`.
 
 ### Exclusivity is checked at compile time, everywhere
 
@@ -211,11 +228,11 @@ and conversion traps use Swift's messages.
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
 
-### Class references move, and inheritance has limits
+### Class references are counted, and inheritance has limits
 
-A class reference held in a variable moves like any other non-`Copyable` value (`let b = a`, or
-passing `a` to a parameter that is not `borrowing`); `copy a` is a second reference to the same
-object. Class objects are not `Sendable`.
+A class reference is an `Rc`: `let b = a` moves the reference at `a`'s last use and adds a second
+reference (an `Rc` clone, not a copy of the object) when `a` is used again; `copy a` writes that
+explicitly. Class objects are not `Sendable`.
 
 Single inheritance works for the common cases: a superclass, `override` of methods, properties
 and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules, casts

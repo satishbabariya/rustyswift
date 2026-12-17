@@ -199,7 +199,8 @@ value 1
 value 3
 ```
 
-`for x in xs` **consumes** `xs`. Write `for x in borrow xs` or `for x in xs.iter()` to keep it; see
+`for x in xs` borrows `xs` when it is used after the loop, and consumes it at its last use. `for x
+in borrow xs` or `for x in xs.iter()` always borrows it; see
 [Values and ownership](ownership.md#loops). Iterating a `String` yields its `Character`s; see
 [Strings](strings.md#iterating-over-characters).
 
