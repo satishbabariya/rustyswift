@@ -17,8 +17,7 @@ struct Store {
 
     mutating func get(_ key: String) throws(StoreError) -> Value {
         guard let v = data.get(borrow key) else { throw StoreError.missing(key) }
-        let n = reads.get(borrow key).copied().unwrap_or(0)
-        reads.insert(key, n + 1)
+        reads.entry(key).or_insert(0) += 1
         return v.clone()
     }
 

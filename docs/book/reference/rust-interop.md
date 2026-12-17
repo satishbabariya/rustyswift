@@ -145,6 +145,32 @@ Optional(2) 1
 true
 ```
 
+Rust has values that refer to another value through `Deref`/`DerefMut`, such as a
+`MutexGuard`, a `RefCell`'s `RefMut`, or the `&mut V` that `entry(k).or_insert(v)` returns.
+Method calls go through them by themselves. To read or assign the value itself, write `.pointee`,
+which is Swift's name for the value a pointer refers to (Rust's `*guard`). Assigning to the result
+of a call assigns through the reference it returns, because a call has no other place to
+assign to:
+
+```swift
+let counter = std.sync.Mutex.new(0)
+var guard_ = counter.lock().unwrap()
+guard_.pointee += 1
+print(guard_.pointee)
+drop(guard_)
+
+var counts: std.collections.HashMap<String, Int> = std.collections.HashMap.new()
+for word in ["a", "b", "a"] {
+    counts.entry(word).or_insert(0) += 1
+}
+print(counts.get(borrow "a").copied()!, counter.lock().unwrap().pointee)
+```
+
+```output
+1
+2 1
+```
+
 Swift's core names win over imported ones: after `import std.cmp`, `max` is still Swift's
 `max`, and `Result`, `Error` and `String` always mean the Swift types. The std item with that name
 stays reachable by its path (`std.cmp.max`, `std.io.Result<T>`, `std.io.Error`). Importing such an

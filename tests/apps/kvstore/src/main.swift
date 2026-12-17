@@ -97,8 +97,7 @@ func printStats(_ store: Store) {
     var byKind = HashMap<String, Int>()
     var numbers: [Double] = []
     for v in store.data.values() {
-        let n = byKind.get(borrow v.kind).copied().unwrap_or(0)
-        byKind.insert(v.kind, n + 1)
+        byKind.entry(v.kind).or_insert(0) += 1
         if let x = v.number { numbers.append(x) }
     }
     var kinds: [String] = byKind.keys().map { String($0) }

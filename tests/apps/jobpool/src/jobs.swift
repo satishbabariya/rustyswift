@@ -80,8 +80,7 @@ func perform(_ job: Job) throws(JobError) -> Outcome {
         var counts = std.collections.BTreeMap<String, Int>()
         for w in text.split_whitespace() {
             let word = w.to_lowercase()
-            let n = counts.get(borrow word).copied().unwrap_or(0)
-            counts.insert(word, n + 1)
+            counts.entry(word).or_insert(0) += 1
         }
         var top = counts.iter().map { (String($0.0), $0.1.clone()) }
         top.sort { $0.1 > $1.1 || ($0.1 == $1.1 && $0.0 < $1.0) }

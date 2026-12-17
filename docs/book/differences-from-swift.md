@@ -227,6 +227,10 @@ and conversion traps use Swift's messages.
 - Rust methods and Rust types (`s.len()`, `std.collections.BTreeMap<K, V>`); see
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
+- `.pointee` on a Rust value that refers to another (`MutexGuard`, `RefMut`, `&mut V`) reads or
+  assigns the value it refers to (`guard.pointee += 1`). Assigning to a call's result assigns
+  through it (`counts.entry(k).or_insert(0) += 1`). In Swift, `pointee` exists only on unsafe
+  pointers, and a call is never an assignment target.
 
 ### Class references are counted, and inheritance has limits
 
