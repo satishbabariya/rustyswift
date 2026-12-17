@@ -1,3 +1,5 @@
+// flags: --no-implicit-copies
+// (the explicit model; with implicit copies this compiles: tests/run/implicit_copies_default.swift)
 // error: switch over a borrow
 // not-error: ref w
 enum Token { case word(String), end }

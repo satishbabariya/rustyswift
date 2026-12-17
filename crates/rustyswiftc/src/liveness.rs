@@ -228,6 +228,23 @@ impl<'a> Resolver<'a> {
         self.place_root(e).and_then(|v| self.r.vars[v as usize].origin)
     }
 
+    /// The bindings of a `switch` arm. A tuple subject (`switch (self.state, input)`) is matched
+    /// element by element, each by reference when it is a place the function does not own (other
+    /// than `self` itself).
+    fn subject_defs(&mut self, p: &'a Pattern, binding: bool, owner: Owner, subject: &Expr) {
+        let subject = strip_parens(subject);
+        match (&p.kind, &subject.kind) {
+            (PatternKind::Tuple(ps), ExprKind::Tuple(es)) if ps.len() == es.len() => {
+                for (p, e) in ps.iter().zip(es) {
+                    let o = if is_borrow(&e.value) || (self.not_owned_place(&e.value) && !is_self(&e.value)) { Owner::Borrowed } else { owner };
+                    self.subject_defs(p, binding, o, &e.value);
+                }
+            }
+            (PatternKind::Binding { inner, .. }, ExprKind::Tuple(_)) if matches!(inner.kind, PatternKind::Tuple(_)) => self.subject_defs(inner, true, owner, subject),
+            _ => self.borrowed_defs(p, binding, owner, subject),
+        }
+    }
+
     /// `pattern_defs` with the bindings borrowing from `subject` when `owner` is `Borrowed`
     fn borrowed_defs(&mut self, p: &'a Pattern, binding: bool, owner: Owner, subject: &Expr) {
         let outer = self.cur_origin;
@@ -868,7 +885,7 @@ impl<'a> Resolver<'a> {
                 for case in &s.cases {
                     self.push_scope();
                     for item in &case.items {
-                        self.borrowed_defs(&item.pattern, false, owner, &s.subject);
+                        self.subject_defs(&item.pattern, false, owner, &s.subject);
                         if let Some(w) = &item.where_clause {
                             self.expr(w);
                         }
@@ -951,6 +968,19 @@ fn param_owner(mode: ParamMode) -> Owner {
         ParamMode::Inout => Owner::Borrowed,
         ParamMode::Borrowing | ParamMode::Consuming => Owner::Explicit,
     }
+}
+
+fn strip_parens(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Paren(b) => strip_parens(b),
+        _ => e,
+    }
+}
+
+/// `self` itself (possibly in parentheses): a tuple subject holds it by value, so a not-owned
+/// `self` in one is copied (`switch (self, event)` in a `mutating` method that assigns `self`)
+fn is_self(e: &Expr) -> bool {
+    matches!(strip_parens(e).kind, ExprKind::SelfValue)
 }
 
 /// `borrow x` (possibly in parentheses)
@@ -1544,7 +1574,18 @@ impl Analyzer<'_> {
                 // matching a place the function does not own binds borrows (each one is copied
                 // where it is moved), so the subject is not copied as a whole
                 let su = if any_binds && !self.not_owned_place(&s.subject) { Use::Move } else { Use::Read };
-                self.expr(&s.subject, su, all)
+                match &strip_parens(&s.subject).kind {
+                    // a tuple of places is matched element by element
+                    ExprKind::Tuple(es) if su == Use::Move => {
+                        let mut live = all;
+                        for e in es.iter().rev() {
+                            let u = if self.not_owned_place(&e.value) && !is_self(&e.value) { Use::Read } else { Use::Move };
+                            live = self.expr(&e.value, u, live);
+                        }
+                        live
+                    }
+                    _ => self.expr(&s.subject, su, all),
+                }
             }
             ExprKind::Int(_)
             | ExprKind::Float(_)

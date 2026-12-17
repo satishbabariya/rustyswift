@@ -8,8 +8,8 @@
 
 The runtime gives these Rust types Swift's API: `count`, `isEmpty`, `append`, `first`, `map`,
 `filter`, `sorted`, and so on. Their semantics are Rust's in one important way: **a collection is
-a single owned value**. There is no copy-on-write; `let b = a` moves the array, and `copy a` copies
-every element. See [Values and ownership](ownership.md).
+a single owned value**. There is no copy-on-write; `let b = a` moves the array at `a`'s last use,
+and copies every element (as `copy a` does) when `a` is used again. See [Values and ownership](ownership.md).
 
 ## Arrays
 
@@ -126,8 +126,9 @@ print(a)
 
 ### Iterating
 
-`for x in xs` consumes the array; `for x in borrow xs` or `xs.iter()` borrows it. An array (or a
-set, or a dictionary) of class references is the exception. Iterating a variable copies it, an
+`for x in xs` borrows the array when it is used after the loop and the body does not change it, and
+consumes it otherwise; `for x in borrow xs` or `xs.iter()` always borrows it. An array (or a
+set, or a dictionary) of class references that the loop would consume is the exception. Iterating a variable copies it, an
 `Rc` bump per element, so the objects are not released in the middle of the loop, and the
 variable stays usable after it. `enumerated()`, `indices`, `zip` and `reversed()` work as in
 Swift.

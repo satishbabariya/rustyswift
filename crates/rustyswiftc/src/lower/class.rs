@@ -1180,6 +1180,7 @@ impl<'a> Lcx<'a> {
         // after it is created (`copies.rs`)
         if is_move && self.implicit_copies {
             for (n, id) in self.capture_copy_stmts(c) {
+                self.note_implicit_copy(c.body.span, &n, None, format!("the closure gets its own copy of `{n}`, which is used after the closure is created, or not owned here"));
                 let v = self.place(&id, false);
                 let r = self.rb.addr_of(false, v, sp);
                 let val = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);

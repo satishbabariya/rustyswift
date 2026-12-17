@@ -1,18 +1,107 @@
 # Values and ownership
 
-This chapter is the heart of rustyswift. It is where RustySwift is Rust and not Swift.
+This chapter is the heart of RustySwift. It is where RustySwift is Rust and not Swift, and where it
+works hard to look like Swift anyway.
 
 **Every value has exactly one owner.** Assigning a value, passing it to a function, or returning it
-**moves** it to a new owner, unless its type is `Copyable`. Using a value after it has moved is a
-compile-time error. There is no garbage collector, no reference counting and no copy-on-write. The
-rules are Rust's, and they are checked by rustc's borrow checker.
+hands it to a new owner. There is no garbage collector, no reference counting on values and no
+copy-on-write. The rules are Rust's, and rustc's borrow checker checks the generated code.
 
-## Moves
+**Swift code still works.** Where a value is used again after it was handed on, the compiler
+copies it there, as Swift does (logically) whenever it passes a value on. A value moves only at its
+last use, a function that only reads a parameter borrows it, and a `for` loop over a collection
+that is used again borrows the collection. The difference from Swift is the cost of a copy: it is
+a real copy (`clone()`), proportional to the size of the value, not a reference-count increment.
+The [`implicit-copy` lint](#seeing-the-copies) shows every one.
+
+## Moves and implicit copies
+
+```swift
+let a = ["x", "y"]
+let b = a          // a copy: `a` is used below
+print(a.count, b)
+```
+
+```output
+2 ["x", "y"]
+```
+
+A move is cheap: an array is three words (a pointer, a length and a capacity), and moving it copies
+those three words and nothing else. A copy copies the elements too. The compiler copies only where
+the value is used again; at its last use, a value moves:
+
+```swift
+func total(_ xs: [Int]) -> Int {
+    var t = 0
+    for x in xs { t += x }
+    return t
+}
+
+var parts = [1, 2, 3]
+parts.append(4)
+let all = parts        // the last use of `parts`: a move, no copy
+print(total(all))
+```
+
+```output
+10
+```
+
+A value is handed on in all of these places:
+- `let b = a` and `b = a`;
+- passing `a` to an owned parameter (see below);
+- returning `a` from a function;
+- putting `a` into an array, a struct, an enum payload or a tuple;
+- capturing `a` in an escaping closure;
+- reading a non-`Copyable` stored property into a new variable (`let n = p.name`).
+
+```swift
+struct Person {
+    var name: String
+    var age: Int
+}
+
+let p = Person(name: "Ada", age: 36)
+let n = p.name     // a copy of the name: `p.name` is used below
+print(n, p.age)
+print(p.name)
+```
+
+```output
+Ada 36
+Ada
+```
+
+A property of `self` in a method, a `borrowing` parameter's parts, and a variable a closure
+captured are not the function's to give away: moving one copies it wherever it is.
+
+Some moves cannot become copies, and they stay errors, as in Swift:
+- `consume x` ends `x`'s lifetime, so a later use of `x` is an error;
+- inside its function, a `borrowing` parameter cannot be moved out of, and a `consuming` one is
+  not copied implicitly (SE-0377);
+- a type whose stored properties cannot be copied (a closure stored in a struct, for example) is
+  moved, and a use after the move is an error.
 
 ```swift,fail
 let a = ["x", "y"]
-let b = a          // `a` moves into `b`
-print(a.count)     // error: `a` was moved
+let b = consume a
+print(a.count)
+```
+
+```error
+borrow of moved value: `a`
+```
+
+### Explicit copies only: `--no-implicit-copies`
+
+`rustyswiftc --no-implicit-copies` (or `RUSTYSWIFT_IMPLICIT_COPIES=0`) turns implicit copies off.
+Every move is then a move, a use after a move is an error, and the compiler suggests the `copy` or
+`borrowing` that fixes it. This is RustySwift's original, fully explicit model:
+
+```swift,fail,explicit
+let a = ["x", "y"]
+let b = a
+print(a.count)
 ```
 
 ```error
@@ -21,35 +110,27 @@ move occurs because `a` has type `[String]`, which is not `Copyable`
 value moved here
 ```
 
-A move is cheap: an array is three words (a pointer, a length and a capacity), and moving it copies
-those three words and nothing else. The old variable simply stops being usable.
+### Seeing the copies
 
-Values move in all of these places:
+The `implicit-copy` lint reports every copy the compiler inserts, with the reason and the
+spelled-out fix. It is allowed by default; `-W implicit-copy` makes each copy a warning, and
+`-D implicit-copy` an error (with `rustyswift build`, pass it after `--`, or set
+`RUSTYSWIFT_IMPLICIT_COPY_LINT=warn`):
 
-- `let b = a` and `b = a`;
-- passing `a` to an owned parameter (the default; see below);
-- returning `a` from a function;
-- putting `a` into an array, a struct, an enum payload or a tuple;
-- `for x in a` (the loop takes the collection apart);
-- capturing `a` in an escaping closure;
-- reading a non-`Copyable` stored property into a new variable (`let n = p.name` moves `name` out
-  of `p`, and `p.name` cannot be used afterwards).
-
-```swift,fail
-struct Person {
-    var name: String
-    var age: Int
-}
-
-let p = Person(name: "Ada", age: 36)
-let n = p.name     // moves the name out of `p`
-print(n, p.age)    // fine: `age` is still there
-print(p.name)      // error
+```swift,fail,lint
+func keep(_ v: [Int]) -> [[Int]] { [v] }
+let xs = [1, 2]
+let kept = keep(xs)
+print(kept, xs)
 ```
 
 ```error
-error[E0382]: borrow of moved value: `p.name`
+implicit copy of `xs`
+`xs` is used again later, so it is copied here
+help: write the copy explicitly: `copy xs`
 ```
+
+`rustyswiftc --emit-implicit-copies` prints the same list without compiling.
 
 ## `Copyable` types
 
@@ -100,7 +181,8 @@ this field does not implement `Copyable`
 
 `copy x` makes an independent copy of `x` (Rust's `x.clone()`). It works for every type without a
 function-typed field: strings, arrays, dictionaries, and your own structs and enums, which get
-`Clone` automatically. The cost is visible in the source: copying an array copies all its elements.
+`Clone` automatically. An explicit copy is never needed for correctness, but it documents a copy
+the reader should see, and the `implicit-copy` lint does not report it.
 
 ```swift
 let a = ["x", "y"]
@@ -112,24 +194,6 @@ print(a, b)
 ```output
 ["x", "y"] ["x", "y", "z"]
 ```
-
-When you use a moved value, the compiler suggests the `copy` that would fix it:
-
-```swift,fail
-func show(_ s: String) { print(s) }
-
-let s = "hi"
-show(s)
-show(s)
-```
-
-```error
-error[E0382]: use of moved value: `s`
-if function `show` only reads it, consider declaring this parameter `borrowing`
-show(copy s)
-```
-
-The better fix is usually the other one it mentions: make the parameter `borrowing`.
 
 ## `consume`
 
@@ -154,8 +218,8 @@ A parameter declares how the function uses its argument:
 
 | parameter | Rust | the function… | the caller writes | after the call, the caller… |
 |---|---|---|---|---|
-| `x: T` | `x: T` | owns `x` | `f(x)` | cannot use `x` (unless `T` is `Copyable`) |
-| `x: consuming T` | `x: T` | owns `x` (same as above, spelled out) | `f(x)` | cannot use `x` |
+| `x: T` | `x: T`, or `&T` if inferred | owns `x`, or borrows it if it only reads it | `f(x)` | still has `x` (a copy was passed, if `x` was owned and used again) |
+| `x: consuming T` | `x: T` | owns `x`, never inferred | `f(x)` | still has `x` (a copy was passed, if `x` was used again) |
 | `x: borrowing T` | `x: &T` | reads `x` | `f(x)` or `f(borrow x)` | still has `x` |
 | `x: inout T` | `x: &mut T` | reads and changes `x` | `f(&x)` | has the changed `x` |
 
@@ -186,9 +250,35 @@ print(text)
 hi, hello
 ```
 
-**The default is owned.** This is the opposite of Swift, where a parameter is borrowed by default
-and the compiler copies when it must. In RustySwift, a function that only reads a non-`Copyable`
-argument should say `borrowing`, or every caller has to give up its value (or `copy` it).
+**The default is owned, and inferred.** A parameter with no convention is owned, as declared, but
+a function that only reads it takes it by borrow, as if it said `borrowing`: the compiler infers
+that from the body. A caller then lends its value and keeps it, as in Swift. When the function
+keeps the value (stores it, returns it, captures it in an escaping closure, or passes it to an
+owned parameter), the parameter stays owned, and a caller that still uses its value afterwards
+gives it a copy.
+
+```swift
+func show(_ s: String) { print(s) }   // only reads `s`: inferred `borrowing`
+
+var kept: [String] = []
+func keep(_ s: String) { kept.append(s) }   // stores `s`: owned
+
+let s = "hi"
+show(s)
+show(s)
+keep(s)          // a copy: `s` is used again below
+print(s, kept)
+```
+
+```output
+hi
+hi
+hi ["hi"]
+```
+
+Functions that a library makes `public`, protocol requirements and the methods that implement
+them, initializers, class members, `async` functions, and functions used as values (`xs.map(f)`)
+keep the convention they declare: their signature is part of a contract the body cannot change.
 
 A `borrowing` parameter cannot be changed, and it cannot be moved out of:
 
@@ -271,16 +361,19 @@ cannot borrow `x` as mutable more than once at a time
 
 ## Loops
 
-`for x in xs` consumes `xs` (Rust's `IntoIterator`). Loop over a borrow to keep the collection:
+`for x in xs` borrows `xs` when `xs` is used again after the loop (or is a property of `self`, or a
+borrowed parameter), and the loop body does not change it. Each `x` is then a borrow of an element,
+copied where it is moved. Otherwise, the loop consumes `xs`: at its last use, or when the body
+changes it, in which case the loop iterates a copy, as in Swift.
 
 ```swift
 let names = ["ann", "bob"]
-for n in borrow names {       // or: for n in names.iter()
+for n in names {             // borrows `names`, which is used below
     print(n)
 }
 print(names.count)
 
-for n in names {              // consumes `names`
+for n in names {             // the last use: consumes `names`
     print(n.count)
 }
 ```
@@ -293,14 +386,14 @@ bob
 3
 ```
 
-Inside `for x in borrow xs`, each `x` is a borrow of an element. A `Copyable` element (an `Int`, for
-example) is copied out, so you can use it as a plain value.
+`for x in borrow xs` (or `xs.iter()`) says it explicitly. A `Copyable` element (an `Int`, for
+example) is copied out of the borrow, so you can use it as a plain value.
 
-## Pattern bindings borrow or move
+## Pattern bindings
 
-A `switch` over a value moves the bound payloads out of it. Switch over `borrow x` to keep `x`;
-the bindings are then borrows, and `copy` turns one into an owned value. Inside a method,
-`switch self` always borrows, and so does a `switch` over a `borrowing` parameter.
+A `switch` over a value used again afterwards matches a copy of it; a `switch` over `self` in a
+method, or over a borrowed parameter, matches in place, and the bindings are borrows (copied where
+they are moved). `switch borrow x` matches in place explicitly.
 
 ```swift
 enum Token {
@@ -311,14 +404,14 @@ enum Token {
 extension Token {
     func text() -> String {
         switch self {
-        case .word(let w): return copy w   // `w` is a borrow of the payload
+        case .word(let w): return w   // `w` borrows the payload; returning it copies it
         case .end: return "<end>"
         }
     }
 }
 
 let t = Token.word("hi")
-switch borrow t {
+switch t {
 case .word(let w): print("word", w)
 case .end: print("end")
 }
@@ -341,13 +434,13 @@ captured a variable by move, the variable is gone from the enclosing scope. See
 
 | Swift | RustySwift |
 |---|---|
-| `let b = a` copies `a` (copy-on-write for arrays, strings, dictionaries) | moves `a`; `copy a` copies |
-| parameters are borrowed; the compiler copies when needed | parameters are owned; write `borrowing` to borrow |
-| `for x in xs` iterates a copy | consumes `xs`; write `for x in borrow xs` |
+| `let b = a` copies `a` (copy-on-write for arrays, strings, dictionaries) | copies `a` (a full copy) if `a` is used again, and moves it otherwise |
+| parameters are borrowed; the compiler copies when needed | parameters a function only reads are borrowed (inferred); the others are owned, and callers copy when needed |
+| `for x in xs` iterates a copy | borrows `xs`, or consumes it at its last use |
 | exclusivity is checked at run time for class properties and globals | checked at compile time, except class `var` properties and globals (at run time, as in Swift) |
-| `consume`, `borrowing`, `consuming` are for `~Copyable` types | they apply to every type |
-| implicit copies of structs, strings, arrays | only `Copyable` types are copied implicitly |
+| `consume`, `borrowing`, `consuming` are for `~Copyable` types | they apply to every type, with the same meaning: no implicit copies |
+| a copy is O(1) (a reference count) until a write | a copy is O(n), made where the value is used again |
 
-Swift 5.9's noncopyable types (`~Copyable`) are the closest Swift equivalent: in RustySwift, every type
-that does not declare `Copyable` behaves like a Swift `~Copyable` type, except that it can still be
-copied explicitly with `copy`.
+With `--no-implicit-copies`, every type that does not declare `Copyable` behaves like a Swift
+`~Copyable` type (Swift 5.9's noncopyable types), except that it can still be copied explicitly
+with `copy`.

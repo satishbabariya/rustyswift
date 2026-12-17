@@ -2,6 +2,7 @@
 # End-to-end tests: compile every tests/run/*.swift, run it, diff stdout with the .out file;
 # every tests/fail/*.swift must fail to compile with each `// error: <text>` in stderr
 # and with no `// not-error: <text>` anywhere in stderr (e.g. a Rust spelling that leaked).
+# `// flags: <flags>` passes compiler flags (`--no-implicit-copies`, `-W implicit-copy`).
 set -u
 cd "$(dirname "$0")/.."
 cargo build -q --workspace || exit 1
@@ -13,7 +14,8 @@ filter="${1:-}"
 for f in tests/run/*.swift; do
   name=$(basename "$f" .swift)
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
-  if ! "$RUSTYSWIFTC" "$f" -o "$OUT/$name" 2> "$OUT/$name.stderr"; then
+  read -ra flags <<< "$(grep -oP '^// flags: \K.*' "$f" || true)"
+  if ! "$RUSTYSWIFTC" "${flags[@]}" "$f" -o "$OUT/$name" 2> "$OUT/$name.stderr"; then
     echo "FAIL (compile) $name"; sed 's/^/    /' "$OUT/$name.stderr" | head -40
     fail=$((fail+1)); failed+=("$name"); continue
   fi
@@ -39,7 +41,8 @@ done
 for f in tests/fail/*.swift; do
   name=$(basename "$f" .swift)
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
-  if "$RUSTYSWIFTC" "$f" -o "$OUT/fail_$name" 2> "$OUT/fail_$name.stderr"; then
+  read -ra flags <<< "$(grep -oP '^// flags: \K.*' "$f" || true)"
+  if "$RUSTYSWIFTC" "${flags[@]}" "$f" -o "$OUT/fail_$name" 2> "$OUT/fail_$name.stderr"; then
     echo "FAIL (compiled, expected error) $name"; fail=$((fail+1)); failed+=("$name"); continue
   fi
   ok=1

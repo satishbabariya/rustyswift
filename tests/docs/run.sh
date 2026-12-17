@@ -6,6 +6,11 @@
 #   ```swift,trap      must compile, then stop with a runtime trap (non-zero exit)
 #   ```swift,ignore    skipped (only for planned, not-yet-implemented features; say so in the text)
 #
+# After the kind, options change how the sample is compiled:
+#
+#   explicit           with `--no-implicit-copies` (the explicit ownership model)
+#   lint               with `-D implicit-copy` (every implicit copy is an error)
+#
 # A sample whose first line is `// file: <name>.swift` is a multi-file module: each such line
 # starts a new file, and the files are compiled together (`rustyswiftc <dir>`).
 #
@@ -61,6 +66,11 @@ for dirpath, _, files in sorted(os.walk(root)):
             kind = parts[1] if len(parts) > 1 else 'run'
             if kind not in ('run', 'fail', 'trap', 'ignore'):
                 sys.exit(f'{rel}:{line}: unknown sample kind `{kind}`')
+            options = {'explicit': '--no-implicit-copies', 'lint': '-D implicit-copy'}
+            for o in parts[2:]:
+                if o not in options:
+                    sys.exit(f'{rel}:{line}: unknown sample option `{o}`')
+            flags = ' '.join(options[o] for o in parts[2:])
             n += 1
             d = os.path.join(out, f'{n:04d}')
             os.makedirs(d)
@@ -74,6 +84,7 @@ for dirpath, _, files in sorted(os.walk(root)):
                         cur = open(os.path.join(d, 'module', m2.group(1)), 'w')
                     cur.write(ln + '\n')
             open(os.path.join(d, 'kind'), 'w').write(kind)
+            open(os.path.join(d, 'flags'), 'w').write(flags)
             open(os.path.join(d, 'origin'), 'w').write(f'{rel}:{line}')
             for info2, _, body2 in blocks[k+1:]:
                 tag = info2.split(',')[0]
@@ -92,9 +103,10 @@ for d in "$OUT"/*/; do
   src="$d/$(echo "$origin" | tr '/:' '_-').swift"
   cp "$d/prog.swift" "$src"
   [[ -d "$d/module" ]] && src="$d/module"
+  read -ra flags < "$d/flags"
   bad() { echo "FAIL $origin ($1)"; [[ -n "${2:-}" ]] && sed 's/^/    /' "$2" | head -40; fail=$((fail+1)); failed+=("$origin"); }
   if [[ $kind == fail ]]; then
-    if "$RUSTYSWIFTC" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compiled, expected an error"; continue; fi
+    if "$RUSTYSWIFTC" "${flags[@]}" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compiled, expected an error"; continue; fi
     ok=1
     if [[ -f "$d/error" ]]; then
       while IFS= read -r want; do
@@ -105,7 +117,7 @@ for d in "$OUT"/*/; do
     if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "ok   $origin (expected error)"; else sed 's/^/    /' "$d/stderr" | head -40; fail=$((fail+1)); failed+=("$origin"); fi
     continue
   fi
-  if ! "$RUSTYSWIFTC" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compile" "$d/stderr"; continue; fi
+  if ! "$RUSTYSWIFTC" "${flags[@]}" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compile" "$d/stderr"; continue; fi
   (cd "$d" && timeout 20 ./bin > stdout 2> run_stderr); code=$?
   if [[ $kind == trap ]]; then
     if [[ $code == 0 ]]; then bad "expected a trap, exited 0"; continue; fi

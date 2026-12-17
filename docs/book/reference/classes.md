@@ -105,9 +105,10 @@ class 'User' has no initializers
 
 ## References, `copy` and identity
 
-Assigning a class reference, or passing it to a consuming position, moves the reference, as
-with every non-`Copyable` value in rustyswift. `copy` makes a second reference to the *same*
-object (it does not copy the object). `===` and `!==` compare identity.
+Assigning a class reference, or passing it to a consuming position, moves the reference at its
+last use, and makes a second reference to the *same* object when the variable is used again (an
+`Rc` clone: the object is not copied). `copy a` makes that second reference explicitly. `===` and
+`!==` compare identity.
 
 ```swift
 final class Box {
@@ -127,9 +128,27 @@ print(a !== c, ObjectIdentifier(a) == ObjectIdentifier(b))
 true true
 ```
 
-Using a reference after it moved is an error, with `copy` as the fix:
+`let b = a` with `a` used afterwards is the same second reference:
 
-```swift,fail
+```swift
+final class Box {
+    var value = 0
+}
+
+let a = Box()
+let b = a
+b.value = 1
+print(a.value)
+```
+
+```output
+1
+```
+
+With `--no-implicit-copies`, using a reference after it moved is an error, with `copy` as the
+fix:
+
+```swift,fail,explicit
 final class Box {
     var value = 0
 }
@@ -145,8 +164,8 @@ a class reference is not `Copyable`: assigning or passing it moves it
 let b = copy a
 ```
 
-Passing a reference to a function parameter moves it too, unless the parameter is
-`borrowing`; pass `copy a` to keep `a`. Reading a property copies its value out.
+Passing a reference to a function that keeps it moves it too; a function that only uses it
+borrows it, as does a `borrowing` parameter. Reading a property copies its value out.
 
 ```swift
 final class Box {

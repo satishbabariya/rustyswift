@@ -12,22 +12,24 @@ No. `rustyswiftc` is a rustc driver. It parses `.swift` source and builds rustc'
 spans that point into your file. No Rust source is generated. Type checking, borrow checking and
 code generation are rustc's, and errors point at your `.swift` code.
 
-### Why does `let b = a` make `a` unusable?
+### Does `let b = a` copy the array?
 
-Because the value moved. RustySwift has no reference counting and no copy-on-write, so a value has one
-owner. Write `copy a` for an independent copy, make the receiving parameter `borrowing`, or make
-your type `Copyable` if it is small. See [Values and ownership](reference/ownership.md).
+Only if `a` is used again. RustySwift has no reference counting and no copy-on-write, so a value has
+one owner: `let b = a` moves `a` at its last use, and copies it (a deep clone) otherwise. Turn on
+the `implicit-copy` lint (`-W implicit-copy`) to see every copy the compiler inserts, with a fix
+for each. `--no-implicit-copies` turns the copies off: a use after a move is then an error, and
+`copy a` is written by hand. See [Values and ownership](reference/ownership.md).
 
-### Why do I have to write `borrowing` so often?
+### Do I have to write `borrowing`?
 
-Parameters are owned by default, as in Rust. A function that only reads a `String`, an array or a
-struct should take it `borrowing`; then callers keep their values. `Int`, `Double`, `Bool` and
-other `Copyable` types do not need it.
+Rarely. A parameter the function only reads is borrowed, so callers keep their values without a
+copy. Write `borrowing` on a `public` function or a protocol requirement, where the convention is
+part of the signature and is not inferred.
 
-### Why did my `for` loop eat my array?
+### Does a `for` loop consume my array?
 
-`for x in xs` consumes `xs`. Write `for x in borrow xs`. (A collection of class references is
-iterated by a copy and kept: see [Collections](reference/collections.md#iterating).)
+Only at the array's last use. `for x in xs` borrows `xs` when it is used again and the body does
+not change it. See [Collections](reference/collections.md#iterating).
 
 ### Why can't I read a variable my closure changes?
 

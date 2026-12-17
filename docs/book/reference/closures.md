@@ -191,9 +191,23 @@ print(shifted, calls, offset)
 ```
 
 A closure that is stored or returned (an *escaping* closure) **moves** the variables it captures
-into itself. After that, they are gone from the enclosing scope, unless they are `Copyable`:
+into itself. A captured variable that the enclosing scope uses again is copied into the closure
+instead (the `implicit-copy` lint reports it):
 
-```swift,fail
+```swift
+var handlers: [() -> String] = []
+let name = "bob"
+handlers.append({ "hi \(name)" })
+print(name, handlers[0]())
+```
+
+```output
+bob hi bob
+```
+
+With `--no-implicit-copies`, the variable is gone after the capture, unless it is `Copyable`:
+
+```swift,fail,explicit
 var handlers: [() -> String] = []
 let name = "bob"
 handlers.append({ "hi \(name)" })

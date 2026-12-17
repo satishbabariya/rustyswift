@@ -381,6 +381,7 @@ impl<'a> Lcx<'a> {
             if let Some(o) = self.moves.get(&e.span).and_then(|m| m.origin) {
                 self.param_copies.insert(o);
             }
+            self.note_moved_copy(e);
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -3498,6 +3499,11 @@ impl<'a> Lcx<'a> {
                         Param { ty: super::tyenv::subst(&p.ty, &map, None), ..p.clone() }
                     })
                     .collect();
+                let inout_roots: Vec<String> = args.iter().filter_map(|a| match &a.value.kind {
+                    ExprKind::InOut(b) => place_root_name(b),
+                    _ => None,
+                }).collect();
+                let outer_roots = std::mem::replace(&mut self.call_inout_roots, inout_roots);
                 for (p, m) in substituted.iter().zip(mapping) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
@@ -3581,6 +3587,7 @@ impl<'a> Lcx<'a> {
                     };
                     out.push(v);
                 }
+                self.call_inout_roots = outer_roots;
                 self.callee_bounds = saved_bounds;
                 self.hoist_inout_conflicts(&f.params, args, &mut out);
                 return (f.mangled.clone(), out, Some(f.clone()));
@@ -4112,6 +4119,20 @@ impl<'a> Lcx<'a> {
                     self.expr(&a.value)
                 }
             },
+            // a borrow of a variable that the same call also passes `inout` would conflict with
+            // it: an implicit copy is lent instead (`f(&names, names[0])`)
+            ParamMode::Borrowing
+                if self.implicit_copies
+                    && !matches!(a.value.kind, ExprKind::Ownership(..))
+                    && place_root_name(&a.value).is_some_and(|n| self.call_inout_roots.contains(&n)) =>
+            {
+                if let Some(text) = place_root_name(&a.value) {
+                    self.note_implicit_copy(a.value.span, &text, None, format!("`{text}` is also passed `inout` to this call, so a copy is lent"));
+                }
+                let v = self.expr_with(&a.value, Some(&p.ty));
+                let v = self.rb.method(v, "clone", sp, ThinVec::new(), sp);
+                self.rb.addr_of(false, v, sp)
+            }
             ParamMode::Borrowing if self.implicit_copies && !self.borrowed_args.contains(&a.value.span) => {
                 // a borrowed argument is not moved: no implicit copy (`copies.rs`)
                 self.borrowed_args.insert(a.value.span);
@@ -4131,8 +4152,12 @@ impl<'a> Lcx<'a> {
                     if borrowed { self.rb.addr_of(false, v, sp) } else { self.rb.method(v, "as_ref", sp, ThinVec::new(), sp) }
                 }
                 // a collection literal is typed by the parameter: `skipping: ["a"]` for a
-                // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`)
+                // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`, `.at(5)`)
                 ExprKind::Array(_) | ExprKind::Dictionary(_) | ExprKind::ImplicitMember(_) => {
+                    let v = self.expr_with(&a.value, Some(&p.ty));
+                    self.rb.addr_of(false, v, sp)
+                }
+                ExprKind::Call(c, _) if matches!(c.kind, ExprKind::ImplicitMember(_)) => {
                     let v = self.expr_with(&a.value, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
                 }
@@ -5983,6 +6008,16 @@ fn promotable(e: &Expr, cx: &Lcx<'_>) -> bool {
 fn written_args(t: &TypeRef) -> Option<Vec<Type>> {
     match t {
         TypeRef::Named(_, g) if !g.is_empty() => Some(g.clone()),
+        _ => None,
+    }
+}
+
+/// The variable a place is rooted at: `names` in `names[0]`, `self` in `self.a.b`
+fn place_root_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(id, _) => Some(id.name.clone()),
+        ExprKind::SelfValue => Some("self".into()),
+        ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) => place_root_name(b),
         _ => None,
     }
 }

@@ -1,16 +1,17 @@
 # Proposal: implicit copies
 
-**Status:** approved: option C, steps 1 to 3 of section 4, all off by default. Step 4 (on by
-default, and the lint) waits for the project owner's confirmation, since the ownership model
-(values move, copies are explicit, parameters are owned) was a deliberate early design decision
-([differences-from-swift.md](../../book/differences-from-swift.md), Part 1, "Values move; copies
-are explicit").
+**Status:** implemented: option C, steps 1 to 4 of section 4. Step 4 was approved on the
+project owner's behalf: implicit copies, borrowed `for` loops and inferred `borrowing`
+parameters are on by default, `--no-implicit-copies` (`RUSTYSWIFT_IMPLICIT_COPIES=0`) restores
+the explicit model, and the `implicit-copy` lint (allowed by default, `-W implicit-copy`) shows
+each copy. See [differences-from-swift.md](../../book/differences-from-swift.md), Part 1, "A
+copy is a real copy".
 
 Step 1, the liveness analysis, is implemented: `crates/rustyswiftc/src/liveness.rs`, printed by
 `rustyswiftc --emit-implicit-copies` (see "Liveness for implicit copies" in
-[DESIGN.md](../../DESIGN.md)). Step 2, the copies, is implemented behind
-`rustyswiftc --implicit-copies` (`RUSTYSWIFT_IMPLICIT_COPIES=1`), in `lower/copies.rs`; see "Implicit
-copies" in DESIGN.md. Step 3 is implemented behind the same flag: `for` loops borrow their
+[DESIGN.md](../../DESIGN.md)). Step 2, the copies, is implemented in `lower/copies.rs`, first behind
+`rustyswiftc --implicit-copies` and on by default since step 4; see "Implicit copies" in
+DESIGN.md. Step 3 is implemented under the same switch: `for` loops borrow their
 sequence (C1), and parameters the function only reads are inferred `borrowing` (C2); see
 "Borrowed `for` loops" and "Inferred `borrowing` parameters" in DESIGN.md. PR 8 (C2 across
 libraries) is replaced by leaving `public` functions and functions used as values owned, so

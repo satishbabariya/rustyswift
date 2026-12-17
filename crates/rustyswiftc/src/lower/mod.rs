@@ -409,6 +409,12 @@ pub struct Lcx<'a> {
     pub capture_origins: HashMap<rustyswift_syntax::Span, Vec<(String, rustyswift_syntax::Span)>>,
     /// parameters (name spans) declared `borrowing` by inference (C2, `copies.rs`)
     pub inferred_params: HashSet<rustyswift_syntax::Span>,
+    /// the `implicit-copy` lint's level (`-W implicit-copy`, `-D implicit-copy`); `None`: allowed
+    pub copy_lint: Option<rustyswift_syntax::diag::Level>,
+    /// the lint's first report carries a note on where it comes from
+    pub copy_lint_noted: bool,
+    /// with `implicit_copies`: the variables the call being lowered passes `inout`
+    pub call_inout_roots: Vec<String>,
     /// `liveness::Analysis::for_origins`
     pub for_origins: HashMap<rustyswift_syntax::Span, rustyswift_syntax::Span>,
     /// out: the inferred parameters the lowering had to copy, which must be owned instead
@@ -506,6 +512,9 @@ impl<'a> Lcx<'a> {
             borrowed_fors: HashSet::new(),
             capture_origins: HashMap::new(),
             inferred_params: HashSet::new(),
+            copy_lint: None,
+            copy_lint_noted: false,
+            call_inout_roots: Vec::new(),
             for_origins: HashMap::new(),
             param_copies: HashSet::new(),
             borrowed_args: HashSet::new(),

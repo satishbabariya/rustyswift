@@ -162,13 +162,15 @@ RustySwift keeps Swift's syntax but uses Rust's semantics. It does not aim to co
 code. The main differences (the full list, with reasons, is in
 [Differences from Swift](docs/book/differences-from-swift.md); the design is in [docs/DESIGN.md](docs/DESIGN.md)):
 
-- **Values move.** `let b = a` moves `a` unless its type is `Copyable` (`Int`, `Double`, `Bool`, or
-  a type that conforms). Use `copy a` for an explicit clone. There is no copy-on-write.
-- **Explicit borrowing.** Parameters are owned by default. `borrowing T` is a shared borrow,
-  `inout T` is `&mut T` (call with `&x`), `consuming T` takes ownership. At call sites write
-  `borrow x`, `&x` or `consume x`.
-- **`for x in xs` consumes `xs`** (Rust's `IntoIterator`). Write `for x in xs.iter()` or
-  `for x in borrow xs` to iterate without moving.
+- **A copy is a clone.** `let b = a` moves `a` at its last use and copies it (a `clone()`) when
+  `a` is used again. There is no copy-on-write, so a copy costs O(n); the `implicit-copy` lint
+  (`-W implicit-copy`) shows each one, and `--no-implicit-copies` makes every move explicit (a use
+  after a move is then an error, and `copy a` is the explicit clone).
+- **Inferred borrowing.** A parameter the function only reads is borrowed, one it keeps is owned.
+  `borrowing T`, `consuming T` and `inout T` (`&mut T`, call with `&x`) are explicit, and
+  `copy x`, `consume x` and `borrow x` keep their meaning.
+- **`for x in xs` borrows `xs`** when `xs` is used again, and consumes it otherwise (Rust's
+  `IntoIterator`).
 - **Classes are `Rc`s, without inheritance.** `struct`, `enum`, `protocol` (a Rust trait) and
   `extension` (an `impl`) are the main building blocks; a `class` is reference counted, with
   `deinit`, `weak`/`unowned` and per-property exclusivity checks, and every class is `final`.
