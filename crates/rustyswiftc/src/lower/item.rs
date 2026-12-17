@@ -351,6 +351,7 @@ impl<'a> Lcx<'a> {
         let body = f.body.as_ref().map(|b| {
             self.fns.push(FnCtx {
                 throws: f.effects.throws.is_some(),
+                throws_ty: f.effects.throws.clone().flatten().map(|t| *t),
                 ret: f.ret.clone(),
                 deref_names,
                 locals,

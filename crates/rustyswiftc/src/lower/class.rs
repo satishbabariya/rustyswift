@@ -198,6 +198,42 @@ impl<'a> Lcx<'a> {
         crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
     }
 
+    /// `ts_downcast_object::<C>(object)` (`Option<Rc<C>>`), or `ts_downcast_dyn_object::<dyn
+    /// C__Class<…>>(object)` for a class with subclasses, of an `Option<Rc<dyn ClassObject>>`.
+    pub fn object_downcast(&mut self, object: PExpr, target: &str, ty: &Type, sp: rustc_span::Span) -> PExpr {
+        let (f, t) = if self.is_dispatch_class(target) {
+            let Some(t) = self.dispatch_cast_ty(target, ty, sp) else {
+                return self.rb.err_expr(sp);
+            };
+            ("ts_downcast_dyn_object", t)
+        } else {
+            ("ts_downcast_object", self.class_target_ty(ty, "cast", ty.span))
+        };
+        let mut path = self.rb.global_path(&["rustyswift_rt", f], sp);
+        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(t))] })));
+        self.rb.call(self.rb.expr_path(path), thin_vec![object], sp)
+    }
+
+    /// `any Error` (or `Error`): an untyped error value, a `Box<dyn Error>`.
+    pub fn is_error_existential(&self, t: &Type) -> bool {
+        // (`Error` normalizes to `any Error`)
+        let t = self.norm_ty(t);
+        let error = |t: &Type| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Error");
+        !self.ix.types.contains("Error") && matches!(&t.kind, TypeKind::Any(ps) if matches!(ps.as_slice(), [p] if error(p)))
+    }
+
+    /// A thrown class object as an untyped error: `ClassError(v as Rc<dyn ClassObject>)`, which
+    /// `From` boxes (`Rc<C>` cannot implement `Error` itself).
+    pub fn class_error_value(&mut self, e: &Expr, v: PExpr, sp: rustc_span::Span) -> PExpr {
+        if self.type_of(e).and_then(|t| self.class_of_type(&t)).is_none() {
+            return v;
+        }
+        let b = self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "ClassObject"], sp), false);
+        let t = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self.rb.ty_dyn(thin_vec![b], sp)], sp);
+        let c = self.rb.cast(self.rb.paren(v, sp), t, sp);
+        self.rb.call_global(&["rustyswift_rt", "ClassError"], thin_vec![c], sp)
+    }
+
     /// The Swift module name classes print with (`module.Class`): the crate name.
     pub fn module_name(&self) -> String {
         let n = self.sess.opts.crate_name.clone().unwrap_or_default();
@@ -920,17 +956,24 @@ impl<'a> Lcx<'a> {
             self.object_cast_protos.insert(p);
             let v = self.place(inner, false);
             let o = self.rb.method(v, "__ts_object", sp, ThinVec::new(), sp);
-            let (f, t) = if self.is_dispatch_class(&target) {
-                let Some(t) = self.dispatch_cast_ty(&target, ty, sp) else {
-                    return Some(self.rb.err_expr(sp));
-                };
-                ("ts_downcast_dyn_object", t)
-            } else {
-                ("ts_downcast_object", self.class_target_ty(ty, "cast", ty.span))
-            };
-            let mut path = self.rb.global_path(&["rustyswift_rt", f], sp);
-            path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(t))] })));
-            let d = self.rb.call(self.rb.expr_path(path), thin_vec![o], sp);
+            let d = self.object_downcast(o, &target, ty, sp);
+            return Some(match kind {
+                CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
+                CastKind::AsForce => {
+                    let msg = format!("Could not cast value to '{}.{target}'", self.module_name());
+                    self.rb.method(d, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+                }
+                _ => d,
+            });
+        }
+        // from an `any Error`: the class object a thrown `ClassError` holds
+        if it.as_ref().is_some_and(|t| self.is_error_existential(t)) {
+            if kind == CastKind::As {
+                return None;
+            }
+            let v = self.place(inner, false);
+            let o = self.rb.call_global(&["rustyswift_rt", "ts_error_object"], thin_vec![self.rb.addr_of(false, self.rb.deref(v, sp), sp)], sp);
+            let d = self.object_downcast(o, &target, ty, sp);
             return Some(match kind {
                 CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
                 CastKind::AsForce => {

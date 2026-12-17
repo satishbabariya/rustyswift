@@ -851,7 +851,9 @@ impl<'a> Lcx<'a> {
                 // (`class_eq_impls`)
                 "Equatable" | "Hashable" | "Comparable" if !self.ix.protocols.contains_key(&n) => {}
                 // markers: nothing to lower
-                "Identifiable" | "Sendable" if !self.ix.protocols.contains_key(&n) => {}
+                "Identifiable" | "Sendable" | "Codable" | "Encodable" | "Decodable" if !self.ix.protocols.contains_key(&n) => {}
+                // a thrown class object is a `ClassError` (`class_error_value`)
+                "Error" if !self.ix.protocols.contains_key(&n) => {}
                 _ if self.ix.protocols.contains_key(&n) && !self.is_class(&n) => {
                     if self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible") {
                         custom_description = true;

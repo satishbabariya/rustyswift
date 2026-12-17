@@ -757,9 +757,9 @@ override can narrow its return type, as in Swift (`override func copy() -> Dog` 
 returns `Animal`, or `Dog` where it returns `Animal?`); a call on a `Dog` returns a `Dog`. A
 subscript or property override cannot narrow its type yet. These shapes are errors for now, each one saying so:
 - conformances of a class in a hierarchy to the standard library protocols other than
-  `Equatable`, `Hashable`, `Comparable`, `Identifiable`, `Sendable`, `CustomStringConvertible` and
-  `CustomDebugStringConvertible` (`Codable`, …); protocols with associated types or static
-  requirements;
+  `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable`,
+  `CustomStringConvertible` and `CustomDebugStringConvertible` (`Sequence`, …); protocols with
+  associated types or static requirements;
 - a client's subclass adopting a protocol whose requirement is met by a member of a library's
   class (declare the conformance in the library);
 - a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
@@ -776,7 +776,7 @@ Generic and `async` methods of the other classes of a hierarchy work, and are di
 object's class as in Swift.
 
 ```swift,fail
-class Animal: Codable {
+class Animal: Sequence {
     let name = "animal"
     init() {}
 }
@@ -785,7 +785,7 @@ final class Dog: Animal {}
 ```
 
 ```error
-the conformance of a class in a hierarchy to 'Codable' is not supported in rustyswift yet
+the conformance of a class in a hierarchy to 'Sequence' is not supported in rustyswift yet
 ```
 
 ## How classes map to Rust

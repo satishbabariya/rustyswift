@@ -36,6 +36,33 @@ do {
 404
 ```
 
+A class that conforms to `Error` can be thrown too, with or without subclasses. A
+`catch let e as C`, `catch is C` or `error as? C` matches a thrown object of `C` or of a subclass,
+as in Swift, and `print(error)` prints its description:
+
+```swift
+class Failure: Error {
+    let code: Int
+    init(code: Int) { self.code = code }
+}
+final class Timeout: Failure {}
+
+func fetch(_ n: Int) throws -> Int {
+    if n < 0 { throw Timeout(code: n) }
+    return n
+}
+
+do {
+    _ = try fetch(-3)
+} catch let f as Failure {
+    print("failure", f.code, f is Timeout)
+} catch {}
+```
+
+```output
+failure -3 true
+```
+
 A generic error type is an error for every type argument that can be printed (every type that
 conforms to `Debug`, which every RustySwift value type and class does). With typed throws, a `catch`
 clause names its cases without the type arguments:
