@@ -515,9 +515,8 @@ target: 20 -> 21
 - Static members are inherited: `LoggingThermostat.make()` calls `Thermostat`'s
   `static func make()`. Overriding a `class func` or `class var` is an error (tswift has no
   metatypes to dispatch on).
-- Changing part of an overridden stored property in place (`items.append(x)`, `items[i] = v`) is
-  not written back yet ([#366](https://github.com/satishbabariya/rustyswift/issues/366), which
-  affects every computed property with a setter). Assign the whole value instead.
+- Changing part of an overridden property in place (`items.append(x)`, `items[i] = v`) goes
+  through its getter and setter, so the overriding observers run, as in Swift.
 
 Class inheritance is being completed in steps
 ([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one

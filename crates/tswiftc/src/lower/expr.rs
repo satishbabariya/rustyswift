@@ -731,6 +731,19 @@ impl<'a> Lcx<'a> {
                 st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
                 self.rb.block_expr(self.rb.block(st, sp), None)
             }
+            // `s.double = 5` on a get-only computed property: Swift's error
+            ExprKind::Assign(_, l, _)
+                if (self.is_value_property(l) || self.is_requirement_property(l))
+                    && self.setter_target(l).is_none()
+                    && let ExprKind::Member(_, n) | ExprKind::Ident(n, _) = &l.kind =>
+            {
+                if self.is_requirement_property(l) {
+                    self.err(n.span, format!("assigning the protocol requirement '{}' through a generic or `any` value is not supported in tswift yet", n.name));
+                } else {
+                    self.err(n.span, format!("cannot assign to property: '{}' is a get-only property", n.name));
+                }
+                self.rb.err_expr(sp)
+            }
             ExprKind::Assign(op, l, rhs) => {
                 // the target's type (when known) is the value's expected type: literal typing,
                 // Optional promotion (`best = 5` into an `Int?`); `a?.b = v` stores into `b` itself

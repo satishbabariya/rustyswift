@@ -400,6 +400,35 @@ was 10, now 0
 100.0
 ```
 
+Changing part of such a property in place (`a.items.append(x)`, `a.items[i] = v`,
+`a.items[i].count += 1`, or passing `&a.items` to an `inout` parameter) reads the property,
+changes the copy, and writes it back through the setter, as Swift does. The observers run once
+for the whole change. Arguments and indices are evaluated before the getter runs. These are
+errors for now:
+- changing a property through an optional chain (`a.items?.append(x)`);
+- changing a protocol's `{ get set }` requirement through a generic or `any` value;
+- two `inout` arguments inside the same property (`swap(&a.items[0], &a.items[1])`). Swift
+  rejects this too, as overlapping accesses.
+
+```swift
+struct Playlist {
+    var songs: [String] = [] {
+        didSet { print("now \(songs.count) songs") }
+    }
+}
+
+var p = Playlist()
+p.songs.append("intro")
+p.songs[0] += " (live)"
+print(p.songs)
+```
+
+```output
+now 1 songs
+now 1 songs
+["intro (live)"]
+```
+
 ### Static members
 
 `static func`, `static let` and `static var` are supported. A `static let` can hold any value; one
