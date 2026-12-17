@@ -37,7 +37,8 @@ Paths `T::m` are renamed to `T__Ext::m`.
 - A generic or `async` requirement on a protocol used as `any P` is a Swift-worded error at the
   `any P`: "a protocol with a generic requirement ('f') cannot be used as 'any P' yet". The `async`
   error already existed.
-- A generic or `async` member of a class hierarchy is still an error.
+- A generic or `async` member of a class hierarchy stayed an error here.
+  [346-generic-async-methods](346-generic-async-methods.md) implements it later.
 
 **Across modules (#380).** Whether a library erased a protocol depends on whether its own code
 uses `any P`, and a client cannot see that in the interface. So a library (`--crate-type lib`)

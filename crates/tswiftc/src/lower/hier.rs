@@ -366,6 +366,76 @@ impl<'a> Lcx<'a> {
         None
     }
 
+    /// Why a generic or `async` method `m` (lowered `f`) of class `c` cannot be lowered, if it
+    /// cannot.
+    fn ext_member_unsupported(&self, c: &str, m: &Item, f: &r::Fn, witness: bool) -> Option<String> {
+        let what = if f.sig.header.coroutine_marker.is_some() { "an `async`" } else { "a generic" };
+        if !matches!(m.kind, ItemKind::Func(_)) || matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if matches!(t.kind, r::TyKind::ImplTrait(..))) {
+            return Some(format!("a member of a class in a hierarchy cannot be generic, `async` or return `some` type in tswift yet {IN_PROGRESS}"));
+        }
+        if self.ix.hierarchy.generic_chain(c) {
+            return Some(format!("{what} method of a generic class in a hierarchy is not supported in tswift yet {IN_PROGRESS}"));
+        }
+        if witness {
+            return Some(format!("{what} method of a class in a hierarchy that meets a protocol requirement is not supported in tswift yet {IN_PROGRESS}"));
+        }
+        let key = super::item::member_key(m)?;
+        if m.mods.subclassing_mod("override").is_some()
+            && let Some(o) = self.ix.hierarchy.ancestors(c).into_iter().find(|a| self.ix.type_members.get(a).is_some_and(|ms| ms.contains_key(&key)))
+            && self.ix.external.contains(&o)
+        {
+            return Some(format!("overriding {what} method of another module's class is not supported in tswift yet {IN_PROGRESS}"));
+        }
+        None
+    }
+
+    /// The body of the entry of a generic or `async` method `m` (lowered `f`) that class `c`
+    /// declares: the body of the nearest override for the object's class, which it asks for
+    /// with a downcast to each class of the crate that overrides it, most derived first, then
+    /// `c`'s own body. Swift dispatches the method on the object's class; a trait object cannot
+    /// have a generic or `async` method.
+    fn ext_entry(&self, c: &str, m: &Item, f: &r::Fn, sp: rustc_span::Span) -> Box<r::Block> {
+        let key = super::item::member_key(m).unwrap_or_default();
+        let n = f.ident.name.to_string();
+        let mut over: Vec<String> = vec![];
+        let mut work = self.ix.hierarchy.subclasses.get(c).cloned().unwrap_or_default();
+        while let Some(x) = work.pop() {
+            if self.ix.external.contains(&x) || over.contains(&x) {
+                continue;
+            }
+            if self.ix.type_members.get(&x).is_some_and(|ms| ms.contains_key(&key)) {
+                over.push(x.clone());
+            }
+            work.extend(self.ix.hierarchy.subclasses.get(&x).cloned().unwrap_or_default());
+        }
+        over.sort_by_key(|x| std::cmp::Reverse(self.ix.hierarchy.ancestors(x).len()));
+        let args: Vec<String> = f.sig.decl.inputs.iter().skip(1).filter_map(|p| match &p.pat.kind {
+            r::PatKind::Ident(_, id, _) => Some(id.name.to_string()),
+            _ => None,
+        }).collect();
+        let args = args.join(", ");
+        let aw = if f.sig.header.coroutine_marker.is_some() { ".await" } else { "" };
+        let mut src = String::new();
+        for o in &over {
+            let cast = if self.is_dispatch_class(o) {
+                format!("::tswift_rt::ts_downcast_dyn::<dyn {o}__Class, _>(&__obj)")
+            } else {
+                format!("::tswift_rt::ts_downcast::<{o}, _>(&__obj)")
+            };
+            src.push_str(&format!("if let ::std::option::Option::Some(__o) = {cast} {{ return __o.__{o}__{n}({args}){aw}; }} "));
+        }
+        let pre = if over.is_empty() { String::new() } else { format!("let __obj = self.__self_{c}(); ") };
+        let src = format!("trait __T {{ fn __t(&self) {{ {pre}{src}self.__{c}__{n}({args}){aw} }} }}");
+        let body = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop().and_then(|i| match i.kind {
+            r::ItemKind::Trait(t) => t.items.into_iter().next().and_then(|a| match a.kind {
+                r::AssocItemKind::Fn(f) => f.body,
+                _ => None,
+            }),
+            _ => None,
+        });
+        body.unwrap_or_else(|| self.rb.block(ThinVec::new(), sp))
+    }
+
     /// The return type of the method `key` (mangled) that class `c` itself declares.
     fn own_method_ret(&self, c: &str, key: &str) -> Option<Option<Type>> {
         let base = self.ix.methods.get(key)?.first()?.base.clone();
@@ -850,6 +920,8 @@ impl<'a> Lcx<'a> {
         let mut rets = HashMap::new();
         let mut bodies = HashSet::new();
         let mut has_deinit = false;
+        // the generic and `async` methods of a class with subclasses (`C__Ext`)
+        let mut ext_items: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         if dispatch {
             let src = format!(
                 "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields{params_text}; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class{params_text}>; }}"
@@ -915,10 +987,26 @@ impl<'a> Lcx<'a> {
                             continue;
                         };
                         if (dispatch || is_override) && not_dyn_compatible(f) {
-                            self.err(
-                                m.span,
-                                format!("a member of a class in a hierarchy cannot be generic, `async` or return `some` type in tswift yet {IN_PROGRESS}"),
-                            );
+                            // a generic or `async` method: in an extension trait, dispatched by
+                            // the object's class (`ext_entry`)
+                            if let Some(msg) = self.ext_member_unsupported(&cname, m, f, witness) {
+                                self.err(m.span, msg);
+                                continue;
+                            }
+                            let n = f.ident.name.to_string();
+                            let mut body = f.clone();
+                            body.ident = self.rb.ident(&format!("__{cname}__{n}"), f.ident.span);
+                            let mut b = self.rb.assoc(r::AssocItemKind::Fn(body), false, msp);
+                            b.attrs = a.attrs.clone();
+                            if dispatch { ext_items.push(b) } else { inherent.push(b) }
+                            bodies.insert(n.clone());
+                            if !is_override {
+                                let mut entry = f.clone();
+                                entry.body = Some(self.ext_entry(&cname, m, f, f.sig.span));
+                                let mut e = self.rb.assoc(r::AssocItemKind::Fn(entry), false, msp);
+                                e.attrs = a.attrs.clone();
+                                ext_items.push(e);
+                            }
                             continue;
                         }
                         let n = f.ident.name.to_string();
@@ -1046,6 +1134,17 @@ impl<'a> Lcx<'a> {
                 "impl{generics_text} ::tswift_rt::ObjectRef for dyn {cname}__Class{params_text} {{ fn ts_object_id(&self) -> ::std::option::Option<::tswift_rt::ObjectIdentifier> {{ ::tswift_rt::ts_object_addr(self) }} }}"
             );
             out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
+            if !ext_items.is_empty() {
+                // `trait C__Ext: C__Class`, for every `C__Class` (a trait object, a reference)
+                let id = self.rb.ident(&format!("{cname}__Ext"), nsp);
+                let b = self.rb.trait_bound(self.rb.path(&[&format!("{cname}__Class")], nsp), false);
+                let mut t = self.rb.trait_(id, g.clone(), thin_vec![b], std::mem::take(&mut ext_items), public, sp);
+                // (its `async fn`s are not `Send`: tswift's tasks are not)
+                t.attrs.push(self.rb.attr_list(self.sess, "allow", &["async_fn_in_trait"], false, nsp));
+                out.push(t);
+                let src = format!("impl<__X: ?::std::marker::Sized + {cname}__Class> {cname}__Ext for __X {{}}");
+                out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
+            }
         }
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
@@ -1185,6 +1284,11 @@ impl<'a> Lcx<'a> {
                 let mut f = f.clone();
                 f.body = None;
                 let n = f.ident.name.to_string();
+                if not_dyn_compatible(&f) {
+                    // a generic or `async` method: in the library's `C__Ext`, not a slot
+                    bodies.insert(n);
+                    continue;
+                }
                 if let ItemKind::Func(fd) = &m.kind {
                     rets.insert(n.clone(), fd.ret.clone());
                 }

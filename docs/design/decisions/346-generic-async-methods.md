@@ -1,0 +1,50 @@
+# Generic and `async` methods in class hierarchies (#346)
+
+A dispatch trait (`Animal__Class`) is used as `dyn Animal__Class`, so it cannot have generic or
+`async` methods. Until now, such a method in a class with subclasses, or overridden in one, was an
+error. Now they work, and Swift's dynamic dispatch holds.
+
+**The choice.** Two shapes were on the table:
+- one erased slot per method (`&dyn Any` arguments, downcast in the bodies);
+- monomorphic forwarding over the classes the crate knows.
+
+A generic body uses its parameters' constraints, which an `Any` loses, and a boxed future would
+still need the erased form for generic `async` methods. So this change uses the second shape,
+as a closed-world dispatch on the object's class.
+
+**Lowering.** For a class `C` with subclasses:
+- **The extension trait.** Its generic and `async` methods go in an extension trait,
+  `trait C__Ext: C__Class`, with a blanket `impl<__X: ?Sized + C__Class> C__Ext for __X`. It
+  covers trait objects, references (`Rc<…>` through the `C__Class` blanket of `Rc`) and
+  `T: C`.
+- **Bodies.** Each class's body is `__C__m`, in its own extension trait, or inherent on a leaf,
+  as other bodies are.
+- **The entry.** The class that declares the method gets an entry `m` in `C__Ext`. It downcasts
+  the object to each class of the crate that overrides `m`, most derived first
+  (`ts_downcast_dyn::<dyn D__Class, _>`, or `ts_downcast::<Leaf, _>`). It calls the first match's
+  body, and falls back to `C`'s own. An `async` entry awaits the body it calls.
+- **Unchanged.** `super.m()` calls the superclass's body as before, and calls on any receiver
+  reach the entry through ordinary method resolution.
+
+The classes that match an object are all its own ancestors (or its class), which form a single
+chain, so the most derived match is the nearest override, as in Swift's dispatch. This holds
+with classes between them that do not override, and across branches: the run test has a
+4-level chain where levels 2 and 4 override, and a branch whose override is deeper than its
+sibling's.
+
+The dispatch costs one downcast per overriding class, only for these methods. Classes without
+such methods lower as before.
+
+**Still errors**, each saying so:
+- a generic or `async` method of a generic class in a hierarchy (the extension trait would need
+  the class's parameters);
+- one that meets a protocol requirement (the `impl P` would need the same dispatch);
+- a client's override of a library class's generic or `async` method. The library's entry knows
+  only the library's classes, so it would call the library's body. A client's subclass that does
+  not override the method works (`tests/modules/packages/CopiersApp`, `BadCopiersApp`);
+- a member returning a `some` type.
+
+**Parser.** `await super.m()` parses: `super` can follow the contextual `await`.
+
+**Tests:** `tests/run/inheritance_generic_async_methods`, `tests/fail/inherit_unsupported`, and
+`tests/modules/packages/CopiersApp` and `BadCopiersApp`.

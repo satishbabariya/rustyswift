@@ -492,6 +492,7 @@ differs from it:
 - [`Comparable`](decisions/346-class-comparable.md);
 - [protocols adopted through inherited members](decisions/378-adopt-inherited-member.md);
 - [covariant overrides](decisions/350-covariant-overrides.md);
+- [generic and `async` methods](decisions/346-generic-async-methods.md);
 - [the lowering-identity check](decisions/346-inheritance-lowering-check.md).
 
 This section summarizes the result.
