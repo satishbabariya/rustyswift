@@ -208,10 +208,66 @@ print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
 ["a", "b", "", "c"]
 ```
 
-The Foundation-style `trimmingCharacters(in:)`, `CharacterSet`, `capitalized`,
-`padding(toLength:withPad:startingAt:)`, `range(of:)`, `replacingOccurrences(of:with:)` and
-`String(format:)` are deprecated; [Foundation-style string APIs](foundation.md) lists their
-replacements.
+### Coming from Foundation
+
+RustySwift has no Foundation: Rust's std is the standard library
+([#427](https://github.com/satishbabariya/rustyswift/issues/427)), and `import Foundation` is
+accepted and ignored. Foundation's string APIs (`trimmingCharacters(in:)`, `CharacterSet`,
+`components(separatedBy:)`, `capitalized`, `padding(toLength:withPad:startingAt:)`, `range(of:)`,
+`replacingOccurrences(of:with:)` and `String(format:)`) are not available.
+Where Swift's standard library has the operation, its name is listed first; the Rust std
+spelling follows. A `Unicode.Scalar` is Rust's `char`, so Rust's `char` tests
+(`std.primitive.char.is_whitespace`, `is_numeric`, …) and lists of scalars work as patterns.
+
+| Foundation | replacement |
+|---|---|
+| `s.trimmingCharacters(in: .whitespacesAndNewlines)` | `s.trim()` |
+| `s.trimmingCharacters(in: set)` | `s.trim_matches(test)`, with `test` a `Unicode.Scalar` test or `scalars.as_slice()` |
+| `s.components(separatedBy: ",")` | `s.split(separator: ",", omittingEmptySubsequences: false)`, or Rust's `s.split(",").map { String($0) }` |
+| `s.components(separatedBy: set)` | `s.split(test).map { String($0) }` |
+| `CharacterSet.whitespaces`, `.whitespacesAndNewlines` | `std.primitive.char.is_whitespace`, or a `[Unicode.Scalar]` list |
+| `.decimalDigits`, `.letters`, `.alphanumerics` | `std.primitive.char.is_numeric`, `is_alphabetic`, `is_alphanumeric` |
+| `.uppercaseLetters`, `.lowercaseLetters`, `.controlCharacters` | `std.primitive.char.is_uppercase`, `is_lowercase`, `is_control` |
+| `.punctuationCharacters`, `.symbols` | `c.is_ascii_punctuation()` (std has no Unicode punctuation category) |
+| `CharacterSet(charactersIn: ",;")` | `let seps: [Unicode.Scalar] = [",", ";"]`, used as `seps.as_slice()` |
+| `set.contains(c)`, `union`, `inverted` | a `(Unicode.Scalar) -> Bool` function using `||` and `!` |
+| `s.capitalized` | `s.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }.joined(separator: " ")` |
+| `s.padding(toLength: n, withPad: " ", startingAt: 0)` | `"\(s, format: "<8")"` pads to 8; `String((s + String(repeating: " ", count: n)).prefix(n))` also truncates |
+| `s.range(of: "ll")` | `s.firstRange(of: "ll")`, or Rust's `s.find("ll")` (a byte offset) |
+| `s.replacingOccurrences(of: "a", with: "b")` | `s.replacing("a", with: "b")`, or Rust's `s.replace("a", "b")` |
+| `String(format: "%.2f", x)` | `"\(x, format: ".2")"` or `String(x, format: ".2")`: Rust's format spec ([above](#formatting-with-a-width-or-precision)) |
+
+```swift
+let raw = "  Hello, World! \n"
+print("[" + raw.trim() + "]")
+print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
+let seps: [Unicode.Scalar] = [",", ";"]
+let text = "a,b;c"
+print(text.split(seps.as_slice()).map { String($0) })
+func isIdent(_ c: Unicode.Scalar) -> Bool { c.is_alphanumeric() || c == "_" }
+print("x_1".chars().all(isIdent))
+let words = "hello wORLD"
+print(words.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }.joined(separator: " "))
+let s = "hello"
+if let r = s.firstRange(of: "ll") {
+    print(s[r])
+}
+print(String((s + String(repeating: ".", count: 8)).prefix(8)) + "|")
+```
+
+```output
+[Hello, World!]
+["a", "b", "", "c"]
+["a", "b", "c"]
+true
+Hello World
+ll
+hello...|
+```
+
+Rust's methods count bytes and match `Unicode.Scalar`s, where Foundation counts
+UTF-16 code units. The Swift spellings (`split(separator:)`, `firstRange(of:)`, `count`) keep
+`Character` semantics.
 
 ## Characters
 

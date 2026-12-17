@@ -338,7 +338,7 @@ conversion `Int(x)` of a named value borrows it (`ts_convert::<i64, _>(&x)`), an
   so the comparison only reads it, like every other comparison operand (#256).
 - A Dictionary's `keys` and `values` are `[K]` and `[V]`, what the runtime's `ts_keys`/`ts_values`
   return, so closures over them (`d.values.filter { … }`) get typed parameters (#258).
-- `split` and `components(separatedBy:)` on a String are `[String]`, so `parts.last == "*"` lifts
+- `split` on a String is `[String]`, so `parts.last == "*"` lifts
   the literal to an optional (#262).
 - In `c ? 0 : x / 2.0` with no expected type, a numeric literal branch takes the other branch's
   numeric type, as in Swift (#263).
@@ -377,7 +377,7 @@ The runtime type is:
 - `count`, iteration (`ts_elems`, `forEach`, `map`, `enumerated`, …), `first`, `last`, `reversed()`,
   `prefix`, `suffix`, `dropFirst`, `dropLast`, `removeFirst/Last`, `popLast`, `filter`,
   `firstIndex(of:)` and `lastIndex(of:)` work in grapheme clusters. Elements are `Character`. Integer offsets count `Character`s.
-- `contains`, `hasPrefix`, `hasSuffix`, `split`, `components(separatedBy:)` and `replacingOccurrences`
+- `contains`, `hasPrefix`, `hasSuffix`, `split` and `replacing`
   match whole clusters under canonical equivalence. So `"cafe\u{301}".hasPrefix("cafe")` is false and
   `.hasPrefix("caf\u{E9}")` is true, as in Swift.
 - `unicodeScalars`, `utf8` and `utf16` (as Arrays) are the escape hatches.
@@ -2061,29 +2061,15 @@ was quadratic). `X.utf8.count`, `X.utf16.count` and `X.unicodeScalars.count` wit
 to `ts_utf8_count` (the byte length), `ts_utf16_count` and `ts_unicodeScalars_count`, which do not
 allocate. Other uses of the views are unchanged.
 
-**A Foundation-style subset (#278).** `rustyswift_rt::foundation` has `CharacterSet` (the common class
-sets, `init(charactersIn:)`, `contains`, `union`, `inverted`), the `FoundationString` trait
-(`trimmingCharacters(in:)`, `capitalized`, `padding(toLength:withPad:startingAt:)`, `range(of:)`) and
-`ts_format` for `String(format:)`, none of it depending on Foundation; `reference/foundation.md`
-lists what is supported.
-- `CharacterSet` is a runtime struct in the prelude, so `CharacterSet.letters` and
-  `CharacterSet(charactersIn:)` lower like any type's members (`CharacterSet::letters` is an
-  associated `const`). A set is a bit mask of classes, a list of scalars, nested sets for `union`,
-  and an inversion flag. The compiler lowers `.whitespaces` with no known enum to
-  `::rustyswift_rt::CharacterSet::whitespaces` when no crate enum has a case of that name
-  (`lower/foundation.rs`), types these expressions, and treats `CharacterSet` as a non-`Copy` value
-  that runtime calls copy (`foreign_copy`). A user type named `CharacterSet` shadows it.
-- `components(separatedBy:)` takes a `Separator`: any `StrPiece`, or a `CharacterSet`, which splits
-  on each `Character` whose scalars are all in the set.
-- `String(format:)` is `ts_format(f, &[ts_format_arg(&a), …])`; each argument becomes a `FormatArg`
-  (integer, unsigned, float or text) through `ToFormatArg`. A mismatched or missing argument
-  stops the program, since C leaves it undefined.
-- Offsets and lengths count `Character`s, as everywhere in RustySwift's `String`, not UTF-16 code units
-  (listed in `differences-from-swift.md`).
+**No Foundation (#278, #427).** The runtime's Foundation-style subset (`CharacterSet`,
+`trimmingCharacters(in:)`, `capitalized`, `padding(toLength:withPad:startingAt:)`, `range(of:)`,
+`components(separatedBy:)`, `replacingOccurrences(of:with:)` and `String(format:)`) was deprecated
+and then removed: Rust's std is the standard library. `String(format:)` is a RustySwift error whose
+note names `"\(x, format: ".2")"` (`lower/format.rs`); the other names are ordinary unknown
+methods. `reference/strings.md` ("Coming from Foundation") lists the replacements.
 
 **Deviations.** An `Int` is accepted where Swift requires a `String.Index`. `wholeNumberValue`
 follows the UCD data of the generator's Python. Text inside a tuple is compared byte-wise.
-Foundation offsets and lengths count `Character`s, not UTF-16 code units.
 
 ## Concurrency (async/await, tasks, actors)
 

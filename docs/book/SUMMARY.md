@@ -17,7 +17,6 @@
   - [Concurrency](reference/concurrency.md)
   - [Classes](reference/classes.md)
   - [Strings and characters](reference/strings.md)
-  - [Foundation-style string APIs](reference/foundation.md)
   - [Collections](reference/collections.md)
   - [Numerics](reference/numerics.md)
   - [Printing](reference/printing.md)

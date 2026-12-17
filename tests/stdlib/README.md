@@ -22,4 +22,4 @@ with `#` between probes are comments.
   coverage table. Run it after you implement a member or add probes.
 
 Foundation (`String(format:)`, `components(separatedBy:)`, …) is not Swift's standard library and
-is deprecated (#427); `tests/run/foundation_strings.swift` covers it, not the probes here.
+is not available (#427).

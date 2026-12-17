@@ -30,3 +30,6 @@ compiler's stderr. `foundation_strings.swift` checks each warning, and
 `foundation_deprecated_allow.swift` checks `@allow(deprecated)`.
 
 **Deviation from Swift.** None: these are not Swift standard-library APIs.
+
+**Later.** The layer and these two tests were removed; see
+[427-foundation-removal.md](427-foundation-removal.md).

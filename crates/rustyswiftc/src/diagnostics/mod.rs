@@ -184,7 +184,7 @@ impl SwiftEmitter {
         let mut children = Vec::with_capacity(diag.children.len());
         for child in std::mem::take(&mut diag.children) {
             let msg = child.messages.iter().map(|(m, _)| fmt(m)).collect::<String>();
-            // the Foundation-style APIs' deprecation (#427): say how to silence it in rustyswift
+            // a deprecation warning: say how to silence it in rustyswift
             if msg == "`#[warn(deprecated)]` on by default" {
                 children.push(Subdiag {
                     level: child.level,

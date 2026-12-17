@@ -3,8 +3,6 @@
 //! compiler emits calls to.
 
 #![allow(non_snake_case, clippy::needless_borrows_for_generic_args, clippy::op_ref, clippy::useless_vec, clippy::manual_hash_one)]
-// the Foundation-style APIs are deprecated (#427) and still tested here
-#![allow(deprecated)]
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -555,18 +553,18 @@ fn searching_matches_whole_clusters() {
 fn splitting_and_replacing() {
     let s = String::from("e\u{301},cafe\u{301},,x");
     assert_eq!(s.split__separator(','), vec!["e\u{301}", "cafe\u{301}", "x"]);
-    assert_eq!(s.components__separatedBy(","), vec!["e\u{301}", "cafe\u{301}", "", "x"]);
+    assert_eq!(s.split__separator_omittingEmptySubsequences(",", false), vec!["e\u{301}", "cafe\u{301}", "", "x"]);
     assert_eq!(s.split__separator('\u{E9}'), vec![",caf", ",,x"]);
     assert_eq!(
-        String::from("e\u{301}e").replacingOccurrences__of_with('e', "E"),
+        String::from("e\u{301}e").replacing___with('e', "E"),
         "e\u{301}E",
         "only the bare e is replaced"
     );
-    assert_eq!(String::from("caf\u{E9}!").replacingOccurrences__of_with("e\u{301}", "e"), "cafe!");
-    assert_eq!(String::from("aaa").replacingOccurrences__of_with("", "x"), "aaa");
+    assert_eq!(String::from("caf\u{E9}!").replacing___with("e\u{301}", "e"), "cafe!");
+    assert_eq!(String::from("aaa").replacing___with("", "x"), "aaa");
     assert_eq!(String::from("🇨🇭|🇩🇪").split__separator("|"), vec!["🇨🇭", "🇩🇪"]);
     assert_eq!(String::from("a  b").split__separator(' '), vec!["a", "b"]);
-    assert_eq!(String::from("").components__separatedBy(","), vec![""]);
+    assert_eq!(String::from("").split__separator_omittingEmptySubsequences(",", false), vec![""]);
     assert_eq!(vec![ch("a"), ch("🇨🇭")].joined__separator("-"), "a-🇨🇭");
     assert_eq!(String::init__repeating_count(ch("🇨🇭"), 2), "🇨🇭🇨🇭");
 }

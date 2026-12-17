@@ -4,7 +4,7 @@
 //!   (`"🇨🇭".count == 1`, `"e\u{301}".count == 1`), so `count`, iteration,
 //!   `first`/`last`, `reversed()`, `prefix`/`suffix`, `dropFirst`/`dropLast`,
 //!   `removeLast()` and friends all work on clusters;
-//! * searching (`contains`, `hasPrefix`, `split`, `replacingOccurrences`…)
+//! * searching (`contains`, `hasPrefix`, `split`, `replacing`…)
 //!   matches whole clusters under canonical equivalence, as Swift does;
 //! * integer indices and offsets (`firstIndex(of:)`) count `Character`s.
 //!
@@ -204,11 +204,6 @@ fn for_each_match(hay: &str, needle: &str, mut f: impl FnMut(usize, usize) -> bo
     }
 }
 
-/// The pieces of `hay` between the matches of `sep`.
-pub(crate) fn split_pieces(hay: &str, sep: &str) -> Vec<String> {
-    split_pieces_where(hay, sep, false)
-}
-
 /// The pieces of `hay` between the matches of `sep`, the empty ones left out if `omit_empty`.
 fn split_pieces_where(hay: &str, sep: &str, omit_empty: bool) -> Vec<String> {
     let mut out = Vec::new();
@@ -306,14 +301,8 @@ pub trait SwiftString {
     fn prefix__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
     /// Swift `drop(while:)`.
     fn drop__while<F: FnMut(Character) -> bool>(&self, f: F) -> String;
-    /// Foundation `components(separatedBy:)`: keeps empty pieces.
-    #[deprecated(note = "use Rust's `split(_:)`, as in `s.split(borrow sep).map { String($0) }`, or `split(separator:omittingEmptySubsequences: false)`")]
-    fn components__separatedBy<P: crate::foundation::Separator>(&self, sep: P) -> Vec<String>;
-    /// Foundation `replacingOccurrences(of:with:)`.
-    #[deprecated(note = "use `replacing(_:with:)`, or Rust's `replace(_:_:)`")]
-    fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
     /// Swift `replacing(_:with:)`: every match replaced (whole clusters, canonical
-    /// equivalence), like `replacingOccurrences(of:with:)`.
+    /// equivalence).
     fn replacing___with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String;
     /// Swift `replacing(_:with:maxReplacements:)`: at most the first `n` matches replaced.
     fn replacing___with_maxReplacements<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q, n: i64) -> String;
@@ -455,12 +444,6 @@ impl SwiftString for str {
     fn drop__while<F: FnMut(Character) -> bool>(&self, f: F) -> String {
         let n = self.prefix__while(f).len();
         self[n..].to_string()
-    }
-    fn components__separatedBy<P: crate::foundation::Separator>(&self, sep: P) -> Vec<String> {
-        sep.split_text(self)
-    }
-    fn replacingOccurrences__of_with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String {
-        replace_matches(self, of, with, usize::MAX)
     }
     fn replacing___with<P: StrPiece, Q: StrPiece>(&self, of: P, with: Q) -> String {
         replace_matches(self, of, with, usize::MAX)

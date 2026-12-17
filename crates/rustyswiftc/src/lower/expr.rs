@@ -619,10 +619,6 @@ impl<'a> Lcx<'a> {
                 if let Some(v) = self.implicit_static(expected, name, None, e.span) {
                     return v;
                 }
-                // `.whitespaces`: a `CharacterSet` of the runtime (#278)
-                if let Some(v) = self.character_set_member(expected, name, sp) {
-                    return v;
-                }
                 let ee = self.expect_enum(expected, &name.name);
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
@@ -3970,7 +3966,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.non_copy(t)),
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = segs[0].name.name.as_str();
-                matches!(n, "String" | "Set" | "Range" | "ClosedRange" | "CharacterSet") || self.ix.types.contains(n)
+                matches!(n, "String" | "Set" | "Range" | "ClosedRange") || self.ix.types.contains(n)
             }
             _ => false,
         }
@@ -4343,8 +4339,8 @@ impl<'a> Lcx<'a> {
                     };
                     return self.rb.call_global(&["rustyswift_rt", "ts_bool_init"], thin_vec![v], sp);
                 }
-                // `String(format: "%d", n)` (#278)
-                ("String", [_, ..]) if super::foundation::is_string_format(args) => return self.string_format(args, sp),
+                // Foundation's `String(format: "%d", n)` was removed (#427)
+                ("String", [_, ..]) if super::format::is_printf_format_call(args) => return self.printf_format_removed(args, sp),
                 // `String(x, format: ".2")`, `"\(x, format: ".2")"`: Rust's format spec (#427)
                 ("String", [_, _]) if super::format::is_format_spec_call(args) => return self.string_format_spec(args, sp),
                 ("String", [a]) if a.label.is_none() => {
