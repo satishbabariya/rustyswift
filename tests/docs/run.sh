@@ -6,8 +6,8 @@
 #   ```swift,trap      must compile, then stop with a runtime trap (non-zero exit)
 #   ```swift,ignore    skipped (only for planned, not-yet-implemented features; say so in the text)
 #
-# A sample whose first line is `// file: <name>.tswift` is a multi-file module: each such line
-# starts a new file, and the files are compiled together (`tswiftc <dir>`).
+# A sample whose first line is `// file: <name>.swift` is a multi-file module: each such line
+# starts a new file, and the files are compiled together (`rustyswiftc <dir>`).
 #
 # The fenced blocks that directly follow a sample (prose in between is fine, another code block
 # is not) say what to expect:
@@ -19,15 +19,15 @@
 # Usage: tests/docs/run.sh [filter]   (filter: a substring of "chapter.md:line")
 set -u
 cd "$(dirname "$0")/../.."
-if [[ -z "${TSWIFTC:-}" ]]; then
-  cargo build -q -p tswiftc || exit 1
-  TSWIFTC=target/debug/tswiftc
+if [[ -z "${RUSTYSWIFTC:-}" ]]; then
+  cargo build -q -p rustyswiftc || exit 1
+  RUSTYSWIFTC=target/debug/rustyswiftc
 fi
 OUT=tests/docs/out
 rm -rf "$OUT"; mkdir -p "$OUT"
 filter="${1:-}"
 
-# Split the book into one directory per sample: prog.tswift, kind, origin, and expected files.
+# Split the book into one directory per sample: prog.swift, kind, origin, and expected files.
 python3 - "$OUT" docs/book <<'PY' || exit 1
 import os, re, sys
 out, root = sys.argv[1], sys.argv[2]
@@ -64,12 +64,12 @@ for dirpath, _, files in sorted(os.walk(root)):
             n += 1
             d = os.path.join(out, f'{n:04d}')
             os.makedirs(d)
-            open(os.path.join(d, 'prog.tswift'), 'w').write(body)
+            open(os.path.join(d, 'prog.swift'), 'w').write(body)
             if body.startswith('// file: '):
                 os.makedirs(os.path.join(d, 'module'))
                 cur = None
                 for ln in body.split('\n'):
-                    m2 = re.match(r'^// file: (\S+\.tswift)\s*$', ln)
+                    m2 = re.match(r'^// file: (\S+\.swift)\s*$', ln)
                     if m2:
                         cur = open(os.path.join(d, 'module', m2.group(1)), 'w')
                     cur.write(ln + '\n')
@@ -88,13 +88,13 @@ for d in "$OUT"/*/; do
   origin=$(cat "$d/origin"); kind=$(cat "$d/kind")
   [[ -n "$filter" && "$origin" != *"$filter"* ]] && continue
   if [[ $kind == ignore ]]; then ignored=$((ignored+1)); continue; fi
-  # Name the source after its origin, so diagnostics read `tutorial.md-12.tswift:3:5`.
-  src="$d/$(echo "$origin" | tr '/:' '_-').tswift"
-  cp "$d/prog.tswift" "$src"
+  # Name the source after its origin, so diagnostics read `tutorial.md-12.swift:3:5`.
+  src="$d/$(echo "$origin" | tr '/:' '_-').swift"
+  cp "$d/prog.swift" "$src"
   [[ -d "$d/module" ]] && src="$d/module"
   bad() { echo "FAIL $origin ($1)"; [[ -n "${2:-}" ]] && sed 's/^/    /' "$2" | head -40; fail=$((fail+1)); failed+=("$origin"); }
   if [[ $kind == fail ]]; then
-    if "$TSWIFTC" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compiled, expected an error"; continue; fi
+    if "$RUSTYSWIFTC" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compiled, expected an error"; continue; fi
     ok=1
     if [[ -f "$d/error" ]]; then
       while IFS= read -r want; do
@@ -105,7 +105,7 @@ for d in "$OUT"/*/; do
     if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "ok   $origin (expected error)"; else sed 's/^/    /' "$d/stderr" | head -40; fail=$((fail+1)); failed+=("$origin"); fi
     continue
   fi
-  if ! "$TSWIFTC" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compile" "$d/stderr"; continue; fi
+  if ! "$RUSTYSWIFTC" "$src" -o "$d/bin" 2> "$d/stderr"; then bad "compile" "$d/stderr"; continue; fi
   (cd "$d" && timeout 20 ./bin > stdout 2> run_stderr); code=$?
   if [[ $kind == trap ]]; then
     if [[ $code == 0 ]]; then bad "expected a trap, exited 0"; continue; fi

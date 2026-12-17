@@ -1,11 +1,11 @@
 # Differences from Swift
 
-tswift reads like Swift but is not Swift. It does not try to compile existing Swift programs. This
+RustySwift reads like Swift but is not Swift. It does not try to compile existing Swift programs. This
 chapter lists every difference we know of, in two parts:
 
-1. **Differences by design.** tswift's semantics are Rust's. These will not change, and each comes
+1. **Differences by design.** RustySwift's semantics are Rust's. These will not change, and each comes
    with its reason.
-2. **Not implemented yet.** Swift features that tswift intends to support, or has not decided
+2. **Not implemented yet.** Swift features that RustySwift intends to support, or has not decided
    about. Each links to its issue where there is one.
 
 The examples here are compiled by the doc tests, like every other chapter.
@@ -19,7 +19,7 @@ and uses copy-on-write to make that cheap. A getter, subscript or method that re
 its own stored properties (`var title: String { name }`) returns a copy, as in Swift, since the
 property stays in the value.
 
-**Why:** tswift has no reference counting and no garbage collector, and every value has one owner.
+**Why:** RustySwift has no reference counting and no garbage collector, and every value has one owner.
 That is what lets rustc's borrow checker verify the program and compile it to the same code as
 Rust. Copy-on-write needs a reference count on every array, string and dictionary. See
 [Values and ownership](reference/ownership.md).
@@ -51,7 +51,7 @@ element), so no object is released, and no `deinit` runs, in the middle of the l
 
 ### `borrowing`, `consuming`, `consume` and `copy` apply to every type
 
-In Swift they matter mostly for `~Copyable` types. In tswift every non-`Copyable` type behaves like
+In Swift they matter mostly for `~Copyable` types. In RustySwift every non-`Copyable` type behaves like
 a Swift `~Copyable` type, except that it can always be copied explicitly with `copy`.
 
 ### Exclusivity is checked at compile time, everywhere
@@ -68,7 +68,7 @@ in Swift.
 ### Closures do not share captured variables
 
 A Swift closure captures variables by reference, through a shared box: changes are visible on both
-sides. A tswift closure borrows its captures (if it does not escape) or moves them into itself (if
+sides. A RustySwift closure borrows its captures (if it does not escape) or moves them into itself (if
 it is stored or returned). A closure that changes its captures borrows them mutably while it is alive.
 
 **Why:** shared mutable boxes are reference-counted, mutable shared state, which Rust only allows
@@ -83,7 +83,7 @@ A closure stored in a variable, field or collection is an `Rc<dyn Fn>`; copying 
 ### Errors are `Result` values
 
 A throwing function returns `Result<T, E>`; `try` is `?`. Untyped `throws` is
-`Result<T, Box<dyn Error>>`. **Why:** it is Rust's error model, so tswift functions and Rust
+`Result<T, Box<dyn Error>>`. **Why:** it is Rust's error model, so RustySwift functions and Rust
 functions can call each other with no translation. The behaviour is the same as Swift's (Swift's
 errors are not exceptions either), but the representation is visible in error messages: a call
 without `try` is reported as a type mismatch involving a `Result`. An error held as `any Error`
@@ -124,14 +124,14 @@ dynamic casts (`as?`, `as!`, `is`) are not supported
 Top-level variables are globals, as in a Swift script (see
 [Declarations](reference/declarations.md)). They differ from Swift's in four ways:
 
-- Using a global of `main.tswift` before its declaration has run traps ("used before its
+- Using a global of `main.swift` before its declaration has run traps ("used before its
   declaration ran"). Swift reads zeroed memory.
 - Using a global from a thread other than the main thread traps. Swift 6 rejects it at compile
   time, because top-level variables are `@MainActor`.
 - Every access is checked for exclusivity at run time, as for class properties, and costs a
   borrow flag; a hot loop over a global is slower than over a local.
 - A top-level variable that no function uses is a local of `main`, so a class object it holds is
-  destroyed when `main` returns. Swift never destroys globals; neither does tswift for the ones
+  destroyed when `main` returns. Swift never destroys globals; neither does RustySwift for the ones
   functions use.
 
 **Why:** a global is a thread-local cell, so the runtime needs no `unsafe` and no `Sync` bound
@@ -157,7 +157,7 @@ defaulted arguments out is preferred. The differences:
   and a closure argument's written signature, `$n` count and one-expression body. An argument
   whose type is still unknown fits every overload, so such a call can be ambiguous where Swift
   picks one.
-- A generic parameter's constraints are checked against the conformances tswift knows (the
+- A generic parameter's constraints are checked against the conformances RustySwift knows (the
   crate's declarations and the standard numeric, string and collection types).
 
 **Why:** a function's Rust name is built from its labels (`move(by:)` is `move__by`) and Rust has
@@ -171,9 +171,9 @@ requirement and lets generic algorithms copy elements out of a collection. A gen
 be used with a type that has a function-typed field (which cannot be cloned).
 
 A generic function or method that prints a value of its type parameter (`print(x)`, `"\(x)"`)
-gets an implied bound, so it cannot be called with a type that tswift cannot print (again, a
+gets an implied bound, so it cannot be called with a type that RustySwift cannot print (again, a
 struct with a function-typed field). A method that only calls such a printer indirectly, through a
-call tswift does not follow, does not get the bound and fails to compile; call the printer through
+call RustySwift does not follow, does not get the bound and fails to compile; call the printer through
 `self` or by name. **Why:** a Rust generic can only use what its bounds provide.
 
 ### A `private` name and an internal one in different files
@@ -254,7 +254,7 @@ of any class of its hierarchy, `Set`, `Dictionary` and `sort()` all use these im
 
 `xs[2...]`, `dropFirst`, `prefix` and the other slicing operations return an `ArraySlice` that
 keeps the base Array's indices, as in Swift, but owns a copy of its elements instead of sharing the
-Array's storage. **Why:** sharing storage needs a reference count (copy-on-write); a tswift value
+Array's storage. **Why:** sharing storage needs a reference count (copy-on-write); a RustySwift value
 has one owner. `split` and `prefix(while:)`/`drop(while:)` still return Arrays.
 
 ### A lazy sequence is read once
@@ -268,7 +268,7 @@ closures may capture mutable state, so the sequence cannot be copied.
 ### Shadowing protocol extension members need a known receiver type
 
 When an extension of `Pet: Animal` and an extension of `Animal` both declare a member such as
-`intro()`, the call is resolved statically from the receiver's type, as in Swift. When tswift cannot
+`intro()`, the call is resolved statically from the receiver's type, as in Swift. When RustySwift cannot
 tell that type (a destructured `zip` element, the parameter of an `Optional.map` closure), it reports
 `ambiguous use of 'intro'` instead of guessing; annotate the value's type. **Why:** the two members
 are distinct Rust methods, and the choice must be made while lowering.
@@ -286,7 +286,7 @@ type cannot have both a conditional and a fallback printing impl.
 An `extension Sequence` member that returns `Self`, called on a lazy sequence, reads that
 sequence: the result is a lazy sequence of its remaining elements, and the original cannot be read
 again. When an `extension Sequence` and an `extension Collection` both declare a member that is
-`mutating`, `static`, or mentions `Self`, a call on a value whose type tswift cannot tell (a
+`mutating`, `static`, or mentions `Self`, a call on a value whose type RustySwift cannot tell (a
 destructured `zip` element) picks the `Collection` one, and is an error if the value is not a
 collection; other such members are chosen as in Swift. **Why:** a lazy sequence's closures may
 capture state, so it cannot be copied without reading it, and the choice between the two members
@@ -344,14 +344,14 @@ collection, and Arrays are the one result type the rest of the language already 
 `import Foundation` is ignored. The runtime provides only the string APIs that are listed in
 [Foundation-style string APIs](reference/foundation.md): `CharacterSet`, `trimmingCharacters(in:)`,
 `String(format:)` and a few more. Their lengths and offsets count `Character`s, not UTF-16 code
-units. **Why:** tswift compiles to Rust without Apple's frameworks, and `Character` counts match
-the rest of tswift's `String`.
+units. **Why:** RustySwift compiles to Rust without Apple's frameworks, and `Character` counts match
+the rest of RustySwift's `String`.
 
 ### Statics and inferred types
 
 A `static let` whose value is not a constant expression is evaluated each time it is used, not
 once (the same result for a pure initializer). A stored property written without a type needs an
-initializer whose type tswift can work out; otherwise annotate it. A `do` whose `catch` clauses
+initializer whose type RustySwift can work out; otherwise annotate it. A `do` whose `catch` clauses
 are all catch-alls catches a typed error only when every `try` in its body calls a function
 declared `throws(E)` with the same `E`; a `throw` in the body makes it catch `any Error`.
 
@@ -364,7 +364,7 @@ the library otherwise.
 
 `async` functions, `await`, tasks, `async let`, task groups and actors work as in Swift (see
 [Concurrency](reference/concurrency.md)). The program runs on a single-threaded executor that
-is part of the tswift runtime:
+is part of the RustySwift runtime:
 
 - Ready tasks run in the order they became ready, and a task gives up the thread only at an
   `await` that suspends. Every run of a program therefore prints the same output. Swift makes

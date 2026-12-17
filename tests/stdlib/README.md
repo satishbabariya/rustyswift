@@ -14,7 +14,7 @@ The heading names the area (a row group of the table) and the member. The code r
 and the expected output, which is what Swift prints, runs up to the next `===`. Lines starting
 with `#` between probes are comments.
 
-- `tests/stdlib/run.sh [filter]` builds `tswiftc` and runs every probe in parallel. A probe that
+- `tests/stdlib/run.sh [filter]` builds `rustyswiftc` and runs every probe in parallel. A probe that
   fails and is not listed in `missing.txt` fails the run. A listed probe that passes is reported
   as `XPASS`. The run also fails when `docs/book/reference/stdlib-coverage.md` does not match
   the results.

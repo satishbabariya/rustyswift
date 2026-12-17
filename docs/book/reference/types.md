@@ -1,18 +1,18 @@
 # Types
 
-Every tswift type is a Rust type. This chapter lists the built-in types, what each one is
+Every RustySwift type is a Rust type. This chapter lists the built-in types, what each one is
 underneath, and the forms of type you can write.
 
 ## Built-in types
 
-| tswift | Rust | notes |
+| RustySwift | Rust | notes |
 |---|---|---|
 | `Int`, `Int8`, `Int16`, `Int32`, `Int64` | `i64`, `i8`, `i16`, `i32`, `i64` | `Int` is always 64 bits |
 | `UInt`, `UInt8`, `UInt16`, `UInt32`, `UInt64` | `u64`, `u8`, `u16`, `u32`, `u64` | |
 | `Double`, `Float` | `f64`, `f32` | |
 | `Bool` | `bool` | |
 | `String` | `String` | grapheme-aware API from the runtime; see [Strings](strings.md) |
-| `Character` | `tswift_rt::Character` | one extended grapheme cluster; see [Strings](strings.md) |
+| `Character` | `rustyswift_rt::Character` | one extended grapheme cluster; see [Strings](strings.md) |
 | `[T]`, `Array<T>` | `Vec<T>` | |
 | `[K: V]`, `Dictionary<K, V>` | `HashMap<K, V>` | |
 | `Set<T>` | `HashSet<T>` | |
@@ -25,7 +25,7 @@ underneath, and the forms of type you can write.
 | `some P` | `impl P` | |
 | `any P` | `Box<dyn P>` | see the note below |
 
-The tswift spellings are also what the compiler's error messages use: an error about a
+The RustySwift spellings are also what the compiler's error messages use: an error about a
 `Vec<i64>` says `[Int]`.
 
 ```swift

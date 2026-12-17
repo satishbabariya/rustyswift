@@ -4,7 +4,7 @@
 //! `fn hello_macro() -> String` ("Hello, Macro! My name is <Type>!") and
 //! `fn field_names() -> Vec<String>` (a struct's named fields or an enum's variants).
 //! A field or variant named `forbidden` is rejected with `compile_error!` spanned at its name,
-//! which checks that the input tokens carry spans that point into the `.tswift` source.
+//! which checks that the input tokens carry spans that point into the `.swift` source.
 //!
 //! `#[traced]` / `#[traced("label")]` on a function is an attribute macro: the function prints
 //! `-> <name>` (or `-> label`) when it is called. A function named `forbidden` is rejected with

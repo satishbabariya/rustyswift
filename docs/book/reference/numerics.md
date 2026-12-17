@@ -94,7 +94,7 @@ cannot multiply `Int` by `Double`
 
 ### Overflow traps
 
-Integer overflow **traps** at run time, in debug and in release builds (tswift compiles every
+Integer overflow **traps** at run time, in debug and in release builds (RustySwift compiles every
 program with Rust's overflow checks on). That is Swift's behaviour, and it differs from Rust's
 release builds, which wrap silently.
 

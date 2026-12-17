@@ -1,0 +1,213 @@
+//! # rustyswift-rt: the rustyswift runtime
+//!
+//! Swift-named APIs (`append`, `count`, `isEmpty`, `map`, …) as extension traits
+//! over Rust std types. The compiler injects `use ::rustyswift_rt::prelude::*;`
+//! into every crate and lowers Swift member calls to Rust method calls of the
+//! same (mangled) name.
+//!
+//! ## Conventions
+//! * Swift `Int` is `i64`: every count, index and offset is `i64`.
+//! * A property is a zero-argument method: `xs.count` → `xs.ts_count()`.
+//! * Labels are mangled: `insert(_:at:)` → `insert___at`, `reduce(into:_:)` → `reduce__into_`.
+//! * Collection results are owned `Vec`s (Swift `Array`) and `String`s.
+//! * Element closures receive elements **by value** (a clone, Swift copy
+//!   semantics), so `{ $0 > 2 }` and `{ $0.name }` type-check. Comparator
+//!   closures (`sorted(by:)`, `sort(by:)`, `min(by:)`, `max(by:)`) receive `(&T, &T)`.
+//!   `reduce(into:_:)` passes the accumulator as `&mut U`.
+//!
+//! ## Renamed Swift names
+//! The Swift names below collide with an inherent method or a std-prelude
+//! trait method on some receiver type (inherent methods and earlier autoderef
+//! steps win, and same-step trait methods are ambiguous). The compiler must
+//! rename them **by name, regardless of receiver type**, at every member
+//! reference (instance and static) **and** at every declaration of a user
+//! method or protocol requirement with that mangled name, so user types stay
+//! consistent:
+//!
+//! | Swift (mangled) | Rust | colliding with |
+//! |---|---|---|
+//! | `append` | `ts_append` | `Vec::append(&mut Vec)` |
+//! | `count` | `ts_count` | `Iterator::count` (ranges) |
+//! | `contains` | `ts_contains` | `[T]::contains(&T)`, `str::contains(Pattern)`, `Range::contains(&T)` |
+//! | `first` | `ts_first` | `[T]::first() -> Option<&T>` |
+//! | `last` | `ts_last` | `[T]::last()`, `Iterator::last` |
+//! | `map` | `ts_map` | `Iterator::map` (ranges). `Option`/`Result` get `ts_map` too |
+//! | `filter` | `ts_filter` | `Iterator::filter`, `Option::filter` |
+//! | `reduce` | `ts_reduce` | `Iterator::reduce` |
+//! | `min` / `max` | `ts_min` / `ts_max` | `Ord::min`/`Ord::max` (`Vec`, `String`, integers), `Iterator` |
+//! | `sort` | `ts_sort` | `[T]::sort` (requires `Ord`, so it rejects `[Double]`) |
+//! | `keys` / `values` | `ts_keys` / `ts_values` | `HashMap::keys`/`values` (iterators) |
+//! | `capacity` | `ts_capacity` | `Vec::capacity -> usize` |
+//! | `insert` (1 argument) | `ts_insert` | `HashSet::insert -> bool` (Swift: `(inserted:memberAfterInsert:)`) |
+//! | `remove` (1 argument) | `ts_remove` | `HashSet::remove -> bool` (Swift: `Element?`) |
+//! | `union` / `intersection` | `ts_union` / `ts_intersection` | `HashSet::union`/`intersection` (iterators) |
+//! | `round` (0 arguments) | `ts_round` | `f64::round`, which returns a value instead of mutating |
+//!
+//! Arity overloads (Swift default arguments) are renamed by `(name, argc)`:
+//! `dropFirst`/1 → `ts_dropFirst_1`, `dropLast`/1 → `ts_dropLast_1`,
+//! `removeFirst`/1 → `ts_removeFirst_1`, `removeLast`/1 → `ts_removeLast_1`,
+//! `rounded`/1 → `ts_rounded_1`, `round`/1 → `ts_round_1` (methods), and
+//! `fatalError`/0 → `ts_fatalError_0`, `assert`/1 → `ts_assert_1`,
+//! `precondition`/1 → `ts_precondition_1`, `min`/3 → `ts_min_3`, `min`/4 → `ts_min_4`,
+//! `max`/3 → `ts_max_3`, `max`/4 → `ts_max_4` (free functions).
+//! Free function calls (`min(a, b)`, `max(a, b)`) are **not** renamed.
+//!
+//! `reverse`, `signum` and Rust-only names are not wrapped: the std inherent
+//! methods already have Swift's meaning.
+//!
+//! ## Compiler hooks besides methods
+//! * `print(x)` / `"\(x)"`: [`Describe`]; user structs and enums implement
+//!   [`SwiftDescription`] through [`Mirror`] (`docs/DESIGN.md`, "Printing user types").
+//! * `String(x)`: [`StringInit`] (`String([Character])` concatenates).
+//! * `Array(x)` / `Set(x)`: [`ts_array`] / [`ts_set`]; `Dictionary(…)` initializers
+//!   are associated functions (`HashMap::init__uniqueKeysWithValues`, `init__grouping_by`).
+//! * `Int(text)` / `Double(text)`: [`ts_convert`] returns an `Option` for text sources.
+//! * Array/String `+`, `+=`: [`ts_concat`], [`ts_concat_assign`], or the [`Plus`] /
+//!   [`PlusAssign`] hooks when an operand type is unknown.
+//! * `&+`, `&-`, `&*`, `&<<`, `&>>`: [`ts_wrapping_add`] and friends.
+//! * `pattern ~= value` with a range pattern: [`ts_pattern_match`] (any other `~=` is `==`).
+//! * `type(of: x)`: [`ts_type_of`], a [`Metatype`] that prints the type's name.
+//! * `Bool(text)`: [`ts_bool_init`].
+//! * `struct G: RandomNumberGenerator`: an impl of [`RandomNumberGenerator`] that forwards to
+//!   the type's own `next()`; see [`random`].
+//!
+//! ## Subscripts
+//! See [`Subscript`], [`SubscriptGet`], [`SubscriptSet`], [`SubscriptDefault`].
+//!
+//! ## Strings
+//! A `String`'s elements are [`Character`]s (extended grapheme clusters), and
+//! text compares by canonical equivalence (see [`unicode`], [`string`],
+//! [`character`]). The compiler hooks are [`Cmp`] for `==`/`<`/…, [`ForIn`]
+//! for `for c in s`, [`ts_matches`] for text patterns and
+//! [`Character::from`] for values in `Character` slots: see [`compare`] and
+//! `docs/DESIGN.md` ("Unicode strings").
+
+#![allow(non_snake_case)]
+
+mod util;
+
+pub mod array;
+pub mod character;
+pub mod class;
+pub mod collection;
+pub mod compare;
+pub mod concat;
+pub mod describe;
+pub mod dictionary;
+pub mod element_ref;
+pub mod errors;
+pub mod foundation;
+pub mod functions;
+pub mod global;
+pub mod hasher;
+pub mod labeled;
+pub mod numeric;
+pub mod optional;
+pub mod convert;
+pub mod promote;
+pub mod random;
+pub mod lazy;
+pub mod sequence;
+pub mod set;
+pub mod slice;
+pub mod shared_fn;
+pub mod string;
+pub mod subscript;
+pub mod task;
+pub mod tuple;
+pub mod unicode;
+pub mod unref;
+pub mod unbox;
+
+pub use character::{Character, UnicodeScalarInit, ts_unicode_scalar};
+pub use class::{
+    AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
+    KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_identical,
+    ts_keep_alive, ts_object_addr, ts_strong,
+};
+pub use errors::{Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_top, ts_uncatch, ts_unhandled};
+pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
+pub use string::{Characters, ForIn, IntoCharacters};
+pub use describe::{
+    CharacterSequence, DebugDescribe, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
+    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of,
+};
+pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
+pub use numeric::{
+    FloatingPointRoundingRule, FloatingPointSign, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
+    ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
+};
+pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_range_contains, ts_set};
+pub use lazy::{Lazy, SwiftLazy};
+pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
+pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
+pub use convert::{ConvertFrom, ts_bool_init, ts_convert};
+pub use promote::{Promote, PromoteOptional, PromoteValue};
+pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};
+pub use slice::ArraySlice;
+pub use collection::{
+    BidirectionalCollection, Collection, IndexingIter, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array,
+};
+pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
+pub use task::{AsyncIteratorProtocol, AsyncSequence};
+pub use global::Global;
+pub use hasher::{HashFloat, Hasher};
+pub use foundation::{CharacterSet, FormatArg, ToFormatArg, ts_format, ts_format_arg};
+pub use set::SwiftOptionSet;
+pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
+
+/// Everything a rustyswift crate needs in scope: every extension trait (imported
+/// anonymously, so the names do not pollute the user's namespace), the
+/// [`Describe`] print hook, and the Swift free functions.
+pub mod prelude {
+    pub use crate::element_ref::SwiftElementRef as _;
+    pub use crate::task::CancellationError;
+    pub use crate::array::{SwiftArray as _, SwiftMutableCollection as _, SwiftRepeating as _};
+    pub use crate::character::{Character, SwiftCharacter as _, SwiftUnicodeScalar as _};
+    pub use crate::compare::{CmpTextEq as _, CmpTextOrd as _, CmpValueEq as _, CmpValueOrd as _};
+    pub use crate::concat::{
+        PlusAdd as _, PlusAssignAdd as _, PlusAssignConcat as _, PlusConcat as _, SwiftConcat as _,
+        SwiftConcatAssign as _,
+    };
+    pub use crate::describe::{
+        DebugDescribeDebug as _, DebugDescribeDisplay as _, DebugDescribeSwift as _, Describe, DescribeDebug,
+        DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
+        StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
+    };
+    pub use crate::errors::{CatchDyn as _, CatchSame as _};
+    pub use crate::foundation::{CharacterSet, FoundationString as _};
+    pub use crate::dictionary::{
+        SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,
+        SwiftDictionarySequence as _,
+    };
+    pub use crate::functions::{
+        abs, assert, ceil, fatalError, floor, max, min, pow, precondition, readLine, sqrt,
+        stride__from_through_by, stride__from_to_by, ts_assert_1, ts_fatalError_0, ts_max_3, ts_max_4,
+        ts_min_3, ts_min_4, ts_precondition_1, zip,
+    };
+    pub use crate::numeric::{
+        FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,
+        SwiftIntegerInit as _, SwiftRounding as _, SwiftStringRadix as _, SwiftWrapping as _,
+    };
+    pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
+    pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
+    pub use crate::random::{
+        RandomNumberGenerator as _, SwiftBoolRandom as _, SwiftRandomElements as _, SwiftRandomIn as _, SwiftShuffle as _,
+    };
+    pub use crate::unref::{OwnedKeep as _, OwnedRef as _, UnrefCopy as _, UnrefKeep as _};
+    pub use crate::slice::SwiftSliceOps as _;
+    pub use crate::sequence::{
+        SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
+        SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _,
+    };
+    pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next, swap};
+    pub use crate::set::{SwiftOptionSet as _, SwiftSet as _, SwiftSetSequence as _};
+    pub use crate::string::{
+        ForInObject as _, ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,
+        SwiftStringIndex as _, SwiftStringMut as _, UTF16, UTF32, UTF8,
+    };
+    pub use crate::subscript::{
+        Subscript as _, SubscriptDefault as _, SubscriptGet as _, SubscriptSet as _,
+    };
+    pub use crate::tuple::SwiftPair as _;
+}

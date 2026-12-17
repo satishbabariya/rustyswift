@@ -1,9 +1,9 @@
 {
-  "name": "tswift",
-  "displayName": "tswift",
-  "description": "tswift language support: syntax highlighting, and diagnostics, outline, go to definition and hover through `tswift lsp`.",
+  "name": "rustyswift",
+  "displayName": "RustySwift",
+  "description": "RustySwift language support: syntax highlighting, and diagnostics, outline, go to definition and hover through `rustyswift lsp`.",
   "version": "0.1.0",
-  "publisher": "tswift",
+  "publisher": "rustyswift",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -19,36 +19,36 @@
   ],
   "main": "./extension.js",
   "activationEvents": [
-    "onLanguage:tswift"
+    "onLanguage:rustyswift"
   ],
   "contributes": {
     "languages": [
       {
-        "id": "tswift",
+        "id": "rustyswift",
         "aliases": [
-          "tswift",
-          "TSwift"
+          "rustyswift",
+          "RustySwift"
         ],
         "extensions": [
-          ".tswift"
+          ".swift"
         ],
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
       {
-        "language": "tswift",
-        "scopeName": "source.tswift",
-        "path": "./syntaxes/tswift.tmLanguage.json"
+        "language": "rustyswift",
+        "scopeName": "source.rustyswift",
+        "path": "./syntaxes/rustyswift.tmLanguage.json"
       }
     ],
     "configuration": {
-      "title": "tswift",
+      "title": "rustyswift",
       "properties": {
-        "tswift.path": {
+        "rustyswift.path": {
           "type": "string",
-          "default": "tswift",
-          "markdownDescription": "Path to the `tswift` binary that runs `tswift lsp`. The default finds `tswift` on `PATH`."
+          "default": "rustyswift",
+          "markdownDescription": "Path to the `rustyswift` binary that runs `rustyswift lsp`. The default finds `rustyswift` on `PATH`."
         }
       }
     }

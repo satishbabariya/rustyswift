@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write each conformance program as plain Swift: without tswift's ownership spellings.
+"""Write each conformance program as plain Swift: without rustyswift's ownership spellings.
 
 `copy x` → `x`, `borrowing T` → `T`, `for x in borrow xs` → `for x in xs`, `borrow x` → `x`, and
 `Copyable` is dropped from inheritance lists. `consuming`, `consume` and `~Copyable` stay: they
@@ -65,7 +65,7 @@ def main():
     src_dir, out_dir = sys.argv[1], sys.argv[2]
     os.makedirs(out_dir, exist_ok=True)
     for name in sorted(os.listdir(src_dir)):
-        if not name.endswith(".tswift") or not name[0].isdigit():
+        if not name.endswith(".swift") or not name[0].isdigit():
             continue
         src = open(os.path.join(src_dir, name), encoding="utf-8").read()
         plain = strip(src)

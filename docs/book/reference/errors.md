@@ -1,6 +1,6 @@
 # Errors
 
-tswift has Swift's error-handling syntax (`throws`, `throw`, `try`, `do`/`catch`) on top of Rust's
+RustySwift has Swift's error-handling syntax (`throws`, `throw`, `try`, `do`/`catch`) on top of Rust's
 error model: a throwing function returns a `Result`, and `try` is Rust's `?`. Errors are ordinary
 return values. There is no unwinding, and the cost of a `throw` is the cost of a `return`.
 
@@ -37,7 +37,7 @@ do {
 ```
 
 A generic error type is an error for every type argument that can be printed (every type that
-conforms to `Debug`, which every tswift value type and class does). With typed throws, a `catch`
+conforms to `Debug`, which every RustySwift value type and class does). With typed throws, a `catch`
 clause names its cases without the type arguments:
 
 ```swift

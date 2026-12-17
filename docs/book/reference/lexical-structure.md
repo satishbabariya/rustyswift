@@ -1,6 +1,6 @@
 # Lexical structure
 
-tswift source is UTF-8 text in a file with the extension `.tswift`. The lexical rules are Swift's,
+RustySwift source is UTF-8 text in a file with the extension `.swift`. The lexical rules are Swift's,
 with the small differences listed at the end of this chapter.
 
 ## Comments
@@ -144,7 +144,7 @@ a raw \n string with "quotes" and 7
 
 ## Character literals
 
-A double-quoted literal is a `Character` where the context expects one. tswift also accepts
+A double-quoted literal is a `Character` where the context expects one. RustySwift also accepts
 single-quoted character literals, `'x'`, which Swift does not have:
 
 ```swift
@@ -202,7 +202,7 @@ infix operator <>
 
 ## Attributes
 
-An attribute starts with `@`. tswift understands:
+An attribute starts with `@`. RustySwift understands:
 
 - `@derive(...)`, which passes Rust derives through, for example `@derive(Debug, Clone)`;
 - `@escaping` on a parameter type, for a closure that the function may store or return (see
@@ -210,7 +210,7 @@ An attribute starts with `@`. tswift understands:
 
 ## Differences from Swift
 
-- Single-quoted character literals (`'x'`) are a tswift addition.
+- Single-quoted character literals (`'x'`) are a RustySwift addition.
 - Hexadecimal floating-point literals and the overflow operators (`&+`) are not supported.
 - Custom operators, `#if` compiler directives, and `#selector`/`#keyPath`-style expressions do
   not exist.

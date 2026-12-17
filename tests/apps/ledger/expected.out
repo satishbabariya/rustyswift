@@ -16,7 +16,7 @@ done     C1->B1 $900.50
 failed: A1 -> B1 frozen - B1 is frozen
 failed: B1 withdraw frozen - B1 is frozen
 
-== First Tswift Bank, day 34 ==
+== First RustySwift Bank, day 34 ==
 A1    Ada     checking      $3,000.00
 A2    Ada     savings       $9,878.48
 B1    Bob     checking        $980.75

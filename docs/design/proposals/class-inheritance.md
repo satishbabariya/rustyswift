@@ -47,7 +47,7 @@ Real Swift code uses inheritance in a few recurring shapes:
 - `super.method()` to extend behaviour;
 - `override var description`;
 - a heterogeneous `[Base]` with `as?` downcasts;
-- `UIKit`-style subclassing of a library's `open` class (here: a tswift library).
+- `UIKit`-style subclassing of a library's `open` class (here: a RustySwift library).
 
 Today every class is final, and `class D: B`, `override` and `super` are errors (classes.md
 section 14). That section names the blocking problem: "knowing, at each use, which static class
@@ -108,13 +108,13 @@ class Dog: Animal {
 final class Puppy: Dog { … }
 ```
 ```rust
-pub struct Animal__Fields { name: String, legs: ::tswift_rt::Field<i64> }   // declared properties
-pub struct Dog__Fields { tricks: ::tswift_rt::Field<i64> }
+pub struct Animal__Fields { name: String, legs: ::rustyswift_rt::Field<i64> }   // declared properties
+pub struct Dog__Fields { tricks: ::rustyswift_rt::Field<i64> }
 
 // concrete storage, one per instantiable class: its own fields after its ancestors'
-pub struct Animal { __tswift_self: SelfRef<Animal>, __animal: Animal__Fields }
-pub struct Dog    { __tswift_self: SelfRef<Dog>,    __animal: Animal__Fields, __dog: Dog__Fields }
-pub struct Puppy  { __tswift_self: SelfRef<Puppy>,  __animal: Animal__Fields, __dog: Dog__Fields, __puppy: Puppy__Fields }
+pub struct Animal { __rustyswift_self: SelfRef<Animal>, __animal: Animal__Fields }
+pub struct Dog    { __rustyswift_self: SelfRef<Dog>,    __animal: Animal__Fields, __dog: Dog__Fields }
+pub struct Puppy  { __rustyswift_self: SelfRef<Puppy>,  __animal: Animal__Fields, __dog: Dog__Fields, __puppy: Puppy__Fields }
 ```
 - **Flat composition.** The storage nests no structs inside structs, and has no `repr(C)` prefix
   layout and no `unsafe`.
@@ -124,13 +124,13 @@ pub struct Puppy  { __tswift_self: SelfRef<Puppy>,  __animal: Animal__Fields, __
   `"Animal.legs"`, after the declaring class.
 - **Object size.** An object has the same size as the flat struct Swift would lay out. The only
   extra is the existing self pointer, one per object, not one per level.
-- **Plain classes** are untouched: their storage is `struct C { __tswift_self, fields… }` as
+- **Plain classes** are untouched: their storage is `struct C { __rustyswift_self, fields… }` as
   today. A plain class that gains a subclass changes kind in that compilation only (2.1).
 
 ### 2.3 Dispatch traits
 
 ```rust
-pub trait Animal__Class: ::tswift_rt::ClassObject {
+pub trait Animal__Class: ::rustyswift_rt::ClassObject {
     fn __animal(&self) -> &Animal__Fields;                  // property accessor
     fn __self_animal(&self) -> Rc<dyn Animal__Class>;       // `self` as a value
     fn speak(&self) -> String { Animal__speak(self) }       // overridable members:
@@ -149,7 +149,7 @@ pub fn Dog__speak<S: ?Sized + Dog__Class>(this: &S) -> String { /* … */ Animal
 
 impl Animal__Class for Dog {
     fn __animal(&self) -> &Animal__Fields { &self.__animal }
-    fn __self_animal(&self) -> Rc<dyn Animal__Class> { self.__tswift_self.get() }
+    fn __self_animal(&self) -> Rc<dyn Animal__Class> { self.__rustyswift_self.get() }
     fn speak(&self) -> String { Dog__speak(self) }          // the override
 }
 impl Dog__Class for Dog { fn __dog(&self) -> &Dog__Fields { &self.__dog } }
@@ -192,7 +192,7 @@ body. That is one vtable slot. Section 7 explains why it is not made non-virtual
 
 - **`self` in a member body** is `this: &S`.
 - **`self` as a value** is `this.__self_animal()`. Its type is `Rc<dyn Animal__Class>`, the
-  static type of `self` in Swift. In a leaf class it is `self.__tswift_self.get()`, as today.
+  static type of `self` in Swift. In a leaf class it is `self.__rustyswift_self.get()`, as today.
 - **A `borrowing Animal` parameter** is `&dyn Animal__Class`, not `&Rc<dyn Animal__Class>`.
   `&Rc<Dog>` cannot coerce to `&Rc<dyn …>`, but `&*dog` coerces to `&dyn Animal__Class`. So the
   argument is lowered as `&*x`, which covers `Rc<Dog>`, `Rc<dyn Dog__Class>` and
@@ -255,7 +255,7 @@ body. That is one vtable slot. Section 7 explains why it is not made non-virtual
 - In Swift, `Dog.staticOfAnimal()` names the inherited static. We lower it to
   `Animal::staticOfAnimal()`, through the index's member lookup along the chain.
 - `class func` and `class var` that are **overridden** are rejected (section 11). Dispatching
-  them needs metatypes (`type(of: x).make()`), which tswift does not have. A `class func` that no
+  them needs metatypes (`type(of: x).make()`), which RustySwift does not have. A `class func` that no
   subclass overrides is a `static func`, as today.
 
 ## 4. Initialization
@@ -290,7 +290,7 @@ impl Animal {
         __self_obj
     }
     pub fn init__name(name: String) -> Rc<Animal> {                           // `Animal(name:)`
-        Self::__init__name(name, |a| ::tswift_rt::alloc(|this| Animal { __tswift_self: this, __animal: a }))
+        Self::__init__name(name, |a| ::rustyswift_rt::alloc(|this| Animal { __rustyswift_self: this, __animal: a }))
     }
 }
 impl Dog {
@@ -301,7 +301,7 @@ impl Dog {
         __self_obj
     }
     pub fn init__name(name: String) -> Rc<Dog> {
-        Self::__init__name(name, |a, d| ::tswift_rt::alloc(|this| Dog { __tswift_self: this, __animal: a, __dog: d }))
+        Self::__init__name(name, |a, d| ::rustyswift_rt::alloc(|this| Dog { __rustyswift_self: this, __animal: a, __dog: d }))
     }
 }
 ```
@@ -491,7 +491,7 @@ class or an actor, keeps an error, reworded to Swift's.
   - the part functions `B::__init__…` (pub, `#[doc(hidden)]`);
   - the body functions `B__m`;
   - the `Rc<X>` blanket.
-- **The interface** (`lib<name>.tswiftmodule`) already carries the class text, including
+- **The interface** (`lib<name>.rustyswiftmodule`) already carries the class text, including
   `open`, `override` and member bodies (module.rs). A client rebuilds the same kinds and names
   from it, as it does for overload hashes (#301).
 - **A client subclass `class Mine: B`** gets:
@@ -502,7 +502,7 @@ class or an actor, keeps an error, reworded to Swift's.
 - **`public` but not `open`.** In Swift a `public` class that is not `open` cannot be subclassed
   outside its module, and its non-`open` members cannot be overridden. The client checks this
   with Swift's errors ("cannot inherit from non-open class 'B' outside of its defining module").
-  Rust cannot seal a single trait method, so the guarantee is tswift's, not rustc's. tswift is
+  Rust cannot seal a single trait method, so the guarantee is RustySwift's, not rustc's. RustySwift is
   the only producer of these impls.
 - **Changing a class from `public` to `open`** changes its Rust type (`Rc<B>` to
   `Rc<dyn B__Class>`). That is an interface change, and clients rebuild against the new
@@ -598,12 +598,12 @@ independent of each other after 2.
 
 | Feature | Why |
 |---|---|
-| Metatypes as values: `type(of: x)`, `T.Type` parameters, `x.dynamicType.init()`, constructing through a `required init` | tswift has no metatypes. `required` is checked but has no runtime use. |
+| Metatypes as values: `type(of: x)`, `T.Type` parameters, `x.dynamicType.init()`, constructing through a `required init` | RustySwift has no metatypes. `required` is checked but has no runtime use. |
 | Overridden `class func` / `class var` | dispatch on a metatype; same reason. `static` members work. |
 | Covariant subscript and property overrides | a Rust trait method has one signature. Methods are covariant (#350, section 3.1). |
 | Overriding a stored property with another stored property | Swift rejects it too |
 | Actor inheritance; inheriting from a `Sendable` (Arc) class | Swift rejects the first. The second would need `Arc<dyn …>` hierarchies, left out until there is demand. |
-| Inheriting from standard library or Foundation classes (`NSObject`, …) | none exist in tswift's runtime |
+| Inheriting from standard library or Foundation classes (`NSObject`, …) | none exist in RustySwift's runtime |
 | `dynamic`, `@objc`, `@NSManaged`, KVO, method swizzling | Objective-C runtime features |
 | `unowned(unsafe)` across a hierarchy | still checked, as today |
 | Subclassing a class whose superclass is plain in another crate and not `open` | Swift's rule (6.3) |

@@ -1,16 +1,16 @@
 # Diagnostics guide
 
-tswift's errors come from two places:
+RustySwift's errors come from two places:
 
-- **The tswift frontend** reports syntax errors and constructs it does not support (for example
-  `` `lazy` is not supported in tswift ``). These have no error code.
+- **The RustySwift frontend** reports syntax errors and constructs it does not support (for example
+  `` `lazy` is not supported in RustySwift ``). These have no error code.
 - **rustc** reports type errors, borrow-checker errors and everything else, with an error code
-  such as `E0382`. tswift rewrites them into Swift terms before they are printed: `Vec<i64>` is
+  such as `E0382`. RustySwift rewrites them into Swift terms before they are printed: `Vec<i64>` is
   shown as `[Int]`, `Option<T>` as `T?`, `&T` as `borrowing T`, `.clone()` as `copy`, `let mut`
   as `var`, `Copy` as `Copyable`, `PartialEq` as `Equatable`, and so on. Notes that point into
-  Rust's standard library or the tswift runtime are removed.
+  Rust's standard library or the RustySwift runtime are removed.
 
-Every error points at your `.tswift` file. This chapter shows the common errors, what they mean,
+Every error points at your `.swift` file. This chapter shows the common errors, what they mean,
 and how to fix them. Each example is compiled by the doc tests, so the messages are current.
 
 ## Ownership errors
@@ -246,7 +246,7 @@ let b = a+ 2
 `+` is used as a binary operator but has whitespace on one side only
 ```
 
-A construct tswift does not support is reported by name, with the alternative when there is one:
+A construct RustySwift does not support is reported by name, with the alternative when there is one:
 
 ```swift,fail
 class Animal {
@@ -271,7 +271,7 @@ it is implicit only when the superclass has a designated `init()`
 
 A program compiles without warnings where Swift compiles it without warnings. The code the
 compiler generates (copies of pattern bindings, struct-like enum payload patterns) produces none.
-Where Swift warns about an unused value, so does tswift, in Swift's words:
+Where Swift warns about an unused value, so does RustySwift, in Swift's words:
 
 ```text
 warning: immutable value 'unused' was never used; consider replacing with '_' or removing it
@@ -303,12 +303,12 @@ print(eval(.pow(2, 0)))
 
 ## Seeing rustc's original message
 
-Set `TSWIFT_RUST_DIAGNOSTICS=1` to turn the rewriting off and see exactly what rustc reported about
+Set `RUSTYSWIFT_RUST_DIAGNOSTICS=1` to turn the rewriting off and see exactly what rustc reported about
 the lowered program. This is meant for debugging the compiler: the output mentions Rust types and
-the names tswift generates (`ts_count`, `init__x_y`, `__dollar0`).
+the names RustySwift generates (`ts_count`, `init__x_y`, `__dollar0`).
 
 ```console
-$ TSWIFT_RUST_DIAGNOSTICS=1 tswift build file.tswift
+$ RUSTYSWIFT_RUST_DIAGNOSTICS=1 rustyswift build file.swift
 ```
 
 ## When a message is still in Rust terms
@@ -318,7 +318,7 @@ Rust spellings. Some known ones:
 
 | you may see | it means |
 |---|---|
-| `{closure@file.tswift:1:9: 1:37}` | the closure literal written at that position |
+| `{closure@file.swift:1:9: 1:37}` | the closure literal written at that position |
 | `help: if this is intentional, prefix it with an underscore` | an unused local; `_ = x` or a `_name` silences it |
 
 If you find another message in Rust terms, please report it with the program that produced it.

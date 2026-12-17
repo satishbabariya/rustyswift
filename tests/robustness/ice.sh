@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# No-ICE harness: run tswiftc over every program we have (tests/run, tests/fail, examples,
+# No-ICE harness: run rustyswiftc over every program we have (tests/run, tests/fail, examples,
 # tests/conformance, tests/robustness/corpus) and assert that it always ends with a normal
 # success or a normal error. It must never:
 #   - print "internal compiler error", "panicked at", "unexpected panic",
@@ -16,9 +16,9 @@
 # `limit NAME SECS` there gives one of them a tighter time limit (compile-time regressions).
 #
 # Usage: tests/robustness/ice.sh [--strict] [filter]
-#   ICE_FUZZ_SECS=N   additionally run `tswift-fuzz ice` (generated and mutated programs) for N seconds
+#   ICE_FUZZ_SECS=N   additionally run `rustyswift-fuzz ice` (generated and mutated programs) for N seconds
 #   ICE_FUZZ_SEED=S   seed for that run (default: 1)
-#   TSWIFTC=path      compiler to test (default: target/debug/tswiftc, built first)
+#   RUSTYSWIFTC=path      compiler to test (default: target/debug/rustyswiftc, built first)
 set -u
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -26,9 +26,9 @@ strict=0
 if [[ "${1:-}" == "--strict" ]]; then strict=1; shift; fi
 filter="${1:-}"
 timeout_s="${ICE_TIMEOUT:-120}"
-if [[ -z "${TSWIFTC:-}" ]]; then
-  cargo build -q -p tswiftc -p tswift-fuzz || exit 1
-  TSWIFTC=$ROOT/target/debug/tswiftc
+if [[ -z "${RUSTYSWIFTC:-}" ]]; then
+  cargo build -q -p rustyswiftc -p rustyswift-fuzz || exit 1
+  RUSTYSWIFTC=$ROOT/target/debug/rustyswiftc
 fi
 KNOWN=tests/robustness/known.txt
 OUT=$ROOT/tests/out/robustness
@@ -44,7 +44,7 @@ known_issue() { # prints the issue note for a known file, empty if not listed
 # deep:NAME programs from deep.sh
 repeat() { local u=$1 n=$2 out=""; while ((n > 0)); do ((n & 1)) && out+=$u; u+=$u; ((n >>= 1)); done; printf '%s' "$out"; }
 mkdir -p "$work/deep"
-deep() { { printf '%s' "$3"; repeat "$4" "$2"; printf '%s' "$5"; repeat "$6" "$2"; printf '\n'; } > "$work/deep/$1.tswift"; }
+deep() { { printf '%s' "$3"; repeat "$4" "$2"; printf '%s' "$5"; repeat "$6" "$2"; printf '\n'; } > "$work/deep/$1.swift"; }
 # `limit NAME SECS`: a tighter time limit for deep:NAME (a compile-time regression test)
 declare -A limits=()
 limit() { limits[$1]=$2; }
@@ -55,20 +55,20 @@ markers='internal compiler error|panicked at|unexpected panic|the compiler unexp
 files=()
 for d in tests/run tests/fail examples tests/conformance tests/robustness/corpus; do
   [[ -d $d ]] || continue
-  while IFS= read -r f; do files+=("$f"); done < <(find "$d" -name '*.tswift' | sort)
+  while IFS= read -r f; do files+=("$f"); done < <(find "$d" -name '*.swift' | sort)
 done
-for f in "$work"/deep/*.tswift; do files+=("deep:$(basename "$f" .tswift)"); done
+for f in "$work"/deep/*.swift; do files+=("deep:$(basename "$f" .swift)"); done
 
 ok=0; bad=0; known=0; fixed=0; bad_list=(); fixed_list=()
 for f in "${files[@]}"; do
   [[ -n "$filter" && "$f" != *"$filter"* ]] && continue
   name=$(echo "$f" | tr '/:' '__')
   src=$ROOT/$f
-  [[ $f == deep:* ]] && src=$work/deep/${f#deep:}.tswift
+  [[ $f == deep:* ]] && src=$work/deep/${f#deep:}.swift
   t_s=$timeout_s
   [[ $f == deep:* && -n "${limits[${f#deep:}]:-}" ]] && t_s=${limits[${f#deep:}]}
   # run in a scratch directory: rustc drops rustc-ice-*.txt files into the cwd
-  (cd "$work" && timeout "$t_s" "$TSWIFTC" "$src" -o "$work/a.out" > "$OUT/$name.stderr" 2>&1) 2>/dev/null
+  (cd "$work" && timeout "$t_s" "$RUSTYSWIFTC" "$src" -o "$work/a.out" > "$OUT/$name.stderr" 2>&1) 2>/dev/null
   code=$?
   why=""
   if grep -qE "$markers" "$OUT/$name.stderr"; then why=$(grep -m1 -oE "$markers.*" "$OUT/$name.stderr" | cut -c1-160)
@@ -96,8 +96,8 @@ echo "---- no-ICE corpus: $ok clean, $known known, $bad ICE ${bad_list[*]:-}"
 
 fuzz_status=0
 if [[ "${ICE_FUZZ_SECS:-0}" -gt 0 ]]; then
-  fuzz_bin=${TSWIFT_FUZZ:-$ROOT/target/debug/tswift-fuzz}
-  "$fuzz_bin" ice --tswiftc "$TSWIFTC" --time "$ICE_FUZZ_SECS" --seed "${ICE_FUZZ_SEED:-1}" \
+  fuzz_bin=${RUSTYSWIFT_FUZZ:-$ROOT/target/debug/rustyswift-fuzz}
+  "$fuzz_bin" ice --rustyswiftc "$RUSTYSWIFTC" --time "$ICE_FUZZ_SECS" --seed "${ICE_FUZZ_SEED:-1}" \
     --corpus tests --corpus examples --known "$KNOWN" --out "$OUT/fuzz" || fuzz_status=1
 fi
 

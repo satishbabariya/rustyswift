@@ -14,7 +14,7 @@ apply. The coordinator approved doing it separately from step 5.
 - `class_eq_impls` runs after the crate is lowered, when every `==` (including a global one
   declared after the class) is known. For each class it finds the nearest class of its chain
   with a `==` and emits `PartialEq` on the storage, plus on `dyn C__Class` for a class with
-  subclasses. The operands are `self.__tswift_self.get()` for a class without subclasses, and
+  subclasses. The operands are `self.__rustyswift_self.get()` for a class without subclasses, and
   `D__Class::__self_D(self)` (a reference of the declaring class `D`) in a hierarchy.
 - `Hashable` adds `Eq`, and `Hash` calling the nearest `hash(into:)` with method syntax, so an
   override dispatches. `Rc<T: Hash + Eq>` makes every class reference a valid `Set` element and

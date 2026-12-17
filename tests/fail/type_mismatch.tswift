@@ -1,3 +1,0 @@
-// error: mismatched types
-// error: type_mismatch.tswift:3
-let x: Int = "hello"

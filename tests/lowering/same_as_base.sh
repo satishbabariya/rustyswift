@@ -21,7 +21,7 @@ BASE=${1:-$(git merge-base HEAD origin/main)}
 BASE=$(git rev-parse --verify -q "$BASE^{commit}") || { echo "unknown base revision"; exit 2; }
 WORK=$ROOT/target/lowering-base
 SRC=$WORK/src-$BASE
-BIN=$WORK/target/debug/tswiftc
+BIN=$WORK/target/debug/rustyswiftc
 OUT=$ROOT/tests/out/lowering
 mkdir -p "$WORK" "$OUT"
 
@@ -29,13 +29,13 @@ mkdir -p "$WORK" "$OUT"
 if [[ ! -f "$WORK/built-$BASE" ]]; then
   git worktree remove --force "$SRC" 2>/dev/null
   git worktree add --detach -q "$SRC" "$BASE" || exit 2
-  (cd "$SRC" && CARGO_TARGET_DIR="$WORK/target" cargo build -q -p tswiftc) || { echo "base build failed"; exit 2; }
+  (cd "$SRC" && CARGO_TARGET_DIR="$WORK/target" cargo build -q -p rustyswiftc) || { echo "base build failed"; exit 2; }
   git worktree remove --force "$SRC"
   rm -f "$WORK"/built-*
   touch "$WORK/built-$BASE"
 fi
-cargo build -q -p tswiftc || exit 1
-NEW=$ROOT/target/debug/tswiftc
+cargo build -q -p rustyswiftc || exit 1
+NEW=$ROOT/target/debug/rustyswiftc
 
 # 2. lower everything with both
 inheritance='class inheritance|cannot be subclassed|`super` is not supported|`override`|`required`|`open`|override|inherits from|superclass|final class'
@@ -87,7 +87,7 @@ while IFS= read -r f; do
     differ=$((differ+1)); diffs+=("$f")
     diff -u "$OUT/$key.base" "$OUT/$key.new" > "$OUT/$key.diff"
   fi
-done < <(ls tests/run/*.tswift tests/fail/*.tswift tests/conformance/*.tswift examples/*.tswift 2>/dev/null; find tests/robustness/corpus -name '*.tswift' | sort)
+done < <(ls tests/run/*.swift tests/fail/*.swift tests/conformance/*.swift examples/*.swift 2>/dev/null; find tests/robustness/corpus -name '*.swift' | sort)
 
 for f in "${diffs[@]}"; do
   key=$(echo "$f" | tr '/' '_')

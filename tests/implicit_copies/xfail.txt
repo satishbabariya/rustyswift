@@ -1,3 +1,3 @@
 # Plain-Swift conformance programs that do not compile or run under `--implicit-copies` yet.
 013_optionals Optional.map consumes its receiver; the analysis treats a method receiver as borrowed
-118_comparator_builders a function value of a type tswift does not infer is copied, and an `impl Fn` cannot be
+118_comparator_builders a function value of a type rustyswift does not infer is copied, and an `impl Fn` cannot be

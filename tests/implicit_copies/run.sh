@@ -11,8 +11,8 @@
 set -u
 cd "$(dirname "$0")/../.."
 filter="${1:-}"
-cargo build -q -p tswiftc || exit 1
-TSWIFTC=target/debug/tswiftc
+cargo build -q -p rustyswiftc || exit 1
+RUSTYSWIFTC=target/debug/rustyswiftc
 DIR=tests/implicit_copies
 OUT=target/implicit_copies
 rm -rf "$OUT"; mkdir -p "$OUT/src"
@@ -25,12 +25,12 @@ while read -r name _; do
 done < "$DIR/xfail.txt"
 
 pass=0; fail=0; xf=0; failed=()
-for f in "$OUT"/src/*.tswift; do
-  name=$(basename "$f" .tswift)
+for f in "$OUT"/src/*.swift; do
+  name=$(basename "$f" .swift)
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
   want="tests/conformance/$name.out"
   ok=1
-  if ! "$TSWIFTC" --implicit-copies "$f" -o "$OUT/$name" 2> "$OUT/$name.stderr"; then
+  if ! "$RUSTYSWIFTC" --implicit-copies "$f" -o "$OUT/$name" 2> "$OUT/$name.stderr"; then
     ok=0; why="compile: $(grep -m1 '^error' "$OUT/$name.stderr" | cut -c1-100)"
   else
     timeout 10 "$OUT/$name" > "$OUT/$name.stdout" 2> /dev/null; code=$?
