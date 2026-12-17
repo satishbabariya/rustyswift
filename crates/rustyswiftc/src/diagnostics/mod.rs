@@ -299,6 +299,18 @@ impl SwiftEmitter {
             })];
             kept.clear();
         }
+        // `guard += 1` on a `MutexGuard<Int>`: the operator applies to the value it refers to (#441)
+        if let Some(rest) = title.strip_prefix("binary assignment operation `")
+            && let Some((_, ty)) = rest.split_once("cannot be applied to type `")
+            && let ty = ty.trim_end_matches('`')
+            && ["Guard<", "RefMut<", "Ref<", "inout ", "&mut ", "Box<"].iter().any(|w| ty.contains(w))
+        {
+            let primary = diag.span.primary_spans().first().copied();
+            let target = diag.span.span_labels_raw().iter().map(|(sp, _)| *sp).find(|sp| Some(*sp) != primary).and_then(|sp| self.snippet(sp));
+            let op = rest.split('`').next().unwrap_or("+=");
+            let example = format!("{}.pointee {op}", target.as_deref().unwrap_or("x"));
+            children.push(help(format!("`{ty}` refers to a value: assign to the value through `.pointee` (`{example} …`)")));
+        }
         // a nested function that stayed a Rust `fn` item (generic, recursive, …) using a local
         if title == "can't capture dynamic environment in a fn item" {
             diag.messages = vec![(

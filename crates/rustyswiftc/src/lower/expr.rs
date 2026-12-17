@@ -828,7 +828,14 @@ impl<'a> Lcx<'a> {
                     let mut pre = ThinVec::new();
                     let v = self.concat_operand(rhs, lt.as_ref());
                     let v = if expr_mentions(rhs, &self.target_roots(l)) { self.hoist_owned(v, cmp_place(rhs), &mut pre, sp) } else { v };
-                    let lhs = self.place(l, true);
+                    let lhs = if matches!(l.kind, ExprKind::Call(..)) {
+                        // `cell.borrow_mut() += [4]`: through the reference the call returns (#441)
+                        let c = self.expr(l);
+                        let d = self.rb.deref(c, sp);
+                        self.rb.paren(d, sp)
+                    } else {
+                        self.place(l, true)
+                    };
                     let lsp = lhs.span;
                     let lm = self.rb.addr_of(true, lhs, lsp);
                     let call = self.rb.call_global(&["rustyswift_rt", "ts_concat_assign"], thin_vec![lm, v], sp);
@@ -863,6 +870,13 @@ impl<'a> Lcx<'a> {
                     ExprKind::Member(..) if inner_subscript_index(l) => {
                         let l2 = self.hoist_indices(l, &mut pre);
                         self.place(&l2, true)
+                    }
+                    // `counts.entry(k).or_insert(0) += 1`: a call is not a place, so assigning to
+                    // one assigns through the reference it returns (#441)
+                    ExprKind::Call(..) => {
+                        let c = self.expr(l);
+                        let d = self.rb.deref(c, sp);
+                        self.rb.paren(d, sp)
                     }
                     _ => self.place(l, true),
                 };
@@ -1346,6 +1360,21 @@ impl<'a> Lcx<'a> {
         Some((self.rb.path_from_segments(segments, sp), is_type))
     }
 
+    /// `x.pointee`, Swift's name for the value a pointer refers to, on a value that is not of a
+    /// type of the program or a generic one (checked only when the program declares a
+    /// `pointee`): Rust's `*x`, through `Deref`/`DerefMut` (#441).
+    pub fn is_deref_pointee(&self, base: &Expr, name: &Ident) -> bool {
+        name.name == "pointee"
+            && self.type_ref_of(base).is_none()
+            && self.crate_path(base).is_none()
+            && (!self.ix.type_members.values().any(|m| m.contains_key("pointee"))
+                || match self.type_of(base).map(|t| self.recv_of(&t)) {
+                    // a type of the program, a generic parameter or an existential
+                    Some(Recv::Crate(_) | Recv::Unknown) => false,
+                    Some(Recv::Builtin(_)) | None => true,
+                })
+    }
+
     /// `::serde_json::to_string`
     fn crate_path_expr(&self, path: &[Ident], sp: rustc_span::Span) -> PExpr {
         let mut segments = ThinVec::with_capacity(path.len() + 1);
@@ -1618,6 +1647,12 @@ impl<'a> Lcx<'a> {
             p.segments.push(r::PathSegment::from_ident(self.rb.ident(&name.name, nsp)));
             return self.rb.expr_path(p);
         }
+        // `guard.pointee`: the value behind a `Deref` value, read in place (#441)
+        if self.is_deref_pointee(base, name) {
+            let b = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let d = self.rb.deref(b, sp);
+            return self.rb.paren(d, sp);
+        }
         // `std.f64.consts.PI`, `serde_json.Value.Null`: an item of a crate, by its path
         if let Some(mut path) = self.crate_path(base) {
             path.push(name.clone());
@@ -1853,6 +1888,13 @@ impl<'a> Lcx<'a> {
                     self.rb.call_global(&["rustyswift_rt", "Subscript", f], thin_vec![rb, idx], sp)
                 };
                 let d = self.rb.deref(call, sp);
+                self.rb.paren(d, sp)
+            }
+            // `guard.pointee += 1`, `counts.entry(k).or_insert(0).pointee += 1`: the value a
+            // `Deref`/`DerefMut` value refers to (#441)
+            ExprKind::Member(base, name) if self.is_deref_pointee(base, name) => {
+                let b = self.place(base, mutable);
+                let d = self.rb.deref(b, sp);
                 self.rb.paren(d, sp)
             }
             ExprKind::Member(base, name) if self.type_ref_of(base).is_none() => {
