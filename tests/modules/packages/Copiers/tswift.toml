@@ -1,0 +1,4 @@
+# A library with covariant overrides, used and subclassed in CopiersApp (#350).
+[package]
+name = "Copiers"
+type = "lib"

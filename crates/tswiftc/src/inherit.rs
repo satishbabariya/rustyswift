@@ -590,15 +590,37 @@ fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Membe
                 }
             }
             MemberKind::Method | MemberKind::Subscript => {
-                if m.ret != base.ret {
+                if m.kind == MemberKind::Method && m.ret != base.ret && !covariant(h, base.ret.as_deref(), m.ret.as_deref()) {
+                    // Swift: a method returning another type is another method
+                    diags.push(Diagnostic::error(osp, "method does not override any method from its superclass").with_label(base.span, format!("`{}` returns `{}`", base.signature(), base.ret.as_deref().unwrap_or("()"))));
+                } else if m.kind == MemberKind::Subscript && m.ret != base.ret {
                     diags.push(
                         Diagnostic::error(m.span, format!("overriding `{}` with a different return type is not supported in tswift", m.signature()))
-                            .with_note(format!("the override must return `{}`, as the overridden {} does (covariant overrides: #350)", base.ret.as_deref().unwrap_or("()"), base.describe())),
+                            .with_note(format!("the override must return `{}`, as the overridden {} does", base.ret.as_deref().unwrap_or("()"), base.describe())),
                     );
                 }
             }
             MemberKind::Init => {}
         }
+    }
+}
+
+/// Can an override return `over` where the overridden method returns `base` (#350)? A subclass
+/// of the class it returns, and a value where it returns an optional of it (`Dog` for `Animal?`).
+pub fn covariant(h: &Hierarchy, base: Option<&str>, over: Option<&str>) -> bool {
+    let (Some(b), Some(o)) = (base, over) else { return false };
+    let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_');
+    // an ancestor as `o` names it (`Box<Int>` for `IntBox: Box<Int>`)
+    let spelled = |o: &str, a: &str| {
+        let args = h.ancestor_args(o, a);
+        if args.is_empty() { a.to_string() } else { format!("{a}<{}>", args.iter().map(type_text).collect::<Vec<_>>().join(", ")) }
+    };
+    let sub = |o: &str, b: &str| o == b || (plain(o) && h.ancestors(o).iter().any(|a| spelled(o, a) == b));
+    match (b.strip_suffix('?'), o.strip_suffix('?')) {
+        (Some(bi), Some(oi)) => sub(oi, bi),
+        (Some(bi), None) => sub(o, bi),
+        (None, Some(_)) => false,
+        (None, None) => sub(o, b),
     }
 }
 

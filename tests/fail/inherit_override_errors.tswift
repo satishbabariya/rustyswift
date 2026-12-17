@@ -7,8 +7,7 @@
 // error: cannot override with a stored property 'name'
 // error: property 'size' with type 'String' cannot override a property with type 'Int'
 // error: cannot override mutable property with read-only property 'count'
-// error: overriding `make()` with a different return type is not supported in tswift
-// error: the override must return `Animal`, as the overridden instance method does
+// error: `make()` returns `Animal`
 // error: non-@objc instance method 'extra()' is declared in extension of 'Animal' and cannot be overridden
 // error: overriding non-@objc declarations from extensions is not supported
 // error: 'required' may only be used on 'init' declarations
@@ -37,7 +36,7 @@ class Dog: Animal {
     override var name = "rex"
     override var size: String { "big" }
     override var count: Int { 3 }
-    override func make() -> Dog { Dog() }
+    override func make() -> String { "" }
     override func extra() {}
     required func bad() {}
 }
