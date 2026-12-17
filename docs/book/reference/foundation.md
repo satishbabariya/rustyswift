@@ -28,7 +28,7 @@ spelling follows. A `Unicode.Scalar` is Rust's `char`, so Rust's `char` tests
 |---|---|
 | `s.trimmingCharacters(in: .whitespacesAndNewlines)` | `s.trim()` |
 | `s.trimmingCharacters(in: set)` | `s.trim_matches(test)`, with `test` a `Unicode.Scalar` test or `scalars.as_slice()` |
-| `s.components(separatedBy: ",")` | `s.split(separator: ",", omittingEmptySubsequences: false)`, or Rust's `s.split(borrow ",").map { String($0) }` |
+| `s.components(separatedBy: ",")` | `s.split(separator: ",", omittingEmptySubsequences: false)`, or Rust's `s.split(",").map { String($0) }` |
 | `s.components(separatedBy: set)` | `s.split(test).map { String($0) }` |
 | `CharacterSet.whitespaces`, `.whitespacesAndNewlines` | `std.primitive.char.is_whitespace`, or a `[Unicode.Scalar]` list |
 | `.decimalDigits`, `.letters`, `.alphanumerics` | `std.primitive.char.is_numeric`, `is_alphabetic`, `is_alphanumeric` |
@@ -38,8 +38,8 @@ spelling follows. A `Unicode.Scalar` is Rust's `char`, so Rust's `char` tests
 | `set.contains(c)`, `union`, `inverted` | a `(Unicode.Scalar) -> Bool` function using `||` and `!` |
 | `s.capitalized` | `s.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }.joined(separator: " ")` |
 | `s.padding(toLength: n, withPad: " ", startingAt: 0)` | `"\(s, format: "<8")"` pads to 8; `String((s + String(repeating: " ", count: n)).prefix(n))` also truncates |
-| `s.range(of: "ll")` | `s.firstRange(of: "ll")`, or Rust's `s.find(borrow "ll")` (a byte offset) |
-| `s.replacingOccurrences(of: "a", with: "b")` | `s.replacing("a", with: "b")`, or Rust's `s.replace(borrow "a", borrow "b")` |
+| `s.range(of: "ll")` | `s.firstRange(of: "ll")`, or Rust's `s.find("ll")` (a byte offset) |
+| `s.replacingOccurrences(of: "a", with: "b")` | `s.replacing("a", with: "b")`, or Rust's `s.replace("a", "b")` |
 | `String(format: "%.2f", x)` | `"\(x, format: ".2")"` or `String(x, format: ".2")`: Rust's format spec ([Strings](strings.md#formatting-with-a-width-or-precision)) |
 
 ```swift
