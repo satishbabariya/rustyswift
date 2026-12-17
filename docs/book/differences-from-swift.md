@@ -252,9 +252,18 @@ A conditional `Equatable`/`Hashable` conformance (`extension Box: Equatable wher
 requires every type parameter to conform, not only the ones the `where` clause names. A protocol
 extension with a `where` clause cannot give a default for a requirement of the protocol; it can add
 new members. **Why:** Rust derives bound every type parameter, and Rust has no specialization.
-`extension Sequence` members are available on Arrays, Strings, ranges, Sets and Dictionaries, but
-not on your own sequences; `extension Collection` members are available on all of them and on your
-own collections.
+`extension Sequence` members are available on Arrays, Strings, ranges, Sets, Dictionaries and your
+own sequences, but an extension for one element type (`where Element == Int`) reaches a
+non-generic sequence of yours only when its element type can be read from its iterator's `next()`;
+`extension Collection` members are available on all of them and on your own collections.
+
+### Your own sequences
+
+A class that declares `Sequence` works with `for … in`, the Sequence algorithms and `Array(_:)`,
+but it cannot be passed where an `S: Sequence` is required, or to `zip` or `.lazy`; pass
+`Array(object)`. A class cannot be its own iterator. `for x in s` consumes a struct sequence, as
+it does an Array; `for x in borrow s` keeps it. **Why:** a class object is an `Rc`, and Rust's
+`IntoIterator` cannot be implemented for `Rc<C>` outside the standard library.
 
 ### Conformers of a protocol must be copyable
 

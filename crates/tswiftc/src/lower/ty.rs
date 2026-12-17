@@ -49,6 +49,10 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "ClosedRange" => &["{{root}}", "std", "ops", "RangeInclusive"],
         "ObjectIdentifier" => &["{{root}}", "tswift_rt", "ObjectIdentifier"],
         "Hasher" => &["{{root}}", "tswift_rt", "Hasher"],
+        // `makeIterator()` of an Array, a String or a collection of the program (#359)
+        "IndexingIterator" => &["{{root}}", "tswift_rt", "IndexingIter"],
+        "AnyIterator" => &["{{root}}", "tswift_rt", "AnyIterator"],
+        "AnySequence" => &["{{root}}", "tswift_rt", "AnySequence"],
         _ => return None,
     })
 }
@@ -229,6 +233,20 @@ impl<'a> Lcx<'a> {
             && self.ix.owners_for(&owner).iter().any(|p| self.ix.protocols.get(p).is_some_and(|i| i.assoc_types.contains(&segs[0].name.name)))
         {
             return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
+        }
+        // a member `typealias` of the type being declared (`typealias Element = Int` in a
+        // sequence, used as `AnyIterator<Element>`) is its target
+        if let [seg] = segs
+            && seg.generic_args.is_empty()
+            && !self.is_generic_name(&seg.name.name)
+            && !self.ix.structs.contains_key(&seg.name.name)
+            && !self.ix.enums.contains_key(&seg.name.name)
+            && !self.ix.protocols.contains_key(&seg.name.name)
+            && let Some(target) = self.self_types.iter().rev().filter(|t| self.ix.structs.contains_key(*t) || self.ix.enums.contains_key(*t)).find_map(|t| {
+                self.ix.member_aliases.get(t)?.get(&seg.name.name).filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == seg.name.name)).cloned()
+            })
+        {
+            return self.ty(&target, TyPos::Other);
         }
         // `Task<T, Never>` / `Task<T, Error>`: the runtime's task handle (`task.rs`)
         if let [seg] = segs

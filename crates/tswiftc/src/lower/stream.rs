@@ -398,6 +398,7 @@ impl<'a> Lcx<'a> {
     pub fn async_conformance_impls(&mut self, conformances: &[&Type], members: &[&Item], g: &r::Generics, self_ty: &r::Ty, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
         let mut out = vec![];
         let mut out_coll = false;
+        let mut out_seq = false;
         let tname = self.self_type_name().unwrap_or_default();
         for c in conformances {
             let Some(cname) = crate::index::type_head_name(c) else { continue };
@@ -409,6 +410,15 @@ impl<'a> Lcx<'a> {
                 if !out_coll {
                     out_coll = true;
                     out.extend(self.collection_conformance_impls(conformances, members, g, self_ty, sp));
+                }
+                continue;
+            }
+            if matches!(cname.as_str(), "Sequence" | "IteratorProtocol") {
+                // a collection is already a sequence (its `IndexingIterator`)
+                let coll = conformances.iter().any(|c| crate::index::type_head_name(c).is_some_and(|n| super::is_collection_protocol(&n)));
+                if !out_seq && !coll {
+                    out_seq = true;
+                    out.extend(self.sequence_conformance_impls(conformances, members, g, self_ty, sp));
                 }
                 continue;
             }
@@ -514,6 +524,117 @@ impl<'a> Lcx<'a> {
             }
         }
         items
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// `struct Countdown: Sequence { func makeIterator() -> CountdownIterator }` and
+    /// `struct CountdownIterator: IteratorProtocol { mutating func next() -> Int? }` (#359):
+    ///
+    /// - an iterator gets Rust's `Iterator`, forwarding to its `next()`;
+    /// - a sequence gets `IntoIterator`, forwarding to its `makeIterator()`, by value and by
+    ///   reference (`for x in borrow countdown`), so it passes where `S: Sequence` is required;
+    ///   a type that is its own iterator is an `IntoIterator` already;
+    /// - a sequence also gets `ToSwiftArray` (`Array(countdown)`, `extension Sequence` members)
+    ///   and the runtime's algorithms (`SwiftSequence`; a type that is its own iterator has
+    ///   `SwiftIteratorSequence`, as every cloneable iterator does).
+    ///
+    /// A class implements them on its storage; the runtime forwards `Rc<C>` for `for`-in, the
+    /// algorithms and `Array(_:)`.
+    fn sequence_conformance_impls(&mut self, conformances: &[&Type], members: &[&Item], g: &r::Generics, self_ty: &r::Ty, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let mut out = vec![];
+        let tname = self.self_type_name().unwrap_or_default();
+        let shown = crate::nested::qualified_name(&tname);
+        let is_class = self.ix.classes.contains_key(&tname);
+        let span_of = |p: &str| conformances.iter().find(|c| crate::index::type_head_name(c).is_some_and(|n| n == p)).map(|c| c.span);
+        let func = |name: &str| {
+            members.iter().find_map(|m| match &m.kind {
+                ItemKind::Func(f) if f.name.name == name && f.params.is_empty() && !m.mods.is_static && f.generics.params.is_empty() => Some((*m, f)),
+                _ => None,
+            })
+        };
+        let is_iterator = span_of("IteratorProtocol").is_some();
+        if let Some(cspan) = span_of("IteratorProtocol") {
+            let next = func("next").filter(|(_, f)| !f.effects.is_async && f.effects.throws.is_none());
+            let elem = next.and_then(|(_, f)| match f.ret.as_ref().map(|t| self.norm_ty(t).kind) {
+                Some(TypeKind::Optional(e)) => Some(e),
+                _ => None,
+            });
+            let Some(elem) = elem else {
+                self.err_with_note(cspan, format!("type '{shown}' does not conform to protocol 'IteratorProtocol'"), "add `mutating func next() -> Element?`");
+                return out;
+            };
+            let src = "impl ::std::iter::Iterator for __TsSelf { type Item = (); \
+                       fn next(&mut self) -> ::std::option::Option<Self::Item> { Self::next(self) } }";
+            let elem = self.ty(&elem, super::ty::TyPos::Other);
+            out.extend(self.glue_impl(src, g, self_ty, |_, ty| **ty = (*elem).clone(), sp));
+        }
+        let Some(cspan) = span_of("Sequence") else { return out };
+        // `for x in borrow s` (and every algorithm, which reads `&s`): `makeIterator()` on the
+        // borrowed value, or on a copy when it consumes or mutates its sequence
+        let by_ref = match func("makeIterator") {
+            Some(_) if is_iterator => {
+                self.err(cspan, format!("type '{shown}' is its own iterator; it cannot also have a `makeIterator()`"));
+                return out;
+            }
+            None if is_iterator && is_class => {
+                self.err_with_note(cspan, format!("class '{shown}' cannot be its own iterator"), "make it a struct, or give it a `makeIterator()` that returns a separate iterator");
+                return out;
+            }
+            // iterates a copy, which is the iterator
+            None if is_iterator => "::std::clone::Clone::clone(self)".to_string(),
+            None => {
+                self.err_with_note(cspan, format!("type '{shown}' does not conform to protocol 'Sequence'"), "add `func makeIterator() -> Iterator`, or declare `IteratorProtocol` too");
+                return out;
+            }
+            Some((m, f)) => {
+                let Some(ret) = f.ret.clone() else { return out };
+                let (by_value, by_ref) = if m.mods.is_consuming {
+                    ("self", "<__TsSelf>::makeIterator(::std::clone::Clone::clone(self))")
+                } else if m.mods.is_mutating {
+                    ("&mut { self }", "<__TsSelf>::makeIterator(&mut ::std::clone::Clone::clone(self))")
+                } else {
+                    ("&self", "<__TsSelf>::makeIterator(self)")
+                };
+                let src = format!(
+                    "impl ::std::iter::IntoIterator for __TsSelf {{ type Item = <() as ::std::iter::Iterator>::Item; type IntoIter = (); \
+                     fn into_iter(self) -> Self::IntoIter {{ Self::makeIterator({by_value}) }} }}"
+                );
+                let it = self.ty(&ret, super::ty::TyPos::Other);
+                out.extend(self.glue_impl(&src, g, self_ty, |name, ty| match name {
+                    "IntoIter" => **ty = (*it).clone(),
+                    // `<It as Iterator>::Item`
+                    _ => {
+                        if let r::TyKind::Path(Some(q), _) = &mut ty.kind {
+                            q.ty = it.clone();
+                        }
+                    }
+                }, sp));
+                // the algorithms iterate `&self`
+                let src = "impl ::tswift_rt::sequence::SwiftSequence for __TsSelf { type Element = <Self as ::std::iter::IntoIterator>::Item; \
+                           fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::IntoIterator::into_iter(self) } } \
+                           impl ::tswift_rt::sequence::UserSequence for __TsSelf {}";
+                out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
+                by_ref.to_string()
+            }
+        };
+        let src = format!(
+            "impl ::std::iter::IntoIterator for __TsSelf {{ type Item = <() as ::std::iter::IntoIterator>::Item; \
+             type IntoIter = <() as ::std::iter::IntoIterator>::IntoIter; fn into_iter(self) -> Self::IntoIter {{ {by_ref} }} }}"
+        );
+        let by_ref_ty = self.rb.ty_ref(false, Box::new(self_ty.clone()), sp);
+        let owned = Box::new(self_ty.clone());
+        // `__TsSelf` names the type in the body; the impl is for `&__TsSelf`
+        let src = src.replace("<__TsSelf>", &format!("<{}>", rustc_ast_pretty::pprust::ty_to_string(self_ty)));
+        out.extend(self.glue_impl(&src, g, &by_ref_ty, |_, ty| {
+            if let r::TyKind::Path(Some(q), _) = &mut ty.kind {
+                q.ty = owned.clone();
+            }
+        }, sp));
+        let src = "impl ::tswift_rt::ToSwiftArray for __TsSelf { type Element = <Self as ::std::iter::IntoIterator>::Item; \
+                   fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::std::iter::Iterator::collect(::std::iter::IntoIterator::into_iter(self)) } }";
+        out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
+        out
     }
 }
 

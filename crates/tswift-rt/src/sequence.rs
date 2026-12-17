@@ -547,6 +547,13 @@ impl<K: Clone, V: Clone> ToSwiftArray for std::collections::HashMap<K, V> {
         self.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 }
+/// A class object (`Rc<C>`) that is a sequence: its storage's elements (#359).
+impl<C: ToSwiftArray + ?Sized> ToSwiftArray for std::rc::Rc<C> {
+    type Element = C::Element;
+    fn ts_to_array(&self) -> Vec<C::Element> {
+        (**self).ts_to_array()
+    }
+}
 impl<S: ToSwiftArray + ?Sized> ToSwiftArray for &S {
     type Element = S::Element;
     fn ts_to_array(&self) -> Vec<S::Element> {
@@ -724,6 +731,11 @@ impl<I: Iterator + Clone> SwiftIteratorSequence for I {
     }
 }
 
+/// A sequence type of the program (`struct Countdown: Sequence`): the compiler implements this
+/// marker with [`SwiftSequence`], so the runtime can add the algorithms that arrays get from
+/// other traits (`joined(separator:)`) without overlapping them (#359).
+pub trait UserSequence: SwiftSequence {}
+
 /// Swift `Range`/`ClosedRange` bounds: `r.lowerBound`, `r.upperBound` (properties are
 /// zero-argument methods). The partial ranges have only the bound they store.
 pub trait SwiftRangeLower<T> {
@@ -889,4 +901,103 @@ where
 /// not consume `s`).
 pub fn ts_sequence_array<S: Sequence + Clone>(s: &S) -> Vec<S::Element> {
     s.clone().into_iter().collect()
+}
+
+/// Swift `AnyIterator<Element>`: any iterator, behind one type. `AnyIterator(base)` wraps an
+/// iterator and `AnyIterator { … }` calls the closure for each element. Copies share the
+/// iteration state (Swift's `AnyIterator` is a reference to its base).
+pub struct AnyIterator<T>(std::rc::Rc<std::cell::RefCell<Box<dyn Iterator<Item = T>>>>);
+
+impl<T: 'static> AnyIterator<T> {
+    /// Swift `AnyIterator(_ base:)`.
+    pub fn new<I: Iterator<Item = T> + 'static>(base: I) -> Self {
+        AnyIterator(std::rc::Rc::new(std::cell::RefCell::new(Box::new(base))))
+    }
+    /// Swift `AnyIterator(_ body: @escaping () -> Element?)`.
+    pub fn from_fn<F: FnMut() -> Option<T> + 'static>(body: F) -> Self {
+        Self::new(std::iter::from_fn(body))
+    }
+    /// Swift `next()`, which does not need a `var` (the state is shared).
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&self) -> Option<T> {
+        self.0.borrow_mut().next()
+    }
+}
+impl<T> Clone for AnyIterator<T> {
+    fn clone(&self) -> Self {
+        AnyIterator(self.0.clone())
+    }
+}
+impl<T> Iterator for AnyIterator<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        self.0.borrow_mut().next()
+    }
+}
+impl<T> std::fmt::Debug for AnyIterator<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnyIterator<_>")
+    }
+}
+impl<T> ToSwiftArray for AnyIterator<T> {
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        self.clone().collect()
+    }
+}
+
+/// Swift `AnySequence<Element>`: any sequence, behind one type. `AnySequence(base)` wraps a
+/// sequence (a copy of it is iterated each time) and `AnySequence { … }` calls the closure for a
+/// fresh iterator each time.
+pub struct AnySequence<T>(std::rc::Rc<dyn Fn() -> AnyIterator<T>>);
+
+impl<T: 'static> AnySequence<T> {
+    /// Swift `AnySequence(_ base:)`.
+    pub fn new<S: IntoIterator<Item = T> + Clone + 'static>(base: S) -> Self {
+        AnySequence(std::rc::Rc::new(move || AnyIterator::new(base.clone().into_iter())))
+    }
+    /// Swift `AnySequence(_ makeUnderlyingIterator: @escaping () -> Iterator)`.
+    pub fn from_fn<I: Iterator<Item = T> + 'static, F: Fn() -> I + 'static>(make: F) -> Self {
+        AnySequence(std::rc::Rc::new(move || AnyIterator::new(make())))
+    }
+    /// Swift `makeIterator()`.
+    pub fn makeIterator(&self) -> AnyIterator<T> {
+        (self.0)()
+    }
+}
+impl<T> Clone for AnySequence<T> {
+    fn clone(&self) -> Self {
+        AnySequence(self.0.clone())
+    }
+}
+impl<T> IntoIterator for AnySequence<T> {
+    type Item = T;
+    type IntoIter = AnyIterator<T>;
+    fn into_iter(self) -> AnyIterator<T> {
+        (self.0)()
+    }
+}
+impl<T> IntoIterator for &AnySequence<T> {
+    type Item = T;
+    type IntoIter = AnyIterator<T>;
+    fn into_iter(self) -> AnyIterator<T> {
+        (self.0)()
+    }
+}
+impl<T> std::fmt::Debug for AnySequence<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnySequence<_>")
+    }
+}
+impl<T> ToSwiftArray for AnySequence<T> {
+    type Element = T;
+    fn ts_to_array(&self) -> Vec<T> {
+        (self.0)().collect()
+    }
+}
+impl<T> SwiftSequence for AnySequence<T> {
+    type Element = T;
+    fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
+        (self.0)()
+    }
 }

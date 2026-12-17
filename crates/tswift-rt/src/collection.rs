@@ -527,6 +527,10 @@ impl<C: Collection> Iterator for IndexingIterator<C> {
     }
 }
 
+/// Swift `IndexingIterator<C>` as a type, which is what `makeIterator()` returns for an Array, a
+/// String or the program's own collection: an iterator over a copy of the elements.
+pub type IndexingIter<C> = std::vec::IntoIter<<C as Collection>::Element>;
+
 // ─────────────────────────────────────────── std collections
 
 // A `borrowing c: C` parameter is a `&C`, and an object of a class is reached through its

@@ -593,8 +593,11 @@ fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> 
         ));
     }
     // `xs.joined(separator:)` over non-strings: the trait bounds of `SwiftJoined`
-    if title.starts_with("the method `joined") && title.contains("but its trait bounds were not satisfied") {
-        let ty = title.split("exists for type `").nth(1).and_then(|r| r.split('`').next()).unwrap_or("the sequence").to_string();
+    // (with the program's own sequences also implementing it, rustc reports the method as missing)
+    let array_without_joined = title.starts_with("no method named `joined")
+        && title.split("found for type `").nth(1).is_some_and(|r| r.starts_with('[') || r.starts_with("Vec<"));
+    if (title.starts_with("the method `joined") && title.contains("but its trait bounds were not satisfied")) || array_without_joined {
+        let ty = title.split("exists for type `").nth(1).or_else(|| title.split("found for type `").nth(1)).and_then(|r| r.split('`').next()).unwrap_or("the sequence").to_string();
         return Some((
             format!("`joined` needs a sequence of strings; `{ty}` is not one"),
             "the elements are not `String`s".to_string(),
