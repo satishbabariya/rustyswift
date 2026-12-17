@@ -64,7 +64,8 @@ pub struct HierClass {
     slot_members: HashMap<String, String>,
 }
 
-pub(super) const IN_PROGRESS: &str = "(class inheritance is in progress: docs/design/proposals/class-inheritance.md)";
+/// The note on an error for a shape of class inheritance that tswift does not implement yet.
+pub(super) const IN_PROGRESS: &str = "(see \"Inheritance\" in docs/book/reference/classes.md)";
 
 /// `self.<name>(args…)` forwarding to another method with the signature of `f`.
 fn forward_body(rb: &crate::rb::Rb, f: &r::Fn, target: &str, sp: rustc_span::Span) -> Box<r::Block> {

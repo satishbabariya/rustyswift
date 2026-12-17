@@ -210,7 +210,7 @@ and conversion traps use Swift's messages.
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
 
-### Class references move, and inheritance is partly supported
+### Class references move, and inheritance has limits
 
 A class reference held in a variable moves like any other non-`Copyable` value (`let b = a`, or
 passing `a` to a parameter that is not `borrowing`); `copy a` is a second reference to the same
@@ -221,7 +221,7 @@ and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer 
 (`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints, `deinit` chains,
 generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`) and subclasses of a
 library's `open` classes.
-These are errors until the remaining steps land: a hierarchy's conformances to `Comparable` and
+These are errors for now: a hierarchy's conformances to `Comparable` and
 the other standard library protocols (`Equatable`, `Hashable` and the description protocols
 work, except on a generic class), or to protocols with associated types or static requirements;
 a generic class in a hierarchy with a `where` clause; a subclass of another module's generic

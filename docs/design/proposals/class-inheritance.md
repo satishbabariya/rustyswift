@@ -1,10 +1,21 @@
 # Proposal: class inheritance
 
-**Status:** approved (#346). Steps 1 to 5 are implemented, except `==`/`hash` on a base (step 5),
-which comes with class `Equatable`/`Hashable`; see
-[step 1](../decisions/346-inheritance-step1.md), [step 2](../decisions/346-inheritance-step2.md), [step 3](../decisions/346-inheritance-step3.md), [step 4](../decisions/346-inheritance-step4.md) and [step 5](../decisions/346-inheritance-step5.md),
-which also lists where the implementation differs from the text below. Step 8 replaces section 14
-of [classes.md](../classes.md) ("Inheritance: not in v1").
+**Status:** implemented (#346). Each step's decision note records where the implementation
+differs from the text below:
+
+| Step | PR | Decision note |
+|---|---|---|
+| 1. Index and checks | [#352](https://github.com/satishbabariya/rustyswift/pull/352) | [step 1](../decisions/346-inheritance-step1.md), [lowering check](../decisions/346-inheritance-lowering-check.md) |
+| 2. Layout and dispatch | [#361](https://github.com/satishbabariya/rustyswift/pull/361) | [step 2](../decisions/346-inheritance-step2.md) |
+| 3. Init rules | [#363](https://github.com/satishbabariya/rustyswift/pull/363) | [step 3](../decisions/346-inheritance-step3.md) |
+| 4. Properties | [#367](https://github.com/satishbabariya/rustyswift/pull/367) | [step 4](../decisions/346-inheritance-step4.md) |
+| 5. Casts and protocols | [#377](https://github.com/satishbabariya/rustyswift/pull/377), with `==`/`hash` on a base in [#386](https://github.com/satishbabariya/rustyswift/pull/386) and protocols adopted through inherited members in [#389](https://github.com/satishbabariya/rustyswift/pull/389) | [step 5](../decisions/346-inheritance-step5.md), [`Equatable`/`Hashable`](../decisions/346-class-equatable-hashable.md), [#378](../decisions/378-adopt-inherited-member.md) |
+| 6. Libraries | [#381](https://github.com/satishbabariya/rustyswift/pull/381), with a library's `==` on a client's subclasses in [#390](https://github.com/satishbabariya/rustyswift/pull/390) | [step 6](../decisions/346-inheritance-step6.md), [library `==`](../decisions/346-library-class-eq.md) |
+| 7. Generic classes | [#393](https://github.com/satishbabariya/rustyswift/pull/393) | [step 7](../decisions/346-inheritance-step7.md) |
+| 8. Docs and cleanup | this one's PR | [step 8](../decisions/346-inheritance-step8.md) |
+
+Section 14 of [classes.md](../classes.md) now summarizes the design as implemented. What is
+still an error is listed in the book ([Classes](../../book/reference/classes.md#inheritance)).
 
 **Prototype:** the representation, the dispatch, the two-phase `init` across levels, the casts
 and the `deinit` chain below were hand-lowered for an `Animal`/`Dog` hierarchy. The program
