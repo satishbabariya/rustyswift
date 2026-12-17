@@ -218,8 +218,11 @@ body. That is one vtable slot. Section 7 explains why it is not made non-virtual
   methods whose nearest declaration is not that trait's own default.
 - **Overloads (#266)** keep their hashed names in the trait. An override must have the same
   signature, so it has the same hash.
-- **Swift's covariant overrides are rejected** (section 11): an override returning a subclass of
-  the overridden method's return type, or narrowing an optional.
+- **Covariant overrides** (#350, implemented after the steps): an override returning a subclass
+  of the overridden method's return type, or narrowing an optional. The slot keeps the
+  overridden signature and converts the body's result; a class with subclasses gets a typed
+  slot (`copy__Dog`). A call on a receiver of static type `Dog` uses that typed slot, or a leaf's
+  body, so its result is a `Dog` ([decision note](../decisions/350-covariant-overrides.md)).
 
 ### 3.2 Properties
 
@@ -597,7 +600,7 @@ independent of each other after 2.
 |---|---|
 | Metatypes as values: `type(of: x)`, `T.Type` parameters, `x.dynamicType.init()`, constructing through a `required init` | tswift has no metatypes. `required` is checked but has no runtime use. |
 | Overridden `class func` / `class var` | dispatch on a metatype; same reason. `static` members work. |
-| Covariant overrides: returning a subclass, or `T` for `T?` | a Rust trait method has one signature. Error: "an override must have the overridden member's type in tswift". |
+| Covariant subscript and property overrides | a Rust trait method has one signature. Methods are covariant (#350, section 3.1). |
 | Overriding a stored property with another stored property | Swift rejects it too |
 | Actor inheritance; inheriting from a `Sendable` (Arc) class | Swift rejects the first. The second would need `Arc<dyn …>` hierarchies, left out until there is demand. |
 | Inheriting from standard library or Foundation classes (`NSObject`, …) | none exist in tswift's runtime |

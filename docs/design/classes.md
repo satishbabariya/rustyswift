@@ -491,6 +491,7 @@ differs from it:
   [a library's `==` on a client's subclasses](decisions/346-library-class-eq.md);
 - [`Comparable`](decisions/346-class-comparable.md);
 - [protocols adopted through inherited members](decisions/378-adopt-inherited-member.md);
+- [covariant overrides](decisions/350-covariant-overrides.md);
 - [the lowering-identity check](decisions/346-inheritance-lowering-check.md).
 
 This section summarizes the result.
@@ -725,7 +726,7 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    `deinit`s in the middle of the loop (#394). A variable is iterated by a copy, so its objects
    live as long as it does. Any other sequence is held by the loop until it ends
    (`ts_keep_alive`), as Swift's iterator holds the collection's buffer.
-4. **Inheritance** (section 14) has the differences listed in section 11 of the proposal: no overridden `class` members or metatypes, no covariant overrides, and the shapes that are still errors.
+4. **Inheritance** (section 14) has the differences listed in section 11 of the proposal: no overridden `class` members or metatypes, no covariant subscript or property overrides, and the shapes that are still errors.
 5. **Exclusivity is always checked dynamically.** Swift diagnoses some conflicts at compile time
    (local variables, struct properties). For class properties both check at run time. tswift's
    message names `Class.property` and the access kinds instead of an address.

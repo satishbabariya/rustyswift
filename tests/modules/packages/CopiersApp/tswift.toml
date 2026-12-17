@@ -1,0 +1,7 @@
+# A client of Copiers: covariant overrides of a library's classes, and calls typed by them (#350).
+[package]
+name = "CopiersApp"
+type = "bin"
+
+[dependencies]
+Copiers = { path = "../Copiers" }

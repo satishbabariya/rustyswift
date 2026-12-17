@@ -722,8 +722,10 @@ overridable storage, so that a client can override it with observers or accessor
 [Modules](modules.md#subclassing-across-modules).
 
 Class inheritance follows its [design](../../design/proposals/class-inheritance.md), which also
-lists what tswift leaves out on purpose: metatypes, overridden `class` members, covariant
-overrides. These shapes are errors for now, each one saying so:
+lists what tswift leaves out on purpose: metatypes and overridden `class` members. A method
+override can narrow its return type, as in Swift (`override func copy() -> Dog` where the base
+returns `Animal`, or `Dog` where it returns `Animal?`); a call on a `Dog` returns a `Dog`. A
+subscript or property override cannot narrow its type yet. These shapes are errors for now, each one saying so:
 - conformances of a class in a hierarchy to the standard library protocols other than
   `Equatable`, `Hashable`, `Comparable`, `Identifiable`, `Sendable`, `CustomStringConvertible` and
   `CustomDebugStringConvertible` (`Codable`, …); protocols with associated types or static
@@ -770,7 +772,7 @@ body, so a method can call other methods on the same object.
 
 ## How this differs from Swift
 
-- Inheritance has no metatypes, no overridden `class` members and no covariant overrides, and a few shapes are still errors; see [Inheritance](#inheritance).
+- Inheritance has no metatypes and no overridden `class` members, and a few shapes are still errors; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
 - A class cannot declare `mutating` methods, operators other than `==` and `<`, or property

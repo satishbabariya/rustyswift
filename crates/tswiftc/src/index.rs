@@ -713,7 +713,13 @@ impl Index {
     /// Methods named `base` declared on `name` or on a protocol it conforms to.
     pub fn methods_on(&self, name: &str, base: &str) -> Vec<&FuncInfo> {
         let owners = self.owners_for(name);
-        self.methods_by_base.get(base).map(|v| v.iter().filter(|(o, _)| owners.contains(o)).map(|(_, f)| f).collect()).unwrap_or_default()
+        let mut v: Vec<(&String, &FuncInfo)> = self.methods_by_base.get(base).map(|v| v.iter().filter(|(o, _)| owners.contains(o)).map(|(o, f)| (o, f)).collect()).unwrap_or_default();
+        // a class's own declaration before its superclass's: a covariant override returns
+        // another type (#350)
+        if self.hierarchy.superclass.contains_key(name) {
+            v.sort_by_key(|(o, _)| owners.iter().position(|x| x == *o));
+        }
+        v.into_iter().map(|(_, f)| f).collect()
     }
 
     /// Declared type of a property of `name` (own or from a conformed protocol).

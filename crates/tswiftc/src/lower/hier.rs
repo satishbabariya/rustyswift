@@ -64,6 +64,9 @@ pub struct HierClass {
     pub extern_sigs: Vec<Box<r::Fn>>,
     /// a slot renamed by `slot_alias`: its member's Rust name (that of its bodies)
     slot_members: HashMap<String, String>,
+    /// the return types of the methods the class declares, by Rust name (a covariant
+    /// override's slots convert its body's result, #350)
+    rets: HashMap<String, Option<Type>>,
 }
 
 /// The note on an error for a shape of class inheritance that tswift does not implement yet.
@@ -363,6 +366,65 @@ impl<'a> Lcx<'a> {
         None
     }
 
+    /// The return type of the method `key` (mangled) that class `c` itself declares.
+    fn own_method_ret(&self, c: &str, key: &str) -> Option<Option<Type>> {
+        let base = self.ix.methods.get(key)?.first()?.base.clone();
+        let (_, f) = self.ix.methods_by_base.get(&base)?.iter().find(|(o, f)| o == c && f.mangled == key && !f.is_static)?;
+        Some(f.ret.clone())
+    }
+
+    /// Does class `c`'s declaration of method `key` return another type than the method it
+    /// overrides at the root of the hierarchy (a covariant override, #350)? The root's
+    /// return type is read with `c`'s arguments for a generic ancestor.
+    fn narrows(&self, c: &str, key: &str) -> bool {
+        let Some(own) = self.own_method_ret(c, key) else { return false };
+        let Some((root, ret)) = self.ix.hierarchy.ancestors(c).into_iter().rev().find_map(|a| self.own_method_ret(&a, key).map(|r| (a, r))) else {
+            return false;
+        };
+        let map = self.ix.hierarchy.ancestor_subst(c, &root);
+        let ret = ret.map(|t| super::tyenv::subst(&t, &map, None));
+        ret.as_ref().map(crate::overloads::type_text) != own.as_ref().map(crate::overloads::type_text)
+    }
+
+    /// The typed slot of a covariant override `m` (Rust name `n`) in class `c` (`copy__Dog`).
+    fn typed_slot(&self, c: &str, m: &Item, n: &str) -> Option<String> {
+        let ItemKind::Func(_) = &m.kind else { return None };
+        let key = super::item::member_key(m)?;
+        self.narrows(c, &key).then(|| format!("{n}__{c}"))
+    }
+
+    /// The method a call of `key` on a value of class `c` uses when the nearest declaration
+    /// narrows the result (#350): the typed slot of a class with subclasses (`copy__Dog`), or a
+    /// leaf's own body (`__Puppy__copy`). Its result has the type that declaration returns.
+    pub fn covariant_method(&self, c: &str, key: &str) -> Option<String> {
+        let y = std::iter::once(c.to_string()).chain(self.ix.hierarchy.ancestors(c)).find(|y| self.own_method_ret(y, key).is_some())?;
+        if !self.narrows(&y, key) {
+            return None;
+        }
+        let n = super::expr::rename_method(key);
+        Some(if self.is_dispatch_class(&y) { format!("{n}__{y}") } else { format!("__{y}__{n}") })
+    }
+
+    /// A body's result `from` as a slot returning `to`: the same expression where Rust coerces
+    /// it (a subclass reference), `Some(…)` for a value where an optional is returned, and each
+    /// case rebuilt for an optional of a subclass.
+    fn covariant_result(&self, body: Box<r::Block>, to: &Type, from: &Type, sp: rustc_span::Span) -> Box<r::Block> {
+        let opt = |t: &Type| matches!(t.kind, TypeKind::Optional(_));
+        let e = self.rb.block_expr(body, None);
+        let out = match (opt(to), opt(from)) {
+            (true, false) => self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![e], sp),
+            (true, true) => {
+                // `match … { Some(__v) => Some(__v), _ => None }`: `Some(__v)` coerces
+                let some = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![self.rb.expr_ident("__v", sp)], sp);
+                let none = self.rb.expr_global(&["std", "option", "Option", "None"], sp);
+                let arms = thin_vec![self.rb.arm(self.rb.pat_some(self.rb.pat_ident("__v", false, sp), sp), None, some, sp), self.rb.arm(self.rb.pat_wild(sp), None, none, sp)];
+                self.rb.match_(e, arms, sp)
+            }
+            _ => e,
+        };
+        self.rb.block_of_expr(out)
+    }
+
     /// `slot_alias` for a call or property read of member `key` on `base`, a value of a class of
     /// a hierarchy or of a generic `T: Base`.
     pub fn receiver_slot(&self, base: &Expr, key: &str) -> Option<String> {
@@ -370,7 +432,7 @@ impl<'a> Lcx<'a> {
             return None;
         }
         let c = self.class_of_expr(base).or_else(|| self.generic_class_of(base))?;
-        self.slot_alias(&c, key)
+        self.slot_alias(&c, key).or_else(|| self.covariant_method(&c, key))
     }
 
     /// `slot_alias` for the lowered function `n` of member `m`: the method, or a computed
@@ -785,6 +847,7 @@ impl<'a> Lcx<'a> {
         let mut inherent: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         let mut slots = vec![];
         let mut slot_members = HashMap::new();
+        let mut rets = HashMap::new();
         let mut bodies = HashSet::new();
         let mut has_deinit = false;
         if dispatch {
@@ -859,6 +922,9 @@ impl<'a> Lcx<'a> {
                             continue;
                         }
                         let n = f.ident.name.to_string();
+                        if let ItemKind::Func(fd) = &m.kind {
+                            rets.insert(n.clone(), fd.ret.clone());
+                        }
                         let body_name = format!("__{cname}__{n}");
                         if dispatch || is_override || witness {
                             let mut body = f.clone();
@@ -872,6 +938,15 @@ impl<'a> Lcx<'a> {
                             // the protocol's method is the slot (`impl P for X`, `hier_impls`)
                             witnesses.push(f.clone());
                             continue;
+                        }
+                        if is_override && dispatch && let Some(typed) = self.typed_slot(&cname, m, &n) {
+                            // a covariant override: a slot with its own signature (#350)
+                            let mut slot = f.clone();
+                            slot.body = Some(forward_body(&self.rb, f, &body_name, f.sig.span));
+                            slot.ident = self.rb.ident(&typed, f.ident.span);
+                            slot_members.insert(typed, n.clone());
+                            trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
+                            slots.push(slot);
                         }
                         if !is_override {
                             if dispatch {
@@ -975,7 +1050,7 @@ impl<'a> Lcx<'a> {
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets }));
         out
     }
 
@@ -1077,6 +1152,7 @@ impl<'a> Lcx<'a> {
         let mut has_deinit = false;
         let mut sigs = vec![];
         let mut slot_members = HashMap::new();
+        let mut rets = HashMap::new();
         for m in &members {
             let mut m = m.clone();
             match &mut m.kind {
@@ -1109,6 +1185,9 @@ impl<'a> Lcx<'a> {
                 let mut f = f.clone();
                 f.body = None;
                 let n = f.ident.name.to_string();
+                if let ItemKind::Func(fd) = &m.kind {
+                    rets.insert(n.clone(), fd.ret.clone());
+                }
                 let mut body = f.clone();
                 body.ident = self.rb.ident(&format!("__{c}__{n}"), f.ident.span);
                 sigs.push(body);
@@ -1116,7 +1195,14 @@ impl<'a> Lcx<'a> {
                 if witness {
                     // the protocol's method is the slot
                     witnesses.push(f);
-                } else if !is_override {
+                } else if is_override {
+                    if let Some(typed) = self.typed_slot(c, &m, &n) {
+                        f.ident = self.rb.ident(&typed, f.ident.span);
+                        slot_members.insert(typed, n.clone());
+                        sigs.push(f.clone());
+                        slots.push(f);
+                    }
+                } else {
                     if let Some(alias) = self.slot_alias_of(c, &m, &n) {
                         f.ident = self.rb.ident(&alias, f.ident.span);
                         slot_members.insert(alias, n.clone());
@@ -1160,7 +1246,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -1203,7 +1289,14 @@ impl<'a> Lcx<'a> {
                     if let Some(y) = over {
                         let mut f = slot.clone();
                         self.subst_fn(x, d, &mut f);
-                        f.body = Some(forward_body(&self.rb, &slot, &format!("__{y}__{n}"), slot.sig.span));
+                        let mut body = forward_body(&self.rb, &slot, &format!("__{y}__{n}"), slot.sig.span);
+                        // a covariant override's result as the slot returns it (#350)
+                        let to = self.hier_class(d).and_then(|h| h.rets.get(&n).cloned()).flatten();
+                        let from = self.hier_class(y).and_then(|h| h.rets.get(&n).cloned()).flatten();
+                        if let (Some(to), Some(from)) = (to, from) {
+                            body = self.covariant_result(body, &to, &from, slot.sig.span);
+                        }
+                        f.body = Some(body);
                         extra.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, slot.sig.span));
                     }
                 }
@@ -1283,11 +1376,25 @@ impl<'a> Lcx<'a> {
         let mut out = ThinVec::new();
         // the witnesses of the chain, nearest first, one per name
         let mut wits: Vec<Box<r::Fn>> = vec![];
+        // the class whose signature each witness has: the nearest, or for a covariant override
+        // the farthest, whose signature the protocol's requirement has (#350)
+        let mut sig_owner: HashMap<String, String> = HashMap::new();
+        let ret_text = |this: &Self, y: &str, n: &str| this.hier_class(y).and_then(|h| h.rets.get(n).cloned()).flatten().map(|t| crate::overloads::type_text(&t));
         for y in up {
             for mut f in self.hier_class(y).map(|h| h.witnesses.clone()).unwrap_or_default() {
-                if !wits.iter().any(|w| w.ident.name == f.ident.name) {
-                    self.subst_fn(x, y, &mut f);
-                    wits.push(f);
+                let n = f.ident.name.to_string();
+                match wits.iter().position(|w| w.ident.name == f.ident.name) {
+                    None => {
+                        self.subst_fn(x, y, &mut f);
+                        wits.push(f);
+                        sig_owner.insert(n, y.clone());
+                    }
+                    Some(i) if ret_text(self, &sig_owner[&n], &n) != ret_text(self, y, &n) => {
+                        self.subst_fn(x, y, &mut f);
+                        wits[i] = f;
+                        sig_owner.insert(n, y.clone());
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -1331,7 +1438,13 @@ impl<'a> Lcx<'a> {
                 }
                 let Some(y) = up.iter().find(|y| self.hier_class(y).is_some_and(|h| h.bodies.contains(&n))) else { continue };
                 let mut f = req.clone();
-                f.body = Some(forward_body(&self.rb, req, &format!("__{y}__{n}"), req.sig.span));
+                let mut body = forward_body(&self.rb, req, &format!("__{y}__{n}"), req.sig.span);
+                let to = sig_owner.get(&n).and_then(|o| self.hier_class(o)).and_then(|h| h.rets.get(&n).cloned()).flatten();
+                let from = self.hier_class(y).and_then(|h| h.rets.get(&n).cloned()).flatten();
+                if let (Some(to), Some(from)) = (to, from) {
+                    body = self.covariant_result(body, &to, &from, req.sig.span);
+                }
+                f.body = Some(body);
                 items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
             }
             let src = format!("impl{g} {p} for {x}{gp} {{}}");
