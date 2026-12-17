@@ -73,6 +73,29 @@ print(0..<3, [0..<3], r)
 0..<3 [Range(0..<3)] failure(main.E.bad)
 ```
 
+Rust std's error types print their message (`Display`), and inside a `Result` or a container
+their Rust `Debug` form, the way Swift shows an error's `debugDescription`:
+
+```swift
+let ok: Result<Int, std.num.ParseIntError> = "7".parse()
+let bad: Result<Int, std.num.ParseIntError> = "x".parse()
+print(ok, bad)
+if case .failure(let e) = bad {
+    print(e)
+}
+```
+
+```output
+success(7) failure(ParseIntError { kind: InvalidDigit })
+invalid digit found in string
+```
+
+This covers `std.io.Error` and `std.io.ErrorKind`, the parse errors of `std.num`, `std.str` and
+`std.char`, `std.string.FromUtf8Error`, `std.fmt.Error`, `std.env.VarError`,
+`std.net.AddrParseError`, `std.time.SystemTimeError`, the `std.sync.mpsc` receive errors and
+`std.ffi.NulError`. Other Rust types inside a `Result` print with their `Debug` form as a whole
+(`Ok(7)`).
+
 ## Your own types: `CustomStringConvertible`
 
 A type that conforms to `CustomStringConvertible` prints its `description`, in `print`, in
