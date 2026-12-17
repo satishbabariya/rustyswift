@@ -1582,6 +1582,14 @@ impl<'a> Lcx<'a> {
             let r = self.rb.addr_of(false, b, sp);
             return self.rb.call_global(&["tswift_rt", tr, rename_method(&name.name)], thin_vec![r], sp);
         }
+        // `object.lazy` of a class's object that is a sequence: `ClassSeq(Rc::clone(&object)).lazy()` (#359)
+        if !is_field && name.name == "lazy" && self.class_sequence_kind(base) == Some("ClassSeq") {
+            let b = self.place(base, false);
+            let r_ = self.rb.addr_of(false, b, sp);
+            let rc = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp);
+            let w = self.rb.call_global(&["tswift_rt", "ClassSeq"], thin_vec![rc], sp);
+            return self.rb.method(w, "lazy", nsp, ThinVec::new(), sp);
+        }
         let b = self.recv_value(base);
         if is_field {
             self.rb.field(b, &name.name, nsp, sp)
@@ -2478,9 +2486,19 @@ impl<'a> Lcx<'a> {
                     return if throws { self.apply_try_inner(c, sp) } else { c };
                 }
                 self.generic_call_expected = expected.cloned();
-                let (name, lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
+                let (name, mut lowered, info) = self.resolve_args(&id.name, args, Callee::Free);
                 if info.is_none() {
                     self.label_mismatch(&id.name, args, &Callee::Free, sp);
+                }
+                // `zip(object, xs)` with a class's object that is a sequence (#359)
+                if info.is_none() && id.name == "zip" && lowered.len() == args.len() {
+                    for (v, a) in lowered.iter_mut().zip(args) {
+                        if self.class_sequence_kind(&a.value) == Some("ClassSeq") {
+                            let vsp = v.span;
+                            let inner = std::mem::replace(v, self.rb.err_expr(vsp));
+                            *v = self.rb.call_global(&["tswift_rt", "ClassSeq"], thin_vec![inner], vsp);
+                        }
+                    }
                 }
                 self.generic_call_expected = None;
                 let name = if self.ix.funcs.contains_key(&name) {
@@ -3025,7 +3043,9 @@ impl<'a> Lcx<'a> {
                 let bind_args: &[Arg] = if matches!(callee, Callee::Free) { args } else { &[] };
                 let gmap = self.generic_bindings(f, generic_expected.as_ref(), bind_args);
                 let mut out = ThinVec::new();
+                let saved_bounds = std::mem::replace(&mut self.callee_bounds, f.generic_bounds.clone());
                 for (p, m) in f.params.iter().zip(mapping) {
+                    let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
                         ArgMap::Arg(i) if matches!(args[i].value.kind, ExprKind::Closure(_)) && !gmap.is_empty() && p.mode == ParamMode::Owned => {
                             // type parameters the context does not bind stay for rustc to infer
@@ -3087,8 +3107,13 @@ impl<'a> Lcx<'a> {
                             }
                         }
                     };
+                    let v = match single {
+                        Some(i) => self.wrap_class_seq_arg(v, &args[i], p),
+                        None => v,
+                    };
                     out.push(v);
                 }
+                self.callee_bounds = saved_bounds;
                 self.hoist_inout_conflicts(&f.params, args, &mut out);
                 return (f.mangled.clone(), out, Some(f.clone()));
             }
@@ -3381,6 +3406,62 @@ impl<'a> Lcx<'a> {
         self.rb.match_(scrut, thin_vec![arm], sp)
     }
 
+    /// A class's object for an `S: Sequence` (or `I: IteratorProtocol`) parameter: the runtime's
+    /// `ClassSeq`/`ClassIter`, which Rust's traits can be implemented for (#359). `p` is the
+    /// parameter as declared (before its type parameters are substituted).
+    fn wrap_class_seq_arg(&mut self, v: PExpr, a: &Arg, p: &Param) -> PExpr {
+        let Some(w) = self.class_seq_wrapper(&p.ty, &a.value) else { return v };
+        let sp = v.span;
+        if p.mode == ParamMode::Borrowing {
+            // `&obj` → `&ClassSeq(Rc::clone(&obj))`
+            let inner = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![v], sp);
+            let w = self.rb.call_global(&["tswift_rt", w], thin_vec![inner], sp);
+            self.rb.addr_of(false, w, sp)
+        } else {
+            self.rb.call_global(&["tswift_rt", w], thin_vec![v], sp)
+        }
+    }
+
+    /// `ClassSeq` / `ClassIter` when `value` is an object of a class of the program that is a
+    /// sequence (an iterator) and `ty` is a generic parameter of the callee constrained to
+    /// `Sequence` (`IteratorProtocol`), or `some Sequence`.
+    pub fn class_seq_wrapper(&self, ty: &Type, value: &Expr) -> Option<&'static str> {
+        let protos: Vec<String> = match &ty.kind {
+            TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() => {
+                self.callee_bounds.iter().find(|(n, _)| *n == segs[0].name.name).map(|(_, b)| b.clone())?
+            }
+            TypeKind::Some(ps) => ps.iter().filter_map(crate::index::type_head_name).collect(),
+            _ => return None,
+        };
+        let want_seq = protos.iter().any(|p| p == "Sequence") && !self.ix.protocols.contains_key("Sequence");
+        let want_iter = protos.iter().any(|p| p == "IteratorProtocol") && !self.ix.protocols.contains_key("IteratorProtocol");
+        if !want_seq && !want_iter {
+            return None;
+        }
+        self.class_sequence_kind(value).filter(|k| if *k == "ClassSeq" { want_seq } else { want_iter })
+    }
+
+    /// `ClassSeq` when `value` is an object of a class of the program that is a sequence (or a
+    /// collection), `ClassIter` when it is only an iterator.
+    pub fn class_sequence_kind(&self, value: &Expr) -> Option<&'static str> {
+        let t = self.type_of(value)?;
+        let TypeKind::Path(segs) = &self.norm_ty(&t).kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let c = &seg.name.name;
+        if !self.ix.classes.contains_key(c) {
+            return None;
+        }
+        let ps = self.ix.conformances.get(c)?;
+        let std = |p: &str| ps.iter().any(|x| x == p) && !self.ix.protocols.contains_key(p);
+        if std("Sequence") || ps.iter().any(|p| super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p)) {
+            Some("ClassSeq")
+        } else if std("IteratorProtocol") {
+            Some("ClassIter")
+        } else {
+            None
+        }
+    }
+
     fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
@@ -3583,6 +3664,11 @@ impl<'a> Lcx<'a> {
                     self.closure_escaping = closure;
                     let v = self.expr_unboxed(&a.value, Some(&expect));
                     self.closure_escaping = false;
+                    // `AnySequence(object)` / `AnyIterator(object)` of a class's object (#359)
+                    let v = match self.class_sequence_kind(&a.value) {
+                        Some(w) if !closure && (w == "ClassSeq") == (b == "AnySequence") => self.rb.call_global(&["tswift_rt", w], thin_vec![v], sp),
+                        _ => v,
+                    };
                     let mut p = self.type_ref_path(t, csp);
                     p.segments.push(r::PathSegment::from_ident(self.rb.ident(f, csp)));
                     return self.rb.call(self.rb.expr_path(p), thin_vec![v], sp);

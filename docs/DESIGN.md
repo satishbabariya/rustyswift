@@ -1273,11 +1273,24 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
   the algorithms from `SwiftIteratorSequence` (every cloneable iterator); `lazy` comes from
   `SwiftLazy` (every cloneable `IntoIterator`), and `zip` takes any `IntoIterator`.
 - A missing or mistyped `next()`/`makeIterator()` is an error naming the protocol.
-- A class implements the impls on its storage `C`. `Rc<C>` cannot be a Rust `IntoIterator` (orphan
-  rule), so `for x in object` goes through `ForInObject` (priority 1, by value), which iterates
-  `ts_to_array()`; the runtime forwards `ToSwiftArray` for `Rc<C>`, and the algorithms reach `C`
-  by autoderef. A class is not an `S: Sequence` generic argument (use `Array(object)`), and a
-  class cannot be its own iterator.
+- A class implements the impls on its storage `C`, plus `SwiftClassSequence`
+  (`ts_class_iter(this: &Rc<Self>) -> Self::Iter`). `Rc<C>` cannot be a Rust `IntoIterator`
+  (orphan rule), so:
+  - `for x in object` goes through `ForInObject` (priority 1, by value), which calls
+    `ts_class_iter`. A class collection implements it too (`IndexingIterator<Rc<C>>`).
+  - The runtime's newtype `ClassSeq<C>(Rc<C>)` is an `IntoIterator` (and `Clone`). The lowering
+    wraps a class's object in it where a Rust sequence is needed: an argument for a callee's
+    generic parameter constrained to `Sequence` (`FuncInfo.generic_bounds`, inline or `where`;
+    also `some Sequence`), each argument of `zip`, the receiver of `.lazy`
+    (`ClassSeq(Rc::clone(&obj)).lazy()`), and `AnySequence(object)`. A `borrowing` parameter
+    gets `&ClassSeq(Rc::clone(&obj))`.
+  - The algorithms reach `C` by autoderef, and the runtime forwards `ToSwiftArray` for `Rc<C>`.
+- A class that is an iterator also implements `SwiftClassIterator` (`ts_next(&self)`: a class's
+  `next()` reads `&self`). The newtype `ClassIter<C>(Rc<C>)` is a Rust `Iterator` that steps the
+  object, so copies share the iteration as in Swift; `AnyIterator(object)` and an
+  `I: IteratorProtocol` argument wrap the object in it. A class that is its own iterator
+  (`Sequence, IteratorProtocol`) iterates `ClassIter(Rc::clone(this))`; its storage's algorithms
+  and `ToSwiftArray` step `&self` with `iter::from_fn`.
 - In the type's own body and extensions, an unresolved bare name is an implicit-`self` member
   (`map { … }` is `self.map { … }`), as in an extension of a standard type; a member
   `typealias` (`typealias Element = Int`) is its target in member signatures.

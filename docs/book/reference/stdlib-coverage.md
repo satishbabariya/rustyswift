@@ -7,7 +7,7 @@ and prints its result. The probe passes when tswift compiles it and prints what 
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**508 of 508 probes pass.**
+**511 of 511 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -28,9 +28,9 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Result | 8 | 8 |
 | Range | 17 | 17 |
 | stride | 4 | 4 |
-| Sequence | 67 | 67 |
+| Sequence | 69 | 69 |
 | AnySequence | 2 | 2 |
-| AnyIterator | 2 | 2 |
+| AnyIterator | 3 | 3 |
 | Collection | 24 | 24 |
 | BidirectionalCollection | 6 | 6 |
 | RandomAccessCollection | 1 | 1 |
@@ -566,6 +566,8 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `your own: passed to a generic function over Sequence` | yes |
 | `your own: extension Sequence members` | yes |
 | `your own: a class that is a sequence` | yes |
+| `your own: a class passed where a Sequence is required` | yes |
+| `your own: a class that is its own iterator` | yes |
 
 ## AnySequence
 
@@ -580,6 +582,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 |---|---|
 | `from a closure` | yes |
 | `wrapping an iterator, next() on a let` | yes |
+| `wrapping a class iterator` | yes |
 
 ## Collection
 

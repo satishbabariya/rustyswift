@@ -568,17 +568,37 @@ impl<'a> Lcx<'a> {
                        fn next(&mut self) -> ::std::option::Option<Self::Item> { Self::next(self) } }";
             let elem = self.ty(&elem, super::ty::TyPos::Other);
             out.extend(self.glue_impl(src, g, self_ty, |_, ty| **ty = (*elem).clone(), sp));
+            // a class's `next()` reads `&self`, so the object itself can be stepped
+            // (`ClassIter`, for `AnyIterator(object)` and a class that is its own iterator)
+            if is_class {
+                let src = "impl ::tswift_rt::SwiftClassIterator for __TsSelf { type Element = (); \
+                           fn ts_next(&self) -> ::std::option::Option<Self::Element> { Self::next(self) } }";
+                out.extend(self.glue_impl(src, g, self_ty, |_, ty| **ty = (*elem).clone(), sp));
+            }
         }
         let Some(cspan) = span_of("Sequence") else { return out };
+        // a class that is its own iterator: iterating it steps the object (Swift's reference
+        // semantics); its storage's algorithms and `Array(object)` step it through `&self`
+        if is_class && is_iterator {
+            if func("makeIterator").is_some() {
+                self.err(cspan, format!("type '{shown}' is its own iterator; it cannot also have a `makeIterator()`"));
+                return out;
+            }
+            let src = "impl ::tswift_rt::SwiftClassSequence for __TsSelf { type Iter = ::tswift_rt::ClassIter<Self>; \
+                       fn ts_class_iter(this: &::std::rc::Rc<Self>) -> Self::Iter { ::tswift_rt::ClassIter(::std::rc::Rc::clone(this)) } } \
+                       impl ::tswift_rt::sequence::SwiftSequence for __TsSelf { type Element = <Self as ::std::iter::Iterator>::Item; \
+                       fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::from_fn(move || ::tswift_rt::SwiftClassIterator::ts_next(self)) } } \
+                       impl ::tswift_rt::sequence::UserSequence for __TsSelf {} \
+                       impl ::tswift_rt::ToSwiftArray for __TsSelf { type Element = <Self as ::std::iter::Iterator>::Item; \
+                       fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::std::iter::from_fn(|| ::tswift_rt::SwiftClassIterator::ts_next(self)).collect() } }";
+            out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
+            return out;
+        }
         // `for x in borrow s` (and every algorithm, which reads `&s`): `makeIterator()` on the
         // borrowed value, or on a copy when it consumes or mutates its sequence
         let by_ref = match func("makeIterator") {
             Some(_) if is_iterator => {
                 self.err(cspan, format!("type '{shown}' is its own iterator; it cannot also have a `makeIterator()`"));
-                return out;
-            }
-            None if is_iterator && is_class => {
-                self.err_with_note(cspan, format!("class '{shown}' cannot be its own iterator"), "make it a struct, or give it a `makeIterator()` that returns a separate iterator");
                 return out;
             }
             // iterates a copy, which is the iterator
@@ -615,6 +635,12 @@ impl<'a> Lcx<'a> {
                            fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::IntoIterator::into_iter(self) } } \
                            impl ::tswift_rt::sequence::UserSequence for __TsSelf {}";
                 out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
+                // a class's object iterates through its storage's `makeIterator()`
+                if is_class {
+                    let src = "impl ::tswift_rt::SwiftClassSequence for __TsSelf { type Iter = <Self as ::std::iter::IntoIterator>::IntoIter; \
+                               fn ts_class_iter(this: &::std::rc::Rc<Self>) -> Self::Iter { ::std::iter::IntoIterator::into_iter(&**this) } }";
+                    out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));
+                }
                 by_ref.to_string()
             }
         };
@@ -743,6 +769,13 @@ impl<'a> Lcx<'a> {
              impl ::tswift_rt::ToSwiftArray for __TsSelf { type Element = <Self as ::tswift_rt::Collection>::Element; \
              fn ts_to_array(&self) -> ::std::vec::Vec<Self::Element> { ::tswift_rt::ts_collection_array(self) } }",
         );
+        // `for x in object` over a class's object (the runtime's `ForInObject`, #359)
+        if self.ix.classes.contains_key(&tname) {
+            more.push_str(
+                " impl ::tswift_rt::SwiftClassSequence for __TsSelf { type Iter = ::tswift_rt::IndexingIterator<::std::rc::Rc<Self>>; \
+                 fn ts_class_iter(this: &::std::rc::Rc<Self>) -> Self::Iter { ::tswift_rt::IndexingIterator::new(::std::rc::Rc::clone(this)) } }",
+            );
+        }
         if bidi {
             more.push_str(
                 " impl ::tswift_rt::BidirectionalCollection for __TsSelf { \

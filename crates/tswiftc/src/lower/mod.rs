@@ -251,6 +251,9 @@ pub struct Lcx<'a> {
     /// the expected type of the free-function call whose arguments are being lowered: infers a
     /// generic callee's type parameters from its return type (`order: by { $0.age }`)
     pub generic_call_expected: Option<Type>,
+    /// the generic bounds of the function whose arguments are being lowered (a class object
+    /// passed for an `S: Sequence` is wrapped, #359)
+    pub callee_bounds: Vec<(String, Vec<String>)>,
     /// the overload base (`init_ts…`) of the initializer the construction being lowered calls,
     /// chosen by its argument types (#326)
     pub init_pick: Option<String>,
@@ -378,6 +381,7 @@ impl<'a> Lcx<'a> {
             foreign_ext_head: String::new(),
             closure_annotate: false,
             generic_call_expected: None,
+            callee_bounds: Vec::new(),
             init_pick: None,
             printable: HashSet::new(),
             describe_params: HashMap::new(),
