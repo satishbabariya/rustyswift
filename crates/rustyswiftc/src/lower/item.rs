@@ -97,7 +97,11 @@ impl<'a> Lcx<'a> {
             match &it.kind {
                 ItemKind::Import(path) => {
                     self.reject_rust_attrs(&it.attrs, "an `import`");
-                    out.extend(self.import(it, path));
+                    if matches!(path.first().map(|f| f.name.as_str()), Some("std" | "core" | "alloc")) {
+                        out.extend(self.std_import(it, path));
+                    } else {
+                        out.extend(self.import(it, path));
+                    }
                 }
                 ItemKind::Func(f) if is_operator_name(&f.name.name) => {
                     let mut assoc = ThinVec::new();
@@ -192,6 +196,55 @@ impl<'a> Lcx<'a> {
         // unused to rustc
         item.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp));
         Some(item)
+    }
+
+    /// `import std.collections` → `use ::std::collections::*;` and `import std.collections.BTreeMap`
+    /// → `use ::std::collections::BTreeMap;` (#427). A path is a module, and imported with a glob,
+    /// when it is `std.<one segment>` or in [`STD_MODULES`]. A file with a glob also gets explicit
+    /// `use`s of the runtime's core free functions (`max`, `swap`, …), so that they beat a std
+    /// function of the same name (`std::cmp::max`): Swift core names win.
+    fn std_import(&mut self, it: &Item, path: &[Ident]) -> Vec<Box<r::Item>> {
+        let segs: Vec<&str> = path.iter().map(|id| id.name.as_str()).collect();
+        if segs[0] == "alloc" {
+            let rest = segs[1..].join(".");
+            self.err(path[0].span, format!("`alloc` is re-exported by `std`: import `std.{}`", if rest.is_empty() { "collections" } else { &rest }));
+            return vec![];
+        }
+        if segs.len() == 1 {
+            self.err(it.span, format!("import a module of `{0}`, such as `import {0}.collections`", segs[0]));
+            return vec![];
+        }
+        let sp = self.sp(it.span);
+        let lo = sp.shrink_to_lo();
+        let glob = segs.len() == 2 || STD_MODULES.contains(&segs[1..].join(".").as_str());
+        if !glob && CORE_FUNCTIONS.contains(&segs[segs.len() - 1]) {
+            let name = segs[segs.len() - 1];
+            self.err(path[path.len() - 1].span, format!("`{name}` is a Swift core name; call `{}` by its path instead", segs.join(".")));
+            return vec![];
+        }
+        let mut out = vec![];
+        let mut item = if glob {
+            self.rb.use_glob(&segs, sp)
+        } else {
+            let mut segments = ThinVec::with_capacity(segs.len() + 1);
+            segments.push(r::PathSegment::path_root(sp));
+            segments.extend(path.iter().map(|id| r::PathSegment::from_ident(self.rb.ident(&id.name, self.sp(id.span)))));
+            self.rb.use_simple(self.rb.path_from_segments(segments, sp), sp)
+        };
+        item.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp));
+        out.push(item);
+        let file = self.sess.source_map().lookup_source_file(sp.lo()).start_pos;
+        if glob && self.std_pinned.insert(file) {
+            for name in CORE_FUNCTIONS {
+                if self.ix.funcs_by_base.contains_key(*name) || self.ix.types.contains(*name) {
+                    continue;
+                }
+                let mut u = self.rb.use_simple(self.rb.global_path(&["rustyswift_rt", "prelude", name], lo), lo);
+                u.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, lo));
+                out.push(u);
+            }
+        }
+        out
     }
 
     /// Is `name` a crate given to the compiler with `--extern` (not the runtime)?
@@ -3170,3 +3223,36 @@ fn mentions_self_ty(d: &r::FnDecl) -> bool {
     let has = |t: &r::Ty| rustc_ast_pretty::pprust::ty_to_string(t).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "Self");
     d.inputs.iter().skip(1).any(|p| has(&p.ty)) || matches!(&d.output, r::FnRetTy::Ty(t) if has(t))
 }
+
+/// The runtime prelude's free functions and types that a std module may also export
+/// (`std::cmp::max`, `std::mem::swap`, `std::iter::zip`): pinned by an explicit `use` in a file
+/// that imports a std module, so the Swift meaning wins (#427).
+const CORE_FUNCTIONS: &[&str] =
+    &["abs", "assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt", "swap", "zip", "Character", "UTF8", "UTF16", "UTF32"];
+
+/// The modules of `std` and `core` below the first level (`std.collections.hash_map`), which
+/// `import` brings in with a glob; any other path of three or more segments is one item.
+/// `tests/run/import_std_modules.swift` imports every entry, so the gate catches a module a
+/// toolchain update removes.
+const STD_MODULES: &[&str] = &[
+    "collections.binary_heap",
+    "collections.btree_map",
+    "collections.btree_set",
+    "collections.hash_map",
+    "collections.hash_set",
+    "collections.linked_list",
+    "collections.vec_deque",
+    "f32.consts",
+    "f64.consts",
+    "io.prelude",
+    "os.fd",
+    "os.raw",
+    "os.unix",
+    "os.unix.ffi",
+    "os.unix.fs",
+    "os.unix.net",
+    "os.unix.process",
+    "sync.atomic",
+    "sync.mpsc",
+];
+
