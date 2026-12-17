@@ -22,7 +22,7 @@ jobs:
             tests/interop/deps/target
           key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tests/interop/deps/Cargo.lock') }}
       - name: Unit tests (parser, runtime, diagnostics rewriting)
-        run: cargo test -p tswift-syntax -p tswift-rt -p tswiftc -p tswift
+        run: cargo test -p rustyswift-syntax -p rustyswift-rt -p rustyswiftc -p rustyswift
       - name: End-to-end tests
         run: ./tests/run.sh
       - name: Doc tests (every sample in docs/book)
@@ -31,7 +31,7 @@ jobs:
         run: ./tests/interop/run.sh
       - name: Multi-file modules, libraries and packages
         run: ./tests/modules/run.sh
-      - name: Language server sessions (tswift lsp)
+      - name: Language server sessions (rustyswift lsp)
         run: ./tests/lsp/run.sh
       - name: Larger apps (multi-file packages, 300-800 lines each)
         run: ./tests/apps/run.sh
@@ -54,8 +54,8 @@ jobs:
       - name: Robustness (parser fuzz smoke run, no-ICE corpus)
         # Known, filed issues are allow-listed in tests/robustness/known.txt.
         run: |
-          cargo build -q -p tswift-fuzz --profile fuzz
-          target/fuzz/tswift-fuzz parse --seed 1 --execs 20000 --time 180 --corpus tests --corpus examples \
+          cargo build -q -p rustyswift-fuzz --profile fuzz
+          target/fuzz/rustyswift-fuzz parse --seed 1 --execs 20000 --time 180 --corpus tests --corpus examples \
             --known tests/robustness/known.txt --out tests/out/fuzz
           ICE_TIMEOUT=30 ICE_FUZZ_SECS=60 tests/robustness/ice.sh
       - name: Upload robustness findings

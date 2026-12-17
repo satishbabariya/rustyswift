@@ -1,5 +1,5 @@
 // actors and task groups, written as the plain sequential Rust one would write for this
-// workload: the "actor" is a struct owned by the loop and each "task" is a function call. tswift
+// workload: the "actor" is a struct owned by the loop and each "task" is a function call. rustyswift
 // runs its tasks on one thread in a fixed order, so this measures the overhead of its tasks,
 // awaits and actor calls.
 struct Tally {

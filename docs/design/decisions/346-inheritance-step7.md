@@ -57,7 +57,7 @@ parameters:
 **Libraries.** A library's generic hierarchy works for its clients: `Box<Int>` from the library,
 its subclasses, casts and printing. A client's subclass of a library's generic class is an
 error for now: "subclassing the generic class 'Box' of another module is not supported in
-tswift yet". `extern_hier_class` would need the library class's generics and its arguments in
+RustySwift yet". `extern_hier_class` would need the library class's generics and its arguments in
 the impl shapes above. The same error covers a generic client class under a library class.
 
 **Still errors** (each saying so; the first two and the library case above are implemented

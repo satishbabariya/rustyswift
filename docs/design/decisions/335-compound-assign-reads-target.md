@@ -3,7 +3,7 @@
 `ws[0] += ws[1]`, `s += s` and `grid[0] += grid[1]` are valid Swift. Swift evaluates the right
 side before the inout access to the target begins.
 
-tswift lowered these to an overloaded compound assignment:
+RustySwift lowered these to an overloaded compound assignment:
 `(*ts_at_mut(&mut ws, 0)) += &ts_get(&ws, 1)` for `String`'s `AddAssign<&str>`, or
 `ts_concat_assign(&mut grid[0], &grid[1])` for arrays. Rust takes the target's `&mut` first, so
 reading the target on the right side was E0502. A primitive `+=` (`ns[0] += ns[1]` on `Int`s)

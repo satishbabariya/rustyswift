@@ -1,29 +1,29 @@
 # Bumping the Rust toolchain
 
-tswiftc is a rustc driver. It links rustc's internal crates (`rustc_ast`, `rustc_driver`, …),
-which are unstable and change with every nightly, so tswift pins one nightly in
+rustyswiftc is a rustc driver. It links rustc's internal crates (`rustc_ast`, `rustc_driver`, …),
+which are unstable and change with every nightly, so RustySwift pins one nightly in
 `rust-toolchain.toml`. This page covers where that API is used, the bump procedure, what to
 re-run afterwards, and the breakages to expect.
 
 ## Where the rustc API is used
 
 Only these files may use a `rustc_*` crate. `scripts/check-rustc-api.sh` enforces it, and
-`cargo test -p tswiftc` runs that script (`crates/tswiftc/tests/rustc_api.rs`), so the gate
+`cargo test -p rustyswiftc` runs that script (`crates/rustyswiftc/tests/rustc_api.rs`), so the gate
 fails on a new use anywhere else.
 
 | file | what it uses |
 |---|---|
-| `crates/tswiftc/src/main.rs` | the driver: `rustc_driver` entry point, `Callbacks`, `interface::Config`, session options, early diagnostics, emitting our own diagnostics |
-| `crates/tswiftc/src/module.rs` | multi-file modules and library interfaces: the `Session`, the source map, `BytePos`/`Span`, `--extern` locations, output file names |
-| `crates/tswiftc/src/tokens.rs` | synthesized token streams for lowered items (`LazyTokenStream`, `rustc_parse::Parser` for items built from source text) |
-| `crates/tswiftc/src/rb.rs` | the AST builder: every `rustc_ast` node, token and literal is built here |
-| `crates/tswiftc/src/lower/` | the lowering; it builds the AST through `rb.rs`, and names `rustc_ast` node kinds (`ExprKind`, `PatKind`, `TyKind`) and `rustc_span::Span` |
-| `crates/tswiftc/src/diagnostics/` | rustc's diagnostics rendered in Swift terms: a custom emitter, `MultiSpan`, `ErrorOutputType`, and text rewrites of rustc's messages (`text.rs`) |
-| `crates/tswiftc/src/ide.rs` | `--ide-facts` for `tswift lsp`: a HIR visitor (`intravisit::Visitor`, `nested_filter::OnlyBodies`, `hir_visit_all_item_likes_in_crate`), `TypeckResults` (`qpath_res`, `type_dependent_def_id`, `field_index`, `expr_ty_opt`, `node_type_opt`), `def_ident_span`, the source map, and type printing (`with_no_trimmed_paths!`, `with_no_visible_paths!`) |
+| `crates/rustyswiftc/src/main.rs` | the driver: `rustc_driver` entry point, `Callbacks`, `interface::Config`, session options, early diagnostics, emitting our own diagnostics |
+| `crates/rustyswiftc/src/module.rs` | multi-file modules and library interfaces: the `Session`, the source map, `BytePos`/`Span`, `--extern` locations, output file names |
+| `crates/rustyswiftc/src/tokens.rs` | synthesized token streams for lowered items (`LazyTokenStream`, `rustc_parse::Parser` for items built from source text) |
+| `crates/rustyswiftc/src/rb.rs` | the AST builder: every `rustc_ast` node, token and literal is built here |
+| `crates/rustyswiftc/src/lower/` | the lowering; it builds the AST through `rb.rs`, and names `rustc_ast` node kinds (`ExprKind`, `PatKind`, `TyKind`) and `rustc_span::Span` |
+| `crates/rustyswiftc/src/diagnostics/` | rustc's diagnostics rendered in Swift terms: a custom emitter, `MultiSpan`, `ErrorOutputType`, and text rewrites of rustc's messages (`text.rs`) |
+| `crates/rustyswiftc/src/ide.rs` | `--ide-facts` for `rustyswift lsp`: a HIR visitor (`intravisit::Visitor`, `nested_filter::OnlyBodies`, `hir_visit_all_item_likes_in_crate`), `TypeckResults` (`qpath_res`, `type_dependent_def_id`, `field_index`, `expr_ty_opt`, `node_type_opt`), `def_ident_span`, the source map, and type printing (`with_no_trimmed_paths!`, `with_no_visible_paths!`) |
 
-`tswift-syntax`, `tswift-rt` (the runtime, which links into user programs), `tswift` (the CLI)
-and `tswift-fuzz` must not use the rustc API. The runtime is compiled by `crates/tswiftc/build.rs`
-with the same rustc as tswiftc, so it needs no changes for a bump unless the standard library it
+`rustyswift-syntax`, `rustyswift-rt` (the runtime, which links into user programs), `rustyswift` (the CLI)
+and `rustyswift-fuzz` must not use the rustc API. The runtime is compiled by `crates/rustyswiftc/build.rs`
+with the same rustc as rustyswiftc, so it needs no changes for a bump unless the standard library it
 uses changes.
 
 When you add code that needs the rustc API, put it in `rb.rs` if `lower/` would otherwise build a
@@ -31,7 +31,7 @@ node or token by hand. A constructor in one place means one fix per bump.
 
 ## Unstable features the generated code enables
 
-Every program tswiftc compiles is a Rust crate with these crate attributes
+Every program rustyswiftc compiles is a Rust crate with these crate attributes
 (`Lcx::crate_attrs`, `lower/mod.rs`). Each is a dependency on a nightly-only feature that a bump
 can break.
 
@@ -39,7 +39,7 @@ can break.
 |---|---|---|---|
 | `deref_patterns` (with `allow(incomplete_features)`) | always | matching inside the payload of an `indirect` enum case: the payload is a `Box<T>`, and a sub-pattern that is not a plain name or `_` becomes `deref!(pat)` (`PatKind::Deref`, `lower/pat.rs`, #139) | bind the payload to a fresh name in the pattern and match the inner pattern in the arm, as `if let pat = *name` in a match guard or a nested `match`. Arms then need fall-through to the next arm (a labelled block), so it is more code, not a redesign. `box_patterns` is no alternative: it is also unstable. |
 | `thread_local` | only in a crate that has global variables that functions use (#220) | the `#[thread_local] static __tsG: __TsGlobals` that holds the global cells | the stable `thread_local!` macro with a `const` initializer, with each access going through `__tsG.with(\|g\| g.x.get(…))`. The runtime API (`Global<T>`) stays the same; only the lowering of the cell base changes. Each access gets a little slower (`LocalKey::with`). |
-| `rustc_private` | in tswiftc itself (`main.rs`), not in generated code | linking rustc's crates | none: tswiftc is a rustc driver |
+| `rustc_private` | in rustyswiftc itself (`main.rs`), not in generated code | linking rustc's crates | none: rustyswiftc is a rustc driver |
 
 The generated code is edition 2024 and also relies on features that are stable there: let
 chains, `async fn`, `impl Trait` in return position, and `!` as a function's return type. The
@@ -63,9 +63,9 @@ Removing a feature attribute from `crate_attrs` and running `tests/run.sh` and
    belong to one toolchain, and mixing them gives confusing errors.
 
    ```sh
-   git worktree add ../tswift-bump origin/main && cd ../tswift-bump
+   git worktree add ../rustyswift-bump origin/main && cd ../rustyswift-bump
    sed -i 's/^channel = .*/channel = "nightly-YYYY-MM-DD"/' rust-toolchain.toml
-   cargo build -p tswiftc 2>&1 | tee bump.log
+   cargo build -p rustyswiftc 2>&1 | tee bump.log
    ```
 3. **Fix the compile errors**, file by file. Expect them in the order of the table above:
    `main.rs`, `diagnostics/`, `rb.rs`, `tokens.rs`, and only rarely in `lower/`. To see how an
@@ -83,8 +83,8 @@ Removing a feature attribute from `crate_attrs` and running `tests/run.sh` and
    - `docs/research/rustc-ast-and-driver.md` (the pin and its rustc version, at the top and in
      the build section).
 
-   `scripts/install.sh`, `scripts/package.sh` and `tswift setup` read `rust-toolchain.toml` and
-   need no edit. Then reinstall (`scripts/install.sh`) and check that `tswift --version` shows the
+   `scripts/install.sh`, `scripts/package.sh` and `rustyswift setup` read `rust-toolchain.toml` and
+   need no edit. Then reinstall (`scripts/install.sh`) and check that `rustyswift --version` shows the
    new toolchain.
 6. **Open a PR that does only the bump**, with the list of breakages and fixes in its
    description. Add any new kind of breakage to the table below.
@@ -93,14 +93,14 @@ Removing a feature attribute from `crate_attrs` and running `tests/run.sh` and
 
 The full gate, in this order (each step needs the previous one to pass):
 
-1. `cargo test -p tswift-syntax -p tswift-rt -p tswiftc -p tswift`. This includes the
+1. `cargo test -p rustyswift-syntax -p rustyswift-rt -p rustyswiftc -p rustyswift`. This includes the
    rustc-API boundary check and the runtime's tests, which run against the new standard library.
 2. `./tests/run.sh`: end-to-end programs, expected compile errors (`tests/fail`) and traps.
 3. `./tests/conformance/run.sh`: the Swift conformance programs (`xfail.txt` must not change).
 4. `./tests/docs/run.sh`: every sample in the book, including the error and trap texts.
 5. `./tests/interop/run.sh`: Rust crates from crates.io (rustc changes can break their builds).
 6. `./tests/modules/run.sh`: multi-file modules, libraries and their interfaces, packages.
-7. `./tests/lsp/run.sh`: `tswift lsp` sessions, including check-only compiler runs.
+7. `./tests/lsp/run.sh`: `rustyswift lsp` sessions, including check-only compiler runs.
 8. `./tests/apps/run.sh`: larger multi-file apps and libraries; prints build and run times.
 9. `./tests/stdlib/run.sh`: standard-library coverage probes (`tests/stdlib/missing.txt` must not
    grow).
@@ -109,12 +109,12 @@ Also run these:
 - `tests/robustness/ice.sh`: no internal compiler errors on any program we have. A new rustc can
   ICE on an AST it used to accept, for example because of a node id or span invariant.
 - `scripts/install.sh` into a temporary directory, then run a program through the installed
-  `tswift`. This checks the rpath to `librustc_driver-*.so` and the runtime rlib that `build.rs`
+  `rustyswift`. This checks the rpath to `librustc_driver-*.so` and the runtime rlib that `build.rs`
   compiles.
 
 ## Common breakages and their fixes
 
-These come from real builds. The first block is a dry run made on 2026-12-16: tswiftc at the
+These come from real builds. The first block is a dry run made on 2026-12-16: rustyswiftc at the
 pinned `nightly-2026-12-16` was built against `nightly-2026-09-15`, three months earlier. It
 failed with 15 errors. Read in reverse, they are the API changes between those two nightlies,
 which is what a three-month bump looks like.
@@ -146,7 +146,7 @@ Other kinds of breakage to expect:
   `tests/robustness/ice.sh` finds these; the fix is usually in `rb.rs` (`DUMMY_NODE_ID`
   placement) or `tokens.rs`.
 - **A standard library change in the runtime.** A newly deprecated or renamed `std` API used by
-  `tswift-rt` breaks `build.rs`'s compilation of the runtime.
+  `rustyswift-rt` breaks `build.rs`'s compilation of the runtime.
 
 ## History
 

@@ -1,6 +1,6 @@
 # Build release bundles (scripts/package.sh) for each target and attach them to a GitHub
 # release. Triggered by pushing a tag `v<version>` that matches the workspace version.
-# `tswift setup` downloads   releases/download/v<version>/tswift-<version>-<target>.tar.gz
+# `rustyswift setup` downloads   releases/download/v<version>/rustyswift-<version>-<target>.tar.gz
 name: release
 
 on:
@@ -41,25 +41,25 @@ jobs:
 
       - name: Check the bundle's target
         shell: bash
-        run: test -f "dist/tswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
+        run: test -f "dist/rustyswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
 
-      - name: Smoke-test the bundle with `tswift setup`
+      - name: Smoke-test the bundle with `rustyswift setup`
         shell: bash
         run: |
-          bundle="$GITHUB_WORKSPACE/dist/tswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
-          export TSWIFT_HOME="$RUNNER_TEMP/tswift-home"
-          cp target/release/tswift "$RUNNER_TEMP/tswift"
+          bundle="$GITHUB_WORKSPACE/dist/rustyswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
+          export RUSTYSWIFT_HOME="$RUNNER_TEMP/rustyswift-home"
+          cp target/release/rustyswift "$RUNNER_TEMP/rustyswift"
           mkdir -p "$RUNNER_TEMP/work" && cd "$RUNNER_TEMP/work"
-          "$RUNNER_TEMP/tswift" setup --bundle "$bundle"
-          export PATH="$TSWIFT_HOME/bin:$PATH"
-          tswift --version
-          cp "$GITHUB_WORKSPACE/examples/shapes.tswift" .
-          tswift run shapes.tswift
-          tswift build --release shapes.tswift -o shapes && ./shapes
+          "$RUNNER_TEMP/rustyswift" setup --bundle "$bundle"
+          export PATH="$RUSTYSWIFT_HOME/bin:$PATH"
+          rustyswift --version
+          cp "$GITHUB_WORKSPACE/examples/shapes.swift" .
+          rustyswift run shapes.swift
+          rustyswift build --release shapes.swift -o shapes && ./shapes
 
       - uses: actions/upload-artifact@v4
         with:
-          name: tswift-${{ matrix.target }}
+          name: rustyswift-${{ matrix.target }}
           path: dist/*.tar.gz*
           if-no-files-found: error
 
@@ -78,6 +78,6 @@ jobs:
           ls -l dist
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "tswift ${GITHUB_REF_NAME#v}" \
+            --title "RustySwift ${GITHUB_REF_NAME#v}" \
             --generate-notes \
             --prerelease

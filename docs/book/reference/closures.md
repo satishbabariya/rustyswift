@@ -290,7 +290,7 @@ the enclosing scope.
 ## How this differs from Swift
 
 - Swift closures are reference types that share captured variables through heap boxes; changes
-  made by the closure are visible outside it, and the other way round. tswift closures own or
+  made by the closure are visible outside it, and the other way round. RustySwift closures own or
   borrow their captures as Rust closures do, and there is no shared box.
 - A closure that mutates its captures borrows them mutably while it is alive.
 - A global variable is not captured: a closure that names one reads and writes the global itself,

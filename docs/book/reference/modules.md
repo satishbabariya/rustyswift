@@ -1,21 +1,21 @@
 # Modules, access control and packages
 
-A tswift **module** is a set of `.tswift` files compiled together into one Rust crate, the way a
+A RustySwift **module** is a set of `.swift` files compiled together into one Rust crate, the way a
 Swift module is a set of `.swift` files. Every top-level declaration of every file is visible in
 all the other files, with no `import` and in any order. A module is either a program or a
-**library** that other modules `import`. A **package** is a directory with a `tswift.toml`
-manifest that names a module and its dependencies, and is built by `tswift build`, `run` and `test`.
+**library** that other modules `import`. A **package** is a directory with a `rustyswift.toml`
+manifest that names a module and its dependencies, and is built by `rustyswift build`, `run` and `test`.
 
 ## Compiling several files
 
-Give `tswiftc` (or `tswift build`) several files, or a directory, which stands for every `.tswift`
+Give `rustyswiftc` (or `rustyswift build`) several files, or a directory, which stands for every `.swift`
 file under it:
 
 ```console
-$ tswiftc main.tswift shapes.tswift report.tswift -o report
-$ tswiftc Sources/ -o report
-$ tswift build Sources/ -o report
-$ tswift run Sources/
+$ rustyswiftc main.swift shapes.swift report.swift -o report
+$ rustyswiftc Sources/ -o report
+$ rustyswift build Sources/ -o report
+$ rustyswift run Sources/
 ```
 
 All the files are parsed, indexed and lowered together, so a struct in one file can be extended in
@@ -23,18 +23,18 @@ a second and made to conform to a protocol from a third. Diagnostics point at th
 the problem is in.
 
 Top-level code (statements outside any declaration) is allowed only in a file named
-`main.tswift`, or in the only file of a one-file program, as in Swift. Top-level `let`s and
+`main.swift`, or in the only file of a one-file program, as in Swift. Top-level `let`s and
 `var`s are allowed in every file, and are globals visible in every file of the module. One in
-`main.tswift` is initialized when its declaration runs; one in another file (or in a library) the
+`main.swift` is initialized when its declaration runs; one in another file (or in a library) the
 first time it is used, as in Swift.
 
 ```swift
-// file: main.tswift
+// file: main.swift
 let c = Circle(radius: 2)
 print(c.describe(), c.diameter)
 print(unitCircle.area(), Units.name)
 
-// file: circle.tswift
+// file: circle.swift
 struct Circle: Shape {
     var radius: Int
     func area() -> Int { 3 * radius * radius }
@@ -42,7 +42,7 @@ struct Circle: Shape {
 
 let unitCircle = Circle(radius: 1)
 
-// file: shape.tswift
+// file: shape.swift
 protocol Shape {
     func area() -> Int
 }
@@ -66,28 +66,28 @@ a shape of area 12 4
 3 cm²
 ```
 
-Code outside `main.tswift` must be in a declaration:
+Code outside `main.swift` must be in a declaration:
 
 ```swift,fail
-// file: main.tswift
+// file: main.swift
 print(greeting)
 
-// file: setup.tswift
+// file: setup.swift
 let greeting = "hello"
 print("setting up")
 ```
 
 ```error
 expressions are not allowed at the top level
-setup.tswift:3:1
-top-level code is only allowed in `main.tswift`
+setup.swift:3:1
+top-level code is only allowed in `main.swift`
 ```
 
 ## Access control
 
-tswift has Swift's four access levels, and each one is a Rust visibility:
+RustySwift has Swift's four access levels, and each one is a Rust visibility:
 
-| tswift | visible in | Rust |
+| RustySwift | visible in | Rust |
 |---|---|---|
 | `open` | like `public`; other modules can also subclass the class and override the member | `pub` |
 | `public` | every module that imports this one | `pub` |
@@ -106,12 +106,12 @@ As in Swift, `private` on a member is file-wide, not limited to the type's decla
 `private` also admits extensions in the same file), and `private(set)` is accepted and ignored.
 
 ```swift,fail
-// file: main.tswift
+// file: main.swift
 let v = Vault()
 print(v.code)
 print(secret())
 
-// file: vault.tswift
+// file: vault.swift
 struct Vault {
     private var code = 1234
 }
@@ -154,14 +154,14 @@ print(Point(x: 1, y: 2).sum())
 ## Libraries
 
 A module compiled with `--crate-type lib` is a library: an `.rlib`, plus an **interface** file next
-to it with the extension `.tswiftmodule`. The interface holds the library's `public` declarations
-(and the extensions of its public types), as tswift source. Top-level code is not allowed in a
+to it with the extension `.rustyswiftmodule`. The interface holds the library's `public` declarations
+(and the extensions of its public types), as RustySwift source. Top-level code is not allowed in a
 library.
 
 ```console
-$ tswiftc Geometry/ --crate-type lib --crate-name Geometry -o build/libGeometry.rlib
+$ rustyswiftc Geometry/ --crate-type lib --crate-name Geometry -o build/libGeometry.rlib
 $ ls build
-libGeometry.rlib  libGeometry.tswiftmodule
+libGeometry.rlib  libGeometry.rustyswiftmodule
 ```
 
 Another module imports it by name, and gets the crate with `--extern` (the doc tests skip this
@@ -175,7 +175,7 @@ print(p.distance(to: origin()))
 ```
 
 ```console
-$ tswiftc main.tswift --extern Geometry=build/libGeometry.rlib -o app
+$ rustyswiftc main.swift --extern Geometry=build/libGeometry.rlib -o app
 ```
 
 `import Geometry` brings every public name of the library into the importing file (Swift's
@@ -201,7 +201,7 @@ The internal declarations of a library are not visible to a client:
 
 ```text
 error[E0616]: property `label` of `Geometry.Point` is inaccessible due to its protection level
- --> BadApp/src/main.tswift:7:9
+ --> BadApp/src/main.swift:7:9
   |
 7 | print(p.label)
   |         ^^^^^ inaccessible property
@@ -250,17 +250,17 @@ for p in borrow pets {
 
 ## Packages
 
-A package is a directory with a `tswift.toml` manifest, its module's files in `src/`, and test
+A package is a directory with a `rustyswift.toml` manifest, its module's files in `src/`, and test
 programs in `tests/`:
 
 ```text
 App/
-├── tswift.toml
+├── rustyswift.toml
 ├── src/
-│   ├── main.tswift
-│   └── report.tswift
+│   ├── main.swift
+│   └── report.swift
 └── tests/
-    └── report_test.tswift   (+ report_test.out, the expected output)
+    └── report_test.swift   (+ report_test.out, the expected output)
 ```
 
 ```toml
@@ -269,23 +269,23 @@ name = "App"            # the module name; `import App` for a library
 type = "bin"            # "bin" (a program, the default) or "lib" (a library)
 
 [dependencies]
-Geometry = { path = "../Geometry" }   # another tswift package; it must be a library
+Geometry = { path = "../Geometry" }   # another rustyswift package; it must be a library
 
 [rust]
 deps = "rust-deps"      # a Cargo package whose [dependencies] the module can import
 ```
 
 `[rust] deps` is the `--deps` flag of [Rust interop](rust-interop.md#using-rust-crates): the
-Cargo package's crates are built with tswift's toolchain and can be imported (`import serde`).
+Cargo package's crates are built with RustySwift's toolchain and can be imported (`import serde`).
 The manifest is a small subset of TOML: sections, strings and one-line inline tables.
 
 In a package directory (or below one):
 
 | command | what it does |
 |---|---|
-| `tswift build` | build the dependencies, then the package, into `.build/debug/` (`--release`: `.build/release/`) |
-| `tswift run [args…]` | build, then run the program with `args` |
-| `tswift test` | build, then compile and run every program in `tests/`; a library package can be `import`ed by them |
+| `rustyswift build` | build the dependencies, then the package, into `.build/debug/` (`--release`: `.build/release/`) |
+| `rustyswift run [args…]` | build, then run the program with `args` |
+| `rustyswift test` | build, then compile and run every program in `tests/`; a library package can be `import`ed by them |
 
 A program builds to `.build/debug/<name>`; a library to `.build/debug/lib<name>.rlib` and its
 interface. Dependencies are built first, into the same directory, and only rebuilt when their

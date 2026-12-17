@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Larger programs (300–800 lines each): tests/apps/<name>/ is a tswift package (tswift.toml,
+# Larger programs (300–800 lines each): tests/apps/<name>/ is a rustyswift package (rustyswift.toml,
 # sources in src/, several files, often a library package next to it). A package with an
-# `expected.out` is an app: it is built from scratch with `tswift build`, run, and its stdout must
+# `expected.out` is an app: it is built from scratch with `rustyswift build`, run, and its stdout must
 # equal `expected.out`. A package without one is a library that apps depend on.
 #
 # Prints a table of build (compile) time and run time per app.
@@ -11,7 +11,7 @@ set -u
 cd "$(dirname "$0")/../.."
 cargo build -q --workspace || exit 1
 ROOT=$PWD
-TSWIFT=$ROOT/target/debug/tswift
+RUSTYSWIFT=$ROOT/target/debug/rustyswift
 OUT=$ROOT/tests/apps/out
 rm -rf "$OUT"; mkdir -p "$OUT"
 filter="${1:-}"
@@ -27,12 +27,12 @@ for d in tests/apps/*/; do
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
   log="$OUT/$name"
   t0=$(now)
-  if ! (cd "$d" && "$TSWIFT" build) > "$log.build" 2>&1; then
+  if ! (cd "$d" && "$RUSTYSWIFT" build) > "$log.build" 2>&1; then
     echo "FAIL (build) $name"; sed 's/^/    /' "$log.build" | tail -40
     fail=$((fail+1)); failed+=("$name"); continue
   fi
   t1=$(now)
-  pkg=$(grep -oP '^name\s*=\s*"\K[^"]+' "$d/tswift.toml" | head -1)
+  pkg=$(grep -oP '^name\s*=\s*"\K[^"]+' "$d/rustyswift.toml" | head -1)
   bin="$d/.build/debug/$pkg"
   t2=$(now)
   "$bin" > "$log.stdout" 2> "$log.stderr"; code=$?
@@ -47,9 +47,9 @@ for d in tests/apps/*/; do
   fi
   # lines and files of the app and the library packages it depends on
   dirs=("$d")
-  while read -r dep; do dirs+=("$d/$dep"); done < <(grep -oP 'path\s*=\s*"\K[^"]+' "$d/tswift.toml")
-  files=$(cat <(for x in "${dirs[@]}"; do ls "$x"/src/*.tswift; done) | wc -l)
-  lines=$(cat $(for x in "${dirs[@]}"; do ls "$x"/src/*.tswift; done) | wc -l)
+  while read -r dep; do dirs+=("$d/$dep"); done < <(grep -oP 'path\s*=\s*"\K[^"]+' "$d/rustyswift.toml")
+  files=$(cat <(for x in "${dirs[@]}"; do ls "$x"/src/*.swift; done) | wc -l)
+  lines=$(cat $(for x in "${dirs[@]}"; do ls "$x"/src/*.swift; done) | wc -l)
   printf '%-14s %6s %6s %10s %8s\n' "$name" "$lines" "$files" "$(secs "$t0" "$t1")" "$(secs "$t2" "$t3")" >> "$OUT/table.txt"
   pass=$((pass+1)); echo "ok   $name"
 done

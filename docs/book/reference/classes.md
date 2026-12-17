@@ -2,7 +2,7 @@
 
 A class is a reference type. Several references can point to the same object, a change made
 through one of them is seen through all of them, and the object is freed (its `deinit` runs)
-when the last strong reference goes away. tswift classes follow Swift's model, with three
+when the last strong reference goes away. RustySwift classes follow Swift's model, with three
 differences that come from the Rust core: a reference held in a variable *moves* like any other
 non-`Copyable` value (`copy` makes a second reference), a class object cannot cross threads, and
 class inheritance is still being completed (see [Inheritance](#inheritance)).
@@ -106,7 +106,7 @@ class 'User' has no initializers
 ## References, `copy` and identity
 
 Assigning a class reference, or passing it to a consuming position, moves the reference, as
-with every non-`Copyable` value in tswift. `copy` makes a second reference to the *same*
+with every non-`Copyable` value in rustyswift. `copy` makes a second reference to the *same*
 object (it does not copy the object). `===` and `!==` compare identity.
 
 ```swift
@@ -264,7 +264,7 @@ public operators work on its classes in a client, as its `==` does.
 
 ## Printing
 
-A class prints as `module.Name`, as in Swift: in `shapes.tswift`, `print(Circle())` prints
+A class prints as `module.Name`, as in Swift: in `shapes.swift`, `print(Circle())` prints
 `shapes.Circle`, and a generic class adds its type arguments (`shapes.Box<Swift.Int>`). The
 module is the file name, or `main` when the file name is not an identifier. A class that
 conforms to `CustomStringConvertible` prints its `description`:
@@ -347,7 +347,7 @@ free 1
 free 2
 ```
 
-`unowned(unsafe)` is accepted and means `unowned`: tswift always checks.
+`unowned(unsafe)` is accepted and means `unowned`: RustySwift always checks.
 
 ## Closures and capture lists
 
@@ -559,7 +559,7 @@ Accesses to *different* properties of one object never conflict.
 
 Swift's guidance applies: share behavior with protocols (and protocol extensions) and
 composition first. When a design does call for a class hierarchy, or when you port Swift code
-that has one, tswift supports single inheritance: a superclass, `override`, `super`, upcasts and
+that has one, RustySwift supports single inheritance: a superclass, `override`, `super`, upcasts and
 dynamic dispatch, with Swift's rules.
 
 ```swift
@@ -650,7 +650,7 @@ target: 20 -> 21
 - The class that declares a stored property sets it directly in its own designated
   initializers: a subclass's observers do not run there, as in Swift.
 - Static members are inherited: `LoggingThermostat.make()` calls `Thermostat`'s
-  `static func make()`. Overriding a `class func` or `class var` is an error (tswift has no
+  `static func make()`. Overriding a `class func` or `class var` is an error (RustySwift has no
   metatypes to dispatch on).
 - Changing part of an overridden property in place (`items.append(x)`, `items[i] = v`) goes
   through its getter and setter, so the overriding observers run, as in Swift.
@@ -752,7 +752,7 @@ overridable storage, so that a client can override it with observers or accessor
 [Modules](modules.md#subclassing-across-modules).
 
 Class inheritance follows its [design](../../design/proposals/class-inheritance.md), which also
-lists what tswift leaves out on purpose: metatypes and overridden `class` members. A method
+lists what RustySwift leaves out on purpose: metatypes and overridden `class` members. A method
 override can narrow its return type, as in Swift (`override func copy() -> Dog` where the base
 returns `Animal`, or `Dog` where it returns `Animal?`); a call on a `Dog` returns a `Dog`. A
 subscript or property override cannot narrow its type yet. These shapes are errors for now, each one saying so:
@@ -785,7 +785,7 @@ final class Dog: Animal {}
 ```
 
 ```error
-the conformance of a class in a hierarchy to 'Codable' is not supported in tswift yet
+the conformance of a class in a hierarchy to 'Codable' is not supported in rustyswift yet
 ```
 
 ## How classes map to Rust

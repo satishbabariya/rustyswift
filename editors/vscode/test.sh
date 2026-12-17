@@ -5,11 +5,11 @@
 #   2. package.json points at files that exist, and package-lock.json matches its dependencies.
 #   3. The grammar's keywords match the compiler's:
 #      - the reserved-* entries list exactly the lexer's keywords (define_keywords! in
-#        crates/tswift-syntax/src/token.rs);
+#        crates/rustyswift-syntax/src/token.rs);
 #      - the contextual-* entries list exactly the words the parser matches by text, except the
 #        ones it accepts only after `@`, which the attribute rule covers.
 #   4. When `node` and the dev dependencies are installed (`npm install` in editors/vscode), it
-#      tokenizes test/sample.tswift with vscode-textmate and checks the scopes in
+#      tokenizes test/sample.swift with vscode-textmate and checks the scopes in
 #      test/tokenize.js. Otherwise that step is skipped, and the script says so.
 set -u
 cd "$(dirname "$0")"
@@ -41,7 +41,7 @@ for key in ('name', 'version', 'dependencies', 'devDependencies'):
     if root.get(key) != pkg.get(key):
         fail.append(f'package-lock.json: {key} differs from package.json (run `npm install --package-lock-only`)')
 
-grammar = docs['syntaxes/tswift.tmLanguage.json']['repository']
+grammar = docs['syntaxes/rustyswift.tmLanguage.json']['repository']
 def listed(prefix):
     out = set()
     for name, rule in grammar.items():
@@ -50,7 +50,7 @@ def listed(prefix):
                 out |= set(alt.split('|'))
     return out
 
-src = '../../crates/tswift-syntax/src'
+src = '../../crates/rustyswift-syntax/src'
 token = open(f'{src}/token.rs', encoding='utf-8').read()
 table = token[token.index('define_keywords! {'):]
 table = table[:table.index('\n}')]
@@ -80,5 +80,5 @@ PY
 if command -v node >/dev/null && [[ -d node_modules/vscode-textmate && -d node_modules/vscode-oniguruma ]]; then
   node test/tokenize.js || exit 1
 else
-  echo "skip: tokenizing test/sample.tswift (needs node and \`npm install\` in editors/vscode)"
+  echo "skip: tokenizing test/sample.swift (needs node and \`npm install\` in editors/vscode)"
 fi

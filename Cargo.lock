@@ -3,30 +3,30 @@
 version = 4
 
 [[package]]
-name = "tswift"
+name = "rustyswift"
 version = "0.1.0"
 dependencies = [
- "tswift-syntax",
+ "rustyswift-syntax",
 ]
 
 [[package]]
-name = "tswift-fuzz"
+name = "rustyswift-fuzz"
 version = "0.1.0"
 dependencies = [
- "tswift-syntax",
+ "rustyswift-syntax",
 ]
 
 [[package]]
-name = "tswift-rt"
+name = "rustyswift-rt"
 version = "0.1.0"
 
 [[package]]
-name = "tswift-syntax"
+name = "rustyswift-syntax"
 version = "0.1.0"
 
 [[package]]
-name = "tswiftc"
+name = "rustyswiftc"
 version = "0.1.0"
 dependencies = [
- "tswift-syntax",
+ "rustyswift-syntax",
 ]

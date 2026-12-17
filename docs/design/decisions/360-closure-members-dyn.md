@@ -1,6 +1,6 @@
 # Closure members on trait objects (#360)
 
-**Problem.** In tswift, a closure parameter lowers to `impl FnMut(A) -> B`, and an
+**Problem.** In RustySwift, a closure parameter lowers to `impl FnMut(A) -> B`, and an
 `@escaping` one to `impl FnMut(A) -> B + 'static`. A closure result lowers to
 `impl FnMut() -> R`. These make a trait method generic, so the trait is not dyn-compatible.
 Two things were affected:

@@ -6,10 +6,10 @@ default, and the lint) waits for the project owner's confirmation, since the own
 ([differences-from-swift.md](../../book/differences-from-swift.md), Part 1, "Values move; copies
 are explicit").
 
-Step 1, the liveness analysis, is implemented: `crates/tswiftc/src/liveness.rs`, printed by
-`tswiftc --emit-implicit-copies` (see "Liveness for implicit copies" in
+Step 1, the liveness analysis, is implemented: `crates/rustyswiftc/src/liveness.rs`, printed by
+`rustyswiftc --emit-implicit-copies` (see "Liveness for implicit copies" in
 [DESIGN.md](../../DESIGN.md)). Step 2, the copies, is implemented behind
-`tswiftc --implicit-copies` (`TSWIFT_IMPLICIT_COPIES=1`), in `lower/copies.rs`; see "Implicit
+`rustyswiftc --implicit-copies` (`RUSTYSWIFT_IMPLICIT_COPIES=1`), in `lower/copies.rs`; see "Implicit
 copies" in DESIGN.md.
 
 This document measures what the model costs Swift code, and sets out the options.
@@ -22,7 +22,7 @@ This document measures what the model costs Swift code, and sets out the options
 | What does a Swift programmer hit without them? | With every spelling removed, **all 20 app packages fail** with 221 errors, and **110 of the 120 affected conformance programs fail** with 339 errors. 91% of them are "use of moved value" (E0382), and the rest are moves out of a borrow. These are first-round counts: rustc reports one error per moved value per function, and 24 programs needed a second round. |
 | What gets moved? | `String` (31%), structs and enums (21%), class references (19%), `Array` (18%) in the apps. 58% of the moves are call arguments (two thirds of the moves classified). |
 | (A) Status quo | Swift code needs about one edit per 20 lines. 52% of the conformance programs and 0 of the 15 apps compile as Swift wrote them. |
-| (B) Copy where a moved value is used later | Fixes every measured error except one. Emulated on the conformance corpus, 87 of 88 programs that converged print Swift's output; the one that does not shows that class references need special treatment (section 3.2). **It is slow on its own**: parser bench +19%, a struct argument in a loop 40×. Existing tswift code is unaffected, since it has no use after move. |
+| (B) Copy where a moved value is used later | Fixes every measured error except one. Emulated on the conformance corpus, 87 of 88 programs that converged print Swift's output; the one that does not shows that class references need special treatment (section 3.2). **It is slow on its own**: parser bench +19%, a struct argument in a loop 40×. Existing RustySwift code is unaffected, since it has no use after move. |
 | (C) B plus inferred borrows for read-only parameters and `for` loops | Same programs compile as under B. Performance matches today's hand-written `borrowing` code, because what C infers is exactly what authors write by hand in the benches. The copies that remain are the ones authors write as `copy` today. |
 | (D) A per-file or per-package switch | Best expressed as a lint level (`implicit-copy`: allow, warn or deny) rather than two dialects. With deny, it gives back today's strictness for performance-critical code. |
 | Recommendation | **C, with D as a lint**, landed so that B is never on by default without C. About 10 PRs (section 4). |
@@ -53,7 +53,7 @@ The scripts are not committed; they were throwaway regex tools. The counts can b
 Two caveats:
 - The counts are a **lower bound** for errors. rustc reports the first move of each value per
   function, and fixing it can reveal the next.
-- The older apps (adventure to statcli) were written tswift-first. The round-2 apps (scenegraph,
+- The older apps (adventure to statcli) were written rustyswift-first. The round-2 apps (scenegraph,
   bank, treelang, eventbus, warehouse, pipekit and buildbot) were written as Swift first and then
   ported. They needed fewer edits (one per 31 lines, against one per 18), but every one of them still
   fails to compile as plain Swift.
@@ -108,7 +108,7 @@ func buildGraph(_ targets: [Target]) -> Graph<String> {
     return g
 }
 
-// tswift today
+// rustyswift today
 func buildGraph(_ targets: borrowing [Target]) -> Graph<String> {
     var g = Graph<String>()
     for t in borrow targets {
@@ -119,7 +119,7 @@ func buildGraph(_ targets: borrowing [Target]) -> Graph<String> {
 }
 ```
 
-The tswift version has six edits in five lines. Each edit answers a question Swift never asks:
+The rustyswift version has six edits in five lines. Each edit answers a question Swift never asks:
 - Does the callee keep the array? If not, `borrowing`.
 - Is `targets` used after the loop? If so, `in borrow`.
 - Is `t.name` used again? If so, `copy`.
@@ -273,7 +273,7 @@ The 22 that stopped are moves that B covers by construction, but for which rustc
 - `if let x = optional` (the optional is used afterwards);
 - `switch self` in a non-consuming method;
 - captures moved into a `Task` or a closure;
-- class references, where tswift's diagnostic suggests `borrowing` instead.
+- class references, where RustySwift's diagnostic suggests `borrowing` instead.
 
 The 88 converged programs got 225 `copy` and 21 `for … in borrow` (which rustc suggests for
 loops). Their hand-written sources have 223 `copy` and 65 `borrowing`. So B inserts about as many
@@ -366,7 +366,7 @@ code it is meant to admit.**
 
 **Effort.** Five PRs:
 
-1. A liveness analysis over the tswift AST in `lower/`, covering:
+1. A liveness analysis over the RustySwift AST in `lower/`, covering:
    - locals, parameters, and `self` fields in non-mutating methods;
    - branches, `guard`, `switch`, loops, `defer` and closures.
 
@@ -432,7 +432,7 @@ regressions in section 3.2 go away:
 
 The copies that remain are where a value is both kept by the callee and used again by the caller.
 In the 88 emulated conformance programs, B inserted 225 copies where authors wrote 223 by hand, so
-the residual is the set of copies tswift authors already accept. The cost stays where tswift
+the residual is the set of copies RustySwift authors already accept. The cost stays where RustySwift
 differs from Swift: such a copy is O(n), against Swift's O(1) copy-on-write. Example:
 `g.add(t.name)` in section 1.2 clones a string under C, as `copy t.name` does today.
 
@@ -462,7 +462,7 @@ parameter is borrowed because the function only reads it; pass `copy x`".
 
 ### 3.4 (D) A switch
 
-As a **dialect switch** (`ownership = "explicit"` or `"swift"` in `tswift.toml`, or a file
+As a **dialect switch** (`ownership = "explicit"` or `"swift"` in `rustyswift.toml`, or a file
 attribute), two languages would share one syntax:
 - every doc example would have to say which mode it is in;
 - a reader could not tell from a call whether it copies.
@@ -502,7 +502,7 @@ default without the inference:
 | 1 | liveness analysis (1) | unchanged |
 | 2 | copies behind an opt-in flag (2, 3, 4) | unchanged; the stripped conformance corpus runs as a test |
 | 3 | `for` and parameter inference (6, 7, 8) | unchanged |
-| 4 | the lint (10) and docs, then turn it on (5) | Swift code compiles; code written for tswift today produces the same Rust |
+| 4 | the lint (10) and docs, then turn it on (5) | Swift code compiles; code written for RustySwift today produces the same Rust |
 | 5 | optional: `Copyable` inference (9) | |
 
 Reasons:
@@ -511,14 +511,14 @@ Reasons:
   semantics define away.
 - **B fixes acceptance, and C fixes cost.** B alone admits 220 of 221 app errors and all 339 corpus
   errors, but regresses Swift-style code by up to 40×. C infers what authors write by hand today,
-  so the measured Swift-style code matches today's hand-written speed. Existing tswift code does
+  so the measured Swift-style code matches today's hand-written speed. Existing RustySwift code does
   not change at all under either: it has no use after move to fix.
 - **It keeps the reasons for the original decision.** There is still no reference counting on
   values and no garbage collector. Every copy is still an explicit `clone()` in the generated
   Rust, and rustc still checks the result. The copies stop being visible in the source by default,
   and the lint and editor hints make them visible again on demand.
 - **It matches Swift where Swift is strict.** `borrowing`, `consuming`, `consume` and `~Copyable`
-  keep SE-0377 and SE-0390 semantics, with no implicit copies. What tswift adds over Swift stays
+  keep SE-0377 and SE-0390 semantics, with no implicit copies. What RustySwift adds over Swift stays
   available as a lint level.
 
 What stays different from Swift is the cost of a copy that remains: O(n), not copy-on-write.
