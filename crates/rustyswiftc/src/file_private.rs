@@ -552,6 +552,16 @@ impl Renamer<'_> {
             self.stripped.insert(n.span.lo);
             e.kind = ExprKind::Ident(n.clone(), vec![]);
         }
+        // `Swift.Dictionary<String, Int>()` (#442)
+        if let ExprKind::Specialize(m, g) = &e.kind
+            && let ExprKind::Member(b, n) = &m.kind
+            && let ExprKind::Ident(q, qg) = &b.kind
+            && qg.is_empty()
+            && self.strip.contains(&q.name)
+        {
+            self.stripped.insert(n.span.lo);
+            e.kind = ExprKind::Ident(n.clone(), g.clone());
+        }
         if let Some(subs) = self.super_subs
             && let Some(list) = self.self_ty.last().cloned().flatten().and_then(|c| subs.get(&c))
         {
@@ -624,6 +634,10 @@ impl Renamer<'_> {
             }
             ExprKind::Ident(id, gargs) => {
                 self.id(id);
+                self.types(gargs);
+            }
+            ExprKind::Specialize(b, gargs) => {
+                self.expr(b);
                 self.types(gargs);
             }
             ExprKind::Member(b, _)

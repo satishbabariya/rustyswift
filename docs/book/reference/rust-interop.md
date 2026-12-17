@@ -75,6 +75,24 @@ pear 3
 0 1
 ```
 
+The path can also be written in an expression, with or without generic arguments. Called with no
+arguments, a Rust type is its `new()`; a generic Rust function takes its type arguments the same
+way (Rust's turbofish, `channel::<Int>()`):
+
+```swift
+var stock = std.collections.BTreeMap<String, Int>()
+stock.insert("pear", 3)
+var q = std.collections.VecDeque<Int>.new()
+q.push_back(1)
+let (tx, rx) = std.sync.mpsc.channel<String>()
+tx.send("ready").unwrap()
+print(stock.len(), q.len(), rx.recv().unwrap())
+```
+
+```output
+1 1 ready
+```
+
 `import` brings a std module's items into the file's scope, so they need no path:
 `import std.collections` imports every public item of `std::collections`, and
 `import std.collections.BTreeMap` imports one item. Importing a trait (`import std.io.Read`) makes

@@ -536,6 +536,10 @@ impl<'a> Lcx<'a> {
         }
         match &e.kind {
             ExprKind::Int(t) => self.int_lit(t, expected, sp),
+            ExprKind::Specialize(..) => match self.specialized_crate_path(e, sp) {
+                Some((p, _)) => self.rb.expr_path(p),
+                None => self.rb.err_expr(sp),
+            },
             ExprKind::Float(t) => {
                 let suffix = expected.and_then(|t| self.numeric_of(t)).filter(|s| s.starts_with('f'));
                 self.rb.float(t, suffix, sp)
@@ -1321,6 +1325,27 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `std.collections.BTreeMap<String, Int>`, `mpsc.channel<Int>`: the crate path with the
+    /// generic arguments on its last name (a turbofish), and whether that name is a type's
+    /// (capitalized); `None`, with an error, for a base that is not a path into a crate (#442).
+    fn specialized_crate_path(&mut self, e: &Expr, sp: rustc_span::Span) -> Option<(r::Path, bool)> {
+        let ExprKind::Specialize(b, gargs) = &e.kind else { return None };
+        let Some(path) = self.crate_path(b).filter(|p| p.len() >= 2) else {
+            self.err(e.span, "generic arguments after a dotted name are supported on a Rust path (`std.collections.BTreeMap<String, Int>`); import the type, or annotate the variable's type");
+            return None;
+        };
+        let args: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
+        let mut segments = ThinVec::with_capacity(path.len() + 1);
+        segments.push(r::PathSegment::path_root(sp.shrink_to_lo()));
+        let last = path.len() - 1;
+        for (i, id) in path.iter().enumerate() {
+            let isp = self.sp(id.span);
+            segments.push(self.rb.segment(&id.name, isp, (i == last).then(|| args.clone())));
+        }
+        let is_type = path[last].name.chars().next().is_some_and(|c| c.is_uppercase());
+        Some((self.rb.path_from_segments(segments, sp), is_type))
+    }
+
     /// `::serde_json::to_string`
     fn crate_path_expr(&self, path: &[Ident], sp: rustc_span::Span) -> PExpr {
         let mut segments = ThinVec::with_capacity(path.len() + 1);
@@ -1585,6 +1610,14 @@ impl<'a> Lcx<'a> {
             return self.rb.method(t, &format!("ts_{}_count", view.name), self.sp(name.span), ThinVec::new(), sp);
         }
         let nsp = self.sp(name.span);
+        // `std.collections.BTreeMap<String, Int>.new` (#442)
+        if matches!(base.kind, ExprKind::Specialize(..)) {
+            let Some((mut p, _)) = self.specialized_crate_path(base, self.sp(base.span)) else {
+                return self.rb.err_expr(sp);
+            };
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&name.name, nsp)));
+            return self.rb.expr_path(p);
+        }
         // `std.f64.consts.PI`, `serde_json.Value.Null`: an item of a crate, by its path
         if let Some(mut path) = self.crate_path(base) {
             path.push(name.clone());
@@ -2639,8 +2672,32 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.class_inout_call(callee, args, expected, sp) {
             return v;
         }
+        // `std.collections.BTreeMap<String, Int>()` is the type's `new()`; `mpsc.channel<Int>()`,
+        // `std.collections.BTreeMap<String, Int>.new()`: the function, with a turbofish (#442)
+        let specialized = match &callee.kind {
+            ExprKind::Specialize(..) => Some((callee, None)),
+            ExprKind::Member(b, n) if matches!(b.kind, ExprKind::Specialize(..)) => Some((&**b, Some(n))),
+            _ => None,
+        };
+        if let Some((spec, member)) = specialized {
+            let Some((mut p, is_type)) = self.specialized_crate_path(spec, self.sp(spec.span)) else {
+                return self.rb.err_expr(sp);
+            };
+            let csp = self.sp(callee.span);
+            if let Some(n) = member {
+                p.segments.push(r::PathSegment::from_ident(self.rb.ident(&n.name, self.sp(n.span))));
+            } else if is_type && args.is_empty() {
+                p.segments.push(r::PathSegment::from_ident(self.rb.ident("new", csp)));
+            }
+            let lowered = self.crate_fn_args(args, false);
+            return self.rb.call(self.rb.expr_path(p), lowered, sp);
+        }
         // `serde_json.to_string(x)`, `std.cmp.max(a, b)`: a function of a crate, by its path
-        if let Some(path) = self.crate_path(callee).filter(|p| p.len() >= 2) {
+        if let Some(mut path) = self.crate_path(callee).filter(|p| p.len() >= 2) {
+            // `std.collections.BTreeMap()`: a Rust type called with no arguments is its `new()` (#442)
+            if args.is_empty() && path.last().is_some_and(|n| n.name.chars().next().is_some_and(|c| c.is_uppercase())) {
+                path.push(Ident { name: "new".into(), span: callee.span.shrink_to_hi() });
+            }
             let f = self.crate_path_expr(&path, self.sp(callee.span));
             // `thread.spawn { … }`: the closure outlives the function, so it owns its captures,
             // as an `@escaping` closure does; a capture used afterwards is copied (#427)
