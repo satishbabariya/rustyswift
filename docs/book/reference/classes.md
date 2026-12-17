@@ -562,6 +562,25 @@ print(total(copy polys), polys[0], polys[0] is Square)
 1.0 4-gon true
 ```
 
+### `open` and other modules
+
+As in Swift, `open` is the access level above `public`: an `open class` can be subclassed in
+another module, and an `open` member can be overridden there. A `public` class that is not `open`
+can be used by another module but not subclassed, and the members of an `open class` that are
+not `open` cannot be overridden outside it:
+
+```text
+error: cannot inherit from non-open class 'Dog' outside of its defining module
+error: overriding non-open instance method outside of its defining module
+```
+
+An `open class` dispatches even when its own module has no subclass of it. A library exports
+its dispatch trait (`Animal__Class`), its field struct (`Animal__Fields`) and the part functions
+of its initializers (`#[doc(hidden)]`), and a client's subclass implements the library's trait,
+as a subclass in the same module would. An `open var` that is a stored property becomes
+overridable storage, so that a client can override it with observers or accessors. See
+[Modules](modules.md#subclassing-across-modules).
+
 Class inheritance is being completed in steps
 ([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one
 saying so:
@@ -574,8 +593,7 @@ saying so:
 - property observers on a class's own stored property (as for every class), as opposed to an
   `override` with observers;
 - generic classes in a hierarchy, and generic or static subscripts in one;
-- members of a hierarchy that are generic or `async`;
-- `open` (subclassing across modules).
+- members of a hierarchy that are generic or `async`.
 
 ```swift,fail
 class Animal: Comparable {

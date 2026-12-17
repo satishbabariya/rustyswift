@@ -5867,7 +5867,7 @@ impl Lcx<'_> {
             ExprKind::SelfValue if self.class_self().is_some() => self.self_type_name(),
             _ => self.class_of_expr(base),
         };
-        if class.is_some_and(|c| self.ix.subscripts.contains_key(&c)) {
+        if class.as_ref().is_some_and(|c| self.ix.subscripts.contains_key(c)) {
             // `self[i]` in a member of a dispatch class (a trait default): `self.__self_C()`
             let dispatch_self = matches!(base.kind, ExprKind::SelfValue) && self.self_dispatch_class().is_some() && matches!(self.class_self(), Some(super::ClassSelf::Strong(n)) if n == "self");
             let r = if dispatch_self {
@@ -5878,7 +5878,15 @@ impl Lcx<'_> {
                 self.place(base, false)
             };
             let rr = self.rb.addr_of(false, r, sp);
-            let d = self.rb.call_global(&["std", "ops", "Deref", "deref"], thin_vec![rr], sp);
+            // a reference to a class of a hierarchy is an `Rc`, and `Rc::as_ref` also takes a
+            // borrowed one (the element of a `for x in borrow xs` loop); `self` and the
+            // `inout`/`borrowing` parameters (`(*p)`) keep `Deref::deref`
+            let param = matches!(&base.kind, ExprKind::Ident(n, _) if self.fns.last().is_some_and(|f| f.deref_names.contains(&n.name)));
+            let d = if !param && !matches!(base.kind, ExprKind::SelfValue) && class.as_deref().is_some_and(|c| self.in_hierarchy(c)) {
+                self.rb.call_global(&["std", "rc", "Rc", "as_ref"], thin_vec![rr], sp)
+            } else {
+                self.rb.call_global(&["std", "ops", "Deref", "deref"], thin_vec![rr], sp)
+            };
             return if mutable { self.rb.addr_of(true, d, sp) } else { d };
         }
         let b = self.place(base, mutable);

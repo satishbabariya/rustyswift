@@ -298,6 +298,8 @@ pub struct Lcx<'a> {
     /// the classes of hierarchies lowered so far, in order; their trait impls are emitted at
     /// the end of the crate (`hier.rs`)
     pub hier: Vec<(String, hier::HierClass)>,
+    /// the superclasses of those classes that imported libraries declare (`hier.rs`)
+    pub hier_extern: Vec<(String, hier::HierClass)>,
     /// top-level `let`s lowered to functions `__g_name()` because functions use them (#68)
     pub globals: HashMap<String, Type>,
     /// recursion depth of `expr_with` / `type_of` (see `tyenv::DepthGuard`)
@@ -403,6 +405,7 @@ impl<'a> Lcx<'a> {
             chain_tops: vec![],
             class_subst: Vec::new(),
             hier: Vec::new(),
+            hier_extern: Vec::new(),
             globals: HashMap::new(),
             depth_guard: Default::default(),
             inlining_defaults: Vec::new(),

@@ -220,12 +220,50 @@ fn stored_names(p: &Pattern, ty: Option<&Type>) -> Vec<(String, Option<Type>)> {
     }
 }
 
+/// The hierarchy passes (`subscripts_to_methods`, `virtualize_overridden_stored`,
+/// `synthesize_inits`, `redirect_statics`), over the crate's items and its libraries' interfaces
+/// together. A library ran the same passes on its own classes, so a client sees them as the
+/// library compiled them (their inherited inits, subscript methods, virtual properties) and its
+/// own subclasses of them get the inherited members. Only the crate's own diagnostics are kept.
+pub fn rewrite_with_externals(file: &mut File, externals: &mut [crate::module::Unit]) -> Vec<Diagnostic> {
+    if externals.is_empty() {
+        let mut diags = vec![];
+        subscripts_to_methods(file);
+        diags.extend(virtualize_overridden_stored(file));
+        diags.extend(synthesize_inits(file));
+        redirect_statics(file);
+        return diags;
+    }
+    let own = file.items.len();
+    let counts: Vec<usize> = externals.iter().map(|u| u.file.items.len()).collect();
+    let mut all = File { items: std::mem::take(&mut file.items), span: file.span };
+    for u in externals.iter_mut() {
+        all.items.append(&mut u.file.items);
+    }
+    let mut diags = vec![];
+    subscripts_to_methods(&mut all);
+    diags.extend(virtualize_overridden_stored(&mut all));
+    diags.extend(synthesize_inits(&mut all));
+    redirect_statics(&mut all);
+    let mut rest = all.items.split_off(own);
+    file.items = all.items;
+    for (u, n) in externals.iter_mut().zip(counts) {
+        let tail = rest.split_off(n);
+        u.file.items = rest;
+        rest = tail;
+    }
+    let ours = |sp: Span| file.items.iter().any(|it| it.span.lo <= sp.lo && sp.hi <= it.span.hi);
+    diags.retain(|d| ours(d.span));
+    diags
+}
+
 /// Swift's declaration errors for class hierarchies. `externals` are imported interfaces: their
 /// classes may be superclasses.
 pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
     let all: Vec<Item> = file.items.iter().chain(externals.iter().flat_map(|f| f.items.iter())).cloned().collect();
     let h = Hierarchy::build(&all);
     let classes = class_names(&all);
+    let extern_classes: HashSet<String> = externals.iter().flat_map(|f| class_names(&f.items)).collect();
     let mut diags = vec![];
     // each class's members: its body, then its extensions
     let mut members: HashMap<String, Vec<Member>> = HashMap::new();
@@ -277,13 +315,18 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
                         diags.push(Diagnostic::error(t.span, "actor types do not support inheritance"));
                     } else if h.final_classes.contains(sup) {
                         diags.push(Diagnostic::error(t.span, format!("inheritance from a final class '{sup}'")));
+                    } else if extern_classes.contains(sup) && !h.open_classes.contains(sup) {
+                        // Swift's access rule: only an `open` class is subclassed outside its module
+                        diags.push(Diagnostic::error(t.span, format!("cannot inherit from non-open class '{sup}' outside of its defining module")));
+                    } else if h.open_classes.contains(name) && !extern_classes.contains(sup) && !h.open_classes.contains(sup) {
+                        diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' of open class '{name}' must be open")));
                     }
                     if sup == name || h.ancestors(sup).contains(name) {
                         diags.push(Diagnostic::error(s.name.span, format!("'{name}' inherits from itself")));
                         continue;
                     }
                 }
-                check_members(name, &h, &members, &mut diags);
+                check_members(name, &h, &members, &extern_classes, &mut diags);
             }
             _ => {}
         }
@@ -319,6 +362,32 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
             _ => {}
         }
     }
+    // `open`: only a class and its overridable members
+    const NOT_OPEN: &str = "only classes and overridable class members can be declared 'open'; use 'public'";
+    for it in &file.items {
+        let members: &[Item] = match &it.kind {
+            ItemKind::Class(s) => &s.members,
+            ItemKind::Struct(s) => &s.members,
+            ItemKind::Enum(e) => &e.members,
+            // (a class extension's members cannot be overridden: the override check reports it)
+            ItemKind::Extension(x) if !type_head_name(&x.ty).is_some_and(|n| classes.contains(&n)) => &x.members,
+            _ => &[],
+        };
+        if let Some(sp) = it.mods.subclassing_mod("open")
+            && (!matches!(it.kind, ItemKind::Class(_)) || it.mods.is_final || it.mods.is_actor)
+        {
+            diags.push(Diagnostic::error(sp, NOT_OPEN));
+        }
+        let class = matches!(it.kind, ItemKind::Class(_)) && !it.mods.is_actor;
+        for m in members {
+            let Some(sp) = m.mods.subclassing_mod("open") else { continue };
+            if matches!(&m.kind, ItemKind::Var(v) if v.is_let) && class {
+                diags.push(Diagnostic::error(sp, "'let' properties are implicitly 'final'; use 'public' instead of 'open'"));
+            } else if !class || m.mods.is_static || m.mods.is_final || !matches!(m.kind, ItemKind::Func(_) | ItemKind::Var(_) | ItemKind::Subscript(_)) {
+                diags.push(Diagnostic::error(sp, NOT_OPEN));
+            }
+        }
+    }
     diags.retain(|d| ours(d.span));
     diags
 }
@@ -332,7 +401,7 @@ fn non_class_mods(m: &Item, owner: &str, diags: &mut Vec<Diagnostic>) {
     }
 }
 
-fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Member>>, diags: &mut Vec<Diagnostic>) {
+fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Member>>, extern_classes: &HashSet<String>, diags: &mut Vec<Diagnostic>) {
     let Some(own) = members.get(class) else { return };
     let ancestors = h.ancestors(class);
     let direct = ancestors.first();
@@ -391,6 +460,12 @@ fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Membe
         if base.is_final {
             let d = base.describe();
             diags.push(Diagnostic::error(osp, format!("{d} overrides a 'final' {d}")).with_label(base.span, format!("`{}` declared `final` here", base.signature())));
+            continue;
+        }
+        if m.kind != MemberKind::Init && extern_classes.contains(owner.as_str()) && base.mods.subclassing_mod("open").is_none() {
+            // Swift's access rule: only an `open` member is overridden outside its module
+            let what = if m.kind == MemberKind::Property { "property" } else { base.describe() };
+            diags.push(Diagnostic::error(osp, format!("overriding non-open {what} outside of its defining module")));
             continue;
         }
         if m.kind == MemberKind::Init && base.convenience {
@@ -514,7 +589,7 @@ pub const STORED_PREFIX: &str = "__stored_";
 pub fn virtualize_overridden_stored(file: &mut File) -> Vec<Diagnostic> {
     let h = Hierarchy::build(&file.items);
     let mut diags = vec![];
-    if h.superclass.is_empty() {
+    if h.superclass.is_empty() && h.open_classes.is_empty() {
         return diags;
     }
     let class_idx = |items: &[Item], c: &str| items.iter().position(|it| matches!(&it.kind, ItemKind::Class(s) if s.name.name == c));
@@ -546,6 +621,23 @@ pub fn virtualize_overridden_stored(file: &mut File) -> Vec<Diagnostic> {
                     virt.push((a.clone(), p.clone()));
                 }
                 break;
+            }
+        }
+    }
+    // an `open var` of an `open class` can be overridden in another module: virtual too, so
+    // that the library and its clients agree
+    let mut opens: Vec<&String> = h.open_classes.iter().collect();
+    opens.sort();
+    for c in opens {
+        let Some(ci) = class_idx(&file.items, c) else { continue };
+        let ItemKind::Class(s) = &file.items[ci].kind else { continue };
+        for m in &s.members {
+            if m.mods.subclassing_mod("open").is_some()
+                && is_stored(m)
+                && let Some(p) = var_name(m)
+                && !virt.contains(&(c.clone(), p.clone()))
+            {
+                virt.push((c.clone(), p));
             }
         }
     }
@@ -666,10 +758,10 @@ pub const SUBSCRIPT_PREFIX: &str = "__subscript_";
 /// the lowering turns into the `SubscriptGet` / `SubscriptSet` impls of that class's type.
 pub fn subscripts_to_methods(file: &mut File) {
     let h = Hierarchy::build(&file.items);
-    if h.superclass.is_empty() {
+    if h.superclass.is_empty() && h.open_classes.is_empty() {
         return;
     }
-    let mut classes: Vec<String> = h.superclass.keys().chain(h.subclasses.keys()).cloned().collect::<HashSet<_>>().into_iter().collect();
+    let mut classes: Vec<String> = h.superclass.keys().chain(h.subclasses.keys()).chain(h.open_classes.iter()).cloned().collect::<HashSet<_>>().into_iter().collect();
     classes.sort_by_key(|c| (h.ancestors(c).len(), c.clone()));
     let sig = |s: &SubscriptDecl| {
         let ps: Vec<String> = s.params.iter().map(|p| format!("{}:{}", p.label.as_ref().map_or("_", |l| l.name.as_str()), type_text(&p.ty))).collect();
@@ -845,11 +937,11 @@ pub fn redirect_statics(file: &mut File) {
 /// - a `required init` must be provided (or inherited) by every subclass, marked `required`.
 pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
     let h = Hierarchy::build(&file.items);
-    if h.superclass.is_empty() {
+    if h.superclass.is_empty() && h.open_classes.is_empty() {
         return vec![];
     }
     let mut diags = vec![];
-    let mut classes: Vec<String> = h.superclass.keys().chain(h.subclasses.keys()).cloned().collect::<HashSet<_>>().into_iter().collect();
+    let mut classes: Vec<String> = h.superclass.keys().chain(h.subclasses.keys()).chain(h.open_classes.iter()).cloned().collect::<HashSet<_>>().into_iter().collect();
     classes.sort_by_key(|c| (h.ancestors(c).len(), c.clone()));
     // class → (designated, convenience) inits, after this pass
     let mut designated: HashMap<String, Vec<(InitDecl, Modifiers)>> = HashMap::new();

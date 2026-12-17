@@ -1,0 +1,4 @@
+# A library with an `open` class hierarchy, subclassed in ZooApp (#346, step 6).
+[package]
+name = "Zoo"
+type = "lib"

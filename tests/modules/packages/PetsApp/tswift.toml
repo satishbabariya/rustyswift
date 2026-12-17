@@ -1,0 +1,7 @@
+# Casts, protocols and printing with a subclass of a library class (#346, steps 5 and 6).
+[package]
+name = "PetsApp"
+type = "bin"
+
+[dependencies]
+Pets = { path = "../Pets" }

@@ -53,6 +53,9 @@ pub struct HierClass {
     sp: rustc_span::Span,
     /// the class name's span, for errors found at the end of the crate
     name_span: tswift_syntax::Span,
+    /// a library class's trait methods (slots and bodies), for the erasure of their closure
+    /// parameters (`dyncompat.rs`); empty for the crate's own classes
+    pub extern_sigs: Vec<Box<r::Fn>>,
 }
 
 const IN_PROGRESS: &str = "(class inheritance is in progress: docs/design/proposals/class-inheritance.md)";
@@ -566,7 +569,13 @@ impl<'a> Lcx<'a> {
                         }
                     } else {
                         for f in self.hier_designated_init(m, init) {
-                            inherent.push(self.rb.assoc(r::AssocItemKind::Fn(f), true, msp));
+                            // a part function is public for subclasses in other modules only
+                            let part = public && f.ident.name.as_str().starts_with("__part_");
+                            let mut a = self.rb.assoc(r::AssocItemKind::Fn(f), true, msp);
+                            if part {
+                                a.attrs.push(self.rb.attr_list(self.sess, "doc", &["hidden"], false, msp));
+                            }
+                            inherent.push(a);
                         }
                     }
                 }
@@ -720,7 +729,7 @@ impl<'a> Lcx<'a> {
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, extern_sigs: vec![] }));
         out
     }
 
@@ -760,10 +769,150 @@ impl<'a> Lcx<'a> {
         crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
     }
 
+    /// What the impls need from a superclass declared in an imported library (an `open class`,
+    /// a dispatch class there): its slots and bodies, from its members' signatures. The library
+    /// compiled the same members (`hier_class_item`), so the names and signatures agree.
+    fn extern_hier_class(&mut self, c: &str) -> Option<HierClass> {
+        let items: Vec<Item> = self
+            .extern_items
+            .iter()
+            .filter(|it| match &it.kind {
+                ItemKind::Class(s) => s.name.name == c,
+                ItemKind::Extension(x) => type_head_name(&x.ty).as_deref() == Some(c),
+                _ => false,
+            })
+            .cloned()
+            .collect();
+        let decl = items.iter().find(|it| matches!(it.kind, ItemKind::Class(_)))?;
+        let sp = self.sp(decl.span);
+        let members: Vec<Item> = items
+            .iter()
+            .flat_map(|it| match &it.kind {
+                ItemKind::Class(s) => s.members.iter(),
+                ItemKind::Extension(x) => x.members.iter(),
+                _ => [].iter(),
+            })
+            .cloned()
+            .collect();
+        let empty = |b: &Block| Block { stmts: vec![], span: b.span };
+        let diags = self.diags.len();
+        self.self_types.push(c.to_string());
+        self.push_generics(&Generics::default());
+        // the conformances, as `hier_class_item` reads them in the library
+        let mut custom_description = false;
+        for t in items.iter().flat_map(|it| match &it.kind {
+            ItemKind::Class(s) => s.inherits.iter(),
+            ItemKind::Extension(x) => x.inherits.iter(),
+            _ => [].iter(),
+        }) {
+            let n = type_head_name(t).unwrap_or_default();
+            if (n == "CustomStringConvertible" && !self.ix.protocols.contains_key(&n))
+                || (self.ix.protocols.contains_key(&n) && !self.is_class(&n) && self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible"))
+            {
+                custom_description = true;
+            }
+        }
+        let chain_protos = self.chain_protocols(c);
+        let mut slots = vec![];
+        let mut bodies = HashSet::new();
+        let mut witnesses: Vec<Box<r::Fn>> = vec![];
+        let mut has_deinit = false;
+        let mut sigs = vec![];
+        for m in &members {
+            let mut m = m.clone();
+            match &mut m.kind {
+                ItemKind::Deinit(_) => {
+                    has_deinit = true;
+                    continue;
+                }
+                _ if m.mods.is_static => continue,
+                ItemKind::Func(f) => {
+                    if let Some(b) = &mut f.body {
+                        *b = empty(b);
+                    }
+                }
+                ItemKind::Var(v) if v.getter.is_some() => {
+                    if let Some(g) = &mut v.getter {
+                        *g = empty(g);
+                    }
+                    if let Some(a) = &mut v.setter {
+                        a.body = empty(&a.body);
+                    }
+                }
+                _ => continue,
+            }
+            let is_override = m.mods.subclassing_mod("override").is_some();
+            let witness = self.witness_of(&chain_protos, &m).is_some();
+            let mut tmp = ThinVec::new();
+            self.member_into(&m, &mut tmp, FnKind::Method, false);
+            for a in tmp {
+                let r::AssocItemKind::Fn(f) = &a.kind else { continue };
+                let mut f = f.clone();
+                f.body = None;
+                let n = f.ident.name.to_string();
+                let mut body = f.clone();
+                body.ident = self.rb.ident(&format!("__{c}__{n}"), f.ident.span);
+                sigs.push(body);
+                bodies.insert(n);
+                if witness {
+                    // the protocol's method is the slot
+                    witnesses.push(f);
+                } else if !is_override {
+                    sigs.push(f.clone());
+                    slots.push(f);
+                }
+            }
+        }
+        // stored properties that witness a property requirement: a getter body `__C__p`
+        let info = self.ix.classes.get(c).cloned().unwrap_or_default();
+        let hier_protos = self.hierarchy_protocols(c);
+        for p in &info.props {
+            let Some(pty) = p.ty.clone() else { continue };
+            if !hier_protos.iter().any(|q| self.ix.protocols.get(q).is_some_and(|pi| pi.properties.contains(&p.name) && pi.is_witness(&p.name))) {
+                continue;
+            }
+            let span = p.span;
+            let id = Ident { name: p.name.clone(), span };
+            let getter = Block { stmts: vec![], span };
+            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+            let item = Item { attrs: vec![], vis: decl.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
+            let mut tmp = ThinVec::new();
+            self.member_into(&item, &mut tmp, FnKind::Method, false);
+            for a in tmp {
+                let r::AssocItemKind::Fn(f) = &a.kind else { continue };
+                let mut f = f.clone();
+                f.body = None;
+                let n = f.ident.name.to_string();
+                let mut body = f.clone();
+                body.ident = self.rb.ident(&format!("__{c}__{n}"), f.ident.span);
+                sigs.push(body);
+                bodies.insert(n);
+                witnesses.push(f);
+            }
+        }
+        self.generic_names.pop();
+        self.self_types.pop();
+        self.diags.truncate(diags);
+        let name_span = match &decl.kind {
+            ItemKind::Class(s) => s.name.span,
+            _ => decl.span,
+        };
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, extern_sigs: sigs })
+    }
+
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
     pub fn hier_impls(&mut self, _sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
         let mut out = ThinVec::new();
         let names: Vec<String> = self.hier.iter().map(|(n, _)| n.clone()).collect();
+        // the superclasses from imported libraries
+        let mut externs: Vec<String> = names.iter().flat_map(|x| self.ix.hierarchy.ancestors(x)).filter(|a| self.hier_class(a).is_none()).collect();
+        externs.sort();
+        externs.dedup();
+        for a in externs {
+            if let Some(h) = self.extern_hier_class(&a) {
+                self.hier_extern.push((a, h));
+            }
+        }
         for x in &names {
             let (kind, sp) = {
                 let h = self.hier_class(x).expect("hier");
@@ -944,7 +1093,7 @@ impl<'a> Lcx<'a> {
     }
 
     fn hier_class(&self, c: &str) -> Option<&HierClass> {
-        self.hier.iter().find(|(n, _)| n == c).map(|(_, h)| h)
+        self.hier.iter().chain(self.hier_extern.iter()).find(|(n, _)| n == c).map(|(_, h)| h)
     }
 
     // ───────────────────────────────────────────── initializers

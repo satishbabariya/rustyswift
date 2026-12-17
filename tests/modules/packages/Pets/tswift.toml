@@ -1,0 +1,4 @@
+# A library `open` class that conforms to protocols, subclassed in PetsApp (#346, steps 5 and 6).
+[package]
+name = "Pets"
+type = "lib"
