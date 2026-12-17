@@ -68,4 +68,4 @@ take closures (#360).
 **Found on the way: #366.** A mutating access below a computed property with a setter
 (`s.p.append(x)`, `s.p[i] = v`) mutates a temporary. This is true on every type, not only in
 hierarchies. A stored property that a subclass overrides is a computed property, so it has the
-same gap. The book says so, and #366 is the fix.
+same gap. #366 fixed it (`lower/writeback.rs`).

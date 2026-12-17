@@ -1629,7 +1629,7 @@ impl<'a> Lcx<'a> {
 
     /// An operand that can be evaluated inside an access without touching any property:
     /// a literal or a plain local.
-    fn simple_operand(&self, e: &Expr) -> bool {
+    pub(super) fn simple_operand(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Char(_) | ExprKind::Nil | ExprKind::Dollar(..) => true,
             ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
@@ -1649,7 +1649,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// The std calls copy a named argument they are given (see `foreign_copy`).
-    fn foreign_copy_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
+    pub(super) fn foreign_copy_value(&mut self, e: &Expr, v: PExpr) -> PExpr {
         if matches!(e.kind, ExprKind::Ident(..)) && self.type_of(e).is_some_and(|t| self.class_of_type(&t).is_some()) {
             let sp = v.span;
             let r = self.rb.addr_of(false, v, sp);
