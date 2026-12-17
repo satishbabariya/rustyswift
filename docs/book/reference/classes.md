@@ -257,10 +257,10 @@ print(total.cents, wallet.sorted(by: <).map { $0.cents }, wallet.reduce(Money(ce
 599 [1, 5] 6
 ```
 
-A compound assignment (`+=`) to a class value that is stored in a class's property
-(`wallet.total += m`) is an error for now: write `wallet.total = wallet.total + m`. So is an
-operator of another module's class, and a `==` or `<` (of a `Comparable` class) between a class
-and another type.
+A compound assignment to a class value stored in a class's property (`wallet.total += m`) reads
+the property, applies the operator, and stores the result back, as Swift does. An operator of
+another module's class, and a `==` or `<` (of a `Comparable` class) between a class and another
+type, are errors for now.
 
 ## Printing
 
@@ -768,7 +768,12 @@ subscript or property override cannot narrow its type yet. These shapes are erro
 - generic or static subscripts in a hierarchy;
 - a `where` clause on a generic class in a hierarchy that constrains more than its own type
   parameters (`where S.Element: Equatable`); `where T: P` works;
-- members of a hierarchy that are generic or `async`.
+- a generic or `async` method of a generic class in a hierarchy, or one that meets a protocol
+  requirement, and a client's override of a library class's generic or `async` method; a member
+  of a hierarchy that returns a `some` type.
+
+Generic and `async` methods of the other classes of a hierarchy work, and are dispatched on the
+object's class as in Swift.
 
 ```swift,fail
 class Animal: Codable {

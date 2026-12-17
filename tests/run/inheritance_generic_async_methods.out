@@ -1,0 +1,24 @@
+a sees 1 a sees s x
+dog d sees 1 dog d sees s x
+puppy(dog p sees 1) puppy(dog p sees s) x
+c sees 1 c sees s x
+puppy(dog q sees 2.5)
+dog e sees 42
+10 v1
+20 v2
+loader 1 loader 1+loader 1
+5
+error bad
+cached(loader 2) cached(loader 2)+cached(loader 2)
+10
+error bad
+fast fast+fast
+5
+-1
+L1 L1
+L2>L1 L2>L1
+L2>L1 L2>L1
+L4>L2>L1 L4>L2>L1
+L1 L1
+B3>L1 B3
+L4>L2>L1

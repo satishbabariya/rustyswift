@@ -158,7 +158,7 @@ impl<'a> Parser<'a> {
             | TokenKind::Float(_)
             | TokenKind::Str(_)
             | TokenKind::Char(_) => true,
-            TokenKind::Keyword(k) => matches!(k, Keyword::SelfValue | Keyword::SelfType | Keyword::True | Keyword::False | Keyword::Nil | Keyword::Try),
+            TokenKind::Keyword(k) => matches!(k, Keyword::SelfValue | Keyword::Super | Keyword::SelfType | Keyword::True | Keyword::False | Keyword::Nil | Keyword::Try),
             TokenKind::Op(_, Fixity::Prefix) => true,
             // `consume (x)` is a keyword + operand, `consume(x)` is a call
             TokenKind::LParen | TokenKind::LBracket => !next.left_bound,

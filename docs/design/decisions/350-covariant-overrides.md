@@ -34,7 +34,8 @@ client's subclass overrides them as well (`tests/modules/packages/CopiersApp`).
 **Not covered:**
 - subscripts and read-only computed properties keep the overridden type: an override that
   narrows it is still an error;
-- the generic and `async` members of a hierarchy are a separate change.
+- the generic and `async` members of a hierarchy are a separate change
+  ([note](346-generic-async-methods.md)).
 
 **Lowering identity.** A program without covariant overrides lowers as before: no typed slot,
 no conversion. The order of `methods_on` changes only for a class with a superclass.

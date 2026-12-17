@@ -20,3 +20,12 @@ for line in copies(copy docs) {
 for d in borrow docs {
     print(d.draft()?.title ?? "no draft")
 }
+
+// generic and `async` methods of the library's classes, on a client's subclass too
+func renderAll(_ docs: [Doc]) async {
+    for d in borrow docs {
+        print(d.stamp(7), d.stamp("x"), await d.render())
+    }
+}
+
+await renderAll(docs)

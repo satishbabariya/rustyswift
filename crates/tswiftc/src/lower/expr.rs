@@ -3239,12 +3239,16 @@ impl<'a> Lcx<'a> {
             }
         }
         let mut args = ThinVec::new();
+        // `w.m += x` with `m` a class value stored in a class's property: get, apply, set, as for
+        // a property with a setter (#366): `{ let __h = x; let mut __v = w.m.clone();
+        // add_assign(&mut __v, __h); w.m = __v }`, the target's indices and the right side first
+        let mut st = ThinVec::new();
+        let stored = (kind == super::item::OpKind::Compound && self.class_place_root(operands[0]).is_some()).then(|| self.hoist_indices(operands[0], &mut st));
         for (i, e) in operands.iter().enumerate() {
             let esp = self.sp(e.span);
             if i == 0 && kind == super::item::OpKind::Compound {
-                if self.class_place_root(e).is_some() {
-                    self.err(e.span, format!("`{op}` on a class value stored in a class's property is not supported in tswift yet; write `x = x {} y`", op.trim_end_matches('=')));
-                    return Some(self.rb.err_expr(sp));
+                if stored.is_some() {
+                    continue;
                 }
                 let p = self.place(e, true);
                 args.push(self.rb.addr_of(true, p, esp));
@@ -3266,7 +3270,18 @@ impl<'a> Lcx<'a> {
         }
         let tr = format!("__TsOp_{method}");
         let callee = self.rb.expr_path(self.rb.path(&["crate", &tr, method], sp));
-        Some(self.rb.call(callee, args, sp))
+        let Some(target) = stored else {
+            return Some(self.rb.call(callee, args, sp));
+        };
+        let rhs = args.pop().expect("the right side");
+        let h = self.gensym("h");
+        st.push(self.rb.local(self.rb.pat_ident(&h, false, sp), None, Some(rhs), None, sp));
+        let v = self.writeback_get(&target, &mut st);
+        let place = self.place(&v, true);
+        let call = self.rb.call(callee, thin_vec![self.rb.addr_of(true, place, sp), self.rb.expr_ident(&h, sp)], sp);
+        st.push(self.rb.semi(call));
+        self.writeback_set(&target, &v, &mut st);
+        Some(self.rb.block_expr(self.rb.block(st, sp), None))
     }
 
     /// Parameter types of the single binary operator function `op` declared by an operand's type.
