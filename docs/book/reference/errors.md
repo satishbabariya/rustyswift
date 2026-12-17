@@ -445,6 +445,32 @@ failed: timeout
 success(99)
 ```
 
+The names that `.success(let v)` and `.failure(let e)` bind have the `Result`'s types, so a
+failure holding `any Error` can be cast, to a class that conforms to `Error` too:
+
+```swift
+class Failure: Error {
+    let code: Int
+    init(code: Int) { self.code = code }
+}
+final class Timeout: Failure {}
+
+func fetch(_ n: Int) throws -> Int {
+    if n > 0 { throw Timeout(code: n) }
+    return 0
+}
+
+switch Result<Int, any Error>(catching: { try fetch(7) }) {
+case .success(let v): print("ok", v)
+case .failure(let e):
+    if let t = e as? Timeout { print("timeout", t.code) }
+}
+```
+
+```output
+timeout 7
+```
+
 ## Throwing closures and `rethrows`
 
 A closure passed for a throwing function type may throw. A function declared `rethrows` throws only

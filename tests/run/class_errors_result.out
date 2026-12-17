@@ -1,0 +1,9 @@
+ok 0
+timeout 1
+failure 2
+other bad
+true 9
+5 SWIFT
+done! timed out 3 failed 4
+caught 1
+2 false
