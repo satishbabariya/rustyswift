@@ -4872,11 +4872,62 @@ impl<'a> Lcx<'a> {
                 }
             };
         }
+        // `try std.fs.metadata(p).len()`: the call of a Rust function by path inside a method
+        // chain is the one that throws, so the `?` goes right after it, not after `.len()` (#439)
+        if !known && let Some(rewritten) = self.try_on_rust_call_in_chain(inner, true) {
+            let label = (kind == TryKind::Optional).then(|| self.gensym("try").trim_start_matches('_').to_string());
+            let wrap = kind != TryKind::Plain;
+            if wrap {
+                self.fcx().try_wrap.push(label.clone());
+            }
+            let v = self.expr_with(&rewritten, if wrap { None } else { expected });
+            if wrap {
+                self.fcx().try_wrap.pop();
+            }
+            return match label {
+                None => v,
+                Some(l) => {
+                    let some = self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
+                    let b = self.rb.block(thin_vec![self.rb.tail(some)], sp);
+                    self.rb.block_expr(b, Some(&l))
+                }
+            };
+        }
         let v = self.expr_with(inner, expected);
         match kind {
             TryKind::Plain => self.apply_try_inner(v, sp),
             TryKind::Optional => self.rb.method(v, "ok", sp, ThinVec::new(), sp),
             TryKind::Force => self.rb.method(v, "unwrap", sp, ThinVec::new(), sp),
+        }
+    }
+
+    /// `e` with `try` put on the call of a Rust function by path (`std.fs.metadata(p)`,
+    /// `fs.read_to_string(p)`, `File.open(p)` for an imported Rust type) that is the receiver of
+    /// a method chain, other than `e` itself (#439); `None` when the chain has none.
+    fn try_on_rust_call_in_chain(&self, e: &Expr, root: bool) -> Option<Expr> {
+        let mk = |kind| Expr { kind, span: e.span };
+        if !root
+            && let ExprKind::Call(callee, _) = &e.kind
+            && let ExprKind::Member(b, _) = &callee.kind
+            && (self.crate_path(callee).is_some_and(|p| p.len() >= 2)
+                || matches!(&b.kind, ExprKind::Ident(t, g) if g.is_empty() && self.ix.imported_items.contains(&t.name) && !self.ix.types.contains(&t.name) && self.crate_path(b).is_none() && !self.fns.iter().any(|f| f.locals.contains(&t.name))))
+        {
+            return Some(mk(ExprKind::Try(TryKind::Plain, Box::new(e.clone()))));
+        }
+        match &e.kind {
+            ExprKind::Call(callee, args) => match &callee.kind {
+                ExprKind::Member(b, n) => {
+                    let b = self.try_on_rust_call_in_chain(b, false)?;
+                    let callee = Expr { kind: ExprKind::Member(Box::new(b), n.clone()), span: callee.span };
+                    Some(mk(ExprKind::Call(Box::new(callee), args.clone())))
+                }
+                _ => None,
+            },
+            ExprKind::Member(b, n) => Some(mk(ExprKind::Member(Box::new(self.try_on_rust_call_in_chain(b, false)?), n.clone()))),
+            ExprKind::Subscript(b, args) => Some(mk(ExprKind::Subscript(Box::new(self.try_on_rust_call_in_chain(b, false)?), args.clone()))),
+            ExprKind::ForceUnwrap(b) => Some(mk(ExprKind::ForceUnwrap(Box::new(self.try_on_rust_call_in_chain(b, false)?)))),
+            ExprKind::OptionalChain(b) => Some(mk(ExprKind::OptionalChain(Box::new(self.try_on_rust_call_in_chain(b, false)?)))),
+            _ => None,
         }
     }
 
