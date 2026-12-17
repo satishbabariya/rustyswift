@@ -636,6 +636,21 @@ impl<'a> Lcx<'a> {
                 let arms = thin_vec![self.rb.arm(some, None, self.rb.expr_ident(&v, sp), sp), self.rb.arm(none, None, brk, sp)];
                 self.rb.match_(subject, arms, sp)
             }
+            ExprKind::Unary(op, inner)
+                if *op != UnOp::Plus
+                    && let Some(v) = self.class_operator_call(
+                        match op {
+                            UnOp::Neg => "-",
+                            UnOp::Not => "!",
+                            _ => "~",
+                        },
+                        true,
+                        &[&**inner],
+                        sp,
+                    ) =>
+            {
+                v
+            }
             ExprKind::Unary(op, inner) => {
                 let i = self.expr_with(inner, expected);
                 let i = if is_place_like(inner) && self.has_user_op(inner, if *op == UnOp::Neg { "-" } else { "!" }) { self.rb.method(i, "clone", sp, ThinVec::new(), sp) } else { i };
@@ -647,6 +662,12 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.generic_subscript_assign(*op, l, rhs, sp) => v,
+            ExprKind::Assign(op, l, rhs)
+                if let Some(t) = compound_op_text(*op)
+                    && let Some(v) = self.class_operator_call(t, false, &[&**l, &**rhs], sp) =>
+            {
+                v
+            }
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.class_assign(*op, l, rhs, sp) => v,
             ExprKind::Assign(op @ (AssignOp::WrapAdd | AssignOp::WrapSub | AssignOp::WrapMul), l, rhs) => {
                 // `a &+= b` → `::tswift_rt::ts_wrapping_add_assign(&mut a, b)`
@@ -1027,6 +1048,14 @@ impl<'a> Lcx<'a> {
                     .collect();
                 let arr = self.rb.array(es, sp);
                 self.rb.call_global(&["std", "collections", "HashMap", "from"], thin_vec![arr], sp)
+            }
+            // `sorted(by: <)` over class values: the operator of the class, as `{ $0 < $1 }`
+            ExprKind::OperatorRef(op)
+                if (is_arith(*op) || is_shift(*op) || *op == BinOp::Lt)
+                    && let Some(TypeKind::Function { params, .. }) = expected.map(|t| self.norm_ty(t).kind)
+                    && params.iter().any(|p| self.class_of_type(p).is_some()) =>
+            {
+                self.expr_with(&operator_closure(*op, e.span), expected)
             }
             ExprKind::OperatorRef(op) => {
                 // `+` as a function value → `|a, b| a + b` (parameter types from the callee)
@@ -1928,6 +1957,12 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── operators
 
     fn binary(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        // an operator function on a class
+        if (is_arith(op) || is_shift(op) || op == BinOp::Lt)
+            && let Some(v) = self.class_operator_call(binop_text(op), false, &[l, r_], sp)
+        {
+            return v;
+        }
         if matches!(op, BinOp::Identical | BinOp::NotIdentical) {
             return self.class_identity(op, l, r_, sp);
         }
@@ -3105,6 +3140,107 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// The class whose operator `op` (with `arity` operands) applies to a value of class `c`:
+    /// the nearest class of its chain that declares one, in the class or as a global function
+    /// with an operand of the class.
+    fn class_op_owner(&self, c: &str, op: &str, arity: usize) -> Option<String> {
+        let declares = |k: &str| {
+            self.ix.methods_by_base.get(op).is_some_and(|v| v.iter().any(|(o, f)| o == k && f.params.len() == arity))
+                || self.ix.funcs_by_base.get(op).is_some_and(|v| {
+                    v.iter().any(|f| f.params.len() == arity && f.param_types.iter().any(|t| crate::index::type_head_name(t).as_deref() == Some(k)))
+                })
+        };
+        std::iter::once(c.to_string()).chain(self.ix.hierarchy.ancestors(c)).find(|k| declares(k))
+    }
+
+    /// A use of an operator function with a class operand (`a + b`, `-a`, `a += b`, and `a < b`
+    /// for a class that is not `Comparable`): a call of the crate-local trait's method,
+    /// `crate::__TsOp_add::add(a, b)`, which picks the overload by the operand types
+    /// (`operator_fn`). An operand of a subclass is lent as a reference of the class that
+    /// declares the operator (`dog.__self_Animal()`); a named operand is copied, as for any
+    /// operator function. `None` when no operand is a class.
+    pub fn class_operator_call(&mut self, op: &str, prefix: bool, operands: &[&Expr], sp: rustc_span::Span) -> Option<PExpr> {
+        let (_, method, kind) = super::item::operator_trait(op, prefix)?;
+        let classes: Vec<Option<String>> = operands.iter().map(|e| self.type_of(e).and_then(|t| self.class_of_type(&t))).collect();
+        let first = classes.iter().flatten().next()?.clone();
+        let arity = operands.len();
+        let owner = self.class_op_owner(&first, op, arity);
+        if kind == super::item::OpKind::Lt {
+            // a `Comparable` class's `<` is its `PartialOrd`
+            let comparable = |c: &str| self.ix.owners_for(c).iter().any(|o| o == "Comparable");
+            if classes.iter().all(|c| c.is_some()) && owner.as_deref().is_none_or(comparable) {
+                return None;
+            }
+        }
+        if let Some(o) = owner.as_ref().filter(|o| self.ix.external.contains(*o)) {
+            self.err(operands[0].span, format!("operator `{op}` of another module's class '{o}' is not supported in tswift yet"));
+            return Some(self.rb.err_expr(sp));
+        }
+        let method = if kind == super::item::OpKind::Lt { "lt" } else { method };
+        self.class_op_traits.insert(method.to_string(), kind);
+        // the operator function's parameter types type literal operands (`v * 3`)
+        let mut ctx: Vec<Option<Type>> = match operands {
+            [l, r_] => match self.user_op_params(l, r_, op) {
+                Some((a, b)) => vec![Some(a), Some(b)],
+                None => vec![None, None],
+            },
+            _ => vec![None],
+        };
+        // `3 * v` with `*` overloaded on (V, Double) and (Double, V): the overloads whose
+        // other operands take the class say the literal's type
+        if let [_, _] = operands
+            && let Some(o) = &owner
+        {
+            let heads: Vec<Option<String>> = classes.iter().map(|c| c.as_ref().and(owner.clone())).collect();
+            let cands: Vec<Vec<Type>> = self
+                .ix
+                .methods_on(o, op)
+                .into_iter()
+                .chain(self.ix.funcs_by_base.get(op).into_iter().flatten())
+                .filter(|f| f.param_types.len() == 2)
+                .map(|f| f.param_types.iter().map(|t| super::item::replace_self(t, &crate::index::named_type(o))).collect::<Vec<_>>())
+                .filter(|ts| ts.iter().zip(&heads).all(|(t, h)| h.is_none() || crate::index::type_head_name(t) == *h))
+                .collect();
+            for i in 0..2 {
+                if classes[i].is_none() && ctx[i].is_none() {
+                    let ts: Vec<String> = cands.iter().map(|c| format!("{:?}", c[i].kind)).collect::<std::collections::HashSet<_>>().into_iter().collect();
+                    if ts.len() == 1 {
+                        ctx[i] = cands.first().map(|c| c[i].clone());
+                    }
+                }
+            }
+        }
+        let mut args = ThinVec::new();
+        for (i, e) in operands.iter().enumerate() {
+            let esp = self.sp(e.span);
+            if i == 0 && kind == super::item::OpKind::Compound {
+                if self.class_place_root(e).is_some() {
+                    self.err(e.span, format!("`{op}` on a class value stored in a class's property is not supported in tswift yet; write `x = x {} y`", op.trim_end_matches('=')));
+                    return Some(self.rb.err_expr(sp));
+                }
+                let p = self.place(e, true);
+                args.push(self.rb.addr_of(true, p, esp));
+                continue;
+            }
+            // (a class operand is not upcast by its context: it is lent below)
+            let c = if classes[i].is_some() { None } else { ctx.get(i).cloned().flatten() };
+            let v = self.expr_with(e, c.as_ref());
+            let up = classes[i].as_ref().and_then(|c| {
+                let d = self.class_op_owner(c, op, arity)?;
+                (d != *c && self.is_dispatch_class(&d)).then_some(d)
+            });
+            let v = match up {
+                Some(d) => self.rb.method(v, &format!("__self_{d}"), esp, ThinVec::new(), esp),
+                None if is_place_like(e) || matches!(e.kind, ExprKind::Dollar(..)) => self.rb.method(v, "clone", esp, ThinVec::new(), esp),
+                None => v,
+            };
+            args.push(v);
+        }
+        let tr = format!("__TsOp_{method}");
+        let callee = self.rb.expr_path(self.rb.path(&["crate", &tr, method], sp));
+        Some(self.rb.call(callee, args, sp))
+    }
+
     /// Parameter types of the single binary operator function `op` declared by an operand's type.
     fn user_op_params(&self, l: &Expr, r: &Expr, op: &str) -> Option<(Type, Type)> {
         let mut found: Vec<(String, Type, Type)> = vec![];
@@ -3442,6 +3578,26 @@ impl<'a> Lcx<'a> {
     /// (`append`, `contains`, `reduce`'s initial value …); free generic helpers (`max(1, 2)`)
     /// default to `Int`; anything else is left for rustc to infer from the callee's signature.
     fn foreign_args(&mut self, base: &str, args: &[Arg], callee: &Callee) -> ThinVec<PExpr> {
+        // `ps.sorted(by: <)` over class values whose `<` is an operator function: `{ $0 < $1 }`,
+        // which calls the class's operator
+        let rewritten: Vec<Arg>;
+        let args = match callee {
+            Callee::Method(_, Some(t))
+                if let TypeKind::Array(e) = self.norm_ty(t).kind
+                    && self.class_of_type(&e).is_some()
+                    && args.iter().any(|a| matches!(a.value.kind, ExprKind::OperatorRef(op) if is_arith(op) || is_shift(op) || op == BinOp::Lt)) =>
+            {
+                rewritten = args
+                    .iter()
+                    .map(|a| match a.value.kind {
+                        ExprKind::OperatorRef(op) if is_arith(op) || is_shift(op) || op == BinOp::Lt => Arg { value: operator_closure(op, a.value.span), ..a.clone() },
+                        _ => a.clone(),
+                    })
+                    .collect();
+                &rewritten[..]
+            }
+            _ => args,
+        };
         let elem = match callee {
             // `reduce`'s initial value has the result's type when the call's context says it
             Callee::Method(..) if base == "reduce" && self.call_expected.is_some() => self.call_expected.take(),
@@ -5850,6 +6006,37 @@ fn assign_op(op: AssignOp) -> r::AssignOpKind {
 }
 
 /// Swift spelling of a binary operator.
+/// `{ $0 op $1 }`: an operator used as a function value, as a closure.
+fn operator_closure(op: BinOp, span: tswift_syntax::Span) -> Expr {
+    let d = |i: u32| Box::new(Expr { kind: ExprKind::Dollar(i, span), span });
+    let body = Expr { kind: ExprKind::Binary(op, d(0), d(1)), span };
+    let c = Closure {
+        captures: vec![],
+        params: None,
+        effects: Effects::default(),
+        ret: None,
+        body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span }], span },
+    };
+    Expr { kind: ExprKind::Closure(Box::new(c)), span }
+}
+
+/// `+=` for `AssignOp::Add`; `None` for `=` and the wrapping forms.
+fn compound_op_text(op: AssignOp) -> Option<&'static str> {
+    Some(match op {
+        AssignOp::Add => "+=",
+        AssignOp::Sub => "-=",
+        AssignOp::Mul => "*=",
+        AssignOp::Div => "/=",
+        AssignOp::Rem => "%=",
+        AssignOp::BitAnd => "&=",
+        AssignOp::BitOr => "|=",
+        AssignOp::BitXor => "^=",
+        AssignOp::Shl => "<<=",
+        AssignOp::Shr => ">>=",
+        _ => return None,
+    })
+}
+
 pub fn binop_text(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",

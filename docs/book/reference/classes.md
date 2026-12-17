@@ -229,8 +229,38 @@ print(tasks.sorted().map { $0.priority }, Task(priority: 5) > Chore(priority: 4)
 [1, 2, 3] true
 ```
 
-A class's `<` needs an `==` in tswift, even without `Comparable`. Other operators on a class
-(`+`, …) and a `==` or `<` between a class and another type are errors for now.
+## Operators
+
+A class can declare the other operator functions too: `+`, `*`, prefix `-`, `+=`, and a `<`
+outside `Comparable`, in the class or at the top level, with operands of other types as well
+(`static func * (v: Vec, k: Double)`). As in Swift, an operator of a superclass applies to its
+subclasses' values, and an operator can be passed as a function value
+(`sorted(by: <)`, `reduce(zero, +)`).
+
+```swift
+final class Money {
+    let cents: Int
+    init(cents: Int) { self.cents = cents }
+    static func + (a: Money, b: Money) -> Money { Money(cents: a.cents + b.cents) }
+    static func * (a: Money, k: Int) -> Money { Money(cents: a.cents * k) }
+    static func += (a: inout Money, b: Money) { a = a + b }
+    static func < (a: Money, b: Money) -> Bool { a.cents < b.cents }
+}
+
+var total = Money(cents: 250) * 2
+total += Money(cents: 99)
+let wallet = [Money(cents: 5), Money(cents: 1)]
+print(total.cents, wallet.sorted(by: <).map { $0.cents }, wallet.reduce(Money(cents: 0), +).cents)
+```
+
+```output
+599 [1, 5] 6
+```
+
+A compound assignment (`+=`) to a class value that is stored in a class's property
+(`wallet.total += m`) is an error for now: write `wallet.total = wallet.total + m`. So is an
+operator of another module's class, and a `==` or `<` (of a `Comparable` class) between a class
+and another type.
 
 ## Printing
 
@@ -773,7 +803,7 @@ body, so a method can call other methods on the same object.
 - Inheritance has no metatypes, no overridden `class` members and no covariant overrides, and a few shapes are still errors; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- A class cannot declare `mutating` methods, operators other than `==` and `<`, or property
-  observers yet. It can declare subscripts. Its `<` needs an `==`.
+- A class cannot declare `mutating` methods or property observers yet. It can declare
+  subscripts and operators.
 - `is`, `as?` and `as!` work only to class types (from a class reference, `AnyObject` or an
   `any P`); a cast to a struct or an enum is an error.

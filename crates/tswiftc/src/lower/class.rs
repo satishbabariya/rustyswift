@@ -176,6 +176,28 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// The crate-local traits of operators on classes (`operator_fn`): `__TsOp_add<R>` with
+    /// `add(self, R) -> Output`, `__TsOp_add_assign<R>`, `__TsOp_neg`, and `__TsOp_lt<R>` for a
+    /// `<` outside `Comparable`. A use of the operator calls the trait's method
+    /// (`class_operator_call`), which picks the overload by the operand types.
+    pub fn class_op_trait_items(&mut self, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        use crate::lower::item::OpKind;
+        let mut src = String::new();
+        for (m, kind) in &self.class_op_traits {
+            let body = match kind {
+                OpKind::Prefix => format!("{{ type Output; fn {m}(self) -> Self::Output; }}"),
+                OpKind::Compound => format!("<__R> {{ fn {m}(&mut self, rhs: __R); }}"),
+                OpKind::Lt => format!("<__R> {{ fn {m}(self, rhs: __R) -> bool; }}"),
+                _ => format!("<__R> {{ type Output; fn {m}(self, rhs: __R) -> Self::Output; }}"),
+            };
+            src.push_str(&format!("#[doc(hidden)] #[allow(non_camel_case_types)] pub trait __TsOp_{m}{body}\n"));
+        }
+        if src.is_empty() {
+            return ThinVec::new();
+        }
+        crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
+    }
+
     /// The Swift module name classes print with (`module.Class`): the crate name.
     pub fn module_name(&self) -> String {
         let n = self.sess.opts.crate_name.clone().unwrap_or_default();
@@ -1184,9 +1206,6 @@ impl<'a> Lcx<'a> {
             match &m.kind {
                 ItemKind::Func(_) if m.mods.is_mutating => self.err(m.span, "'mutating' is not valid on instance methods in classes"),
                 ItemKind::Func(_) if m.mods.is_consuming => self.err(m.span, "'consuming' is not valid on instance methods in classes"),
-                ItemKind::Func(f) if is_operator_name(&f.name.name) && !matches!(f.name.name.as_str(), "==" | "<") => {
-                    self.err(m.span, format!("operator function `{}` on a class is not supported in tswift yet; a class can declare `==` and `<`", f.name.name))
-                }
                 ItemKind::Func(f) if f.name.name == "hash" && !m.mods.is_static && matches!(f.params.as_slice(), [p] if p.label.as_ref().is_some_and(|l| l.name == "into")) => {
                     self.class_hashers.insert(name.name.clone());
                 }
@@ -1200,12 +1219,12 @@ impl<'a> Lcx<'a> {
             }
         }
 
-        let eq_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if matches!(f.name.name.as_str(), "==" | "<"))).collect();
+        let eq_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name))).collect();
         // a class with a superclass or subclasses (`hier.rs`)
         if self.in_hierarchy(&name.name) {
             all_members.retain(|m| !matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name)));
             let mut out = self.hier_class_item(it, s, &all_members, &conformances, !conditional.is_empty());
-            // `static func ==` and `<`: their body functions, on the storage (`Animal::ts_op_eq`)
+            // operator functions: their body functions, on the storage (`Animal::ts_op_eq`)
             let nsp = self.sp(name.span);
             let (g, self_ty) = match self.hier_generics(&name.name).filter(|g| !g.params.is_empty()) {
                 // `impl<T: …> Node<T>`
@@ -1865,12 +1884,7 @@ impl<'a> Lcx<'a> {
             if hashable && hasher.is_none() && declares("Hashable") {
                 self.err_with_note(*nspan, format!("type '{x}' does not conform to protocol 'Hashable'"), "a class gets no synthesized `hash(into:)`: declare `func hash(into hasher: inout Hasher)`");
             }
-            let Some(d) = eq else {
-                if lt.as_ref() == Some(x) && !comparable {
-                    self.err_with_note(*nspan, format!("a `<` on class '{x}' needs an `==` too in tswift"), "declare `static func == (lhs: Self, rhs: Self) -> Bool`: the `<` of a class orders its values only together with its `==`");
-                }
-                continue;
-            };
+            let Some(d) = eq else { continue };
             let ceq = self.class_eqs[&d].clone();
             let operand = |v: &str, borrowed: bool| {
                 let r = if self.is_dispatch_class(&d) { format!("{d}__Class::__self_{d}({v})") } else { format!("{v}.__tswift_self.get()") };

@@ -1704,7 +1704,24 @@ impl<'a> Lcx<'a> {
             None => t.clone(),
         };
         let lhs = fix(&f.params[0].ty);
+        // any other operator with a class operand, and a `<` outside `Comparable`, is a method of
+        // a crate-local trait (`__TsOp_add`) implemented on the operand types and called where
+        // the operator is used: Rust's `Add` cannot be implemented for `Rc<C>`
+        let class_op = {
+            let class_of = |t: &Type| type_head_name(t).filter(|n| self.is_class(n));
+            let has_class = f.params.iter().any(|p| class_of(&fix(&p.ty)).is_some());
+            match kind {
+                _ if !has_class => false,
+                OpKind::Eq => false,
+                OpKind::Lt => {
+                    let (lc, rc) = (class_of(&lhs), class_of(&fix(&f.params[1].ty)));
+                    !(lc.is_some() && lc == rc && lc.as_deref().is_some_and(|c| self.ix.owners_for(c).iter().any(|o| o == "Comparable")))
+                }
+                _ => true,
+            }
+        };
         let (impl_generics, self_ty) = match owner {
+            Some((_, g, _)) if class_op => (g.clone(), self.ty(&lhs, TyPos::Other)),
             Some((oname, g, oty)) if type_head_name(&lhs).as_deref() == Some(oname) => (g.clone(), (*oty).clone()),
             Some((_, g, _)) => (g.clone(), self.ty(&lhs, TyPos::Other)),
             None => {
@@ -1728,7 +1745,7 @@ impl<'a> Lcx<'a> {
         let borrowed = |i: usize| f.params.get(i).is_some_and(|p| p.mode == ParamMode::Borrowing);
         // `==` (`<`) on two values of a class: `PartialEq` (`PartialOrd`) on the class's storage
         // (and on its dispatch trait object), emitted with the whole crate known (`class_eq_impls`)
-        if matches!(kind, OpKind::Eq | OpKind::Lt) {
+        if matches!(kind, OpKind::Eq | OpKind::Lt) && !class_op {
             let class_of = |t: &Type| type_head_name(t).filter(|n| self.is_class(n));
             let (lc, rc) = (class_of(&lhs), class_of(&fix(&f.params[1].ty)));
             if let Some(c) = lc.as_ref().or(rc.as_ref()) {
@@ -1777,6 +1794,18 @@ impl<'a> Lcx<'a> {
             ty
         };
         let body = match kind {
+            // `fn lt(self, rhs: R) -> bool`
+            OpKind::Lt if class_op => {
+                let rhs = fix(&f.params[1].ty);
+                let rty = self.ty(&rhs, TyPos::Other);
+                trait_args.push(rty.clone());
+                fn_params.push(self.rb.self_param(r::SelfKind::Value(r::Mutability::Not), sp));
+                fn_params.push(self.rb.param(self.rb.pat_ident("__rhs", false, sp), rty, sp));
+                ret = Some(self.rb.ty_name("bool", sp));
+                let a = lend(self, selfv, 0);
+                let b = lend(self, rhsv, 1);
+                self.rb.call(callee, thin_vec![a, b], sp)
+            }
             OpKind::Prefix => {
                 fn_params.push(self.rb.self_param(r::SelfKind::Value(r::Mutability::Not), sp));
                 ret = Some(output(self, &mut extra));
@@ -1832,6 +1861,7 @@ impl<'a> Lcx<'a> {
                 }
             }
         };
+        let method = if class_op && kind == OpKind::Lt { "lt" } else { method };
         let tf = self.rb.fn_(
             self.rb.ident(method, sp),
             self.rb.generics(ThinVec::new(), ThinVec::new(), sp),
@@ -1842,7 +1872,15 @@ impl<'a> Lcx<'a> {
             sp,
         );
         extra.push(self.rb.assoc(r::AssocItemKind::Fn(tf), false, sp));
-        let mut tpath = self.rb.global_path(trait_path, sp);
+        let local_trait = class_op.then(|| {
+            self.class_op_traits.insert(method.to_string(), kind);
+            format!("__TsOp_{method}")
+        });
+        let trait_path: Vec<&str> = match &local_trait {
+            Some(t) => vec!["crate", t.as_str()],
+            None => trait_path.to_vec(),
+        };
+        let mut tpath = if local_trait.is_some() { self.rb.path(&trait_path, sp) } else { self.rb.global_path(&trait_path, sp) };
         if !trait_args.is_empty() {
             let last = tpath.segments.len() - 1;
             tpath.segments[last] = self.rb.segment(trait_path[trait_path.len() - 1], sp, Some(trait_args));

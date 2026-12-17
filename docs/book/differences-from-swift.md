@@ -243,8 +243,8 @@ remaining parts of inheritance are being built on it. See [Classes](reference/cl
 A class is `Equatable`, `Hashable` and `Comparable` as in Swift: through a `static func ==` and
 `static func <` in the class or global ones, and `hash(into:)`. That `==` or `<` must take two
 values of the class: a `==` or `<` between a class and another type, or a generic global one on
-a class, is an error. A class's `<` also needs an `==` (from the class or a superclass), even
-when the class is not `Comparable`; Swift allows a lone `<`.
+a class, is an error. (A `<` of a class that is not `Comparable` is an ordinary operator
+function, and has none of these limits.)
 
 **Why:** a class's `==` becomes Rust's `PartialEq` on the class's storage, and its `<` becomes
 `PartialOrd`, which extends `PartialEq`. Each compares two values of one type. `Rc<C>`, an `Rc`
@@ -414,7 +414,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| `Sendable` classes; operators other than `==` and `<`, and observers, declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| `Sendable` classes, and observers, declared in a class; `+=` into a class value stored in a class's property; operators of another module's class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | `lazy` properties | not decided | |
 | a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
 | throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
