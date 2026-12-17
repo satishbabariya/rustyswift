@@ -376,8 +376,9 @@ square: 9.0
 tswift is a research prototype. Some Swift features are missing, and some never will be the same.
 The ones you are most likely to hit:
 
-- **Class inheritance** is partly supported: superclasses, `override`, `super` and generic
-  hierarchies work, while some conformances in a hierarchy are still errors.
+- **Class inheritance** works as in Swift for the common cases: superclasses, `override`,
+  `super`, casts, generic hierarchies and libraries' `open` classes. A few shapes, such as a
+  hierarchy's conformance to `Comparable`, are still errors.
   See [Classes](reference/classes.md#inheritance).
 
 [Differences from Swift](differences-from-swift.md) has the complete list, with the reasons.

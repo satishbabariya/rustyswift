@@ -699,9 +699,9 @@ as a subclass in the same module would. An `open var` that is a stored property 
 overridable storage, so that a client can override it with observers or accessors. See
 [Modules](modules.md#subclassing-across-modules).
 
-Class inheritance is being completed in steps
-([proposal](../../design/proposals/class-inheritance.md)). These are errors for now, each one
-saying so:
+Class inheritance follows its [design](../../design/proposals/class-inheritance.md), which also
+lists what tswift leaves out on purpose: metatypes, overridden `class` members, covariant
+overrides. These shapes are errors for now, each one saying so:
 - conformances of a class in a hierarchy to `Comparable` and the other standard library
   protocols except `Equatable`, `Hashable`, `CustomStringConvertible` and
   `CustomDebugStringConvertible`; protocols with associated types or static requirements;
@@ -747,7 +747,7 @@ body, so a method can call other methods on the same object.
 
 ## How this differs from Swift
 
-- Inheritance is partly supported; see [Inheritance](#inheritance).
+- Inheritance has no metatypes, no overridden `class` members and no covariant overrides, and a few shapes are still errors; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
 - A class cannot declare `mutating` methods, operators other than `==`, or property observers

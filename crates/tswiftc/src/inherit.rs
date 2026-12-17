@@ -378,7 +378,31 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
                 if let [(_, _, a), (_, t, b), ..] = supers.as_slice() {
                     diags.push(Diagnostic::error(t.span, format!("multiple inheritance from classes '{a}' and '{b}'")));
                 }
+                // `class H<T>: T`
+                for t in &s.inherits {
+                    if let Some(n) = type_head_name(t).filter(|n| s.generics.params.iter().any(|p| &p.name.name == n)) {
+                        diags.push(Diagnostic::error(t.span, format!("inheritance from non-protocol, non-class type '{n}'")));
+                    }
+                }
                 if let Some((i, t, sup)) = supers.first() {
+                    // the superclass's type arguments: as many as its parameters
+                    let got = match &t.kind {
+                        TypeKind::Path(segs) => segs.last().map_or(0, |s| s.generic_args.len()),
+                        _ => 0,
+                    };
+                    let want = h.generics.get(sup).map_or(0, Vec::len);
+                    if got != want {
+                        let msg = if want == 0 {
+                            format!("cannot specialize non-generic type '{sup}'")
+                        } else if got == 0 {
+                            format!("reference to generic type '{sup}' requires arguments in <...>")
+                        } else {
+                            let more = if got > want { "many" } else { "few" };
+                            format!("generic type '{sup}' specialized with too {more} type parameters (got {got}, but expected {want})")
+                        };
+                        diags.push(Diagnostic::error(t.span, msg));
+                        continue;
+                    }
                     if *i > 0 {
                         diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' must appear first in the inheritance clause")));
                     }

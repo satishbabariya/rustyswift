@@ -20,7 +20,7 @@ tswift compiles them. Section 23 lists where the implementation differs from thi
 | `deinit` | `impl Drop for C`. |
 | `weak` / `unowned` | `WeakRef<C>` (`nil` once the object is dead) / `Unowned<C>` (traps once it is dead). A cycle of strong references leaks, as in Swift. |
 | Identity | `===` → `::tswift_rt::ts_identical(&a, &b)`. `ObjectIdentifier(x)` → `::tswift_rt::ObjectIdentifier::new(&x)`. |
-| Inheritance | **Not in v1.** Every class is `final`. Use protocols (with extensions) and composition. Section 14 gives the reasons and a v2 sketch. |
+| Inheritance | Single inheritance, as in Swift (section 14). A class with subclasses, or `open`, is a trait object `Rc<dyn C__Class>`. Every other class keeps the lowering above. |
 | Protocols | Conformance forwarders on `Rc<C>`. A class-constrained protocol (`: AnyObject`) is also implemented on the storage, so `any P` is `Rc<dyn P>`, which can be weak and downcast. |
 | Printing | `module.Class` by default (`main.Counter`), or the class's `description`. |
 | Equality | Only a user-written `==` and `hash(into:)` (no synthesis, as in Swift), in the class or global; `PartialEq`/`Hash` on the storage (section 16). `===` is identity. |
@@ -132,7 +132,7 @@ The index records which crate names are classes (`Index::classes`: name → prop
 ## 3. Declarations, methods, `self`
 
 ### 3.1 The class item
-For `class C: P1, P2 { … }` (every class is final, section 14):
+For `class C: P1, P2 { … }`, a class without a superclass or subclasses (section 14 has the others):
 1. `pub struct C { __tswift_self: ::tswift_rt::SelfRef<C>, <properties as in section 2> }`
    - Generic `class C<T>`: `pub struct C<T: Clone + 'static>`, with the same bounds repeated on every `impl` and on `Drop`. The `'static` is required by `Class: 'static`, and every tswift type is `'static`.
 2. `impl ::tswift_rt::Class for C { const NAME: &'static str = "<module>.C"; }`, plus a `ts_description` override (section 15).
@@ -146,7 +146,7 @@ For `class C: P1, P2 { … }` (every class is final, section 14):
   Call sites keep method syntax, `obj.m(args)`, which autoderefs from `Rc<C>`, `&Rc<C>` or `&C`.
 - `var p: T { get }` → `pub fn p(&self) -> T'`. Setters and observers belong to issue #6. Their class form is `fn __set_p(&self, newValue: T')`, and `obj.p = v` → `obj.__set_p(v)`.
 - `mutating func` in a class → error (Swift's): "'mutating' is not valid on instance methods in classes".
-- `static func` / `class func` → an associated function without a receiver. `class func` is a `static func`, because there are no subclasses.
+- `static func` / `class func` → an associated function without a receiver. `class func` is a `static func`: overriding one is not supported (proposal, section 11).
 - **Name clashes through `Rc`:** trait methods implemented for `Rc<T>` and in scope are found
   *before* the autoderef reaches the storage. The names are `clone`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`,
   `cmp`, `partial_cmp`, `hash`, `fmt`, `as_ref`, `borrow`, `into`, `try_into`, `to_string`, `type_id`,
@@ -321,7 +321,7 @@ pub fn init() -> ::std::rc::Rc<Self> {
 - Failable delegation: `let Some(__self_obj) = Self::init__x(…) else { return None };`
 - Throwing delegation: `let __self_obj = Self::init__x(…)?;`
 - `self.init` in an init not marked `convenience` gives Swift's error: "designated initializer for 'C' cannot delegate (with 'self.init'); did you mean this to be a convenience initializer?"
-- `required init` is rejected along with inheritance.
+- `required init` follows Swift's rules (section 14).
 
 ### 5.4 Construction
 `C(args)` → `C::init__labels(args)`, using the mangled labels as for struct inits.
@@ -471,88 +471,88 @@ impl P for C {
 
 Casts from a `Box<dyn P>` existential (a protocol that is not class-constrained) are outside this issue.
 
-## 14. Inheritance: not in v1
+## 14. Inheritance
 
-*Superseded:* inheritance is being implemented in steps by
-[proposals/class-inheritance.md](proposals/class-inheritance.md) (steps 1 to 4 have landed).
-This section records the v1 decision until step 8 replaces it.
+Single inheritance is implemented as in [proposals/class-inheritance.md](proposals/class-inheritance.md).
+The proposal is the design. The decision notes of its steps record where the implementation
+differs from it:
+- [step 1](decisions/346-inheritance-step1.md): the hierarchy and Swift's declaration checks;
+- [step 2](decisions/346-inheritance-step2.md): layout, dispatch, `super`, upcasts and
+  designated initializers;
+- [step 3](decisions/346-inheritance-step3.md): the initializer rules;
+- [step 4](decisions/346-inheritance-step4.md): properties, subscripts and statics;
+- [step 5](decisions/346-inheritance-step5.md): casts, protocols, `T: Base`, `deinit` chains
+  and printing;
+- [step 6](decisions/346-inheritance-step6.md): libraries and `open`;
+- [step 7](decisions/346-inheritance-step7.md): generic classes;
+- [`Equatable` and `Hashable`](decisions/346-class-equatable-hashable.md), and
+  [a library's `==` on a client's subclasses](decisions/346-library-class-eq.md);
+- [protocols adopted through inherited members](decisions/378-adopt-inherited-member.md);
+- [the lowering-identity check](decisions/346-inheritance-lowering-check.md).
 
-**Decision.** Single inheritance (`class Dog: Animal`, `override`, `super`, `open`, `required`) is
-rejected in v1. Every class is final. Errors:
-- `class D: B` where `B` is a crate class: "class inheritance is not supported in tswift; `B` is a class. Use a protocol (with an extension for shared behavior) and composition."
-- `override`, `super`, `open`, `required`: "… (classes cannot be subclassed in tswift)".
+This section summarizes the result.
 
-The first entry of an inheritance clause is a superclass only if the index knows it as a class.
-Names it does not know are treated as protocols.
+**Kinds of classes** (`inherit::Hierarchy`). A class is one of three kinds:
+- *plain*: no superclass, no subclass, not `open`. Lowered as sections 2 to 13 describe, byte for
+  byte as before inheritance existed. `tests/lowering/same_as_base.sh` checks this in CI.
+- *dispatch*: it has a subclass in the crate, or it is `open`. Its Swift type is
+  `Rc<dyn C__Class>`, a trait object.
+- *leaf*: it has a superclass and no subclass. Its type is `Rc<C>`, and its calls are static.
 
-**Why.**
-1. **It needs types the frontend does not have.** With subclasses, `Animal` as a type would
-   have to be `Rc<dyn Animal__Class>` (a trait object), and `Dog` would be `Rc<Dog>`.
-   - Every place where a `Dog` flows into an `Animal` slot needs an unsizing coercion.
-   - Every `x.name` needs to know which ancestor declares `name`, in order to emit `x.__animal().name`.
-   - Every `super.m()` needs the parent's method body under a separate name.
+**Layout.** A dispatch class `C` has:
+- `C__Fields`, its own stored properties;
+- `trait C__Class: Parent__Class`, or `: ClassObject + Debug` for a root. The trait has the
+  accessors `__f_C()` and `__self_C()`, a default method `__C__m` per member body, and a slot `m`
+  per overridable member, whose default calls the nearest body.
 
-   The REVIEW's lesson applies directly: each type-directed decision must be a trait the solver
-   resolves, or an error. Implicit upcasts are neither. Protocols already go through traits.
-2. **The Swift surface is large, and every piece interacts with init:**
-   - two-phase initialization across levels (`super.init` placement);
-   - designated, convenience and `required` init inheritance rules;
-   - overriding properties and observers;
-   - overridable `class` members;
-   - dynamic dispatch on a partially initialized object.
-3. **Rust core has no inheritance.** The generated vtable composition would be the largest,
-   least idiomatic part of the lowering. Swift's own guidance (protocol-oriented design, `final`
-   by default for performance) points to protocols.
-4. **It is additive later.** Nothing in v1 prevents it (sketch below), and v1 programs keep their meaning.
+A concrete class's storage embeds one field struct per level (`struct Dog { __tswift_self,
+__f_Animal: Animal__Fields, __f_Dog: Dog__Fields }`). It implements each ancestor's trait, and
+overrides a slot to call its own body. A property of an ancestor is
+`x.__f_Animal().name`.
 
-**The v1 replacement: a protocol hierarchy**
-(the `shapes` test, lowered in full in `crates/tswift-rt/tests/classes.rs`):
-```swift
-protocol Shape: AnyObject {                 // instead of `class Shape`
-    var name: String { get }
-    func area() -> Double
-}
-extension Shape {                           // shared behavior, instead of base-class methods
-    func describe() -> String { "\(name) with area \(area())" }
-}
-final class Circle: Shape { … }             // instead of `class Circle: Shape`
-final class Square: Shape { var side: Double … }
-let shapes: [any Shape] = [Circle(radius: 1.0), copy square]
-```
-```rust
-pub trait Shape: ::tswift_rt::ClassObject {
-    fn name(&self) -> String;
-    fn area(&self) -> f64;
-    fn describe(&self) -> String { /* "\(name) with area \(area())" */ }
-}
-impl<__T: ?Sized + Shape> Shape for ::std::rc::Rc<__T> {
-    fn name(&self) -> String { (**self).name() }
-    fn area(&self) -> f64 { (**self).area() }
-}
-impl Shape for Square {
-    fn name(&self) -> String { Square::name(self) }
-    fn area(&self) -> f64 { Square::area(self) }
-}
-let shapes: Vec<::std::rc::Rc<dyn Shape>> = vec![
-    (Circle::init__radius(1.0f64)) as ::std::rc::Rc<dyn Shape>,
-    (::std::clone::Clone::clone(&square)) as ::std::rc::Rc<dyn Shape>,
-];
-```
-Stored state that a base class would share goes into a component class held by a `let`
-property (composition). Shared code goes into the protocol extension.
+**Members.**
+- `super.m()` calls the ancestor's body (`self.__Animal__m()`).
+- A designated `init` of a dispatch class is a part function, `__part_init…(…, alloc_)`. Each
+  level adds its fields and calls its superclass's part function, and the most derived class
+  allocates. Swift's two-phase rules, implicit `super.init()`, inherited designated and
+  convenience inits, `required` and `override init` follow Swift.
+- Overridden computed properties, stored properties overridden with observers or accessors
+  (made virtual), subscripts and `final` members are supported. Statics are reached through the
+  chain.
 
-**v2 sketch (non-normative).** For a non-final class `B` that has subclasses in the crate:
-- `B` (the type) → `Rc<dyn B__Class>`;
-- `trait B__Class: ClassObject { fn __b(&self) -> &B__Fields; fn m(&self) -> R { B__m(self) } … }`;
-- subclass storage `struct D { __tswift_self, __super: B__Fields, own fields }` with `impl B__Class for D`, overriding `m` with `D::m`;
-- `super.m()` → `B__m(self)`, where the base bodies are free functions over `&dyn B__Class`;
-- upcasts are the unsizing coercion `Rc<D>` → `Rc<dyn B__Class>`, and downcasts use `ts_downcast`.
+**Values.**
+- An upcast is Rust's unsizing coercion, `(v) as Rc<dyn Animal__Class>`, at every coercion
+  site: annotations, arguments, array literals (with Swift's class join), returns and optionals.
+- A downcast (`as?`, `as!`, `is`) asks the object's class: `Class::ts_cast` with the target's
+  `TypeId`.
+- `T: Animal` is `T: Animal__Class`, which `Rc` of any class in the hierarchy implements.
+- Protocol conformances are inherited. A requirement met by an overridable member dispatches.
+- `deinit` runs the class's body, then each superclass's.
+- `print` shows the dynamic class (`main.Dog`), or the nearest `description`.
+- `==` and `hash(into:)` declared on a base apply to its subclasses.
 
-The open problem is the one in (1): knowing, at each use, which static class type an expression has.
+**Generic classes** are dispatch traits with parameters (`Box__Class<T>`). A subclass spells its
+ancestors' parts with the arguments it gives them (`impl Box__Class<i64> for IntBox`).
+
+**Libraries.** An `open class` exports its trait, its field struct and its part functions.
+`#[doc(hidden)]` hides the part functions. A client's subclass lowers like a subclass in the
+library. Swift's access rules hold: only `open` classes and members can be subclassed or
+overridden from another module.
+
+**What stays different from Swift** is listed in section 11 of the proposal. Errors that say
+"not supported in tswift yet" mark the shapes not implemented. `docs/book/reference/classes.md`
+lists them for users.
+
+**The protocol style.** Before inheritance, the recommended replacement was a protocol
+hierarchy: a class-constrained protocol with an extension for shared behavior, `final` classes
+conforming to it, and composition for shared state (the `shapes` test, lowered in full in
+`crates/tswift-rt/tests/classes.rs`). It still works and is still what the book recommends first,
+as Swift's own guidance does. A class that has no subclass and is not `open` costs nothing
+extra: it is a plain class.
 
 ## 15. `final`, printing, module name
 
-- **`final`** is accepted on classes and members, and is a no-op: every class is final.
+- **`final`** on a class or a member forbids subclassing or overriding it, as in Swift. A `final` member is an inherent method, not a slot of the dispatch trait (section 14).
 - **Printing.** `print(obj)`, `"\(obj)"` and `String(describing: obj)` go through `Describe` →
   `SwiftDescription for Rc<T: ClassObject>` → `Class::ts_description`. The default is `Class::NAME`:
   `"<module>.<Class>"`, which is what Swift prints for a class without a `description`.
@@ -714,7 +714,7 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    `deinit`s in the middle of the loop (#394). A variable is iterated by a copy, so its objects
    live as long as it does. Any other sequence is held by the loop until it ends
    (`ts_keep_alive`), as Swift's iterator holds the collection's buffer.
-4. **No inheritance** (section 14). `final` is implied, and `override`/`super`/`required`/`open` are errors.
+4. **Inheritance** (section 14) has the differences listed in section 11 of the proposal: no overridden `class` members or metatypes, no covariant overrides, and the shapes that are still errors.
 5. **Exclusivity is always checked dynamically.** Swift diagnoses some conflicts at compile time
    (local variables, struct properties). For class properties both check at run time. tswift's
    message names `Class.property` and the access kinds instead of an address.
@@ -736,7 +736,7 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
 
 1. **Parser:**
    - `class` declarations with an inheritance clause;
-   - `deinit`, `convenience`, `final`, `required`/`override`/`open` (parse them, then error);
+   - `deinit`, `convenience`, `final`, `required`/`override`/`open`;
    - `weak`/`unowned` property and local modifiers;
    - capture lists with `weak`/`unowned`/`name = expr`;
    - `guard let self`;
