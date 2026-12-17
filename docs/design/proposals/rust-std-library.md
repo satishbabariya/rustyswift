@@ -225,16 +225,17 @@ here are not handled".
 1. **Typed throws of the program's own error.** Done: `try` converts with an unlabeled
    `init(_ e: std.io.Error)` of `AppError`
    ([decision note](../decisions/427-throws-from-init.md)).
-2. **`error` in a bare `catch` is `any Error`.** Swift infers the typed error of a `do` body whose
-   calls all throw one type; RustySwift does not, and `error as? std.io.Error` is rejected (no
-   runtime type information). `catch let e as std.io.Error` works and is what the book shows.
+2. **`error as? T` in a bare `catch`.** Done: on an `any Error`, `as?`, `is` and `as!` work for
+   any concrete error type, Rust's included ([decision note](../decisions/427-error-value-casts.md)).
 3. **Borrows for `&str`, `&Path`, `&[u8]` parameters.** std functions taking `AsRef<Path>` or
    `AsRef<str>` accept a `String` by value (moving it); those taking `&str` need `borrow s` unless
-   the argument is a literal. Methods (`s.split(borrow ",")`) need it even for a literal.
+   the argument is a literal. Methods (`s.split(borrow ",")`) need it even for a literal. Open; the
+   design is in [a comment on #427](https://github.com/satishbabariya/rustyswift/issues/427#issuecomment-7800257509).
 4. **Rust closures as patterns.** `s.trim_matches { $0 == "," }` does not type as a Rust
    `FnMut(char) -> bool`; a named function or `std.primitive.char.is_…` does.
-5. **Printing.** A `Result` whose error type has no Swift description prints with Rust's `Debug`
-   (`Ok(7)`, not `success(7)`).
+5. **Printing.** Done for std's error types: a `Result` holding one prints `success(7)` /
+   `failure(<Debug form>)` (`SwiftDescription` impls in `rustyswift_rt::describe`). Other Rust
+   types without a Swift description still print with `Debug` as a whole.
 6. **Formatting.** Done: `"\(x, format: ".2")"` and `String(x, format: ".2")` take Rust's format
    spec and lower to `format!` ([decision note](../decisions/427-format-spec.md)). Other Rust
    macros (`write!`, `vec!`) remain unavailable.
