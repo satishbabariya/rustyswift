@@ -24,7 +24,9 @@ import std.collections.BTreeMap   // one item
 import std.io.Read                // a trait: its methods become callable
 ```
 
-**Syntax.** `import` followed by a dotted path whose first segment is `std`, `core` or `alloc`.
+**Syntax.** `import` followed by a dotted path whose first segment is `std` or `core`. `alloc`
+would need an `extern crate`, and std re-exports all of it, so `import alloc.<path>` is an error
+that says to import `std.<path>`.
 
 **Meaning.** One `use` item in the file's Rust module (RustySwift imports are file-scoped, as in
 Swift):
@@ -48,7 +50,7 @@ The rule is syntactic and closed:
 Every `use` gets `#[allow(unused_imports)]`, as crate imports do today, because a trait imported
 only for its methods looks unused to rustc.
 
-An `import` of `std`, `core` or `alloc` alone is an error: "import a module of std, such as
+An `import` of `std` or `core` alone is an error: "import a module of std, such as
 `import std.collections`". Today such imports are silently ignored, like `import Foundation`;
 that keeps working for every other unknown module.
 
@@ -89,7 +91,9 @@ imported names. It falls out of Rust's rules with two small pieces of lowering:
   (`import std.cmp` and the prelude both have `max`) are ambiguous in Rust. A file with a std
   glob import therefore also gets an explicit `use ::rustyswift_rt::prelude::{max, min, …};` for
   the core functions the program does not declare itself. Explicit imports beat globs, so `max`
-  stays Swift's; `std.cmp.max` is Rust's.
+  stays Swift's; `std.cmp.max` is Rust's. (`print` and `debugPrint` are lowered by the compiler,
+  and `stride`, `repeatElement` and `sequence` have label-mangled runtime names, so no std glob
+  can hide them.)
 - The program's declarations are Rust items, which shadow glob imports.
 
 An explicit item import of a core name (`import std.mem.swap`) is an error: "`swap` is a Swift
@@ -240,11 +244,11 @@ here are not handled".
 Each step is one PR and keeps the gate green.
 
 1. **This proposal.**
-2. **Deprecation warnings.** `#[deprecated(note = "…")]` on the runtime's Foundation-style items,
+2. **Deprecation warnings** (#429). `#[deprecated(note = "…")]` on the runtime's Foundation-style items,
    so rustc's `deprecated` lint warns at every use, with the span of the call and the
    replacement in the message; `@allow(deprecated)` silences it. Migrate the repository's tests,
    apps, examples and book off the APIs; keep the tests of the deprecated APIs.
-3. **`import std.<path>`** (section 1) and the core-name pinning (section 2), with tests in
+3. **`import std.<path>`** (#430; section 1) and the core-name pinning (section 2), with tests in
    `tests/run` and a book section in `rust-interop.md`.
 4. **Book.** A chapter "The standard library is Rust's std" (what is core, how to import std,
    common std recipes: files, env, processes, time, threads, collections). `foundation.md` becomes
