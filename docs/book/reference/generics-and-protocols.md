@@ -258,8 +258,10 @@ print(Array(Evens(limit: 8)), AnySequence([3, 1, 2]).sorted())
 [2, 4, 6, 8] [1, 2, 3]
 ```
 
-A class can be a sequence or an iterator too, and can be its own iterator. Iterating an object
-that is its own iterator advances the object itself, as in Swift:
+A class can be a sequence or an iterator too, and can be its own iterator. Its objects can be
+passed and stored wherever a sequence (an iterator) is expected, including a field of a generic
+type such as `struct Wrapper<S: Sequence> { let base: S }`. Iterating an object that is its own
+iterator advances the object itself, as in Swift:
 
 ```swift
 final class Ticker: Sequence, IteratorProtocol {
