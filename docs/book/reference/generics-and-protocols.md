@@ -480,8 +480,17 @@ with the bound). This works for generic structs, enums and classes. On a protoco
 `where` predicates become bounds on each default method, so the method exists only for conforming
 types that satisfy them. A conditional conformance to `Equatable` or `Hashable` with an empty body,
 `extension Pair: Equatable where A: Equatable, B: Equatable {}`, becomes a derive, which Rust
-already makes conditional on the type parameters. Other conditional conformances are not
-supported yet.
+already makes conditional on the type parameters. A conditional conformance to
+`CustomStringConvertible` (`extension Stack: CustomStringConvertible where Element:
+CustomStringConvertible { var description: String { … } }`) prints through `description` when
+the condition holds. Outside it, Swift prints the value's fields with a mirror; tswift prints
+Rust's debug form of them (`Stack { items: [Token { id: 1 }] }`). Other conditional conformances
+are not supported yet.
+
+A generic type's `description` can print its own type parameters without constraining them
+(`struct Box<T>: CustomStringConvertible { var description: String { "Box(\(value))" } }`). The
+type is then printable for the type arguments that are printable, which in practice means all of
+them.
 
 A same-type constraint fixes a type parameter: `extension Box where T == String` (or
 `extension Box<String>`) adds members to `Box<String>` only, and inside the extension `T` is
@@ -664,7 +673,8 @@ for s in borrow shapes {
 ```
 
 Requirements may take closures (`@escaping` or not) and return them, as in a visitor or a
-callback API. A protocol with a generic requirement (`func f<T>(_ x: T)`) or an `async` one cannot
+callback API. A closure read from a function-typed property requirement (`let a = listener.accepts`)
+can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) or an `async` one cannot
 be used as `any P` yet; use a generic parameter or `some P` there.
 
 ```swift

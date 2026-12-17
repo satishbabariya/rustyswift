@@ -1,8 +1,5 @@
-// Workaround (tswift #397): a generic type's `description` can print its parameter only when
-// that is constrained to be printable, and conditional conformances to `CustomStringConvertible`
-// are not supported yet, so `Element` is required to be printable.
 /// An Array kept in ascending order. Lookups are binary searches.
-struct SortedList<Element: Comparable & CustomStringConvertible>: RandomAccessCollection, CustomStringConvertible {
+struct SortedList<Element: Comparable>: RandomAccessCollection, CustomStringConvertible {
     private var storage: [Element] = []
 
     init() {}

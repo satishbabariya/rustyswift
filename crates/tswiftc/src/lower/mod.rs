@@ -282,6 +282,10 @@ pub struct Lcx<'a> {
     /// their protocols); a method that prints one gets a `SwiftDescription` bound of its own,
     /// and so do the methods (by name) that `describe::describe_methods` finds calling it (#233)
     pub inherent_type_params: Option<(HashMap<String, Vec<String>>, HashMap<String, HashSet<String>>)>,
+    /// the type parameters a generic type's `description` / `debugDescription` prints (#397):
+    /// its generated `Display` and `SwiftDescription` impls get the same `SwiftDescription`
+    /// bounds as the getter
+    pub description_bounds: Vec<tswift_syntax::ast::Type>,
     /// the expected type of the method call whose arguments are being lowered (types
     /// `reduce`'s initial value: `items.reduce(0) { … }` returning `Double`)
     pub call_expected: Option<Type>,
@@ -423,6 +427,7 @@ impl<'a> Lcx<'a> {
             printable: HashSet::new(),
             describe_params: HashMap::new(),
             inherent_type_params: None,
+            description_bounds: Vec::new(),
             call_expected: None,
             closure_inout_first: false,
             closure_ref_param: None,

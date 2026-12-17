@@ -233,6 +233,8 @@ print(bus.handlers.map { $0(7) }, ["ccc", "a"].sorted(by: byLength))
 
 A stored closure is shared: a returned closure that changes its captures keeps doing so after it is
 stored, and calling it again while it is still running stops the program with an exclusivity error.
+`copy` of an `@escaping` parameter (`let first = copy change`) is a second reference to the same
+shared closure, as for a stored one.
 
 ## Closures that change their captures
 

@@ -1,24 +1,17 @@
-/// Building listeners out of other listeners.
-///
-/// Workaround (tswift #395): these are written on `ClosureListener`, whose closures are stored,
-/// rather than on `extension Listener`: a closure read from a protocol's function-typed property
-/// cannot yet be kept by another closure.
-extension ClosureListener {
+/// Building listeners out of other listeners: any listener can be narrowed or adapted.
+extension Listener {
     /// The same listener, narrowed by one more condition.
     func filtered(_ name: String, by extra: @escaping (Event) -> Bool) -> ClosureListener {
-        let accepts = copy self.accepts
-        return ClosureListener(name, priority: priority, where: { accepts(copy $0) && extra($0) }, handle: copy self.handle)
+        let accepts = self.accepts
+        return ClosureListener(name, priority: priority, where: { accepts(copy $0) && extra($0) }, handle: handle)
     }
 
     /// The same listener, with each event changed first.
     func mapped(_ name: String, _ change: @escaping (Event) -> Event) -> ClosureListener {
-        let accepts = copy self.accepts
-        let handle = copy self.handle
-        // Workaround (tswift #396): `copy change` of the parameter itself does not compile yet;
-        // stored in a variable it is a shared closure that can be copied
-        let stored: (Event) -> Event = change
-        let changeFirst = copy stored
-        return ClosureListener(name, priority: priority, where: { accepts(stored($0)) }) { handle(changeFirst($0)) }
+        let accepts = self.accepts
+        let handle = self.handle
+        let changeFirst = copy change
+        return ClosureListener(name, priority: priority, where: { accepts(change($0)) }) { handle(changeFirst($0)) }
     }
 }
 
@@ -36,7 +29,7 @@ final class Counter {
 }
 
 /// Lets through at most `limit` events per topic; later ones are counted as dropped.
-func throttle(_ name: String, limit: Int, counter: Counter, then inner: ClosureListener) -> ClosureListener {
+func throttle(_ name: String, limit: Int, counter: Counter, then inner: any Listener) -> ClosureListener {
     let innerHandle = inner.handle
     let seen = Counter()
     return ClosureListener(name, priority: inner.priority, where: inner.accepts) { event in

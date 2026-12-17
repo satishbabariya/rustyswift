@@ -651,9 +651,13 @@ printed expression is typed while the function is lowered.
 
 **Deviations (printing generic values).**
 - Implementations of protocol requirements cannot add bounds (a Rust trait impl method cannot be
-  stricter than the trait), and `description` is excluded because the generated
-  `Display`/`SwiftDescription` impls call it. Both still need `T: CustomStringConvertible`; the
-  diagnostic says so.
+  stricter than the trait); they still need `T: CustomStringConvertible`, and the diagnostic says
+  so. A type's own `description` / `debugDescription` gets its bounds like any method (#397):
+  `func` records them in `Lcx::description_bounds`, and `nominal` puts the same `T:
+  SwiftDescription` predicates on the generated `Display` and `SwiftDescription` impls, which call
+  it. A conditional `extension Box: CustomStringConvertible where …` puts its `where` clause there
+  too. Its members go to the conditional inherent impl, as other conditional members do. Outside
+  the condition the type has no `SwiftDescription` impl and prints through `Debug`.
 - A method that calls only a printer the syntactic pre-pass did not find does not inherit the
   bound. Propagation through free functions covers parameters passed on by name.
 - A type with no `SwiftDescription` impl (a struct with a function-typed field) cannot be passed to
@@ -887,8 +891,10 @@ their captures then work; `unused_mut` is allowed. An annotated `let f: (Int) ->
 `Rc<dyn Fn>`.
 
 **From one form to the other.** A *Rust closure value* (`Lcx::impl_fn_value`) is a
-function-typed parameter, such an `impl FnMut` local, the name of a crate function, or a call of a
-crate function whose declared return type is a function type.
+function-typed parameter, such an `impl FnMut` local, the name of a crate function, a call of a
+crate function whose declared return type is a function type, or a function-typed property read
+through its getter (`Lcx::fn_property_getter`: a computed property, or a protocol requirement read
+from `any P`, a generic `T: P` or `self` in a protocol extension; #395).
 - Lowered against a stored function type (`Rc<dyn Fn>`, also inside `T?`), it becomes
   `::tswift_rt::ts_shared_fn<N>(v)` (runtime `shared_fn.rs`; N = 0…6 parameters), which moves the
   closure into a `RefCell` and returns an `Rc<dyn Fn>` that calls it. A returned closure that
@@ -914,7 +920,15 @@ crate function whose declared return type is a function type.
 literal passed for it is a `move` closure, a Rust closure value moves in as it is, and a stored
 closure is copied into a `move` closure: `{ let __f = Clone::clone(&v); move |__a0| __f(__a0) }`.
 This holds for generic and non-generic parameters alike. A returned function type is an
-`impl FnMut(..)` and the returned closure is `move`.
+`impl FnMut(..) + 'static` and the returned closure is `move` (#395). Captures are copied, so the
+closure owns them, and the `'static` bound lets the caller keep the closure after the borrows the
+call took end: edition 2024 return-position `impl Trait` captures `&self`, and the alias bound
+releases it. A function that returns such a value it did not create (`return listener.accepts`,
+`return f.negated()`, `Lcx::borrowed_fn_value`) returns it boxed as `Box<dyn FnMut(..) + 'static>`.
+The unsizing cast drops the lifetime that the getter's opaque type names. A stored property that
+witnesses a function-typed requirement has a getter returning `{ let f = copy self.p; return { a
+in f(a) } }`, which does not borrow `self`. An `@escaping` parameter the body copies (`copy
+change`) is shared at function entry, as below (#396).
 
 **Captures.** A closure borrows its captures if it does not escape and moves them into itself if
 it does; there are no shared capture boxes. A stored closure can run many times, so it must not

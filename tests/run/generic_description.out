@@ -1,4 +1,6 @@
-p! 3! s! 2.5!
-rex: Dog(rex)
-5
-1,2,3 p,p
+[1, 2, 3] (first Optional(1))
+[["a", "b"] (first Optional("a"))]
+words: ["fig", "pear"] (first Optional("fig")) ["fig", "pear"] (first Optional("fig"))
+<1|x> <<2.5|true>|[1]>
+Stack[1, 2] Stack[1, 2] Stack[1, 2] [Stack[1, 2]]
+1

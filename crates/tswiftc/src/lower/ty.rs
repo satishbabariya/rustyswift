@@ -152,6 +152,12 @@ impl<'a> Lcx<'a> {
                     {
                         bounds.push(u);
                     }
+                    // a returned closure owns what it captured (captures are copied), so it
+                    // outlives the call: `+ 'static` lets the caller keep it after the borrows
+                    // the call took end (`let a = accepts` in a protocol extension, #395)
+                    if pos == TyPos::Return && !effects.is_async {
+                        bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
+                    }
                     self.rb.ty_impl(bounds, sp)
                 } else {
                     // Swift closures are reference types: a stored one is shared, not copied
