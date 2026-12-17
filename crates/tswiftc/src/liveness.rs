@@ -50,6 +50,21 @@ pub struct MoveSite {
     /// the moved expression: the identifier, or the whole member path
     pub span: Span,
     pub kind: MoveKind,
+    /// a property (`a.b`, or `items` for `self.items`) rather than a whole binding
+    pub field: bool,
+    /// an argument of a call (the callee may drop it), rather than a stored or returned value
+    pub arg: bool,
+}
+
+/// The result of [`analyze`].
+#[derive(Default)]
+pub struct Analysis {
+    /// every move, in source order
+    pub moves: Vec<MoveSite>,
+    /// per closure (its body's span): the captured bindings that are used after the closure is
+    /// created, or that the enclosing function does not own. A closure that owns its captures
+    /// (`move`) must get copies of them.
+    pub capture_copies: HashMap<Span, Vec<String>>,
 }
 
 impl MoveSite {
@@ -70,6 +85,7 @@ enum Owner {
 }
 
 struct Var {
+    name: String,
     owner: Owner,
     /// the function context (body or closure) that declares it
     ctx: u32,
@@ -159,7 +175,7 @@ impl<'a> Resolver<'a> {
 
     fn define(&mut self, name: &Ident, owner: Owner) -> VarId {
         let id = self.r.vars.len() as VarId;
-        self.r.vars.push(Var { owner, ctx: self.ctx(), global: false });
+        self.r.vars.push(Var { name: name.name.clone(), owner, ctx: self.ctx(), global: false });
         self.r.defs.insert(name.span, id);
         if let Some(s) = self.scopes.last_mut() {
             s.insert(name.name.clone(), id);
@@ -221,6 +237,21 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Whether `e` is a place the current context does not own (`self.kind`, a captured
+    /// variable): matching it binds borrows, as the lowering matches `&self` in place.
+    fn not_owned_place(&self, e: &Expr) -> bool {
+        let v = match &e.kind {
+            ExprKind::Ident(id, _) => self.r.uses.get(&id.span),
+            ExprKind::SelfValue => self.r.uses.get(&e.span),
+            ExprKind::Member(b, _) | ExprKind::Paren(b) => return self.not_owned_place(b),
+            _ => None,
+        };
+        v.is_some_and(|&v| {
+            let var = &self.r.vars[v as usize];
+            !var.global && (var.owner != Owner::Owned || var.ctx != self.ctx())
+        })
+    }
+
     /// `$0` in the innermost closure: a binding owned by it, made on first use
     fn dollar(&mut self, n: u32, span: Span) {
         let ctx = self.ctx();
@@ -232,7 +263,7 @@ impl<'a> Resolver<'a> {
             Some(&id) => id,
             None => {
                 let id = self.r.vars.len() as VarId;
-                self.r.vars.push(Var { owner: Owner::Owned, ctx, global: false });
+                self.r.vars.push(Var { name: format!("${n}"), owner: Owner::Owned, ctx, global: false });
                 f.dollars.insert(n, id);
                 id
             }
@@ -576,7 +607,7 @@ impl<'a> Resolver<'a> {
             }
             Condition::Case { pattern, init, .. } => {
                 self.expr(init);
-                let owner = if is_borrow(init) { Owner::Borrowed } else { Owner::Owned };
+                let owner = if is_borrow(init) || self.not_owned_place(init) { Owner::Borrowed } else { Owner::Owned };
                 self.pattern_defs(pattern, false, owner);
             }
         }
@@ -698,7 +729,7 @@ impl<'a> Resolver<'a> {
             ExprKind::If(i) => self.if_expr(i),
             ExprKind::Switch(s) => {
                 self.expr(&s.subject);
-                let owner = if is_borrow(&s.subject) { Owner::Borrowed } else { Owner::Owned };
+                let owner = if is_borrow(&s.subject) || self.not_owned_place(&s.subject) { Owner::Borrowed } else { Owner::Owned };
                 for case in &s.cases {
                     self.push_scope();
                     for item in &case.items {
@@ -837,6 +868,11 @@ struct Analyzer<'a> {
     r: &'a Resolved,
     ctx: u32,
     sites: &'a mut HashMap<Span, MoveSite>,
+    capture_copies: &'a mut HashMap<Span, Vec<String>>,
+    /// the member paths moved so far (`MoveSite::field`)
+    member_spans: HashSet<Span>,
+    /// the call arguments seen so far (`MoveSite::arg`)
+    arg_spans: HashSet<Span>,
     targets: Vec<Target>,
     /// bindings live everywhere in the current region: a `defer`'s and local functions' reads
     /// (whole context), a `catch` body's (its `do` body)
@@ -859,7 +895,9 @@ impl Analyzer<'_> {
     }
 
     fn record(&mut self, span: Span, kind: MoveKind) {
-        let site = self.sites.entry(span).or_insert(MoveSite { span, kind });
+        let field = self.r.implicit_self.contains(&span) || self.member_spans.contains(&span);
+        let arg = self.arg_spans.contains(&span);
+        let site = self.sites.entry(span).or_insert(MoveSite { span, kind, field, arg });
         site.kind = site.kind.max(kind);
     }
 
@@ -1101,7 +1139,7 @@ impl Analyzer<'_> {
                 Condition::Case { pattern, init, .. } => {
                     self.defs(pattern, &mut live);
                     live = self.pattern_reads(pattern, live);
-                    let u = if binds(pattern, false) { Use::Move } else { Use::Read };
+                    let u = if binds(pattern, false) && !self.not_owned_place(init) { Use::Move } else { Use::Read };
                     self.expr(init, u, live)
                 }
             };
@@ -1137,6 +1175,7 @@ impl Analyzer<'_> {
                     && let Some(v) = self.path_root(base)
                 {
                     // moving a stored property moves part of the binding
+                    self.member_spans.insert(e.span);
                     self.moved(v, e.span, &mut live);
                     live
                 } else {
@@ -1155,6 +1194,7 @@ impl Analyzer<'_> {
                     live.insert(v);
                 }
                 for a in args.iter().rev() {
+                    self.arg_spans.insert(arg_span(&a.value));
                     live = self.expr(&a.value, arg_use, live);
                 }
                 match &callee.kind {
@@ -1263,8 +1303,24 @@ impl Analyzer<'_> {
                 live
             }
             ExprKind::Closure(c) => {
-                // creating the closure reads what it captures (`[x]` included)
+                // creating the closure reads what it captures (`[x]` included); a `move` closure
+                // needs a copy of a capture that is used afterwards
                 if let Some(caps) = self.r.captures.get(&e.span) {
+                    let mut copies: Vec<String> = caps
+                        .iter()
+                        .filter(|&&v| self.tracked(v))
+                        .filter(|&&v| {
+                            let var = self.var(v);
+                            var.owner != Owner::Explicit && (var.ctx != self.ctx || var.owner == Owner::Borrowed || self.is_live(v, &live))
+                        })
+                        .map(|&v| self.var(v).name.clone())
+                        .collect();
+                    if !copies.is_empty() {
+                        let entry = self.capture_copies.entry(c.body.span).or_default();
+                        copies.retain(|n| !entry.contains(n));
+                        entry.extend(copies);
+                        entry.sort();
+                    }
                     live.extend(caps.iter().copied().filter(|v| self.tracked(*v)));
                 }
                 for cap in &c.captures {
@@ -1302,7 +1358,9 @@ impl Analyzer<'_> {
                     next = case_in.clone();
                     all.extend(case_in);
                 }
-                let su = if any_binds { Use::Move } else { Use::Read };
+                // matching a place the function does not own binds borrows (each one is copied
+                // where it is moved), so the subject is not copied as a whole
+                let su = if any_binds && !self.not_owned_place(&s.subject) { Use::Move } else { Use::Read };
                 self.expr(&s.subject, su, all)
             }
             ExprKind::Int(_)
@@ -1327,6 +1385,14 @@ impl Analyzer<'_> {
             None => out,
         };
         self.conds(&i.conds, then_in, &else_in)
+    }
+
+    /// See [`Resolver::not_owned_place`].
+    fn not_owned_place(&self, e: &Expr) -> bool {
+        self.path_root(e).is_some_and(|v| {
+            let var = self.var(v);
+            !var.global && (var.owner != Owner::Owned || var.ctx != self.ctx)
+        })
     }
 
     /// The binding a member path is rooted at: `a`, `a.b.c`, `self.items`
@@ -1370,19 +1436,29 @@ impl Analyzer<'_> {
     }
 }
 
+/// The expression an argument moves: `x` in `x`, `(x)`, `try x`, `await x`
+fn arg_span(e: &Expr) -> Span {
+    match &e.kind {
+        ExprKind::Paren(b) | ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::ForceUnwrap(b) => arg_span(b),
+        ExprKind::Ident(id, _) => id.span,
+        _ => e.span,
+    }
+}
+
 /// `print(…)` and `debugPrint(…)` read their arguments
 fn is_print(callee: &Expr) -> bool {
     matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == "print" || id.name == "debugPrint")
 }
 
-/// Every move in `file`, by span. See the module documentation.
-pub fn analyze(file: &File) -> Vec<MoveSite> {
+/// Every move in `file`, and the captures closures must copy. See the module documentation.
+pub fn analyze(file: &File) -> Analysis {
     let mut res = Resolver::new();
     res.file(file);
     let Resolver { r, bodies, .. } = res;
     let mut sites = HashMap::new();
+    let mut capture_copies = HashMap::new();
     for b in &bodies {
-        let mut an = Analyzer { r: &r, ctx: b.ctx, sites: &mut sites, targets: vec![], pinned: vec![], fallthrough: Live::new() };
+        let mut an = Analyzer { r: &r, ctx: b.ctx, sites: &mut sites, capture_copies: &mut capture_copies, member_spans: HashSet::new(), arg_spans: HashSet::new(), targets: vec![], pinned: vec![], fallthrough: Live::new() };
         if let Some(p) = r.pinned.get(&b.ctx) {
             an.pinned.push(p.clone());
         }
@@ -1409,9 +1485,9 @@ pub fn analyze(file: &File) -> Vec<MoveSite> {
             }
         }
     }
-    let mut out: Vec<MoveSite> = sites.into_values().collect();
-    out.sort_by_key(|s| (s.span.lo, s.span.hi));
-    out
+    let mut moves: Vec<MoveSite> = sites.into_values().collect();
+    moves.sort_by_key(|s| (s.span.lo, s.span.hi));
+    Analysis { moves, capture_copies }
 }
 
 #[cfg(test)]
@@ -1423,6 +1499,7 @@ mod tests {
         let (file, diags) = tswift_syntax::parse_file(src);
         assert!(diags.is_empty(), "{diags:?}");
         analyze(&file)
+            .moves
             .into_iter()
             .filter(|s| s.needs_copy())
             .map(|s| {
@@ -1530,6 +1607,24 @@ mod tests {
         // `g` is read by a function: a global, not tracked
         let src = "let g = \"x\"\nfunc f() { print(g) }\ntake(g)\ntake(g)\nlet a = \"y\"\ntake(a)\ntake(a)\n";
         assert_eq!(copies(src), ["6:a"]);
+    }
+
+    #[test]
+    fn a_closure_copies_the_captures_used_after_it() {
+        let src = "func f(_ s: String, _ t: String) {\n    let g = { take(s); take(t) }\n    print(s)\n    g()\n}\n";
+        let (file, _) = tswift_syntax::parse_file(src);
+        let caps: Vec<Vec<String>> = analyze(&file).capture_copies.into_values().collect();
+        assert_eq!(caps, [vec!["s".to_string()]]);
+    }
+
+    #[test]
+    fn arguments_and_properties_are_marked() {
+        let src = "struct S {\n    var name: String\n    func f(_ a: String) {\n        take(name)\n        let b = a\n        print(b)\n    }\n}\n";
+        let (file, _) = tswift_syntax::parse_file(src);
+        let moves = analyze(&file).moves;
+        let at = |text: &str| moves.iter().find(|m| &src[m.span.lo as usize..m.span.hi as usize] == text).map(|m| (m.field, m.arg));
+        assert_eq!(at("name"), Some((true, true)));
+        assert_eq!(at("a"), Some((false, false)));
     }
 
     #[test]
