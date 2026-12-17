@@ -243,6 +243,9 @@ for p in borrow pets {
   cannot be subclassed or overridden outside the library: "cannot inherit from non-open class
   'Dog' outside of its defining module", "overriding non-open instance method outside of its
   defining module".
+- A client can override a library's `open` `async` method, and the library's own calls reach
+  the override (`tests/modules/packages/CopiersApp`). It cannot override a library's generic
+  method yet: the library dispatches those among the classes it was compiled with.
 - The client compiles the library's classes from its interface with the same rules the library
   used (inherited initializers, subscripts and overridable properties), so both agree on the Rust
   names. Changing a class from `public` to `open` changes its Rust type, like any interface
