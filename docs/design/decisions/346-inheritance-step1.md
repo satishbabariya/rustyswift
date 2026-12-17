@@ -48,8 +48,9 @@ compilers (`--emit-ast-debug`, metadata only). The corpus is `tests/run`, `tests
 `tests/conformance`, `examples` and the no-ICE corpus. Then:
 - It requires the lowered Rust and the diagnostics to be identical. The diagnostics are compared
   as a sorted list, because rustc emits them in no fixed order.
-- Programs whose output from either compiler mentions inheritance are skipped. The base
-  compiler rejects every use of inheritance, so this catches them all.
+- Programs that use inheritance are skipped. Once the base compiler accepted inheritance, its
+  diagnostics no longer found them all, so this is now decided from the source; see
+  [the lowering check note](346-inheritance-lowering-check.md).
 - CI runs the check on pull requests from `*inherit*` branches, against main's tip, and every
   step of the series must pass it.
 - Checked against an older base, the script reports the lowering changes made in between, so it
