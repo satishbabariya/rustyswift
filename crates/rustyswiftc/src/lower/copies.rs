@@ -30,6 +30,7 @@ impl Lcx<'_> {
         self.capture_origins = a.capture_origins;
         self.for_origins = a.for_origins;
         self.last_copies = a.last_copies;
+        self.last_captures = a.last_captures;
         for item in &file.items {
             let (name, inherits) = match &item.kind {
                 ItemKind::Struct(d) => (&d.name.name, &d.inherits),

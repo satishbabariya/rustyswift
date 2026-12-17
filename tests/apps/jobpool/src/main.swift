@@ -50,7 +50,7 @@ func pipeline(count: Int) -> Int {
         }
     }
     let squarer = std.thread.spawn {
-        for n in numbersRx.iter() {
+        for n in numbersRx {
             squaresTx.send(n * n).unwrap()
         }
     }

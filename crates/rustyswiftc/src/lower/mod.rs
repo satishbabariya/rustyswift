@@ -421,6 +421,8 @@ pub struct Lcx<'a> {
     pub unneeded_lint_noted: bool,
     /// `copy x` at `x`'s last use (`liveness::Analysis::last_copies`)
     pub last_copies: HashSet<rustyswift_syntax::Span>,
+    /// `[x]` capture-list entries whose `x` is not used afterwards (`liveness::Analysis::last_captures`)
+    pub last_captures: HashSet<rustyswift_syntax::Span>,
     /// with `implicit_copies`: the variables the call being lowered passes `inout`
     pub call_inout_roots: Vec<String>,
     /// `liveness::Analysis::for_origins`
@@ -529,6 +531,7 @@ impl<'a> Lcx<'a> {
             unneeded_lint: None,
             unneeded_lint_noted: false,
             last_copies: HashSet::new(),
+            last_captures: HashSet::new(),
             call_inout_roots: Vec::new(),
             for_origins: HashMap::new(),
             param_copies: HashSet::new(),
