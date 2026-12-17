@@ -1380,6 +1380,15 @@ impl<'a> Lcx<'a> {
                     let el = self.seq_elem(&self.norm_ty(&st))?;
                     Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: vec![el] }]), span: Span::DUMMY })
                 }
+                // `Result<Int, any Error>(catching: …)`: the written arguments; `Result { try … }`:
+                // the closure's result, and `any Error`
+                "Result" if gargs.len() == 2 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Result".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
+                "Result" if matches!(args, [a] if a.label.as_ref().is_none_or(|l| l.name == "catching")) => {
+                    let ExprKind::Closure(c) = &args[0].value.kind else { return None };
+                    let ok = self.body_result_type(c)?;
+                    let err = mk(TypeKind::Any(vec![named_type("Error")]));
+                    Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Result".into(), span: Span::DUMMY }, generic_args: vec![ok, err] }]), span: Span::DUMMY })
+                }
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
                 // `UnicodeScalar(v)` is failable unless `v` is a `UInt8`
                 "UnicodeScalar" => match args {

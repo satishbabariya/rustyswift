@@ -221,8 +221,14 @@ impl<'a> Lcx<'a> {
         match target {
             CaseTarget::Builtin(path_segs, has_payload) => {
                 let path = self.rb.global_path(path_segs, self.sp(case.span));
-                // `.some(x)` against a known `T?` binds `x: T`
-                let inner = if case.name == "some" { optional_inner(self, expected) } else { None };
+                // `.some(x)` against a known `T?` binds `x: T`; `.success(x)` and `.failure(e)`
+                // against a known `Result<T, E>` bind `x: T` and `e: E`
+                let inner = match case.name.as_str() {
+                    "some" => optional_inner(self, expected),
+                    "success" => result_part(self, expected, 0),
+                    "failure" => result_part(self, expected, 1),
+                    _ => None,
+                };
                 match (payload, has_payload) {
                     (Some(args), true) => {
                         let ps: ThinVec<_> = args.iter().map(|a| *sub(self, a, inner.as_ref())).collect();
@@ -398,6 +404,17 @@ impl<'a> Lcx<'a> {
 fn optional_inner(cx: &Lcx<'_>, t: Option<&Type>) -> Option<Type> {
     match cx.norm_ty(t?).kind {
         TypeKind::Optional(i) => Some(*i),
+        _ => None,
+    }
+}
+
+/// `T` (`i` = 0) or `E` (`i` = 1) for a subject known to be the standard `Result<T, E>`.
+fn result_part(cx: &Lcx<'_>, t: Option<&Type>, i: usize) -> Option<Type> {
+    if cx.ix.types.contains("Result") {
+        return None;
+    }
+    match cx.norm_ty(t?).kind {
+        TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Result" && segs[0].generic_args.len() == 2 => segs[0].generic_args.get(i).cloned(),
         _ => None,
     }
 }

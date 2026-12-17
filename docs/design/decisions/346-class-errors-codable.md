@@ -23,9 +23,14 @@ hierarchy did not, and neither kind of class could be thrown. An untyped error i
 - **Printing.** `print(error)` and the top-level trap print the object's description
   (`main.Failure`, or its `description`), as Swift does.
 
-**Still not supported:** `e as? C` where `e` is bound by a pattern on a `Result`'s failure
-(`case .failure(let e)`). Such a binding has no known type, the same gap any error type has
-there.
+**`Result` patterns** (follow-up). `e as? C` where `e` is bound by a pattern on a `Result`'s
+failure (`case .failure(let e)`) failed: the binding had no known type. A pattern
+`.success(let v)` or `.failure(let e)` on a subject whose type is known to be the standard
+`Result<T, E>` now binds `v: T` and `e: E`, as `.some(let x)` binds the wrapped type of an
+optional (`pat.rs`, `result_part`). This is not specific to classes: `e.code` on a typed failure
+and `v.count` on a success work too. Programs whose lowering did not depend on the binding's
+type lower as before (the lowering-identity check reports no difference). Test:
+`tests/run/class_errors_result`.
 
 Tests: `tests/run/class_errors`; `tests/fail/inherit_protocol_errors` now uses `Sequence` as
 the unsupported conformance.
