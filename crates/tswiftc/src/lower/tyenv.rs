@@ -375,6 +375,8 @@ impl<'a> Lcx<'a> {
                 let t = self.norm_ty(&self.type_of(seq)?);
                 match t.kind {
                     TypeKind::Array(e) => Some(*e),
+                    // `(key: K, value: V)`
+                    TypeKind::Dictionary(k, v) => Some(mk(TypeKind::Tuple(vec![*k, *v], vec![Some("key".into()), Some("value".into())]))),
                     _ if self.is_type_named(&t, "String") => Some(named_type("Character")),
                     TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Set" && segs[0].generic_args.len() == 1 => Some(segs[0].generic_args[0].clone()),
                     // `for (k, v) in d`: `(key: K, value: V)`

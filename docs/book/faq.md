@@ -26,7 +26,8 @@ other `Copyable` types do not need it.
 
 ### Why did my `for` loop eat my array?
 
-`for x in xs` consumes `xs`. Write `for x in borrow xs`.
+`for x in xs` consumes `xs`. Write `for x in borrow xs`. (A collection of class references is
+iterated by a copy and kept: see [Collections](reference/collections.md#iterating).)
 
 ### Why can't I read a variable my closure changes?
 

@@ -800,3 +800,35 @@ impl TypeNameParser<'_> {
         }
     }
 }
+
+/// The sequence of a `for` loop over class references, consumed (#394): each element is handed
+/// out as a second reference and the original is kept until the loop ends, as Swift's iterator
+/// keeps the collection's buffer. Without it, an object would be released at the end of its
+/// iteration, and its `deinit` would run in the middle of the loop.
+///
+/// The kept elements are released first, in order, then the ones a `break` left (the field
+/// order), so that the objects go in the collection's order.
+pub struct KeepAlive<I: Iterator> {
+    kept: Vec<I::Item>,
+    rest: I,
+}
+
+impl<I: Iterator> Iterator for KeepAlive<I>
+where
+    I::Item: Clone,
+{
+    type Item = I::Item;
+    fn next(&mut self) -> Option<I::Item> {
+        let x = self.rest.next()?;
+        self.kept.push(x.clone());
+        Some(x)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rest.size_hint()
+    }
+}
+
+/// `for x in xs` over class references: see [`KeepAlive`].
+pub fn ts_keep_alive<S: IntoIterator>(s: S) -> KeepAlive<S::IntoIter> {
+    KeepAlive { kept: Vec::new(), rest: s.into_iter() }
+}

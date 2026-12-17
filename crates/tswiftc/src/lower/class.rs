@@ -96,6 +96,17 @@ impl<'a> Lcx<'a> {
         matches!(&self.norm_ty(t).kind, TypeKind::Optional(i) if self.class_of_type(i).is_some() || self.is_class_existential(i))
     }
 
+    /// Is a value of type `t` a class reference: a class, a class existential, an optional of
+    /// one, or a tuple with one (a `Dictionary` element)?
+    pub fn is_class_ref(&self, t: &Type) -> bool {
+        let t = self.norm_ty(t);
+        match &t.kind {
+            TypeKind::Optional(i) => self.is_class_ref(i),
+            TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.is_class_ref(t)),
+            _ => self.class_of_type(&t).is_some() || self.is_class_existential(&t),
+        }
+    }
+
     /// `any P` / `P` for a class-constrained protocol `P`, or `AnyObject`.
     pub fn is_class_existential(&self, t: &Type) -> bool {
         match &t.kind {
