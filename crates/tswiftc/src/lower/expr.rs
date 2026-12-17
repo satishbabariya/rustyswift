@@ -377,6 +377,10 @@ impl<'a> Lcx<'a> {
             && !is_clone(&v)
             && !self.borrowed_args.contains(&e.span)
         {
+            // a copy of a parameter whose borrow is being inferred: it is owned (`copies.rs`)
+            if let Some(o) = self.moves.get(&e.span).and_then(|m| m.origin) {
+                self.param_copies.insert(o);
+            }
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -4093,8 +4097,8 @@ impl<'a> Lcx<'a> {
                     if borrowed { self.rb.addr_of(false, v, sp) } else { self.rb.method(v, "as_ref", sp, ThinVec::new(), sp) }
                 }
                 // a collection literal is typed by the parameter: `skipping: ["a"]` for a
-                // `borrowing Set<String>` is a Set
-                ExprKind::Array(_) | ExprKind::Dictionary(_) => {
+                // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`)
+                ExprKind::Array(_) | ExprKind::Dictionary(_) | ExprKind::ImplicitMember(_) => {
                     let v = self.expr_with(&a.value, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
                 }
@@ -5949,7 +5953,7 @@ fn written_args(t: &TypeRef) -> Option<Vec<Type>> {
     }
 }
 
-fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
+pub(super) fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {
     match &t.kind {
         TypeKind::Path(segs) if segs.len() == 1 => cx.is_generic_name(&segs[0].name.name),
         // `C.Element`: an associated type of a type parameter

@@ -133,8 +133,8 @@ impl<'a> Lcx<'a> {
                 // under implicit copies, a loop over a sequence that is used again (and that the
                 // body does not change) borrows it, as `for x in borrow xs` (`copies.rs`)
                 let borrowed_seq;
-                let seq = if self.borrows_for(seq) {
-                    borrowed_seq = Expr { kind: ExprKind::Ownership(OwnershipOp::Borrow, Box::new(seq.clone())), span: seq.span };
+                let seq = if let Some(op) = self.for_seq(seq) {
+                    borrowed_seq = Expr { kind: ExprKind::Ownership(op, Box::new(seq.clone())), span: seq.span };
                     &borrowed_seq
                 } else {
                     seq

@@ -58,6 +58,9 @@ pub struct MoveSite {
     pub field: bool,
     /// an argument of a call (the callee may drop it), rather than a stored or returned value
     pub arg: bool,
+    /// the moved value is (part of) a parameter whose borrow is being inferred (C2): the
+    /// parameter's name span
+    pub origin: Option<Span>,
 }
 
 /// The result of [`analyze`].
@@ -73,6 +76,12 @@ pub struct Analysis {
     /// after the loop, or is not owned, and the loop body does not change it. The loop iterates
     /// it as `for x in borrow xs`, and its element is a borrow.
     pub borrowed_fors: HashSet<Span>,
+    /// per closure (its body's span): the captures of [`Analysis::capture_copies`] that are (part
+    /// of) a parameter whose borrow is being inferred, with that parameter's name span
+    pub capture_origins: HashMap<Span, Vec<(String, Span)>>,
+    /// the borrowed `for` sequences ([`Analysis::borrowed_fors`]) rooted at a parameter whose
+    /// borrow is being inferred: sequence span → the parameter's name span
+    pub for_origins: HashMap<Span, Span>,
 }
 
 impl MoveSite {
@@ -102,6 +111,9 @@ struct Var {
     /// a `let`/`var`, a parameter or `self`: a place of its own (a pattern binding may be a
     /// reference into the matched value)
     simple: bool,
+    /// a parameter whose borrow is being inferred, or a binding that borrows from one: the
+    /// parameter's name span
+    origin: Option<Span>,
 }
 
 /// The result of pass 1.
@@ -122,6 +134,8 @@ struct Resolved {
     /// per context: bindings read by a `defer` or captured by a local function. They are live
     /// for the whole context.
     pinned: HashMap<u32, HashSet<VarId>>,
+    /// see [`Analysis::for_origins`]
+    for_origins: HashMap<Span, Span>,
     /// the places that change a binding: an assignment to it (or into it: `a.b[i] = …`), `&x`,
     /// a mutating method call on it. Their spans, per binding.
     mutated: HashMap<VarId, Vec<Span>>,
@@ -166,6 +180,10 @@ struct Resolver<'a> {
     mutating: HashSet<String>,
     /// `for` sequences that borrow (see [`Analysis::borrowed_fors`])
     borrowed_fors: &'a HashSet<Span>,
+    /// the parameters (name spans) whose borrow is being inferred
+    inferred: &'a HashSet<Span>,
+    /// the origin of the bindings being defined (see [`Var::origin`])
+    cur_origin: Option<Span>,
 }
 
 /// One function context for pass 2.
@@ -183,9 +201,41 @@ enum BodyStmts<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    fn new(borrowed_fors: &'a HashSet<Span>) -> Self {
+    fn new(borrowed_fors: &'a HashSet<Span>, inferred: &'a HashSet<Span>) -> Self {
         let mutating = MUTATING.iter().map(|s| s.to_string()).collect();
-        Resolver { r: Resolved::default(), scopes: vec![], frames: vec![], next_ctx: 0, in_defer: 0, bodies: vec![], props: HashMap::new(), cur_type: None, mutating, borrowed_fors }
+        Resolver {
+            r: Resolved::default(),
+            scopes: vec![],
+            frames: vec![],
+            next_ctx: 0,
+            in_defer: 0,
+            bodies: vec![],
+            props: HashMap::new(),
+            cur_type: None,
+            mutating,
+            borrowed_fors,
+            inferred,
+            cur_origin: None,
+        }
+    }
+
+    /// The origin of the place `e` is rooted at, when the bindings matched from it are borrows.
+    fn place_origin(&self, e: &Expr) -> Option<Span> {
+        let e = match &e.kind {
+            ExprKind::Ownership(OwnershipOp::Borrow, b) => b,
+            _ => e,
+        };
+        self.place_root(e).and_then(|v| self.r.vars[v as usize].origin)
+    }
+
+    /// `pattern_defs` with the bindings borrowing from `subject` when `owner` is `Borrowed`
+    fn borrowed_defs(&mut self, p: &'a Pattern, binding: bool, owner: Owner, subject: &Expr) {
+        let outer = self.cur_origin;
+        if owner == Owner::Borrowed {
+            self.cur_origin = self.place_origin(subject);
+        }
+        self.pattern_defs(p, binding, owner);
+        self.cur_origin = outer;
     }
 
     /// The binding a place is rooted at (`a`, `a.b[i]`, `self.items`, `items`), once resolved.
@@ -210,7 +260,7 @@ impl<'a> Resolver<'a> {
 
     fn define(&mut self, name: &Ident, owner: Owner) -> VarId {
         let id = self.r.vars.len() as VarId;
-        self.r.vars.push(Var { name: name.name.clone(), owner, ctx: self.ctx(), global: false, simple: false });
+        self.r.vars.push(Var { name: name.name.clone(), owner, ctx: self.ctx(), global: false, simple: false, origin: self.cur_origin });
         self.r.defs.insert(name.span, id);
         if let Some(s) = self.scopes.last_mut() {
             s.insert(name.name.clone(), id);
@@ -312,7 +362,7 @@ impl<'a> Resolver<'a> {
             Some(&id) => id,
             None => {
                 let id = self.r.vars.len() as VarId;
-                self.r.vars.push(Var { name: format!("${n}"), owner: Owner::Owned, ctx, global: false, simple: false });
+                self.r.vars.push(Var { name: format!("${n}"), owner: Owner::Owned, ctx, global: false, simple: false, origin: None });
                 f.dollars.insert(n, id);
                 id
             }
@@ -512,8 +562,13 @@ impl<'a> Resolver<'a> {
                 self.expr(d);
             }
             if let Some(n) = &p.name {
-                let v = self.define(n, param_owner(p.mode));
-                self.r.vars[v as usize].simple = true;
+                let inferred = p.mode == ParamMode::Borrowing && self.inferred.contains(&n.span);
+                let v = self.define(n, if inferred { Owner::Borrowed } else { param_owner(p.mode) });
+                let var = &mut self.r.vars[v as usize];
+                var.simple = true;
+                if inferred {
+                    var.origin = Some(n.span);
+                }
             }
         }
         self.block_inner(body);
@@ -611,7 +666,12 @@ impl<'a> Resolver<'a> {
                 self.expr(seq);
                 self.push_scope();
                 let owner = if is_borrow(seq) || self.borrowed_fors.contains(&seq.span) { Owner::Borrowed } else { Owner::Owned };
-                self.pattern_defs(pattern, true, owner);
+                if self.borrowed_fors.contains(&seq.span)
+                    && let Some(o) = self.place_origin(seq)
+                {
+                    self.r.for_origins.insert(seq.span, o);
+                }
+                self.borrowed_defs(pattern, true, owner, seq);
                 if let Some(w) = where_clause {
                     self.expr(w);
                 }
@@ -663,7 +723,7 @@ impl<'a> Resolver<'a> {
             Condition::Case { pattern, init, .. } => {
                 self.expr(init);
                 let owner = if is_borrow(init) || self.not_owned_place(init) { Owner::Borrowed } else { Owner::Owned };
-                self.pattern_defs(pattern, false, owner);
+                self.borrowed_defs(pattern, false, owner, init);
             }
         }
     }
@@ -808,7 +868,7 @@ impl<'a> Resolver<'a> {
                 for case in &s.cases {
                     self.push_scope();
                     for item in &case.items {
-                        self.pattern_defs(&item.pattern, false, owner);
+                        self.borrowed_defs(&item.pattern, false, owner, &s.subject);
                         if let Some(w) = &item.where_clause {
                             self.expr(w);
                         }
@@ -960,6 +1020,7 @@ struct Analyzer<'a> {
     ctx: u32,
     sites: &'a mut HashMap<Span, MoveSite>,
     capture_copies: &'a mut HashMap<Span, Vec<String>>,
+    capture_origins: &'a mut HashMap<Span, Vec<(String, Span)>>,
     /// the member paths moved so far (`MoveSite::field`)
     member_spans: HashSet<Span>,
     /// the call arguments seen so far (`MoveSite::arg`)
@@ -989,10 +1050,10 @@ impl Analyzer<'_> {
         live.contains(&v) || self.pinned.iter().any(|p| p.contains(&v))
     }
 
-    fn record(&mut self, span: Span, kind: MoveKind) {
+    fn record(&mut self, span: Span, kind: MoveKind, origin: Option<Span>) {
         let field = self.r.implicit_self.contains(&span) || self.member_spans.contains(&span);
         let arg = self.arg_spans.contains(&span);
-        let site = self.sites.entry(span).or_insert(MoveSite { span, kind, field, arg });
+        let site = self.sites.entry(span).or_insert(MoveSite { span, kind, field, arg, origin });
         site.kind = site.kind.max(kind);
     }
 
@@ -1014,7 +1075,8 @@ impl Analyzer<'_> {
             }
         };
         if let Some(k) = kind {
-            self.record(span, k);
+            let origin = self.var(v).origin;
+            self.record(span, k, origin);
         }
         live.insert(v);
     }
@@ -1427,6 +1489,15 @@ impl Analyzer<'_> {
                         })
                         .map(|&v| self.var(v).name.clone())
                         .collect();
+                    let origins: Vec<(String, Span)> = caps.iter().filter_map(|&v| self.var(v).origin.map(|o| (self.var(v).name.clone(), o))).collect();
+                    if !origins.is_empty() {
+                        let entry = self.capture_origins.entry(c.body.span).or_default();
+                        for o in origins {
+                            if !entry.contains(&o) {
+                                entry.push(o);
+                            }
+                        }
+                    }
                     if !copies.is_empty() {
                         let entry = self.capture_copies.entry(c.body.span).or_default();
                         copies.retain(|n| !entry.contains(n));
@@ -1568,24 +1639,30 @@ fn is_print(callee: &Expr) -> bool {
 /// does not change it ([`Analysis::borrowed_fors`]). That is decided by a first run; the second
 /// run treats those loops as `for x in borrow xs`, which makes their elements borrows. Borrowing
 /// rather than moving the sequence only adds a use of it, so the decision does not change.
-pub fn analyze(file: &File) -> Analysis {
-    let (first, candidates) = run(file, &HashSet::new());
+///
+/// `inferred`: the parameters (name spans) whose borrow is being inferred (C2). They are declared
+/// `borrowing` in `file`, and are analyzed as borrowed but not explicit: a move of one (or of a
+/// part of it, or of a binding that borrows from it) is a copy, with [`MoveSite::origin`] set.
+pub fn analyze(file: &File, inferred: &HashSet<Span>) -> Analysis {
+    let (first, candidates) = run(file, &HashSet::new(), inferred);
     let sites: HashMap<Span, MoveKind> = first.moves.iter().map(|m| (m.span, m.kind)).collect();
     let borrowed: HashSet<Span> = candidates.into_iter().filter(|(_, site)| sites.get(site).is_some_and(|k| *k != MoveKind::Last)).map(|(seq, _)| seq).collect();
     if borrowed.is_empty() {
         return first;
     }
-    let (mut a, _) = run(file, &borrowed);
+    let (mut a, _) = run(file, &borrowed, inferred);
     a.borrowed_fors = borrowed;
     a
 }
 
-fn run(file: &File, borrowed_fors: &HashSet<Span>) -> (Analysis, Vec<(Span, Span)>) {
-    let mut res = Resolver::new(borrowed_fors);
+fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> (Analysis, Vec<(Span, Span)>) {
+    let mut res = Resolver::new(borrowed_fors, inferred);
     res.file(file);
-    let Resolver { r, bodies, .. } = res;
+    let Resolver { mut r, bodies, .. } = res;
+    let for_origins = std::mem::take(&mut r.for_origins);
     let mut sites = HashMap::new();
     let mut capture_copies = HashMap::new();
+    let mut capture_origins = HashMap::new();
     let mut for_candidates = vec![];
     for b in &bodies {
         let mut an = Analyzer {
@@ -1593,6 +1670,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>) -> (Analysis, Vec<(Span, Span
             ctx: b.ctx,
             sites: &mut sites,
             capture_copies: &mut capture_copies,
+            capture_origins: &mut capture_origins,
             member_spans: HashSet::new(),
             arg_spans: HashSet::new(),
             targets: vec![],
@@ -1629,7 +1707,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>) -> (Analysis, Vec<(Span, Span
     }
     let mut moves: Vec<MoveSite> = sites.into_values().collect();
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
-    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new() }, for_candidates)
+    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new(), capture_origins, for_origins }, for_candidates)
 }
 
 /// Whether span `a` lies within `b`.
@@ -1653,7 +1731,7 @@ mod tests {
     fn copies(src: &str) -> Vec<String> {
         let (file, diags) = tswift_syntax::parse_file(src);
         assert!(diags.is_empty(), "{diags:?}");
-        let a = analyze(&file);
+        let a = analyze(&file, &HashSet::new());
         let at = |sp: Span| (src[..sp.lo as usize].matches('\n').count() + 1, &src[sp.lo as usize..sp.hi as usize]);
         let mut out: Vec<(u32, String)> = a
             .moves
@@ -1699,6 +1777,23 @@ mod tests {
         // the last use: the loop consumes the sequence, and owns its elements
         let src = "func f(_ xs: [String]) {\n    print(xs)\n    for x in xs { take(x) }\n}\n";
         assert_eq!(copies(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn moves_of_an_inferred_borrow_name_their_parameter() {
+        // `p` is declared `borrowing` by the inference: its moves, and those of the bindings
+        // that borrow from it, are copies that name it
+        let src = "func f(_ p: borrowing Node) -> Node {\n    switch p {\n    case .leaf(let s):\n        print(s)\n    case .pair(let a, _):\n        return a\n    }\n    return p\n}\n";
+        let (file, diags) = tswift_syntax::parse_file(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        let ItemKind::Func(f) = &file.items[0].kind else { panic!() };
+        let p = f.params[0].name.as_ref().unwrap().span;
+        let a = analyze(&file, &HashSet::from([p]));
+        let moved: Vec<(&str, bool)> = a.moves.iter().map(|m| (&src[m.span.lo as usize..m.span.hi as usize], m.origin == Some(p))).collect();
+        assert_eq!(moved, [("a", true), ("p", true)]);
+        // declared `borrowing`, it is explicit: never copied itself, and nothing names it
+        let a = analyze(&file, &HashSet::new());
+        assert!(a.moves.iter().all(|m| m.origin.is_none() && &src[m.span.lo as usize..m.span.hi as usize] != "p"));
     }
 
     #[test]
@@ -1786,7 +1881,7 @@ mod tests {
     fn a_closure_copies_the_captures_used_after_it() {
         let src = "func f(_ s: String, _ t: String) {\n    let g = { take(s); take(t) }\n    print(s)\n    g()\n}\n";
         let (file, _) = tswift_syntax::parse_file(src);
-        let caps: Vec<Vec<String>> = analyze(&file).capture_copies.into_values().collect();
+        let caps: Vec<Vec<String>> = analyze(&file, &HashSet::new()).capture_copies.into_values().collect();
         assert_eq!(caps, [vec!["s".to_string()]]);
     }
 
@@ -1794,7 +1889,7 @@ mod tests {
     fn arguments_and_properties_are_marked() {
         let src = "struct S {\n    var name: String\n    func f(_ a: String) {\n        take(name)\n        let b = a\n        print(b)\n    }\n}\n";
         let (file, _) = tswift_syntax::parse_file(src);
-        let moves = analyze(&file).moves;
+        let moves = analyze(&file, &HashSet::new()).moves;
         let at = |text: &str| moves.iter().find(|m| &src[m.span.lo as usize..m.span.hi as usize] == text).map(|m| (m.field, m.arg));
         assert_eq!(at("name"), Some((true, true)));
         assert_eq!(at("a"), Some((false, false)));

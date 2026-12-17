@@ -882,6 +882,32 @@ so the second run does not change the decision. A generic collection and a range
 by a loop anyway, so they iterate as before. `--emit-implicit-copies` prints these loops as
 ``borrow `xs` (for loop)``.
 
+**Inferred `borrowing` parameters (C2).** Under the flag, a parameter that the function only
+reads is lowered as if it were declared `borrowing` (`&T`), so its callers pass a borrow, not a
+copy. The inference asks the lowering itself rather than repeating its rules:
+1. `param_candidates` (`copies.rs`) picks the owned parameters that could be borrowed (below).
+2. Each candidate is declared `borrowing` in a copy of the file, and the liveness analysis treats
+   it as borrowed but not explicit: a move of it, of a part of it (`p.name`), or of a binding
+   that borrows from it (a `switch` over it, a `for` loop over it) is a copy, marked with the
+   parameter it comes from.
+3. A trial lowering of that file records each candidate it had to copy (`param_copies`): one
+   that is stored, returned, captured by an escaping closure, or passed to an owned parameter.
+   Those become owned, and the trial repeats, since a newly owned parameter can turn an argument
+   of its callers into a copy. It stops when no candidate is copied, or after
+   `MAX_INFER_ROUNDS` trials (the copies left are correct, only slower).
+4. The real lowering compiles the file with the remaining candidates declared `borrowing`.
+
+A parameter can then be passed on to another inferred one without a copy. The candidates are the
+owned parameters of functions and of struct and enum methods, with no default value and not
+variadic, whose type is copied by `clone()`: a `String`, an array, a dictionary, a `Set`, or the
+program's own non-`Copyable` struct or enum. These stay owned, as declared:
+- initializers (they store their arguments), subscripts and accessors;
+- members of classes, actors and protocols, and methods named like a protocol requirement (a
+  witness's signature is the protocol's);
+- `public` and `open` functions: a library's interface keeps its declared conventions, so its
+  clients agree with it;
+- `async` functions, operators, and functions used as values (`xs.map(f)`).
+
 `tests/implicit_copies/run.sh`, run by `tests/run.sh`, checks the flag. It rewrites each
 conformance program that uses an ownership spelling as plain Swift (`strip.py`), compiles it with
 `--implicit-copies`, and compares the output with Swift's. Known failures are in its
