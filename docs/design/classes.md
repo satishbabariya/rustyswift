@@ -617,8 +617,10 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
   `crate::__TsOp_add::add(a, b)`, so the overload is picked by the operand types; an operand of
   a subclass is lent as the class that declares the operator (`dog.__self_Animal()`), and a named
   operand is copied, as for a struct's operator. `sorted(by: <)` over class values is
-  `{ $0 < $1 }`. Not supported: `+=` into a class's property (`w.m += x`), and the operators of
-  another module's class (the client would need the library's trait).
+  `{ $0 < $1 }`. A compound operator on a class value stored in a class's property
+  (`w.m += x`) gets the property, applies the operator to the copy and sets it back, as a
+  property with a setter does (#366). Not supported: the operators of another module's class
+  (the client would need the library's trait).
 - **Across modules:** a library's public `==` (`<`) is public. A global one is named
   `ts_op_eq_C` (`ts_op_lt_C`), so a client finds it from the library's interface. A client's subclass of a
   library class gets `PartialEq` (and `Hash`) from the library's `==` and `hash(into:)`
@@ -807,7 +809,7 @@ found while implementing:
 Not implemented yet:
 
 - `Sendable` classes as `Arc` (section 17);
-- `+=` into a class's property, and another module's class operators (section 16); property
+- another module's class operators (section 16); property
   observers declared in a class
   (subscripts: #235);
 - `@derive` on a class;

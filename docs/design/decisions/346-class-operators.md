@@ -26,10 +26,9 @@ operator is Rust's `Add` on the struct. A class value is an `Rc<C>`, and the orp
   `==`. Any other `<` is an operator like `+`. This lifts the temporary requirement from #410
   that a class's `<` needs an `==`, and that deviation is gone.
 
-**Not supported** (errors saying so):
-- `w.m += x`, where `m` is a class value stored in a class's property. The compound operator
-  needs `&mut` of the stored reference, which lives in a `Field`. Write `w.m = w.m + x`.
+**Not supported** (errors saying so; `w.m += x` into a class's property came later, in
+`346-class-operator-assign.md`):
 - An operator of another module's class. The client would have to call the library's trait,
   and the library's interface does not carry it yet.
 
-Tests: `tests/run/class_operators`, `tests/fail/class_operator_errors`.
+Test: `tests/run/class_operators`.
