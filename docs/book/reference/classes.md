@@ -526,7 +526,7 @@ saying so:
   `override` with observers;
 - casts to a class that has subclasses (`x as? Animal`);
 - generic classes in a hierarchy, and generic or static subscripts in one;
-- members of a hierarchy that are generic, `async`, take a closure or return a closure;
+- members of a hierarchy that are generic or `async`;
 - `open` (subclassing across modules).
 
 ```swift,fail

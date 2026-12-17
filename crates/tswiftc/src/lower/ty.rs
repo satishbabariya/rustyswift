@@ -182,6 +182,15 @@ impl<'a> Lcx<'a> {
                                 .with_note("use a generic parameter or `some` instead: `func f(_ x: some P)`"),
                         );
                     }
+                    if let TypeKind::Path(segs) = &p.kind
+                        && let [seg] = segs.as_slice()
+                        && let Some(m) = self.generic_protocols.get(&seg.name.name).cloned()
+                    {
+                        self.diags.push(
+                            tswift_syntax::Diagnostic::error(p.span, format!("a protocol with a generic requirement ('{m}') cannot be used as 'any {}' yet", seg.name.name))
+                                .with_note("use a generic parameter or `some` instead: `func f(_ x: some P)`"),
+                        );
+                    }
                 }
                 let bounds = self.bounds(ps);
                 let dynt = self.rb.ty_dyn(bounds, sp);

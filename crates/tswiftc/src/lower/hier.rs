@@ -65,11 +65,8 @@ fn forward_body(rb: &crate::rb::Rb, f: &r::Fn, target: &str, sp: rustc_span::Spa
 /// Does a lowered method use `impl Trait` (a closure parameter, an opaque result) or generic
 /// parameters? Then it cannot be a method of a dyn-compatible trait.
 fn not_dyn_compatible(f: &r::Fn) -> bool {
-    let impl_ty = |t: &r::Ty| matches!(t.kind, r::TyKind::ImplTrait(..)) || matches!(&t.kind, r::TyKind::Ref(_, m, _) if matches!(m.kind, r::TyKind::ImplTrait(..)));
-    !f.generics.params.is_empty()
-        || f.sig.decl.inputs.iter().any(|p| impl_ty(&p.ty))
-        || matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if impl_ty(t))
-        || f.sig.header.coroutine_marker.is_some()
+    // closure parameters and results are erased after lowering (`dyncompat.rs`, #360)
+    !super::dyncompat::erasable(f)
 }
 
 impl<'a> Lcx<'a> {
@@ -459,7 +456,7 @@ impl<'a> Lcx<'a> {
                         if (dispatch || is_override) && not_dyn_compatible(f) {
                             self.err(
                                 m.span,
-                                format!("a member of a class in a hierarchy cannot be generic, `async`, take a closure or return `some` type in tswift yet {IN_PROGRESS}"),
+                                format!("a member of a class in a hierarchy cannot be generic, `async` or return `some` type in tswift yet {IN_PROGRESS}"),
                             );
                             continue;
                         }

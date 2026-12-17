@@ -836,7 +836,7 @@ pub fn demangle(id: &str) -> String {
     }
     // a class hierarchy (`lower/hier.rs`): `Animal__Class` and `Animal__Fields` are `Animal`,
     // the body `__Animal__speak` is `Animal.speak`, the part function `__part_init__x` is `init(x:)`
-    for suffix in ["__Class", "__Fields"] {
+    for suffix in ["__Class", "__Fields", crate::lower::EXT_SUFFIX] {
         if let Some(c) = id.strip_suffix(suffix)
             && c.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         {
@@ -852,6 +852,12 @@ pub fn demangle(id: &str) -> String {
     // a subscript of a class hierarchy is a pair of methods (`inherit.rs`)
     if id.starts_with(crate::inherit::SUBSCRIPT_PREFIX) {
         return "subscript".into();
+    }
+    // the erased form of a closure member (`lower/dyncompat.rs`, #360)
+    if let Some(m) = id.strip_prefix("__dyn_")
+        && !m.is_empty()
+    {
+        return demangle(m);
     }
     if let Some(rest) = id.strip_prefix("__part_")
         && rest.starts_with("init")
@@ -931,6 +937,8 @@ mod tests {
         code("Animal__Fields", "Animal");
         assert_eq!(demangle("__Animal__speak"), "Animal.speak");
         assert_eq!(demangle("__part_init__name"), "init(name:)");
+        assert_eq!(demangle("__dyn_visit"), "visit");
+        code("Visitor__Ext", "Visitor");
         assert_eq!(demangle("__stored_legs"), "legs");
         assert_eq!(demangle("__subscript_get_Grid0"), "subscript");
         assert_eq!(demangle("__Grid____subscript_set_Grid0"), "Grid.subscript");
