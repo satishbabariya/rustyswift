@@ -101,8 +101,9 @@ Swift programs assume in practice.
 
 ### No runtime type information
 
-`is`, `as?` and `as!` are not supported, except in `catch` clauses (the error is a
-`Box<dyn Error>` that can be downcast) and from a class reference to a class (a class object
+`is`, `as?` and `as!` are not supported, except on errors (an `any Error` is a
+`Box<dyn Error>` that can be downcast, in `catch` clauses and with `error as? T`) and from a class
+reference to a class (a class object
 knows its class, so `as`/`is` patterns work in a `switch` over one too; see
 [Classes](reference/classes.md#casts)). There is no `Any` and no `Mirror`;
 `type(of: x)` is the static type of `x` (printing it prints the type's name).

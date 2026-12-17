@@ -70,3 +70,33 @@ pub fn ts_unhandled<E: Debug>(e: E) -> ! {
 pub fn ts_result_catching<T>(body: impl FnOnce() -> Result<T, Box<dyn Error>>) -> Result<T, Box<dyn Error>> {
     body()
 }
+
+/// `error as? T` on an `any Error` for a concrete error type `T` (a program type, or a Rust one
+/// such as `std.io.Error`): the error downcast to `T` ([`ErrorCast::ts_get`] or
+/// [`ErrorCastRef::ts_get`]).
+pub struct ErrorCast<'a, T>(pub Option<&'a T>);
+
+pub fn ts_error_cast<'a, T: Error + 'static>(e: &'a (dyn Error + 'static)) -> ErrorCast<'a, T> {
+    ErrorCast(e.downcast_ref::<T>())
+}
+
+/// A copyable error type: the cast is a copy of the error (`Option<T>`).
+pub trait ErrorCastClone<T> {
+    fn ts_get(&self) -> Option<T>;
+}
+impl<T: Clone> ErrorCastClone<T> for ErrorCast<'_, T> {
+    fn ts_get(&self) -> Option<T> {
+        self.0.cloned()
+    }
+}
+
+/// An error type that cannot be copied (`std.io.Error`): the cast borrows the error
+/// (`Option<&T>`), which works for reading it (`e.kind()`, printing).
+pub trait ErrorCastRef<'a, T> {
+    fn ts_get(&self) -> Option<&'a T>;
+}
+impl<'a, T> ErrorCastRef<'a, T> for &ErrorCast<'a, T> {
+    fn ts_get(&self) -> Option<&'a T> {
+        self.0
+    }
+}

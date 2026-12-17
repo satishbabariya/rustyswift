@@ -176,7 +176,7 @@ pub mod prelude {
         DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
         StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
     };
-    pub use crate::errors::{CatchDyn as _, CatchSame as _};
+    pub use crate::errors::{CatchDyn as _, CatchSame as _, ErrorCastClone as _, ErrorCastRef as _};
     #[allow(deprecated)]
     pub use crate::foundation::{CharacterSet, FoundationString as _};
     pub use crate::dictionary::{
