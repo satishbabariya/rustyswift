@@ -306,6 +306,9 @@ pub struct Lcx<'a> {
     pub class_eqs: HashMap<String, ClassEq>,
     /// classes with a `<`, likewise: called by the class's `PartialOrd` impls
     pub class_lts: HashMap<String, ClassEq>,
+    /// the crate-local operator traits used by operators on classes (`__TsOp_add`), by method
+    /// name (`class_op_traits_items`)
+    pub class_op_traits: std::collections::BTreeMap<String, crate::lower::item::OpKind>,
     /// every class lowered in this crate, in order: its name, the span of the name, and for a
     /// plain class its generics and storage type (a hierarchy class has neither)
     pub lowered_classes: Vec<(String, tswift_syntax::Span, Option<(r::Generics, Box<r::Ty>)>)>,
@@ -439,6 +442,7 @@ impl<'a> Lcx<'a> {
             op_fn_names: HashMap::new(),
             class_eqs: HashMap::new(),
             class_lts: HashMap::new(),
+            class_op_traits: Default::default(),
             lowered_classes: vec![],
             class_hashers: HashSet::new(),
             super_call: false,
@@ -662,6 +666,7 @@ impl<'a> Lcx<'a> {
 
         // after every body is lowered: casts in the top-level code record protocols too
         self.object_cast_impls(&mut items, sp);
+        items.extend(self.class_op_trait_items(sp));
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);
         let attrs = self.crate_attrs(sp);

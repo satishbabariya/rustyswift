@@ -31,7 +31,7 @@ final class Ver<T>: Comparable {
     static func < (a: Ver<T>, b: Ver<T>) -> Bool { a.n < b.n }
 }
 print([Ver(2, "b"), Ver(1, "a")].sorted().map { $0.tag })
-final class Score { let v: Int; init(_ v: Int) { self.v = v } }
+final class Score: Comparable { let v: Int; init(_ v: Int) { self.v = v } }
 func == (a: Score, b: Score) -> Bool { a.v == b.v }
 func < (a: Score, b: Score) -> Bool { a.v < b.v }
 print(Score(1) < Score(2), Score(3) >= Score(4), max(Score(1), Score(5)).v)

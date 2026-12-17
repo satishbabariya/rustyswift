@@ -1,0 +1,9 @@
+// error: `+=` on a class value stored in a class's property is not supported in tswift yet; write `x = x + y`
+final class Money {
+    let cents: Int
+    init(cents: Int) { self.cents = cents }
+    static func += (a: inout Money, b: Money) { a = Money(cents: a.cents + b.cents) }
+}
+final class Wallet { var m = Money(cents: 1) }
+let w = Wallet()
+w.m += Money(cents: 2)
