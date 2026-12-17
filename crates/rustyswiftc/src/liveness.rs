@@ -1448,9 +1448,8 @@ impl Analyzer<'_> {
                     | BinOp::Or
                     | BinOp::Identical
                     | BinOp::NotIdentical
-                    | BinOp::PatternMatch
-                    | BinOp::RangeHalfOpen
-                    | BinOp::RangeClosed => Use::Read,
+                    | BinOp::PatternMatch => Use::Read,
+                    // a range owns its bounds (`lo...hi` of `String`s, a `BTreeMap` range scan, #427)
                     _ => Use::Move,
                 };
                 live = self.expr(b, u, live);
@@ -1534,7 +1533,7 @@ impl Analyzer<'_> {
             }
             ExprKind::Range(lo, hi, _) => {
                 for e in [hi, lo].into_iter().flatten() {
-                    live = self.expr(e, Use::Read, live);
+                    live = self.expr(e, Use::Move, live);
                 }
                 live
             }

@@ -199,6 +199,37 @@ the trait `Copyable` cannot be implemented for this type
 this field does not implement `Copyable`
 ```
 
+A struct or enum that holds a value which cannot be copied at all, such as a thread's join handle
+or a channel's receiver, declares `: ~Copyable`, as in Swift. It then gets no `copy` (no Rust
+`Clone`); it moves, and `mutating` and `consuming` methods work as usual:
+
+```swift
+struct Workers: ~Copyable {
+    var handles: [std.thread.JoinHandle<Int>] = []
+
+    mutating func start(_ n: Int) {
+        handles.append(std.thread.spawn { n * 10 })
+    }
+
+    mutating func total() -> Int {
+        var sum = 0
+        while let h = handles.popLast() {
+            sum += h.join().unwrap()
+        }
+        return sum
+    }
+}
+
+var w = Workers()
+w.start(1)
+w.start(2)
+print(w.total())
+```
+
+```output
+30
+```
+
 ## `copy`: explicit copies
 
 `copy x` makes an independent copy of `x` (Rust's `x.clone()`). It works for every type without a

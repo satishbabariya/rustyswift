@@ -30,6 +30,10 @@ pub fn is_void(t: Option<&Type>) -> bool {
 }
 
 /// Built-in protocols that map to derives/impls instead of crate traits.
+/// std types without a size (`Path`, `OsStr`): a `borrowing` parameter of one is used as its
+/// reference (#427).
+const UNSIZED_STD_TYPES: &[&str] = &["Path", "OsStr", "CStr", "str"];
+
 const KNOWN_PROTOCOLS: &[&str] = &[
     "Equatable",
     "Hashable",
@@ -563,7 +567,13 @@ impl<'a> Lcx<'a> {
             };
             let pat = match &p.name {
                 Some(n) => {
-                    if matches!(p.mode, ParamMode::Inout | ParamMode::Borrowing) {
+                    // `borrowing Path`: a std type without a size is only ever used through its
+                    // reference, so the parameter is not read as `*p` (passing it on to
+                    // `std.fs.read_to_string(p)` passes the `&Path`, #427)
+                    let unsized_std = p.mode == ParamMode::Borrowing
+                        && matches!(&p.ty.kind, TypeKind::Path(segs) if segs.last().is_some_and(|s| s.generic_args.is_empty() && UNSIZED_STD_TYPES.contains(&s.name.name.as_str())))
+                        && type_head_name(&p.ty).is_some_and(|h| !self.ix.types.contains(&h));
+                    if matches!(p.mode, ParamMode::Inout | ParamMode::Borrowing) && !unsized_std {
                         deref.insert(n.name.clone());
                     }
                     // an `impl FnMut` parameter is called through `&mut`
@@ -723,8 +733,11 @@ impl<'a> Lcx<'a> {
         let mut case_iterable = false;
         let mut option_set = false;
         let mut trait_impls: Vec<(&Type, String)> = vec![]; // crate or foreign traits to impl
+        // `struct Pool: ~Copyable`: a type that holds a value that cannot be copied (a std
+        // `Receiver`, a `JoinHandle`) is not `Clone` (#427)
+        let noncopyable = conformances.iter().any(|c| matches!(c.kind, TypeKind::Suppressed(_)));
         for c in &conformances {
-            if raw_type.is_some_and(|r| std::ptr::eq(r, *c)) {
+            if raw_type.is_some_and(|r| std::ptr::eq(r, *c)) || matches!(c.kind, TypeKind::Suppressed(_)) {
                 continue;
             }
             let cname = type_head_name(c).unwrap_or_default();
@@ -796,6 +809,9 @@ impl<'a> Lcx<'a> {
             for d in ["PartialEq", "Eq", "Hash", "Clone", "Copy"] {
                 add(d, &mut derives);
             }
+        }
+        if noncopyable {
+            derives.retain(|d| !matches!(*d, "Clone" | "Copy"));
         }
         // a user `==` / `<` replaces the derived comparison
         if user_op("==") {

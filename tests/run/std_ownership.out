@@ -1,0 +1,5 @@
+data/report.txt ext=txt exists=false
+/no-such-dir ext=none exists=false
+["banana", "cherry"] b
+110
+["x!", "y!", "z!"]
