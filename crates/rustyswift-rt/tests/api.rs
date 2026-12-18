@@ -543,10 +543,6 @@ fn numbers() {
 fn free_functions() {
     assert_eq!(abs(-3i64), 3);
     assert_eq!(abs(-2.5f64), 2.5);
-    assert_eq!(min(3i64, 2), 2);
-    assert_eq!(max(3i64, 2), 3);
-    assert_eq!(min(1.5f64, -1.0), -1.0);
-    assert_eq!(max(String::from("a"), String::from("b")), "b");
     assert_eq!(zip(vec![1i64, 2, 3], strs(&["a", "b"])), vec![(1, "a".to_string()), (2, "b".to_string())]);
     let xs = vec![1i64, 2];
     assert_eq!(zip(&xs, &xs).ts_count(), 2);
@@ -554,10 +550,6 @@ fn free_functions() {
     assert_eq!(stride__from_through_by(0i64, 9, 3), vec![0, 3, 6, 9]);
     assert_eq!(stride__from_to_by(5i64, 0, -2), vec![5, 3, 1]);
     assert_eq!(stride__from_through_by(0.0f64, 1.0, 0.5), vec![0.0, 0.5, 1.0]);
-    assert_eq!(sqrt(9.0), 3.0);
-    assert_eq!(pow(2.0, 10.0), 1024.0);
-    assert_eq!(floor(1.7), 1.0);
-    assert_eq!(ceil(1.2), 2.0);
     precondition(true, "fine");
     ts_precondition_1(true);
     assert(true, String::from("fine"));
@@ -701,7 +693,7 @@ fn prelude_brings_no_ambiguity() {
 
     let i: i64 = 4;
     let _ = (i.isMultiple__of(2), i.magnitude(), i.signum(), i.description(), i64::ts_max(), i.abs(), abs(i));
-    let _ = (min(i, 3), max(i, 3), i.max(3), i.min(3)); // Ord::max/min still callable on numbers
+    let _ = (i.max(3), i.min(3)); // Ord::max/min still callable on numbers
 
     let f: f64 = 2.0;
     let _ = (f.squareRoot(), f.rounded(), f.isNaN(), f.magnitude(), f.description(), f64::pi(), abs(f));

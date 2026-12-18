@@ -243,7 +243,8 @@ impl<'a> Lcx<'a> {
                 if self.ix.funcs_by_base.contains_key(*name) || self.ix.types.contains(*name) {
                     continue;
                 }
-                let mut u = self.rb.use_simple(self.rb.global_path(&["rustyswift_rt", "prelude", name], lo), lo);
+                let path: &[&str] = if self.with_core && CORE_LIBRARY_FUNCTIONS.contains(name) { &["rustyswift_core", name] } else { &["rustyswift_rt", "prelude", name] };
+                let mut u = self.rb.use_simple(self.rb.global_path(path, lo), lo);
                 u.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, lo));
                 out.push(u);
             }
@@ -2755,6 +2756,14 @@ impl<'a> Lcx<'a> {
             }
             _ => self.ty(x_ty, TyPos::Other),
         };
+        // the standard library's (`stdlib/`) `extension Array` extends `[Element]`, one autoderef
+        // step past `Vec`: a program's own member of the same name, on `Vec`, is found first and
+        // shadows it, as in Swift; mutable slices (`a[lo..<hi]`) get the members too
+        let self_ty = if !self.with_core && head == "Array" && !seq_ext && !subst.contains_key("Element") {
+            self.rb.ty_slice(self.rb.ty_name("Element", sp), sp)
+        } else {
+            self_ty
+        };
         let implicit: &[&str] = &free;
         self.self_types.push(head.clone());
         let saved_foreign = self.foreign_ext_depth.replace(self.self_types.len());
@@ -2824,7 +2833,11 @@ impl<'a> Lcx<'a> {
             .collect();
         let members: Vec<&Item> = x.members.iter().filter(|m| !member_key(m).is_some_and(|k| conform_keys.contains(&k))).collect();
         if !members.is_empty() {
-            let tname = self.gensym(&format!("Ext_{}_", sanitize(&head)));
+            // the standard library's (`stdlib/`) extension traits are public, for programs'
+            // `use ::rustyswift_core::*;`, and named apart from a program's own `__Ext_…`, which would
+            // shadow the glob's
+            let core_ext = !self.with_core && members.iter().any(|m| m.vis == Visibility::Public);
+            let tname = self.gensym(&format!("{}Ext_{}_", if core_ext { "Core" } else { "" }, sanitize(&head)));
             let mut sig_fns: Vec<r::Fn> = Vec::new();
             let mut sigs = ThinVec::new();
             let mut impls = ThinVec::new();
@@ -2873,7 +2886,7 @@ impl<'a> Lcx<'a> {
                     r::AssocItemKind::Fn(f) => Some((**f).clone()),
                     _ => None,
                 }).collect();
-                out.push(self.rb.trait_(tid, trait_generics, ThinVec::new(), sigs, false, sp));
+                out.push(self.rb.trait_(tid, trait_generics, ThinVec::new(), sigs, core_ext, sp));
                 let targs: ThinVec<_> = implicit.iter().map(|n| self.rb.ty_name(n, sp)).collect();
                 let seg = self.rb.segment(&tname, sp, Some(targs));
                 let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
@@ -3345,11 +3358,15 @@ fn mentions_self_ty(d: &r::FnDecl) -> bool {
     d.inputs.iter().skip(1).any(|p| has(&p.ty)) || matches!(&d.output, r::FnRetTy::Ty(t) if has(t))
 }
 
-/// The runtime prelude's free functions and types that a std module may also export
-/// (`std::cmp::max`, `std::mem::swap`, `std::iter::zip`): pinned by an explicit `use` in a file
-/// that imports a std module, so the Swift meaning wins (#427).
+/// The Swift free functions and types that a std module may also export (`std::cmp::max`,
+/// `std::mem::swap`, `std::iter::zip`): pinned by an explicit `use` in a file that imports a std
+/// module, so the Swift meaning wins (#427). They come from the runtime's prelude, or from
+/// `rustyswift_core` for [`CORE_LIBRARY_FUNCTIONS`].
 const CORE_FUNCTIONS: &[&str] =
     &["abs", "assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt", "swap", "zip", "Character", "UTF8", "UTF16", "UTF32"];
+/// The ones of [`CORE_FUNCTIONS`] that `rustyswift_core` (the standard library's RustySwift
+/// part, `stdlib/`) defines, not the runtime.
+const CORE_LIBRARY_FUNCTIONS: &[&str] = &["ceil", "floor", "max", "min", "pow", "sqrt"];
 
 impl<'a> Lcx<'a> {
     /// Rust statements hashing `v` (a reference to a value of Swift type `t`) into `st` the way

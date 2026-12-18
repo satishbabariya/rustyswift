@@ -9,6 +9,7 @@
 //! ```text
 //! bin/rustyswift  bin/rustyswiftc          the CLI and the compiler
 //! lib/rustyswift/librustyswift_rt.rlib     the runtime, built by the same rustc as rustyswiftc
+//! lib/rustyswift/core-<key>/               the standard library's RustySwift part (`stdlib/`)
 //! TOOLCHAIN                        the rustup toolchain rustyswiftc was built with
 //! toolchain -> <rustup sysroot>    symlink created by `rustyswift setup` (rustyswiftc's rpath uses it)
 //! ```

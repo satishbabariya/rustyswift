@@ -32,6 +32,7 @@ mod module;
 mod local_types;
 mod nested;
 mod same_type;
+mod stdlib_core;
 mod overloads;
 mod rb;
 mod tokens;
@@ -69,6 +70,8 @@ struct RustySwiftCallbacks {
     ide_facts: Option<PathBuf>,
     /// `String` arguments of Rust calls that rustc wants borrowed (`diagnostics::borrow_probe`)
     borrow_args: std::collections::HashSet<rustyswift_syntax::Span>,
+    /// compiling the standard library's RustySwift part itself (`stdlib_core.rs`)
+    core_mode: bool,
 }
 
 impl Callbacks for RustySwiftCallbacks {
@@ -153,6 +156,10 @@ impl Callbacks for RustySwiftCallbacks {
         let mut file = file;
         // `Swift.min`, `Lib.f`: module qualification is dropped (#265)
         let qualified = file_private::strip_module_qualifiers(&mut file, &libraries, &module::declared_types(&externals));
+        // the core's functions with fixed Rust names (`@_silgen_name`)
+        if emit(sess, &rb, &stdlib_core::apply_silgen_names(&mut file, self.core_mode)) {
+            return Compilation::Stop;
+        }
         // a top-level `var x: T?` without an initializer starts as `nil`, as in Swift (#271)
         for item in &mut file.items {
             if let rustyswift_syntax::ast::ItemKind::Var(v) = &mut item.kind
@@ -244,6 +251,7 @@ impl Callbacks for RustySwiftCallbacks {
             })
             .collect();
         let implicit_copies = self.implicit_copies;
+        let core_mode = self.core_mode;
         let setup = |lcx: &mut lower::Lcx| {
             lcx.qualified = qualified.keys().copied().collect();
             lcx.qualifier = qualified.iter().map(|(k, (q, _))| (*k, q.clone())).collect();
@@ -255,6 +263,7 @@ impl Callbacks for RustySwiftCallbacks {
             lcx.library = lib_only;
             lcx.implicit_copies = implicit_copies;
             lcx.extern_crates = extern_crates.clone();
+            lcx.with_core = !core_mode;
         };
         // `--implicit-copies`: parameters inferred `borrowing` (C2, `lower/copies.rs`). Every
         // candidate starts borrowed; a trial lowering reports the ones it had to copy, which
@@ -570,6 +579,13 @@ fn split_args(args: &[String]) -> Result<(Vec<PathBuf>, String, Vec<String>), St
     Ok((sources, default_name, rustc))
 }
 
+/// Remove every `flag` from `args`; was it there?
+fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    let n = args.len();
+    args.retain(|a| a != flag);
+    args.len() != n
+}
+
 /// Stack size of the compiler thread (see `main`).
 const COMPILER_STACK: usize = 256 << 20;
 
@@ -602,6 +618,8 @@ fn main() -> ExitCode {
             return usage();
         }
     };
+    let core_mode = take_flag(&mut args, stdlib_core::CORE_FLAG);
+    let build_core = take_flag(&mut args, stdlib_core::BUILD_FLAG);
     let ide_facts = match args.iter().position(|a| a == "--ide-facts") {
         Some(i) if i + 1 < args.len() => {
             let p = PathBuf::from(args.remove(i + 1));
@@ -614,6 +632,20 @@ fn main() -> ExitCode {
         }
         None => None,
     };
+    if build_core {
+        // build the standard library's RustySwift part now (an install does this once)
+        let built = runtime_dir().ok_or_else(|| "cannot find the rustyswift runtime (librustyswift_rt.rlib); set RUSTYSWIFT_RT_DIR".to_string()).and_then(|d| stdlib_core::rlib(&d));
+        return match built {
+            Ok(p) => {
+                println!("{}", p.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") || args.len() < 2 {
         return usage();
     }
@@ -631,6 +663,19 @@ fn main() -> ExitCode {
             let rlib = dir.join("librustyswift_rt.rlib");
             rustc_args.push("--extern".into());
             rustc_args.push(format!("rustyswift_rt={}", rlib.display()));
+            // the standard library's RustySwift part, built with this compiler on first use
+            if !core_mode {
+                match stdlib_core::rlib(&dir) {
+                    Ok(core) => {
+                        rustc_args.push("--extern".into());
+                        rustc_args.push(format!("{}={}", stdlib_core::CRATE, core.display()));
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(1);
+                    }
+                }
+            }
         }
         None => {
             eprintln!("error: cannot find the rustyswift runtime (librustyswift_rt.rlib); set RUSTYSWIFT_RT_DIR");
@@ -661,6 +706,7 @@ fn main() -> ExitCode {
         interface: None,
         ide_facts,
         borrow_args: Default::default(),
+        core_mode,
     };
     // A `String` passed where a Rust function takes `&str` (#427): when rustc's errors say an
     // argument must be borrowed, the crate is lowered and checked again with it borrowed; the

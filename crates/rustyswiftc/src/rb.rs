@@ -410,6 +410,10 @@ impl Rb {
         let lt = Lifetime { id: DUMMY_NODE_ID, ident: Ident::new(kw::StaticLifetime, sp) };
         self.ty(TyKind::Ref(Some(lt), inner, Mutability::Not), sp)
     }
+    /// `[inner]`
+    pub fn ty_slice(&self, inner: Box<Ty>, sp: Span) -> Box<Ty> {
+        self.ty(TyKind::Slice(inner), sp)
+    }
     pub fn ty_tuple(&self, tys: ThinVec<Box<Ty>>, sp: Span) -> Box<Ty> {
         self.ty(TyKind::Tup(tys), sp)
     }

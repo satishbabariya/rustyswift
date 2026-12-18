@@ -49,7 +49,8 @@
 //! `rounded`/1 → `ts_rounded_1`, `round`/1 → `ts_round_1` (methods), and
 //! `fatalError`/0 → `ts_fatalError_0`, `assert`/1 → `ts_assert_1`,
 //! `precondition`/1 → `ts_precondition_1`, `min`/3 → `ts_min_3`, `min`/4 → `ts_min_4`,
-//! `max`/3 → `ts_max_3`, `max`/4 → `ts_max_4` (free functions).
+//! `max`/3 → `ts_max_3`, `max`/4 → `ts_max_4` (free functions; `min` and `max` themselves are
+//! in `rustyswift_core`, the standard library's RustySwift part, `stdlib/`).
 //! Free function calls (`min(a, b)`, `max(a, b)`) are **not** renamed.
 //!
 //! `reverse`, `signum` and Rust-only names are not wrapped: the std inherent
@@ -191,9 +192,8 @@ pub mod prelude {
         SwiftDictionarySequence as _,
     };
     pub use crate::functions::{
-        abs, assert, ceil, fatalError, floor, max, min, pow, precondition, readLine, sqrt,
-        stride__from_through_by, stride__from_to_by, ts_assert_1, ts_fatalError_0, ts_max_3, ts_max_4,
-        ts_min_3, ts_min_4, ts_precondition_1, zip,
+        abs, assert, fatalError, precondition, readLine, stride__from_through_by, stride__from_to_by, ts_assert_1,
+        ts_fatalError_0, ts_precondition_1, zip,
     };
     pub use crate::numeric::{
         FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,

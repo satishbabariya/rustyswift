@@ -1,6 +1,10 @@
 //! Swift global functions. The compiler emits these as plain paths
-//! (`abs(x)`, `min(a, b)`, `zip(a, b)`), resolved through the prelude glob.
+//! (`abs(x)`, `zip(a, b)`), resolved through the prelude glob.
 //! Arity overloads (Swift's default arguments) get `ts_<name>_<arity>` names.
+//!
+//! `min`, `max` (and `ts_min_3`, `ts_min_4`, `ts_max_3`, `ts_max_4`), `sqrt`, `pow`, `floor` and
+//! `ceil` are written in RustySwift: `stdlib/Algorithm.swift` and `stdlib/Math.swift`, the crate
+//! `rustyswift_core` (docs/design/proposals/stdlib-in-rustyswift.md).
 
 use std::fmt::Display;
 use std::io::BufRead;
@@ -12,37 +16,6 @@ use crate::numeric::SwiftAbs;
 #[track_caller]
 pub fn abs<T: SwiftAbs>(x: T) -> T::Output {
     x.ts_abs()
-}
-
-/// Swift `min(_:_:)` (`PartialOrd`, so it works for `Double`). Returns `a` when the values are equal.
-pub fn min<T: PartialOrd>(a: T, b: T) -> T {
-    if b < a { b } else { a }
-}
-
-/// Swift `max(_:_:)`. Returns `b` when the values are equal, like Swift.
-pub fn max<T: PartialOrd>(a: T, b: T) -> T {
-    if b >= a { b } else { a }
-}
-
-/// Swift `min(_:_:_:_:)` with three arguments (variadic: arity overload,
-/// the compiler renames 3-argument `min` to `ts_min_3`). The first minimal value.
-pub fn ts_min_3<T: PartialOrd>(a: T, b: T, c: T) -> T {
-    min(min(a, b), c)
-}
-
-/// Swift `min` with four arguments (`ts_min_4`).
-pub fn ts_min_4<T: PartialOrd>(a: T, b: T, c: T, d: T) -> T {
-    min(min(min(a, b), c), d)
-}
-
-/// Swift `max(_:_:_:_:)` with three arguments (`ts_max_3`). The last maximal value.
-pub fn ts_max_3<T: PartialOrd>(a: T, b: T, c: T) -> T {
-    max(max(a, b), c)
-}
-
-/// Swift `max` with four arguments (`ts_max_4`).
-pub fn ts_max_4<T: PartialOrd>(a: T, b: T, c: T, d: T) -> T {
-    max(max(max(a, b), c), d)
 }
 
 /// Swift `readLine()`: one line from stdin without its line terminator, or `nil` at EOF.
@@ -156,26 +129,6 @@ where
         out.push(x);
         x = x + by;
     }
-}
-
-/// Foundation `sqrt(_:)`.
-pub fn sqrt(x: f64) -> f64 {
-    x.sqrt()
-}
-
-/// Foundation `pow(_:_:)`.
-pub fn pow(x: f64, y: f64) -> f64 {
-    x.powf(y)
-}
-
-/// Foundation `floor(_:)`.
-pub fn floor(x: f64) -> f64 {
-    x.floor()
-}
-
-/// Foundation `ceil(_:)`.
-pub fn ceil(x: f64) -> f64 {
-    x.ceil()
 }
 
 /// Swift `CommandLine.arguments`: the program's path, then its arguments.
