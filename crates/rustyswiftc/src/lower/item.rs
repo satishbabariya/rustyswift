@@ -890,6 +890,16 @@ impl<'a> Lcx<'a> {
                     }
                 }
                 // (a protocol of the program's own with one of these names is just that protocol)
+                // a literal where the type is expected calls its literal initializer (`literal_init`)
+                "ExpressibleByIntegerLiteral"
+                | "ExpressibleByFloatLiteral"
+                | "ExpressibleByStringLiteral"
+                | "ExpressibleByExtendedGraphemeClusterLiteral"
+                | "ExpressibleByUnicodeScalarLiteral"
+                | "ExpressibleByBooleanLiteral"
+                | "ExpressibleByArrayLiteral"
+                | "ExpressibleByDictionaryLiteral"
+                    if !self.ix.protocols.contains_key(&cname) => {}
                 "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol"
                     if !self.ix.protocols.contains_key(&cname) => {}
                 "RandomNumberGenerator" if !self.ix.protocols.contains_key("RandomNumberGenerator") => {}
