@@ -944,3 +944,25 @@ mod erased_type_name_tests {
         assert_eq!(swift_type_name("main::Stack<i64>", true), "main.Stack<Swift.Int>");
     }
 }
+
+/// `type(of: obj)` for a class reference: the dynamic class (`Puppy` for a `Puppy` in an
+/// `[Animal]`), printed without its module (`debugPrint` shows `main.Puppy`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ClassMetatype(&'static str);
+
+impl SwiftDescription for ClassMetatype {
+    fn description(&self) -> String {
+        match self.0.split_once('.') {
+            Some((_, name)) => name.to_string(),
+            None => self.0.to_string(),
+        }
+    }
+    fn debugDescription(&self) -> String {
+        self.0.to_string()
+    }
+}
+
+/// `type(of: obj)` with `obj` a class reference (`Rc<dyn Animal__Class>`, `Rc<Dog>`).
+pub fn ts_object_type_of<T: ?Sized + crate::class::ClassObject>(x: &T) -> ClassMetatype {
+    ClassMetatype(x.ts_class_name())
+}

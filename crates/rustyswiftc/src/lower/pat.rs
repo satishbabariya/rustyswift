@@ -111,6 +111,15 @@ impl<'a> Lcx<'a> {
                     let lit = self.literal_for_pattern(e);
                     return self.text_pattern(lit, sp);
                 }
+                // `case .num(1)` against a `Double` payload: a floating-point literal
+                let int_lit = |e: &Expr| matches!(e.kind, ExprKind::Int(_)) || matches!(&e.kind, ExprKind::Unary(UnOp::Neg, i) if matches!(i.kind, ExprKind::Int(_)));
+                if int_lit(e)
+                    && let Some(t) = expected.filter(|t| matches!(self.numeric_of(t), Some("f64" | "f32")))
+                {
+                    let t = t.clone();
+                    let lit = self.expr_expect(e, Some(&t));
+                    return self.rb.pat_expr(lit);
+                }
                 let lit = self.literal_for_pattern(e);
                 self.rb.pat_expr(lit)
             }

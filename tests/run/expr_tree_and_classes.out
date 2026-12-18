@@ -1,0 +1,10 @@
+((1 * x) + max(2, (y / 2)))
+(x + max(2, (y / 2)))
+8.0
+unbound y
+divByZero
+4.0
+generic says ...
+rex says woof tricks: sit+roll
+bit says woof! (puppy)
+2 Puppy

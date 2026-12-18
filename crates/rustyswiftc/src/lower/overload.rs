@@ -452,7 +452,9 @@ impl Lcx<'_> {
             let mut fits = true;
             let mut defaults = 0;
             'params: for (pi, ais) in bound.iter().enumerate() {
-                if ais.is_empty() && c.shape[pi].1 {
+                // (an omitted variadic argument counts as a default: `init(name:)` over
+                // `init(name:tricks:)` with `tricks: String...`)
+                if ais.is_empty() && (c.shape[pi].1 || c.shape[pi].2) {
                     defaults += 1;
                 }
                 let p = &c.params[pi];

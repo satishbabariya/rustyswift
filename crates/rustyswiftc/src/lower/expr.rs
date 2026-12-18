@@ -3232,10 +3232,19 @@ impl<'a> Lcx<'a> {
                 // `self` in a protocol extension: `Self` is not known to be printable, so the
                 // name comes from Rust's (`ts_erased_type_of`)
                 let erased = matches!(args[0].value.kind, ExprKind::SelfValue) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n));
+                // a class reference: its dynamic class (`Puppy` in an `[Animal]`)
+                let object = !erased && self.type_of(&args[0].value).is_some_and(|t| self.class_of_type(&t).is_some());
                 let v = self.place(&args[0].value, false);
                 let vsp = v.span;
                 let r = self.rb.addr_of(false, v, vsp);
-                self.rb.call_global(&["rustyswift_rt", if erased { "ts_erased_type_of" } else { "ts_type_of" }], thin_vec![r], sp)
+                let f = if erased {
+                    "ts_erased_type_of"
+                } else if object {
+                    "ts_object_type_of"
+                } else {
+                    "ts_type_of"
+                };
+                self.rb.call_global(&["rustyswift_rt", f], thin_vec![r], sp)
             }
             ExprKind::Ident(id, gargs) => {
                 // a lifted nested function: its captures go along (`lifted.rs`)
