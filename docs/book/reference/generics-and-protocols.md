@@ -177,7 +177,12 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `Error` | `Debug + Display + std::error::Error` | can be thrown |
 | `CaseIterable` (enums) | — | `allCases` |
 
-`Codable`, `Sendable` and `Identifiable` are accepted and have no effect yet.
+A synthesized `Hashable` also covers stored properties that Rust's derive cannot hash:
+`Double`/`Float` ones hash by their bits, and `Set`/`Dictionary` ones independently of their
+order, as Swift's do.
+
+`Codable`, `Sendable` and `Identifiable` are accepted and have no effect yet (a program may also
+declare its own protocol with one of those names).
 
 `Sequence` can be used as a constraint (`func f<S: Sequence>(_ s: S) where S.Element: Shape`). It
 maps to the runtime's `Sequence` trait, which every Rust `IntoIterator` (Arrays, Sets, ranges)

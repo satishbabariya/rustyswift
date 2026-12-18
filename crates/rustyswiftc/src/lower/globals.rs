@@ -180,6 +180,8 @@ impl Lcx<'_> {
         let cand_names: HashSet<&str> = cands.iter().map(|(id, _)| id.name.as_str()).collect();
         // the wanted set: used by a declaration, plus what their initializers need
         let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name) || public.contains(&id.name)).map(|(id, _)| id.name.clone()).collect();
+        let vars: HashSet<&str> = cands.iter().filter(|(_, v)| !v.is_let).map(|(id, _)| id.name.as_str()).collect();
+        wanted.extend(self.stored_closure_uses(file, &vars));
         if wanted.is_empty() {
             out.extend(self.global_cells_items(statics, file));
             return out;
@@ -246,6 +248,74 @@ impl Lcx<'_> {
             .collect();
         cells.extend(statics);
         out.extend(self.global_cells_items(cells, file));
+        out
+    }
+
+    /// The top-level `var`s that a stored closure in top-level code names (`button.onTap = {
+    /// taps += 1 }`): a closure assigned to a variable or property, put in an array, or passed
+    /// to an `@escaping` parameter of a function or initializer of this module. Like Swift's
+    /// globals, they outlive the top-level code and are shared with the closure, so they are
+    /// global cells, not locals of `main` the closure would have to borrow. (Not for an async
+    /// closure.)
+    fn stored_closure_uses(&self, file: &File, vars: &HashSet<&str>) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if vars.is_empty() {
+            return out;
+        }
+        let escaping = |f: &crate::index::FuncInfo| f.params.iter().any(|p| p.escaping && !matches!(&p.ty.kind, TypeKind::Function { effects, .. } if effects.is_async));
+        let takes_escaping = |callee: &Expr| -> bool {
+            match &callee.kind {
+                ExprKind::Ident(id, _) => {
+                    self.ix.funcs_by_base.get(&id.name).is_some_and(|fs| fs.iter().any(escaping))
+                        || self.ix.inits.get(&id.name).is_some_and(|fs| fs.iter().any(escaping))
+                }
+                ExprKind::Member(_, m) => self.ix.methods_by_base.get(&m.name).is_some_and(|fs| fs.iter().any(|(_, f)| escaping(f))),
+                _ => false,
+            }
+        };
+        let mut visit = |e: &Expr| {
+            let mut scan = |x: &Expr| {
+                // (an async closure may run concurrently with itself, on another thread: it
+                // still cannot change what it captures, as a `@Sendable` closure cannot)
+                let is_async = |c: &Closure| {
+                    c.effects.is_async
+                        || !super::class::walk_block(&c.body, &mut |e| !matches!(e.kind, ExprKind::Await(_)))
+                };
+                if let ExprKind::Closure(c) = &x.kind
+                    && !is_async(c)
+                {
+                    super::class::walk_expr(x, &mut |e| {
+                        if let ExprKind::Ident(id, g) = &e.kind
+                            && g.is_empty()
+                            && vars.contains(id.name.as_str())
+                        {
+                            out.insert(id.name.clone());
+                        }
+                        true
+                    });
+                }
+            };
+            match &e.kind {
+                ExprKind::Assign(_, _, rhs) => scan(rhs),
+                ExprKind::Array(es) => es.iter().for_each(&mut scan),
+                ExprKind::Call(callee, args) if takes_escaping(callee) => args.iter().for_each(|a| scan(&a.value)),
+                _ => {}
+            }
+            true
+        };
+        for item in &file.items {
+            match &item.kind {
+                ItemKind::Stmt(st) => {
+                    super::class::walk_stmt(st, &mut visit);
+                }
+                ItemKind::Var(v) => {
+                    if let Some(init) = &v.init {
+                        super::class::walk_expr(init, &mut visit);
+                    }
+                }
+                _ => {}
+            }
+        }
         out
     }
 

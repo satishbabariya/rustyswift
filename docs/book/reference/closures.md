@@ -372,7 +372,9 @@ the enclosing scope.
   borrow their captures as Rust closures do, and there is no shared box.
 - A closure that mutates its captures borrows them mutably while it is alive.
 - A global variable is not captured: a closure that names one reads and writes the global itself,
-  as in Swift.
+  as in Swift. A top-level `var` that a stored closure in top-level code names (assigned to a
+  property, put in an array, or passed to an `@escaping` parameter: `button.onTap = { taps += 1 }`)
+  is such a global too, so the closure can change it.
 - An escaping closure moves the non-`Copyable` values it uses.
 - Capture lists (`[weak self]`, `[unowned self]`, `[x]`) are supported; see
   [Classes](classes.md#closures-and-capture-lists).

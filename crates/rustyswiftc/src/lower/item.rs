@@ -831,19 +831,25 @@ impl<'a> Lcx<'a> {
             derives.retain(|d| *d != "Hash");
         }
         // a synthesized `Hashable` with `Double`/`Float` stored properties: Rust's floats are not
-        // `Eq + Hash`, so the impls are written out, hashing each float by its bits
-        let mut float_hash: Option<Vec<(String, bool)>> = None;
+        // `Eq + Hash`, so the impls are written out, hashing each float by its bits; and with
+        // `Set`/`Dictionary` ones, which are not `Hash` in Rust: `Hash` is written out, hashing
+        // them independently of their order
+        let mut float_hash: Option<(Vec<(String, FieldHash)>, bool)> = None;
         if derives.contains(&"Hash")
             && let Nominal::Struct(_) = n
         {
-            let is_float = |t: &Type| {
+            let kind = |t: &Type| {
                 let t = match &t.kind {
                     TypeKind::Optional(i) => &**i,
                     _ => t,
                 };
-                matches!(type_head_name(t).as_deref(), Some("Double" | "Float" | "Float32" | "Float64"))
+                match (&t.kind, type_head_name(t).as_deref()) {
+                    (_, Some("Double" | "Float" | "Float32" | "Float64")) => FieldHash::Float,
+                    (TypeKind::Dictionary(..), _) | (_, Some("Set" | "Dictionary")) => FieldHash::Unordered,
+                    _ => FieldHash::Plain,
+                }
             };
-            let fields: Vec<(String, bool)> = members
+            let fields: Vec<(String, FieldHash)> = members
                 .iter()
                 .filter_map(|m| match &m.kind {
                     ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => Some(crate::index::stored_names(&v.pattern, v.ty.as_ref())),
@@ -851,13 +857,17 @@ impl<'a> Lcx<'a> {
                 })
                 .flatten()
                 .map(|(f, t)| {
-                    let fl = t.as_ref().is_some_and(|t| is_float(t) || is_float(&self.norm_ty(t)));
-                    (f, fl)
+                    let k = t.as_ref().map_or(FieldHash::Plain, |t| match kind(t) {
+                        FieldHash::Plain => kind(&self.norm_ty(t)),
+                        k => k,
+                    });
+                    (f, k)
                 })
                 .collect();
-            if fields.iter().any(|(_, fl)| *fl) {
-                derives.retain(|d| *d != "Hash" && *d != "Eq");
-                float_hash = Some(fields);
+            let floats = fields.iter().any(|(_, k)| *k == FieldHash::Float);
+            if floats || fields.iter().any(|(_, k)| *k == FieldHash::Unordered) {
+                derives.retain(|d| *d != "Hash" && (!floats || *d != "Eq"));
+                float_hash = Some((fields, floats));
             }
         }
 
@@ -1183,12 +1193,17 @@ impl<'a> Lcx<'a> {
                        ::rustyswift_rt::Hasher::ts_hash_with(state, |h| Self::hash__into(self, h)) } }";
             out.extend(self.glue_impl(src, &g, &self_ty, |_, _| {}, sp));
         }
-        if let Some(fields) = float_hash {
+        if let Some((fields, floats)) = float_hash {
             let body: String = fields
                 .iter()
-                .map(|(f, fl)| if *fl { format!("::rustyswift_rt::HashFloat::ts_hash_float(&self.{f}, state);") } else { format!("::std::hash::Hash::hash(&self.{f}, state);") })
+                .map(|(f, k)| match k {
+                    FieldHash::Float => format!("::rustyswift_rt::HashFloat::ts_hash_float(&self.{f}, state);"),
+                    FieldHash::Unordered => format!("::rustyswift_rt::HashUnordered::ts_hash_unordered(&self.{f}, state);"),
+                    FieldHash::Plain => format!("::std::hash::Hash::hash(&self.{f}, state);"),
+                })
                 .collect();
-            let src = format!("impl ::std::cmp::Eq for __TsSelf {{}} impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
+            let eq = if floats { "impl ::std::cmp::Eq for __TsSelf {}" } else { "" };
+            let src = format!("{eq} impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
             out.extend(self.glue_impl(&src, &g, &self_ty, |_, _| {}, sp));
         }
         if display_from_description {
@@ -3288,3 +3303,13 @@ fn mentions_self_ty(d: &r::FnDecl) -> bool {
 /// that imports a std module, so the Swift meaning wins (#427).
 const CORE_FUNCTIONS: &[&str] =
     &["abs", "assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt", "swap", "zip", "Character", "UTF8", "UTF16", "UTF32"];
+
+/// How a stored property is hashed in a synthesized `Hashable` conformance.
+#[derive(Clone, Copy, PartialEq)]
+enum FieldHash {
+    Plain,
+    /// `Double`, `Float`: by their bits
+    Float,
+    /// `Set`, `Dictionary`: independently of their order
+    Unordered,
+}
