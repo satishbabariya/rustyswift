@@ -431,6 +431,26 @@ impl<'a> Lcx<'a> {
         if let Some(call) = self.operator_inout_args(e) {
             return self.expr_with_unguarded(&call, expected);
         }
+        // `String.init` (`Character.init`, `Array.init`…) as a function value: `{ String($0) }`
+        if let ExprKind::Member(base, name) = &e.kind
+            && name.name == "init"
+            && let ExprKind::Ident(t, g) = &base.kind
+            && g.is_empty()
+            && matches!(t.name.as_str(), "String" | "Character" | "Substring" | "Array" | "Set")
+            && !self.ix.types.contains(&t.name)
+        {
+            let sp = e.span;
+            let d = Expr { kind: ExprKind::Dollar(0, sp), span: sp };
+            let call = Expr { kind: ExprKind::Call(base.clone(), vec![Arg { label: None, value: d, span: sp }]), span: sp };
+            let c = Closure {
+                captures: vec![],
+                params: None,
+                effects: Effects::default(),
+                ret: None,
+                body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp },
+            };
+            return self.expr_with_unguarded(&Expr { kind: ExprKind::Closure(Box::new(c)), span: sp }, expected);
+        }
         // a custom operator that no function implements
         if let ExprKind::Call(callee, _) = &e.kind
             && let ExprKind::Ident(id, _) = &callee.kind
@@ -6301,6 +6321,32 @@ impl<'a> Lcx<'a> {
         let init = if escapes || boxed || super::item::count_returns(&c.body.stmts) > 0 { None } else { self.fns.last().filter(|f| f.class_init.is_none()).and_then(|f| f.init.clone()) };
         // (and in an initializer's phase 2, `self` is the value being built)
         let init_value = init.as_ref().and_then(|_| self.fns.last().and_then(|f| f.init_value.clone()));
+        // a stored closure (`Rc<dyn Fn>`) that changes a variable it captures
+        // (`fs.append { total += i; return total }`): the variable lives in a `RefCell` the
+        // closure owns, and the body reaches it through a borrow, `*total`
+        let mut parent_deref = parent_deref;
+        let mut cell_caps: Vec<String> = vec![];
+        if boxed && !is_async {
+            let own: std::collections::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
+            let parent = self.fns.last();
+            let mut names: Vec<String> = super::lifted::changed_in(&c.body, self)
+                .into_iter()
+                .filter(|n| n != "self" && !own.contains(n.as_str()))
+                .filter(|n| parent.is_some_and(|f| f.locals.contains(n) && !f.deref_names.contains(n) && !f.fn_params.contains(n)))
+                .filter(|n| !self.fns.last().and_then(|f| f.vars.get(n)).is_some_and(|t| self.class_of_type(t).is_some()))
+                .filter(|n| !nested_caps.contains(n))
+                .collect();
+            names.sort();
+            for n in names {
+                let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
+                let r = self.rb.addr_of(false, v, sp);
+                let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+                let cell = self.rb.call_global(&["std", "cell", "RefCell", "new"], thin_vec![cl], sp);
+                capture_pre.push(self.rb.local(self.rb.pat_ident(&format!("__cell_{n}"), false, sp), None, Some(cell), None, sp));
+                parent_deref.insert(n.clone());
+                cell_caps.push(n);
+            }
+        }
         self.fns.push(FnCtx {
             init,
             init_value,
@@ -6333,6 +6379,22 @@ impl<'a> Lcx<'a> {
         };
         let dollar = self.fns.last().and_then(|f| f.dollar_max);
         self.fns.pop();
+        // `let mut __g_total = __cell_total.borrow_mut(); let total = &mut *__g_total;`
+        let body = if cell_caps.is_empty() {
+            body
+        } else {
+            let mut st = ThinVec::new();
+            for n in &cell_caps {
+                let cell = self.rb.expr_ident(&format!("__cell_{n}"), sp);
+                let g = self.rb.method(cell, "borrow_mut", sp, ThinVec::new(), sp);
+                st.push(self.rb.local(self.rb.pat_ident(&format!("__g_{n}"), true, sp), None, Some(g), None, sp));
+                let d = self.rb.deref(self.rb.expr_ident(&format!("__g_{n}"), sp), sp);
+                let r = self.rb.addr_of(true, d, sp);
+                st.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(r), None, sp));
+            }
+            st.push(self.rb.tail(body));
+            self.rb.block_expr(self.rb.block(st, sp), None)
+        };
         // a capture-list entry is captured even when the body never names it (`{ [r] in 42 }`
         // keeps `r` alive as long as the closure, #109): `let _ = &r;` makes the `move` closure own it
         let body = if capture_pre.is_empty() {
