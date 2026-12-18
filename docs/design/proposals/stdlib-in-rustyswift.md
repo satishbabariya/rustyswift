@@ -323,6 +323,44 @@ No benchmark calls `swap`, and every benchmark binary's `.text` is the same size
 **Tests.** `tests/run/stdlib_core_swap.swift` swaps Ints, Strings, arrays, class references and,
 through a program's `exchange<T: ~Copyable>`, a `~Copyable` struct. Its output equals swiftc's.
 
+### 2.5 Third step: numeric members (`numeric.rs`)
+
+Step 3 of §6, for the members that need nothing but the protocols' operators. They are
+`extension BinaryInteger` and `extension FloatingPoint` in the core: extension traits over the
+runtime's protocol traits (§5.3), so every integer or floating-point type has them, and a
+generic `T: BinaryInteger` does too.
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)` | `Integers.swift` | `numeric.rs`: `SwiftInteger` |
+| `isNaN`, `isZero`, `advanced(by:)`, `distance(to:)` | `FloatingPoint.swift` | `numeric.rs`: `SwiftFloatingPoint` |
+
+`isMultiple(of:)` is `self % other == 0`, after the two cases where `%` cannot be used: a zero
+`other` (only zero is a multiple of zero) and -1 (`Int.min % -1` overflows; every value is a
+multiple of -1). -1 is tested as `other < 0 && other + 1 == 0`, which an unsigned type also
+accepts. `quotientAndRemainder(dividingBy:)` is `@track_caller`, so a division by zero is
+reported at the program's call, as before. `isNaN` is `self != self`, which is what Rust's
+`is_nan` is. The integer `advanced(by:)` and `distance(to:)` stay: they take and return an
+`Int` whatever the receiver's width, which needs `numericCast` (§5.3). So do the members that
+need a type's own operations (`magnitude`, the bit counts, `Int.max`, `squareRoot()`,
+`rounded()`, `isFinite`, the constants).
+
+A literal of a generic numeric type is `ts_int_literal::<T>(…)`. Its implementations were not
+`#[inline]`, so in an optimized program each literal in generic code was a call into the
+runtime that rustc could not fold. They are now `#[inline]`. This applies to every generic
+numeric function, the program's as well as the core's.
+
+**Generated code.** `@inline(never)` functions at `-C opt-level=3`, with a divisor read at run
+time: counting the multiples of `k` in an `[Int]` is 54 instructions against 59 (the `-1` test
+is hoisted out of the loop, where `wrapping_rem` tested it on each element); summing digits with
+`quotientAndRemainder(dividingBy: 10)`, counting `isNaN || isZero` in a `[Double]`, and
+`advanced(by:)` plus `distance(to:)` are identical. With a constant divisor, the first is
+identical too.
+
+**Tests.** `tests/run/stdlib_core_numeric.swift`: signed and unsigned receivers, `Int.min` and
+`Int8.min` by -1, zero divisors, generic `T: BinaryInteger` and `T: FloatingPoint` callers,
+NaN, negative zero and `Float`. Its output equals swiftc's.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -444,7 +482,7 @@ above it fills with UTF-8).
 | `set.rs` (Set algebra) | 358 | no | Arguments must accept `[T]`, `Set<T>`, ranges *and* `borrow s` (§5.2). |
 | `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits, and the compiler's UFCS paths (`SequenceView::max(&SeqRef(&s))`) must follow. |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
-| `numeric.rs` | 548 | no | Macros over ten primitive types; needs `extension BinaryInteger`/`FloatingPoint` (§5.3). |
+| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5). The rest needs `numericCast` (§5.3) or each type's own operations (`count_ones`, `sqrt`, the constants). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
 
 ## 5. Language features a full move needs
@@ -533,7 +571,9 @@ comparison of the moved functions, as in section 3.
    `stride` moved, on `_trap` (§5.7) and the numeric protocols (§5.3). `zip` moved with step 7
    (§2.2); `abs` stays. `swap` moved once §5.6 was done (§2.4).
 3. **Numeric protocols (§5.3).** Then `abs` and the integer and float members of
-   `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`.
+   `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5): the members
+   written with the protocols' operators moved. The rest needs `numericCast` or the types' own
+   operations.
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.
