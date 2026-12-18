@@ -1971,6 +1971,16 @@ impl<'a> Lcx<'a> {
             path.push(name.clone());
             return self.crate_path_expr(&path, sp);
         }
+        // `[Int].self`, `[String: Int].self`: a metatype value
+        if name.name == "self"
+            && matches!(base.kind, ExprKind::Array(_) | ExprKind::Dictionary(_))
+            && let Some(t) = type_of_type_expr(base)
+        {
+            let ty = self.ty(&t, TyPos::Other);
+            let mut path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], sp);
+            path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+            return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
+        }
         // static member / enum case on a type
         if let Some(t) = self.type_ref_of(base) {
             // a `static var`: a global cell (#241)
@@ -1981,7 +1991,23 @@ impl<'a> Lcx<'a> {
             // `UTF8.self`: a metatype argument is the type's (unit) value; the runtime's codecs
             // (`UTF8`, `UTF16`, `UTF32`) are unit structs
             if name.name == "self" {
-                return self.type_ref_expr(&t, sp);
+                // the runtime's codecs are unit values (`String(decoding: b, as: UTF8.self)`)
+                if matches!(&t, TypeRef::Builtin(n, _) | TypeRef::Named(n, _) if matches!(n.as_str(), "UTF8" | "UTF16" | "UTF32") && !self.ix.types.contains(n)) {
+                    return self.type_ref_expr(&t, sp);
+                }
+                // `Self.self` in a protocol extension: `Self` is not known to be printable
+                if matches!(t, TypeRef::SelfType) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n)) {
+                    let ty = self.rb.ty_name("Self", sp);
+                    let mut path = self.rb.global_path(&["rustyswift_rt", "ts_erased_metatype"], sp);
+                    path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+                    return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
+                }
+                // `Int.self`, `T.self`: a metatype value, `Metatype::<T>::new()`
+                let tp = self.type_ref_path(&t, sp);
+                let ty = self.rb.ty_path(tp);
+                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], sp);
+                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+                return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
             }
             let tname = self.type_ref_name(&t);
             if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
@@ -7066,6 +7092,8 @@ pub fn type_of_type_expr(e: &Expr) -> Option<Type> {
         }
         ExprKind::Array(es) if es.len() == 1 => TypeKind::Array(Box::new(type_of_type_expr(&es[0])?)),
         ExprKind::Dictionary(ps) if ps.len() == 1 => TypeKind::Dictionary(Box::new(type_of_type_expr(&ps[0].0)?), Box::new(type_of_type_expr(&ps[0].1)?)),
+        // `[Int?](repeating: nil, count: n)`: the element `Int?` parses as `Int` chained with `?`
+        ExprKind::OptionalChain(inner) => TypeKind::Optional(Box::new(type_of_type_expr(inner)?)),
         _ => return None,
     };
     Some(Type { kind, span: e.span })
