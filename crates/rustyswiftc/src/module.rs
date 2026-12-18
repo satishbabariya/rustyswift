@@ -10,7 +10,9 @@
 //! - **Access control** (`modularize`, multi-file modules only): each file becomes a private
 //!   Rust module, so `private`/`fileprivate` declarations (Rust-private) are visible in their
 //!   own file only. Every other declaration is `pub(crate)` (Swift's default `internal`) or
-//!   `pub` (`public`), and each file module imports the other files' non-private names.
+//!   `pub` (`public`). One crate-level module re-exports every file's non-private names, and
+//!   each file module imports it with a glob, plus explicitly the names it mentions (an explicit
+//!   import beats the runtime prelude's and `import`ed modules' globs).
 //!   The crate root re-exports the `public` names, for libraries.
 //! - **Libraries** (`--crate-type lib`) also get a textual interface, `lib<name>.rustyswiftmodule`
 //!   next to the `.rlib`: the module's `public` declarations, sliced from the source. An
@@ -395,6 +397,40 @@ fn is_prelude_use(it: &ast::Item) -> bool {
         && t.prefix.segments.iter().any(|s| s.ident.name.as_str() == "rustyswift_rt"))
 }
 
+/// The module that re-exports every file's non-private names (see [`modularize`]).
+const ALL_MOD: &str = "__rustyswift_module";
+
+/// Every identifier an item mentions: in paths, and in the tokens of macro calls (`format!`).
+#[derive(Default)]
+struct Mentions {
+    names: HashSet<rustc_span::Symbol>,
+}
+
+impl Mentions {
+    fn tokens(&mut self, ts: &rustc_ast::tokenstream::TokenStream) {
+        for tt in ts.iter() {
+            match tt {
+                rustc_ast::tokenstream::TokenTree::Token(t, _) => {
+                    if let rustc_ast::token::TokenKind::Ident(name, _) = t.kind {
+                        self.names.insert(name);
+                    }
+                }
+                rustc_ast::tokenstream::TokenTree::Delimited(_, _, _, inner) => self.tokens(inner),
+            }
+        }
+    }
+}
+
+impl<'a> rustc_ast::visit::Visitor<'a> for Mentions {
+    fn visit_ident(&mut self, ident: &'a rustc_span::Ident) {
+        self.names.insert(ident.name);
+    }
+    fn visit_mac_call(&mut self, mac: &'a ast::MacCall) {
+        self.tokens(&mac.args.tokens);
+        rustc_ast::visit::walk_mac(self, mac);
+    }
+}
+
 /// Split a lowered multi-file crate into one Rust module per file (see the module docs).
 pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(BytePos, BytePos)>, krate: &mut ast::Crate) {
     let files = Files { ranges: units.iter().map(|u| (rb.base + BytePos(u.lo), rb.base + BytePos(u.hi()))).collect(), main: units.iter().position(|u| u.is_main).unwrap_or(0) };
@@ -443,7 +479,27 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
     // every name each file declares itself (a private one too): not imported from elsewhere
     let own: Vec<HashSet<rustc_span::Symbol>> = per_file.iter().map(|items| items.iter().filter_map(|it| declared_name(it)).map(|id| id.name).collect()).collect();
     let allow = |sp: Span| rb.attr_list(sess, "allow", &["unused_imports", "private_interfaces", "private_bounds"], false, sp);
+    let crate_sp = krate.spans.inner_span.shrink_to_lo();
+    // One module re-exports every file's non-private names (`pub(crate) use crate::f::Name;`),
+    // and each file imports it with a glob: the imports grow with the module's size, not with
+    // files × names (a module of 300 files spent most of its time resolving those imports).
+    // A glob loses to any other glob of the same name (the runtime prelude, `import Lib`), so a
+    // file also imports explicitly each of the other files' names it mentions.
+    let mut all: ThinVec<Box<ast::Item>> = ThinVec::new();
+    let mut by_name: HashSet<rustc_span::Symbol> = HashSet::new();
+    for (g, ids) in exported.iter().enumerate() {
+        for id in ids {
+            by_name.insert(id.name);
+            let mut u = rb.use_simple(rb.path(&["crate", &names[g], id.name.as_str()], crate_sp), crate_sp);
+            u.vis = pub_crate(crate_sp);
+            all.push(u);
+        }
+    }
+    let all_spans = ast::ModSpans { inner_span: krate.spans.inner_span, inject_use_span: crate_sp };
+    let mut all_mod = rb.item(ast::ItemKind::Mod(ast::Safety::Default, rb.ident(ALL_MOD, crate_sp), ast::ModKind::Loaded(all, ast::Inline::Yes, all_spans)), ast::AttrVec::new(), false, crate_sp);
+    all_mod.attrs.push(allow(crate_sp));
     let mut root: ThinVec<Box<ast::Item>> = ThinVec::new();
+    root.push(all_mod);
     for (f, items) in per_file.into_iter().enumerate() {
         let sp = files.ranges.get(f).map(|(lo, hi)| Span::new(*lo, *hi, rustc_span::SyntaxContext::root(), None)).unwrap_or(krate.spans.inner_span);
         let at = sp.shrink_to_lo();
@@ -451,17 +507,15 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
         if let Some(p) = &prelude {
             body.push(p.clone());
         }
-        for (g, ids) in exported.iter().enumerate() {
-            if g == f {
-                continue;
-            }
-            for id in ids {
-                if own[f].contains(&id.name) {
-                    continue;
-                }
-                let path = rb.path(&["crate", &names[g], id.name.as_str()], at);
-                body.push(rb.use_simple(path, at));
-            }
+        body.push(rb.item(ast::ItemKind::Use(ast::UseTree { prefix: rb.path(&["crate", ALL_MOD], at), kind: ast::UseTreeKind::Glob(at) }), ast::AttrVec::new(), false, at));
+        let mut mentioned = Mentions::default();
+        for it in &items {
+            rustc_ast::visit::Visitor::visit_item(&mut mentioned, it);
+        }
+        let mut wanted: Vec<rustc_span::Symbol> = mentioned.names.into_iter().filter(|n| by_name.contains(n) && !own[f].contains(n)).collect();
+        wanted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        for name in wanted {
+            body.push(rb.use_simple(rb.path(&["crate", ALL_MOD, name.as_str()], at), at));
         }
         let has_main = items.iter().any(|it| matches!(&it.kind, ast::ItemKind::Fn(fun) if fun.ident.name.as_str() == "main"));
         body.extend(items);

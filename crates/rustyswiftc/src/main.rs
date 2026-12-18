@@ -90,6 +90,7 @@ impl Callbacks for RustySwiftCallbacks {
 
     fn after_crate_root_parsing(&mut self, compiler: &interface::Compiler, krate: &mut rustc_ast::Crate) -> Compilation {
         let sess = &compiler.sess;
+        let mut timer = PassTimer::new(sess.opts.unstable_opts.time_passes);
         // 1. load every file into the source map, then lex + parse each at its offset
         let mut units = vec![];
         let mut base = None;
@@ -115,6 +116,7 @@ impl Callbacks for RustySwiftCallbacks {
         if units.len() > 1 || lib_only {
             module::check_top_level(&units, lib_only, &mut diags);
         }
+        timer.pass("rustyswift_parse");
         // 2. the interfaces of imported rustyswift libraries (one index over everything, below)
         let mut externals = module::load_interfaces(sess, base, &units, &mut diags);
         let libraries: Vec<String> = externals
@@ -139,6 +141,7 @@ impl Callbacks for RustySwiftCallbacks {
         same_type::rewrite(&mut units, &mut externals);
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
+        timer.pass("rustyswift_hoist_rewrite");
         let file = module::combine(&units);
         errors |= emit(sess, &rb, &diags);
         if errors {
@@ -199,6 +202,7 @@ impl Callbacks for RustySwiftCallbacks {
             ix.external = module::declared_types(&externals);
             ix
         };
+        timer.pass("rustyswift_inherit");
         let extern_files: Vec<&rustyswift_syntax::ast::File> = externals.iter().map(|u| &u.file).collect();
         // functions that differ only in parameter types get one Rust name each (#266)
         let mut overload_diags = vec![];
@@ -209,6 +213,7 @@ impl Callbacks for RustySwiftCallbacks {
         if emit(sess, &rb, &overload_diags) {
             return Compilation::Stop;
         }
+        timer.pass("rustyswift_overloads");
         let mut ix = build(&file);
         // stored properties without an annotation get their initializer's type (#124); a type
         // learned in one round (`static let zero = Money(…)`) can type another property in the
@@ -221,6 +226,7 @@ impl Callbacks for RustySwiftCallbacks {
             }
             ix = build(&file);
         }
+        timer.pass("rustyswift_index_infer");
         // 3. lower
         let main = units.iter().find(|u| u.is_main).unwrap_or(&units[0]);
         let whole = rb.sp(rustyswift_syntax::Span::new(main.lo, main.hi()));
@@ -286,6 +292,7 @@ impl Callbacks for RustySwiftCallbacks {
         if emit(sess, &rb, &lcx.diags) {
             return Compilation::Stop;
         }
+        timer.pass("rustyswift_lower");
         let mut attrs = std::mem::take(&mut krate.attrs); // keep -Zcrate-attr injections
         *krate = k;
         attrs.append(&mut krate.attrs);
@@ -297,7 +304,9 @@ impl Callbacks for RustySwiftCallbacks {
             module::private_spans(&rb, &file.items, &mut private);
             module::modularize(sess, &rb, &units, &private, krate);
         }
+        timer.pass("rustyswift_modularize");
         tokens::fill(&sess.psess, krate);
+        timer.pass("rustyswift_tokens");
         if self.dump_ast {
             eprintln!("{}", rustc_ast_pretty::pprust::crate_to_string_for_macros(krate));
         }
@@ -305,6 +314,7 @@ impl Callbacks for RustySwiftCallbacks {
             let name = sess.opts.crate_name.clone().unwrap_or_else(|| self.default_name.clone());
             self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &lcx.public_globals, &module::inferred_annotations(&file))));
         }
+        timer.pass("rustyswift_interface");
         Compilation::Continue
     }
 
@@ -327,6 +337,30 @@ impl Callbacks for RustySwiftCallbacks {
 const MAX_DIAGNOSTICS: usize = 200;
 
 /// Render rustyswift diagnostics through rustc. Returns true if any error was emitted.
+/// `-Z time-passes`: the time and memory of the frontend's own passes, in rustc's format
+struct PassTimer {
+    on: bool,
+    last: std::time::Instant,
+}
+
+impl PassTimer {
+    fn new(on: bool) -> Self {
+        PassTimer { on, last: std::time::Instant::now() }
+    }
+
+    fn pass(&mut self, name: &str) {
+        if self.on {
+            let now = std::time::Instant::now();
+            let rss = std::fs::read_to_string("/proc/self/statm")
+                .ok()
+                .and_then(|s| s.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok()))
+                .map_or(String::new(), |pages| format!("; rss: {:>4}MB", pages * 4096 / 1_000_000));
+            eprintln!("time: {:>7.3}{rss}\t{name}", (now - self.last).as_secs_f64());
+            self.last = now;
+        }
+    }
+}
+
 fn emit(sess: &rustc_session::Session, rb: &rb::Rb, diags: &[rustyswift_syntax::Diagnostic]) -> bool {
     let dcx = sess.dcx();
     let mut errors = false;
