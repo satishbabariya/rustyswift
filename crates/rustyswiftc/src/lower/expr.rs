@@ -1389,7 +1389,7 @@ impl<'a> Lcx<'a> {
     pub(super) fn generic_numeric(&self, t: &Type) -> Option<bool> {
         const FLOAT: [&str; 2] = ["FloatingPoint", "BinaryFloatingPoint"];
         const OTHER: [&str; 7] = ["AdditiveArithmetic", "Numeric", "SignedNumeric", "BinaryInteger", "FixedWidthInteger", "SignedInteger", "UnsignedInteger"];
-        let builtin = |p: &&str| !self.ix.protocols.contains_key(*p) && self.generic_conforms(t, p);
+        let builtin = |p: &&str| self.is_std_protocol(p) && self.generic_conforms(t, p);
         if FLOAT.iter().any(builtin) {
             return Some(true);
         }
@@ -1400,7 +1400,7 @@ impl<'a> Lcx<'a> {
     /// convert from any integer (`T(exactly:)`, `ts_int_convert`).
     pub(super) fn generic_integer(&self, t: &Type) -> bool {
         const INT: [&str; 4] = ["BinaryInteger", "FixedWidthInteger", "SignedInteger", "UnsignedInteger"];
-        INT.iter().any(|p| !self.ix.protocols.contains_key(*p) && self.generic_conforms(t, p))
+        INT.iter().any(|p| self.is_std_protocol(p) && self.generic_conforms(t, p))
     }
 
     /// `U(x)` between integers where `U` or `x`'s type is a generic integer (`numericCast`):

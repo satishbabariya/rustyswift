@@ -526,6 +526,9 @@ impl<'a> Lcx<'a> {
                     if base != name {
                         out.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", name], sp), false));
                     }
+                } else if self.with_core && super::is_core_numeric_protocol(name) && !self.ix.protocols.contains_key(name) {
+                    // the core's protocol (#481)
+                    out.push(self.rb.trait_bound(self.numeric_trait_path(name, sp), false));
                 } else if let Some(paths) = builtin_protocol(name).filter(|_| !self.ix.protocols.contains_key(name)) {
                     for segs in paths.iter() {
                         let s: Vec<&str> = segs[1..].to_vec();

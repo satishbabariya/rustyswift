@@ -654,6 +654,57 @@ kind parameter, and `Collection`'s blanket `SequenceView` impl to move off `Vec<
 autoderef still picks `[T]`. Then `seq_core!`, `seq_search!` and `seq_array_like!` move into
 `stdlib/Sequence.swift`, one PR each.
 
+### 2.10 The core declares the numeric protocols (`Numeric.swift`; #481, stage a)
+
+Stage (a) of §5.3's plan: the core declares the numeric protocols that the per-type members
+belong to, and constraints name its traits. No member moves yet.
+
+```swift
+public protocol BinaryInteger: Numeric, Comparable, Hashable {}
+public protocol FixedWidthInteger: BinaryInteger {}
+public protocol SignedInteger: BinaryInteger, SignedNumeric {}
+public protocol UnsignedInteger: BinaryInteger {}
+public protocol FloatingPoint: SignedNumeric, Comparable {}
+public protocol BinaryFloatingPoint: FloatingPoint {}
+extension Int: BinaryInteger, FixedWidthInteger, SignedInteger {}   // and each other type
+```
+
+- **Declarations.** In the core, each of these six protocols lowers to a `pub trait` whose
+  supertraits are the lowered inheritance list plus the runtime's trait of the same name
+  (`trait FloatingPoint: ::rustyswift_rt::SignedNumeric + PartialOrd + ::rustyswift_rt::FloatingPoint`).
+  The runtime's trait brings the operators, the literals, the conversions and the per-type
+  members that have not moved. Numbers are not class references, so the protocol gets no `Rc`
+  forwarding impl.
+- **Conformances** are one `extension` per type, as Swift's `IntegerTypes.swift.gyb` and
+  `FloatingPointTypes.swift.gyb` generate them. The core can write `impl FloatingPoint for f64`
+  because the trait is its own. `Int64` and `Float64` are the Rust types of `Int` and `Double`, so
+  they get no separate conformance; `UInt` (`usize`) and `UInt64` (`u64`) both get one.
+- **Constraints.** In a program, `T: FloatingPoint` lowers to `T: ::rustyswift_core::FloatingPoint`
+  (`numeric_trait_path`). In the core it is the core's own trait, through the ordinary
+  protocol path.
+- **Extensions.** The core's `extension FloatingPoint` and `extension BinaryInteger` (§2.5–§2.7)
+  stay extension traits with a blanket impl, `impl<__N: crate::FloatingPoint> __CoreExt_… for __N`,
+  instead of becoming defaults of the declaration. A program's `extension FloatingPoint` is
+  implemented for `__N: ::rustyswift_core::FloatingPoint`. The checks that ask "is this Swift's
+  protocol, not one the program declares" (`generic_numeric`, `generic_integer`) accept the
+  core's declarations (`is_std_protocol`).
+- `AdditiveArithmetic`, `Numeric` and `SignedNumeric` stay the runtime's, because programs conform
+  their own types to them.
+
+**Generated code.** Identical. The traits are markers: a `-C opt-level=3` program with
+thirteen `@inline(never)` generic numeric functions (`squareRoot()` over `[Double]` and `[Float]`,
+`rounded(.down)` + `truncatingRemainder`, `isFinite`/`isNaN`, the bit counts over `[Int]` and
+`[UInt8]`, `isMultiple(of:)`, `numericCast`, `quotientAndRemainder`, `distance(to:)`/
+`advanced(by:)`, negation over a `SignedInteger`, a `Double` stride) has the same per-function
+instruction counts (95, 69, 64, 36, 34, 77, 79, 57, 40, 94, 58, 81, and 1,065 for `main`) and the
+same opcode sequence. All 12 benchmark binaries have the same opcode sequence as the previous
+step's.
+
+**Tests.** `tests/run/stdlib_core_numeric_protocols.swift`: a generic function over each of the six
+protocols, a composition (`FixedWidthInteger & SignedInteger`), `some BinaryInteger`, a `where`
+clause, the program's own extensions of three of them, a protocol refining `FloatingPoint` with
+`Double` conforming, and a generic struct over `BinaryFloatingPoint`. Its output equals swiftc's.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -829,7 +880,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    the protocols are the runtime's traits, and the core cannot implement a runtime trait for
    `f64` (the orphan rule), while generic code reaches only the trait's methods. The fix is for
    the core to declare the protocols, so that a constraint `T: FloatingPoint` names the core's
-   trait, and for the core's per-type extensions to implement it.
+   trait, and for the core's per-type extensions to implement it. The core now declares them
+   (§2.10); the per-type members themselves have not moved yet.
 4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
    `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
@@ -878,7 +930,7 @@ comparison of the moved functions, as in section 3.
    `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5–§2.7): the
    members written with the protocols' operators moved, then `numericCast`, the bit counts and
    the integer strides, then the floating-point protocol extension (§2.7). The per-type members
-   need the core to declare the protocols (§5.3).
+   need the core to declare the protocols (§5.3), which it does now (§2.10).
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.
