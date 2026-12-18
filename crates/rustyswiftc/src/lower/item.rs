@@ -907,9 +907,10 @@ impl<'a> Lcx<'a> {
             type_head_name(c).is_some_and(|n| self.ix.protocols.contains_key(&n) && self.ix.owners_for(&n).iter().any(|p| p == "Error"))
         });
         // a closure or an `any P` (`Box<dyn P>`) cannot derive `Debug`/`Clone`
+        // (or a value of a type of the program's own that holds one: `struct F { var v: V }`)
         let has_fn_field = members.iter().any(|m| {
-            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| underivable_ty(t) || underivable_ty(&self.norm_ty(t))))
-        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| underivable_ty(&p.ty))));
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| underivable_ty(t) || underivable_ty(&self.norm_ty(t)) || self.holds_underivable(t, &mut vec![])))
+        }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| underivable_ty(&p.ty) || self.holds_underivable(&p.ty, &mut vec![]))));
         // a stored closure is a shared `Rc<dyn Fn>`, so it can be copied; an `any P` (`Box<dyn P>`)
         // cannot (#177)
         let has_existential_field = members.iter().any(|m| {
@@ -2207,6 +2208,22 @@ impl<'a> Lcx<'a> {
         let ret = if throws { self.result_ty(ret, &init.effects, sp) } else { ret };
         let body = init.body.as_ref()?;
         let fields: Vec<String> = info.fields.iter().map(|(n, _)| n.clone()).collect();
+        // an `@escaping` closure parameter the body names more than once (`self.f = f`, then
+        // `f(x)`) is shared (`Rc<dyn Fn>`) from the start, as a function's is, so storing it
+        // keeps it usable
+        let dump = format!("{body:?}");
+        let shared: Vec<(String, usize, bool)> = init
+            .params
+            .iter()
+            .filter(|p| p.escaping && p.mode == ParamMode::Owned)
+            .filter_map(|p| match self.norm_ty(&p.ty).kind {
+                TypeKind::Function { params, effects, .. } if params.len() <= 6 => Some((p.name.as_ref()?.name.clone(), params.len(), effects.is_async)),
+                _ => None,
+            })
+            .filter(|(n, _, _)| dump.matches(&format!("Ident(Ident {{ name: {n:?}, span")).count() >= 2)
+            .collect();
+        let mut fn_params = self.fn_param_names(&init.params);
+        fn_params.retain(|n| !shared.iter().any(|(s, _, _)| s == n));
         self.fns.push(FnCtx {
             throws,
             deref_names,
@@ -2214,13 +2231,21 @@ impl<'a> Lcx<'a> {
             vars: self.param_env(&init.params),
             init: Some(InitCtx { fields: fields.clone(), failable: init.failable, throws }),
             borrow_params: borrow_param_names(&init.params),
-            fn_params: self.fn_param_names(&init.params),
+            fn_params,
+            shared_async_fns: shared.iter().filter(|s| s.2).map(|s| s.0.clone()).collect(),
+            shared_fns: shared.iter().map(|s| s.0.clone()).collect(),
             init_value: value_style.then(|| "__self_value".to_string()),
             is_async: init.effects.is_async,
             ..Default::default()
         });
         let bsp = self.sp(body.span);
         let mut stmts = ThinVec::new();
+        for (n, arity, is_async) in &shared {
+            let lsp = bsp.shrink_to_lo();
+            let helper = if *is_async { format!("ts_shared_async_fn{arity}") } else { format!("ts_shared_fn{arity}") };
+            let v = self.rb.call_global(&["rustyswift_rt", &helper], thin_vec![self.rb.expr_ident(n, lsp)], lsp);
+            stmts.push(self.rb.local(self.rb.pat_ident(n, false, lsp), None, Some(v), None, lsp));
+        }
         if value_style {
             // `let mut __self_value: Self;`, assigned by `self.init(…)` / `self = v`
             let lsp = bsp.shrink_to_lo();
@@ -3449,6 +3474,38 @@ fn existential_ty(t: &Type, clone_protos: &HashSet<String>) -> bool {
 }
 
 /// A function type or an existential, possibly inside a collection, optional or tuple.
+impl Lcx<'_> {
+    /// Does a value of type `t` hold a closure or an `any P` through a struct or enum of the
+    /// program's own (which then derives no `Debug`)? `seen`: the types on the way, for recursion.
+    fn holds_underivable(&self, t: &Type, seen: &mut Vec<String>) -> bool {
+        match &t.kind {
+            TypeKind::Array(e) | TypeKind::Optional(e) => self.holds_underivable(e, seen),
+            TypeKind::Dictionary(k, v) => self.holds_underivable(k, seen) || self.holds_underivable(v, seen),
+            TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.holds_underivable(t, seen)),
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let n = &segs[0].name.name;
+                if segs[0].generic_args.iter().any(|a| underivable_ty(a) || self.holds_underivable(a, seen)) {
+                    return true;
+                }
+                if seen.contains(n) {
+                    return false;
+                }
+                seen.push(n.clone());
+                let found = if let Some(info) = self.ix.structs.get(n) {
+                    info.fields.iter().filter_map(|(_, t)| t.as_ref()).any(|t| underivable_ty(t) || self.holds_underivable(t, seen))
+                } else if let Some(cases) = self.ix.enums.get(n) {
+                    cases.iter().flat_map(|(_, c)| c.payload_types.iter().flatten()).any(|t| underivable_ty(t) || self.holds_underivable(t, seen))
+                } else {
+                    false
+                };
+                seen.pop();
+                found
+            }
+            _ => false,
+        }
+    }
+}
+
 fn underivable_ty(t: &Type) -> bool {
     match &t.kind {
         TypeKind::Function { .. } | TypeKind::Any(_) => true,

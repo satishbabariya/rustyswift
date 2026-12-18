@@ -22,6 +22,11 @@ impl Rb {
 
     // ───────────────────────────── names & paths
     pub fn ident(&self, name: &str, sp: Span) -> Ident {
+        // `$x` (a property wrapper's projected value): `$` is in no Rust identifier, and symbol
+        // mangling rejects it; `·` is accepted (as in other names source code cannot spell)
+        if name.contains('$') {
+            return Ident::new(Symbol::intern(&name.replace('$', "·dollar·")), sp);
+        }
         Ident::new(Symbol::intern(name), sp)
     }
     pub fn path(&self, segs: &[&str], sp: Span) -> Path {
