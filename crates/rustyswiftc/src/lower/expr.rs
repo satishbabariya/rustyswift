@@ -477,6 +477,11 @@ impl<'a> Lcx<'a> {
         {
             let t = t.clone();
             let v = self.expr_with(e, None);
+            // `any Error`: `SwiftError::new(v)` (a class object as a `ClassError`)
+            if self.is_error_existential(&t) {
+                let v = self.class_error_value(e, v, sp);
+                return self.rb.call_global(&["rustyswift_rt", "SwiftError", "new"], thin_vec![v], sp);
+            }
             let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
             let ty = self.ty(&t, TyPos::Other);
             let c = self.rb.cast(b, ty, sp);
@@ -6068,7 +6073,13 @@ impl<'a> Lcx<'a> {
             && s.cases.iter().flat_map(|c| &c.items).any(|i| self.pattern_error_type(&i.pattern).is_some())
             && !s.cases.iter().any(|c| c.body.iter().any(|st| matches!(st.kind, StmtKind::Break(_) | StmtKind::Fallthrough)))
         {
-            let throw = Stmt { kind: StmtKind::Throw(s.subject.clone()), span: s.subject.span };
+            // (a copy of a stored error: the switch only reads it)
+            let subject = if matches!(s.subject.kind, ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::SelfValue) {
+                Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(s.subject.clone())), span: s.subject.span }
+            } else {
+                s.subject.clone()
+            };
+            let throw = Stmt { kind: StmtKind::Throw(subject), span: s.subject.span };
             let body = Block { stmts: vec![throw], span: s.subject.span };
             let mut catches = vec![];
             for c in &s.cases {

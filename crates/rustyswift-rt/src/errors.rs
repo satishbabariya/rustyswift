@@ -9,6 +9,96 @@ use std::cell::Cell;
 use std::error::Error;
 use std::fmt::Debug;
 use std::marker::PhantomData;
+use std::rc::Rc;
+
+/// A Swift `any Error` value (a variable, property, parameter, `Result` payload or element of
+/// type `Error`): a shared reference to the error, so it can be copied as in Swift. Throwing
+/// still carries a `Box<dyn Error>`; a caught error becomes a `SwiftError`
+/// ([`SwiftError::from_box`]) and goes back into a box when thrown again (`From`, through its
+/// `Error` impl). Casts and `catch` clauses look through it ([`ts_err_ref`]).
+#[derive(Clone)]
+pub struct SwiftError(Rc<Box<dyn Error>>);
+
+impl SwiftError {
+    /// A concrete error as an `any Error` value.
+    pub fn new<E: Error + 'static>(e: E) -> Self {
+        Self::from_box(Box::new(e))
+    }
+    /// A thrown (boxed) error as an `any Error` value; a box holding one already is unwrapped.
+    pub fn from_box(b: Box<dyn Error>) -> Self {
+        match b.downcast::<SwiftError>() {
+            Ok(s) => *s,
+            Err(b) => SwiftError(Rc::new(b)),
+        }
+    }
+    /// The error it holds.
+    pub fn get(&self) -> &(dyn Error + 'static) {
+        &**self.0
+    }
+    /// The error as a thrown box: the original box when this is the only reference to it.
+    pub fn into_box(self) -> Box<dyn Error> {
+        match Rc::try_unwrap(self.0) {
+            Ok(b) => b,
+            Err(rc) => Box::new(SwiftError(rc)),
+        }
+    }
+}
+
+impl std::ops::Deref for SwiftError {
+    type Target = dyn Error + 'static;
+    fn deref(&self) -> &Self::Target {
+        self.get()
+    }
+}
+
+impl From<Box<dyn Error>> for SwiftError {
+    fn from(b: Box<dyn Error>) -> Self {
+        Self::from_box(b)
+    }
+}
+
+impl Debug for SwiftError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Debug::fmt(self.get(), f)
+    }
+}
+
+impl std::fmt::Display for SwiftError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.get(), f)
+    }
+}
+
+impl Error for SwiftError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.get().source()
+    }
+}
+
+/// The error an `any Error` holds, through any [`SwiftError`] wrapping it (an error caught,
+/// stored and thrown again).
+pub fn ts_err_ref<'a>(mut e: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'static) {
+    while let Some(s) = e.downcast_ref::<SwiftError>() {
+        e = s.get();
+    }
+    e
+}
+
+/// A copy of a value when its type can be copied (`Clone`): how a `catch let e as E` takes an
+/// `E` out of an error that is also stored elsewhere.
+trait MaybeClone: Sized {
+    fn ts_maybe_clone(&self) -> Option<Self>;
+}
+impl<T> MaybeClone for T {
+    default fn ts_maybe_clone(&self) -> Option<Self> {
+        None
+    }
+}
+impl<T: Clone> MaybeClone for T {
+    fn ts_maybe_clone(&self) -> Option<Self> {
+        Some(self.clone())
+    }
+}
 
 /// An error value being matched against the catch clauses for error type `E`.
 pub struct Catch<T, E>(Cell<Option<T>>, PhantomData<E>);
@@ -38,7 +128,37 @@ pub trait CatchDyn<E> {
 }
 impl<E: Error + 'static> CatchDyn<E> for Catch<Box<dyn Error>, E> {
     fn ts_catch(&self) -> Result<E, Box<dyn Error>> {
-        self.take().downcast::<E>().map(|b| *b)
+        let b = self.take();
+        if !b.is::<SwiftError>() {
+            return b.downcast::<E>().map(|b| *b);
+        }
+        // an error caught, stored and thrown again: the original box when it is not shared,
+        // else a copy of the `E` it holds
+        let s = SwiftError::from_box(b);
+        match Rc::try_unwrap(s.0) {
+            Ok(inner) => Catch::<Box<dyn Error>, E>::new(inner).ts_catch(),
+            Err(rc) => match ts_err_ref(&**rc).downcast_ref::<E>().and_then(|e| e.ts_maybe_clone()) {
+                Some(e) => Ok(e),
+                None => Err(Box::new(SwiftError(rc))),
+            },
+        }
+    }
+}
+
+/// A stored `any Error` (`switch error { case E.x: … }`): as its thrown box.
+impl<E: Error + 'static> CatchDyn<E> for Catch<SwiftError, E> {
+    fn ts_catch(&self) -> Result<E, Box<dyn Error>> {
+        Catch::<Box<dyn Error>, E>::new(self.take().into_box()).ts_catch()
+    }
+}
+
+/// `catch let e as E` on an untyped error that holds an `E` (checked first with
+/// `ts_err_ref(&*err).is::<E>()`): the `E`.
+#[track_caller]
+pub fn ts_error_take<E: Error + 'static>(err: Box<dyn Error>) -> E {
+    match Catch::<Box<dyn Error>, E>::new(err).ts_catch() {
+        Ok(e) => e,
+        Err(_) => crate::functions::fatalError("an error shared by several values cannot be taken out as a type that cannot be copied".to_string()),
     }
 }
 
@@ -67,8 +187,8 @@ pub fn ts_unhandled<E: Debug>(e: E) -> ! {
 
 /// Swift `Result(catching:)` / `Result { try … }`: runs the throwing closure and keeps its
 /// outcome. The error type is untyped (`any Error`), as in Swift for an untyped `throws` body.
-pub fn ts_result_catching<T>(body: impl FnOnce() -> Result<T, Box<dyn Error>>) -> Result<T, Box<dyn Error>> {
-    body()
+pub fn ts_result_catching<T>(body: impl FnOnce() -> Result<T, Box<dyn Error>>) -> Result<T, SwiftError> {
+    body().map_err(SwiftError::from_box)
 }
 
 /// `error as? T` on an `any Error` for a concrete error type `T` (a program type, or a Rust one
@@ -77,7 +197,7 @@ pub fn ts_result_catching<T>(body: impl FnOnce() -> Result<T, Box<dyn Error>>) -
 pub struct ErrorCast<'a, T>(pub Option<&'a T>);
 
 pub fn ts_error_cast<'a, T: Error + 'static>(e: &'a (dyn Error + 'static)) -> ErrorCast<'a, T> {
-    ErrorCast(e.downcast_ref::<T>())
+    ErrorCast(ts_err_ref(e).downcast_ref::<T>())
 }
 
 /// A copyable error type: the cast is a copy of the error (`Option<T>`).

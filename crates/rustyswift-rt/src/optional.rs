@@ -22,36 +22,37 @@ impl<T> SwiftOptional for Option<T> {
     }
 }
 
-/// Swift `Result` methods on `Result<T, E>`.
+/// Swift `Result` methods on `Result<T, E>`. A Swift `Result` is a value: the methods read it
+/// (`&self`) and work on a copy, so `r.get()` leaves `r` usable.
 pub trait SwiftResult {
     /// Swift `Success`.
     type Success;
     /// Swift `Failure`.
     type Failure;
     /// Swift `Result.map(_:)` (renamed).
-    fn ts_map<U, F: FnOnce(Self::Success) -> U>(self, f: F) -> Result<U, Self::Failure>;
+    fn ts_map<U, F: FnOnce(Self::Success) -> U>(&self, f: F) -> Result<U, Self::Failure>;
     /// Swift `Result.mapError(_:)`.
-    fn mapError<E2, F: FnOnce(Self::Failure) -> E2>(self, f: F) -> Result<Self::Success, E2>;
+    fn mapError<E2, F: FnOnce(Self::Failure) -> E2>(&self, f: F) -> Result<Self::Success, E2>;
     /// Swift `Result.flatMap(_:)`.
-    fn flatMap<U, F: FnOnce(Self::Success) -> Result<U, Self::Failure>>(self, f: F) -> Result<U, Self::Failure>;
-    /// Swift `Result.get()`, a throwing accessor: it returns `self`, so
+    fn flatMap<U, F: FnOnce(Self::Success) -> Result<U, Self::Failure>>(&self, f: F) -> Result<U, Self::Failure>;
+    /// Swift `Result.get()`, a throwing accessor: it returns a copy of `self`, so
     /// `try r.get()` lowers to `r.get()?`.
-    fn get(self) -> Result<Self::Success, Self::Failure>;
+    fn get(&self) -> Result<Self::Success, Self::Failure>;
 }
 
-impl<T, E> SwiftResult for Result<T, E> {
+impl<T: Clone, E: Clone> SwiftResult for Result<T, E> {
     type Success = T;
     type Failure = E;
-    fn ts_map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> {
-        self.map(f)
+    fn ts_map<U, F: FnOnce(T) -> U>(&self, f: F) -> Result<U, E> {
+        self.clone().map(f)
     }
-    fn mapError<E2, F: FnOnce(E) -> E2>(self, f: F) -> Result<T, E2> {
-        self.map_err(f)
+    fn mapError<E2, F: FnOnce(E) -> E2>(&self, f: F) -> Result<T, E2> {
+        self.clone().map_err(f)
     }
-    fn flatMap<U, F: FnOnce(T) -> Result<U, E>>(self, f: F) -> Result<U, E> {
-        self.and_then(f)
+    fn flatMap<U, F: FnOnce(T) -> Result<U, E>>(&self, f: F) -> Result<U, E> {
+        self.clone().and_then(f)
     }
-    fn get(self) -> Result<T, E> {
-        self
+    fn get(&self) -> Result<T, E> {
+        self.clone()
     }
 }

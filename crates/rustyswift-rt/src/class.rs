@@ -718,7 +718,7 @@ impl std::error::Error for ClassError {}
 /// The class object an `any Error` holds, if it holds one (a thrown [`ClassError`]); downcast it
 /// with [`ts_downcast_object`] or [`ts_downcast_dyn_object`].
 pub fn ts_error_object(e: &(dyn std::error::Error + 'static)) -> Option<Rc<dyn ClassObject>> {
-    e.downcast_ref::<ClassError>().map(|c| Rc::clone(&c.0))
+    crate::errors::ts_err_ref(e).downcast_ref::<ClassError>().map(|c| Rc::clone(&c.0))
 }
 
 // ───────────────────────────────────────────────────────────── printing

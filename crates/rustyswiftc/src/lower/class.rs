@@ -1077,9 +1077,12 @@ impl<'a> Lcx<'a> {
     /// when `T` can be copied and a borrow of it otherwise. `None` for any other cast.
     fn error_value_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
         let it = self.type_of(inner).map(|t| self.norm_ty(&t))?;
-        if !self.is_error_existential(&it) {
-            return None;
-        }
+        // `lastError as? T` with `lastError: Error?`: `nil` stays `nil`
+        let optional = match &it.kind {
+            TypeKind::Optional(w) if self.is_error_existential(&self.norm_ty(w)) => true,
+            _ if self.is_error_existential(&it) => false,
+            _ => return None,
+        };
         // a concrete type: a path that is not a protocol (`any P`, `P`) or a generic parameter
         let TypeKind::Path(segs) = &ty.kind else { return None };
         let head = &segs[0].name.name;
@@ -1088,6 +1091,8 @@ impl<'a> Lcx<'a> {
         }
         let target = self.ty(ty, TyPos::Other);
         let v = self.place(inner, false);
+        // (an optional: the error inside `Some(__e)`, matched by reference)
+        let (subject, v) = if optional { (Some(self.rb.addr_of(false, v, sp)), self.rb.deref(self.rb.expr_ident("__ts_err", sp), sp)) } else { (None, v) };
         let r_ = self.rb.addr_of(false, self.rb.deref(v, sp), sp);
         let mut path = self.rb.global_path(&["rustyswift_rt", "errors", "ts_error_cast"], sp);
         path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
@@ -1096,7 +1101,13 @@ impl<'a> Lcx<'a> {
         })));
         let c = self.rb.call(self.rb.expr_path(path), thin_vec![r_], sp);
         let c = self.rb.addr_of(false, c, sp);
-        let d = self.rb.method(self.rb.paren(c, sp), "ts_get", sp, ThinVec::new(), sp);
+        let mut d = self.rb.method(self.rb.paren(c, sp), "ts_get", sp, ThinVec::new(), sp);
+        if let Some(subject) = subject {
+            let some_pat = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "option", "Option", "Some"], sp), thin_vec![*self.rb.pat_ident("__ts_err", false, sp)], sp);
+            let none = self.rb.expr_path(self.rb.global_path(&["std", "option", "Option", "None"], sp));
+            let arms = thin_vec![self.rb.arm(some_pat, None, d, sp), self.rb.arm(self.rb.pat_wild(sp), None, none, sp)];
+            d = self.rb.match_(subject, arms, sp);
+        }
         Some(match kind {
             CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
             CastKind::AsForce => {

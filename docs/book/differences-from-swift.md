@@ -103,7 +103,9 @@ A throwing function returns `Result<T, E>`; `try` is `?`. Untyped `throws` is
 `Result<T, Box<dyn Error>>`. **Why:** it is Rust's error model, so RustySwift functions and Rust
 functions can call each other with no translation. The behaviour is the same as Swift's (Swift's
 errors are not exceptions either), but the representation is visible in error messages: a call
-without `try` is reported as a type mismatch involving a `Result`. An error held as `any Error`
+without `try` is reported as a type mismatch involving a `Result`. An error stored as a value of
+type `any Error` (a variable, property, element or `Result` payload) is a shared reference to the
+thrown error, so it can be copied as in Swift; it is thrown again as it was. An error held as `any Error`
 prints its own description: `failure(timeout)`, where Swift prints `failure(main.NetError.timeout)`.
 A generic error type (`enum GraphError<Node>: Error`) is an `Error` only for type arguments that
 can be printed. Swift requires them to be `Sendable` instead. A `catch GraphError.missing(let n)`
@@ -334,15 +336,15 @@ the wrapping does not reach into other values yet.
 
 `any P` values are copied like other values, and so every type conforming to `P` must be
 copyable: a struct or enum whose stored values can be copied, or a class. A struct holding an
-`any Error` or an `any P & Q` cannot be copied, so it cannot conform to a protocol used as
+`any P & Q` cannot be copied, so it cannot conform to a protocol used as
 `any P`. **Why:** an `any P` is a box; copying it calls the copy of the value inside, which every
-conforming type provides. Swift has the same `Copyable` requirement, but there `any Error` and
-compositions are copyable too.
+conforming type provides. Swift has the same `Copyable` requirement, but there compositions are
+copyable too. (`any Error` values are copyable: they share the error.)
 
 ### Closure edge cases
 
 Calling a stored closure from inside its own body (recursion through a stored closure) traps with
-an exclusivity message. A value that cannot be copied (one holding an `any Error`) cannot be
+an exclusivity message. A value that cannot be copied (one holding an `any P & Q`) cannot be
 captured by a closure that is created inside another closure and stored. **Why:** a stored closure is shared, and it is called
 through a `RefCell`; its captures are copied each time the inner closure is created.
 
