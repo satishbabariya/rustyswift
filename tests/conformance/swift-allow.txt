@@ -1,0 +1,8 @@
+# Known differences from real Swift, checked by tests/conformance/swift-verify.sh.
+# One per line: `<conformance program or stdlib probe "Area | member"> -- <reason>`.
+# Only intended, documented deviations (docs/book/differences-from-swift.md) belong here; a
+# RustySwift bug is fixed instead, and a wrong expected output is corrected.
+# An entry that matches Swift again is reported as STALE and fails the run: remove it.
+Array | split(separator:) -- split returns Arrays, not ArraySlices (differences-from-swift: "An ArraySlice is a copy")
+Sequence | split(maxSplits:whereSeparator:) -- split returns Arrays, not ArraySlices (differences-from-swift: "An ArraySlice is a copy")
+Sequence | split(omittingEmptySubsequences:whereSeparator:) -- split returns Arrays, not ArraySlices (differences-from-swift: "An ArraySlice is a copy")

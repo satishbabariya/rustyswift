@@ -2923,6 +2923,29 @@ parser and the lowering are capped at 200 per stage, so junk input cannot spend 
 errors. A long run of operator characters that is not an operator (`-----…`) is one token and one
 error.
 
+## Testing
+
+The gate (each suite is a script; CI runs them all in the `test` job):
+
+- `cargo test` for the parser, the runtime and the diagnostics rewriting;
+- `tests/run.sh`: every `tests/run/*.swift` compiles and prints its `.out`; every
+  `tests/fail/*.swift` fails with its `// error:` texts; `tests/implicit_copies/run.sh` runs the
+  conformance programs as plain Swift in the default mode;
+- `tests/conformance/run.sh`: the conformance corpus (`tests/conformance/README.md`), programs that
+  are valid Swift with the output Swift prints, known failures in `xfail.txt`;
+- `tests/stdlib/run.sh`: one probe per standard-library member, with Swift's output;
+- `tests/docs/run.sh`, `tests/interop`, `tests/modules`, `tests/lsp`, `tests/apps`.
+
+**Expected outputs are checked against Swift.** `tests/conformance/swift-verify.sh` compiles every
+conformance program (without the ownership spellings) and every stdlib probe with real `swiftc`,
+runs it, and compares its stdout with the expected output RustySwift is tested against. A
+difference is a RustySwift bug (fixed, with a `tests/run` test), a wrong `.out` (corrected), or an
+intended deviation from `docs/book/differences-from-swift.md`, listed with a reason in
+`tests/conformance/swift-allow.txt`. Without a Swift toolchain it skips, so it is not part of the
+local gate; the optional CI job `swift-verify` installs Swift 6.4.4 and runs it. With Swift
+6.4.4, all 233 conformance programs and 519 of 522 probes match; the other 3 probes are allowed
+(`split` returns Arrays).
+
 ## Performance (#307)
 
 `tests/bench/` holds ten benchmarks, each written in RustySwift and as idiomatic Rust:

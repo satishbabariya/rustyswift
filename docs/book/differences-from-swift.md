@@ -441,6 +441,10 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
   "initialization of immutable value 'x' was never used".
 - A binding inside a `var (p, q)` tuple pattern is called an immutable value rather than a
   variable.
+- A `do` over a `throws(E)` body whose `catch .a`, `catch .b` clauses cover every case of `E`
+  compiles without a final `catch`, because rustc checks the match for exhaustiveness. Swift
+  requires the catch-all ("the enclosing catch is not exhaustive"); write one, or switch over
+  `error` in a single `catch`, to keep the program valid Swift.
 - A binding whose name also appears in another condition of the same `if`/`guard` or in a
   `where` clause counts as read, even when that occurrence is a different binding (a shorthand
   `if let x`, or a closure parameter that shadows it), so it gets no unused-value warning.
