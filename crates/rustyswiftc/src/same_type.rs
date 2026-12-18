@@ -39,11 +39,63 @@ pub fn rewrite(units: &mut [Unit], externals: &mut [Unit]) {
             params.insert(name.clone(), g.params.iter().map(|p| p.name.name.clone()).collect());
         }
     }
+    let std_sequence = !params.contains_key("Sequence");
     for u in units.iter_mut().chain(externals.iter_mut()) {
         for it in &mut u.file.items {
             extension(it, &params);
+            if std_sequence {
+                each_func(it, &mut opaque_sequence_params);
+            }
             item(it);
         }
+    }
+}
+
+fn each_func(it: &mut Item, f: &mut impl FnMut(&mut Item)) {
+    match &mut it.kind {
+        ItemKind::Func(_) | ItemKind::Init(_) => f(it),
+        ItemKind::Struct(s) | ItemKind::Class(s) => s.members.iter_mut().for_each(|m| each_func(m, f)),
+        ItemKind::Enum(e) => e.members.iter_mut().for_each(|m| each_func(m, f)),
+        ItemKind::Extension(x) => x.members.iter_mut().for_each(|m| each_func(m, f)),
+        _ => {}
+    }
+}
+
+/// `_ xs: some Sequence<Int>` is an anonymous generic parameter, as in Swift:
+/// `<__Some0: Sequence>(_ xs: __Some0) where __Some0.Element == Int`. The function then treats it
+/// as any `S: Sequence` (its algorithms, `for x in xs`, a `borrow` argument;
+/// docs/design/proposals/stdlib-in-rustyswift.md §5.2).
+fn opaque_sequence_params(it: &mut Item) {
+    let (generics, params) = match &mut it.kind {
+        ItemKind::Func(f) => (&mut f.generics, &mut f.params),
+        ItemKind::Init(f) => (&mut f.generics, &mut f.params),
+        _ => return,
+    };
+    for p in params.iter_mut() {
+        if !matches!(p.mode, ParamMode::Owned | ParamMode::Consuming) {
+            continue;
+        }
+        let TypeKind::Some(ps) = &p.ty.kind else { continue };
+        let [proto] = ps.as_slice() else { continue };
+        let TypeKind::Path(segs) = &proto.kind else { continue };
+        let [seg] = segs.as_slice() else { continue };
+        if seg.name.name != "Sequence" || seg.generic_args.len() > 1 {
+            continue;
+        }
+        let name = format!("__Some{}", generics.params.len());
+        let span = p.ty.span;
+        generics.params.push(GenericParam { name: Ident { name: name.clone(), span }, bounds: vec![path_ty("Sequence", span)] });
+        if let [elem] = seg.generic_args.as_slice() {
+            let assoc = Type {
+                kind: TypeKind::Path(vec![
+                    PathSegment { name: Ident { name: name.clone(), span }, generic_args: vec![] },
+                    PathSegment { name: Ident { name: "Element".into(), span }, generic_args: vec![] },
+                ]),
+                span,
+            };
+            generics.where_clause.push(Requirement::SameType(assoc, elem.clone()));
+        }
+        p.ty = path_ty(&name, span);
     }
 }
 

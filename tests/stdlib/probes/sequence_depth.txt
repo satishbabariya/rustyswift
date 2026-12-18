@@ -342,3 +342,16 @@ b.combine("x")
 print(a.finalize() == b.finalize())
 ---
 true
+
+=== Sequence | some Sequence<Element> parameter given a borrow
+extension Set {
+    func merged(with other: some Sequence<Element>) -> Set<Element> {
+        var r = self
+        for x in other { r.insert(x) }
+        return r
+    }
+}
+let extra = [7, 2]
+print(Set([2, 3]).merged(with: borrow extra).sorted(), Set([1]).merged(with: 4...5).sorted(), extra)
+---
+[2, 3, 7] [1, 4, 5] [7, 2]

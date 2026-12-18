@@ -108,6 +108,17 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
 impl<'a> Lcx<'a> {
     pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
         let sp = self.sp(t.span);
+        // `S.Element` of a `SequenceOf` parameter is its fixed element type
+        if let TypeKind::Path(segs) = &t.kind
+            && let [s, e] = segs.as_slice()
+            && e.name.name == "Element"
+            && s.generic_args.is_empty()
+            && e.generic_args.is_empty()
+            && let Some((_, x)) = self.seq_elem_subst.iter().find(|(n, _)| *n == s.name.name)
+        {
+            let x = x.clone();
+            return self.ty(&x, pos);
+        }
         // inside a generic class, its bare name is the class with its own parameters
         // (`var next: Node?` in `Node<Key, Value>`)
         if let TypeKind::Path(segs) = &t.kind
@@ -198,8 +209,15 @@ impl<'a> Lcx<'a> {
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], sp);
                     bounds.push(self.rb.trait_bound(clone, false));
                 }
-                // and `'static`, as a generic parameter is (#293)
-                bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
+                // and `'static`, as a generic parameter is (#293), but for a `some Sequence`
+                // parameter, which takes a borrowed sequence too (`borrow xs`, §5.2 of
+                // docs/design/proposals/stdlib-in-rustyswift.md)
+                let seq_param = pos == TyPos::Param
+                    && !self.ix.protocols.contains_key("Sequence")
+                    && ps.iter().filter_map(crate::index::type_head_name).any(|n| n == "Sequence");
+                if !seq_param {
+                    bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
+                }
                 if pos == TyPos::Other {
                     self.err(t.span, "`some` types are only supported in parameter and return position");
                 }
@@ -491,7 +509,22 @@ impl<'a> Lcx<'a> {
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let name = &segs[0].name.name;
                 // (a program's own protocol of a Swift protocol's name is the program's)
-                if let Some(paths) = builtin_protocol(name).filter(|_| !self.ix.protocols.contains_key(name)) {
+                // `some Sequence<Int>`, `C: Collection<String>`: the primary associated type
+                // `Element` (`::rustyswift_rt::Sequence<Element = i64>`)
+                if let [elem] = segs[0].generic_args.as_slice()
+                    && (name == "Sequence" || name == "IteratorProtocol" || super::is_collection_protocol(name))
+                    && !self.ix.protocols.contains_key(name)
+                    && !self.ix.types.contains(name)
+                {
+                    let e = self.ty(elem, TyPos::Other);
+                    let base = if super::is_collection_protocol(name) { "Collection" } else { name.as_str() };
+                    let mut path = self.rb.global_path(&["rustyswift_rt"], sp);
+                    path.segments.push(self.rb.segment_with_constraints(base, sp, ThinVec::new(), vec![("Element".into(), e)]));
+                    out.push(self.rb.trait_bound(path, false));
+                    if base != name {
+                        out.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", name], sp), false));
+                    }
+                } else if let Some(paths) = builtin_protocol(name).filter(|_| !self.ix.protocols.contains_key(name)) {
                     for segs in paths.iter() {
                         let s: Vec<&str> = segs[1..].to_vec();
                         let path = self.rb.global_path(&s, sp);

@@ -4724,6 +4724,19 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is a parameter of this type a sequence of the standard `Sequence` protocol: a generic
+    /// parameter of the callee constrained to it, or `some Sequence`?
+    fn is_sequence_param(&self, t: &Type) -> bool {
+        let std_seq = |n: &str| n == "Sequence" && !self.ix.protocols.contains_key("Sequence");
+        match &t.kind {
+            TypeKind::Some(ps) => ps.iter().filter_map(crate::index::type_head_name).any(|n| std_seq(&n)),
+            TypeKind::Path(segs) if let [seg] = segs.as_slice() && seg.generic_args.is_empty() => {
+                self.callee_bounds.iter().any(|(n, b)| *n == seg.name.name && b.iter().any(|p| std_seq(p)))
+            }
+            _ => false,
+        }
+    }
+
     fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
@@ -4846,6 +4859,17 @@ impl<'a> Lcx<'a> {
                 let call = self.rb.call(self.rb.expr_ident("__f", sp), args, sp);
                 let clo = self.rb.closure(ps, None, call, true, sp);
                 self.rb.block_expr(self.rb.block(thin_vec![bind, self.rb.tail(clo)], sp), None)
+            }
+            // `a.union(borrow b)` for `S: Sequence` (or `some Sequence<Element>`): `b`'s elements,
+            // read in place and copied one at a time, so `S.Element` is `b`'s element, not a
+            // reference to it (docs/design/proposals/stdlib-in-rustyswift.md §5.2)
+            ParamMode::Owned | ParamMode::Consuming
+                if let ExprKind::Ownership(OwnershipOp::Borrow, inner) = &a.value.kind
+                    && self.is_sequence_param(&p.ty) =>
+            {
+                let v = self.place(inner, false);
+                let r_ = self.rb.addr_of(false, v, sp);
+                self.rb.call_global(&["rustyswift_rt", "ts_borrowed_seq"], thin_vec![r_], sp)
             }
             // (after the two arms above: a closure value for a generic `@escaping` function
             // parameter is moved or wrapped like any other, #163)

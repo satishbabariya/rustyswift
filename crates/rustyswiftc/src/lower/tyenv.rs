@@ -855,7 +855,8 @@ impl<'a> Lcx<'a> {
                     mk(TypeKind::Function { params: params.clone(), effects: effects.clone(), ret: Box::new(rt) })
                 }
                 (ExprKind::Closure(_), _) => continue,
-                _ => match self.type_of(&args[i].value) {
+                // (`borrow xs` binds a `Sequence` parameter to `xs`'s type: its elements are `xs`'s)
+                _ => match self.type_of(unborrowed(&args[i].value)) {
                     Some(t) => self.norm_ty(&t),
                     None => continue,
                 },
@@ -891,7 +892,7 @@ impl<'a> Lcx<'a> {
             if matches!(args[i].value.kind, ExprKind::Closure(_)) {
                 continue;
             }
-            let Some(at) = self.type_of(&args[i].value) else { continue };
+            let Some(at) = self.type_of(unborrowed(&args[i].value)) else { continue };
             let (pt, at) = (self.norm_ty(&p.ty), self.norm_ty(&at));
             for g in &f.generics {
                 if !map.contains_key(g)
@@ -1622,4 +1623,12 @@ fn ty_has_no_args(t: &Type) -> bool {
 /// The type `Any`, unqualified.
 pub fn is_bare_any(t: &Type) -> bool {
     matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Any" && s[0].generic_args.is_empty())
+}
+
+/// `xs` for an argument `borrow xs`, else the argument.
+fn unborrowed(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Ownership(OwnershipOp::Borrow, x) => x,
+        _ => e,
+    }
 }

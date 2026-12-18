@@ -1,0 +1,9 @@
+pear.fig.banana. pear.fig.banana. x. 3
+10 3 10 11
+3 true 7 3
+20 12
+["pear", "fig", "banana"] ["2", "3", "5"] ["1", "2"]
+banana -
+[2, 3, 5, 7] [1, 2, 3, 5] [3, 5]
+["banana", "fig", "kiwi", "pear"] 4 true ["pear", "fig", "banana"]
+ann 31

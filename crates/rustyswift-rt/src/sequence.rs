@@ -937,6 +937,118 @@ where
     type Element = I::Item;
 }
 
+/// `borrow xs` passed for a generic `S: Sequence` (or `some Sequence<Element>`) parameter: the
+/// elements of `xs`, read through the borrow and copied one at a time, so `xs` is neither moved
+/// nor copied as a whole and the parameter's `Element` is `xs`'s (`T`, not `&T`). A `Set`'s
+/// `union(borrow other)` iterates `other` in place (docs/design/proposals/stdlib-in-rustyswift.md
+/// §5.2).
+#[inline]
+pub fn ts_borrowed_seq<'a, C: ?Sized>(c: &'a C) -> impl Iterator<Item = <<&'a C as IntoIterator>::Item as OwnedItem>::Owned> + Clone + 'a
+where
+    &'a C: IntoIterator<IntoIter: Clone>,
+    <&'a C as IntoIterator>::Item: OwnedItem,
+{
+    c.into_iter().map(OwnedItem::ts_owned)
+}
+
+/// A sequence parameter whose element is fixed (`S: Sequence where S.Element == T`, or
+/// `some Sequence<T>`): any copyable `IntoIterator` of `T`s or of `&T`s, so `xs`, `[1, 2]`, a
+/// range and `borrow xs` are all accepted (docs/design/proposals/stdlib-in-rustyswift.md §5.2).
+/// The function body sees it through [`SeqOf`], a sequence of `T`s.
+pub trait SequenceOf<T>: IntoIterator<Item: ElementOf<T>> + Clone {}
+impl<T, S: IntoIterator<Item: ElementOf<T>> + Clone> SequenceOf<T> for S {}
+
+/// An element of a [`SequenceOf<T>`]: a `T` (moved) or a `&T` (copied).
+pub trait ElementOf<T> {
+    /// The element as a `T`.
+    fn ts_into_element(self) -> T;
+}
+impl<T> ElementOf<T> for T {
+    #[inline(always)]
+    fn ts_into_element(self) -> T {
+        self
+    }
+}
+impl<T: Clone> ElementOf<T> for &T {
+    #[inline(always)]
+    fn ts_into_element(self) -> T {
+        self.clone()
+    }
+}
+
+/// A [`SequenceOf<T>`] parameter as the function body sees it: a sequence of `T`s.
+pub struct SeqOf<S, T>(S, std::marker::PhantomData<fn() -> T>);
+impl<S: SequenceOf<T>, T> SeqOf<S, T> {
+    /// `let xs = SeqOf::<_, T>::new(xs)` at the start of the function.
+    #[inline(always)]
+    pub fn new(s: S) -> Self {
+        SeqOf(s, std::marker::PhantomData)
+    }
+}
+impl<S: Clone, T> Clone for SeqOf<S, T> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        SeqOf(self.0.clone(), std::marker::PhantomData)
+    }
+}
+impl<S: SequenceOf<T>, T> IntoIterator for SeqOf<S, T> {
+    type Item = T;
+    type IntoIter = SeqOfIter<S::IntoIter, T>;
+    #[inline(always)]
+    fn into_iter(self) -> Self::IntoIter {
+        SeqOfIter(self.0.into_iter(), std::marker::PhantomData)
+    }
+}
+
+/// The iterator of a [`SeqOf`].
+pub struct SeqOfIter<I, T>(I, std::marker::PhantomData<fn() -> T>);
+impl<I: Clone, T> Clone for SeqOfIter<I, T> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        SeqOfIter(self.0.clone(), std::marker::PhantomData)
+    }
+}
+impl<I: Iterator<Item: ElementOf<T>>, T> Iterator for SeqOfIter<I, T> {
+    type Item = T;
+    #[inline(always)]
+    fn next(&mut self) -> Option<T> {
+        self.0.next().map(ElementOf::ts_into_element)
+    }
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+impl<I: DoubleEndedIterator<Item: ElementOf<T>>, T> DoubleEndedIterator for SeqOfIter<I, T> {
+    #[inline(always)]
+    fn next_back(&mut self) -> Option<T> {
+        self.0.next_back().map(ElementOf::ts_into_element)
+    }
+}
+impl<I: ExactSizeIterator<Item: ElementOf<T>>, T> ExactSizeIterator for SeqOfIter<I, T> {}
+
+/// An element read through a borrow (`&T`, or a dictionary's `(&K, &V)`), and its copy.
+pub trait OwnedItem {
+    /// The element's own type.
+    type Owned;
+    /// A copy of the element.
+    fn ts_owned(self) -> Self::Owned;
+}
+impl<T: Clone> OwnedItem for &T {
+    type Owned = T;
+    #[inline]
+    fn ts_owned(self) -> T {
+        self.clone()
+    }
+}
+impl<K: Clone, V: Clone> OwnedItem for (&K, &V) {
+    type Owned = (K, V);
+    #[inline]
+    fn ts_owned(self) -> (K, V) {
+        (self.0.clone(), self.1.clone())
+    }
+}
+
 /// `Array(s)` for a generic `S: Sequence`: the elements of a copy of `s`, in order (Swift does
 /// not consume `s`).
 pub fn ts_sequence_array<S: Sequence + Clone>(s: &S) -> Vec<S::Element> {
