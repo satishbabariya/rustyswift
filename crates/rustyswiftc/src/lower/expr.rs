@@ -4044,6 +4044,19 @@ impl<'a> Lcx<'a> {
                         Some(Type { kind: TypeKind::Function { params: vec![el.clone(), el.clone()], effects: Default::default(), ret: Box::new(el.clone()) }, span: el.span })
                     }
                 }
+                // `items.reduce(0) { $0 + $1.price }`: the initial value has the type the
+                // combining closure returns (`Double`), not the element's
+                (Some(el), Callee::Method(..))
+                    if base == "reduce"
+                        && i == 0
+                        && args.len() == 2
+                        && args[0].label.is_none()
+                        && let ExprKind::Closure(c) = &args[1].value.kind
+                        && let Some(r) = self.reduce_result_type(c, el)
+                        && self.numeric_of(&r).is_some() =>
+                {
+                    Some(r)
+                }
                 _ => ctx,
             };
             // `x.rounded(.down)`: Swift's `FloatingPointRoundingRule`

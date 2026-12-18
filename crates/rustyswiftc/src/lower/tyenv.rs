@@ -935,6 +935,25 @@ impl<'a> Lcx<'a> {
         None
     }
 
+    /// What `reduce`'s combining closure returns, from its element parameter alone (the
+    /// accumulator's type is what is being found): `{ $0 + $1.price }` → `Double`.
+    pub fn reduce_result_type(&self, c: &Closure, elem: &Type) -> Option<Type> {
+        if let Some(r) = &c.ret {
+            return Some(self.norm_ty(r));
+        }
+        let [stmt] = c.body.stmts.as_slice() else { return None };
+        let (StmtKind::Expr(e) | StmtKind::Return(Some(e))) = &stmt.kind else { return None };
+        let name = match &c.params {
+            Some(ps) if ps.len() == 2 => ps[1].name.as_ref()?.name.clone(),
+            Some(_) => return None,
+            None => "__dollar1".to_string(),
+        };
+        self.ty_overlay.borrow_mut().push(HashMap::from([(name, elem.clone())]));
+        let t = self.type_of(e);
+        self.ty_overlay.borrow_mut().pop();
+        t.filter(|t| !matches!(t.kind, TypeKind::Infer))
+    }
+
     pub fn closure_result_type(&self, c: &Closure, params: &[Type]) -> Option<Type> {
         if let Some(r) = &c.ret {
             return Some(self.norm_ty(r));
