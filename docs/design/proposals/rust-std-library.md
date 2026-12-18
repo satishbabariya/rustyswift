@@ -231,9 +231,11 @@ here are not handled".
 3. **Borrows for `&str`, `&Path`, `&[u8]` parameters.** std functions taking `AsRef<Path>` or
    `AsRef<str>` accept a `String` by value (moving it); those taking `&str` need `borrow s` unless
    the argument is a literal. A literal passed to a `str` method that takes a pattern
-   (`s.split(",")`) is a `&str` ([decision note](../decisions/427-str-pattern-literals.md)); a
-   `String` variable still needs `borrow sep`. The rest of the design is in
-   [a comment on #427](https://github.com/satishbabariya/rustyswift/issues/427#issuecomment-7800257509).
+   (`s.split(",")`) is a `&str` ([decision note](../decisions/427-str-pattern-literals.md)). Done
+   for `String` values too: a `String` passed to a `str` pattern method, or to any Rust method or
+   function that rustc finds takes a `&str`, `&String` or pattern, is lent
+   ([decision note](../decisions/427-string-as-str.md)). Other values (`&Path`, `&[u8]`, a
+   struct for `serde_json.to_string`) still need `borrow x`.
 4. **Rust closures as patterns.** `s.trim_matches { $0 == "," }` does not type as a Rust
    `FnMut(char) -> bool`; a named function or `std.primitive.char.is_…` does.
 5. **Printing.** Done for std's error types: a `Result` holding one prints `success(7)` /

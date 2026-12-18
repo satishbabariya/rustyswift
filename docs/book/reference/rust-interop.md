@@ -304,16 +304,18 @@ struct Point {
 let p = Point(x: 1, y: 2)
 let json = to_string(borrow p).unwrap()
 print(json)
-let back: Point = from_str(borrow json).unwrap()
+let back: Point = from_str(json).unwrap()
 print(back, back == p)
 ```
 
 `to_string` and `from_str` are Rust functions, so they take Rust references (`borrow p`) and
 return a Rust `Result`. RustySwift does not know a Rust function's parameter types when it lowers a
 call, so it does not insert the borrow; forgetting it is an error that says what to write
-(`this function takes a borrow: pass \`borrow p\``). A string literal is the exception: passed
-to a Rust function (called by path or imported by name), it is a Rust `&str`, so
-`from_str("{\"x\":1}")` needs no `borrow`. The result is a Rust `Result`; `.unwrap()` traps on an error, and a `switch` over `.success`/`.failure`
+(`this function takes a borrow: pass \`borrow p\``). A string is the exception: a string literal
+passed to a Rust function (called by path or imported by name) is a Rust `&str`, and a `String`
+passed where the function takes `&str`, `&String` or a pattern is lent to it, so
+`from_str("{\"x\":1}")` and `from_str(json)` need no `borrow`. (The compiler learns this from
+rustc's type check, and checks the program a second time with the borrow.) The result is a Rust `Result`; `.unwrap()` traps on an error, and a `switch` over `.success`/`.failure`
 handles it. Enums with payloads, optionals, arrays and generic structs serialize the way serde
 does for the equivalent Rust types; enum cases keep their Swift names (`{"circle":{…}}`).
 
@@ -426,5 +428,5 @@ members of public types, are visible outside the crate (see
 - A package registry: crates come from a Cargo package passed with `--deps` (or named in a
   package's `rustyswift.toml`).
 - Rust macros (`vec!`, `format!`), lifetimes, `unsafe`, and raw pointers.
-- Automatic borrows for Rust functions that take `&T`: write `borrow x`.
+- Automatic borrows for Rust functions that take `&T` (except a `String` passed as `&str`): write `borrow x`.
 - Rust attributes on classes, extensions, protocols and type aliases.

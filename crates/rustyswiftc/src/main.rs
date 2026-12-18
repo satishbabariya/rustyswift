@@ -66,6 +66,8 @@ struct RustySwiftCallbacks {
     interface: Option<(PathBuf, String)>,
     /// `--ide-facts <file>`: definitions and types for editors (`ide.rs`)
     ide_facts: Option<PathBuf>,
+    /// `String` arguments of Rust calls that rustc wants borrowed (`diagnostics::borrow_probe`)
+    borrow_args: std::collections::HashSet<rustyswift_syntax::Span>,
 }
 
 impl Callbacks for RustySwiftCallbacks {
@@ -79,13 +81,11 @@ impl Callbacks for RustySwiftCallbacks {
         }
         // Render rustc's diagnostics in Swift terms (see `diagnostics/mod.rs`).
         // `RUSTYSWIFT_RUST_DIAGNOSTICS=1` shows rustc's original output, for debugging the lowering.
-        if std::env::var_os("RUSTYSWIFT_RUST_DIAGNOSTICS").is_none_or(|v| v.is_empty() || v == "0") {
-            let opts = config.opts.clone();
-            config.psess_created = Some(Box::new(move |psess| {
-                let em = diagnostics::emitter(&opts, psess.clone_source_map());
-                psess.dcx().set_emitter(em);
-            }));
-        }
+        let opts = config.opts.clone();
+        config.psess_created = Some(Box::new(move |psess| {
+            let em = diagnostics::emitter(&opts, psess.clone_source_map());
+            psess.dcx().set_emitter(em);
+        }));
     }
 
     fn after_crate_root_parsing(&mut self, compiler: &interface::Compiler, krate: &mut rustc_ast::Crate) -> Compilation {
@@ -282,7 +282,15 @@ impl Callbacks for RustySwiftCallbacks {
         lcx.inferred_params = std::mem::take(&mut self.inferred_params);
         lcx.copy_lint = self.copy_lint;
         lcx.unneeded_lint = self.unneeded_lint;
+        lcx.borrow_args = self.borrow_args.clone();
         let k = lcx.lower_file(&file, whole);
+        // the candidates for rustc to confirm (`diagnostics::borrow_probe`)
+        diagnostics::borrow_probe::with(|p| {
+            p.candidates = lcx.borrow_candidates.iter().filter(|s| !self.borrow_args.contains(s)).map(|&s| {
+                let r = rb.sp(s);
+                ((r.lo().0, r.hi().0), s)
+            }).collect();
+        });
         if emit(sess, &rb, &lcx.diags) {
             return Compilation::Stop;
         }
@@ -422,6 +430,10 @@ fn take_copy_lint(args: &mut Vec<String>, lint: &str, env: &str) -> Result<Optio
         },
     }
 }
+
+/// Compilations at most for `String` arguments rustc wants borrowed: one more per call whose
+/// error only shows once an earlier one is fixed.
+const MAX_BORROW_ROUNDS: usize = 3;
 
 /// Trial lowerings to infer `borrowing` parameters at most (each round makes at least one more
 /// parameter owned; the rounds after the last leave the remaining copies in place).
@@ -597,7 +609,31 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);
     }
-    let mut cb = RustySwiftCallbacks { inputs, default_name, dump_ast, emit_copies, implicit_copies, copy_lint, unneeded_lint, inferred_params: Default::default(), interface: None, ide_facts };
-    let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
-    code
+    let mut cb = RustySwiftCallbacks {
+        inputs,
+        default_name,
+        dump_ast,
+        emit_copies,
+        implicit_copies,
+        copy_lint,
+        unneeded_lint,
+        inferred_params: Default::default(),
+        interface: None,
+        ide_facts,
+        borrow_args: Default::default(),
+    };
+    // A `String` passed where a Rust function takes `&str` (#427): when rustc's errors say an
+    // argument must be borrowed, the crate is lowered and checked again with it borrowed; the
+    // first attempt's diagnostics are not shown (`diagnostics::borrow_probe`)
+    let mut round = 0;
+    loop {
+        round += 1;
+        diagnostics::borrow_probe::with(|p| *p = diagnostics::borrow_probe::Probe { on: round < MAX_BORROW_ROUNDS, ..Default::default() });
+        let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
+        let hits = diagnostics::borrow_probe::with(|p| std::mem::take(&mut p.hits));
+        if hits.is_empty() || round == MAX_BORROW_ROUNDS {
+            return code;
+        }
+        cb.borrow_args.extend(hits);
+    }
 }

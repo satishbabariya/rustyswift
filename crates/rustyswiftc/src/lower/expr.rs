@@ -3998,9 +3998,14 @@ impl<'a> Lcx<'a> {
         let imported = imported
             || (base == "expect" && matches!(args, [a] if a.label.is_none()) && matches!(callee, Callee::Method(..)) && !self.ix.methods_by_base.contains_key(base))
             || matches!(callee, Callee::Static(o) if STD_STR_OWNERS.contains(&o.as_str()) && !self.ix.types.contains(o) && args.iter().all(|a| a.label.is_none()));
+        // `s.split(sep)` with `sep: String`: a `str` pattern method also borrows a `String` (#427)
+        let pattern_call = imported && STR_PATTERN_METHODS.contains(&base) && matches!(callee, Callee::Method(..));
         let mut ref_call = false;
         for (i, a) in args.iter().enumerate() {
-            if imported && let Some(text) = self.str_literal_text(&a.value) {
+            // rustc said this argument must be a borrow (a second lowering, `main.rs`), so a
+            // literal is a `&str` too
+            let told = self.borrow_args.contains(&a.value.span);
+            if (imported || told) && let Some(text) = self.str_literal_text(&a.value) {
                 // `trim_matches` needs a double-ended pattern, which a one-scalar `char` is
                 let mut cs = text.chars();
                 match (cs.next(), cs.next()) {
@@ -4146,6 +4151,23 @@ impl<'a> Lcx<'a> {
                 self.closure_inout_first = false;
                 self.closure_tuple_param = false;
                 continue;
+            }
+            // a `String` where the Rust callee takes `&str`, `&String` or a pattern: lend it (#427)
+            let plain = !matches!(a.value.kind, ExprKind::Ownership(..) | ExprKind::InOut(_) | ExprKind::Closure(_));
+            if plain && (told || pattern_call && self.is_string_operand(&a.value)) {
+                // (`sep.clone()` from implicit copies: the borrow needs no copy)
+                let v = match &v.kind {
+                    r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
+                    _ => v,
+                };
+                let sp = v.span;
+                out.push(self.rb.addr_of(false, v, sp));
+                self.closure_inout_first = false;
+                self.closure_tuple_param = false;
+                continue;
+            }
+            if plain && a.label.is_none() && self.is_string_operand(&a.value) {
+                self.borrow_candidates.insert(a.value.span);
             }
             let v = self.foreign_copy(&a.value, v);
             out.push(v);
