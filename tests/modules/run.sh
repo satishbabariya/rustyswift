@@ -104,6 +104,27 @@ for d in tests/modules/packages/*/; do
 done
 rm -rf tests/modules/packages/*/.build
 
+# [targets] manifests that must be refused
+if [[ -z "$filter" || "targets" == *"$filter"* ]]; then
+  T=$OUT/targets; rm -rf "$T"; mkdir -p "$T/A" "$T/B" "$T/src"
+  echo 'print(1)' > "$T/src/main.swift"; echo 'public let a = 1' > "$T/A/a.swift"; echo 'public let b = 1' > "$T/B/b.swift"
+  target_case() { # <name> <[targets] lines> <expected error text>
+    printf '[package]\nname = "T"\n\n[targets]\n%s\n' "$2" > "$T/rustyswift.toml"
+    if (cd "$T" && "$RUSTYSWIFT" build) > /dev/null 2> "$T/$1.stderr"; then echo "FAIL (targets) $1: built"; bad "targets/$1"; return; fi
+    if ! grep -qF -- "$3" "$T/$1.stderr"; then echo "FAIL (targets) $1: wanted '$3'"; sed 's/^/    /' "$T/$1.stderr"; bad "targets/$1"; return; fi
+    ok "targets/$1"
+  }
+  target_case cycle $'A = { deps = "B" }\nB = { deps = "A" }' "the targets depend on each other in a cycle"
+  target_case unknown 'A = { deps = "C" }' "target \`A\` depends on \`C\`, which is not a target of this package"
+  target_case overlap 'A = { path = "src/A" }' "overlap"
+  target_case same-name 'T = { path = "A" }' "is already the name of the package"
+  target_case bad-key 'A = { deps = "B", kind = "lib" }' "unknown key \`kind\`"
+  # a dependency with a target of the same name as one of ours
+  mkdir -p "$T/Dep/src" "$T/Dep/A"; echo 'public let d = 1' > "$T/Dep/src/d.swift"; echo 'public let a = 2' > "$T/Dep/A/a.swift"
+  printf '[package]\nname = "Dep"\ntype = "lib"\n\n[targets]\nA = {}\n' > "$T/Dep/rustyswift.toml"
+  target_case two-named-A $'A = {}\n\n[dependencies]\nDep = { path = "Dep" }' "two modules are named \`A\`"
+fi
+
 # git dependencies and rustyswift.lock: a local repository made from packages/Metric
 if [[ -z "$filter" || "git" == *"$filter"* ]]; then
   G=$OUT/git; rm -rf "$G"; mkdir -p "$G"

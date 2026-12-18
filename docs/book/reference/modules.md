@@ -4,7 +4,7 @@ A RustySwift **module** is a set of `.swift` files compiled together into one Ru
 Swift module is a set of `.swift` files. Every top-level declaration of every file is visible in
 all the other files, with no `import` and in any order. A module is either a program or a
 **library** that other modules `import`. A **package** is a directory with a `rustyswift.toml`
-manifest that names a module and its dependencies, and is built by `rustyswift build`, `run` and `test`.
+manifest that names a module (or [several](#several-modules-in-one-package)) and its dependencies, and is built by `rustyswift build`, `run` and `test`.
 
 ## Compiling several files
 
@@ -270,6 +270,7 @@ App/
 [package]
 name = "App"            # the module name; `import App` for a library
 type = "bin"            # "bin" (a program, the default) or "lib" (a library)
+# path = "Sources/App"  # where its files are (default: src/)
 
 [dependencies]
 Geometry = { path = "../Geometry" }   # another rustyswift package; it must be a library
@@ -299,6 +300,32 @@ Dependencies that do not depend on each other compile in parallel, up to one per
 (`RUSTYSWIFT_JOBS=<n>` sets the number). A debug build is incremental, as with Cargo: rustc keeps
 its work in `.build/debug/incremental/`, so a rebuild after a small change reuses most of the
 previous one. A `--release` build is not incremental.
+
+### Several modules in one package
+
+A large program is easier to build as several modules: each compiles on its own, independent
+ones in parallel, and a change to one rebuilds only it and the modules that import it. A
+package's `[targets]` are library modules with their own source directories, built by the same
+`rustyswift build`:
+
+```toml
+[package]
+name = "Layers"
+path = "Sources/Layers"   # the package's own module (default: src/)
+
+[dependencies]
+Geometry = { path = "../Geometry" }
+
+[targets]
+Model = { path = "Sources/Model" }                  # path defaults to the target's name
+Store = { path = "Sources/Store", deps = "Model" }  # targets it imports (separated by spaces or commas)
+```
+
+Every target can import the package's `[dependencies]` and the targets its `deps` names; the
+package's own module, and its `tests/`, can import all of them. Targets are libraries (their
+`public` declarations are their interface), their names must differ from the package's and its
+dependencies', their directories must not overlap, and they may not depend on each other in a
+cycle. `tests/modules/packages/Layers` is an example.
 
 ### Git dependencies and `rustyswift.lock`
 

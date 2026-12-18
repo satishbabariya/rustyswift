@@ -43,9 +43,21 @@ pub fn target_of(file: &Path) -> Target {
     let mut dir = file.parent().map(Path::to_path_buf);
     while let Some(d) = dir {
         if d.join(package::MANIFEST).is_file() {
-            let src = d.join("src");
-            if file.starts_with(&src) {
-                return Target { key: src.clone(), inputs: vec![src], package: Some((d, false)) };
+            // the package's module, or one of its `[targets]`
+            let srcs: Vec<PathBuf> = match package::Manifest::load(&d) {
+                Ok(m) => std::iter::once(m.src.clone())
+                    .chain(m.deps.iter().filter_map(|(_, s)| match s {
+                        package::Source::Target(t) => Some(t.src.clone()),
+                        _ => None,
+                    }))
+                    .collect(),
+                Err(_) => vec![d.join("src")],
+            };
+            for src in srcs {
+                let src = src.canonicalize().unwrap_or(src);
+                if file.starts_with(&src) {
+                    return Target { key: src.clone(), inputs: vec![src], package: Some((d, false)) };
+                }
             }
             if file.starts_with(d.join("tests")) {
                 return single(Some((d, true)));
@@ -206,6 +218,12 @@ impl Worker {
         let m = package::Manifest::load(dir)?;
         let toolchain = inst.toolchain.clone();
         let mut steps = package::plan(&m, false, &mut |c: &Path| crate::deps::flags(c, &toolchain, false))?;
+        // a file of one of the package's `[targets]` is checked as that module
+        if !*is_test
+            && let Some(i) = steps.iter().position(|s| s.manifest.src.canonicalize().is_ok_and(|p| p == t.key))
+        {
+            steps.truncate(i + 1);
+        }
         let root = steps.pop().ok_or("empty build plan")?;
         // a test program also sees the package itself, if it is a library: build it too
         if *is_test && m.kind == package::Kind::Lib {
@@ -253,8 +271,8 @@ impl Worker {
             if crate::is_fresh(&s.out, &inputs) {
                 continue;
             }
-            self.log(&format!("Compiling {} ({})", s.manifest.name, s.manifest.dir.display()));
-            if !crate::compile(&inst, &[s.manifest.dir.join("src")], &s.out, false, &s.flags)? {
+            self.log(&format!("Compiling {} ({})", s.manifest.name, s.manifest.location().display()));
+            if !crate::compile(&inst, &[s.manifest.src.clone()], &s.out, false, &s.flags)? {
                 return Err(format!("the package `{}` does not build; run `rustyswift build` in {}", s.manifest.name, s.manifest.dir.display()));
             }
         }
@@ -524,5 +542,23 @@ mod tests {
         assert_eq!(target_of(&root.join("pkg/other/x.swift")).package, None);
         let y = target_of(&root.join("loose/y.swift"));
         assert_eq!((y.key.clone(), y.inputs, y.package), (root.join("loose/y.swift"), vec![root.join("loose/y.swift")], None));
+    }
+
+    #[test]
+    fn finds_the_target_of_a_file() {
+        let root = std::env::temp_dir().join(format!("rustyswift-lsp-targets-{}", std::process::id()));
+        let _g = RemoveOnDrop(root.clone());
+        for d in ["pkg/Sources/App", "pkg/Sources/Core"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let manifest = "[package]\nname = \"App\"\npath = \"Sources/App\"\n[targets]\nCore = { path = \"Sources/Core\" }\n";
+        std::fs::write(root.join("pkg/rustyswift.toml"), manifest).unwrap();
+        for f in ["pkg/Sources/App/main.swift", "pkg/Sources/Core/c.swift"] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let c = target_of(&root.join("pkg/Sources/Core/c.swift"));
+        assert_eq!((c.key, c.package), (root.join("pkg/Sources/Core"), Some((root.join("pkg"), false))));
+        assert_eq!(target_of(&root.join("pkg/Sources/App/main.swift")).key, root.join("pkg/Sources/App"));
     }
 }

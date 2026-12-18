@@ -487,8 +487,8 @@ fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates) -> R
                 }
                 let _ = std::fs::remove_file(&stamp_file);
                 stamps[k] = Some((stamp_file, stamp));
-                eprintln!("   Compiling {} ({})", step.manifest.name, step.manifest.dir.display());
-                let srcs = [step.manifest.dir.join("src")];
+                eprintln!("   Compiling {} ({})", step.manifest.name, step.manifest.location().display());
+                let srcs = [step.manifest.src.clone()];
                 let out = step.out.clone();
                 let inst = inst.clone();
                 let tx = tx.clone();
