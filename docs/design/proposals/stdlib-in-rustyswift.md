@@ -154,7 +154,11 @@ How each is written:
   under `_isDebugAssertConfiguration()`, as the runtime's version did. The runtime is built
   optimized, so `assert` does not fire in programs, before or after this change.
 - **`stride`** is generic over `T: AdditiveArithmetic & Comparable` (§5.3) and returns `[T]`, as
-  the runtime's version did. A zero stride traps with Swift's message.
+  the runtime's version did. A zero stride traps with Swift's message. Each step is the runtime's
+  `_strideStep` (Swift's `Strideable._step`): an integer stride ends where the next value would
+  overflow (`stride(from: Int8(125), through: .max, by: 1)` is 125, 126, 127), and a
+  floating-point stride is `start + n * stride`, fused like Swift's `addingProduct`, so rounding
+  errors do not accumulate (`tests/run/stdlib_core_stride_bounds.swift`).
 - **`readLine`** calls `std.io.stdin().read_line(&line)` through `try?`. `"\r\n"` is one
   `Character`, so a single `removeLast()` drops either line terminator.
 
