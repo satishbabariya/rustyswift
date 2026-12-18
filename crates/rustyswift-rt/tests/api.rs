@@ -36,9 +36,7 @@ fn array_properties() {
     assert_eq!(xs.ts_count(), 3);
     assert!(!xs.isEmpty());
     assert!(Vec::<i64>::new().isEmpty());
-    assert_eq!(xs.ts_first(), Some(3));
     assert_eq!(xs.ts_last(), Some(2));
-    assert_eq!(Vec::<i64>::new().ts_first(), None);
     assert_eq!(xs.indices(), 0..3);
     assert_eq!(xs.startIndex(), 0);
     assert_eq!(xs.endIndex(), 3);
@@ -54,7 +52,6 @@ fn array_algorithms() {
     assert_eq!(xs.compactMap(|__0| if __0 % 2 == 1 { Some(__0) } else { None }), vec![1, 3, 5]);
     assert_eq!(xs.flatMap(|__0| vec![__0, __0]).ts_count(), 10);
     assert_eq!(xs.enumerated()[1], (1, 2));
-    assert_eq!(xs.firstIndex__where(|__0| __0 > 3), Some(3));
     assert_eq!(xs.lastIndex__where(|__0| __0 < 3), Some(1));
     assert!(xs.ts_contains(3));
     assert!(!xs.ts_contains(9));
@@ -74,9 +71,6 @@ fn array_algorithms() {
     assert_eq!(xs.dropLast(), vec![1, 2, 3, 4]);
     assert_eq!(xs.ts_dropFirst_1(3), vec![4, 5]);
     assert_eq!(xs.ts_dropLast_1(3), vec![1, 2]);
-    let mut seen = Vec::new();
-    xs.forEach(|__0| seen.push(__0));
-    assert_eq!(seen, xs);
     // the receiver is still usable (Swift copy semantics)
     assert_eq!(xs.ts_count(), 5);
 }
@@ -198,7 +192,6 @@ fn borrowed_and_array_receivers() {
     assert_eq!(arr.ts_filter(|__0| __0 > 5), vec![6, 7]);
     let xs = vec![1i64, 2, 3, 4];
     let slice: &[i64] = &xs[1..3];
-    assert_eq!(slice.ts_first(), Some(2));
     assert!(slice.ts_contains(3));
 }
 
@@ -212,15 +205,11 @@ fn ranges() {
     assert_eq!((1i64..=5).ts_filter(|__0| __0 % 2 == 0), vec![2, 4]);
     assert!((0i64..10).ts_contains(9));
     assert!(!(0i64..10).ts_contains(10));
-    assert_eq!((0i64..10).ts_first(), Some(0));
     assert_eq!((0i64..10).ts_last(), Some(9));
     assert_eq!((0i64..3).reversed(), vec![2, 1, 0]);
     assert_eq!((0i64..3).enumerated(), vec![(0, 0), (1, 1), (2, 2)]);
     assert!((0i64..0).isEmpty());
     assert_eq!((1i64..=3).ts_count(), 3);
-    let mut total = 0;
-    (1i64..=4).forEach(|__0| total += __0);
-    assert_eq!(total, 10);
     assert_eq!((0i64..4).sorted__by(|__0, __1| __0 > __1), vec![3, 2, 1, 0]);
     // Rust iterators too
     let xs = vec![1i64, 2, 3];
@@ -244,7 +233,6 @@ fn strings() {
     assert!(s.ts_contains('W'));
     assert!(!s.ts_contains("xyz"));
     assert!(s.starts__with("Hello"));
-    assert_eq!(s.ts_first(), Some(Character::from('H')));
     assert_eq!(s.ts_last(), Some(Character::from('d')));
     assert_eq!(s.reversed(), "dlroW ,olleH");
     assert_eq!(s.prefix(5), "Hello");
@@ -335,9 +323,6 @@ fn dictionaries() {
     assert_eq!(sorted, vec![("a".to_string(), 10), ("b".to_string(), 2)]);
     assert_eq!(d.ts_map(|__0| __0.value()).sorted(), vec![2, 10]);
     assert_eq!(d.max__by(|__0, __1| __0.value() < __1.value()).unwrap().key(), "a");
-    let mut n = 0;
-    d.forEach(|__0| n += __0.value());
-    assert_eq!(n, 12);
     d.removeAll();
     assert!(d.isEmpty());
 }
@@ -590,7 +575,7 @@ fn describe_in_generic_context() {
 #[test]
 fn prelude_brings_no_ambiguity() {
     let mut v: Vec<i64> = vec![1, 2, 3];
-    let _ = (v.ts_count(), v.isEmpty(), v.ts_first(), v.ts_last()); 
+    let _ = (v.ts_count(), v.isEmpty(), v.ts_last()); 
     let _ = (v.ts_contains(1), v.ts_map(|__0| __0), v.ts_filter(|__0| __0 > 1));
     let _ = (v.sorted(), v.reversed(), v.enumerated(), v.prefix(1), v.suffix(1), v.dropFirst(), v.dropLast());
     let _ = (v.firstIndex__of(1));
@@ -605,7 +590,7 @@ fn prelude_brings_no_ambiguity() {
     v.removeAll();
 
     let mut s = String::from("abc");
-    let _ = (s.ts_count(), s.isEmpty(), s.ts_first(), s.ts_last());
+    let _ = (s.ts_count(), s.isEmpty(), s.ts_last());
     let _ = (s.ts_contains("a"), s.ts_map(|__0| __0), s.ts_filter(|__0| __0 != 'a'));
     let _ = (s.sorted(), s.reversed(), s.enumerated(), s.prefix(1), s.suffix(1), s.dropFirst(), s.dropLast());
     let _ = (s.uppercased(), s.lowercased(), s.hasPrefix("a"), s.hasSuffix("c"), s.description());
@@ -614,7 +599,7 @@ fn prelude_brings_no_ambiguity() {
     let _ = (s.removeLast(), s.popLast());
 
     let mut d: HashMap<String, i64> = HashMap::new();
-    let _ = (d.ts_count(), d.isEmpty(), d.ts_keys(), d.ts_values(), d.ts_first(), d.description());
+    let _ = (d.ts_count(), d.isEmpty(), d.ts_keys(), d.ts_values(), d.description());
     let _ = (d.ts_map(|__0| __0.1), d.ts_filter(|__0| __0.1 > 0));
     let _ = (d.sorted__by(|__0, __1| __0.0 < __1.0), d.max__by(|__0, __1| __0.1 < __1.1), d.mapValues(|__0| __0));
     let _ = d.updateValue___forKey(1, "k".to_string());
@@ -637,7 +622,7 @@ fn prelude_brings_no_ambiguity() {
 
     let r = 0i64..3;
     let _ = (r.ts_count(), r.isEmpty(), r.ts_map(|__0| __0), r.ts_filter(|__0| __0 > 0), r.ts_contains(1));
-    let _ = (r.ts_first(), r.ts_last());
+    let _ = r.ts_last();
     let ri = 0i64..=3;
     let _ = (ri.ts_count(), ri.ts_map(|__0| __0), ri.sorted(), ri.reversed());
     // native Rust iterator use is unaffected

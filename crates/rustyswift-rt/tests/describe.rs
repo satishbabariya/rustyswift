@@ -385,7 +385,7 @@ fn string_init_hook() {
     let word = String::from("abc");
     let up = word.ts_map(|__0| __0);
     assert_eq!((&&&::rustyswift_rt::StringInit(&up)).ts_string(), "abc");
-    let firsts = vec![String::from("x"), String::from("y")].compactMap(|__0| __0.ts_first());
+    let firsts = vec![String::from("x"), String::from("y")].compactMap(|__0| ::rustyswift_rt::SwiftElements::ts_first_element(&*__0));
     assert_eq!((&&&::rustyswift_rt::StringInit(string_init(&firsts))).ts_string(), "xy");
     // String::from_iter works as well
     assert_eq!(String::from_iter(firsts), "xy");

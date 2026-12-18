@@ -1,7 +1,8 @@
 // The Sequence algorithms written in RustySwift (`stdlib/Sequence.swift`;
-// docs/design/proposals/stdlib-in-rustyswift.md §2.13): `contains(where:)`, `allSatisfy(_:)`,
-// `first(where:)`, `count(where:)`, `reduce(_:_:)`, `reduce(into:_:)`, `min()` and `max()` on
-// every kind of sequence, through generic code and in the program's own `extension Sequence`.
+// docs/design/proposals/stdlib-in-rustyswift.md §2.13, §2.18): `contains(where:)`, `allSatisfy(_:)`,
+// `first(where:)`, `count(where:)`, `reduce(_:_:)`, `reduce(into:_:)`, `min()`, `max()`,
+// `forEach(_:)`, `firstIndex(where:)` and `first` on every kind of sequence, through generic code
+// and in the program's own `extension Sequence`.
 
 struct Item: Comparable {
     var name: String
@@ -87,3 +88,54 @@ extension Array where Element == Int {
     func allSatisfy(_ p: (Int) -> Bool) -> Bool { false }
 }
 print(xs.allSatisfy { _ in true }, (1...3).allSatisfy { _ in true })
+
+// `forEach(_:)`, `firstIndex(where:)` and `first` (§2.18)
+var total = 0
+xs.forEach { total += $0 }
+(1...4).forEach { total += $0 }
+set.forEach { total += $0 }
+dict.forEach { total += $0.value }
+"abc".forEach { total += $0 == "b" ? 100 : 0 }
+Countdown(n: 3).forEach { total += $0 }
+print(total)
+print(xs.firstIndex(where: { $0 == 3 })!, words.firstIndex(where: { $0.hasPrefix("k") })!, xs.firstIndex(where: { $0 > 100 }) == nil, (0..<10).firstIndex(where: { $0 * $0 > 50 })!)
+print(xs.first!, words.first!, (4...9).first!, "swift".first!, [Int]().first == nil, Countdown(n: 2).first(where: { _ in true })!, AnySequence([7, 8]).first(where: { _ in true })!)
+func firsts<S: Sequence>(_ s: S) -> String where S.Element == Int {
+    var seen: [Int] = []
+    s.forEach { seen.append($0) }
+    return "\(seen) \(s.first(where: { $0 > 4 }) ?? -1)"
+}
+print(firsts(xs), firsts(1...6))
+extension Sequence where Element == Int {
+    func evens() -> [Int] {
+        var out: [Int] = []
+        forEach { if $0 % 2 == 0 { out.append($0) } }
+        return out
+    }
+}
+extension Array where Element == Int {
+    func firstNegative() -> Int? { firstIndex(where: { $0 < 0 }) }
+}
+print(xs.evens(), Countdown(n: 5).evens(), [3, -1, -2].firstNegative()!)
+// a throwing `forEach` stops at the element that threw, even on an endless sequence
+struct Naturals: Sequence, IteratorProtocol {
+    var n = 0
+    mutating func next() -> Int? {
+        n += 1
+        return n
+    }
+}
+var visited: [Int] = []
+do {
+    try Naturals().forEach {
+        visited.append($0)
+        _ = try check($0 + 5)
+    }
+} catch {
+    print("caught", visited)
+}
+do {
+    try (1...).forEach { _ = try check($0 * 2 + 4) }
+} catch {
+    print("caught endless range")
+}

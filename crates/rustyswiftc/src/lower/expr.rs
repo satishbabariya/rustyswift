@@ -1788,9 +1788,11 @@ impl<'a> Lcx<'a> {
             let std_seq = self.ix.conformances.get(ty).is_some_and(|ps| {
                 ps.iter().any(|p| (p == "Sequence" || super::is_collection_protocol(p)) && !self.ix.protocols.contains_key(p))
             });
-            // (`std`, `core` and `alloc` are the crates: `std.intrinsics.ctpop(self)`)
+            // (`std`, `core` and `alloc` are the crates: `std.intrinsics.ctpop(self)`; so is the
+            // runtime, in the standard library: `rustyswift_rt.errors.ts_try_stopped()`)
             let unresolved = !self.ix.funcs_by_base.contains_key(name)
                 && !matches!(name, "std" | "core" | "alloc")
+                && (name != "rustyswift_rt" || self.with_core)
                 && !self.ix.types.contains(name)
                 && !self.is_generic_name(name)
                 && !name.starts_with(|c: char| c.is_uppercase())

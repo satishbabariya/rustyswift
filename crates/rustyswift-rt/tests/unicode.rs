@@ -414,9 +414,9 @@ fn character_description() {
 #[test]
 fn first_last_and_iteration() {
     let s = String::from("🇨🇭e\u{301}x👨‍👩‍👧");
-    assert_eq!(s.ts_first(), Some(ch("🇨🇭")));
+    assert_eq!(::rustyswift_rt::SwiftElements::ts_first_element(s.as_str()), Some(ch("🇨🇭")));
     assert_eq!(s.ts_last(), Some(ch("👨‍👩‍👧")));
-    assert_eq!(String::new().ts_first(), None);
+    assert_eq!(::rustyswift_rt::SwiftElements::ts_first_element(""), None);
     assert_eq!(String::new().ts_last(), None);
     let all: Vec<String> = s.ts_map(|c| c.to_string());
     assert_eq!(all, vec!["🇨🇭", "e\u{301}", "x", "👨‍👩‍👧"]);
@@ -425,9 +425,6 @@ fn first_last_and_iteration() {
     assert_eq!(s.firstIndex__of(ch("x")), Some(2));
     assert_eq!(s.firstIndex__of('e'), None, "an e with an accent is not an e");
     assert_eq!("abab".to_string().lastIndex__of('b'), Some(3));
-    let mut seen = Vec::new();
-    s.forEach(|c| seen.push(c.unicodeScalars().len()));
-    assert_eq!(seen, vec![2, 2, 1, 5]);
     assert_eq!(s.ts_filter(|c| !c.isASCII()), "🇨🇭e\u{301}👨‍👩‍👧");
     let sorted = "cab".to_string().sorted();
     assert_eq!(sorted, vec!['a', 'b', 'c']);

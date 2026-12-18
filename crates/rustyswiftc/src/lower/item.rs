@@ -322,9 +322,10 @@ impl<'a> Lcx<'a> {
         out
     }
 
-    /// Is `name` a crate given to the compiler with `--extern` (not the runtime)?
+    /// Is `name` a crate given to the compiler with `--extern` (not the runtime, except to the
+    /// standard library: `rustyswift_rt.errors.ts_try_stopped()`, #470)?
     pub fn is_extern_crate(&self, name: &str) -> bool {
-        name != "rustyswift_rt" && self.sess.opts.externs.get(name).is_some()
+        (name != "rustyswift_rt" || !self.with_core) && self.sess.opts.externs.get(name).is_some()
     }
 
     // ───────────────────────────────────────────────── functions

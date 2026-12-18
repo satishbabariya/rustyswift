@@ -45,6 +45,35 @@ extension Sequence {
         return nil
     }
 
+    /// Calls `body` on each element in turn. When `body` throws, the caller's wrapper records the
+    /// error and stops the algorithm (`ts_try_stopped()`), so the next element is not taken.
+    @inlinable
+    public func forEach(_ body: (Element) -> Void) {
+        for e in self {
+            body(e)
+            if rustyswift_rt.errors.ts_try_stopped() {
+                return
+            }
+        }
+    }
+
+    /// The offset of the first element that satisfies `predicate`.
+    @inlinable
+    public func firstIndex(where predicate: (Element) -> Bool) -> Int? {
+        var i = 0
+        for e in self {
+            if predicate(e) {
+                return i
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// The first element.
+    @inlinable
+    public var first: Element? { ts_first_element() }
+
     /// The number of elements that satisfy `predicate`.
     @inlinable
     public func count(where predicate: (Element) -> Bool) -> Int {
