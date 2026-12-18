@@ -2716,6 +2716,7 @@ impl<'a> Lcx<'a> {
             (TypeKind::Path(segs), "Array" | "Set") if segs[0].generic_args.is_empty() => &["Element"],
             (TypeKind::Path(segs), "Dictionary") if segs[0].generic_args.is_empty() => &["Key", "Value"],
             (TypeKind::Path(segs), "Optional") if segs[0].generic_args.is_empty() => &["Wrapped"],
+            (TypeKind::Path(segs), "Range" | "ClosedRange") if segs[0].generic_args.is_empty() => &["Bound"],
             _ => &[],
         };
         // `extension Array where Element == Int` (#304): `Element` is fixed, so the extension

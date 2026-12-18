@@ -278,3 +278,19 @@ let s = "a"
 print("a" ~= s, (1..<3) ~= 3)
 ---
 true false
+
+=== Range | extension Range where Bound: Comparable
+extension Range where Bound: Comparable {
+    func holds(_ x: Bound) -> Bool { !isEmpty && contains(x) }
+}
+print((0..<5).holds(3), ("a"..<"c").holds("d"))
+---
+true false
+
+=== Range | extension ClosedRange where Bound == Int
+extension ClosedRange where Bound == Int {
+    var width: Int { upperBound - lowerBound }
+}
+print((3...10).width)
+---
+7

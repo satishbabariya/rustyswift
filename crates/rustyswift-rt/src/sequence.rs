@@ -790,6 +790,31 @@ pub fn ts_range_contains<T: PartialOrd, R: std::ops::RangeBounds<T>>(r: &R, x: &
     r.contains(x)
 }
 
+/// Swift `Range.isEmpty` / `ClosedRange.isEmpty`: a comparison of the bounds, so the bound type
+/// only needs to be `Comparable` (no iteration).
+#[inline]
+pub fn ts_range_is_empty<R: RangeIsEmpty>(r: &R) -> bool {
+    r.ts_range_is_empty()
+}
+
+/// See [`ts_range_is_empty`].
+pub trait RangeIsEmpty {
+    /// Does the range hold no value?
+    fn ts_range_is_empty(&self) -> bool;
+}
+impl<T: PartialOrd> RangeIsEmpty for std::ops::Range<T> {
+    #[inline]
+    fn ts_range_is_empty(&self) -> bool {
+        self.is_empty()
+    }
+}
+impl<T: PartialOrd> RangeIsEmpty for std::ops::RangeInclusive<T> {
+    #[inline]
+    fn ts_range_is_empty(&self) -> bool {
+        self.is_empty()
+    }
+}
+
 /// Swift `clamped(to:)` on `Range` and `ClosedRange`.
 pub trait SwiftRangeClamp: Sized {
     /// Swift `clamped(to:)`: this range limited to `limits` (a range of the same kind).
