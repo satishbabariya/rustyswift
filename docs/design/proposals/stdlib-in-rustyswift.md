@@ -791,6 +791,110 @@ parser 1.00, seqext 1.03 (rerun 1.01), sorting 0.91 (rerun 1.08), spectralnorm 1
 stdlibcore 1.04 (rerun 1.00), wordfreq 0.99. `graph`, `sorting` and `stdlibcore` are the same
 machine code as `main`'s, so their swings are the machine's.
 
+### 2.13 The first sequence algorithms (`Sequence.swift`; #470, stage 2)
+
+With one element source for every receiver (§2.9, §2.12), the standard library can declare
+`extension Sequence` once and reach them all. The first eight algorithms move:
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` (`seq_core!`) |
+|---|---|---|
+| `contains(where:)`, `allSatisfy(_:)`, `first(where:)` | `for e in self { if … { return … } }` | `contains__where`, `allSatisfy`, `first__where` |
+| `count(where:)`, `reduce(_:_:)` | a `fold` of `ts_elems()` | `count__where`, `ts_reduce` |
+| `reduce(into:_:)` | `for e in self { update(&acc, e) }` | `reduce__into_` |
+| `min()`, `max()` (`where Element: Comparable`) | a `fold` of `ts_elems()` into an `Element?` | `ts_min`, `ts_max` |
+
+**Lowering.** The core's `extension Sequence` is an extension trait with the receiver's kind as
+a parameter, implemented for every receiver of the runtime's algorithms:
+
+```rust
+pub trait __CoreExt_…<__K, Element> { fn contains__where(&self, …) -> bool; … }
+impl<__K, Element: Clone, __S: ?Sized + ::rustyswift_rt::SwiftElements<__K, Element = Element>>
+    __CoreExt_…<__K, Element> for __S { … }
+```
+
+`__K` has to be a parameter of the trait, not only of the impl, where it would be unconstrained.
+A method call infers it as it infers the runtime's own traits' (a receiver has one kind), so
+`xs.contains(where: p)` on an Array, a range, a Set, a Dictionary or a String, `SeqRef(&s)` for a
+generic `S: Sequence`, and `ViewRef(&(*self))` in a program's `extension Sequence` all resolve to
+the one implementation. `Element` is `~Escapable` (§2.4): a receiver's elements may be references.
+In the body, `self` is a receiver already, so it is not wrapped in `ViewRef`, and `for e in self`
+is `SwiftElements::ts_elems(self)`. A program's extension of a type still shadows a member
+(`extension Array where Element == Int { func allSatisfy … }`, tested): an inherent or nearer
+trait method wins as before. A program's `extension Sequence` that declares one of these names
+was ambiguous with the runtime's version and is ambiguous with the core's.
+
+**Iteration.** Three changes keep the generated code the runtime's:
+
+- `for e in self` in the core's extensions of `Sequence` and the collection protocols owns its
+  elements (`liveness.rs`, `owned_elem_fors`): `ts_elems` yields them by value, so the loop never
+  borrows and an element is not cloned before it is passed on. A program's loops are left as they
+  were; this stage changes no program's lowering.
+- A core loop over `self` that leaves only by `return` (no `break`, `continue`, `throw`, `try`,
+  `await`, `defer` or assignment, `only_returns_leave`) iterates internally:
+  `if let ControlFlow::Break(r) = Iterator::try_for_each(&mut it, |e| { …; Continue(()) }) {
+  return r }`, and `return v` in the body is `return ControlFlow::Break(v)`. A `for` loop calls
+  `next()`; `try_for_each` uses the receiver's own `try_fold`, which steps a closed range or a
+  `Set` faster. Without it, `(1...n).contains(where:)` ran 1.67× the instructions and
+  `Set.allSatisfy` stopped late.
+- An algorithm that carries a value from element to element is a `fold`. A loop body that
+  reassigns `acc = f(acc, e)` cannot be a closure (it would move a captured variable), and as a
+  `for` loop `(1...n).reduce(0, f)` lost LLVM's closed form (22 → 15,045 instructions for
+  `n = 3000`). `reduce(_:_:)` passes `consume initialResult` so the fold takes it without a copy.
+
+`reduce(into:_:)` is not `@inlinable`: the runtime's version was not `#[inline]`, and with the
+hint LLVM inlines a `Dictionary` update's closure differently, 4% slower.
+
+A throwing closure needs nothing here: the caller wraps it (`ts_try_pred`, `ts_try_run`) and the
+algorithm only has to stop at the same element, which the internal iteration does.
+
+**Generated code.** A program calling each algorithm on Arrays, ranges, closed ranges, Sets,
+Dictionaries' values, Strings and a generic `S: Sequence` (`n = 3000`), the function's own
+instructions (static) and the instructions it executes, by callgrind, `main` → this change:
+
+| Function | Static | Executed | Ratio |
+|---|---|---|---|
+| `containsWhereInts`, `containsWhereStrings`, `firstWhereInts`, `firstWhereStrings` | same | same | 1.000 |
+| `containsWhereClosed` | 19 → 18 | 18,006 → 18,005 | 1.000 |
+| `firstWhereClosed` | 44 → 47 | 13,350 → 13,349 | 1.000 |
+| `allSatisfySet`, `allSatisfySetAll`, `containsWhereSetNone`, `firstWhereSetNone` | +2 to +4 | 15,088 → 15,085 | 1.000 |
+| `countWhereInts` | 17 → 16 | 27,006 → 18,006 | 0.667 |
+| `countWhereClosed` | 40 → 37 | 42,005 → 32,006 | 0.762 |
+| `countWhereSet` | 74 → 41 | 19,480 → 17,167 | 0.881 |
+| `countWhereText` | 331 → 324 | 453,043 → 440,600 | 0.973 |
+| `reduceInts`, `reduceRange`, `reduceStrings` | same | same (`reduceRange` is 22, closed form) | 1.000 |
+| `reduceSet`, `reduceIntoSet` | 27 → 29, same | −18, −10 | 0.999 |
+| `reduceIntoDict` | same | 1,422,634 → 1,428,434 | 1.004 |
+| `minInts`, `maxInts`, `minDoubles`, `maxStrings`, `minClosed`, `maxRange`, `maxDict` | same | same | 1.000 |
+| `minSet`, `maxClosedMap` | same | −20, −48 | 0.999, 1.000 |
+| `genericContains`, `genericMax` (`S: Sequence`) | 93 → 97, same | same, −10 | 1.000 |
+
+`count(where:)` is faster: the runtime's counted `map(f).filter(…)`; the fold adds to the count directly.
+`reduce(into:)` on a `Dictionary` is the one regression, +0.4% (+5,800 of 1.42M instructions).
+The `Set` early exits are 2 to 4 instructions larger and 3 fewer executed.
+
+**Benchmarks.** 11 of the 12 benchmark binaries have the same opcode sequence as `main`'s.
+`seqext` (whose `countOdd()` is `reduce` on `self` in an `extension Sequence`) differs: 74,748 →
+74,685 instructions, and 434,844,598 → 465,491,753 executed (+7.0%). The moved code is not the
+cause: built with `-C codegen-units=1`, both run 455.18M instructions (455,181,411 and
+455,187,182). In the default build rustc partitions the program differently, `main` inlines the
+program's `String` `largest()` and `HashSet::extend` (535 → 998 instructions), and the `Array`
+`countOdd()` loop, short of a register, is no longer unrolled. The time does not follow: `seqext`
+runs 1.01, 1.03, 1.00 and 1.04 of `main`'s (best of 7, 11, 41 and 41).
+
+Best of 7, interleaved, against `main` (the outliers rerun best of 11): actors 0.97,
+binarytrees 0.93 (rerun 1.08), fannkuch 1.00, graph 0.98, interpolation 0.98, nbody 1.00,
+parser 1.00, seqext 1.01 (rerun 1.03), sorting 1.09 (rerun 0.99), spectralnorm 1.00,
+stdlibcore 1.00, wordfreq 1.00. `binarytrees` and `sorting` are the same machine code as
+`main`'s.
+
+**What is left of `seq_core!`**: `forEach`, `map`, `compactMap`, `flatMap`, `enumerated`,
+`firstIndex(where:)`, `min(by:)`, `max(by:)`, `sorted()`, `sorted(by:)`, `first`, and the
+`makeIterator` glue. The ones that build an Array need `collect`'s exact size from a
+`TrustedLen` iterator to match the runtime (a RustySwift `append` loop reserves only the
+underestimated count); `sorted` and the `by:` forms take a comparator that may throw, which the
+caller wraps as it wraps a predicate. `seq_search!` and `seq_array_like!` (`filter`, `prefix`,
+`split`, slicing), and `Collection`'s own algorithms, move after them.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -910,7 +1014,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and the first eight algorithms of `seq_core!` moved (§2.13). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). The per-type members (`magnitude`, the constants, `formSquareRoot()`, `round(_:)`) need protocols declared in the core (§5.3). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -975,7 +1079,9 @@ Each item was hit in this pilot or in the attempts that preceded it.
    the algorithms needs one Rust trait per Swift protocol that both the core and the call
    lowering use. That is a compiler refactor before it is a port. Its first stage, one element
    source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
-   of generic sequences read that source too (§2.12).
+   of generic sequences read that source too (§2.12). The core's `extension Sequence` is now
+   implemented for every receiver, with the kind as a parameter of its trait, and the first
+   eight algorithms are written in it (§2.13).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
    back E0034 when a program declares the same member. The fix is for the compiler to rename the
@@ -1028,7 +1134,7 @@ comparison of the moved functions, as in section 3.
    an `import`. The labels, return types and `throws` of core functions then come from the
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
-   share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!`,
+   share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13),
    `seq_search!` and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.

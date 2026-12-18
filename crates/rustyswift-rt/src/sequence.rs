@@ -50,66 +50,13 @@ macro_rules! seq_core {
         fn flatMap<S: IntoIterator, F: FnMut(Self::Element) -> S>(&self, f: F) -> Vec<S::Item> {
             self.ts_elems().flat_map(f).collect()
         }
-        /// Swift `reduce(_:_:)` (renamed: collides with `Iterator::reduce`).
-        fn ts_reduce<U, F: FnMut(U, Self::Element) -> U>(&self, initial: U, f: F) -> U {
-            self.ts_elems().fold(initial, f)
-        }
-        /// Swift `reduce(into:_:)`. The closure receives the accumulator as `&mut U` (Swift `inout`).
-        fn reduce__into_<U, F: FnMut(&mut U, Self::Element)>(&self, initial: U, mut f: F) -> U {
-            let mut acc = initial;
-            for e in self.ts_elems() {
-                f(&mut acc, e);
-            }
-            acc
-        }
         /// Swift `enumerated()`, giving `(offset, element)` pairs (`.offset`/`.element` via [`SwiftPair`](crate::tuple::SwiftPair)).
         fn enumerated(&self) -> Vec<(i64, Self::Element)> {
             self.ts_elems().enumerate().map(|(i, e)| (i as i64, e)).collect()
         }
-        /// Swift `contains(where:)`.
-        fn contains__where<F: FnMut(Self::Element) -> bool>(&self, f: F) -> bool {
-            self.ts_elems().any(f)
-        }
-        /// Swift `allSatisfy(_:)`.
-        fn allSatisfy<F: FnMut(Self::Element) -> bool>(&self, f: F) -> bool {
-            self.ts_elems().all(f)
-        }
-        /// Swift `first(where:)`.
-        fn first__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element>
-        where
-            Self::Element: Clone,
-        {
-            self.ts_elems().find(|e| f(e.clone()))
-        }
         /// Swift `firstIndex(where:)`.
         fn firstIndex__where<F: FnMut(Self::Element) -> bool>(&self, f: F) -> Option<i64> {
             self.ts_elems().position(f).map(|i| i as i64)
-        }
-        /// Swift `count(where:)`.
-        fn count__where<F: FnMut(Self::Element) -> bool>(&self, f: F) -> i64 {
-            self.ts_elems().map(f).filter(|b| *b).count() as i64
-        }
-        /// Swift `min()` (renamed: collides with `Ord::min`/`Iterator::min`). The first minimal element.
-        fn ts_min(&self) -> Option<Self::Element>
-        where
-            Self::Element: PartialOrd,
-        {
-            use std::cmp::Ordering;
-            self.ts_elems().fold(None, |m, e| match m {
-                Some(m) if e.partial_cmp(&m) != Some(Ordering::Less) => Some(m),
-                _ => Some(e),
-            })
-        }
-        /// Swift `max()` (renamed: collides with `Ord::max`/`Iterator::max`). The first maximal element.
-        fn ts_max(&self) -> Option<Self::Element>
-        where
-            Self::Element: PartialOrd,
-        {
-            use std::cmp::Ordering;
-            self.ts_elems().fold(None, |m, e| match m {
-                Some(m) if m.partial_cmp(&e) != Some(Ordering::Less) => Some(m),
-                _ => Some(e),
-            })
         }
         /// Swift `min(by:)`. The closure is `areInIncreasingOrder(&a, &b)`.
         fn min__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element> {

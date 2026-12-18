@@ -2758,7 +2758,9 @@ impl<'a> Lcx<'a> {
         // `for x in self` in an `extension Sequence`: `::rustyswift_rt::SequenceView::ts_elems(self)` (#372)
         if matches!(e.kind, ExprKind::SelfValue) && self.sequence_self {
             let s = self.rb.expr_ident("self", sp);
-            return self.rb.call_global(&["rustyswift_rt", "SequenceView", "ts_elems"], thin_vec![s], sp);
+            // (the standard library's: `::rustyswift_rt::SwiftElements::ts_elems(self)`, #470)
+            let view = if self.core_sequence_self { "SwiftElements" } else { "SequenceView" };
+            return self.rb.call_global(&["rustyswift_rt", view, "ts_elems"], thin_vec![s], sp);
         }
         let b = if matches!(e.kind, ExprKind::SelfValue) { self.rb.expr_ident("self", sp) } else {
             let p = self.place(e, false);
@@ -3543,7 +3545,8 @@ impl<'a> Lcx<'a> {
                 // Sequence`, through the receiver kind of the view: `SeqRef(&s).ts_map(f)`,
                 // `ViewRef(&*self).ts_map(f)` (#384, #470). The view's own members are named by
                 // path (`SequenceView` is not in the prelude).
-                let view_self = info.is_none() && self.sequence_self && matches!(base.kind, ExprKind::SelfValue);
+                // (the standard library's `self` is a receiver of the algorithms already)
+                let view_self = info.is_none() && self.sequence_self && !self.core_sequence_self && matches!(base.kind, ExprKind::SelfValue);
                 if info.is_none() && (seq_wrapped || view_self) {
                     if SEQUENCE_VIEW_MEMBERS.contains(&mname.as_str()) {
                         if seq_wrapped {
