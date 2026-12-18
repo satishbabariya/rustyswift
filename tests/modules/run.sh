@@ -104,5 +104,40 @@ for d in tests/modules/packages/*/; do
 done
 rm -rf tests/modules/packages/*/.build
 
+# git dependencies and rustyswift.lock: a local repository made from packages/Metric
+if [[ -z "$filter" || "git" == *"$filter"* ]]; then
+  G=$OUT/git; rm -rf "$G"; mkdir -p "$G"
+  gitq() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main -c commit.gpgsign=false -c tag.gpgsign=false "$@" > /dev/null; }
+  cp -r tests/modules/packages/Metric "$G/repo"; rm -rf "$G/repo/.build"
+  (cd "$G/repo" && gitq init && gitq add . && gitq commit -m v1 && gitq tag v1.0)
+  v1=$(git -C "$G/repo" rev-parse HEAD)
+  sed -i 's/x \* 100/x * 1000/' "$G/repo/src/units.swift"
+  (cd "$G/repo" && gitq commit -am v2)
+  mkdir -p "$G/app/src"
+  printf 'import Metric\nprint(Metric.convert(2))\n' > "$G/app/src/main.swift"
+  manifest() { printf '[package]\nname = "GitApp"\n\n[dependencies]\nMetric = { git = "../repo", %s }\n' "$1" > "$G/app/rustyswift.toml"; }
+  git_case() { # <name> <expected stdout> <command…>
+    local name=$1 want=$2; shift 2
+    if ! out=$(cd "$G/app" && "$@" 2> "$G/$name.stderr"); then
+      echo "FAIL (git) $name"; sed 's/^/    /' "$G/$name.stderr" | tail -20; bad "git/$name"; return
+    fi
+    if [[ "$out" != "$want" ]]; then echo "FAIL (git) $name: got '$out', wanted '$want'"; bad "git/$name"; return; fi
+    ok "git/$name"
+  }
+  manifest 'tag = "v1.0"'
+  git_case tag 200 "$RUSTYSWIFT" run
+  if grep -q "rev = \"$v1\"" "$G/app/rustyswift.lock"; then ok "git/lock records the commit"; else echo "FAIL (git) lock: $(cat "$G/app/rustyswift.lock")"; bad git/lock; fi
+  manifest 'branch = "main"'
+  if (cd "$G/app" && "$RUSTYSWIFT" build --locked) > /dev/null 2>&1; then echo "FAIL (git) --locked accepted a changed manifest"; bad git/locked; else ok "git/--locked refuses a changed manifest"; fi
+  git_case branch 2000 "$RUSTYSWIFT" run
+  # the branch moves on, the lock does not
+  sed -i 's/x \* 1000/x * 7/' "$G/repo/src/units.swift"; (cd "$G/repo" && gitq commit -am v3)
+  git_case locked-branch 2000 "$RUSTYSWIFT" run --locked
+  git_case update "" "$RUSTYSWIFT" update
+  git_case updated-branch 14 "$RUSTYSWIFT" run
+  manifest "rev = \"${v1:0:10}\""
+  git_case short-rev 200 "$RUSTYSWIFT" run
+fi
+
 echo "---- modules: $pass passed, $fail failed ${failed[*]:-}"
 [[ $fail == 0 ]]

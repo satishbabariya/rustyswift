@@ -242,7 +242,7 @@ impl Callbacks for RustySwiftCallbacks {
             .collect();
         let implicit_copies = self.implicit_copies;
         let setup = |lcx: &mut lower::Lcx| {
-            lcx.qualified = qualified.clone();
+            lcx.qualified = qualified.keys().copied().collect();
             lcx.overloads = overloads.clone();
             if units.len() > 1 {
                 lcx.main_file = Some((main.lo, main.hi()));
@@ -295,6 +295,8 @@ impl Callbacks for RustySwiftCallbacks {
         timer.pass("rustyswift_lower");
         let mut attrs = std::mem::take(&mut krate.attrs); // keep -Zcrate-attr injections
         *krate = k;
+        // `Lib.f()`: the library's own `f`, even when another import has an `f` too
+        module::qualify_library_paths(&rb, krate, &qualified, &libraries);
         attrs.append(&mut krate.attrs);
         krate.attrs = attrs;
         // 4. one Rust module per file (the `import` uses are lowered in place); token streams

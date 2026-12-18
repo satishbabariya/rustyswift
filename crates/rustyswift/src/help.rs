@@ -109,6 +109,23 @@ OPTIONS:
     -V, --version                print the version and the pinned toolchain
 "
         .to_string(),
+        "update" => "\
+rustyswift update: resolve the package's git dependencies again
+
+USAGE:
+    rustyswift update [--package-path <dir>]
+
+Resolves every git dependency (`{ git = \"…\", tag | branch | rev = \"…\" }`) to the commit its
+tag, branch or revision names now, and records them in rustyswift.lock. Builds use the commits in
+the lock file until the next update; `--locked` on build, run and test makes a build fail
+instead of changing the lock file.
+
+OPTIONS:
+    --package-path <dir>         the package directory
+    -h, --help                   print this help
+    -V, --version                print the version and the pinned toolchain
+"
+        .to_string(),
         "lsp" => "\
 rustyswift lsp: a Language Server Protocol server, for editors
 

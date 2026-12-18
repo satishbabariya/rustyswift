@@ -1,0 +1,4 @@
+# A library that shares its names with another one (UnitsApp).
+[package]
+name = "Imperial"
+type = "lib"

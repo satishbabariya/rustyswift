@@ -397,6 +397,51 @@ fn is_prelude_use(it: &ast::Item) -> bool {
         && t.prefix.segments.iter().any(|s| s.ident.name.as_str() == "rustyswift_rt"))
 }
 
+/// `Lib.f()` and `Lib.Point` keep their library: the path to the name whose module qualifier
+/// `strip_module_qualifiers` dropped (#265) becomes `::Lib::f`, so two imported libraries can
+/// declare the same name and the qualifier picks one, as in Swift.
+pub fn qualify_library_paths(rb: &Rb, krate: &mut ast::Crate, qualified: &HashMap<u32, (String, String)>, libraries: &[String]) {
+    let mut by_pos: HashMap<BytePos, (String, String)> = HashMap::new();
+    for (lo, (m, name)) in qualified {
+        if libraries.contains(m) {
+            by_pos.insert(rb.base + BytePos(*lo), (m.clone(), name.clone()));
+        }
+    }
+    if by_pos.is_empty() {
+        return;
+    }
+    let mut q = Qualifier { by_pos };
+    for it in krate.items.iter_mut() {
+        rustc_ast::mut_visit::MutVisitor::visit_item(&mut q, it);
+    }
+}
+
+struct Qualifier {
+    by_pos: HashMap<BytePos, (String, String)>,
+}
+
+impl rustc_ast::mut_visit::MutVisitor for Qualifier {
+    fn visit_path(&mut self, path: &mut ast::Path) {
+        if let Some(first) = path.segments.first_mut()
+            && first.ident.name != rustc_span::symbol::kw::PathRoot
+            && let Some((m, name)) = self.by_pos.get(&first.ident.span.lo()).or_else(|| self.by_pos.get(&path.span.lo()))
+        {
+            let seg = first.ident.name;
+            let seg = seg.as_str();
+            if seg.starts_with(crate::lower::globals::CELLS) {
+                // a library's global: its own static of cells (`__tsG_Lib.x`)
+                first.ident.name = rustc_span::Symbol::intern(&format!("{}{m}", crate::lower::globals::CELLS));
+            } else if seg == name || seg.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with("_ts")) {
+                let sp = first.ident.span.shrink_to_lo();
+                let module = ast::PathSegment::from_ident(rustc_span::Ident::from_str_and_span(m, sp));
+                path.segments.insert(0, module);
+                path.segments.insert(0, ast::PathSegment::path_root(sp));
+            }
+        }
+        rustc_ast::mut_visit::walk_path(self, path);
+    }
+}
+
 /// The module that re-exports every file's non-private names (see [`modularize`]).
 const ALL_MOD: &str = "__rustyswift_module";
 

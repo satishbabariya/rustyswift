@@ -18,7 +18,7 @@ mod dyncompat;
 mod element_ref;
 mod expr;
 mod format;
-mod globals;
+pub(crate) mod globals;
 mod hier;
 pub use globals::type_source;
 pub use dyncompat::EXT_SUFFIX;

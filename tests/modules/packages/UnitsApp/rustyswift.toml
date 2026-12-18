@@ -1,0 +1,7 @@
+# Two libraries declare the same names; the module qualifier picks one, as in Swift.
+[package]
+name = "UnitsApp"
+
+[dependencies]
+Metric = { path = "../Metric" }
+Imperial = { path = "../Imperial" }

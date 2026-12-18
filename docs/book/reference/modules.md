@@ -273,6 +273,7 @@ type = "bin"            # "bin" (a program, the default) or "lib" (a library)
 
 [dependencies]
 Geometry = { path = "../Geometry" }   # another rustyswift package; it must be a library
+Json = { git = "https://github.com/acme/json.git", tag = "v1.2.0" }   # or branch = "…", rev = "…"
 
 [rust]
 deps = "rust-deps"      # a Cargo package whose [dependencies] the module can import
@@ -294,6 +295,35 @@ A program builds to `.build/debug/<name>`; a library to `.build/debug/lib<name>.
 interface. Dependencies are built first, into the same directory, and only rebuilt when their
 files change.
 
+Dependencies that do not depend on each other compile in parallel, up to one per CPU core
+(`RUSTYSWIFT_JOBS=<n>` sets the number). A debug build is incremental, as with Cargo: rustc keeps
+its work in `.build/debug/incremental/`, so a rebuild after a small change reuses most of the
+previous one. A `--release` build is not incremental.
+
+### Git dependencies and `rustyswift.lock`
+
+A dependency can come from a git repository: `{ git = "<url>", tag = "v1.2.0" }`, `branch = "main"`,
+`rev = "<commit>"`, or none of them for the repository's default branch. A local repository works
+too (`git = "../json"`). The first build resolves each git dependency, its dependencies' too, to a
+commit and records it in `rustyswift.lock` next to the root package's manifest:
+
+```toml
+[git]
+Json = { git = "https://github.com/acme/json.git", ref = "tag=v1.2.0", rev = "4f1c2a…" }
+```
+
+Later builds use the recorded commits, even when a branch has moved on, so commit the lock file
+and every build of a revision builds the same code. `rustyswift update` resolves every git
+dependency again and rewrites the lock file; changing a dependency's `git`, `tag`, `branch` or `rev`
+in a manifest resolves that one again on the next build. `rustyswift build --locked` (and `run`,
+`test`) fails instead of changing the lock file, for CI. Commits are checked out once into the
+cache (`~/.cache/rustyswift/git`), shared by every package, so a build whose commits are already
+there needs no network.
+
+Two libraries may declare the same name. A name used without its module must then be qualified,
+as in Swift: `Metric.convert(2)`, `Imperial.Length(value: 4)`, `Metric.unitName` each reach their own
+library's declaration (`tests/modules/packages/UnitsApp`).
+
 ## What is not there yet
 
 - A `private` member declared in an extension in another file than its type is lowered into the
@@ -302,4 +332,5 @@ files change.
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary
   module format, no versioning, and no resilience: rebuild the clients when a library changes.
-- Packages come from local paths only; there is no registry or version resolution.
+- Packages come from local paths and git repositories; there is no registry and no semantic-version
+  resolution (`version = "^1.2"`).

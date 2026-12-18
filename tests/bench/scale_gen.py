@@ -1,7 +1,9 @@
 # Generates a synthetic multi-file module for tests/bench/scale.sh.
 import sys, os
-# usage: gen.py outdir nfiles  -> each file ~ 300 lines
+# usage: scale_gen.py outdir nfiles [lib]  -> each file ~ 310 lines; with `lib`, a library whose
+# public `runAll()` runs everything instead of a main.swift
 out, n = sys.argv[1], int(sys.argv[2])
+lib = len(sys.argv) > 3 and sys.argv[3] == "lib"
 os.makedirs(out, exist_ok=True)
 for i in range(n):
     L = []
@@ -76,5 +78,8 @@ func total{i}<T: Shape{i}>(_ xs: [T]) -> Int {{
 """)
     L.append(f"func run{i}() -> Int {{\n    let c = Counter{i}()\n    c.bump()\n    return " + " + ".join(f"work{i}_{j}({i})" for j in range(8)) + " + c.count\n}\n")
     open(f"{out}/f{i}.swift","w").write("\n".join(L))
-calls = "\n".join(f"sum += run{i}()" for i in range(n))
-open(f"{out}/main.swift","w").write(f"var sum = 0\n{calls}\nprint(sum)\n")
+calls = "\n".join(f"    sum += run{i}()" for i in range(n))
+if lib:
+    open(f"{out}/api.swift","w").write(f"public func runAll() -> Int {{\n    var sum = 0\n{calls}\n    return sum\n}}\n")
+else:
+    open(f"{out}/main.swift","w").write(f"var sum = 0\n{calls}\nprint(sum)\n")

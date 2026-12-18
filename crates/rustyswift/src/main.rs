@@ -20,6 +20,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::SystemTime;
 
 mod deps;
+mod git;
 mod help;
 mod lsp;
 mod package;
@@ -54,9 +55,12 @@ In a package (a directory with rustyswift.toml, or below one; or --package-path 
     rustyswift build [--release]                         build the package and its dependencies
     rustyswift run [--release] [args...]                 build, then run the program
     rustyswift test [--release]                          build, then run the programs in tests/
+    rustyswift update                                    resolve git dependencies again (rustyswift.lock)
+    --locked (build, run, test)                          fail instead of changing rustyswift.lock
 
     rustyswift.toml:   [package]       name = \"App\"   type = \"bin\" | \"lib\"
                    [dependencies]  Geometry = { path = \"../Geometry\" }
+                                   Json = { git = \"https://…\", tag = \"v1.0\" }   (or branch, rev)
                    [rust]          deps = \"rust-deps\"   (a Cargo package, as --deps)
     sources in src/, test programs in tests/, output in .build/debug or .build/release
 
@@ -77,7 +81,16 @@ ENVIRONMENT:
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let mut args: Vec<OsString> = env::args_os().skip(1).collect();
+    // `--locked` (build, run, test): the lock file must not change (`git.rs`)
+    if matches!(args.first().and_then(|a| a.to_str()), Some("build" | "run" | "test")) {
+        let run = args[0] == "run";
+        let end = args.iter().skip(1).position(|a| a == "--" || (run && Path::new(a).extension().is_some_and(|e| e == "swift"))).map_or(args.len(), |p| p + 1);
+        if let Some(i) = args[1..end].iter().position(|a| a == "--locked") {
+            args.remove(i + 1);
+            git::set_mode(git::Mode::Locked);
+        }
+    }
     let result = match args.first().and_then(|a| a.to_str()) {
         None | Some("-h" | "--help" | "help") => {
             print!("{HELP}");
@@ -85,7 +98,7 @@ fn main() -> ExitCode {
         }
         Some("-V" | "--version" | "version") => version(),
         // `rustyswift build --help`, `rustyswift test --version` (#236)
-        Some(cmd @ ("run" | "build" | "test" | "setup" | "lsp")) if let Some(m) = help::meta_flag(cmd, &args[1..]) => match m {
+        Some(cmd @ ("run" | "build" | "test" | "setup" | "lsp" | "update")) if let Some(m) = help::meta_flag(cmd, &args[1..]) => match m {
             help::Meta::Help => {
                 print!("{}", help::text(cmd));
                 Ok(ExitCode::SUCCESS)
@@ -96,6 +109,7 @@ fn main() -> ExitCode {
         Some("build") => build(&args[1..]),
         Some("test") => test(&args[1..]),
         Some("setup") => setup(&args[1..]),
+        Some("update") => update(&args[1..]),
         Some("lsp") if args.len() == 1 => Ok(lsp::run()),
         Some("lsp") => Err(format!("`rustyswift lsp` takes no arguments; see `rustyswift lsp --help`")),
         Some(a) if a.ends_with(".swift") => run(&args),
@@ -403,31 +417,172 @@ fn run(args: &[OsString]) -> Result<ExitCode, String> {
 
 /// Build a package and its dependencies (`package.rs`). Returns the root package's output, or
 /// `None` if a compilation failed (diagnostics were printed).
+/// `rustyswift update [--package-path <dir>]`: resolve every git dependency again and rewrite
+/// `rustyswift.lock`.
+fn update(args: &[OsString]) -> Result<ExitCode, String> {
+    let mut explicit = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.to_str() {
+            Some("--package-path") => explicit = Some(PathBuf::from(it.next().ok_or("`--package-path` needs a value")?)),
+            _ => return Err(format!("unexpected argument `{}`; see `rustyswift update --help`", a.to_string_lossy())),
+        }
+    }
+    let dir = package::find(explicit.as_deref()).ok_or(format!("no {} here or in a parent directory", package::MANIFEST))?;
+    let root = package::Manifest::load(&dir)?;
+    git::set_mode(git::Mode::Update);
+    package::plan(&root, false, &mut |_: &Path| Ok(vec![]))?;
+    eprintln!("     Updated {}", dir.join(git::LOCK).display());
+    Ok(ExitCode::SUCCESS)
+}
+
 fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates) -> Result<Option<PathBuf>, String> {
     let root = package::Manifest::load(dir)?;
     let toolchain = inst.toolchain.clone();
     let steps = package::plan(&root, release, &mut |c: &Path| deps::flags(c, &toolchain, release))?;
     let extra = crates.resolve(inst, release)?;
-    let mut last = None;
     let n = steps.len();
-    for (k, step) in steps.into_iter().enumerate() {
-        let mut flags = step.flags.clone();
-        if k + 1 == n {
-            flags.extend(extra.iter().cloned()); // command-line crates are for the root package
-        }
-        let mut inputs = step.inputs.clone();
-        inputs.push(inst.rustyswiftc.clone());
-        if !is_fresh(&step.out, &inputs) {
-            eprintln!("   Compiling {} ({})", step.manifest.name, step.manifest.dir.display());
-            if !compile(inst, &[step.manifest.dir.join("src")], &step.out, release, &flags)? {
-                return Ok(None);
+    let Some(last) = steps.last() else { return Ok(None) };
+    let last_out = last.out.clone();
+    let jobs = build_jobs();
+    let incremental = package::build_dir(&root.dir, release).join("incremental");
+    // Independent packages compile in parallel, up to `jobs` at once; each starts once its
+    // dependencies are built. A debug build is incremental (rustc's `-C incremental`), as with
+    // Cargo: a rebuild after a small change reuses most of the previous one.
+    let mut state: Vec<Option<bool>> = vec![None; n]; // None: to do; Some(ok): finished
+    let mut started = vec![false; n];
+    let mut stamps: Vec<Option<(PathBuf, String)>> = vec![None; n];
+    let mut failed = false;
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<bool, String>)>();
+    let mut running = 0;
+    let parallel = jobs > 1 && n > 1;
+    loop {
+        if !failed {
+            for k in 0..n {
+                if running >= jobs {
+                    break;
+                }
+                if started[k] || !steps[k].deps.iter().all(|&d| state[d] == Some(true)) {
+                    continue;
+                }
+                started[k] = true;
+                let step = &steps[k];
+                let mut inputs = step.inputs.clone();
+                inputs.push(inst.rustyswiftc.clone());
+                let mut flags = step.flags.clone();
+                if k + 1 == n {
+                    flags.extend(extra.iter().cloned()); // command-line crates are for the root package
+                }
+                if !release {
+                    flags.push("-C".into());
+                    flags.push(format!("incremental={}", incremental.join(&step.manifest.name).display()).into());
+                }
+                // the inputs' times are not enough: a dependency can move to another checkout
+                // whose files are older than the last build (`git.rs`), or change its flags
+                let stamp = fingerprint(&inputs, &flags);
+                let stamp_file = fingerprint_file(&step.out);
+                if is_fresh(&step.out, &inputs) && std::fs::read_to_string(&stamp_file).is_ok_and(|s| s == stamp) {
+                    state[k] = Some(true);
+                    continue;
+                }
+                let _ = std::fs::remove_file(&stamp_file);
+                stamps[k] = Some((stamp_file, stamp));
+                eprintln!("   Compiling {} ({})", step.manifest.name, step.manifest.dir.display());
+                let srcs = [step.manifest.dir.join("src")];
+                let out = step.out.clone();
+                let inst = inst.clone();
+                let tx = tx.clone();
+                running += 1;
+                std::thread::spawn(move || {
+                    let r = compile_job(&inst, &srcs, &out, release, &flags, parallel);
+                    let _ = tx.send((k, r));
+                });
             }
         }
-        last = Some((step.out, flags, step.manifest));
+        if running == 0 {
+            break;
+        }
+        let (k, r) = rx.recv().map_err(|e| e.to_string())?;
+        running -= 1;
+        match r {
+            Ok(ok) => {
+                state[k] = Some(ok);
+                failed |= !ok;
+                if ok && let Some((file, stamp)) = stamps[k].take() {
+                    let _ = std::fs::write(file, stamp);
+                }
+            }
+            Err(e) => {
+                // let the other jobs finish, then report
+                while running > 0 {
+                    let _ = rx.recv();
+                    running -= 1;
+                }
+                return Err(e);
+            }
+        }
     }
-    Ok(last.map(|(out, _, _)| out))
+    if failed || state.iter().any(|s| *s != Some(true)) {
+        return Ok(None);
+    }
+    Ok(Some(last_out))
 }
 
+/// What a package build depends on besides the inputs' contents: which files, and the flags.
+fn fingerprint(inputs: &[PathBuf], flags: &[OsString]) -> String {
+    let mut s = String::new();
+    for i in inputs {
+        s.push_str(&i.display().to_string());
+        s.push('\n');
+    }
+    for f in flags {
+        s.push_str(&f.to_string_lossy());
+        s.push('\n');
+    }
+    s
+}
+
+fn fingerprint_file(out: &Path) -> PathBuf {
+    let mut name = out.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".fingerprint");
+    out.with_file_name(name)
+}
+
+/// How many packages compile at once: `RUSTYSWIFT_JOBS`, or the machine's parallelism.
+fn build_jobs() -> usize {
+    env::var("RUSTYSWIFT_JOBS")
+        .ok()
+        .and_then(|j| j.parse::<usize>().ok())
+        .filter(|&j| j > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
+/// One package's compilation. With other jobs running, its diagnostics are collected and
+/// printed in one piece when it finishes (in color when stderr is a terminal), so two
+/// packages' errors never interleave.
+fn compile_job(inst: &Install, srcs: &[PathBuf], out: &Path, release: bool, extra: &[OsString], captured: bool) -> Result<bool, String> {
+    if !captured {
+        return compile(inst, srcs, out, release, extra);
+    }
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let mut cmd = rustyswiftc(inst)?;
+    cmd.args(srcs).arg("-o").arg(out);
+    cmd.arg(if release { "-O" } else { "-g" });
+    cmd.args(extra);
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        cmd.args(["--color", "always"]);
+    }
+    let output = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run {}: {e}", inst.rustyswiftc.display()))?;
+    {
+        use std::io::Write;
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(&output.stdout);
+        let _ = err.write_all(&output.stderr);
+    }
+    Ok(output.status.success())
+}
 
 trait Arg0 {
     fn arg0(&mut self, a: &OsStr) -> &mut Self;

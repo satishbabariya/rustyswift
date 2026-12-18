@@ -38,16 +38,25 @@ pub struct Manifest {
     pub dir: PathBuf,
     pub name: String,
     pub kind: Kind,
-    /// rustyswift packages: name → directory
-    pub deps: Vec<(String, PathBuf)>,
+    /// rustyswift packages: name → where it comes from
+    pub deps: Vec<(String, Source)>,
     /// a Cargo package for `--deps`
     pub cargo: Option<PathBuf>,
 }
 
-type Table = BTreeMap<String, BTreeMap<String, Value>>;
+/// Where a dependency comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// `{ path = "../Geometry" }`: the directory
+    Path(PathBuf),
+    /// `{ git = "…", tag | branch | rev = "…" }` (`git.rs`)
+    Git(crate::git::GitSource),
+}
+
+pub(crate) type Table = BTreeMap<String, BTreeMap<String, Value>>;
 
 #[derive(Debug, Clone)]
-enum Value {
+pub(crate) enum Value {
     Str(String),
     Inline(BTreeMap<String, String>),
 }
@@ -82,7 +91,7 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn parse_toml(text: &str, file: &Path) -> Result<Table, String> {
+pub(crate) fn parse_toml(text: &str, file: &Path) -> Result<Table, String> {
     let mut table = Table::new();
     let mut section = String::new();
     for (n, raw) in text.lines().enumerate() {
@@ -150,11 +159,37 @@ impl Manifest {
         let mut deps = vec![];
         for (dname, v) in t.get("dependencies").into_iter().flatten() {
             let Value::Inline(m) = v else {
-                return Err(format!("{}: dependency `{dname}` must be `{{ path = \"…\" }}`", file.display()));
+                return Err(format!("{}: dependency `{dname}` must be `{{ path = \"…\" }}` or `{{ git = \"…\", tag = \"…\" }}`", file.display()));
             };
-            let path = m.get("path").ok_or_else(|| format!("{}: dependency `{dname}` needs a `path`", file.display()))?;
-            let d = dir.join(path);
-            deps.push((dname.clone(), d.canonicalize().unwrap_or(d)));
+            for k in m.keys() {
+                if !matches!(k.as_str(), "path" | "git" | "tag" | "branch" | "rev") {
+                    return Err(format!("{}: dependency `{dname}`: unknown key `{k}` (expected `path`, or `git` with `tag`, `branch` or `rev`)", file.display()));
+                }
+            }
+            let src = match (m.get("path"), m.get("git")) {
+                (Some(path), None) => {
+                    let d = dir.join(path);
+                    Source::Path(d.canonicalize().unwrap_or(d))
+                }
+                (None, Some(url)) => {
+                    use crate::git::Reference;
+                    let refs: Vec<Reference> = [
+                        m.get("tag").map(|t| Reference::Tag(t.clone())),
+                        m.get("branch").map(|b| Reference::Branch(b.clone())),
+                        m.get("rev").map(|r| Reference::Rev(r.clone())),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    if refs.len() > 1 {
+                        return Err(format!("{}: dependency `{dname}`: give only one of `tag`, `branch` and `rev`", file.display()));
+                    }
+                    Source::Git(crate::git::GitSource { url: url.clone(), reference: refs.into_iter().next().unwrap_or(Reference::Head) })
+                }
+                (Some(_), Some(_)) => return Err(format!("{}: dependency `{dname}` has both `path` and `git`", file.display())),
+                (None, None) => return Err(format!("{}: dependency `{dname}` needs a `path` or a `git`", file.display())),
+            };
+            deps.push((dname.clone(), src));
         }
         let cargo = get("rust", "deps")?.map(|p| dir.join(p));
         for sec in t.keys() {
@@ -220,6 +255,8 @@ pub struct Step {
     pub flags: Vec<OsString>,
     /// the files whose change makes the output stale
     pub inputs: Vec<PathBuf>,
+    /// the steps of its direct dependencies (indices into the plan; always earlier steps)
+    pub deps: Vec<usize>,
 }
 
 pub fn build_dir(root: &Path, release: bool) -> PathBuf {
@@ -240,7 +277,9 @@ pub fn plan(
     let mut steps: Vec<Step> = vec![];
     let mut done: HashSet<PathBuf> = HashSet::new();
     let mut stack: Vec<PathBuf> = vec![];
-    visit(root, &out_dir, cargo_flags, &mut steps, &mut done, &mut stack)?;
+    let mut git = crate::git::Resolver::new(&root.dir)?;
+    visit(root, &out_dir, cargo_flags, &mut git, &mut steps, &mut done, &mut stack)?;
+    git.finish()?;
     Ok(steps)
 }
 
@@ -248,6 +287,7 @@ fn visit(
     m: &Manifest,
     out_dir: &Path,
     cargo_flags: &mut dyn FnMut(&Path) -> Result<Vec<OsString>, String>,
+    git: &mut crate::git::Resolver,
     steps: &mut Vec<Step>,
     done: &mut HashSet<PathBuf>,
     stack: &mut Vec<PathBuf>,
@@ -263,7 +303,13 @@ fn visit(
     let mut flags: Vec<OsString> = vec![];
     let mut inputs = m.sources()?;
     inputs.push(m.dir.join(MANIFEST));
-    for (name, dir) in &m.deps {
+    let mut deps = vec![];
+    for (name, src) in &m.deps {
+        let dir = match src {
+            Source::Path(d) => d.clone(),
+            Source::Git(g) => git.resolve(name, g, &m.dir).map_err(|e| format!("dependency `{name}`: {e}"))?,
+        };
+        let dir = &dir;
         let dm = Manifest::load(dir).map_err(|e| format!("dependency `{name}`: {e}"))?;
         if dm.kind != Kind::Lib {
             return Err(format!("dependency `{name}` ({}) is not a library; set `type = \"lib\"` in its {MANIFEST}", dir.display()));
@@ -271,8 +317,11 @@ fn visit(
         if dm.name != *name {
             return Err(format!("dependency `{name}` ({}) is named `{}` in its {MANIFEST}", dir.display(), dm.name));
         }
-        visit(&dm, out_dir, cargo_flags, steps, done, stack)?;
+        visit(&dm, out_dir, cargo_flags, git, steps, done, stack)?;
         let lib = lib_file(out_dir, name);
+        if let Some(i) = steps.iter().position(|s| s.out == lib) {
+            deps.push(i);
+        }
         flags.push("--extern".into());
         flags.push(format!("{name}={}", lib.display()).into());
         inputs.push(lib);
@@ -302,7 +351,7 @@ fn visit(
     };
     stack.pop();
     done.insert(key);
-    steps.push(Step { manifest: m.clone(), out, flags, inputs });
+    steps.push(Step { manifest: m.clone(), out, flags, inputs, deps });
     Ok(())
 }
 
