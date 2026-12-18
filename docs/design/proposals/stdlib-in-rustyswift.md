@@ -66,6 +66,13 @@ How it works (`crates/rustyswiftc/src/stdlib_core.rs`, `build.rs`):
    fails, and it uses the first one's core. Cores of earlier keys are deleted.
    `--remap-path-prefix` records the final path, so diagnostics and go-to-definition point at
    `core-<key>/src/*.swift`.
+   This was tested with 16 compilers starting at once on a missing core, three times. All 16
+   compiled and ran correctly, each round left one core, and no temporary directory remained.
+   `rustyswift build` with `RUSTYSWIFT_JOBS=8` was also tested on the `Layers` and `UnitsApp`
+   packages, starting without a core: the first parallel jobs built it.
+   Package builds list `rustyswiftc` itself among each step's inputs, and the key only changes
+   when the compiler is rebuilt. A library compiled against an older core is therefore rebuilt
+   before it could meet the new one.
 3. The core is built like the runtime: `-C opt-level=2`, overflow checks on, edition 2024.
 4. `rustyswiftc --build-core` builds it if needed and prints its path. `scripts/install.sh` runs
    this once, so an install (and the release tarball) ships it next to `librustyswift_rt.rlib`.
