@@ -177,8 +177,8 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `Error` | `Debug + Display + std::error::Error` | can be thrown |
 | `CaseIterable` (enums) | — | `allCases` |
 | `AdditiveArithmetic`, `Numeric`, `SignedNumeric` | the runtime's traits of the same names | `+`, `-`, `*`, negation, integer literals and `zero` in generic code |
-| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the runtime's traits | also `/`, `%`, comparison, `isMultiple(of:)`, the bit counts, `T(x)` and `Int(x)` from any integer, `numericCast` |
-| `FloatingPoint`, `BinaryFloatingPoint` | the runtime's traits | also `/`, float literals, `squareRoot()`, `T(x)` |
+| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the standard library's traits (declared in RustySwift, `stdlib/Numeric.swift`) | also `/`, `%`, comparison, `isMultiple(of:)`, the bit counts, `T(x)` and `Int(x)` from any integer, `numericCast` |
+| `FloatingPoint`, `BinaryFloatingPoint` | the standard library's traits (`stdlib/Numeric.swift`) | also `/`, float literals, `squareRoot()`, `T(x)` |
 
 Generic numeric code uses the numeric protocols as in Swift; the integer types, `Double` and
 `Float` conform:
@@ -226,6 +226,20 @@ print(7.isOdd, UInt8(4).isOdd, 1234.digitSum, Int8.max.isMax, 1.0.halfway(to: 2.
 
 ```output
 true false 10 true 1.5 2
+```
+
+A protocol of your own can refine one of them, and the standard types can conform to it:
+
+```swift
+protocol Real: FloatingPoint {}
+extension Double: Real {}
+extension Float: Real {}
+func midpoint<T: Real>(_ a: T, _ b: T) -> T { (a + b) / 2 }
+print(midpoint(1.0, 4.0), midpoint(Float(1), 2))
+```
+
+```output
+2.5 1.5
 ```
 
 A synthesized `Hashable` also covers stored properties that Rust's derive cannot hash:

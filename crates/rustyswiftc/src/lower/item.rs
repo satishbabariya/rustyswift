@@ -76,6 +76,7 @@ impl<'a> Lcx<'a> {
                 && let Some(n) = type_head_name(&x.ty)
                 && matches!(x.ty.kind, TypeKind::Path(_))
                 && self.ix.is_local_type(&n)
+                && !self.is_core_numeric_decl(&n)
             {
                 ext_by_type.entry(n).or_default().push(it);
             }
@@ -144,7 +145,7 @@ impl<'a> Lcx<'a> {
                     self.reject_rust_attrs(&it.attrs, "an extension");
                     let local = type_head_name(&x.ty)
                         .filter(|_| matches!(x.ty.kind, TypeKind::Path(_)))
-                        .is_some_and(|n| self.ix.is_local_type(&n));
+                        .is_some_and(|n| self.ix.is_local_type(&n) && !self.is_core_numeric_decl(&n));
                     if !local {
                         out.extend(self.foreign_extension(it, x));
                     }
@@ -2435,10 +2436,17 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(it.span);
         self.self_types.push(p.name.name.clone());
         let class_proto = self.ix.class_protocols.contains(&p.name.name);
-        let bounds = if class_proto { self.class_protocol_bounds(&p.inherits, sp) } else { self.bounds(&p.inherits) };
+        let mut bounds = if class_proto { self.class_protocol_bounds(&p.inherits, sp) } else { self.bounds(&p.inherits) };
+        // the core's numeric protocols refine the runtime's of the same name, which bring the
+        // operators, literals and conversions (#481)
+        // (numbers, not class references: no `Rc` forwarding)
+        let core_numeric = self.is_core_numeric_decl(&p.name.name);
+        if core_numeric {
+            bounds.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", &p.name.name], sp), false));
+        }
         // requirements a class reference (`Rc<T>`) forwards to its object (class protocols)
         let mut forward: Vec<Box<r::Fn>> = vec![];
-        let mut forwardable = true;
+        let mut forwardable = !core_numeric;
         let mut generic_req = false;
         let mut preds = ThinVec::new();
         for req in &p.where_clause {
@@ -2845,7 +2853,7 @@ impl<'a> Lcx<'a> {
         // implemented for every `__N: ::rustyswift_rt::BinaryInteger`, so it reaches every
         // primitive number that conforms; `Self` is a generic parameter of that protocol, so a
         // literal of type `Self` is `ts_int_literal::<Self>(…)`
-        let num_ext = (super::is_numeric_protocol(&head) && !self.ix.protocols.contains_key(&head)).then(|| head.clone());
+        let num_ext = (super::is_numeric_protocol(&head) && (!self.ix.protocols.contains_key(&head) || self.is_core_numeric_decl(&head))).then(|| head.clone());
         let array_ty;
         let x_ty = if seq_ext {
             array_ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Array".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span };
@@ -2923,9 +2931,9 @@ impl<'a> Lcx<'a> {
         let saved_head = std::mem::replace(&mut self.foreign_ext_head, type_head_name(&x.ty).unwrap_or_default());
         let mut impl_generics = self.generics(&gens, vec![]);
         let self_ty = match &coll_ext {
-            // `impl<__N: ::rustyswift_rt::BinaryInteger> Ext for __N`
+            // `impl<__N: ::rustyswift_core::BinaryInteger> Ext for __N` (the trait of `numeric_trait_path`)
             None if let Some(proto) = &num_ext => {
-                let bounds = thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", proto], sp), false)];
+                let bounds = thin_vec![self.rb.trait_bound(self.numeric_trait_path(proto, sp), false)];
                 impl_generics.params.push(self.rb.generic_param(self.rb.ident("__N", sp), bounds));
                 self.rb.ty_name("__N", sp)
             }
@@ -3047,7 +3055,7 @@ impl<'a> Lcx<'a> {
                 }).collect();
                 // (`trait Ext: ::rustyswift_rt::BinaryInteger`: `Self` is a sized number in the signatures)
                 let supers = match &num_ext {
-                    Some(proto) => thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", proto], sp), false)],
+                    Some(proto) => thin_vec![self.rb.trait_bound(self.numeric_trait_path(proto, sp), false)],
                     None => ThinVec::new(),
                 };
                 out.push(self.rb.trait_(tid, trait_generics, supers, sigs, core_ext, sp));

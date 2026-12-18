@@ -895,6 +895,40 @@ pub fn is_numeric_protocol(p: &str) -> bool {
     )
 }
 
+/// The numeric protocols the core declares (`stdlib/Numeric.swift`, #481): a constraint on one of
+/// them names the core's trait, whose supertrait is the runtime's trait of the same name (so the
+/// operators, literals and conversions keep working), and the core's extensions of them hang off
+/// it. `AdditiveArithmetic`, `Numeric` and `SignedNumeric` stay the runtime's: the program's own
+/// types conform to them.
+pub fn is_core_numeric_protocol(p: &str) -> bool {
+    matches!(p, "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" | "FloatingPoint" | "BinaryFloatingPoint")
+}
+
+impl Lcx<'_> {
+    /// The trait a numeric protocol lowers to: the core's (`::rustyswift_core::FloatingPoint`, or
+    /// `crate::FloatingPoint` in the core itself) for those it declares, else the runtime's.
+    pub fn numeric_trait_path(&self, proto: &str, sp: rustc_span::Span) -> r::Path {
+        match (is_core_numeric_protocol(proto), self.with_core) {
+            (true, true) => self.rb.global_path(&["rustyswift_core", proto], sp),
+            (true, false) => self.rb.path(&["crate", proto], sp),
+            (false, _) => self.rb.global_path(&["rustyswift_rt", proto], sp),
+        }
+    }
+
+    /// Whether `p` names Swift's standard protocol: one the program does not declare itself, or
+    /// one of the numeric protocols the core declares.
+    pub fn is_std_protocol(&self, p: &str) -> bool {
+        !self.ix.protocols.contains_key(p) || self.is_core_numeric_decl(p)
+    }
+
+    /// In the core, a declaration of one of the numeric protocols it declares
+    /// ([`is_core_numeric_protocol`]): its extensions are lowered as the standard protocol's
+    /// (`foreign_extension`), not as defaults of the declaration.
+    pub fn is_core_numeric_decl(&self, name: &str) -> bool {
+        !self.with_core && is_core_numeric_protocol(name) && self.ix.protocols.contains_key(name)
+    }
+}
+
 /// The numeric protocols a primitive number conforms to.
 pub fn numeric_protocols_of(ty: &str) -> &'static [&'static str] {
     match ty {
