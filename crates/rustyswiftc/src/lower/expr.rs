@@ -3196,7 +3196,13 @@ impl<'a> Lcx<'a> {
                     self.label_mismatch(&id.name, args, &Callee::Free, sp);
                 }
                 // `zip(object, xs)` with a class's object that is a sequence (#359)
-                if info.is_none() && id.name == "zip" && lowered.len() == args.len() {
+                // (the standard library's; a call with a `borrow` argument had its arguments
+                // lowered for the core's declared parameters, which wrap them)
+                if id.name == "zip"
+                    && !self.ix.funcs_by_base.contains_key("zip")
+                    && !args.iter().any(|a| matches!(a.value.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)))
+                    && lowered.len() == args.len()
+                {
                     for (v, a) in lowered.iter_mut().zip(args) {
                         // (and a String, #384)
                         let w = if self.is_text_value(&a.value) { Some("ts_str_seq") } else { self.class_sequence_kind(&a.value).filter(|k| *k == "ClassSeq") };
@@ -3944,8 +3950,19 @@ impl<'a> Lcx<'a> {
     fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
         let call_labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         let all = |this: &Self| -> Vec<FuncInfo> { this.ix.methods_by_base.get(base).map(|v| v.iter().map(|(_, f)| f.clone()).collect()).unwrap_or_default() };
+        let mut core_call = false;
         let mut cands: Vec<FuncInfo> = match &callee {
-            Callee::Free => self.ix.candidates(base, false).into_iter().cloned().collect(),
+            Callee::Free => {
+                let own: Vec<FuncInfo> = self.ix.candidates(base, false).into_iter().cloned().collect();
+                // the standard library's RustySwift functions, which the program's own (and an
+                // imported Rust item of the name) shadow
+                if own.is_empty() && !self.ix.imported_items.contains(base) {
+                    core_call = true;
+                    self.ix.core_funcs.get(base).cloned().unwrap_or_default()
+                } else {
+                    own
+                }
+            }
             Callee::Static(owner) if owner == "Self" => all(self),
             // a class's own initializers (an inherited one is a forwarder with the superclass's
             // type arguments substituted: `init(value: Double)` in `class Num: Holder<Double>`)
@@ -4008,6 +4025,16 @@ impl<'a> Lcx<'a> {
         let text_recv = matches!(&callee, Callee::Method(Recv::Builtin(o), _) if o == "String" || o == "Substring");
         for f in &cands {
             if let Some(mapping) = match_args(&f.params, args) {
+                // a function of the standard library's RustySwift part: its arguments are lowered
+                // as a runtime function's were, unless its declaration changes how one is passed
+                // (`borrow xs` for a sequence parameter)
+                if core_call
+                    && mapping.iter().all(|m| matches!(m, ArgMap::Arg(_)))
+                    && !args.iter().any(|a| matches!(a.value.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)))
+                {
+                    let lowered = self.foreign_args(base, args, &callee);
+                    return (f.mangled.clone(), lowered, Some(f.clone()));
+                }
                 // (a method's parameter types may also mention its owner's type parameters, which the
                 // receiver binds: only a free function's are bound from its arguments)
                 let bind_args: &[Arg] = if matches!(callee, Callee::Free) { args } else { &[] };

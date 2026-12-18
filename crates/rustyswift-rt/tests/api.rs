@@ -543,9 +543,6 @@ fn numbers() {
 fn free_functions() {
     assert_eq!(abs(-3i64), 3);
     assert_eq!(abs(-2.5f64), 2.5);
-    assert_eq!(zip(vec![1i64, 2, 3], strs(&["a", "b"])), vec![(1, "a".to_string()), (2, "b".to_string())]);
-    let xs = vec![1i64, 2];
-    assert_eq!(zip(&xs, &xs).ts_count(), 2);
 }
 
 // ---------------------------------------------------------------- description / print hook

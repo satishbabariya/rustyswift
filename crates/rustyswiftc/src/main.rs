@@ -72,6 +72,8 @@ struct RustySwiftCallbacks {
     borrow_args: std::collections::HashSet<rustyswift_syntax::Span>,
     /// compiling the standard library's RustySwift part itself (`stdlib_core.rs`)
     core_mode: bool,
+    /// the interface of the standard library's RustySwift part (`librustyswift_core.rustyswiftmodule`)
+    core_interface: Option<PathBuf>,
 }
 
 impl Callbacks for RustySwiftCallbacks {
@@ -123,6 +125,19 @@ impl Callbacks for RustySwiftCallbacks {
         timer.pass("rustyswift_parse");
         // 2. the interfaces of imported rustyswift libraries (one index over everything, below)
         let mut externals = module::load_interfaces(sess, base, &units, &mut diags);
+        // the public free functions of the standard library's RustySwift part, read from its
+        // interface: calls of them are resolved like calls of the program's own functions
+        // (`Index::core_funcs`, docs/design/proposals/stdlib-in-rustyswift.md §6 step 7)
+        let core_funcs = match &self.core_interface {
+            Some(p) => match module::load(sess, p, Some(base)) {
+                Ok((mut u, _, d)) if !d.iter().any(|d| d.level == rustyswift_syntax::diag::Level::Error) => {
+                    let _ = stdlib_core::apply_silgen_names(&mut u.file, true);
+                    index::Index::build(&u.file).funcs_by_base
+                }
+                _ => Default::default(),
+            },
+            None => Default::default(),
+        };
         let libraries: Vec<String> = externals
             .iter()
             .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))
@@ -210,6 +225,7 @@ impl Callbacks for RustySwiftCallbacks {
                 index::Index::build(&all)
             };
             ix.external = module::declared_types(&externals);
+            ix.core_funcs = core_funcs.clone();
             ix
         };
         timer.pass("rustyswift_inherit");
@@ -657,6 +673,7 @@ fn main() -> ExitCode {
         }
     };
     let mut rustc_args = args.clone();
+    let mut core_interface = None;
     rustc_args.extend(["--edition".into(), "2024".into(), "-C".into(), "overflow-checks=on".into()]);
     match runtime_dir() {
         Some(dir) => {
@@ -669,6 +686,7 @@ fn main() -> ExitCode {
                     Ok(core) => {
                         rustc_args.push("--extern".into());
                         rustc_args.push(format!("{}={}", stdlib_core::CRATE, core.display()));
+                        core_interface = Some(core.with_extension(module::INTERFACE_EXT)).filter(|p| p.is_file());
                     }
                     Err(e) => {
                         eprintln!("error: {e}");
@@ -707,6 +725,7 @@ fn main() -> ExitCode {
         ide_facts,
         borrow_args: Default::default(),
         core_mode,
+        core_interface,
     };
     // A `String` passed where a Rust function takes `&str` (#427): when rustc's errors say an
     // argument must be borrowed, the crate is lowered and checked again with it borrowed; the
