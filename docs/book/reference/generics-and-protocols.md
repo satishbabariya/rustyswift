@@ -177,8 +177,8 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `Error` | `Debug + Display + std::error::Error` | can be thrown |
 | `CaseIterable` (enums) | — | `allCases` |
 | `AdditiveArithmetic`, `Numeric`, `SignedNumeric` | the runtime's traits of the same names | `+`, `-`, `*`, negation, integer literals and `zero` in generic code |
-| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the standard library's traits (declared in RustySwift, `stdlib/Numeric.swift`) | also `/`, `%`, comparison, `isMultiple(of:)`, the bit counts, `T(x)` and `Int(x)` from any integer, `numericCast` |
-| `FloatingPoint`, `BinaryFloatingPoint` | the standard library's traits (`stdlib/Numeric.swift`) | also `/`, float literals, `squareRoot()`, `T(x)`, the constants (`T.pi`, `T.infinity`, `T.ulpOfOne`, …), `magnitude`, `sign` |
+| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the standard library's traits (declared in RustySwift, `stdlib/Numeric.swift`) | also `/`, `%`, comparison, `T.max`, `T.min`, `T.bitWidth`, `T.isSigned`, `magnitude`, `isMultiple(of:)`, the bit counts, `T(x)` and `Int(x)` from any integer, `numericCast` |
+| `FloatingPoint`, `BinaryFloatingPoint` | the standard library's traits (`stdlib/Numeric.swift`) | also `/`, float literals, `squareRoot()`, `round(_:)`, `T(x)`, the constants (`T.pi`, `T.infinity`, `T.ulpOfOne`, …), `magnitude`, `sign` |
 
 Generic numeric code uses the numeric protocols as in Swift; the integer types, `Double` and
 `Float` conform:

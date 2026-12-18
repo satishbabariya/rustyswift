@@ -31,10 +31,11 @@ pub trait Numeric: AdditiveArithmetic + Mul<Output = Self> + MulAssign {}
 /// Swift `SignedNumeric`: `Numeric` with negation.
 pub trait SignedNumeric: Numeric + Neg<Output = Self> {}
 
-/// Swift `BinaryInteger`: integer division, remainder and comparison, the per-type members
-/// (`magnitude`, `Self.max`, …) and the conversions from any integer (`T(exactly:)`,
-/// `T(truncatingIfNeeded:)`, `T(clamping:)`, and `T(x)` through [`ts_int_convert`]). The
-/// members written with these are the core's `extension BinaryInteger` (`stdlib/Integers.swift`).
+/// Swift `BinaryInteger`'s operators and conversions: integer division, remainder and
+/// comparison, and the conversions from any integer (`T(exactly:)`, `T(truncatingIfNeeded:)`,
+/// `T(clamping:)`, and `T(x)` through [`ts_int_convert`]). The core's `BinaryInteger`
+/// (`stdlib/Numeric.swift`) refines it with the per-type requirements (`magnitude`, `Self.max`,
+/// …), and its extension (`stdlib/Integers.swift`) is written with them.
 pub trait BinaryInteger:
     Numeric
     + Ord
@@ -44,7 +45,6 @@ pub trait BinaryInteger:
     + DivAssign
     + Rem<Output = Self>
     + RemAssign
-    + crate::numeric::SwiftInteger
     + crate::numeric::SwiftIntegerInit
     + crate::numeric::ExactSource
     + crate::numeric::TruncSource
@@ -54,7 +54,7 @@ pub trait BinaryInteger:
 {
 }
 
-/// Swift `FixedWidthInteger` (`Int.max` is `T::ts_max()`).
+/// Swift `FixedWidthInteger`.
 pub trait FixedWidthInteger: BinaryInteger {}
 
 /// Swift `SignedInteger`.
@@ -63,12 +63,12 @@ pub trait SignedInteger: BinaryInteger + SignedNumeric {}
 /// Swift `UnsignedInteger`.
 pub trait UnsignedInteger: BinaryInteger {}
 
-/// Swift `FloatingPoint`'s operators, literals and conversions, and `round(_:)`. The core's
-/// `FloatingPoint` (`stdlib/Numeric.swift`) refines it with the other per-type requirements
-/// (`magnitude`, `formSquareRoot()`, the constants, …), and its protocol extension
+/// Swift `FloatingPoint`'s operators, literals and conversions. The core's `FloatingPoint`
+/// (`stdlib/Numeric.swift`) refines it with the per-type requirements (`magnitude`,
+/// `formSquareRoot()`, `round(_:)`, the constants, …), and its protocol extension
 /// (`stdlib/FloatingPoint.swift`) is written with them.
 pub trait FloatingPoint:
-    SignedNumeric + PartialOrd + Div<Output = Self> + DivAssign + crate::numeric::SwiftRounding + ConvertFrom<i64, Output = Self> + ConvertFrom<f64, Output = Self>
+    SignedNumeric + PartialOrd + Div<Output = Self> + DivAssign + ConvertFrom<i64, Output = Self> + ConvertFrom<f64, Output = Self>
 {
     /// A floating-point literal of this type (`ExpressibleByFloatLiteral`).
     fn ts_from_float_literal(v: f64) -> Self;

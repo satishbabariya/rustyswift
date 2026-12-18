@@ -351,12 +351,30 @@ impl<'a> Lcx<'a> {
                 _ => return None,
             })
         };
+        // Swift `FloatingPointRoundingRule` (`switch rule { case .down: … }`), when the type is known
+        let rounding = |name: &str| -> Option<CaseTarget> {
+            Some(match name {
+                "up" => CaseTarget::Builtin(&["rustyswift_rt", "FloatingPointRoundingRule", "up"], false),
+                "down" => CaseTarget::Builtin(&["rustyswift_rt", "FloatingPointRoundingRule", "down"], false),
+                "toNearestOrEven" => CaseTarget::Builtin(&["rustyswift_rt", "FloatingPointRoundingRule", "toNearestOrEven"], false),
+                "toNearestOrAwayFromZero" => CaseTarget::Builtin(&["rustyswift_rt", "FloatingPointRoundingRule", "toNearestOrAwayFromZero"], false),
+                "towardZero" => CaseTarget::Builtin(&["rustyswift_rt", "FloatingPointRoundingRule", "towardZero"], false),
+                "awayFromZero" => CaseTarget::Builtin(&["rustyswift_rt", "FloatingPointRoundingRule", "awayFromZero"], false),
+                _ => return None,
+            })
+        };
+        let rounding_ty = |n: &str| n == "FloatingPointRoundingRule" && !self.ix.types.contains(n);
         if let Some(segs) = ty {
             let tname = segs.last().map(|s| s.name.name.as_str()).unwrap_or("");
             if tname == "Optional" || tname == "Result" || (tname == "FloatingPointSign" && !self.ix.types.contains(tname)) {
                 if let Some(t) = builtin(&case.name) {
                     return Some(t);
                 }
+            }
+            if rounding_ty(tname)
+                && let Some(t) = rounding(&case.name)
+            {
+                return Some(t);
             }
             let tname = if tname == "Self" { self.self_type_name().unwrap_or_default() } else { tname.to_string() };
             return match self.ix.case_in(&tname, &case.name) {
@@ -370,6 +388,11 @@ impl<'a> Lcx<'a> {
         if let Some(e) = expected_enum {
             if matches!(e, "Optional" | "Result")
                 && let Some(t) = builtin(&case.name)
+            {
+                return Some(t);
+            }
+            if rounding_ty(e)
+                && let Some(t) = rounding(&case.name)
             {
                 return Some(t);
             }

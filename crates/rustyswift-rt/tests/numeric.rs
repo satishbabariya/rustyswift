@@ -102,30 +102,8 @@ fn exactly_and_friends() {
     assert_eq!(u8::init__clamping(-5i64), 0u8);
 }
 
-#[test]
-fn rounding_rules() {
-    // `rounded()`, `rounded(_:)` and `round()` are in `stdlib/` (RustySwift):
-    // tests/run/stdlib_core_float.swift
-    use rustyswift_rt::FloatingPointRoundingRule::*;
-    let cases = [
-        (3.7f64, down, 3.0),
-        (-3.2, up, -3.0),
-        (2.5, toNearestOrEven, 2.0),
-        (3.5, toNearestOrEven, 4.0),
-        (2.5, toNearestOrAwayFromZero, 3.0),
-        (-3.7, towardZero, -3.0),
-        (-3.2, awayFromZero, -4.0),
-        (3.2, awayFromZero, 4.0),
-    ];
-    for (x, rule, r) in cases {
-        let mut y = x;
-        y.ts_round_1(rule);
-        assert_eq!(y, r);
-    }
-    let mut z = 1.5f32;
-    z.ts_round_1(down);
-    assert_eq!(z, 1.0f32);
-}
+// `round(_:)` and the rest of the rounding are in `stdlib/` (RustySwift):
+// tests/run/stdlib_core_float.swift, tests/run/stdlib_core_integer_requirements.swift
 
 #[test]
 fn free_functions() {

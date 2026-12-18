@@ -33,12 +33,18 @@ print(rx.recv().unwrap())
 ```swift
 print(Int.max, Int.min)
 print(Int8.max, UInt8.max, Int32.min, UInt64.max)
+print(Int16.bitWidth, UInt8.isSigned, Int8(-128).magnitude)
 ```
 
 ```output
 9223372036854775807 -9223372036854775808
 127 255 -2147483648 18446744073709551615
+16 false 128
 ```
+
+These, and the floating-point types' constants and `round(_:)`, are the standard library's
+`BinaryInteger` and `FloatingPoint` requirements, written in RustySwift (`stdlib/Numeric.swift`)
+as Swift's are generated per type.
 
 ## Floating-point types
 

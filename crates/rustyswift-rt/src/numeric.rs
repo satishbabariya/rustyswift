@@ -1,50 +1,5 @@
 //! Swift `BinaryInteger` / `FloatingPoint` members on Rust's primitive numbers.
 
-/// Swift integer members, for every Rust integer type.
-pub trait SwiftInteger: Sized {
-    /// Swift `Magnitude` (the unsigned type of the same width).
-    type Magnitude;
-    /// Swift `magnitude`.
-    fn magnitude(&self) -> Self::Magnitude;
-    /// Swift `Int.max`, a static property lowered as `i64::ts_max()` (renamed: collides with `Ord::max`).
-    fn ts_max() -> Self;
-    /// Swift `Int.min`, a static property lowered as `i64::ts_min()` (renamed: collides with `Ord::min`).
-    fn ts_min() -> Self;
-    /// Swift `Int.bitWidth`, a static property lowered as `i64::bitWidth()`.
-    fn bitWidth() -> i64;
-}
-
-macro_rules! int_impls {
-    ($($t:ty => $m:ty),*) => {$(
-        impl SwiftInteger for $t {
-            type Magnitude = $m;
-            fn magnitude(&self) -> $m {
-                self.unsigned_abs()
-            }
-            #[inline]
-            fn ts_max() -> $t { <$t>::MAX }
-            #[inline]
-            fn ts_min() -> $t { <$t>::MIN }
-            #[inline]
-            fn bitWidth() -> i64 { <$t>::BITS as i64 }
-        }
-    )*};
-}
-macro_rules! uint_magnitude {
-    ($($t:ty),*) => {$(
-        impl UnsignedAbsShim for $t { fn unsigned_abs(self) -> $t { self } }
-    )*};
-}
-/// `unsigned_abs` for unsigned types (identity), so one macro covers all integers.
-trait UnsignedAbsShim {
-    fn unsigned_abs(self) -> Self;
-}
-uint_magnitude!(u8, u16, u32, u64, u128, usize);
-int_impls!(
-    i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize,
-    u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usize
-);
-
 /// Swift `FloatingPointSign`, the type of `x.sign`. The compiler resolves `.plus` and `.minus`
 /// to its cases when no enum of the program has a case of that name.
 #[allow(non_camel_case_types)]
@@ -130,35 +85,6 @@ impl crate::describe::SwiftDescription for FloatingPointRoundingRule {
         n.std("FloatingPointRoundingRule")
     }
 }
-
-/// Swift `FloatingPoint.round(_:)`, the per-type rounding requirement. `round(_:)` has an
-/// arity overload in Swift, so the compiler renames it: `round`/1 → `ts_round_1`. `rounded()`,
-/// `rounded(_:)` and `round()` are the core's (`stdlib/FloatingPoint.swift`).
-pub trait SwiftRounding: Sized {
-    /// Swift `round(_:)` (mutating).
-    fn ts_round_1(&mut self, rule: FloatingPointRoundingRule);
-}
-
-macro_rules! rounding_impls {
-    ($($t:ident),*) => {$(
-        impl SwiftRounding for $t {
-            #[inline]
-            fn ts_round_1(&mut self, rule: FloatingPointRoundingRule) {
-                use FloatingPointRoundingRule::*;
-                let x = *self;
-                *self = match rule {
-                    toNearestOrAwayFromZero => x.round(),
-                    toNearestOrEven => x.round_ties_even(),
-                    up => x.ceil(),
-                    down => x.floor(),
-                    towardZero => x.trunc(),
-                    awayFromZero => if x < 0.0 { x.floor() } else { x.ceil() },
-                };
-            }
-        }
-    )*};
-}
-rounding_impls!(f64, f32);
 
 // ───────────────────────────────────────────── failable / radix initializers
 

@@ -723,7 +723,7 @@ The core's `FloatingPoint` (§2.10) now declares the per-type requirements, and
 generic `extension FloatingPoint` cannot call them (§5.3), but a concrete `extension Double` can,
 as Swift's standard library calls `Builtin.int_sqrt_FPIEEE64`. `round(_:)` stays the runtime's
 (`SwiftRounding`) for now: it is an arity overload (`ts_round_1`), and `@_silgen_name` does not
-yet apply to a protocol requirement and its witnesses. The type environment now knows the types of
+yet apply to a protocol requirement and its witnesses. (It moved in §2.14.) The type environment now knows the types of
 `leastNonzeroMagnitude`, `leastNormalMagnitude` and `ulpOfOne`, so `Double.ulpOfOne / 2` types its
 literal as a `Double`.
 
@@ -895,6 +895,82 @@ underestimated count); `sorted` and the `by:` forms take a comparator that may t
 caller wraps as it wraps a predicate. `seq_search!` and `seq_array_like!` (`filter`, `prefix`,
 `split`, slicing), and `Collection`'s own algorithms, move after them.
 
+### 2.14 The integer requirements and `round(_:)` (#481, stage c)
+
+`@_silgen_name` now applies to a protocol's requirements, properties included, and to the
+computed properties of the core's extensions as well as their methods. A requirement and its
+witnesses carry the same attribute, so they get the same Rust name:
+
+```swift
+public protocol BinaryInteger: Numeric, Comparable, Hashable {
+    associatedtype Magnitude
+    var magnitude: Magnitude { get }
+    static var isSigned: Bool { get }
+    @_silgen_name("ts_max") static var max: Self { get }
+    @_silgen_name("ts_min") static var min: Self { get }
+    static var bitWidth: Int { get }
+}
+extension Int8: BinaryInteger, FixedWidthInteger, SignedInteger {
+    public typealias Magnitude = UInt8
+    public var magnitude: UInt8 { self.unsigned_abs() }
+    @_silgen_name("ts_max") public static var max: Int8 { 127 }
+    …
+}
+```
+
+The call lowering already names `Int.max` `i64::ts_max()` (`METHOD_RENAMES`: Rust's `Ord::max`
+has the name), and `x.round(.down)` `ts_round_1` (`ARITY_RENAMES`: `round()` is an overload by
+arity). Before, only a declaration of the core's extensions could take such a name, so a
+requirement and its witnesses could not agree on one, and these stayed in the runtime.
+
+| Moved | RustySwift (`stdlib/Numeric.swift`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `magnitude`, `Magnitude` | `self.unsigned_abs()` (signed), `self` (unsigned); `typealias Magnitude = UInt8` | `numeric.rs`: `SwiftInteger`, `int_impls!`, `UnsignedAbsShim` |
+| `max`, `min` | literals (`127`, `-128`, …) | the same |
+| `bitWidth` | literals | the same |
+| `isSigned` | `true`/`false` (new: the runtime had none) | — |
+| `round(_:)` | a `switch` over the rule, `std.intrinsics.round`/`round_ties_even`/`ceil`/`floor`/`trunc` | `numeric.rs`: `SwiftRounding`, `rounding_impls!` |
+
+- **Witnesses of foreign types.** `extension Int8: BinaryInteger` lowers to `impl BinaryInteger for
+  i8`; a `typealias` in it that names one of the protocol's associated types is now the impl's
+  `type Magnitude = u8`, as it was in a type's own declaration.
+- **Shadowing.** A static member of an extension of a standard type is no longer renamed when an
+  `extension Sequence` has an instance method of the same name (#358's `ts_Int_max`): §2.13's
+  `Sequence.max()` (§2.13) would otherwise rename `Int.max`'s witness.
+- **`switch` over a rounding rule.** A `case .down:` pattern on a `FloatingPointRoundingRule`
+  resolves to the runtime's enum, as `.minus` does for `FloatingPointSign`; programs can switch
+  over a rule too.
+- **Where the requirements are.** Swift declares `max`, `min` and the static `bitWidth` on
+  `FixedWidthInteger`. Here every integer type is fixed-width and the core's `extension
+  BinaryInteger` (`advanced(by:)`, `distance(to:)`) is written with them, so they stay required by
+  `BinaryInteger`, as the runtime's `SwiftInteger` was. Swift's instance `bitWidth` is not added:
+  in Rust it would make `Int.bitWidth` ambiguous with the static one.
+
+The witnesses are not `@inlinable` (§2.11: not yet accepted on a computed property), but rustc
+inlines them across crates, as it did the runtime's.
+
+**Generated code.** Identical. A `-C opt-level=3` program with fourteen `@inline(never)`
+functions, compared with `main`'s compiler: `magnitude` summed over `[Int]` and `[Int8]`,
+`Int.max`/`Int.min` and `Int8.max`/`Int8.min` in loops, the four `bitWidth`s, and through generic
+parameters `T.min` with comparisons, `magnitude` mapped, `T.bitWidth` with `T.max`; `round(.down)`
+over `[Double]`, `round(.toNearestOrEven)` over `[Float]`, `rounded(rule)` with a rule argument,
+`rounded()`, a generic `round(.awayFromZero)`, and `advanced(by:)`/`distance(to:)` over `[Int16]`.
+Each has the same instruction count (78, 26, 51, 22, inlined, 156, 2, inlined, 89, 89, 89, 89,
+171, 51, and 1,457 for `main`), and the whole binary has the same opcode sequence.
+
+**Benchmarks.** All 12 benchmark binaries have the same opcode sequence as §2.13's (against `main`,
+`seqext` differs as §2.13 describes). Best of 7, interleaved against `main` (`graph` rerun best of
+11): actors 1.00, binarytrees 1.02, fannkuch 1.00, graph 0.93 (rerun 0.94: the same machine code),
+interpolation 1.01, nbody 1.00, parser 1.00, seqext 0.98, sorting 0.98, spectralnorm 1.01,
+stdlibcore 1.01, wordfreq 0.99.
+
+**Tests.** `tests/run/stdlib_core_integer_requirements.swift`: `max`, `min`, `bitWidth` and
+`isSigned` of every integer type, `magnitude` of negatives and `Int.min`, the same through
+`FixedWidthInteger` and `BinaryInteger` parameters, every rounding rule on `Double` and `Float`
+(halves, negative halves, -0.4, NaN, infinity) concretely and through a `FloatingPoint` parameter,
+and a `switch` over a rule. Its output equals swiftc's. The runtime's unit tests lose their
+assertions of the moved members.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -1016,7 +1092,7 @@ above it fills with UTF-8).
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
 | `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and the first eight algorithms of `seq_core!` moved (§2.13). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
-| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). The per-type members (`magnitude`, the constants, `formSquareRoot()`, `round(_:)`) need protocols declared in the core (§5.3). |
+| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
 
 ## 5. Language features a full move needs
@@ -1071,7 +1147,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    `f64` (the orphan rule), while generic code reaches only the trait's methods. The fix is for
    the core to declare the protocols, so that a constraint `T: FloatingPoint` names the core's
    trait, and for the core's per-type extensions to implement it. The core now declares them
-   (§2.10), and `FloatingPoint`'s requirements have moved (§2.11). The integers' have not.
+   (§2.10), and `FloatingPoint`'s requirements have moved (§2.11), then the integers' and
+   `round(_:)` (§2.14).
 4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
    `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
@@ -1123,7 +1200,7 @@ comparison of the moved functions, as in section 3.
    `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5–§2.7): the
    members written with the protocols' operators moved, then `numericCast`, the bit counts and
    the integer strides, then the floating-point protocol extension (§2.7). The per-type members
-   need the core to declare the protocols (§5.3), which it does now (§2.10).
+   moved once the core declared the protocols (§2.10, §2.11, §2.14); `Strideable` is left.
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.

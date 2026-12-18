@@ -500,11 +500,9 @@ fn numbers() {
     let x: i64 = -7;
     // `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN` and `isZero` are in
     // `stdlib/` (RustySwift): tests/run/stdlib_core_numeric.swift
-    assert_eq!(x.magnitude(), 7u64);
     assert_eq!(x.signum(), -1); // native, same as Swift
-    assert_eq!(i64::ts_max(), i64::MAX);
-    assert_eq!(i64::ts_min(), i64::MIN);
-    assert_eq!(u8::ts_max(), 255);
+    // `magnitude`, `max`, `min` and `bitWidth` are the core's `BinaryInteger` requirements
+    // (`stdlib/Numeric.swift`): tests/run/stdlib_core_integer_requirements.swift
     // `FloatingPoint`'s requirements (`formSquareRoot()`, `magnitude`, `pi`, …) and its protocol
     // extension are in `stdlib/` (RustySwift): tests/run/stdlib_core_float.swift
 }
@@ -627,7 +625,7 @@ fn prelude_brings_no_ambiguity() {
     let _ = (o.ts_map(|__0| __0 + 1), o.flatMap(|__0| Some(__0)), o.map(|__0| __0), o.description(), o.is_some());
 
     let i: i64 = 4;
-    let _ = (i.magnitude(), i.signum(), i.description(), i64::ts_max(), i.abs(), abs(i));
+    let _ = (i.signum(), i.description(), i.abs(), abs(i));
     let _ = (i.max(3), i.min(3)); // Ord::max/min still callable on numbers
 
     let f: f64 = 2.0;
