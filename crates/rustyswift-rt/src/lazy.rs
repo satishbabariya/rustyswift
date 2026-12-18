@@ -214,3 +214,14 @@ impl<I: Iterator> crate::sequence::SeqCopy for Lazy<I> {
         Lazy::new(self.take_ref())
     }
 }
+
+/// Every other `Sequence` algorithm (`joined(separator:)`, `sorted()`, `max()`, `enumerated()`,
+/// …) reads a lazy sequence's elements (consuming it, like the methods above).
+impl<I: Iterator> crate::sequence::SwiftElements<crate::sequence::kind::Custom> for Lazy<I> {
+    type Element = I::Item;
+    #[track_caller]
+    fn ts_elems(&self) -> impl Iterator<Item = I::Item> + '_ {
+        self.take_ref()
+    }
+}
+impl<I: Iterator> crate::sequence::UserSequence for Lazy<I> {}

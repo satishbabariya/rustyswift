@@ -247,6 +247,15 @@ pub struct Lcx<'a> {
     /// is an Array of class references (`books.map { $0.title }`), so members of `$0` resolve as
     /// class properties. Consumed by the next closure.
     pub closure_param_hint: Vec<Option<Type>>,
+    /// set right before resolving a method call's arguments: the receiver's element type when
+    /// the receiver's own type is not known (`zip(a, b).map(+)`). Consumed by `foreign_args`.
+    pub method_recv_elem: Option<Type>,
+    /// the protocols that a protocol extension's where-clause requires of the protocol's
+    /// associated types (`extension Container where Item: Numeric`), while its members lower
+    pub assoc_bounds: Vec<(String, Vec<String>)>,
+    /// set while lowering a nested function that the rest of its block returns as a value
+    /// (`func next() -> Int { n += 1; return n }; return next`): its closure owns its captures
+    pub returned_nested_fn: Option<String>,
     /// set right before lowering a closure argument of an `@escaping` parameter: the closure is
     /// `move`. Consumed by the next closure.
     pub closure_escaping: bool,
@@ -500,6 +509,9 @@ impl<'a> Lcx<'a> {
             ty_overlay: Default::default(),
             closure_tuple_param: false,
             closure_param_hint: Vec::new(),
+            method_recv_elem: None,
+            assoc_bounds: Vec::new(),
+            returned_nested_fn: None,
             closure_escaping: false,
             closure_async: false,
             closure_force_throws: false,
