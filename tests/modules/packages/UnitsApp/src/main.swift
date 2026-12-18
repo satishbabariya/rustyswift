@@ -16,3 +16,11 @@ func f() {
     print(scale, Metric.scale)
 }
 f()
+// a library global passed `inout` beside a read of itself, under a local of the same name
+func add(_ x: inout Int, _ y: Int) { x += y }
+func g() {
+    let counter = 0
+    add(&Metric.counter, Metric.counter)
+    print(Metric.counter, counter)
+}
+g()

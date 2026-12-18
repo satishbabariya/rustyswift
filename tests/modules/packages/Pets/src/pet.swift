@@ -3,8 +3,13 @@ public protocol Named {
     func greet() -> String
 }
 
-open class Pet: Named, CustomStringConvertible {
+public protocol Tagged {
+    var tag: Int { get set }
+}
+
+open class Pet: Named, Tagged, CustomStringConvertible {
     public let name: String
+    public var tag = 0
     public init(name: String) { self.name = name }
     open func greet() -> String { "hi from \(name)" }
     open var description: String { "Pet(\(name))" }

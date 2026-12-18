@@ -18,3 +18,10 @@ if let c = pets[1] as? Cat { print("cat", c.name) }
 print(pets[0] is Cat, pets[1] is Cat)
 func show<T: Pet>(_ x: T) -> String { x.greet() }
 print(show(Cat(name: "e")))
+// a library class's stored property witnessing a `{ get set }` requirement, set on a subclass
+func retag<T: Tagged>(_ x: inout T, _ v: Int) { x.tag = v }
+var cat = Cat(name: "f")
+retag(&cat, 4)
+var tagged: any Tagged = Cat(name: "g")
+tagged.tag = 9
+print(cat.tag, tagged.tag)
