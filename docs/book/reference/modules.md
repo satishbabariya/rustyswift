@@ -324,7 +324,7 @@ Store = { path = "Sources/Store", deps = "Model" }  # targets it imports (separa
 Every target can import the package's `[dependencies]` and the targets its `deps` names; the
 package's own module, and its `tests/`, can import all of them. Targets are libraries (their
 `public` declarations are their interface), their names must differ from the package's and its
-dependencies', their directories must not overlap, and they may not depend on each other in a
+dependencies', their directories must be inside the package directory and must not overlap, and they may not depend on each other in a
 cycle. `tests/modules/packages/Layers` is an example.
 
 ### Git dependencies and `rustyswift.lock`

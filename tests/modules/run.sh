@@ -117,6 +117,7 @@ if [[ -z "$filter" || "targets" == *"$filter"* ]]; then
   target_case cycle $'A = { deps = "B" }\nB = { deps = "A" }' "the targets depend on each other in a cycle"
   target_case unknown 'A = { deps = "C" }' "target \`A\` depends on \`C\`, which is not a target of this package"
   target_case overlap 'A = { path = "src/A" }' "overlap"
+  target_case overlap-targets $'A = { path = "Shared" }\nB = { path = "Shared/Nested" }' "overlap"
   target_case same-name 'T = { path = "A" }' "is already the name of the package"
   target_case bad-key 'A = { deps = "B", kind = "lib" }' "unknown key \`kind\`"
   # a dependency with a target of the same name as one of ours

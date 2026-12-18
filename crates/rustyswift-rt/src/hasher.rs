@@ -93,6 +93,29 @@ impl<K: std::hash::Hash, V: std::hash::Hash, S> HashUnordered for std::collectio
     }
 }
 
+/// A `Set` hashed independently of its order, each element by `f` (generated for the element's
+/// Swift type, which may hold more sets).
+pub fn ts_hash_set_by<T, S, H: std::hash::Hasher>(s: &std::collections::HashSet<T, S>, state: &mut H, f: impl Fn(&T, &mut std::hash::DefaultHasher)) {
+    use std::hash::Hasher as _;
+    state.write_usize(s.len());
+    state.write_u64(s.iter().fold(0u64, |acc, x| {
+        let mut h = std::hash::DefaultHasher::new();
+        f(x, &mut h);
+        acc.wrapping_add(h.finish())
+    }));
+}
+
+/// A `Dictionary` hashed independently of its order, each entry by `f`.
+pub fn ts_hash_map_by<K, V, S, H: std::hash::Hasher>(m: &std::collections::HashMap<K, V, S>, state: &mut H, f: impl Fn(&K, &V, &mut std::hash::DefaultHasher)) {
+    use std::hash::Hasher as _;
+    state.write_usize(m.len());
+    state.write_u64(m.iter().fold(0u64, |acc, (k, v)| {
+        let mut h = std::hash::DefaultHasher::new();
+        f(k, v, &mut h);
+        acc.wrapping_add(h.finish())
+    }));
+}
+
 impl<T: HashUnordered> HashUnordered for Option<T> {
     fn ts_hash_unordered<H: std::hash::Hasher>(&self, state: &mut H) {
         match self {

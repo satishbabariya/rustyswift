@@ -79,6 +79,11 @@ func total{i}<T: Shape{i}>(_ xs: [T]) -> Int {{
     L.append(f"func run{i}() -> Int {{\n    let c = Counter{i}()\n    c.bump()\n    return " + " + ".join(f"work{i}_{j}({i})" for j in range(8)) + " + c.count\n}\n")
     open(f"{out}/f{i}.swift","w").write("\n".join(L))
 calls = "\n".join(f"    sum += run{i}()" for i in range(n))
+# (a directory generated in the other mode loses that mode's entry file)
+import os
+stale = f"{out}/main.swift" if lib else f"{out}/api.swift"
+if os.path.exists(stale):
+    os.remove(stale)
 if lib:
     open(f"{out}/api.swift","w").write(f"public func runAll() -> Int {{\n    var sum = 0\n{calls}\n    return sum\n}}\n")
 else:

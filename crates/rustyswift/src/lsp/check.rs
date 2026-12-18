@@ -222,7 +222,23 @@ impl Worker {
         if !*is_test
             && let Some(i) = steps.iter().position(|s| s.manifest.src.canonicalize().is_ok_and(|p| p == t.key))
         {
+            // only that module's prerequisites, in plan order (an unrelated target that does
+            // not build does not stop it)
+            let mut need = vec![false; i + 1];
+            need[i] = true;
+            for k in (0..=i).rev() {
+                if need[k] {
+                    for &d in &steps[k].deps {
+                        need[d] = true;
+                    }
+                }
+            }
+            let mut k = 0;
             steps.truncate(i + 1);
+            steps.retain(|_| {
+                k += 1;
+                need[k - 1]
+            });
         }
         let root = steps.pop().ok_or("empty build plan")?;
         // a test program also sees the package itself, if it is a library: build it too
@@ -268,13 +284,18 @@ impl Worker {
         for s in steps {
             let mut inputs = s.inputs.clone();
             inputs.push(inst.rustyswiftc.clone());
-            if crate::is_fresh(&s.out, &inputs) {
+            // as the command line decides: a dependency can move to an older checkout (`git.rs`)
+            let stamp = crate::fingerprint(&inputs, &s.flags);
+            let stamp_file = crate::fingerprint_file(&s.out);
+            if crate::is_fresh(&s.out, &inputs) && std::fs::read_to_string(&stamp_file).is_ok_and(|x| x == stamp) {
                 continue;
             }
+            let _ = std::fs::remove_file(&stamp_file);
             self.log(&format!("Compiling {} ({})", s.manifest.name, s.manifest.location().display()));
             if !crate::compile(&inst, &[s.manifest.src.clone()], &s.out, false, &s.flags)? {
                 return Err(format!("the package `{}` does not build; run `rustyswift build` in {}", s.manifest.name, s.manifest.dir.display()));
             }
+            let _ = std::fs::write(&stamp_file, stamp);
         }
         Ok(())
     }

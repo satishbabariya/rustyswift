@@ -759,6 +759,9 @@ impl<'a> Lcx<'a> {
                         if shape == "ts_try_val" {
                             let unwrap = self.rb.expr_global(&["rustyswift_rt", "ts_try_unwrap_all"], sp);
                             v = self.rb.method(v, "map", sp, thin_vec![unwrap], sp);
+                        } else if shape == "ts_try_val_opt" {
+                            let flatten = self.rb.expr_global(&["std", "option", "Option", "flatten"], sp);
+                            v = self.rb.method(v, "map", sp, thin_vec![flatten], sp);
                         }
                         if self.fns.last().is_some_and(|f| f.known_try > 0) {
                             v = self.apply_try_inner(v, sp);
@@ -5430,10 +5433,19 @@ impl<'a> Lcx<'a> {
         if !self.fns.last().is_some_and(|f| f.any_try > 0) {
             return None;
         }
-        let ExprKind::Member(_, name) = &callee.kind else { return None };
+        let ExprKind::Member(recv, name) = &callee.kind else { return None };
         let [a] = args else { return None };
         let label = a.label.as_ref().map(|l| l.name.as_str());
+        // the receiver's own method, or an Optional's `map` (no collection adapter fits it)
+        let optional = match self.type_of(recv).map(|t| self.norm_ty(&t)) {
+            Some(t) if matches!(t.kind, TypeKind::Optional(_)) => true,
+            Some(t) if matches!(self.recv_of(&t), Recv::Crate(_)) => return None,
+            _ => false,
+        };
         let shape = match (name.name.as_str(), label) {
+            // an Optional's `map`: `Option<Option<U>>`, flattened after the run
+            ("map", None) if optional => "ts_try_val_opt",
+            _ if optional => return None,
             ("map", None) => "ts_try_val",
             ("compactMap", None) => "ts_try_opt",
             ("forEach", None) => "ts_try_unit",
@@ -5442,8 +5454,8 @@ impl<'a> Lcx<'a> {
             _ => return None,
         };
         let ExprKind::Closure(c) = &a.value.kind else { return None };
-        // a user type's own method of that name is a normal call
-        if self.ix.methods_by_base.get(name.name.as_str()).is_some_and(|ms| !ms.is_empty()) {
+        // a user type's own method of that name on a receiver of unknown type is a normal call
+        if self.type_of(recv).is_none() && self.ix.methods_by_base.get(name.name.as_str()).is_some_and(|ms| !ms.is_empty()) {
             return None;
         }
         let mut throws = c.body.stmts.iter().any(super::stmt::stmt_throws);
@@ -5467,6 +5479,7 @@ impl<'a> Lcx<'a> {
         // `|a| ts_try_val(&mut *__ts_try, a, f)`: `f`'s `Result` adapted to what the method
         // expects (the element goes first, so rustc infers `f`'s parameter type)
         let (adapter, extra): (&str, Option<bool>) = match shape {
+            "ts_try_val_opt" => ("ts_try_val", None),
             "ts_try_pred_false" => ("ts_try_pred", Some(false)),
             "ts_try_pred_true" => ("ts_try_pred", Some(true)),
             s => (s, None),
@@ -5485,10 +5498,19 @@ impl<'a> Lcx<'a> {
     }
 
     fn closure_inner(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
-        // a closure for `(inout T) -> Void`: its first parameter is a `&mut T`
-        let inout_param = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. })
-            if matches!(params.first().map(|p| &p.kind), Some(TypeKind::Path(s)) if s.len() == 1 && s[0].name.name == INOUT_TYPE));
-        let inout_first = std::mem::take(&mut self.closure_inout_first) || inout_param;
+        // a closure for `(Int, inout T) -> Void`: its `inout` parameters are `&mut T`s
+        let mut inout_positions: Vec<usize> = match expected.map(|t| &t.kind) {
+            Some(TypeKind::Function { params, .. }) => params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| matches!(&p.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == INOUT_TYPE))
+                .map(|(i, _)| i)
+                .collect(),
+            _ => vec![],
+        };
+        if std::mem::take(&mut self.closure_inout_first) && !inout_positions.contains(&0) {
+            inout_positions.push(0);
+        }
         // a task body (`task.rs`): the body of an `async move` block
         let escaping_async = std::mem::take(&mut self.closure_async);
         // a closure for an `async` function parameter: an `async` closure (`AsyncFnMut`)
@@ -5561,12 +5583,12 @@ impl<'a> Lcx<'a> {
         {
             parent_deref.insert(n);
         }
-        if inout_first {
-            let first = match &c.params {
-                Some(ps) => ps.first().and_then(|p| p.name.as_ref()).map(|n| n.name.clone()),
-                None => Some("__dollar0".to_string()),
+        for &i in &inout_positions {
+            let name = match &c.params {
+                Some(ps) => ps.get(i).and_then(|p| p.name.as_ref()).map(|n| n.name.clone()),
+                None => Some(format!("__dollar{i}")),
             };
-            if let Some(n) = first {
+            if let Some(n) = name {
                 locals.remove(&n);
                 parent_deref.insert(n);
             }

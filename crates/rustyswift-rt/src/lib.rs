@@ -162,7 +162,7 @@ pub use collection::{
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
-pub use hasher::{HashFloat, HashUnordered, Hasher};
+pub use hasher::{HashFloat, HashUnordered, Hasher, ts_hash_map_by, ts_hash_set_by};
 pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 

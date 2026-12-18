@@ -834,22 +834,30 @@ impl<'a> Lcx<'a> {
         // `Eq + Hash`, so the impls are written out, hashing each float by its bits; and with
         // `Set`/`Dictionary` ones, which are not `Hash` in Rust: `Hash` is written out, hashing
         // them independently of their order
-        let mut float_hash: Option<(Vec<(String, FieldHash)>, bool)> = None;
+        let mut float_hash: Option<(Vec<(String, FieldHash, Option<Type>)>, bool)> = None;
         if derives.contains(&"Hash")
             && let Nominal::Struct(_) = n
         {
-            let kind = |t: &Type| {
-                let t = match &t.kind {
-                    TypeKind::Optional(i) => &**i,
-                    _ => t,
+            // (at any depth: `[Double]?` holds floats, `[String: Set<Int>]` sets)
+            fn kind(t: &Type) -> FieldHash {
+                let parts: Vec<&Type> = match &t.kind {
+                    TypeKind::Optional(i) | TypeKind::Array(i) => vec![&**i],
+                    TypeKind::Dictionary(k, v) => vec![&**k, &**v],
+                    TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.iter().collect()).unwrap_or_default(),
+                    _ => vec![],
                 };
-                match (&t.kind, type_head_name(t).as_deref()) {
+                let own = match (&t.kind, type_head_name(t).as_deref()) {
                     (_, Some("Double" | "Float" | "Float32" | "Float64")) => FieldHash::Float,
                     (TypeKind::Dictionary(..), _) | (_, Some("Set" | "Dictionary")) => FieldHash::Unordered,
                     _ => FieldHash::Plain,
-                }
-            };
-            let fields: Vec<(String, FieldHash)> = members
+                };
+                parts.into_iter().map(kind).chain([own]).fold(FieldHash::Plain, |a, b| match (a, b) {
+                    (FieldHash::Float, _) | (_, FieldHash::Float) => FieldHash::Float,
+                    (FieldHash::Unordered, _) | (_, FieldHash::Unordered) => FieldHash::Unordered,
+                    _ => FieldHash::Plain,
+                })
+            }
+            let fields: Vec<(String, FieldHash, Option<Type>)> = members
                 .iter()
                 .filter_map(|m| match &m.kind {
                     ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => Some(crate::index::stored_names(&v.pattern, v.ty.as_ref())),
@@ -861,11 +869,11 @@ impl<'a> Lcx<'a> {
                         FieldHash::Plain => kind(&self.norm_ty(t)),
                         k => k,
                     });
-                    (f, k)
+                    (f, k, t)
                 })
                 .collect();
-            let floats = fields.iter().any(|(_, k)| *k == FieldHash::Float);
-            if floats || fields.iter().any(|(_, k)| *k == FieldHash::Unordered) {
+            let floats = fields.iter().any(|(_, k, _)| *k == FieldHash::Float);
+            if floats || fields.iter().any(|(_, k, _)| *k == FieldHash::Unordered) {
                 derives.retain(|d| *d != "Hash" && (!floats || *d != "Eq"));
                 float_hash = Some((fields, floats));
             }
@@ -1202,17 +1210,19 @@ impl<'a> Lcx<'a> {
             out.extend(self.glue_impl(src, &g, &self_ty, |_, _| {}, sp));
         }
         if let Some((fields, floats)) = float_hash {
-            let body: String = fields
-                .iter()
-                .map(|(f, k)| match k {
-                    FieldHash::Float => format!("::rustyswift_rt::HashFloat::ts_hash_float(&self.{f}, state);"),
-                    FieldHash::Unordered => format!("::rustyswift_rt::HashUnordered::ts_hash_unordered(&self.{f}, state);"),
-                    FieldHash::Plain => format!("::std::hash::Hash::hash(&self.{f}, state);"),
-                })
-                .collect();
+            let mut n = 0;
+            let body: String = fields.iter().map(|(f, _, t)| self.hash_code(t.as_ref(), &format!("(&self.{f})"), "state", &mut n)).collect();
             let eq = if floats { "impl ::std::cmp::Eq for __TsSelf {}" } else { "" };
             let src = format!("{eq} impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
-            out.extend(self.glue_impl(&src, &g, &self_ty, |_, _| {}, sp));
+            // every type parameter is `Hash`, as a derive makes it (a conditional conformance,
+            // `extension Bag: Hashable where T: Hashable`, has no other bound here)
+            let mut hg = g.clone();
+            for p in &generics.params {
+                let hash = self.rb.trait_bound(self.rb.global_path(&["std", "hash", "Hash"], sp), false);
+                let pred = self.rb.where_bound(self.rb.ty_name(&p.name.name, sp), thin_vec![hash], sp);
+                hg.where_clause.predicates.push(pred);
+            }
+            out.extend(self.glue_impl(&src, &hg, &self_ty, |_, _| {}, sp));
         }
         if display_from_description {
             out.push(self.display_impl(&desc_g, &self_ty, true, sp));
@@ -3340,6 +3350,63 @@ fn mentions_self_ty(d: &r::FnDecl) -> bool {
 /// that imports a std module, so the Swift meaning wins (#427).
 const CORE_FUNCTIONS: &[&str] =
     &["abs", "assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt", "swap", "zip", "Character", "UTF8", "UTF16", "UTF32"];
+
+impl<'a> Lcx<'a> {
+    /// Rust statements hashing `v` (a reference to a value of Swift type `t`) into `st` the way
+    /// Swift does: `Double` by its bits, `Set` and `Dictionary` independently of their order,
+    /// at any depth (`[String: Set<Int>]`).
+    fn hash_code(&self, t: Option<&Type>, v: &str, st: &str, n: &mut usize) -> String {
+        let plain = format!("::std::hash::Hash::hash({v}, {st});");
+        let Some(t) = t else { return plain };
+        let t = self.norm_ty(t);
+        if !self.hash_needs_care(&t) {
+            return plain;
+        }
+        *n += 1;
+        let k = *n;
+        let args = |t: &Type| match &t.kind {
+            TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.clone()).unwrap_or_default(),
+            _ => vec![],
+        };
+        match &t.kind {
+            TypeKind::Optional(i) => {
+                let inner = self.hash_code(Some(i), &format!("__x{k}"), st, n);
+                format!("match {v} {{ ::std::option::Option::Some(__x{k}) => {{ {st}.write_u8(1); {inner} }} ::std::option::Option::None => {st}.write_u8(0), }}")
+            }
+            TypeKind::Array(e) => {
+                let inner = self.hash_code(Some(e), &format!("__e{k}"), st, n);
+                format!("{st}.write_usize(({v}).len()); for __e{k} in ({v}).iter() {{ {inner} }}")
+            }
+            TypeKind::Dictionary(kt, vt) => self.hash_map_code(kt, vt, v, st, k, n),
+            _ => match type_head_name(&t).as_deref() {
+                Some("Double" | "Float" | "Float32" | "Float64") => format!("::rustyswift_rt::HashFloat::ts_hash_float({v}, {st});"),
+                Some("Set") if let [e] = args(&t).as_slice() => {
+                    let inner = self.hash_code(Some(e), &format!("__e{k}"), &format!("__h{k}"), n);
+                    format!("::rustyswift_rt::ts_hash_set_by({v}, {st}, |__e{k}, __h{k}| {{ {inner} }});")
+                }
+                Some("Dictionary") if let [kt, vt] = args(&t).as_slice() => self.hash_map_code(kt, vt, v, st, k, n),
+                _ => plain,
+            },
+        }
+    }
+
+    fn hash_map_code(&self, kt: &Type, vt: &Type, v: &str, st: &str, k: usize, n: &mut usize) -> String {
+        let h = format!("__h{k}");
+        let kc = self.hash_code(Some(kt), &format!("__k{k}"), &h, n);
+        let vc = self.hash_code(Some(vt), &format!("__v{k}"), &h, n);
+        format!("::rustyswift_rt::ts_hash_map_by({v}, {st}, |__k{k}, __v{k}, {h}| {{ {kc} {vc} }});")
+    }
+
+    /// Is a value of type `t` hashed other than by Rust's `Hash` (`hash_code`)?
+    fn hash_needs_care(&self, t: &Type) -> bool {
+        let t = self.norm_ty(t);
+        match &t.kind {
+            TypeKind::Optional(i) | TypeKind::Array(i) => self.hash_needs_care(i),
+            TypeKind::Dictionary(..) => true,
+            _ => matches!(type_head_name(&t).as_deref(), Some("Double" | "Float" | "Float32" | "Float64" | "Set" | "Dictionary")),
+        }
+    }
+}
 
 /// How a stored property is hashed in a synthesized `Hashable` conformance.
 #[derive(Clone, Copy, PartialEq)]

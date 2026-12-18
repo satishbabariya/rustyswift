@@ -1600,7 +1600,8 @@ impl<'a> Lcx<'a> {
         // bound for it, as a generic struct's does (#233)
         self.inherent_type_params = self.describe_type_params(&s.generics).map(|own| {
             let names: HashSet<String> = own.keys().cloned().collect();
-            let by_method = super::describe::describe_methods(&names, &inherent);
+            // (all members: a printed stored property `value: T` counts)
+            let by_method = super::describe::describe_methods(&names, &all_members);
             (own, by_method)
         });
         for m in &inherent {

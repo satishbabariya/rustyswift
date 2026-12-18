@@ -222,16 +222,29 @@ impl Manifest {
         }
         let src = dir.join(get("package", "path")?.unwrap_or_else(|| "src".into()));
         let targets = Self::targets(&t, dir, &file, &name, &deps, &cargo)?;
-        for tm in &targets {
-            let (a, b) = (norm(&src), norm(&tm.src));
-            if a.starts_with(&b) || b.starts_with(&a) {
-                return Err(format!(
-                    "{}: the sources of `{}` ({}) and `{name}` ({}) overlap; give each module its own directory (`[package] path` moves `{name}`'s)",
-                    file.display(),
-                    tm.name,
-                    tm.src.display(),
-                    src.display()
-                ));
+        // every two modules' source directories (the package's and its targets'), resolved
+        // through links where they exist
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| norm(p));
+        let mut modules: Vec<(&str, &Path)> = vec![(name.as_str(), src.as_path())];
+        modules.extend(targets.iter().map(|tm| (tm.name.as_str(), tm.src.as_path())));
+        // (an editor finds a file's package by looking up from the file)
+        for (n, p) in &modules {
+            if !norm(p).starts_with(norm(dir)) {
+                return Err(format!("{}: the sources of `{n}` ({}) are outside the package directory; a module's sources must be inside it", file.display(), p.display()));
+            }
+        }
+        for (i, (n1, p1)) in modules.iter().enumerate() {
+            for (n2, p2) in &modules[i + 1..] {
+                let (a, b) = (real(p1), real(p2));
+                if a.starts_with(&b) || b.starts_with(&a) {
+                    let hint = if *n1 == name { format!(" (`[package] path` moves `{name}`'s)") } else { String::new() };
+                    return Err(format!(
+                        "{}: the sources of `{n2}` ({}) and `{n1}` ({}) overlap; give each module its own directory{hint}",
+                        file.display(),
+                        p2.display(),
+                        p1.display()
+                    ));
+                }
             }
         }
         // the package's own module can import each of its targets

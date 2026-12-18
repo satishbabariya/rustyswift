@@ -378,6 +378,7 @@ the enclosing scope.
 - An escaping closure moves the non-`Copyable` values it uses.
 - Capture lists (`[weak self]`, `[unowned self]`, `[x]`) are supported; see
   [Classes](classes.md#closures-and-capture-lists).
-- A closure passed to a standard-library method (`map`, `filter`, …) cannot throw; those methods
-  do not rethrow. Closures for your own throwing and `rethrows` functions can; see
-  [Errors](errors.md).
+- A closure passed to `map`, `compactMap`, `filter`, `forEach`, `allSatisfy`,
+  `contains(where:)`, `first(where:)`, `firstIndex(where:)` or `lastIndex(where:)` can throw;
+  other standard-library methods (`sorted(by:)`, `reduce`) do not rethrow yet. Closures for your
+  own throwing and `rethrows` functions can; see [Errors](errors.md#throwing-closures-and-rethrows).

@@ -413,7 +413,8 @@ impl<'a> Parser<'a> {
         let lo = self.span();
         self.bump(); // `\`
         let root_ty = match &self.tok().kind {
-            TokenKind::Ident { name, .. } if name.starts_with(|c: char| c.is_uppercase()) && matches!(self.nth(1).kind, TokenKind::Period) => {
+            // (the root is a type whatever its spelling: `\person.name` for `struct person`)
+            TokenKind::Ident { .. } if matches!(self.nth(1).kind, TokenKind::Period) => {
                 let name = self.bump_name();
                 let span = name.span;
                 Some(Type { kind: TypeKind::Path(vec![PathSegment { name, generic_args: vec![] }]), span })
@@ -426,6 +427,7 @@ impl<'a> Parser<'a> {
             None => mk(ExprKind::Dollar(0, lo), lo),
         };
         let mut any = false;
+        let mut links = 0;
         while matches!(self.tok().kind, TokenKind::Period) {
             self.bump();
             if !self.at_name_like() {
@@ -435,6 +437,7 @@ impl<'a> Parser<'a> {
             }
             let name = self.bump_name();
             e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
+            e = self.chain_link(&mut links, e);
             any = true;
         }
         if !any {

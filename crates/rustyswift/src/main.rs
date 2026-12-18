@@ -521,21 +521,28 @@ fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates) -> R
     Ok(Some(last_out))
 }
 
-/// What a package build depends on besides the inputs' contents: which files, and the flags.
-fn fingerprint(inputs: &[PathBuf], flags: &[OsString]) -> String {
+/// What a package build depends on besides the inputs' contents: which files, and the flags
+/// (but not where incremental state is kept, which does not change the output; the editor's
+/// builds, without it, agree with the command line's).
+pub(crate) fn fingerprint(inputs: &[PathBuf], flags: &[OsString]) -> String {
     let mut s = String::new();
     for i in inputs {
         s.push_str(&i.display().to_string());
         s.push('\n');
     }
-    for f in flags {
+    let mut it = flags.iter().peekable();
+    while let Some(f) = it.next() {
+        if f == "-C" && it.peek().is_some_and(|n| n.to_string_lossy().starts_with("incremental=")) {
+            it.next();
+            continue;
+        }
         s.push_str(&f.to_string_lossy());
         s.push('\n');
     }
     s
 }
 
-fn fingerprint_file(out: &Path) -> PathBuf {
+pub(crate) fn fingerprint_file(out: &Path) -> PathBuf {
     let mut name = out.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".fingerprint");
     out.with_file_name(name)
