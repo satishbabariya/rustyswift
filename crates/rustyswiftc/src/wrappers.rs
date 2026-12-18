@@ -18,7 +18,7 @@
 //! by the struct's memberwise initializer, which takes `level: Int` as in Swift (it is written
 //! out here, as the storage property's name differs from the parameter's).
 //!
-//! A wrapper's `projectedValue` (`$level`) is not supported.
+//! A wrapper's `projectedValue` is the computed property `$level` (settable when it is).
 
 use std::collections::HashMap;
 
@@ -34,6 +34,10 @@ struct Wrapper {
     value_init: bool,
     /// has an initializer without `wrappedValue` (`init(_ range:)`, `init()`)
     plain_init: bool,
+    /// the generic parameters' names
+    params: Vec<String>,
+    /// `var projectedValue: P`: its type and whether it has a setter
+    projected: Option<(Type, bool)>,
 }
 
 pub fn desugar(units: &mut [Unit], externals: &mut [Unit]) -> Vec<Diagnostic> {
@@ -48,7 +52,14 @@ pub fn desugar(units: &mut [Unit], externals: &mut [Unit]) -> Vec<Diagnostic> {
                 let takes_value = |i: &&InitDecl| i.params.first().and_then(|p| p.label.as_ref()).is_some_and(|l| l.name == "wrappedValue");
                 let value_init = inits.is_empty() || inits.iter().any(takes_value);
                 let plain_init = inits.iter().any(|i| !takes_value(i));
-                wrappers.insert(d.name.name.clone(), Wrapper { generic: d.generics.params.len(), value_init, plain_init });
+                let projected = d.members.iter().find_map(|m| match &m.kind {
+                    ItemKind::Var(v) if matches!(&v.pattern.kind, PatternKind::Ident(id) if id.name == "projectedValue") && !m.mods.is_static => {
+                        v.ty.clone().map(|t| (t, !v.is_let && (v.getter.is_none() || v.setter.is_some())))
+                    }
+                    _ => None,
+                });
+                let params = d.generics.params.iter().map(|p| p.name.name.clone()).collect();
+                wrappers.insert(d.name.name.clone(), Wrapper { generic: d.generics.params.len(), value_init, plain_init, params, projected });
                 item.attrs.retain(|a| a.name.name != "propertyWrapper");
             }
         }
@@ -210,8 +221,42 @@ fn rewrite_type(d: &mut StructDecl, is_struct: bool, wrappers: &HashMap<String, 
         v.getter = Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(storage_ref()), span: sp }], span: sp });
         v.setter = Some(Accessor { param: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(set), span: sp }], span: sp }, span: sp });
         m.attrs = attrs;
+        // `$x`: the wrapper's `projectedValue` (`$` is a character of the name, as Swift spells it)
+        let projected = info.projected.as_ref().map(|(pt, settable)| {
+            let map: HashMap<String, Type> = info.params.iter().cloned().zip(std::iter::once(ty.clone())).collect();
+            let pt = crate::lower::tyenv::subst(pt, &map, None);
+            let lo = Span::new(sp.lo, sp.lo);
+            let inner = Span::new(sp.lo, sp.lo + 1);
+            let proj = || {
+                let this = Expr { kind: ExprKind::SelfValue, span: lo };
+                let storage = Expr { kind: ExprKind::Member(Box::new(this), Ident { name: w.storage(), span: inner }), span: inner };
+                e(ExprKind::Member(Box::new(storage), id("projectedValue")))
+            };
+            let setter = settable.then(|| {
+                let set = e(ExprKind::Assign(AssignOp::Assign, Box::new(proj()), Box::new(e(ExprKind::Ident(id("newValue"), vec![])))));
+                Accessor { param: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(set), span: sp }], span: sp }, span: sp }
+            });
+            Item {
+                attrs: vec![],
+                vis: m.vis,
+                mods: Modifiers::default(),
+                kind: ItemKind::Var(VarDecl {
+                    is_let: false,
+                    pattern: Pattern { kind: PatternKind::Ident(id(&format!("${}", w.name.name))), span: sp },
+                    ty: Some(pt),
+                    init: None,
+                    getter: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(proj()), span: sp }], span: sp }),
+                    setter,
+                    will_set: None,
+                    did_set: None,
+                    settable: false,
+                }),
+                span: sp,
+            }
+        });
         d.members.push(storage);
         d.members.push(m);
+        d.members.extend(projected);
         // (the memberwise initializer takes the wrapped value when the wrapper is made from one)
         if info.value_init {
             stored.push(Some((w.name.clone(), ty, w.init.clone(), Some(wrapped.len()))));

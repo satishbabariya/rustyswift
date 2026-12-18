@@ -3,3 +3,5 @@
 30 10
 25 xy B
 16 5 ["set 15", "set 16"]
+al false 5 true
+true false alice true -1 false
