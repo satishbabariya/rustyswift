@@ -215,7 +215,7 @@ impl<'a> Lcx<'a> {
                     return false;
                 }
                 match n.as_str() {
-                    "Array" | "Optional" | "Dictionary" | "Set" => ga.iter().all(go),
+                    "Array" | "ArraySlice" | "Optional" | "Dictionary" | "Set" => ga.iter().all(go),
                     "Void" => true,
                     _ => builtin_type(n).is_some() && ga.is_empty() && !matches!(n.as_str(), "Result"),
                 }
