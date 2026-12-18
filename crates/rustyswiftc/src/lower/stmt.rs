@@ -992,6 +992,16 @@ impl<'a> Lcx<'a> {
     }
 
     fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
+        // a local of function type (`body: () throws(E) -> T`): its type says what it throws
+        if let ExprKind::Ident(..) = &callee.kind
+            && let Some(Type { kind: TypeKind::Function { effects, .. }, .. }) = self.type_of(callee)
+        {
+            return match &effects.throws {
+                None => Ok(None),
+                Some(Some(t)) if !effects.rethrows => Ok(Some((**t).clone())),
+                _ => Err(()),
+            };
+        }
         let fs: Vec<crate::index::FuncInfo> = match &callee.kind {
             ExprKind::Ident(id, _) => {
                 let free: Vec<crate::index::FuncInfo> = self.ix.candidates(&id.name, false).into_iter().cloned().collect();
