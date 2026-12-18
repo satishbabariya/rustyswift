@@ -221,8 +221,9 @@ impl<T: SwiftDescription> SwiftDescription for ArraySlice<T> {
     fn description(&self) -> String {
         self.elems.as_slice().description()
     }
+    /// Swift names the type when a slice is an element or a field: `[ArraySlice([1, 2])]`
     fn debugDescription(&self) -> String {
-        self.elems.as_slice().description()
+        format!("ArraySlice({})", self.elems.as_slice().description())
     }
     fn ts_type_name(n: &mut TypeName) {
         n.std("ArraySlice");

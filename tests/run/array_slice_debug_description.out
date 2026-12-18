@@ -1,0 +1,11 @@
+[20, 30]
+[20, 30]
+ArraySlice([20, 30])
+[ArraySlice([20, 30]), ArraySlice([10])]
+[1: ArraySlice([20, 30])]
+(ArraySlice([20, 30]), 1)
+Window(name: "mid", items: ArraySlice([20, 30]))
+[40]
+Optional(ArraySlice([40]))
+[ArraySlice([10, 20]), ArraySlice([40])]
+ArraySlice([20, 30])
