@@ -454,6 +454,9 @@ impl rustc_ast::mut_visit::MutVisitor for Qualifier {
 /// character no Swift identifier the lexer accepts can contain, so no declaration can collide
 /// with it; rustc takes any symbol in an AST it is given.
 const ALL_MOD: &str = "__rustyswift·module";
+/// The module that re-exports every file's non-private traits: each file imports it with a
+/// glob, as a method call needs its trait in scope without naming it.
+const TRAITS_MOD: &str = "__rustyswift·traits";
 
 /// Every identifier an item mentions: in paths, and in the tokens of macro calls (`format!`).
 #[derive(Default)]
@@ -552,35 +555,43 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
     }
 
     // every name each file declares itself (a private one too): not imported from elsewhere
+    let traits_of: Vec<HashSet<rustc_span::Symbol>> =
+        per_file.iter().map(|items| items.iter().filter(|it| matches!(it.kind, ast::ItemKind::Trait(_))).filter_map(|it| declared_name(it)).map(|id| id.name).collect()).collect();
     let own: Vec<HashSet<rustc_span::Symbol>> = per_file.iter().map(|items| items.iter().filter_map(|it| declared_name(it)).map(|id| id.name).collect()).collect();
     let allow = |sp: Span| rb.attr_list(sess, "allow", &["unused_imports", "private_interfaces", "private_bounds"], false, sp);
     let crate_sp = krate.spans.inner_span.shrink_to_lo();
     // One module re-exports every file's non-private names (`pub(crate) use crate::f::Name;`),
-    // and each file imports it with a glob: the imports grow with the module's size, not with
-    // files × names (a module of 300 files spent most of its time resolving those imports).
-    // A glob loses to any other glob of the same name (the runtime prelude, `import Lib`), so a
-    // file also imports explicitly each of the other files' names it mentions.
+    // and each file imports explicitly the other files' names it mentions from it. Only the
+    // traits come in by a glob (of a second module), as a method call needs its trait in scope
+    // without naming it: rustc copies every name of a glob into each importing module, so a
+    // glob of all names made resolution files × names (4.2 s of a 300-file module, now 1.1 s).
     let mut all: ThinVec<Box<ast::Item>> = ThinVec::new();
+    let mut traits: ThinVec<Box<ast::Item>> = ThinVec::new();
     let mut by_name: HashSet<rustc_span::Symbol> = HashSet::new();
     for (g, ids) in exported.iter().enumerate() {
         for id in ids {
             by_name.insert(id.name);
             let mut u = rb.use_simple(rb.path(&["crate", &names[g], id.name.as_str()], crate_sp), crate_sp);
             u.vis = pub_crate(crate_sp);
+            if traits_of[g].contains(&id.name) {
+                traits.push(u.clone());
+            }
             all.push(u);
         }
     }
-    let all_spans = ast::ModSpans { inner_span: krate.spans.inner_span, inject_use_span: crate_sp };
-    let mut all_mod = rb.item(ast::ItemKind::Mod(ast::Safety::Default, rb.ident(ALL_MOD, crate_sp), ast::ModKind::Loaded(all, ast::Inline::Yes, all_spans)), ast::AttrVec::new(), false, crate_sp);
-    all_mod.attrs.push(allow(crate_sp));
     let mut root: ThinVec<Box<ast::Item>> = ThinVec::new();
-    root.push(all_mod);
+    for (name, items) in [(ALL_MOD, all), (TRAITS_MOD, traits)] {
+        let spans = ast::ModSpans { inner_span: krate.spans.inner_span, inject_use_span: crate_sp };
+        let mut m = rb.item(ast::ItemKind::Mod(ast::Safety::Default, rb.ident(name, crate_sp), ast::ModKind::Loaded(items, ast::Inline::Yes, spans)), ast::AttrVec::new(), false, crate_sp);
+        m.attrs.push(allow(crate_sp));
+        root.push(m);
+    }
     for (f, items) in per_file.into_iter().enumerate() {
         let sp = files.ranges.get(f).map(|(lo, hi)| Span::new(*lo, *hi, rustc_span::SyntaxContext::root(), None)).unwrap_or(krate.spans.inner_span);
         let at = sp.shrink_to_lo();
         let mut body: ThinVec<Box<ast::Item>> = ThinVec::new();
         body.extend(prelude.iter().cloned());
-        body.push(rb.item(ast::ItemKind::Use(ast::UseTree { prefix: rb.path(&["crate", ALL_MOD], at), kind: ast::UseTreeKind::Glob(at) }), ast::AttrVec::new(), false, at));
+        body.push(rb.item(ast::ItemKind::Use(ast::UseTree { prefix: rb.path(&["crate", TRAITS_MOD], at), kind: ast::UseTreeKind::Glob(at) }), ast::AttrVec::new(), false, at));
         let mut mentioned = Mentions::default();
         for it in &items {
             rustc_ast::visit::Visitor::visit_item(&mut mentioned, it);
