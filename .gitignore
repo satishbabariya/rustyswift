@@ -9,3 +9,6 @@ dist/
 .build/
 /tests/apps/out/
 /tests/bench/out/
+
+# rustc internal compiler error dumps
+rustc-ice-*.txt
