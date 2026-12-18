@@ -23,7 +23,6 @@ fn array_init() {
     assert_eq!(::rustyswift_rt::ts_array(&*::rustyswift_rt::Subscript::ts_at(&xs, 1..=2)), vec![2, 3]);
     assert_eq!(::rustyswift_rt::ts_array(&(1..=3)), vec![1i64, 2, 3]);
     assert_eq!(::rustyswift_rt::ts_array(&(0..3)), vec![0i64, 1, 2]);
-    assert_eq!(::rustyswift_rt::ts_array(&zip(vec![1i64], strs(&["a"]))).ts_count(), 1);
     assert_eq!(::rustyswift_rt::ts_array(&xs.reversed()), vec![2, 3, 2, 1]);
     assert_eq!(::rustyswift_rt::ts_array(&String::from("ab")), vec![::rustyswift_rt::Character::from_char('a'), ::rustyswift_rt::Character::from_char('b')]);
     let mut sorted = ::rustyswift_rt::ts_array(&::rustyswift_rt::ts_set(&xs));
@@ -85,7 +84,6 @@ fn reduce_into_and_friends() {
     });
     assert_eq!(counts["a"], 2);
     assert_eq!(xs.enumerated().ts_map(|__0| __0.offset() * __0.element()), vec![0, 2, 6, 6]);
-    assert_eq!(zip(xs.clone(), strs(&["a", "b"])).ts_map(|__0| __0.0), vec![1, 2]);
     assert_eq!(vec![vec![1i64], vec![2, 3]].flatMap(|__0| __0), vec![1, 2, 3]);
     assert_eq!(strs(&["1", "x", "3"]).compactMap(|__0| ::rustyswift_rt::ts_convert::<i64, _>(__0)), vec![1, 3]);
     assert_eq!(xs.sorted__by(|__0, __1| __0 > __1), vec![3, 2, 2, 1]);

@@ -257,6 +257,11 @@ pub struct Index {
     /// std modules brought in by `import std.fs`, `import std.sync.mpsc`: the module's own name
     /// and its path (`fs` → `std.fs`), so that `fs.read_to_string(p)` names it (#427)
     pub imported_modules: HashMap<String, Vec<String>>,
+    /// the public free functions of the standard library's RustySwift part (`rustyswift_core`),
+    /// by base name, from its interface (`librustyswift_core.rustyswiftmodule`): a call that no
+    /// declaration of the program matches resolves against them, so their parameters' labels,
+    /// conventions and types apply as to the program's own functions
+    pub core_funcs: HashMap<String, Vec<FuncInfo>>,
 }
 
 #[derive(Clone, Debug)]

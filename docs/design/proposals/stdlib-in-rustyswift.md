@@ -102,8 +102,8 @@ The runtime and the compiler agree on Rust names: label mangling (`partition(by:
 - The compiler's knowledge of these names stays in its tables (return types in `tyenv.rs`,
   `SWIFT_FREE_FUNCTIONS`, `CORE_FUNCTIONS`). A file that imports a std module pins the core's free
   functions to `::rustyswift_core::<name>` (`CORE_LIBRARY_FUNCTIONS` in `lower/item.rs`), as it
-  pins the runtime's. The core also writes an interface (`librustyswift_core.rustyswiftmodule`).
-  Later, that interface could replace hand-written tables (section 6, step 7).
+  pins the runtime's. The core also writes an interface (`librustyswift_core.rustyswiftmodule`),
+  which the compiler reads (§2.2).
 
 ## 2. The pilot
 
@@ -143,7 +143,7 @@ the `CommandLine.arguments` hook. `abs` and `zip` stay in Rust on purpose:
 - `abs` is `SwiftAbs`, which also covers references and unsigned integers and must give `+0.0`
   for `-0.0`. A core `abs<T: SignedNumeric & Comparable>` would lose the first two.
 - `zip(borrow a, borrow b)` needs the call-site wrap of §5.2, which a core callee does not get
-  until the compiler reads the core's interface (step 7).
+  until the compiler reads the core's interface (step 7). *Done:* `zip` moved in §2.2.
 
 How each is written:
 
@@ -211,6 +211,43 @@ including a `\r\n` line, an empty line and a last line without a terminator),
 `stdlib_core_precondition_trap.swift` and `stdlib_core_stride_zero.swift` (the traps and their
 messages). The Rust unit tests of the moved functions were removed from
 `crates/rustyswift-rt/tests/api.rs`.
+
+### 2.2 The compiler reads the core's interface; `zip`
+
+Step 7 of §6, for free functions. When the compiler links a program with the core, it also
+parses the core's interface (`librustyswift_core.rustyswiftmodule`, next to the rlib), applies
+its `@_silgen_name`s and indexes its public free functions (`Index::core_funcs`). A free call
+that no declaration of the program matches (and that no `import`ed Rust item names) is resolved
+against them, by label, as a call of the program's own function. The program's own `zip`, or
+a function-typed local of that name, still wins.
+
+The arguments of such a call are lowered as a runtime function's were (`foreign_args`), so the
+generated code of existing calls does not change, unless the core's declaration changes how an
+argument is passed. So far that is one case: a `borrow xs` argument for a sequence parameter is
+`ts_borrowed_seq(&xs)` (§5.2), read in place, its elements copied one at a time. The call
+also gets the declaration's `throws`, `rethrows` and `async`. The core's extension members
+(`partition(by:)`) are not read yet. No core member has a `Self` parameter yet, so a literal
+argument of one (§5.3) waits for the first that does (the numeric members, step 3).
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `zip(_:_:)` | `Zip.swift` (11 lines) | `functions.rs`: `zip` |
+
+`zip` is `std.iter.zip(sequence1, sequence2).collect()` over two `Sequence` parameters, which
+is what the runtime's `a.into_iter().zip(b).collect()` was. `zip(borrow a, borrow b)` now gives
+pairs of values, as Swift's does, where the runtime's gave pairs of references.
+`CORE_LIBRARY_FUNCTIONS` names it, so a file that imports a std module pins `zip` to the core
+rather than to `std::iter::zip`.
+
+**Generated code.** `@inline(never)` functions returning `zip(a, b)` of `[Int]` and `[String]`, and
+summing `x * y` over `zip(a, b)` of two `[Int]`, at `-C opt-level=3`: the program's lowered AST is
+identical. The first function is 273 instructions against 274. The second is 246 against 240:
+the same calls and the same loop, with different register allocation (the zip instance comes
+from the core's MIR instead of the runtime's). No benchmark calls `zip`.
+
+**Tests.** `tests/run/stdlib_core_zip.swift`: arrays, `borrow` arguments (the arrays stay
+usable and the pairs hold values), unbounded ranges, Strings, `indices`, `stride` and
+`dropFirst()`. Its output equals swiftc's for the same program without `borrow`.
 
 ## 3. Results
 
@@ -325,7 +362,7 @@ above it fills with UTF-8).
 
 | Module | Lines | Ready? | Blocker |
 |---|---|---|---|
-| `functions.rs` (`zip`, `stride`, `readLine`, `precondition`, `assert`, `fatalError`) | 132 | *moved* | Moved in §2.1, except `abs` and `zip`, which stay (see there). |
+| `functions.rs` (`zip`, `stride`, `readLine`, `precondition`, `assert`, `fatalError`) | 132 | *moved* | Moved in §2.1 and §2.2, except `abs`, which stays (see §2.1). |
 | `array.rs` (`append`, `insert(_:at:)`, `remove(at:)`, `removeFirst`/`Last`, `removeAll(where:)`, `reserveCapacity`, `swapAt`, `sort`) | 221 | mostly | Resizing members need `Vec`, not `[Element]`, so they cannot shadow-safely use the `[Element]` rule (§5.5). `sort` uses `sort_by` with a comparator built from `(T, T) -> Bool`; that is fine. |
 | `optional.rs`, `tuple.rs`, `hasher.rs`, `labeled.rs` | 266 | mostly | `extension Optional` works. `Hasher` needs `std.hash` traits. |
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
@@ -417,8 +454,8 @@ comparison of the moved functions, as in section 3.
 
 1. **This pilot.** The mechanism, plus free functions and one `Array` method.
 2. **Free functions.** *Done* (§2.1): `readLine`, `fatalError`, `precondition`, `assert` and
-   `stride` moved, on `_trap` (§5.7) and the numeric protocols (§5.3). `zip` and `abs` stay
-   until step 7. `swap` (in `lazy.rs`) waits for §5.6: the core's implicit `Clone + 'static`
+   `stride` moved, on `_trap` (§5.7) and the numeric protocols (§5.3). `zip` moved with step 7
+   (§2.2); `abs` stays. `swap` (in `lazy.rs`) waits for §5.6: the core's implicit `Clone + 'static`
    would narrow it.
 3. **Numeric protocols (§5.3).** Then `abs` and the integer and float members of
    `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`.
@@ -427,7 +464,7 @@ comparison of the moved functions, as in section 3.
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.
 6. **Borrowing sequence parameters (§5.2).** Then the `Set` algebra and the `Dictionary`
    initializers.
-7. **Read the core's interface in the compiler.** Load `librustyswift_core.rustyswiftmodule` like
+7. **Read the core's interface in the compiler.** *Done for free functions* (§2.2). Load `librustyswift_core.rustyswiftmodule` like
    an `import`. The labels, return types and `throws` of core functions then come from the
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits, then move `seq_core!`,

@@ -1,12 +1,12 @@
 //! Swift global functions. The compiler emits these as plain paths
-//! (`abs(x)`, `zip(a, b)`), resolved through the prelude glob.
+//! (`abs(x)`), resolved through the prelude glob.
 //! Arity overloads (Swift's default arguments) get `ts_<name>_<arity>` names.
 //!
 //! `min`, `max` (and `ts_min_3`, `ts_min_4`, `ts_max_3`, `ts_max_4`), `sqrt`, `pow`, `floor`,
-//! `ceil`, `fatalError`, `precondition`, `assert`, `stride` and `readLine` are written in
+//! `ceil`, `fatalError`, `precondition`, `assert`, `stride`, `readLine` and `zip` are written in
 //! RustySwift: `stdlib/*.swift`, the crate `rustyswift_core`
 //! (docs/design/proposals/stdlib-in-rustyswift.md). What stays here is `_trap` (their `panic!`),
-//! `abs` (over references and unsigned integers too) and `zip` (over borrowed sequences).
+//! `_strideStep`, and `abs` (over references and unsigned integers too).
 
 use std::fmt::Display;
 
@@ -42,12 +42,6 @@ pub fn _strideStep<T: crate::AdditiveArithmetic>(start: T, stride: T, index: i64
 #[inline]
 pub fn _isDebugAssertConfiguration() -> bool {
     cfg!(debug_assertions)
-}
-
-/// Swift `zip(_:_:)`, as an Array of pairs. The arguments are consumed (Rust
-/// semantics). Pass `borrow xs` (`&xs`) to zip references.
-pub fn zip<A: IntoIterator, B: IntoIterator>(a: A, b: B) -> Vec<(A::Item, B::Item)> {
-    a.into_iter().zip(b).collect()
 }
 
 /// Swift `CommandLine.arguments`: the program's path, then its arguments.
