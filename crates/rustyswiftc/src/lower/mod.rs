@@ -894,11 +894,11 @@ fn bound_names(t: &Type) -> Vec<String> {
 
 /// Swift's collection protocols, which lower to the runtime's traits of the same names (#330).
 /// Swift's numeric protocols, which the runtime declares as traits implemented by the primitive
-/// numbers (`rustyswift_rt::numeric_protocols`).
+/// numbers (`rustyswift_rt::numeric_protocols`), and `Strideable`, which only the core declares.
 pub fn is_numeric_protocol(p: &str) -> bool {
     matches!(
         p,
-        "AdditiveArithmetic" | "Numeric" | "SignedNumeric" | "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" | "FloatingPoint" | "BinaryFloatingPoint"
+        "AdditiveArithmetic" | "Numeric" | "Strideable" | "SignedNumeric" | "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" | "FloatingPoint" | "BinaryFloatingPoint"
     )
 }
 
@@ -906,9 +906,18 @@ pub fn is_numeric_protocol(p: &str) -> bool {
 /// them names the core's trait, whose supertrait is the runtime's trait of the same name (so the
 /// operators, literals and conversions keep working), and the core's extensions of them hang off
 /// it. `AdditiveArithmetic`, `Numeric` and `SignedNumeric` stay the runtime's: the program's own
-/// types conform to them.
+/// types conform to them. `Strideable` has no runtime trait (§2.16).
 pub fn is_core_numeric_protocol(p: &str) -> bool {
-    matches!(p, "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" | "FloatingPoint" | "BinaryFloatingPoint")
+    matches!(p, "Strideable" | "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" | "FloatingPoint" | "BinaryFloatingPoint")
+}
+
+/// The associated types of a numeric protocol the core declares, its inherited ones included.
+pub fn core_numeric_assoc_types(p: &str) -> &'static [&'static str] {
+    match p {
+        "Strideable" | "FloatingPoint" | "BinaryFloatingPoint" => &["Stride"],
+        "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" => &["Stride", "Magnitude"],
+        _ => &[],
+    }
 }
 
 impl Lcx<'_> {

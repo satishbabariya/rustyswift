@@ -8,12 +8,25 @@
 // `FloatingPointTypes.swift.gyb` generate per type.
 //
 // `AdditiveArithmetic`, `Numeric` and `SignedNumeric` stay the runtime's: the program's own
-// types conform to them.
+// types conform to them. `Strideable` is the core's alone (§2.16): no runtime trait refines it.
+
+/// A type whose values can be offset and measured by a `Stride`: the integers (by `Int`) and the
+/// floating-point types (by themselves). A program's own type cannot conform yet: its witnesses
+/// are not matched to the core's requirements. `stride(from:to:by:)` is still written over
+/// `AdditiveArithmetic & Comparable` (`Stride.swift`).
+public protocol Strideable: Comparable {
+    /// The type of a distance between two values.
+    associatedtype Stride: Comparable, SignedNumeric
+    /// The distance from this value to `other`: `other - self`.
+    func distance(to other: Self) -> Stride
+    /// The value `n` away from this one: `self + n`.
+    func advanced(by n: Stride) -> Self
+}
 
 /// An integer type with a binary representation. (`max`, `min` and `bitWidth` are
 /// `FixedWidthInteger`'s in Swift. Every integer type here has a fixed width, and the extension in
 /// `Integers.swift` is written with them, so they are required here, as the runtime had them.)
-public protocol BinaryInteger: Numeric, Comparable, Hashable {
+public protocol BinaryInteger: Numeric, Comparable, Hashable, Strideable where Stride == Int {
     /// The type of `magnitude`: the unsigned integer type of the same width.
     associatedtype Magnitude
     /// The absolute value of this value, as a `Magnitude`: `Int8(-128).magnitude` is 128.
@@ -41,7 +54,7 @@ public protocol UnsignedInteger: BinaryInteger {}
 
 /// A floating-point numeric type. The requirements are implemented per type below; the members
 /// written with them are the protocol extension in `FloatingPoint.swift`.
-public protocol FloatingPoint: SignedNumeric, Comparable {
+public protocol FloatingPoint: SignedNumeric, Comparable, Strideable where Stride == Self {
     /// The mathematical constant pi, rounded toward zero.
     static var pi: Self { get }
     /// Positive infinity.
@@ -75,7 +88,7 @@ public protocol FloatingPoint: SignedNumeric, Comparable {
 public protocol BinaryFloatingPoint: FloatingPoint {}
 
 // (`Int64` is `Int`, and `Float64` is `Double`: the same Rust types)
-extension Int: BinaryInteger, FixedWidthInteger, SignedInteger {
+extension Int: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     public typealias Magnitude = UInt64
     @inlinable
     public var magnitude: UInt64 { self.unsigned_abs() }
@@ -89,8 +102,15 @@ extension Int: BinaryInteger, FixedWidthInteger, SignedInteger {
     public static var min: Int { -9223372036854775808 }
     @inlinable
     public static var bitWidth: Int { 64 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> Int { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: Int) -> Int { self._distance(to: other) }
 }
-extension Int8: BinaryInteger, FixedWidthInteger, SignedInteger {
+extension Int8: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     public typealias Magnitude = UInt8
     @inlinable
     public var magnitude: UInt8 { self.unsigned_abs() }
@@ -104,8 +124,15 @@ extension Int8: BinaryInteger, FixedWidthInteger, SignedInteger {
     public static var min: Int8 { -128 }
     @inlinable
     public static var bitWidth: Int { 8 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> Int8 { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: Int8) -> Int { self._distance(to: other) }
 }
-extension Int16: BinaryInteger, FixedWidthInteger, SignedInteger {
+extension Int16: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     public typealias Magnitude = UInt16
     @inlinable
     public var magnitude: UInt16 { self.unsigned_abs() }
@@ -119,8 +146,15 @@ extension Int16: BinaryInteger, FixedWidthInteger, SignedInteger {
     public static var min: Int16 { -32768 }
     @inlinable
     public static var bitWidth: Int { 16 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> Int16 { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: Int16) -> Int { self._distance(to: other) }
 }
-extension Int32: BinaryInteger, FixedWidthInteger, SignedInteger {
+extension Int32: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     public typealias Magnitude = UInt32
     @inlinable
     public var magnitude: UInt32 { self.unsigned_abs() }
@@ -134,8 +168,15 @@ extension Int32: BinaryInteger, FixedWidthInteger, SignedInteger {
     public static var min: Int32 { -2147483648 }
     @inlinable
     public static var bitWidth: Int { 32 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> Int32 { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: Int32) -> Int { self._distance(to: other) }
 }
-extension UInt: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+extension UInt: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt
     @inlinable
     public var magnitude: UInt { self }
@@ -149,8 +190,15 @@ extension UInt: BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public static var min: UInt { 0 }
     @inlinable
     public static var bitWidth: Int { 64 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> UInt { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: UInt) -> Int { self._distance(to: other) }
 }
-extension UInt64: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+extension UInt64: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt64
     @inlinable
     public var magnitude: UInt64 { self }
@@ -164,8 +212,15 @@ extension UInt64: BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public static var min: UInt64 { 0 }
     @inlinable
     public static var bitWidth: Int { 64 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> UInt64 { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: UInt64) -> Int { self._distance(to: other) }
 }
-extension UInt8: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+extension UInt8: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt8
     @inlinable
     public var magnitude: UInt8 { self }
@@ -179,8 +234,15 @@ extension UInt8: BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public static var min: UInt8 { 0 }
     @inlinable
     public static var bitWidth: Int { 8 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> UInt8 { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: UInt8) -> Int { self._distance(to: other) }
 }
-extension UInt16: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+extension UInt16: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt16
     @inlinable
     public var magnitude: UInt16 { self }
@@ -194,8 +256,15 @@ extension UInt16: BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public static var min: UInt16 { 0 }
     @inlinable
     public static var bitWidth: Int { 16 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> UInt16 { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: UInt16) -> Int { self._distance(to: other) }
 }
-extension UInt32: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+extension UInt32: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt32
     @inlinable
     public var magnitude: UInt32 { self }
@@ -209,8 +278,20 @@ extension UInt32: BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public static var min: UInt32 { 0 }
     @inlinable
     public static var bitWidth: Int { 32 }
+    public typealias Stride = Int
+    @inlinable
+    @track_caller
+    public func advanced(by n: Int) -> UInt32 { self._advanced(by: n) }
+    @inlinable
+    @track_caller
+    public func distance(to other: UInt32) -> Int { self._distance(to: other) }
 }
-extension Double: FloatingPoint, BinaryFloatingPoint {
+extension Double: Strideable, FloatingPoint, BinaryFloatingPoint {
+    public typealias Stride = Double
+    @inlinable
+    public func advanced(by n: Double) -> Double { self + n }
+    @inlinable
+    public func distance(to other: Double) -> Double { other - self }
     @inlinable
     public static var pi: Double { 3.141592653589793 }
     @inlinable
@@ -248,7 +329,12 @@ extension Double: FloatingPoint, BinaryFloatingPoint {
 }
 
 // `Float.pi` is rounded toward zero, as Swift's is: 3.1415925, one ulp below the nearest `Float`
-extension Float: FloatingPoint, BinaryFloatingPoint {
+extension Float: Strideable, FloatingPoint, BinaryFloatingPoint {
+    public typealias Stride = Float
+    @inlinable
+    public func advanced(by n: Float) -> Float { self + n }
+    @inlinable
+    public func distance(to other: Float) -> Float { other - self }
     @inlinable
     public static var pi: Float { 3.1415925 }
     @inlinable

@@ -324,6 +324,16 @@ impl<'a> Lcx<'a> {
         {
             return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
         }
+        // so is one of the core's numeric protocols in an extension of one (`extension Strideable
+        // { func hop(_ n: Stride) -> Self }`)
+        if let [seg] = segs
+            && seg.generic_args.is_empty()
+            && !self.is_generic_name(&seg.name.name)
+            && self.self_types.last().is_some_and(|t| t == "Self")
+            && super::core_numeric_assoc_types(&self.foreign_ext_head).contains(&seg.name.name.as_str())
+        {
+            return self.rb.ty_path(self.rb.path(&["Self", &seg.name.name], sp));
+        }
         // a member `typealias` of the type being declared (`typealias Element = Int` in a
         // sequence, used as `AnyIterator<Element>`) is its target
         if let [seg] = segs

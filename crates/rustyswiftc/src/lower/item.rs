@@ -2513,7 +2513,8 @@ impl<'a> Lcx<'a> {
         // operators, literals and conversions (#481)
         // (numbers, not class references: no `Rc` forwarding)
         let core_numeric = self.is_core_numeric_decl(&p.name.name);
-        if core_numeric {
+        // (`Strideable` is the core's alone)
+        if core_numeric && p.name.name != "Strideable" {
             bounds.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", &p.name.name], sp), false));
         }
         // requirements a class reference (`Rc<T>`) forwards to its object (class protocols)

@@ -942,7 +942,7 @@ requirement and its witnesses could not agree on one, and these stayed in the ru
   over a rule too.
 - **Where the requirements are.** Swift declares `max`, `min` and the static `bitWidth` on
   `FixedWidthInteger`. Here every integer type is fixed-width and the core's `extension
-  BinaryInteger` (`advanced(by:)`, `distance(to:)`) is written with them, so they stay required by
+  BinaryInteger` (`advanced(by:)`, `distance(to:)`, §2.16) is written with them, so they stay required by
   `BinaryInteger`, as the runtime's `SwiftInteger` was. Swift's instance `bitWidth` is not added:
   in Rust it would make `Int.bitWidth` ambiguous with the static one.
 
@@ -997,6 +997,83 @@ same opcode sequence as without the attribute.
 **Tests.** `tests/run/inlinable_properties.swift`: `@inlinable` on a computed property, on a static
 one, on one with a setter, on an extension's and on an enum's, and `@inline(__always)` on a
 `get`-block property. Its output equals swiftc's.
+
+### 2.16 `Strideable` (#481, stage d)
+
+The core declares `Strideable`, the last numeric protocol the runtime did not have. The numbers
+conform to it in `Numeric.swift`, as Swift's gyb files make them:
+
+```swift
+public protocol Strideable: Comparable {
+    associatedtype Stride: Comparable, SignedNumeric
+    func distance(to other: Self) -> Stride
+    func advanced(by n: Stride) -> Self
+}
+public protocol BinaryInteger: Numeric, Comparable, Hashable, Strideable where Stride == Int { … }
+public protocol FloatingPoint: SignedNumeric, Comparable, Strideable where Stride == Self { … }
+extension Int8: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
+    public typealias Stride = Int
+    @inlinable @track_caller
+    public func advanced(by n: Int) -> Int8 { self._advanced(by: n) }
+    @inlinable @track_caller
+    public func distance(to other: Int8) -> Int { self._distance(to: other) }
+    …
+}
+extension Double: Strideable, FloatingPoint, BinaryFloatingPoint {
+    public typealias Stride = Double
+    @inlinable public func advanced(by n: Double) -> Double { self + n }
+    @inlinable public func distance(to other: Double) -> Double { other - self }
+    …
+}
+```
+
+- **Constraints.** `T: Strideable` names the core's trait, and `T.Stride` its associated type.
+  `Strideable` has no runtime trait, so unlike the other numeric protocols (§2.10), the core's
+  declaration gets no runtime supertrait.
+- **The integers' witnesses.** The overflow checks of `advanced(by:)` and `distance(to:)` (§2.6)
+  stay in one generic `extension BinaryInteger`, renamed `_advanced(by:)` and `_distance(to:)`, and
+  each integer type's witnesses forward to them. Swift gives the witnesses once, as the protocol
+  extension's defaults. Here that would be a blanket `impl<T: BinaryInteger> Strideable for T`,
+  and `BinaryInteger` refines `Strideable`, so the impl would need itself (a cycle). The
+  extension keeps `Self(…)` and `Int(self)`, which lower to `ts_int_convert`. A free generic
+  function's `T(…)` lowers to `ts_convert` instead. Its checks are two-sided where
+  `ts_int_convert`'s are not, and that cost six instructions in a loop over `[Int16]`.
+- **The floats' witnesses.** These are per type, as #481 planned. The `extension FloatingPoint`
+  members of §2.5 are removed.
+- **`Stride` for the floats.** `FloatingPoint` requires `Stride == Self`. Swift does not, though
+  `Double`'s and `Float`'s strides are themselves. Generic code over `T: FloatingPoint` keeps
+  `x.advanced(by: x)`, as before.
+- **Extensions.** A program's `extension Strideable` is lowered as the other numeric protocols'
+  extensions are (`foreign_extension`). In it, and in an `extension BinaryInteger` or
+  `FloatingPoint`, a bare `Stride` (and an integer's `Magnitude`) is `Self::Stride`.
+
+Not done:
+- A program's own type cannot conform. Its witnesses' parameter conventions are inferred
+  (`borrowing other: Day`), and the core's requirement takes `Self` by value. Its `Stride` is not
+  inferred, and `Strideable` does not derive `PartialEq` as `Comparable` does. The fix is for
+  the compiler to read the core's protocols, as it reads its free functions (§6 step 7).
+- `stride(from:to:by:)` is still written over `AdditiveArithmetic & Comparable` (§2.1). It needs a
+  program's types to conform first.
+- `where T.Stride == Int` on a function is not accepted yet (a same-type requirement on an
+  associated type with a concrete type).
+
+**Generated code.** Identical, against `main`'s compiler. A `-C opt-level=3` program with seven
+`@inline(never)` functions has the same opcode sequence: `advanced(by:)` and `distance(to:)` over
+`[Int16]`, `[UInt]` and `[Double]`, the same through `T: BinaryInteger` (`Int16`, `UInt`) and
+`T: FloatingPoint` (`Double`, `Float`), and `stride(from:to:by:)` over `Int` and
+`stride(from:through:by:)` over `Double`. So do §2.14's integer program, §2.15's floating-point
+program and all 12 benchmark binaries (the same as §2.15's).
+
+**Tests.** `tests/run/stdlib_core_strideable.swift` covers:
+- generic functions over `T: Strideable` returning `T.Stride` or taking one, with integers of
+  several widths, `Double` and `Float`;
+- `Strideable & Hashable`;
+- the same through `BinaryInteger`, `FixedWidthInteger` and `FloatingPoint`;
+- an `extension Strideable` using `Stride`, and `extension BinaryInteger` and `FloatingPoint`
+  using `Stride` and `Magnitude`;
+- the extremes (`UInt.max`, `Int.min`, `Int32.min` to `Int32.max`).
+
+Its output equals swiftc's. `stdlib_core_advanced_trap.swift` still traps at the caller.
 
 ## 3. Results
 
@@ -1119,7 +1196,7 @@ above it fills with UTF-8).
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
 | `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and the first eight algorithms of `seq_core!` moved (§2.13). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
-| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). |
+| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
 
 ## 5. Language features a full move needs
@@ -1150,7 +1227,7 @@ Each item was hit in this pilot or in the attempts that preceded it.
    it too (`tests/run/sequence_borrow_params.swift`). This works in the core and from programs.
    `for x in borrow s` over such a parameter reads its elements in place, so a `borrow xs`
    argument's elements are copied only where the loop keeps them (§2.8).
-3. **Numeric protocols.** *Done, but for `Strideable`.* `AdditiveArithmetic`,
+3. **Numeric protocols.** *Done* (`Strideable` in §2.16). `AdditiveArithmetic`,
    `Numeric`, `SignedNumeric`, `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`,
    `UnsignedInteger`, `FloatingPoint` and `BinaryFloatingPoint` were already constraints (the
    runtime's `numeric_protocols` traits). They can now also be extended: `extension BinaryInteger`
@@ -1161,8 +1238,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)` and the floating-point methods has the
    receiver's type, and `truncatingRemainder(dividingBy:)` and the other float methods return it.
    `tests/run/numeric_protocol_extensions.swift` covers this. `T(x)` between two generic
-   integer types and `numericCast` are done (§2.6). Still missing: `Strideable` (with its
-   `Stride`). A program calling a core member with a `Self` parameter on a generic `T` cannot
+   integer types and `numericCast` are done (§2.6). `Strideable` and its `Stride` are
+   done too (§2.16), except for a program's own types conforming to it. A program calling a core member with a `Self` parameter on a generic `T` cannot
    pass a literal, because the compiler does not read the core's interface yet (step 7).
    `stride` is written with `T: AdditiveArithmetic & Comparable`, which is what the runtime's
    version accepted (`stdlib/Stride.swift`, §2.1).
@@ -1227,7 +1304,8 @@ comparison of the moved functions, as in section 3.
    `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5–§2.7): the
    members written with the protocols' operators moved, then `numericCast`, the bit counts and
    the integer strides, then the floating-point protocol extension (§2.7). The per-type members
-   moved once the core declared the protocols (§2.10, §2.11, §2.14); `Strideable` is left.
+   moved once the core declared the protocols (§2.10, §2.11, §2.14), and `Strideable` is the
+   core's (§2.16).
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.
