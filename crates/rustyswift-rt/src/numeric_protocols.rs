@@ -63,11 +63,12 @@ pub trait SignedInteger: BinaryInteger + SignedNumeric {}
 /// Swift `UnsignedInteger`.
 pub trait UnsignedInteger: BinaryInteger {}
 
-/// Swift `FloatingPoint`: division, comparison and the per-type requirements (`magnitude`,
-/// `formSquareRoot()`, `round(_:)`, the constants). The members written with them are the core's
-/// `extension FloatingPoint` (`stdlib/FloatingPoint.swift`).
+/// Swift `FloatingPoint`'s operators, literals and conversions, and `round(_:)`. The core's
+/// `FloatingPoint` (`stdlib/Numeric.swift`) refines it with the other per-type requirements
+/// (`magnitude`, `formSquareRoot()`, the constants, …), and its protocol extension
+/// (`stdlib/FloatingPoint.swift`) is written with them.
 pub trait FloatingPoint:
-    SignedNumeric + PartialOrd + Div<Output = Self> + DivAssign + crate::numeric::SwiftFloatingPoint + crate::numeric::SwiftRounding + ConvertFrom<i64, Output = Self> + ConvertFrom<f64, Output = Self>
+    SignedNumeric + PartialOrd + Div<Output = Self> + DivAssign + crate::numeric::SwiftRounding + ConvertFrom<i64, Output = Self> + ConvertFrom<f64, Output = Self>
 {
     /// A floating-point literal of this type (`ExpressibleByFloatLiteral`).
     fn ts_from_float_literal(v: f64) -> Self;

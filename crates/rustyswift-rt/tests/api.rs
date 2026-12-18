@@ -522,17 +522,8 @@ fn numbers() {
     assert_eq!(i64::ts_max(), i64::MAX);
     assert_eq!(i64::ts_min(), i64::MIN);
     assert_eq!(u8::ts_max(), 255);
-    // `squareRoot()`, `rounded()`, `truncatingRemainder(dividingBy:)`, `isFinite` and
-    // `isInfinite` are in `stdlib/` (RustySwift): tests/run/stdlib_core_float.swift
-    let mut d: f64 = 16.0;
-    d.formSquareRoot();
-    assert_eq!(d, 4.0);
-    d = 7.5;
-    d.formTruncatingRemainder__dividingBy(2.0);
-    assert_eq!(d, 1.5);
-    assert_eq!((-1.5f64).magnitude(), 1.5);
-    assert!((f64::pi() - std::f64::consts::PI).abs() < 1e-12);
-    assert_eq!(f64::greatestFiniteMagnitude(), f64::MAX);
+    // `FloatingPoint`'s requirements (`formSquareRoot()`, `magnitude`, `pi`, …) and its protocol
+    // extension are in `stdlib/` (RustySwift): tests/run/stdlib_core_float.swift
 }
 
 #[test]
@@ -657,7 +648,7 @@ fn prelude_brings_no_ambiguity() {
     let _ = (i.max(3), i.min(3)); // Ord::max/min still callable on numbers
 
     let f: f64 = 2.0;
-    let _ = (f.magnitude(), f.description(), f64::pi(), abs(f));
+    let _ = (f.description(), abs(f));
 
     let c: char = 'a';
     let _ = (c.isNumber(), c.isLetter(), c.isWhitespace(), c.isUppercase(), c.isLowercase());

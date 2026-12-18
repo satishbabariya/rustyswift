@@ -193,7 +193,7 @@ pub mod prelude {
     };
     pub use crate::functions::{_isDebugAssertConfiguration, _strideStep, _trap, abs};
     pub use crate::numeric::{
-        FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,
+        FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftInteger as _,
         SwiftIntegerInit as _, SwiftRounding as _, SwiftStringRadix as _, SwiftWrapping as _,
     };
     pub use crate::hasher::SwiftHashValue as _;

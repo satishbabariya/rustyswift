@@ -1,8 +1,8 @@
 // `FloatingPoint` members, written in RustySwift (the crate `rustyswift_core`;
 // docs/design/proposals/stdlib-in-rustyswift.md). Swift's own versions are in its stdlib's
 // `FloatingPoint.swift`: the protocol extension, written with the per-type requirements
-// (`formSquareRoot()`, `round(_:)`, `formTruncatingRemainder(dividingBy:)`, `magnitude`,
-// `infinity`), which are the runtime's.
+// (`formSquareRoot()`, `formTruncatingRemainder(dividingBy:)`, `magnitude`, `infinity`), which
+// `Numeric.swift` declares and implements, and `round(_:)`, which is still the runtime's.
 
 extension FloatingPoint {
     /// Whether this value is NaN: the one value not equal to itself.

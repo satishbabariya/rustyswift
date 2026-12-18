@@ -45,35 +45,6 @@ int_impls!(
     u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usize
 );
 
-/// Swift `FloatingPoint`'s per-type requirements, for `f64` (`Double`) and `f32` (`Float`). The
-/// members written with them (`squareRoot()`, `rounded()`, `truncatingRemainder(dividingBy:)`,
-/// `isFinite`, …) are the core's `extension FloatingPoint` (`stdlib/FloatingPoint.swift`), as
-/// they are Swift's protocol extension.
-pub trait SwiftFloatingPoint: Sized {
-    /// Swift `formSquareRoot()`: replaces the value with its square root.
-    fn formSquareRoot(&mut self);
-    /// Swift `formTruncatingRemainder(dividingBy:)` (Rust `%`).
-    fn formTruncatingRemainder__dividingBy(&mut self, other: Self);
-    /// Swift `magnitude` (absolute value).
-    fn magnitude(&self) -> Self;
-    /// Swift `Double.pi` (a static property, lowered as `f64::pi()`).
-    fn pi() -> Self;
-    /// Swift `Double.infinity`.
-    fn infinity() -> Self;
-    /// Swift `Double.nan`.
-    fn nan() -> Self;
-    /// Swift `Double.greatestFiniteMagnitude`.
-    fn greatestFiniteMagnitude() -> Self;
-    /// Swift `Double.leastNonzeroMagnitude` (the smallest subnormal).
-    fn leastNonzeroMagnitude() -> Self;
-    /// Swift `Double.leastNormalMagnitude`.
-    fn leastNormalMagnitude() -> Self;
-    /// Swift `Double.ulpOfOne`.
-    fn ulpOfOne() -> Self;
-    /// Swift `sign`: `.minus` when the sign bit is set (also for `-0.0` and negative NaNs).
-    fn sign(&self) -> FloatingPointSign;
-}
-
 /// Swift `FloatingPointSign`, the type of `x.sign`. The compiler resolves `.plus` and `.minus`
 /// to its cases when no enum of the program has a case of that name.
 #[allow(non_camel_case_types)]
@@ -94,33 +65,6 @@ impl crate::describe::SwiftDescription for FloatingPointSign {
         n.std("FloatingPointSign")
     }
 }
-
-macro_rules! float_impls {
-    ($($t:ident => $pi:expr),*) => {$(
-        impl SwiftFloatingPoint for $t {
-            #[inline]
-            fn formSquareRoot(&mut self) { *self = self.sqrt() }
-            #[inline]
-            fn formTruncatingRemainder__dividingBy(&mut self, other: $t) { *self %= other }
-            #[inline]
-            fn magnitude(&self) -> $t { self.abs() }
-            fn pi() -> $t { $pi }
-            #[inline]
-            fn infinity() -> $t { $t::INFINITY }
-            fn nan() -> $t { $t::NAN }
-            fn greatestFiniteMagnitude() -> $t { $t::MAX }
-            fn leastNonzeroMagnitude() -> $t { <$t>::from_bits(1) }
-            fn leastNormalMagnitude() -> $t { $t::MIN_POSITIVE }
-            fn ulpOfOne() -> $t { $t::EPSILON }
-            fn sign(&self) -> FloatingPointSign {
-                if self.is_sign_negative() { FloatingPointSign::minus } else { FloatingPointSign::plus }
-            }
-        }
-    )*};
-}
-// Swift's `pi` is rounded toward zero: `Float.pi` is 3.1415925, one ulp below Rust's `f32::consts::PI`
-// (`Double.pi` happens to be the correctly rounded value).
-float_impls!(f64 => std::f64::consts::PI, f32 => 3.1415925_f32);
 
 /// Absolute value for the free function [`abs`](crate::functions::abs).
 pub trait SwiftAbs {
