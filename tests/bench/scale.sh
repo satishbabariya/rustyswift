@@ -24,9 +24,12 @@ for n in "${sizes[@]}"; do
   rm -rf "$dir"; python3 tests/bench/scale_gen.py "$dir" "$n"
   lines=$(cat "$dir"/*.swift | wc -l)
   start=$(date +%s.%N)
-  "$RUSTYSWIFTC" "$dir" -o "$OUT/p$n.bin" -Z time-passes > "$OUT/p$n.passes" 2>&1 || { cat "$OUT/p$n.passes"; exit 1; }
+  # the process's peak resident memory (MiB), not the largest checkpoint of -Z time-passes
+  peak=$(python3 -c 'import resource, subprocess, sys
+r = subprocess.run(sys.argv[2:], stdout=open(sys.argv[1], "w"), stderr=subprocess.STDOUT)
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
+sys.exit(r.returncode)' "$OUT/p$n.passes" "$RUSTYSWIFTC" "$dir" -o "$OUT/p$n.bin" -Z time-passes) || { cat "$OUT/p$n.passes"; exit 1; }
   end=$(date +%s.%N)
-  peak=$(grep -oP 'rss: +\d+MB -> +\K\d+' "$OUT/p$n.passes" | sort -n | tail -1)
   slow=$(grep rustyswift_ "$OUT/p$n.passes" | sort -k2 -n -r | head -1 | awk '{sub(";","",$2); print $NF" "$2"s"}')
   printf '%-6s %-8s %-9.1f %-8s %s\n' "$n" "$lines" "$(echo "$end - $start" | bc)" "$peak" "$slow"
   "$OUT/p$n.bin" > /dev/null

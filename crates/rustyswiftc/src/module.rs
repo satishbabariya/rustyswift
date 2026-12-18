@@ -442,8 +442,10 @@ impl rustc_ast::mut_visit::MutVisitor for Qualifier {
     }
 }
 
-/// The module that re-exports every file's non-private names (see [`modularize`]).
-const ALL_MOD: &str = "__rustyswift_module";
+/// The module that re-exports every file's non-private names (see [`modularize`]). The `·` is a
+/// character no Swift identifier the lexer accepts can contain, so no declaration can collide
+/// with it; rustc takes any symbol in an AST it is given.
+const ALL_MOD: &str = "__rustyswift·module";
 
 /// Every identifier an item mentions: in paths, and in the tokens of macro calls (`format!`).
 #[derive(Default)]
@@ -456,8 +458,18 @@ impl Mentions {
         for tt in ts.iter() {
             match tt {
                 rustc_ast::tokenstream::TokenTree::Token(t, _) => {
-                    if let rustc_ast::token::TokenKind::Ident(name, _) = t.kind {
-                        self.names.insert(name);
+                    match t.kind {
+                        rustc_ast::token::TokenKind::Ident(name, _) => {
+                            self.names.insert(name);
+                        }
+                        // a derive's helper named by a string that it calls as a path:
+                        // `@serde(default: "max")` lowers to `#[serde(default = "max")]`
+                        rustc_ast::token::TokenKind::Literal(rustc_ast::token::Lit { kind: rustc_ast::token::LitKind::Str, symbol, .. }) => {
+                            for seg in symbol.as_str().split("::") {
+                                self.names.insert(rustc_span::Symbol::intern(seg.trim()));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 rustc_ast::tokenstream::TokenTree::Delimited(_, _, _, inner) => self.tokens(inner),
@@ -473,6 +485,14 @@ impl<'a> rustc_ast::visit::Visitor<'a> for Mentions {
     fn visit_mac_call(&mut self, mac: &'a ast::MacCall) {
         self.tokens(&mac.args.tokens);
         rustc_ast::visit::walk_mac(self, mac);
+    }
+    fn visit_attribute(&mut self, attr: &'a ast::Attribute) {
+        if let ast::AttrKind::Normal(item) = &attr.kind
+            && let ast::AttrArgs::Delimited(d) = &item.item.args
+        {
+            self.tokens(&d.tokens);
+        }
+        rustc_ast::visit::walk_attribute(self, attr);
     }
 }
 
