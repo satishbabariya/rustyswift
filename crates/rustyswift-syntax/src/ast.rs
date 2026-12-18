@@ -30,6 +30,9 @@ pub struct Attribute {
     pub args: Vec<Ident>,
     /// every argument, if the attribute has parentheses (see [`AttrArg`])
     pub meta: Option<Vec<AttrArg>>,
+    /// the arguments of a capitalized attribute, parsed as a call's: a property wrapper's
+    /// initializer arguments (`@Clamped(0...100)`); `meta` is `None` then
+    pub call_args: Option<Vec<Arg>>,
     pub span: Span,
 }
 

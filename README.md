@@ -289,8 +289,8 @@ code. The main differences (the full list, with reasons, is in
   `internal`, `fileprivate`/`private` are `pub`, `pub(crate)` and file-private; a library is an
   `.rlib` that another module `import`s; a `rustyswift.toml` package builds a module and its
   dependencies.
-- **Not supported:** custom operators (`infix operator`), Swift macros, key paths, `#if`,
-  property wrappers, result builders and `lazy` properties. The full list, with status, is in
+- **Not supported:** custom operators (`infix operator`), Swift macros, key paths, `#if` and
+  result builders. The full list, with status, is in
   [Part 2 of Differences from Swift](docs/book/differences-from-swift.md#part-2-not-implemented-yet).
 
 ## Editor support

@@ -2235,7 +2235,27 @@ impl<'a> Lcx<'a> {
             let pat = self.rb.pat_ident(&format!("__self_{fname}"), true, lsp);
             stmts.push(self.rb.local(pat, ty, def, None, lsp));
         }
-        self.stmts_into(&body.stmts, &mut stmts);
+        // phase 2: from the first statement that uses `self` other than by its stored
+        // properties (`setup()`, `self.total`, `print(self)`) every property is set, so `self`
+        // is built there (`let mut __self_value = Self { … }`) and used as a value after
+        let k = if value_style { body.stmts.len() } else { self.init_phase2_start(&body.stmts, &fields) };
+        self.stmts_into(&body.stmts[..k], &mut stmts);
+        if k < body.stmts.len() {
+            let ssp = self.sp(body.stmts[k].span).shrink_to_lo();
+            let mut lit_fields: Vec<_> = fields.iter().map(|f| (self.rb.ident(f, ssp), self.rb.expr_ident(&format!("__self_{f}"), ssp))).collect();
+            if let Some(f) = self.phantom_field(&self_name, ssp) {
+                lit_fields.push(f);
+            }
+            let lit = self.rb.struct_lit(self.rb.path(&["Self"], ssp), lit_fields, ssp);
+            let pat = self.rb.pat_ident("__self_value", true, ssp);
+            stmts.push(self.rb.local(pat, Some(self.rb.ty_name("Self", ssp)), Some(lit), None, ssp));
+            let f = self.fcx();
+            f.init_value = Some("__self_value".to_string());
+            if let Some(i) = &mut f.init {
+                i.fields.clear();
+            }
+            self.stmts_into(&body.stmts[k..], &mut stmts);
+        }
         let end = self.init_result(bsp.shrink_to_hi());
         stmts.push(self.rb.tail(end));
         self.fns.pop();
@@ -2243,6 +2263,44 @@ impl<'a> Lcx<'a> {
         let block = self.rb.block(stmts, bsp);
         let id = self.rb.ident(&name, self.sp(init.kw_span));
         Some(self.rb.fn_(id, generics, params, Some(ret), Some(block), init.effects.is_async, sp))
+    }
+
+    /// The index of the first statement of an initializer's body that uses `self` other than
+    /// through its stored properties (a method, a computed property, `self` as a value): the
+    /// length of the body when none does.
+    fn init_phase2_start(&self, stmts: &[Stmt], fields: &[String]) -> usize {
+        use crate::index::MemberKind as K;
+        // names the body binds (`for row in …`, `let x`, closure parameters) are not members
+        // there, whatever the type declares: found in a debug dump of the body
+        let dump = format!("{stmts:?}");
+        let mut bound: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for key in ["Pattern { kind: Ident(Ident { name: \"", "ClosureParam { name: Some(Ident { name: \""] {
+            for part in dump.split(key).skip(1) {
+                if let Some(end) = part.find('"') {
+                    bound.insert(&part[..end]);
+                }
+            }
+        }
+        stmts
+            .iter()
+            .position(|s| {
+                let (mut selfs, mut field_refs, mut members) = (0, 0, false);
+                super::class::walk_stmt(s, &mut |e| {
+                    match &e.kind {
+                        ExprKind::SelfValue => selfs += 1,
+                        ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => {
+                            if fields.contains(&n.name) {
+                                field_refs += 1;
+                            }
+                        }
+                        ExprKind::Ident(id, _) if !bound.contains(id.name.as_str()) && matches!(self.implicit_member_of(id), Some(K::Method | K::Computed)) => members = true,
+                        _ => {}
+                    }
+                    true
+                });
+                members || selfs > field_refs
+            })
+            .unwrap_or(stmts.len())
     }
 
     /// The struct's generic parameters that no stored property mentions, as the type of its

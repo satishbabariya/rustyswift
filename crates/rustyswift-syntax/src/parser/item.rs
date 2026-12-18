@@ -119,7 +119,13 @@ impl<'a> Parser<'a> {
             }
             let mut args = Vec::new();
             let mut meta = None;
-            if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
+            let mut call_args = None;
+            // `@Clamped(0...100)`: a capitalized attribute names a type (a property wrapper),
+            // and its arguments are expressions
+            let capitalized = path.len() == 1 && name.name.starts_with(char::is_uppercase);
+            if capitalized && self.at(&TokenKind::LParen) && !self.tok().at_line_start {
+                call_args = Some(self.parse_call_args());
+            } else if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
                 let list = self.parse_attr_args();
                 for a in &list {
                     if let AttrArg::Path(p) = a
@@ -130,7 +136,7 @@ impl<'a> Parser<'a> {
                 }
                 meta = Some(list);
             }
-            attrs.push(Attribute { name, path, args, meta, span: lo.to(self.prev_span) });
+            attrs.push(Attribute { name, path, args, meta, call_args, span: lo.to(self.prev_span) });
         }
         attrs
     }

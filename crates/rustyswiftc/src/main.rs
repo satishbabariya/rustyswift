@@ -25,6 +25,7 @@ mod file_private;
 mod ide;
 mod inherit;
 mod lazy_props;
+mod wrappers;
 mod index;
 mod liveness;
 mod lower;
@@ -158,6 +159,8 @@ impl Callbacks for RustySwiftCallbacks {
         // `where T == U`: one parameter replaces the other (#296); `extension Array where Element ==
         // Int` uses `Int` for `Element` (#304)
         same_type::rewrite(&mut units, &mut externals);
+        // `@Wrapper var x`: the wrapper's storage and a computed property (`wrappers.rs`)
+        diags.extend(wrappers::desugar(&mut units, &mut externals));
         // `lazy var`: a stored `LazyVar` and a computed property that fills it
         diags.extend(lazy_props::desugar(&mut units, &mut externals));
         // two files' `private` declarations of one name get per-file names (#240)
