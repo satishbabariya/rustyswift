@@ -1,0 +1,9 @@
+region    units   revenue
+east         12      7.50
+north         7     14.00
+west          4      5.00
+top: plum in north (14.0)
+products: apple, pear, plum
+warning: line 5: bad number 'x'
+warning: line 6: expected 4 columns, got 2
+args: 1

@@ -653,7 +653,30 @@ impl<'a> Lcx<'a> {
                 let ee = self.expect_enum(expected, &name.name);
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
+            // `CommandLine.arguments`: the program's arguments, the program's path first
+            ExprKind::Member(base, name)
+                if matches!(&base.kind, ExprKind::Ident(id, g) if id.name == "CommandLine" && g.is_empty())
+                    && !self.ix.types.contains("CommandLine")
+                    && matches!(name.name.as_str(), "arguments" | "argc") =>
+            {
+                let args = self.rb.call_global(&["rustyswift_rt", "ts_command_line_arguments"], ThinVec::new(), sp);
+                if name.name == "argc" {
+                    let n = self.rb.method(args, "len", sp, ThinVec::new(), sp);
+                    self.rb.cast(n, self.rb.ty_name("i32", sp), sp)
+                } else {
+                    args
+                }
+            }
             ExprKind::Member(base, name) => self.member(base, name, sp),
+            // Foundation's string methods were removed (#427): name the Rust replacement
+            ExprKind::Call(callee, args)
+                if let ExprKind::Member(_, name) = &callee.kind
+                    && let Some(fix) = foundation_string_method(&name.name, args)
+                    && !self.ix.methods_by_base.contains_key(&name.name) =>
+            {
+                self.err_with_note(name.span, format!("`{}` is Foundation and is not available", foundation_signature(&name.name, args)), fix);
+                self.rb.err_expr(sp)
+            }
             // `T(x)` for a generic numeric `T` (`T: FloatingPoint`): a numeric conversion, as for
             // `Double(x)`
             ExprKind::Call(callee, args)
@@ -7462,4 +7485,21 @@ fn is_int_literal(e: &Expr) -> bool {
         ExprKind::Unary(UnOp::Neg, b) | ExprKind::Paren(b) => is_int_literal(b),
         _ => false,
     }
+}
+
+/// A Foundation `String` method (removed with the Foundation layer, #427) and what to use instead.
+fn foundation_string_method(name: &str, args: &[Arg]) -> Option<&'static str> {
+    let labels: Vec<Option<&str>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.as_str())).collect();
+    Some(match (name, labels.as_slice()) {
+        ("trimmingCharacters", [Some("in")]) => "use `String(s.trim())` (Rust's `trim`, also `trim_start()`, `trim_end()`, `trim_matches(c)`, gives a borrowed `&str`)",
+        ("components", [Some("separatedBy")]) => "use `s.split(separator: \",\")` (Swift) or Rust's `s.split(\", \")`",
+        ("replacingOccurrences", [Some("of"), Some("with")]) => "use Rust's `s.replace(old, new)`",
+        ("padding", [Some("toLength"), Some("withPad"), Some("startingAt")]) => "use a Rust format spec: `String(s, format: \"<8\")`",
+        _ => return None,
+    })
+}
+
+fn foundation_signature(name: &str, args: &[Arg]) -> String {
+    let labels: String = args.iter().map(|a| format!("{}:", a.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
+    format!("{name}({labels})")
 }

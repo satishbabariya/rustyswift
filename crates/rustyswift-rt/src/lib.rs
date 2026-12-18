@@ -145,6 +145,7 @@ pub use numeric::{
 pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_range_contains, ts_set};
 pub use lazy::{Lazy, SwiftLazy};
 pub use lazy_var::LazyVar;
+pub use functions::ts_command_line_arguments;
 pub use numeric_protocols::{
     AdditiveArithmetic, BinaryFloatingPoint, BinaryInteger, FixedWidthInteger, FloatingPoint, Numeric, SignedInteger, SignedNumeric, UnsignedInteger, ts_float_literal,
     ts_int_literal,

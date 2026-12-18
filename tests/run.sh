@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end tests: compile every tests/run/*.swift, run it, diff stdout with the .out file;
+# End-to-end tests: compile every tests/run/*.swift, run it (with the .in file as its input, if
+# there is one), diff stdout with the .out file;
 # each `// warning: <text>` must be in its compiler output (`// not-warning: <text>` must not);
 # every tests/fail/*.swift must fail to compile with each `// error: <text>` in stderr
 # and with no `// not-error: <text>` anywhere in stderr (e.g. a Rust spelling that leaked).
@@ -47,7 +48,9 @@ for f in tests/run/*.swift; do
     echo "FAIL (output) $name"; sed 's/^/    /' "$OUT/$name.diff"
     fail=$((fail+1)); failed+=("$name"); continue
   fi
-  if [[ -z "$trap_want" ]] && ! diff -u "${f%.swift}.out" <("$OUT/$name" 2>&1) > "$OUT/$name.diff"; then
+  # `<name>.in`, if there is one, is the program's standard input
+  input=/dev/null; [[ -f "${f%.swift}.in" ]] && input="${f%.swift}.in"
+  if [[ -z "$trap_want" ]] && ! diff -u "${f%.swift}.out" <("$OUT/$name" < "$input" 2>&1) > "$OUT/$name.diff"; then
     echo "FAIL (output) $name"; sed 's/^/    /' "$OUT/$name.diff"
     fail=$((fail+1)); failed+=("$name"); continue
   fi

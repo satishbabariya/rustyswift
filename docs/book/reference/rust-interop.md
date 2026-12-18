@@ -186,7 +186,7 @@ import std.mem.swap
 
 The core names are the built-in types, the standard protocols, and the free functions `abs`,
 `assert`, `ceil`, `fatalError`, `floor`, `max`, `min`, `pow`, `precondition`, `readLine`, `sqrt`,
-`swap` and `zip`. The program's own declarations win over both.
+`swap` and `zip`, plus `CommandLine.arguments` and `CommandLine.argc`. The program's own declarations win over both.
 
 A path also works in an expression: a dotted name whose first part is `std`, `core`, `alloc` or an
 imported crate, and is not a local, type or function of the program, is a Rust path. Rust

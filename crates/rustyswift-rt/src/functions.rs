@@ -177,3 +177,8 @@ pub fn floor(x: f64) -> f64 {
 pub fn ceil(x: f64) -> f64 {
     x.ceil()
 }
+
+/// Swift `CommandLine.arguments`: the program's path, then its arguments.
+pub fn ts_command_line_arguments() -> Vec<String> {
+    std::env::args().collect()
+}
