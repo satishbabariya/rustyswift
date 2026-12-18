@@ -622,8 +622,15 @@ impl<'a> Lcx<'a> {
         match op {
             BinOp::NilCoalesce => {
                 let lt = self.type_of(l).map(|t| self.norm_ty(&t));
-                match lt.map(|t| t.kind) {
-                    Some(TypeKind::Optional(i)) => Some(*i),
+                match lt.map(|t| (t.kind, t.span)) {
+                    // `a ?? b` with an optional `b` is optional
+                    Some((TypeKind::Optional(i), sp))
+                        if !matches!(i.kind, TypeKind::Optional(_))
+                            && (matches!(r.kind, ExprKind::Nil) || self.type_of(r).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)))) =>
+                    {
+                        Some(Type { kind: TypeKind::Optional(i), span: sp })
+                    }
+                    Some((TypeKind::Optional(i), _)) => Some(*i),
                     _ => self.type_of(r),
                 }
             }

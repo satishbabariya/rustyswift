@@ -21,9 +21,9 @@ pub(crate) enum DeclCtx {
 
 const CONTEXTUAL_MODIFIERS: &[&str] = &[
     "mutating", "consuming", "borrowing", "indirect", "prefix", "infix", "postfix", "final", "convenience", "weak", "unowned", "override",
-    "required", "open", "async", "nonisolated",
+    "required", "open", "async", "nonisolated", "lazy",
 ];
-const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "lazy", "package", "dynamic", "optional"];
+const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "package", "dynamic", "optional"];
 
 fn is_decl_keyword(t: &Token) -> bool {
     matches!(
@@ -292,6 +292,7 @@ impl<'a> Parser<'a> {
                     Some("convenience") => mods.is_convenience = true,
                     Some("async") => mods.is_async = true,
                     Some("nonisolated") => mods.is_nonisolated = true,
+                    Some("lazy") => mods.lazy = Some(t.span),
                     Some("weak") => mods.ownership = Some(RefOwnership::Weak),
                     Some("unowned") => {
                         mods.ownership = Some(RefOwnership::Unowned);

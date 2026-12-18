@@ -450,7 +450,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes, and observers, declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| `lazy` properties | not decided | |
 | a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
 | throwing closures passed to `sorted(by:)`, `reduce` and other standard-library methods (`map`, `filter`, `compactMap`, `forEach`, `allSatisfy`, `contains(where:)`, `first(where:)` work) | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |

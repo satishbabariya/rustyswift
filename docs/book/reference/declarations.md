@@ -798,21 +798,30 @@ print(ledger)
   other modules see; see [Modules, access control and packages](modules.md#access-control).
   `private(set)` is accepted and ignored.
 - `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
-  [Classes](classes.md). `lazy` is not supported.
+  [Classes](classes.md).
+- `lazy var` is a stored property of a struct or class computed by its initializer when it is
+  first read (the initializer can use `self`). Its type is the annotation, or the type of a
+  literal or an initializer call (`lazy var cache = Cache()`). A struct's lazy property can also
+  be read through a `let`, unlike in Swift.
 - `open` is the access level above `public`, for a class that other modules can subclass and
   for the members they can override; see [Classes](classes.md#open-and-other-modules).
 - `import` brings a Rust crate's names into scope (`import serde`, `import serde_json.to_string`);
   see [Rust interop](rust-interop.md#using-rust-crates). An `import` of anything that is not a
   crate passed to the compiler, such as `import Foundation`, is accepted and ignored.
 
-```swift,fail
-struct Cache {
-    lazy var value = 42
+```swift
+struct Report {
+    let rows: [Int]
+    lazy var total: Int = rows.reduce(0, +)
 }
+var r = Report(rows: [1, 2, 3])
+print(r)
+print(r.total, r)
 ```
 
-```error
-`lazy` is not supported in rustyswift
+```output
+Report(rows: [1, 2, 3], $__lazy_storage_$_total: nil)
+6 Report(rows: [1, 2, 3], $__lazy_storage_$_total: Optional(6))
 ```
 
 ## Classes

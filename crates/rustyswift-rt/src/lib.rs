@@ -106,6 +106,7 @@ pub mod convert;
 pub mod promote;
 pub mod random;
 pub mod lazy;
+pub mod lazy_var;
 pub mod sequence;
 pub mod set;
 pub mod slice;
@@ -142,6 +143,7 @@ pub use numeric::{
 };
 pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_range_contains, ts_set};
 pub use lazy::{Lazy, SwiftLazy};
+pub use lazy_var::LazyVar;
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
 pub use convert::{ConvertFrom, ts_bool_init, ts_convert};

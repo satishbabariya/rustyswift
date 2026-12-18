@@ -634,6 +634,13 @@ impl<'a> Lcx<'a> {
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
             ExprKind::Member(base, name) => self.member(base, name, sp),
+            // a `lazy var`'s storage (`crate::lazy_props`): empty, or set by an assignment
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == crate::lazy_props::STORAGE) => {
+                let f = if args.is_empty() { "ts_new" } else { "ts_with" };
+                let path = self.rb.global_path(&["rustyswift_rt", "LazyVar", f], sp);
+                let args: ThinVec<_> = args.iter().map(|a| self.expr(&a.value)).collect();
+                self.rb.call(self.rb.expr_path(path), args, sp)
+            }
             ExprKind::Call(callee, args) if let Some(args) = init_refs_as_closures(callee, args) => {
                 let call = Expr { kind: ExprKind::Call(callee.clone(), args), span: e.span };
                 self.expr_with(&call, expected)
@@ -2263,6 +2270,18 @@ impl<'a> Lcx<'a> {
             }
         }
         match op {
+            // `a ?? b` with an optional `b` is optional too: `a.or_else(|| b)`
+            BinOp::NilCoalesce
+                if let Some(lt) = self.type_of(l).map(|t| self.norm_ty(&t))
+                    && matches!(&lt.kind, TypeKind::Optional(i) if !matches!(i.kind, TypeKind::Optional(_)))
+                    && (matches!(r_.kind, ExprKind::Nil) || self.type_of(r_).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)))) =>
+            {
+                let a = self.expr(l);
+                let b = self.expr_with(r_, Some(&lt));
+                let bsp = b.span;
+                let clo = self.rb.closure(ThinVec::new(), None, b, false, bsp);
+                self.rb.method(a, "or_else", op_sp, thin_vec![clo], sp)
+            }
             BinOp::NilCoalesce => {
                 let inner = expected.filter(|t| !is_infer(Some(t))).cloned().or_else(|| match self.type_of(l).map(|t| t.kind) {
                     Some(TypeKind::Optional(i)) => Some(*i),

@@ -215,7 +215,7 @@ impl<'a> Lcx<'a> {
                     return false;
                 }
                 match n.as_str() {
-                    "Array" | "Optional" | "Dictionary" | "Set" => ga.iter().all(go),
+                    "Array" | "Optional" | "Dictionary" | "Set" | crate::lazy_props::STORAGE => ga.iter().all(go),
                     "Void" => true,
                     _ => builtin_type(n).is_some() && ga.is_empty() && !matches!(n.as_str(), "Result"),
                 }
@@ -323,7 +323,12 @@ impl<'a> Lcx<'a> {
                 for f in fields {
                     let fe = self.rb.field(self.rb.expr_ident("self", sp), &f, sp, sp);
                     let r = self.rb.addr_of(false, fe, sp);
-                    st.push(field(self, &f, r));
+                    // a `lazy var`'s storage prints under Swift's name for it
+                    let label = match f.strip_prefix("__lazy_") {
+                        Some(n) => format!("$__lazy_storage_$_{n}"),
+                        None => f.to_string(),
+                    };
+                    st.push(field(self, &label, r));
                 }
             }
             DescribeBody::Enum(cases) => {

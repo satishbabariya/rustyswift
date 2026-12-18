@@ -1,0 +1,9 @@
+0
+[1, 4, 9] [1, 4, 9] 3
+6 report
+100
+2 a/b/c 0
+7
+5 9
+Square(n: 3, $__lazy_storage_$_area: nil)
+Square(n: 3, $__lazy_storage_$_area: Optional(9))

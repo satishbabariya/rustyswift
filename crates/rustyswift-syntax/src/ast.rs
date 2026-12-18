@@ -106,6 +106,8 @@ pub struct Modifiers {
     pub is_actor: bool,
     /// `nonisolated func` / `nonisolated let` in an actor
     pub is_nonisolated: bool,
+    /// `lazy var` (a stored property computed when first read), with the modifier's span
+    pub lazy: Option<Span>,
 }
 
 impl Modifiers {

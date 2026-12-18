@@ -54,6 +54,8 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "IndexingIterator" => &["{{root}}", "rustyswift_rt", "IndexingIter"],
         "AnyIterator" => &["{{root}}", "rustyswift_rt", "AnyIterator"],
         "AnySequence" => &["{{root}}", "rustyswift_rt", "AnySequence"],
+        // the storage of a `lazy var` (`crate::lazy_props`)
+        crate::lazy_props::STORAGE => &["{{root}}", "rustyswift_rt", "LazyVar"],
         _ => return None,
     })
 }
