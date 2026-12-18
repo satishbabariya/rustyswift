@@ -3539,12 +3539,28 @@ impl<'a> Lcx<'a> {
                     a.extend(lowered);
                     return self.rb.call_global(&["rustyswift_rt", tr, &mname], a, sp);
                 }
-                // a Sequence algorithm on a generic `S: Sequence`, through the view (not in the
-                // prelude): `::rustyswift_rt::SequenceView::ts_map(&SeqRef(&s), f)` (#384)
-                if info.is_none() && seq_wrapped {
-                    let mut a = thin_vec![self.rb.addr_of(false, r, sp)];
-                    a.extend(lowered);
-                    return self.rb.call_global(&["rustyswift_rt", "SequenceView", &mname], a, sp);
+                // a Sequence algorithm on a generic `S: Sequence` or on `self` in an `extension
+                // Sequence`, through the receiver kind of the view: `SeqRef(&s).ts_map(f)`,
+                // `ViewRef(&*self).ts_map(f)` (#384, #470). The view's own members are named by
+                // path (`SequenceView` is not in the prelude).
+                let view_self = info.is_none() && self.sequence_self && matches!(base.kind, ExprKind::SelfValue);
+                if info.is_none() && (seq_wrapped || view_self) {
+                    if SEQUENCE_VIEW_MEMBERS.contains(&mname.as_str()) {
+                        if seq_wrapped {
+                            let mut a = thin_vec![self.rb.addr_of(false, r, sp)];
+                            a.extend(lowered);
+                            return self.rb.call_global(&["rustyswift_rt", "SequenceView", &mname], a, sp);
+                        }
+                    } else {
+                        let r = if view_self {
+                            let rsp = r.span;
+                            let b = self.rb.addr_of(false, r, rsp);
+                            self.rb.call_global(&["rustyswift_rt", "ViewRef"], thin_vec![b], rsp)
+                        } else {
+                            r
+                        };
+                        return self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
+                    }
                 }
                 // `a.swapAt(0, a.count - 1)`: the arguments are evaluated before the
                 // receiver's mutable borrow starts, as in Swift
@@ -6541,6 +6557,10 @@ impl<'a> Lcx<'a> {
         self.rb.block_expr(blk, Some(&rust_label))
     }
 }
+
+/// The members of `::rustyswift_rt::SequenceView` itself, which a generic sequence reaches by
+/// path; its algorithms (`ts_map`, `contains__where`, …) are the receiver kind's (#470).
+const SEQUENCE_VIEW_MEMBERS: &[&str] = &["ts_elems", "ts_to_array", "underestimatedCount", "lazy", "joined", "joined__separator"];
 
 impl Lcx<'_> {
     /// The type of `e`, optional when `e` is an optional chain (`stock?.item.sku`: `String?`).

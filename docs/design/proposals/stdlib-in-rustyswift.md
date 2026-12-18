@@ -745,6 +745,52 @@ with `truncatingRemainder`. Each has the same instruction count (77, 36, 54, 81,
 -0.0 and NaNs; `formSquareRoot()` and `formTruncatingRemainder(dividingBy:)` with negative operands.
 Its output equals swiftc's. The runtime's unit tests lose their float assertions.
 
+### 2.12 Sequence views are a receiver kind (#470, stage 2)
+
+The second stage of §5.4: `SequenceView` and `SeqRef` no longer carry a copy of the algorithms.
+Before, `SequenceView` expanded `seq_core!`, `seq_search!` and `seq_array_like!` a second time, and
+the compiler reached them by path (`SequenceView::ts_map(&SeqRef(&s), f)`) because the trait is not
+in the prelude. Now a view is one more kind of receiver of the one element source (§2.9):
+
+```rust
+pub mod kind { … pub enum View {} }                    // array-like, as Slice, Iter and Custom
+impl<S: IntoIterator + Clone> SwiftElements<kind::View> for SeqRef<'_, S> { … }
+pub struct ViewRef<'a, S: ?Sized>(pub &'a S);
+impl<S: SequenceView + ?Sized> SwiftElements<kind::View> for ViewRef<'_, S> { … } // forwards the hooks
+```
+
+- **A value of a generic `S: Sequence`**: `s.map(f)` is the method call `SeqRef(&s).ts_map(f)`,
+  resolved through the prelude's `SwiftSequence<K>` like any other receiver.
+- **`self` in an `extension Sequence`** (`__S: SequenceView`): `map(f)` is
+  `ViewRef(&(*self)).ts_map(f)`. It was `(*self).ts_map(f)`, resolved through the `__S` bound.
+- The view's own members (`lazy`, `joined`, `joined(separator:)`, `underestimatedCount`, and the
+  `ts_elems`/`ts_to_array` the lowering uses) stay on `SequenceView`, by path.
+
+The wrappers are what keep each receiver's kind unique. A blanket `SwiftElements<kind::View>` for
+every `SequenceView` is coherent (the kind differs from every other impl's), but every
+`Collection` is a `SequenceView`, so a range would have the kinds `Iter` and `View` and `r.map(f)`
+could not infer one. The issue's plan was to take `Vec<T>` out of `Collection`'s blanket
+`SequenceView` impl; the wrappers need no change to which types are views, and leave the
+program's `extension Sequence` impls (and their shadowing, §1.3) as they are.
+
+Not changed: `TwinProbe` (#384) picks between the program's own `extension Sequence` and
+`extension Collection` members, not the runtime's, so it stays. `Collection` keeps its own
+algorithms, for a value of a generic `C: Collection` and `self` in an `extension Collection`: its
+`firstIndex(where:)` returns `C.Index`, not an offset.
+
+**Generated code.** 11 of the 12 benchmark binaries have the same opcode sequence as `main`'s.
+`seqext`, whose `countOdd()` is `reduce` on `self` in an `extension Sequence`, has the same
+instruction count in every function of the program and the runtime but two: `main` no longer
+inlines `ts_set` (`Set(xs)`, called once), so `main` is 704 → 562 instructions and `ts_set` (99)
+and `HashSet::extend` (160) appear out of line, +106 in total (74,642 → 74,748). Instructions
+executed, by callgrind, are 434,849,343 → 434,841,977.
+
+**Benchmarks** (best of 7, interleaved; the outliers rerun best of 9): actors 1.00,
+binarytrees 0.99, fannkuch 0.98, graph 1.16 (rerun 0.96), interpolation 0.99, nbody 1.00,
+parser 1.00, seqext 1.03 (rerun 1.01), sorting 0.91 (rerun 1.08), spectralnorm 1.00,
+stdlibcore 1.04 (rerun 1.00), wordfreq 0.99. `graph`, `sorting` and `stdlibcore` are the same
+machine code as `main`'s, so their swings are the machine's.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -864,7 +910,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits, and the compiler's UFCS paths (`SequenceView::max(&SeqRef(&s))`) must follow. |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). The per-type members (`magnitude`, the constants, `formSquareRoot()`, `round(_:)`) need protocols declared in the core (§5.3). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -928,7 +974,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    runtime's own traits by path (`SequenceView`, `SwiftSequence`, `SwiftSetSequence`, …). Moving
    the algorithms needs one Rust trait per Swift protocol that both the core and the call
    lowering use. That is a compiler refactor before it is a port. Its first stage, one element
-   source for the runtime's concrete receivers, is done (§2.9).
+   source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
+   of generic sequences read that source too (§2.12).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
    back E0034 when a program declares the same member. The fix is for the compiler to rename the
@@ -981,7 +1028,7 @@ comparison of the moved functions, as in section 3.
    an `import`. The labels, return types and `throws` of core functions then come from the
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
-   share one element source, §2.9; `SequenceView` remains), then move `seq_core!`,
+   share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!`,
    `seq_search!` and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
