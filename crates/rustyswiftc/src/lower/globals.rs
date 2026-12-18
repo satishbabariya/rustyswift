@@ -268,6 +268,8 @@ impl Lcx<'_> {
                 ExprKind::Ident(id, _) => {
                     self.ix.funcs_by_base.get(&id.name).is_some_and(|fs| fs.iter().any(escaping))
                         || self.ix.inits.get(&id.name).is_some_and(|fs| fs.iter().any(escaping))
+                        // the standard library's types that keep their closure
+                        || matches!(id.name.as_str(), "AnyIterator" | "AnySequence") && !self.ix.types.contains(&id.name)
                 }
                 ExprKind::Member(_, m) => self.ix.methods_by_base.get(&m.name).is_some_and(|fs| fs.iter().any(|(_, f)| escaping(f))),
                 _ => false,
@@ -565,6 +567,9 @@ impl Lcx<'_> {
                 let Some(ty) = ty else { return };
                 if v.is_let {
                     this.global_lets.insert(field.clone());
+                }
+                if owner.is_none() {
+                    this.extern_cell_types.insert((krate.clone(), field.clone()), ty.clone());
                 }
                 this.cell_base.insert(field.clone(), base.clone());
                 this.global_cells.insert(field.clone(), crate::index::ClassProp { name: field, kind: crate::index::PropKind::Var, ty: Some(ty), default: None, span });

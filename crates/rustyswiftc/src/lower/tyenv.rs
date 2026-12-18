@@ -511,6 +511,8 @@ impl<'a> Lcx<'a> {
                 let t = self.var_type(&id.name)?;
                 if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
             }
+            // `Metric.x`: the global of that library
+            ExprKind::Ident(id, g) if g.is_empty() && let Some(t) = self.qualifier.get(&id.span.lo).and_then(|q| self.extern_cell_types.get(&(q.clone(), id.name.clone()))) => t.clone(),
             ExprKind::Ident(id, g) if g.is_empty() => {
                 if let Some(t) = self.var_type(&id.name) {
                     t

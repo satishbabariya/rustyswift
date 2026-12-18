@@ -110,10 +110,30 @@ impl<'a, T> ErrorCastRef<'a, T> for &ErrorCast<'a, T> {
 /// The error type of an untyped `throws`.
 pub type AnyError = Box<dyn std::error::Error>;
 
+thread_local! {
+    /// Set when an adapter records an error: the sequence algorithms stop taking elements, so an
+    /// iterator is not drained (or, when endless, run forever) after the error.
+    static TRY_STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Has a throwing closure of the running algorithm thrown?
+#[inline]
+pub fn ts_try_stopped() -> bool {
+    TRY_STOPPED.with(|s| s.get())
+}
+
+/// `it`'s elements until a throwing closure throws; the next element is not taken.
+#[inline]
+pub fn ts_until_stopped<I: Iterator>(mut it: I) -> impl Iterator<Item = I::Item> {
+    std::iter::from_fn(move || if ts_try_stopped() { None } else { it.next() })
+}
+
 /// Runs `body` with an empty error slot: `Err` with the error an adapter recorded, if any.
 pub fn ts_try_run<R>(body: impl FnOnce(&mut Option<AnyError>) -> R) -> Result<R, AnyError> {
     let mut slot = None;
+    let outer = TRY_STOPPED.with(|s| s.replace(false));
     let r = body(&mut slot);
+    TRY_STOPPED.with(|s| s.set(outer));
     match slot {
         Some(e) => Err(e),
         None => Ok(r),
@@ -133,6 +153,7 @@ pub fn ts_try_val<A, U>(slot: &mut Option<AnyError>, a: A, f: impl FnOnce(A) -> 
         Ok(u) => Some(u),
         Err(e) => {
             *slot = Some(e);
+            TRY_STOPPED.with(|s| s.set(true));
             None
         }
     }

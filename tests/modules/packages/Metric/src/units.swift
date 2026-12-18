@@ -7,3 +7,4 @@ public struct Length {
 public func convert(_ x: Int) -> Int { x * 100 }
 
 public let unitName = "metric"
+public let scale = 100

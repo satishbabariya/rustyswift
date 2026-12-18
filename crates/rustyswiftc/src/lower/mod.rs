@@ -370,6 +370,11 @@ pub struct Lcx<'a> {
     /// names written with a module qualifier (`Swift.min`), by span start: never a member of
     /// `self` (#265)
     pub qualified: std::collections::HashSet<u32>,
+    /// the module of each qualified name (`Metric.x`: `Metric`), by span start
+    pub qualifier: HashMap<u32, String>,
+    /// the imported libraries' public globals, by (library, name): `Metric.x` has the type of
+    /// `Metric`'s `x` when two libraries have an `x`
+    pub extern_cell_types: HashMap<(String, String), Type>,
     /// functions overloaded by parameter type, renamed by `crate::overloads` (#266)
     pub overloads: crate::overloads::Overloads,
     /// the last `match_subject` lowered its subject by value (not through a reference)
@@ -513,6 +518,8 @@ impl<'a> Lcx<'a> {
             global_cells: HashMap::new(),
             main_file: None,
             qualified: Default::default(),
+            qualifier: Default::default(),
+            extern_cell_types: Default::default(),
             last_subject_by_value: false,
             owned_binds: HashSet::new(),
             overloads: Default::default(),

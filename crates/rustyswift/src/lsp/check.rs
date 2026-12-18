@@ -281,6 +281,8 @@ impl Worker {
     fn build_steps(&mut self, steps: &[package::Step]) -> Result<(), String> {
         let Some(Ok((inst, _))) = &self.compiler else { return Err("no compiler".into()) };
         let inst = inst.clone();
+        // (as a command-line build does: not interleaved with another build of these outputs)
+        let _locks = crate::lock_outputs(steps.iter().map(|s| s.out.as_path()))?;
         for s in steps {
             let mut inputs = s.inputs.clone();
             inputs.push(inst.rustyswiftc.clone());

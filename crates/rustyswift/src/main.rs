@@ -437,6 +437,10 @@ fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates) -> R
     let n = steps.len();
     let Some(last) = steps.last() else { return Ok(None) };
     let last_out = last.out.clone();
+    // Another build of a package these steps build (this package's, or another package that
+    // shares a dependency) must not interleave with this one: the output and its fingerprint
+    // are written as one. Each output has a lock file, taken in one order by every build.
+    let _locks = lock_outputs(steps.iter().map(|s| s.out.as_path()))?;
     let jobs = build_jobs();
     let incremental = package::build_dir(&root.dir, release).join("incremental");
     // Independent packages compile in parallel, up to `jobs` at once; each starts once its
@@ -519,6 +523,36 @@ fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates) -> R
         return Ok(None);
     }
     Ok(Some(last_out))
+}
+
+/// Exclusive locks on `<out>.lock` for each output, held until dropped.
+pub(crate) fn lock_outputs<'a>(outs: impl Iterator<Item = &'a Path>) -> Result<Vec<std::fs::File>, String> {
+    let mut paths: Vec<PathBuf> = outs
+        .map(|o| {
+            let mut name = o.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            name.push(".lock");
+            o.with_file_name(name)
+        })
+        .collect();
+    paths.sort();
+    paths.dedup();
+    let mut held = vec![];
+    for p in paths {
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+        }
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).map_err(|e| format!("cannot open {}: {e}", p.display()))?;
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                eprintln!("    Blocking waiting for another build ({})", p.display());
+                f.lock().map_err(|e| format!("cannot lock {}: {e}", p.display()))?;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", p.display())),
+        }
+        held.push(f);
+    }
+    Ok(held)
 }
 
 /// What a package build depends on besides the inputs' contents: which files, and the flags

@@ -246,6 +246,7 @@ impl Callbacks for RustySwiftCallbacks {
         let implicit_copies = self.implicit_copies;
         let setup = |lcx: &mut lower::Lcx| {
             lcx.qualified = qualified.keys().copied().collect();
+            lcx.qualifier = qualified.iter().map(|(k, (q, _))| (*k, q.clone())).collect();
             lcx.overloads = overloads.clone();
             if units.len() > 1 {
                 lcx.main_file = Some((main.lo, main.hi()));
