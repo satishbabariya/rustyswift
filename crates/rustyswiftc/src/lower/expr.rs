@@ -5589,9 +5589,20 @@ impl<'a> Lcx<'a> {
                 }
             };
         }
+        // `try parse(s).get() * 2`: a Result's `get()` inside the expression is the call that
+        // throws, so `try` goes on it
         // `try std.fs.metadata(p).len()`: the call of a Rust function by path inside a method
         // chain is the one that throws, so the `?` goes right after it, not after `.len()` (#439)
-        if !known && let Some(rewritten) = self.try_on_rust_call_in_chain(inner, true) {
+        let rewritten = if known {
+            None
+        } else if let Some(r) = self.try_on_rust_call_in_chain(inner, true) {
+            Some(r)
+        } else if !matches!(inner.kind, ExprKind::Call(..)) {
+            self.try_on_result_get(inner)
+        } else {
+            None
+        };
+        if let Some(rewritten) = rewritten {
             let label = (kind == TryKind::Optional).then(|| self.gensym("try").trim_start_matches('_').to_string());
             let wrap = kind != TryKind::Plain;
             if wrap {
@@ -5615,6 +5626,52 @@ impl<'a> Lcx<'a> {
             TryKind::Plain => self.apply_try_inner(v, sp),
             TryKind::Optional => self.rb.method(v, "ok", sp, ThinVec::new(), sp),
             TryKind::Force => self.rb.method(v, "unwrap", sp, ThinVec::new(), sp),
+        }
+    }
+
+    /// `e` with `try` put on each `r.get()` of a `Result` value inside it; `None` when it has none.
+    fn try_on_result_get(&self, e: &Expr) -> Option<Expr> {
+        let mk = |kind| Expr { kind, span: e.span };
+        let sub = |x: &Expr| self.try_on_result_get(x);
+        match &e.kind {
+            ExprKind::Call(callee, args)
+                if args.is_empty()
+                    && let ExprKind::Member(b, n) = &callee.kind
+                    && n.name == "get"
+                    && self.type_of(b).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Result" && !self.ix.types.contains("Result"))) =>
+            {
+                Some(mk(ExprKind::Try(TryKind::Plain, Box::new(e.clone()))))
+            }
+            ExprKind::Binary(op, a, b) => {
+                let (ra, rb) = (sub(a), sub(b));
+                if ra.is_none() && rb.is_none() {
+                    return None;
+                }
+                Some(mk(ExprKind::Binary(op.clone(), Box::new(ra.unwrap_or_else(|| (**a).clone())), Box::new(rb.unwrap_or_else(|| (**b).clone())))))
+            }
+            ExprKind::Paren(a) => Some(mk(ExprKind::Paren(Box::new(sub(a)?)))),
+            ExprKind::Unary(op, a) => Some(mk(ExprKind::Unary(op.clone(), Box::new(sub(a)?)))),
+            ExprKind::Member(b, n) => Some(mk(ExprKind::Member(Box::new(sub(b)?), n.clone()))),
+            ExprKind::Call(callee, args) => {
+                let rc = match &callee.kind {
+                    ExprKind::Member(b, n) => sub(b).map(|b| Expr { kind: ExprKind::Member(Box::new(b), n.clone()), span: callee.span }),
+                    _ => None,
+                };
+                let ras: Vec<Option<Expr>> = args.iter().map(|a| if matches!(a.value.kind, ExprKind::Closure(_)) { None } else { sub(&a.value) }).collect();
+                if rc.is_none() && ras.iter().all(Option::is_none) {
+                    return None;
+                }
+                let args = args
+                    .iter()
+                    .zip(ras)
+                    .map(|(a, r)| match r {
+                        Some(v) => Arg { value: v, ..a.clone() },
+                        None => a.clone(),
+                    })
+                    .collect();
+                Some(mk(ExprKind::Call(Box::new(rc.unwrap_or_else(|| (**callee).clone())), args)))
+            }
+            _ => None,
         }
     }
 

@@ -2859,6 +2859,7 @@ impl<'a> Lcx<'a> {
             (TypeKind::Path(segs), "Array" | "Set") if segs[0].generic_args.is_empty() => &["Element"],
             (TypeKind::Path(segs), "Dictionary") if segs[0].generic_args.is_empty() => &["Key", "Value"],
             (TypeKind::Path(segs), "Optional") if segs[0].generic_args.is_empty() => &["Wrapped"],
+            (TypeKind::Path(segs), "Result") if segs[0].generic_args.is_empty() => &["Success", "Failure"],
             (TypeKind::Path(segs), "Range" | "ClosedRange") if segs[0].generic_args.is_empty() => &["Bound"],
             _ => &[],
         };
@@ -2874,10 +2875,11 @@ impl<'a> Lcx<'a> {
             .enumerate()
             .map(|(i, n)| GenericParam {
                 name: Ident { name: n.to_string(), span: x.ty.span },
-                bounds: if hashed && i == 0 {
-                    vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Hashable".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span }]
-                } else {
-                    vec![]
+                // (and a Result's `Failure` is an `Error`)
+                bounds: match (hashed && i == 0, head == "Result" && *n == "Failure") {
+                    (true, _) => vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Hashable".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span }],
+                    (_, true) => vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Error".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span }],
+                    _ => vec![],
                 },
             })
             .collect();
