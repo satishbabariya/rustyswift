@@ -15,7 +15,7 @@ use rustyswift_syntax::ast::*;
 use super::Lcx;
 use super::expr::{TypeRef, match_args};
 use super::ty::builtin_type;
-use crate::index::{FuncInfo, MemberKind, named_type};
+use crate::index::{FuncInfo, Index, MemberKind, named_type};
 
 /// What a member access or method call is resolved against.
 #[derive(Clone, Debug, PartialEq)]
@@ -767,6 +767,32 @@ impl<'a> Lcx<'a> {
         self.ix.methods_by_base.get(base).is_some_and(|v| v.iter().any(|(o, _)| o == c))
     }
 
+    /// A generic parameter's property requirement (`x.magnitude` for `x: T`, `T: BinaryInteger`):
+    /// its declared type, where the protocol's associated type `A` is `T.A` and `Self` is `T`.
+    fn generic_requirement_type(&self, n: &str, name: &str) -> Option<Type> {
+        if n == "Self" || !self.is_generic_name(n) {
+            return None;
+        }
+        // the program's protocols, then the core's (`BinaryInteger`)
+        let ixs: Vec<&Index> = std::iter::once(self.ix).chain(self.ix.core.as_deref()).collect();
+        let protos: Vec<(usize, String)> = self
+            .generic_protocols(n)
+            .iter()
+            .flat_map(|p| ixs.iter().enumerate().filter(|(_, ix)| ix.protocols.contains_key(p)).flat_map(|(i, ix)| ix.owners_for(p).into_iter().map(move |o| (i, o))))
+            .collect();
+        let t = protos.iter().find_map(|(i, p)| ixs[*i].member_types.get(p)?.get(name))?;
+        let is_assoc = |a: &str| protos.iter().any(|(i, p)| ixs[*i].protocols.get(p).is_some_and(|info| info.assoc_types.contains(a)));
+        let seg = |s: &str| PathSegment { name: Ident { name: s.to_string(), span: Span::DUMMY }, generic_args: vec![] };
+        match &t.kind {
+            TypeKind::Path(segs) if let [a] = segs.as_slice() && a.generic_args.is_empty() && is_assoc(&a.name.name) => {
+                Some(mk(TypeKind::Path(vec![seg(n), seg(&a.name.name)])))
+            }
+            _ if super::mentions_self(t) => Some(self.norm_ty(&subst(t, &HashMap::new(), Some(&named_type(n))))),
+            TypeKind::Path(segs) if segs.iter().any(|s| is_assoc(&s.name.name)) => None,
+            _ => Some(self.norm_ty(t)),
+        }
+    }
+
     /// Type of property `name` on a value of type `owner`.
     pub fn member_type(&self, owner: &Type, name: &str) -> Option<Type> {
         let o = self.norm_ty(owner);
@@ -804,7 +830,10 @@ impl<'a> Lcx<'a> {
                     return Some(self.norm_ty(&subst(t, &map, Some(&o))));
                 }
                 if self.ix.types.contains(n) || self.is_generic_name(n) {
-                    return self.ix.property_type(n, name).map(|t| self.norm_ty(&subst(t, &HashMap::new(), Some(&o))));
+                    if let Some(t) = self.ix.property_type(n, name) {
+                        return Some(self.norm_ty(&subst(t, &HashMap::new(), Some(&o))));
+                    }
+                    return self.generic_requirement_type(n, name);
                 }
                 match (n.as_str(), name) {
                     ("String", "count") => named_type("Int"),

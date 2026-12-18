@@ -148,18 +148,18 @@ impl Callbacks for RustySwiftCallbacks {
         timer.pass("rustyswift_parse");
         // 2. the interfaces of imported rustyswift libraries (one index over everything, below)
         let mut externals = module::load_interfaces(sess, base, &units, &mut diags);
-        // the public free functions of the standard library's RustySwift part, read from its
-        // interface: calls of them are resolved like calls of the program's own functions
-        // (`Index::core_funcs`, docs/design/proposals/stdlib-in-rustyswift.md §6 step 7)
-        let core_funcs = match &self.core_interface {
+        // the standard library's RustySwift part, indexed from its interface: calls of its public
+        // free functions resolve like calls of the program's own (`Index::core_funcs`, proposal §6
+        // step 7), and its protocols' requirements type a generic parameter's members (`Index::core`)
+        let core_index = match &self.core_interface {
             Some(p) => match module::load(sess, p, Some(base)) {
                 Ok((mut u, _, d)) if !d.iter().any(|d| d.level == rustyswift_syntax::diag::Level::Error) => {
                     let _ = stdlib_core::apply_silgen_names(&mut u.file, true);
-                    index::Index::build(&u.file).funcs_by_base
+                    Some(std::rc::Rc::new(index::Index::build(&u.file)))
                 }
-                _ => Default::default(),
+                _ => None,
             },
-            None => Default::default(),
+            None => None,
         };
         let libraries: Vec<String> = externals
             .iter()
@@ -250,7 +250,8 @@ impl Callbacks for RustySwiftCallbacks {
                 index::Index::build(&all)
             };
             ix.external = module::declared_types(&externals);
-            ix.core_funcs = core_funcs.clone();
+            ix.core_funcs = core_index.as_ref().map(|c| c.funcs_by_base.clone()).unwrap_or_default();
+            ix.core = core_index.clone();
             ix
         };
         timer.pass("rustyswift_inherit");

@@ -262,6 +262,10 @@ pub struct Index {
     /// declaration of the program matches resolves against them, so their parameters' labels,
     /// conventions and types apply as to the program's own functions
     pub core_funcs: HashMap<String, Vec<FuncInfo>>,
+    /// the standard library's RustySwift part, indexed from its interface: its protocols'
+    /// requirements (`BinaryInteger`'s `var magnitude: Magnitude`) type a generic parameter's
+    /// members (`x.magnitude` for `x: T`, `T: BinaryInteger`, is a `T.Magnitude`)
+    pub core: Option<std::rc::Rc<Index>>,
 }
 
 #[derive(Clone, Debug)]

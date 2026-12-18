@@ -648,10 +648,13 @@ impl<'a> Lcx<'a> {
         for req in &g.where_clause {
             if let Requirement::Conforms(t, ps) = req
                 && let TypeKind::Path(segs) = &t.kind
-                && segs.len() == 1
+                && (1..=2).contains(&segs.len())
+                && segs.iter().all(|s| s.generic_args.is_empty())
             {
+                // `where T: P`, and `where T.Magnitude: P` under the key `T.Magnitude`
+                let key = segs.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>().join(".");
                 let names: Vec<String> = ps.iter().flat_map(bound_names).collect();
-                self.generic_bounds.entry((d, segs[0].name.name.clone())).or_default().extend(names);
+                self.generic_bounds.entry((d, key)).or_default().extend(names);
             }
         }
     }
@@ -661,6 +664,17 @@ impl<'a> Lcx<'a> {
         for d in (1..=self.generic_names.len()).rev() {
             if self.generic_names[d - 1].contains(n) {
                 return self.generic_bounds.get(&(d, n.to_string())).cloned().unwrap_or_default();
+            }
+        }
+        vec![]
+    }
+
+    /// The protocols a function's where-clause constrains `T.A` to (`where T.Magnitude: P`),
+    /// for the generic parameter `t` in scope.
+    pub fn generic_assoc_protocols(&self, t: &str, a: &str) -> Vec<String> {
+        for d in (1..=self.generic_names.len()).rev() {
+            if self.generic_names[d - 1].contains(t) {
+                return self.generic_bounds.get(&(d, format!("{t}.{a}"))).cloned().unwrap_or_default();
             }
         }
         vec![]

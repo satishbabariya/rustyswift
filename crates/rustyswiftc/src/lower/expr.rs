@@ -2191,6 +2191,16 @@ impl<'a> Lcx<'a> {
                 self.generic_protocols(&segs[0].name.name)
             }
             TypeKind::Some(ps) => ps.iter().filter_map(crate::index::type_head_name).collect(),
+            // a generic parameter's associated type that a function's where-clause constrains
+            // (`where T.Magnitude: BinaryInteger`)
+            TypeKind::Path(segs)
+                if segs.len() == 2
+                    && segs.iter().all(|s| s.generic_args.is_empty())
+                    && self.is_generic_name(&segs[0].name.name)
+                    && !self.generic_assoc_protocols(&segs[0].name.name, &segs[1].name.name).is_empty() =>
+            {
+                self.generic_assoc_protocols(&segs[0].name.name, &segs[1].name.name)
+            }
             // an associated type that a protocol extension's where-clause constrains
             // (`extension Container where Item: Numeric`)
             TypeKind::Path(segs)
@@ -5299,9 +5309,12 @@ impl<'a> Lcx<'a> {
                         let def = crate::index::named_type(if has_float_literal(&a.value) { "Double" } else { "Int" });
                         self.expr_with(&a.value, Some(&def))
                     } else if is_place_like(&a.value) {
+                        // a computed property (`x.magnitude`) lowers to a call: its result is a
+                        // temporary, passed by value (a borrowed temporary of a generic type has
+                        // no conversion)
                         let p = self.place(&a.value, false);
                         let psp = p.span;
-                        self.rb.addr_of(false, p, psp)
+                        if matches!(p.kind, r::ExprKind::MethodCall(..) | r::ExprKind::Call(..)) { p } else { self.rb.addr_of(false, p, psp) }
                     } else {
                         self.expr(&a.value)
                     };
