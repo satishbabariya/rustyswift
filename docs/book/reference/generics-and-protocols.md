@@ -240,6 +240,26 @@ maps to the runtime's `Sequence` trait, which every Rust `IntoIterator` (Arrays,
 satisfies, with its `Item` as `Element`; so do [your own sequences](#your-own-sequences). See also
 [extensions of `Sequence` and `Collection`](#extensions-of-built-in-types).
 
+`some Sequence<Int>` is the same as a type parameter `S: Sequence` with `where S.Element == Int`.
+Such a parameter also accepts `borrow xs`: the function reads `xs` in place and copies one
+element at a time, so `xs` is neither moved nor copied whole, and `S.Element` is still `Int`:
+
+```swift
+func total(_ xs: some Sequence<Int>) -> Int { xs.reduce(0, +) }
+func joined<S: Sequence>(_ words: S) -> String where S.Element == String {
+    var out = ""
+    for w in words { out += w + "." }
+    return out
+}
+let words = ["pear", "fig"]
+let primes: Set = [2, 3, 5]
+print(total(borrow primes), total(1...4), joined(borrow words), words.count)
+```
+
+```output
+10 10 pear.fig. 2
+```
+
 ### Your own sequences
 
 A type that declares `IteratorProtocol` with a `mutating func next() -> Element?` is an iterator,

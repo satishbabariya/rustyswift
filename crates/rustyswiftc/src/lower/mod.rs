@@ -280,6 +280,9 @@ pub struct Lcx<'a> {
     /// the generic bounds of the function whose arguments are being lowered (a class object
     /// passed for an `S: Sequence` is wrapped, #359)
     pub callee_bounds: Vec<(String, Vec<String>)>,
+    /// `S.Element` of a function's `S: Sequence where S.Element == X` parameter: `X` (its
+    /// parameter is a `::rustyswift_rt::SequenceOf<X>`, see `Lcx::sequence_of_params`)
+    pub seq_elem_subst: Vec<(String, Type)>,
     /// the overload base (`init_ts…`) of the initializer the construction being lowered calls,
     /// chosen by its argument types (#326)
     pub init_pick: Option<String>,
@@ -494,6 +497,7 @@ impl<'a> Lcx<'a> {
             closure_annotate: false,
             generic_call_expected: None,
             callee_bounds: Vec::new(),
+            seq_elem_subst: Vec::new(),
             init_pick: None,
             printable: HashSet::new(),
             describe_params: HashMap::new(),

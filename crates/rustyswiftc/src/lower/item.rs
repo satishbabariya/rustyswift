@@ -339,7 +339,41 @@ impl<'a> Lcx<'a> {
         };
         let name_id = self.rb.ident(&name, self.sp(f.name.span));
         self.push_generics(&f.generics);
-        let generics = self.generics(&f.generics, vec![]);
+        // `S: Sequence where S.Element == X` → `S: ::rustyswift_rt::SequenceOf<X>`, which takes
+        // `borrow xs` too (docs/design/proposals/stdlib-in-rustyswift.md §5.2)
+        let seq_of = self.sequence_of_params(f);
+        let mut generics = if seq_of.is_empty() {
+            self.generics(&f.generics, vec![])
+        } else {
+            let mut g = f.generics.clone();
+            for (n, _) in &seq_of {
+                g.where_clause.retain(|r| !matches!(r, Requirement::SameType(a, _) if is_elem_path(a, n)));
+                for p in g.params.iter_mut().filter(|p| p.name.name == *n) {
+                    p.bounds.retain(|b| type_head_name(b).as_deref() != Some("Sequence"));
+                }
+            }
+            let mut rg = self.generics(&g, vec![]);
+            for (n, x) in &seq_of {
+                let xt = self.ty(x, TyPos::Other);
+                let mut path = self.rb.global_path(&["rustyswift_rt"], sp);
+                path.segments.push(self.rb.segment("SequenceOf", sp, Some(thin_vec![xt])));
+                for gp in rg.params.iter_mut().filter(|gp| gp.ident.name.as_str() == n) {
+                    gp.bounds.push(self.rb.trait_bound(path.clone(), false));
+                }
+            }
+            self.seq_elem_subst.extend(seq_of.iter().cloned());
+            rg
+        };
+        // a function's `S: Sequence` parameter is not `'static`: it may be a borrowed sequence
+        // (`borrow xs`, `rustyswift_rt::ts_borrowed_seq`; docs/design/proposals/stdlib-in-rustyswift.md §5.2)
+        if !self.ix.protocols.contains_key("Sequence") {
+            let seq: Vec<String> = f.generics.params.iter().map(|p| p.name.name.clone()).filter(|n| self.generic_protocols(n).iter().any(|p| p == "Sequence")).collect();
+            for gp in generics.params.iter_mut() {
+                if seq.iter().any(|n| gp.ident.name.as_str() == n) {
+                    gp.bounds.retain(|b| !matches!(b, r::GenericBound::Outlives(_)));
+                }
+            }
+        }
         let mut params = ThinVec::new();
         if kind != FnKind::Free && !it.mods.is_static {
             params.push(self.receiver(it, sp));
@@ -472,6 +506,20 @@ impl<'a> Lcx<'a> {
             });
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
+            // a `SequenceOf<X>` parameter is seen as a sequence of `X`s:
+            // `let xs = ::rustyswift_rt::SeqOf::<_, X>::new(xs);`
+            for (n, x) in &seq_of {
+                for p in f.params.iter().filter(|p| matches!(&p.ty.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == *n)) {
+                    let Some(pn) = &p.name else { continue };
+                    let bsp = body.span;
+                    let xt = self.ty(x, TyPos::Other);
+                    let mut path = self.rb.global_path(&["rustyswift_rt"], bsp);
+                    path.segments.push(self.rb.segment("SeqOf", bsp, Some(thin_vec![self.rb.ty_infer(bsp), xt])));
+                    path.segments.push(self.rb.segment("new", bsp, None));
+                    let v = self.rb.call(self.rb.expr_path(path), thin_vec![self.rb.expr_ident(&pn.name, bsp)], bsp);
+                    body.stmts.insert(0, self.rb.local(self.rb.pat_ident(&pn.name, false, bsp), None, Some(v), None, bsp));
+                }
+            }
             for (i, (n, arity, is_async)) in shared.iter().enumerate() {
                 let bsp = body.span;
                 let helper = if *is_async { format!("ts_shared_async_fn{arity}") } else { format!("ts_shared_fn{arity}") };
@@ -505,6 +553,8 @@ impl<'a> Lcx<'a> {
         if kind == FnKind::Method && type_params.is_some() {
             self.inherent_type_params = type_params;
         }
+        let keep = self.seq_elem_subst.len() - seq_of.len();
+        self.seq_elem_subst.truncate(keep);
         self.generic_names.pop();
         if body.is_none() && kind != FnKind::TraitItem {
             self.err(f.name.span, format!("function `{}` needs a body", f.name.name));
@@ -534,6 +584,74 @@ impl<'a> Lcx<'a> {
             r::SelfKind::Region(None, r::Mutability::Not)
         };
         self.rb.self_param(kind, sp.shrink_to_lo())
+    }
+
+    /// The type parameters of `f` that are lowered as `::rustyswift_rt::SequenceOf<X>`, with
+    /// their `X`: `S: Sequence` (the standard protocol, and no other) with `where S.Element == X`,
+    /// used only as the type of owned parameters (not in the result, nor inside another type, nor
+    /// by name in the body other than as `S.Element`). The body sees each such parameter through
+    /// `SeqOf`, so `S.Element` is `X` (docs/design/proposals/stdlib-in-rustyswift.md §5.2).
+    fn sequence_of_params(&self, f: &FuncDecl) -> Vec<(String, Type)> {
+        let Some(body) = &f.body else { return vec![] };
+        if self.ix.protocols.contains_key("Sequence") {
+            return vec![];
+        }
+        let body_dbg = format!("{:?}", body.stmts);
+        let mut out = vec![];
+        for gp in &f.generics.params {
+            let n = &gp.name.name;
+            let mut protos: Vec<String> = gp.bounds.iter().filter_map(type_head_name).collect();
+            for r in &f.generics.where_clause {
+                if let Requirement::Conforms(t, ps) = r
+                    && type_head_name(t).as_deref() == Some(n.as_str())
+                    && matches!(&t.kind, TypeKind::Path(s) if s.len() == 1)
+                {
+                    protos.extend(ps.iter().filter_map(type_head_name));
+                }
+            }
+            if protos != ["Sequence"] || gp.bounds.iter().any(|b| !matches!(&b.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty())) {
+                continue;
+            }
+            let elems: Vec<&Type> = f
+                .generics
+                .where_clause
+                .iter()
+                .filter_map(|r| match r {
+                    Requirement::SameType(a, b) if is_elem_path(a, n) => Some(b),
+                    _ => None,
+                })
+                .collect();
+            let [x] = elems.as_slice() else { continue };
+            // does a type (or the body) use `S` other than in `S.Element`?
+            let at = format!("Ident {{ name: {n:?}, span: ");
+            let elem = "generic_args: [] }, PathSegment { name: Ident { name: \"Element\"";
+            let other_use = |dbg: &str| {
+                dbg.match_indices(&at).any(|(i, _)| {
+                    let rest = &dbg[i + at.len()..];
+                    // past the identifier's `Span { lo: …, hi: … } }, `
+                    !rest.find("} }, ").is_some_and(|j| rest[j + 5..].starts_with(elem))
+                })
+            };
+            let mentions = |t: &Type| other_use(&format!("{t:?}"));
+            // the element type is not itself an associated type, nor does it mention `S`
+            if format!("{x:?}").contains(&at) || matches!(&x.kind, TypeKind::Path(s) if s.len() > 1) {
+                continue;
+            }
+            // `S` is only ever the whole type of an owned parameter
+            let direct = |p: &Param| matches!(&p.ty.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == *n && s[0].generic_args.is_empty());
+            if f.params.iter().any(|p| (direct(p) && (p.mode != ParamMode::Owned || p.name.is_none() || p.variadic)) || (!direct(p) && mentions(&p.ty)))
+                || f.ret.as_ref().is_some_and(mentions)
+                || f.generics.where_clause.iter().any(|r| match r {
+                    Requirement::SameType(a, b) => !is_elem_path(a, n) && (mentions(a) || mentions(b)),
+                    Requirement::Conforms(t, _) => mentions(t) && !matches!(&t.kind, TypeKind::Path(s) if s.len() == 1),
+                })
+                || other_use(&body_dbg)
+            {
+                continue;
+            }
+            out.push((n.clone(), (*x).clone()));
+        }
+        out
     }
 
     /// Lower parameters; returns names whose uses must be dereferenced (inout/borrowing).
@@ -3457,4 +3575,9 @@ enum FieldHash {
     Float,
     /// `Set`, `Dictionary`: independently of their order
     Unordered,
+}
+
+/// Is `t` the path `n.Element`?
+fn is_elem_path(t: &Type, n: &str) -> bool {
+    matches!(&t.kind, TypeKind::Path(s) if s.len() == 2 && s[0].name.name == n && s[1].name.name == "Element" && s[0].generic_args.is_empty() && s[1].generic_args.is_empty())
 }

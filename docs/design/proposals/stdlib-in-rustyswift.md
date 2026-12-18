@@ -260,11 +260,21 @@ Each item was hit in this pilot or in the attempts that preceded it.
    programs and in the core. `isEmpty` on a range compares the bounds
    (`rustyswift_rt::ts_range_is_empty`), as `contains(_:)` does, so it needs only `Comparable`.
    This unblocks `clamped(to:)`, `overlaps(_:)` and `~=` (`tests/run/range_extensions.swift`).
-2. **Sequence parameters that accept borrows.** The runtime's Set algebra and `Dictionary` take
-   `S: IntoIterator where S::Item: Borrow<T>`, so `a.union(b)`, `a.union([1, 2])` and
-   `a.union(borrow b)` all work. Swift's `S: Sequence where S.Element == Element` lowers to
-   `Sequence<Element = T>`, which rejects `&HashSet<T>` (whose items are `&T`). `borrow b` is
-   used in the tests. A lowering of `S.Element == Element` to "`T` or `&T`" is needed.
+2. **Sequence parameters that accept borrows.** *Done.* The runtime's Set algebra and `Dictionary`
+   take `S: IntoIterator where S::Item: Borrow<T>`, so `a.union(b)`, `a.union([1, 2])` and
+   `a.union(borrow b)` all work. Swift's `S: Sequence where S.Element == Element` used to lower to
+   `Sequence<Element = T> + 'static`, which rejects `&HashSet<T>` (whose items are `&T`, and
+   which is not `'static`). It now lowers to "`T` or `&T`": `S: ::rustyswift_rt::SequenceOf<T>`,
+   any copyable `IntoIterator` whose items are `T`s (moved) or `&T`s (copied, `ElementOf`). The
+   body sees the parameter through `SeqOf<S, T>`, a sequence of `T`s
+   (`let other = SeqOf::<_, T>::new(other);`), and `S.Element` is `T`. The rule applies when `S`
+   is constrained only to `Sequence`, its element is fixed, and `S` is used only as the type of
+   owned parameters. Otherwise the old lowering stays, minus the `'static` bound. `some
+   Sequence<T>` in a parameter is that anonymous parameter (`same_type.rs`), and
+   `some Sequence<T>` elsewhere has its primary associated type. A `borrow xs` argument for a
+   sequence parameter of a function the program declares is passed as
+   `ts_borrowed_seq(&xs)` (`xs`'s elements, copied one at a time), so an unconstrained `S` takes
+   it too (`tests/run/sequence_borrow_params.swift`). This works in the core and from programs.
 3. **Numeric protocols.** *Done, but for `Strideable` and `numericCast`.* `AdditiveArithmetic`,
    `Numeric`, `SignedNumeric`, `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`,
    `UnsignedInteger`, `FloatingPoint` and `BinaryFloatingPoint` were already constraints (the

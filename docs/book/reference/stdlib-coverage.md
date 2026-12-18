@@ -7,7 +7,7 @@ and prints its result. The probe passes when rustyswift compiles it and prints w
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**527 of 527 probes pass.**
+**528 of 528 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -28,7 +28,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Result | 8 | 8 |
 | Range | 19 | 19 |
 | stride | 4 | 4 |
-| Sequence | 80 | 80 |
+| Sequence | 81 | 81 |
 | IteratorProtocol | 1 | 1 |
 | AnySequence | 2 | 2 |
 | AnyIterator | 3 | 3 |
@@ -556,6 +556,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `chunks of an array by slicing` | yes |
 | `Set of a mapped array` | yes |
 | `map(Int.init) and map(Double.init)` | yes |
+| `some Sequence<Element> parameter given a borrow` | yes |
 | `your own: for-in over a Sequence with its own iterator` | yes |
 | `your own: map, filter, reduce` | yes |
 | `your own: contains, first(where:), allSatisfy, min, max, sorted` | yes |
