@@ -192,7 +192,14 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.bump();
             }
-            elems.push(self.parse_pattern());
+            let mut e = self.parse_pattern();
+            // `.failure(let e as NetError)`: a cast inside a payload
+            if self.eat_kw(Keyword::As) {
+                let ty = self.parse_type();
+                let span = e.span.to(ty.span);
+                e = Pattern { kind: PatternKind::Cast(Box::new(e), ty), span };
+            }
+            elems.push(e);
             if self.eat(TokenKind::Comma) {
                 trailing = true;
                 continue;
@@ -259,7 +266,13 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            let pattern = self.parse_pattern();
+            let mut pattern = self.parse_pattern();
+            // `.failure(let e as NetError)`: a cast inside a payload
+            if self.eat_kw(Keyword::As) {
+                let ty = self.parse_type();
+                let span = pattern.span.to(ty.span);
+                pattern = Pattern { kind: PatternKind::Cast(Box::new(pattern), ty), span };
+            }
             args.push(PatternArg { label, pattern });
             if self.eat(TokenKind::Comma) {
                 continue;

@@ -6051,6 +6051,9 @@ impl<'a> Lcx<'a> {
 
     /// `switch` → `'swN: { match subject { … } }`
     pub fn switch(&mut self, s: &SwitchExpr, as_value: bool, expected: Option<&Type>, label: Option<String>, sp: rustc_span::Span) -> PExpr {
+        if let Some(s2) = self.nested_cast_cases(s) {
+            return self.switch(&s2, as_value, expected, label, sp);
+        }
         let label = label.or_else(|| self.pending_label.take());
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
         // `case let b as Box:` / `case is Group:` on a class value: an `if let … as?` chain
@@ -6190,6 +6193,86 @@ impl Lcx<'_> {
             return Some(Type { span: t.span, kind: TypeKind::Optional(Box::new(t)) });
         }
         Some(t)
+    }
+
+    /// Cases with a cast inside a payload (`case .failure(let e as NetError):`,
+    /// `case .done(is Timeout):`) as a binding, a `where … is T` and a rebinding in the body:
+    /// `case .failure(let __cast1) where __cast1 is NetError: let e = __cast1 as! NetError`.
+    /// `None` when no case has one. A case that also has a `where` is reported.
+    fn nested_cast_cases(&mut self, s: &SwitchExpr) -> Option<SwitchExpr> {
+        fn has_nested(p: &Pattern, top: bool) -> bool {
+            match &p.kind {
+                PatternKind::Cast(i, _) => !top || has_nested(i, false),
+                PatternKind::Is(_) => !top,
+                PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_nested(inner, top),
+                PatternKind::Tuple(ps) => ps.iter().any(|p| has_nested(p, false)),
+                PatternKind::EnumCase { payload: Some(ps), .. } => ps.iter().any(|a| has_nested(&a.pattern, false)),
+                _ => false,
+            }
+        }
+        if !s.cases.iter().flat_map(|c| &c.items).any(|i| has_nested(&i.pattern, true)) {
+            return None;
+        }
+        // (pattern, conditions, rebindings)
+        fn rewrite(cx: &mut Lcx<'_>, p: &Pattern, top: bool, conds: &mut Vec<Expr>, pre: &mut Vec<Stmt>) -> Pattern {
+            let mk = |kind| Pattern { kind, span: p.span };
+            let ident = |n: &str| Expr { kind: ExprKind::Ident(Ident { name: n.to_string(), span: p.span }, vec![]), span: p.span };
+            match &p.kind {
+                PatternKind::Cast(inner, t) if !top => {
+                    let n = cx.gensym("cast");
+                    conds.push(Expr { kind: ExprKind::Cast(Box::new(ident(&n)), CastKind::Is, t.clone()), span: p.span });
+                    let (name_pat, is_let) = match &inner.kind {
+                        PatternKind::Binding { is_let, inner } => ((**inner).clone(), *is_let),
+                        _ => ((**inner).clone(), true),
+                    };
+                    if !matches!(name_pat.kind, PatternKind::Wildcard) {
+                        let v = Expr { kind: ExprKind::Cast(Box::new(ident(&n)), CastKind::AsForce, t.clone()), span: p.span };
+                        pre.push(Stmt { kind: StmtKind::Item(Box::new(Item { kind: ItemKind::Var(VarDecl { is_let, pattern: name_pat, ty: None, init: Some(v), getter: None, setter: None, will_set: None, did_set: None, settable: false }), mods: Default::default(), vis: Visibility::Internal, attrs: vec![], span: p.span })), span: p.span });
+                    }
+                    mk(PatternKind::Binding { is_let: true, inner: Box::new(mk(PatternKind::Ident(Ident { name: n, span: p.span }))) })
+                }
+                PatternKind::Is(t) if !top => {
+                    let n = cx.gensym("cast");
+                    conds.push(Expr { kind: ExprKind::Cast(Box::new(ident(&n)), CastKind::Is, t.clone()), span: p.span });
+                    mk(PatternKind::Binding { is_let: true, inner: Box::new(mk(PatternKind::Ident(Ident { name: n, span: p.span }))) })
+                }
+                PatternKind::Binding { is_let, inner } => mk(PatternKind::Binding { is_let: *is_let, inner: Box::new(rewrite(cx, inner, top, conds, pre)) }),
+                PatternKind::OptionalSome(inner) => mk(PatternKind::OptionalSome(Box::new(rewrite(cx, inner, false, conds, pre)))),
+                PatternKind::Typed(inner, t) => mk(PatternKind::Typed(Box::new(rewrite(cx, inner, top, conds, pre)), t.clone())),
+                PatternKind::Tuple(ps) => mk(PatternKind::Tuple(ps.iter().map(|q| rewrite(cx, q, false, conds, pre)).collect())),
+                PatternKind::EnumCase { ty, case, payload: Some(ps) } => {
+                    mk(PatternKind::EnumCase { ty: ty.clone(), case: case.clone(), payload: Some(ps.iter().map(|a| PatternArg { label: a.label.clone(), pattern: rewrite(cx, &a.pattern, false, conds, pre) }).collect()) })
+                }
+                _ => p.clone(),
+            }
+        }
+        let mut out = s.clone();
+        let mut cases = vec![];
+        for c in &s.cases {
+            // one case per item: each binds its own names
+            if c.items.is_empty() || !c.items.iter().any(|i| has_nested(&i.pattern, true)) {
+                cases.push(c.clone());
+                continue;
+            }
+            for it in &c.items {
+                let (mut conds, mut pre) = (vec![], vec![]);
+                let pattern = rewrite(self, &it.pattern, true, &mut conds, &mut pre);
+                if !conds.is_empty() && it.where_clause.is_some() {
+                    self.err(it.pattern.span, "a `case` with a cast inside its pattern cannot also have a `where` clause yet");
+                }
+                let mut w = it.where_clause.clone();
+                for cnd in conds {
+                    w = Some(match w {
+                        None => cnd,
+                        Some(a) => Expr { span: a.span, kind: ExprKind::Binary(BinOp::And, Box::new(a), Box::new(cnd)) },
+                    });
+                }
+                pre.extend(c.body.iter().cloned());
+                cases.push(SwitchCase { items: vec![CaseItem { pattern, where_clause: w }], body: pre, span: c.span });
+            }
+        }
+        out.cases = cases;
+        Some(out)
     }
 
     /// A `switch` whose cases are type-cast patterns (`case let b as Box`, `case is Group`,
