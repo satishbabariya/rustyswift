@@ -1121,6 +1121,9 @@ impl<'a> Lcx<'a> {
                 self.rb.if_(c, tb, Some(fe), sp)
             }
             ExprKind::Cast(inner, kind, ty) => match kind {
+                // `x as Any`: Swift code writes it to print an optional without a warning; the
+                // value is unchanged (rustyswift has no `Any` box)
+                CastKind::As if super::tyenv::is_bare_any(ty) && !self.ix.types.contains("Any") => self.expr(inner),
                 CastKind::As => {
                     // `[1, 2] as [UInt8]`, `[:] as [String: Int]`: a collection literal is typed by
                     // the annotation, with no conversion (Rust's `as` only converts primitives)
@@ -3907,6 +3910,17 @@ impl<'a> Lcx<'a> {
                 .flat_map(|o| self.ix.methods_on(if *o == "String" { owner } else { o }, base))
                 .cloned()
                 .collect(),
+            // an Array's, Set's or Dictionary's include those of the program's `extension Sequence`
+            // and collection-protocol extensions
+            Callee::Method(Recv::Builtin(owner), _) if matches!(owner.as_str(), "Array" | "Set" | "Dictionary") => {
+                let own: Vec<FuncInfo> = self.ix.methods_on(owner, base).into_iter().cloned().collect();
+                if own.is_empty() {
+                    let protos: &[&str] = if owner == "Array" { &["Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection", "MutableCollection", "RangeReplaceableCollection"] } else { &["Sequence", "Collection"] };
+                    protos.iter().filter(|o| !self.ix.protocols.contains_key(**o)).flat_map(|o| self.ix.methods_on(o, base)).cloned().collect()
+                } else {
+                    own
+                }
+            }
             Callee::Method(Recv::Builtin(owner), _) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
             Callee::Method(Recv::Unknown, _) => all(self),
         };
@@ -4071,6 +4085,17 @@ impl<'a> Lcx<'a> {
     fn receiver_type_args(&mut self, base: &str, callee: &Callee) -> std::collections::HashMap<String, Type> {
         let written = self.static_owner_args.take();
         let owner = match callee {
+            // an Array, Set or Dictionary: `Element` in the program's extension of it, or of
+            // `Sequence` or a collection protocol (`d.counted(by: { $0.value })`)
+            Callee::Method(Recv::Builtin(o), Some(t)) if matches!(o.as_str(), "Array" | "Set" | "Dictionary") => {
+                let el = match self.norm_ty(t).kind {
+                    TypeKind::Array(e) => Some(*e),
+                    TypeKind::Dictionary(k, v) => Some(Type { kind: TypeKind::Tuple(vec![*k, *v], vec![Some("key".into()), Some("value".into())]), span: t.span }),
+                    TypeKind::Path(segs) if o == "Set" => segs[0].generic_args.first().cloned(),
+                    _ => None,
+                };
+                return el.filter(|e| !matches!(e.kind, TypeKind::Infer)).map(|e| [("Element".to_string(), e)].into_iter().collect()).unwrap_or_default();
+            }
             Callee::Method(Recv::Crate(o), Some(t)) => match &self.norm_ty(t).kind {
                 TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == *o => self.norm_ty(t),
                 _ => return Default::default(),

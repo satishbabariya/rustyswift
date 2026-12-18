@@ -542,6 +542,8 @@ impl<'a> Lcx<'a> {
                 let t = self.norm_ty(&self.type_of(i)?);
                 if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
             }
+            // `x as Any` (silencing Swift's optional-to-Any warning) keeps the value's type
+            ExprKind::Cast(i, CastKind::As, t) if is_bare_any(t) && !self.ix.types.contains("Any") => return self.type_of(i),
             ExprKind::Cast(_, CastKind::As, t) => t.clone(),
             ExprKind::Cast(_, CastKind::AsForce, t) => t.clone(),
             ExprKind::Cast(_, CastKind::AsOptional, t) => mk(TypeKind::Optional(Box::new(t.clone()))),
@@ -830,8 +832,15 @@ impl<'a> Lcx<'a> {
     /// the receiver's type arguments substituted and the method's type parameters bound from the
     /// arguments, including a closure argument's result (#117).
     fn generic_method_ret(&self, f: &FuncInfo, owner: &Type, args: &[Arg]) -> Option<Type> {
+        self.generic_method_ret_with(f, owner, args, HashMap::new())
+    }
+
+    /// `generic_method_ret`, with more of the receiver's names bound (`Element` of an Array
+    /// calling a method of an `extension Sequence`).
+    fn generic_method_ret_with(&self, f: &FuncInfo, owner: &Type, args: &[Arg], extra: HashMap<String, Type>) -> Option<Type> {
         let r = f.ret.as_ref()?;
         let mut owner_map: HashMap<String, Type> = self.owner_subst(owner, |c| self.declares_method(c, &f.base));
+        owner_map.extend(extra);
         let mapping = match_args(&f.params, args)?;
         let mut map: HashMap<String, Type> = HashMap::new();
         for (p, m) in f.params.iter().zip(mapping) {
@@ -1077,6 +1086,22 @@ impl<'a> Lcx<'a> {
         if let Some(f) = self.method_on(&owner_name, name, args) {
             return self.ret_of(&f, Some(&o)).or_else(|| self.generic_method_ret(&f, &o, args));
         }
+        // a method of the program's `extension Sequence` (or a collection protocol) called on an
+        // Array, Set, Dictionary or String: its `Element` is the receiver's element
+        if matches!(owner_name.as_str(), "Array" | "Set" | "Dictionary" | "String")
+            && let Some(el) = match &o.kind {
+                TypeKind::Dictionary(k, v) => Some(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())]))),
+                TypeKind::Path(segs) if owner_name == "Set" => segs[0].generic_args.first().cloned(),
+                _ => self.seq_elem(&o),
+            }
+            && let Some(f) = ["Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection", "MutableCollection", "RangeReplaceableCollection"]
+                .iter()
+                .filter(|p| !self.ix.protocols.contains_key(**p))
+                .find_map(|p| self.method_on(p, name, args))
+        {
+            let extra: HashMap<String, Type> = [("Element".to_string(), el)].into_iter().collect();
+            return self.generic_method_ret_with(&f, &o, args, extra);
+        }
         // an `OptionSet`'s set algebra (#153)
         if self.option_set_type(Some(&o)).is_some() {
             match name {
@@ -1106,6 +1131,15 @@ impl<'a> Lcx<'a> {
                 _ => r,
             };
             return Some(mk(TypeKind::Array(Box::new(r))));
+        }
+        // `parts.map(String.init)`: an Array of that type
+        if name == "map"
+            && let [Arg { value: Expr { kind: ExprKind::Member(t, n), .. }, label: None, .. }] = args
+            && n.name == "init"
+            && self.seq_elem(&o).is_some()
+            && let Some(t) = super::expr::type_of_type_expr(t)
+        {
+            return Some(mk(TypeKind::Array(Box::new(self.norm_ty(&t)))));
         }
         // `logs.flatMap { $0.entries }`: an Array, of the closure's elements when they are known
         if let (TypeKind::Array(e), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (&o.kind, args)
@@ -1531,4 +1565,9 @@ pub struct ScopeSave {
 
 fn ty_has_no_args(t: &Type) -> bool {
     matches!(&t.kind, TypeKind::Path(segs) if segs.iter().all(|s| s.generic_args.is_empty()))
+}
+
+/// The type `Any`, unqualified.
+pub fn is_bare_any(t: &Type) -> bool {
+    matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Any" && s[0].generic_args.is_empty())
 }

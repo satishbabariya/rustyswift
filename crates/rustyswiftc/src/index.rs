@@ -116,6 +116,8 @@ pub struct ClassInfo {
     pub convenience: HashSet<String>,
     /// the synthesized `init()` (every stored property has a default)
     pub default_init: bool,
+    /// the class's own generic parameter names
+    pub generic_params: Vec<String>,
 }
 
 impl ClassInfo {
@@ -450,7 +452,7 @@ impl Index {
             }
             ItemKind::Class(s) => {
                 let name = s.name.name.clone();
-                let mut info = ClassInfo::default();
+                let mut info = ClassInfo { generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(), ..ClassInfo::default() };
                 for m in &s.members {
                     match &m.kind {
                         ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {

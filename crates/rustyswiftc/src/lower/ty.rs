@@ -108,6 +108,18 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
 impl<'a> Lcx<'a> {
     pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
         let sp = self.sp(t.span);
+        // inside a generic class, its bare name is the class with its own parameters
+        // (`var next: Node?` in `Node<Key, Value>`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && seg.generic_args.is_empty()
+            && self.self_type_name().as_deref() == Some(seg.name.name.as_str())
+            && let Some(params) = self.ix.classes.get(&seg.name.name).map(|c| c.generic_params.clone()).filter(|p| !p.is_empty())
+        {
+            let generic_args = params.iter().map(|p| crate::index::named_type(p)).collect();
+            let t = Type { kind: TypeKind::Path(vec![PathSegment { name: seg.name.clone(), generic_args }]), span: t.span };
+            return self.ty(&t, pos);
+        }
         // class references, class-constrained existentials, `AnyObject` (`class.rs`)
         if let Some(c) = self.class_ty(t) {
             return c;
