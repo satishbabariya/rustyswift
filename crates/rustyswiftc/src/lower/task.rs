@@ -139,7 +139,7 @@ fn item_starts_tasks(it: &Item) -> bool {
 }
 
 /// Names declared by `let`/`var` anywhere in a block (shadowing names of the enclosing scope).
-fn declared_names(b: &Block, out: &mut Vec<String>) {
+pub(super) fn declared_names(b: &Block, out: &mut Vec<String>) {
     for s in &b.stmts {
         declared_in_stmt(s, out);
     }

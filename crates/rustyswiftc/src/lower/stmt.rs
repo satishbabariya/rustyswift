@@ -280,6 +280,12 @@ impl<'a> Lcx<'a> {
 
     fn local_item(&mut self, item: &Item, out: &mut ThinVec<r::Stmt>) {
         let sp = self.sp(item.span);
+        if let Some(lsp) = item.mods.lazy
+            && !matches!(item.kind, ItemKind::Var(_))
+        {
+            self.err(lsp, "`lazy` may only be used on `var`");
+            return;
+        }
         match &item.kind {
             ItemKind::Var(v) => {
                 if v.getter.is_some() {
@@ -324,6 +330,22 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 };
                 let annot = annot.or(returned_fn.as_ref());
+                // `let incr: () -> Int = { counter += 1; return counter }`: a closure literal that
+                // changes what it captures cannot be an `Rc<dyn Fn>`, which owns its captures; it
+                // stays a Rust closure that borrows them, as an unannotated `let` would, and the
+                // annotation only types its parameters
+                let fn_literal_annot = match (annot, &v.pattern.kind, v.init.as_ref()) {
+                    (Some(t), PatternKind::Ident(_), Some(Expr { kind: ExprKind::Closure(c), .. }))
+                        if v.is_let
+                            && c.captures.is_empty()
+                            && shareable_fn_type(&self.norm_ty(t))
+                            && self.closure_mutates_captures(c) =>
+                    {
+                        Some(t.clone())
+                    }
+                    _ => None,
+                };
+                let annot = if fn_literal_annot.is_some() { None } else { annot };
                 let ty = annot.map(|t| self.ty(t, TyPos::Other));
                 // the initializer is lowered before the new name is in scope (`let x = x + 1`)
                 let var_ty = annot.cloned().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)));
@@ -343,8 +365,22 @@ impl<'a> Lcx<'a> {
                     }
                     _ => var_ty,
                 };
+                let var_ty = var_ty.or(fn_literal_annot.clone());
                 let impl_fn = annot.is_none() && v.init.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Closure(_)) || self.impl_fn_value(e));
-                let mut init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
+                let mut init = match &fn_literal_annot {
+                    // (the declared result type stays on the closure, which an unboxed closure
+                    // otherwise leaves to inference)
+                    Some(t) => v.init.as_ref().map(|e| match (&e.kind, &self.norm_ty(t).kind) {
+                        (ExprKind::Closure(c), TypeKind::Function { ret, effects, .. }) if c.ret.is_none() && effects.throws.is_none() && !effects.is_async && !is_void(Some(ret)) => {
+                            let mut c = (**c).clone();
+                            c.ret = Some((**ret).clone());
+                            let e = Expr { kind: ExprKind::Closure(Box::new(c)), span: e.span };
+                            self.expr_unboxed(&e, Some(t))
+                        }
+                        _ => self.expr_unboxed(e, Some(t)),
+                    }),
+                    None => v.init.as_ref().map(|e| self.expr_expect(e, annot)),
+                };
                 // `var x: T?` with no initializer starts as `nil`, as in Swift (#271)
                 if init.is_none()
                     && !v.is_let
@@ -381,6 +417,17 @@ impl<'a> Lcx<'a> {
                 {
                     let r = self.norm_ty(r);
                     self.fcx().local_fn_rets.insert(f.name.name.clone(), r);
+                }
+                // a recursive one that captures takes its captures as parameters (`lifted.rs`)
+                if let Some((lifted, info)) = self.lift_nested_func(f, item.span) {
+                    self.fcx().lifted_fns.insert(f.name.name.clone(), info);
+                    if let ItemKind::Func(lf) = &lifted.kind
+                        && let Some(func) = self.func(&lifted, lf, FnKind::Free)
+                    {
+                        let it = self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp);
+                        out.push(self.rb.item_stmt(it));
+                    }
+                    return;
                 }
                 // a nested function that uses the enclosing function's locals is a closure (#68)
                 if let Some(c) = self.capturing_nested_func(f, item.span) {
@@ -1240,27 +1287,48 @@ fn shielded_regions(b: &Block, out: &mut Vec<rustyswift_syntax::Span>) {
     }
 }
 
-fn shielded_stmt(s: &Stmt, out: &mut Vec<rustyswift_syntax::Span>) {
-    let exprs = |e: &Expr, out: &mut Vec<rustyswift_syntax::Span>| {
-        super::class::walk_expr(e, &mut |x| {
-            match &x.kind {
-                ExprKind::Closure(c) => out.push(c.body.span),
-                ExprKind::If(i) => {
-                    shielded_regions(&i.then_block, out);
-                    if let Some(ElseBranch::Block(b)) = &i.else_branch {
-                        shielded_regions(b, out);
+/// The shielded parts of an expression. An `if`, `switch` or closure is scanned whole by its
+/// own case, so the walk passes over its subtree (scanning it twice would be exponential in
+/// the nesting depth).
+fn shielded_expr(e: &Expr, out: &mut Vec<rustyswift_syntax::Span>) {
+    let mut done: Option<rustyswift_syntax::Span> = None;
+    super::class::walk_expr(e, &mut |x| {
+        if done.is_some_and(|d| d.lo <= x.span.lo && x.span.hi <= d.hi) {
+            return true;
+        }
+        match &x.kind {
+            ExprKind::Closure(c) => out.push(c.body.span),
+            ExprKind::If(i) => {
+                for c in &i.conds {
+                    match c {
+                        Condition::Expr(e) | Condition::OptionalBinding { init: Some(e), .. } => shielded_expr(e, out),
+                        Condition::Case { init, .. } => shielded_expr(init, out),
+                        _ => {}
                     }
                 }
-                ExprKind::Switch(sw) => {
-                    for c in &sw.cases {
-                        c.body.iter().for_each(|s| shielded_stmt(s, out));
-                    }
+                shielded_regions(&i.then_block, out);
+                match &i.else_branch {
+                    Some(ElseBranch::Block(b)) => shielded_regions(b, out),
+                    Some(ElseBranch::If(e)) => shielded_expr(e, out),
+                    None => {}
                 }
-                _ => {}
             }
-            true
-        });
-    };
+            ExprKind::Switch(sw) => {
+                shielded_expr(&sw.subject, out);
+                for c in &sw.cases {
+                    c.items.iter().filter_map(|i| i.where_clause.as_ref()).for_each(|w| shielded_expr(w, out));
+                    c.body.iter().for_each(|s| shielded_stmt(s, out));
+                }
+            }
+            _ => return true,
+        }
+        done = Some(x.span);
+        true
+    });
+}
+
+fn shielded_stmt(s: &Stmt, out: &mut Vec<rustyswift_syntax::Span>) {
+    let exprs = shielded_expr;
     match &s.kind {
         StmtKind::Do { body, catches } => {
             if catches.iter().any(|c| c.where_clause.is_none() && (c.patterns.is_empty() || c.patterns.iter().all(is_catch_all))) {
@@ -1343,6 +1411,56 @@ fn shareable_fn_type(t: &Type) -> bool {
         }
     }
     matches!(&t.kind, TypeKind::Function { params, effects, .. } if !effects.is_async && params.len() <= 6) && known(t)
+}
+
+impl super::Lcx<'_> {
+    /// Does a closure literal assign to (or call a mutating builtin on) a variable it captures?
+    pub(super) fn closure_mutates_captures(&self, c: &rustyswift_syntax::ast::Closure) -> bool {
+        let mut own: std::collections::HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+        for st in &c.body.stmts {
+            if let StmtKind::Item(it) = &st.kind
+                && let rustyswift_syntax::ast::ItemKind::Var(v) = &it.kind
+            {
+                own.extend(super::expr::bound_names(&v.pattern));
+            }
+        }
+        fn root(e: &Expr) -> Option<&str> {
+            match &e.kind {
+                ExprKind::Ident(id, _) => Some(&id.name),
+                ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) | ExprKind::Paren(b) => root(b),
+                _ => None,
+            }
+        }
+        // (a nested closure's parameters are its own too; a change it makes to a capture is
+        // one the outer closure makes)
+        super::class::walk_block(&c.body, &mut |e| {
+            if let ExprKind::Closure(n) = &e.kind {
+                own.extend(n.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())));
+            }
+            true
+        });
+        let mutating = |m: &str| super::expr::MUTATING_BUILTINS.contains(&m) || self.ix.methods.values().flatten().any(|f| f.base == m && f.mutating);
+        let mut found = false;
+        super::class::walk_block(&c.body, &mut |e| {
+            let r = match &e.kind {
+                ExprKind::Assign(_, l, _) | ExprKind::InOut(l) => root(l),
+                ExprKind::Call(f, _) => match &f.kind {
+                    ExprKind::Member(b, m) if mutating(&m.name) => root(b),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(r) = r
+                && r != "self"
+                && !own.contains(r)
+                && self.var_type(r).is_some()
+            {
+                found = true;
+            }
+            !found
+        });
+        found
+    }
 }
 
 /// The name a plain binding pattern binds (`let e`, `e`, `var e`).

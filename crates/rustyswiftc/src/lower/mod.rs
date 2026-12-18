@@ -24,6 +24,7 @@ pub use globals::type_source;
 pub use dyncompat::EXT_SUFFIX;
 mod infer;
 mod item;
+pub(crate) mod lifted;
 mod overload;
 mod pat;
 mod stmt;
@@ -157,6 +158,12 @@ pub struct FnCtx {
     pub await_depth: u32,
     /// `async let` names → whether the child throws: a use awaits the child's value
     pub async_lets: HashMap<String, bool>,
+    /// recursive nested functions lifted to take their captures as parameters (`lifted.rs`)
+    pub lifted_fns: HashMap<String, lifted::Lifted>,
+    /// which declaration a local name is bound to: a number per `bind_var`, saved and restored
+    /// with the scope (a lifted function's call checks that its captures are not shadowed)
+    pub binding_gen: HashMap<String, u32>,
+    pub gen_counter: u32,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).
@@ -408,6 +415,9 @@ pub struct Lcx<'a> {
     /// the protocols each generic parameter in scope is constrained to, by
     /// (`generic_names` depth, name) (#198)
     pub generic_bounds: HashMap<(usize, String), Vec<String>>,
+    /// the generic parameters (with bounds and `where` clauses) declared at each
+    /// `generic_names` depth, for a lifted nested function (`lifted.rs`)
+    pub generic_decls: HashMap<usize, Generics>,
     /// protocols whose existential (`any P`, `Box<dyn P>`) is `Clone` through the hidden
     /// `__TsClone_P` supertrait (#123, #201)
     pub clone_protos: HashSet<String>,
@@ -536,6 +546,7 @@ impl<'a> Lcx<'a> {
             owned_binds: HashSet::new(),
             overloads: Default::default(),
             global_lets: HashSet::new(),
+            generic_decls: HashMap::new(),
             cell_base: HashMap::new(),
             static_cells: HashMap::new(),
             own_cells: false,
@@ -597,12 +608,14 @@ impl<'a> Lcx<'a> {
         self.generic_names.push(names);
         let d = self.generic_names.len();
         self.generic_bounds.retain(|(depth, _), _| *depth < d);
+        self.generic_decls.retain(|depth, _| *depth < d);
     }
 
     /// Enter a scope declaring these generic parameters, remembering their protocol bounds.
     pub fn push_generics(&mut self, g: &Generics) {
         self.push_generic_names(g.params.iter().map(|p| p.name.name.clone()).collect());
         let d = self.generic_names.len();
+        self.generic_decls.insert(d, g.clone());
         for p in &g.params {
             let ps: Vec<String> = p.bounds.iter().flat_map(bound_names).collect();
             self.generic_bounds.entry((d, p.name.name.clone())).or_default().extend(ps);
@@ -968,7 +981,7 @@ pub fn twin_probe(ix: &crate::index::Index, base: &str, mangled: &str) -> bool {
         .all(|(_, f)| !f.mutating && !f.is_static && !f.param_types.iter().chain(f.ret.iter()).any(mentions_self))
 }
 
-fn mentions_self(t: &rustyswift_syntax::ast::Type) -> bool {
+pub(super) fn mentions_self(t: &rustyswift_syntax::ast::Type) -> bool {
     use rustyswift_syntax::ast::TypeKind as K;
     match &t.kind {
         K::SelfType => true,

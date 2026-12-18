@@ -232,14 +232,19 @@ fn parse_lock(text: &str, path: &Path) -> Result<BTreeMap<String, Locked>, Strin
         };
         let field = |k: &str| m.get(k).cloned().ok_or_else(|| format!("{}: `{name}` needs `{k}`", path.display()));
         // (the name and the commit become path components of the checkout)
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if !crate::package::is_module_name(name) {
             return Err(format!("{}: `{name}` is not a dependency name", path.display()));
         }
         let rev = field("rev")?;
         if !is_full_sha(&rev) {
             return Err(format!("{}: `{name}`: `{rev}` is not a full commit id", path.display()));
         }
-        out.insert(name.clone(), Locked { url: field("git")?, reference: field("ref")?, rev });
+        let url = field("git")?;
+        // (a URL git would read as an option)
+        if url.starts_with('-') {
+            return Err(format!("{}: `{name}`: the git URL `{url}` must not start with `-`", path.display()));
+        }
+        out.insert(name.clone(), Locked { url, reference: field("ref")?, rev });
     }
     Ok(out)
 }
@@ -291,7 +296,7 @@ fn resolve_rev(url: &str, reference: &Reference) -> Result<String, String> {
         }
         Reference::Version(req) => {
             let req = VersionReq::parse(req)?;
-            let listing = git(&["ls-remote", "--tags", url], None)?;
+            let listing = git(&["ls-remote", "--tags", "--", url], None)?;
             let mut best: Option<(Version, String)> = None;
             let mut peeled: BTreeMap<String, String> = BTreeMap::new();
             for line in listing.lines() {
@@ -320,7 +325,7 @@ fn resolve_rev(url: &str, reference: &Reference) -> Result<String, String> {
         Reference::Branch(b) => vec![format!("refs/heads/{b}")],
         Reference::Head => vec!["HEAD".to_string()],
     };
-    let listing = git(&["ls-remote", url], None)?;
+    let listing = git(&["ls-remote", "--", url], None)?;
     for w in &want {
         for line in listing.lines() {
             if let Some((sha, r)) = line.split_once('\t')
@@ -347,13 +352,13 @@ fn url_hash(url: &str) -> String {
 fn db(url: &str) -> Result<PathBuf, String> {
     let dir = crate::cache_dir().join("git").join("db").join(url_hash(url));
     if dir.join("HEAD").is_file() {
-        git(&["fetch", "--quiet", "--force", "--tags", url, "+refs/heads/*:refs/heads/*"], Some(&dir))?;
+        git(&["fetch", "--quiet", "--force", "--tags", "--", url, "+refs/heads/*:refs/heads/*"], Some(&dir))?;
     } else {
         let parent = dir.parent().ok_or("bad cache directory")?;
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         let tmp = parent.join(format!("{}.tmp{}", url_hash(url), std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        git(&["clone", "--quiet", "--bare", url, &tmp.display().to_string()], None)?;
+        git(&["clone", "--quiet", "--bare", "--", url, &tmp.display().to_string()], None)?;
         if std::fs::rename(&tmp, &dir).is_err() {
             let _ = std::fs::remove_dir_all(&tmp); // another build won the race
         }
@@ -375,7 +380,7 @@ fn checkout(name: &str, url: &str, rev: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     let tmp = parent.join(format!("{rev}.tmp{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    git(&["clone", "--quiet", "--no-checkout", &db.display().to_string(), &tmp.display().to_string()], None)?;
+    git(&["clone", "--quiet", "--no-checkout", "--", &db.display().to_string(), &tmp.display().to_string()], None)?;
     git(&["checkout", "--quiet", "--detach", rev], Some(&tmp))?;
     let _ = std::fs::write(tmp.join(".rustyswift-ok"), "");
     if std::fs::rename(&tmp, &dir).is_err() {
@@ -573,6 +578,7 @@ mod tests {
         let l = parse_lock(text, Path::new("rustyswift.lock")).unwrap();
         assert_eq!(l["Json"], Locked { url: "https://x/json.git".into(), reference: "tag=v1".into(), rev: "0123456789abcdef0123456789abcdef01234567".into() });
         assert!(parse_lock("[git]\nJson = { git = \"x\", ref = \"tag=v1\", rev = \"../../x\" }\n", Path::new("l")).is_err());
+        assert!(parse_lock("[git]\nJson = { git = \"--upload-pack=x:y\", ref = \"tag=v1\", rev = \"0123456789abcdef0123456789abcdef01234567\" }\n", Path::new("l")).is_err());
         assert!(parse_lock("[git]\n\"../x\" = { git = \"x\", ref = \"tag=v1\", rev = \"0123456789abcdef0123456789abcdef01234567\" }\n", Path::new("l")).is_err());
     }
 

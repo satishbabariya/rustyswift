@@ -1,0 +1,294 @@
+//! Recursive nested functions that capture.
+//!
+//! A nested `func` that names a local of the enclosing function is a closure (`globals.rs`,
+//! `capturing_nested_func`), but a Rust closure cannot call itself. A recursive one is lifted
+//! instead: it becomes a nested `fn` item that takes each captured variable as one more
+//! parameter, `inout` when its body changes the variable and `borrowing` otherwise, and that
+//! declares the enclosing scopes' generic parameters again (a nested `fn` cannot use them):
+//!
+//! ```swift
+//! func topoSort<G: Graph>(_ g: G, roots: [G.Node]) -> [G.Node] {
+//!     var seen = Set<G.Node>(); var out: [G.Node] = []
+//!     func visit(_ n: G.Node) { … seen.insert(n) … visit(m) … out.append(n) }
+//!     for r in roots { visit(r) }
+//! ```
+//!
+//! lowers as if it read
+//!
+//! ```swift
+//!     func visit<G: Graph>(_ n: G.Node, _ g: borrowing G, _ seen: inout Set<G.Node>, _ out: inout [G.Node]) { … visit(m, borrow g, &seen, &out) … }
+//!     for r in roots { visit(r, borrow g, &seen, &out) }
+//! ```
+//!
+//! Every call of the function, in its own body and after it in the enclosing one, passes the
+//! captures on (`Lcx::lifted_call`). The parameters keep the captured names, so the body is
+//! unchanged and, inside it, the extra arguments name its own parameters.
+
+use super::Lcx;
+use rustyswift_syntax::ast::*;
+use rustyswift_syntax::Span;
+use std::collections::HashSet;
+
+#[derive(Clone, Debug)]
+pub struct Lifted {
+    /// the function's own parameter count: a call with this many arguments gets the captures
+    pub arity: usize,
+    /// captured variables, in parameter order
+    pub caps: Vec<(String, ParamMode)>,
+    /// the enclosing generic parameters it declares again, passed explicitly
+    pub generics: Vec<String>,
+    /// the declarations its captures and its own name were bound to (`FnCtx::binding_gen`),
+    /// and the function context it was declared in: a call where one is shadowed is caught
+    pub cap_gens: Vec<Option<u32>>,
+    pub own_gen: Option<u32>,
+    pub depth: usize,
+}
+
+/// What a call of a lifted nested function becomes.
+pub(super) enum LiftedCall {
+    Call(Expr, Vec<Arg>),
+    /// a capture is shadowed at the call (`do { let x = 0; go(1) }`)
+    Shadowed(String),
+}
+
+impl Lcx<'_> {
+    /// The lifted form of a recursive nested function that captures, and how to call it.
+    pub(super) fn lift_nested_func(&self, f: &FuncDecl, span: Span) -> Option<(Item, Lifted)> {
+        let fcx = self.fns.last()?;
+        let body = f.body.as_ref()?;
+        if fcx.top_level
+            || fcx.self_ref
+            || !f.generics.params.is_empty()
+            || f.effects.is_async
+            || f.params.iter().any(|p| p.variadic || p.default.is_some())
+        {
+            return None;
+        }
+        let dump = format!("{body:?}");
+        let uses = |n: &str| dump.contains(&format!("Ident(Ident {{ name: {n:?}, span: Span {{"));
+        if !uses(&f.name.name) || dump.contains("SelfValue") {
+            return None;
+        }
+        let params: HashSet<&str> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).collect();
+        let mut names: Vec<String> = fcx.locals.iter().chain(fcx.deref_names.iter()).filter(|l| !params.contains(l.as_str()) && *l != &f.name.name && uses(l)).cloned().collect();
+        // a call of an earlier lifted function passes its captures on
+        for (n, l) in self.fns.iter().flat_map(|f| f.lifted_fns.iter()) {
+            if n != &f.name.name && uses(n) {
+                names.extend(l.caps.iter().map(|(c, _)| c.clone()).filter(|c| !params.contains(c.as_str())));
+            }
+        }
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        // a name the body also declares may be a capture used outside that declaration's
+        // scope: it stays a parameter (the declaration shadows it where it is in scope), but
+        // which binding a change is to is not known, so a changed one is not lifted
+        let mut own = vec![];
+        super::task::declared_names(body, &mut own);
+        let mut mutated = mutated_roots(body, self);
+        for (n, l) in self.fns.iter().flat_map(|f| f.lifted_fns.iter()) {
+            if n != &f.name.name && uses(n) {
+                mutated.extend(l.caps.iter().filter(|(_, m)| *m == ParamMode::Inout).map(|(c, _)| c.clone()));
+            }
+        }
+        if names.iter().any(|n| own.contains(n) && mutated.contains(n)) {
+            return None;
+        }
+        let mut caps = vec![];
+        let mut new_params = f.params.clone();
+        for n in &names {
+            let t = self.var_type(n).map(|t| self.norm_ty(&t))?;
+            if matches!(t.kind, TypeKind::Function { .. } | TypeKind::Infer) || self.fcx_ref().fn_params.contains(n) {
+                return None;
+            }
+            let mode = if mutated.contains(n) { ParamMode::Inout } else { ParamMode::Borrowing };
+            caps.push((n.clone(), mode));
+            new_params.push(Param {
+                label: None,
+                name: Some(Ident { name: n.clone(), span }),
+                mode,
+                ty: t,
+                default: None,
+                variadic: false,
+                escaping: false,
+                span,
+            });
+        }
+        // the enclosing generic parameters, when the signature names one
+        let mut generics = Generics { params: vec![], where_clause: vec![], span };
+        let sig = format!("{:?}{:?}", new_params, f.ret);
+        for d in 1..=self.generic_names.len() {
+            if let Some(g) = self.generic_decls.get(&d) {
+                // (an inner scope, such as an enclosing lifted function, declares an outer
+                // one's parameters again: the outer declaration is kept)
+                for p in &g.params {
+                    if !generics.params.iter().any(|q| q.name.name == p.name.name) {
+                        generics.params.push(p.clone());
+                    }
+                }
+                for w in &g.where_clause {
+                    let key = format!("{w:?}");
+                    if !generics.where_clause.iter().any(|x| format!("{x:?}") == key) {
+                        generics.where_clause.push(w.clone());
+                    }
+                }
+            }
+        }
+        let mentioned = generics.params.iter().any(|p| sig.contains(&format!("name: {:?}", p.name.name)) || dump.contains(&format!("name: {:?}", p.name.name)));
+        if !mentioned {
+            generics.params.clear();
+            generics.where_clause.clear();
+        }
+        let gnames: Vec<String> = generics.params.iter().map(|p| p.name.name.clone()).collect();
+        let decl = FuncDecl { name: f.name.clone(), generics, params: new_params, effects: f.effects.clone(), ret: f.ret.clone(), body: Some(body.clone()) };
+        let item = Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Func(decl), span };
+        let cap_gens = caps.iter().map(|(n, _)| fcx.binding_gen.get(n).copied()).collect();
+        let own_gen = fcx.binding_gen.get(&f.name.name).copied();
+        Some((item, Lifted { arity: f.params.len(), caps, generics: gnames, cap_gens, own_gen, depth: self.fns.len() - 1 }))
+    }
+
+    fn fcx_ref(&self) -> &super::FnCtx {
+        self.fns.last().expect("in a function")
+    }
+
+    /// A call of a lifted nested function, with its captures added: `visit(m)` →
+    /// `visit<G>(m, borrow g, &seen, &out)`.
+    pub(super) fn lifted_call(&self, id: &Ident, args: &[Arg]) -> Option<LiftedCall> {
+        let l = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name))?;
+        if args.len() != l.arity {
+            return None;
+        }
+        // which declaration a name means here: the one in the function context the lifted
+        // function was declared in, unless a function or closure inside it binds it again
+        let rebound = |n: &str, g0: Option<u32>| {
+            self.fns[l.depth].binding_gen.get(n).copied() != g0 || self.fns[l.depth + 1..].iter().any(|f| f.binding_gen.contains_key(n))
+        };
+        // a local declared after it, of the same name, is called instead
+        if rebound(&id.name, l.own_gen) {
+            return None;
+        }
+        if let Some((n, _)) = l.caps.iter().zip(&l.cap_gens).find(|((n, _), g)| rebound(n, **g)).map(|(c, _)| c) {
+            return Some(LiftedCall::Shadowed(n.clone()));
+        }
+        let sp = id.span;
+        let mut out = args.to_vec();
+        for (n, mode) in &l.caps {
+            let v = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: sp }, vec![]), span: sp };
+            let value = match mode {
+                ParamMode::Inout => Expr { kind: ExprKind::InOut(Box::new(v)), span: sp },
+                _ => Expr { kind: ExprKind::Ownership(OwnershipOp::Borrow, Box::new(v)), span: sp },
+            };
+            out.push(Arg { label: None, value, span: sp });
+        }
+        let gargs = l.generics.iter().map(|g| crate::index::named_type(g)).collect();
+        Some(LiftedCall::Call(Expr { kind: ExprKind::Ident(id.clone(), gargs), span: sp }, out))
+    }
+}
+
+/// The variables a function body changes: assigned (also through a member or subscript),
+/// passed `inout`, or the receiver of a mutating method.
+fn mutated_roots(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
+    // (what a function nested in it changes, it changes)
+    let mut inner = vec![];
+    nested_funcs(body, &mut inner);
+    let mut out = changed_in(body, cx);
+    for f in &inner {
+        if let Some(b) = &f.body {
+            out.extend(changed_in(b, cx));
+        }
+    }
+    out
+}
+
+/// What a body changes itself (not counting the functions nested in it).
+fn changed_in(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
+    fn root(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            ExprKind::Ident(id, _) => Some(&id.name),
+            ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) | ExprKind::Paren(b) => root(b),
+            _ => None,
+        }
+    }
+    let mutating_method = |m: &str| {
+        super::expr::MUTATING_BUILTINS.contains(&m) || cx.ix.methods.values().flatten().any(|f| f.base == m && f.mutating)
+    };
+    let mut out = HashSet::new();
+    super::class::walk_block(body, &mut |e| {
+        let r = match &e.kind {
+            ExprKind::Assign(_, l, _) | ExprKind::InOut(l) => root(l),
+            ExprKind::Call(f, _) => match &f.kind {
+                ExprKind::Member(b, m) if mutating_method(&m.name) => root(b),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(r) = r {
+            out.insert(r.to_string());
+        }
+        true
+    });
+    out
+}
+
+/// The functions declared in a body, at any depth (also inside one another).
+fn nested_funcs(b: &Block, out: &mut Vec<FuncDecl>) {
+    for s in &b.stmts {
+        nested_in_stmt(s, out);
+    }
+}
+
+fn nested_in_stmt(s: &Stmt, out: &mut Vec<FuncDecl>) {
+    match &s.kind {
+        StmtKind::Item(it) => match &it.kind {
+            ItemKind::Func(f) => {
+                out.push(f.clone());
+                if let Some(b) = &f.body {
+                    nested_funcs(b, out);
+                }
+            }
+            ItemKind::Var(v) => {
+                if let Some(e) = &v.init {
+                    nested_in_expr(e, out);
+                }
+            }
+            ItemKind::Stmt(s) => nested_in_stmt(s, out),
+            _ => {}
+        },
+        StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Return(Some(e)) => nested_in_expr(e, out),
+        StmtKind::Guard { else_block: b, .. } | StmtKind::While { body: b, .. } | StmtKind::Repeat { body: b, .. } | StmtKind::For { body: b, .. } | StmtKind::Defer(b) => nested_funcs(b, out),
+        StmtKind::Do { body, catches } => {
+            nested_funcs(body, out);
+            catches.iter().for_each(|c| nested_funcs(&c.body, out));
+        }
+        StmtKind::Labeled(_, s) => nested_in_stmt(s, out),
+        _ => {}
+    }
+}
+
+/// The blocks inside an expression (`if`, `switch`, closures) are scanned by their own case,
+/// and the walk passes over them (once each, not once per enclosing block).
+fn nested_in_expr(e: &Expr, out: &mut Vec<FuncDecl>) {
+    let mut done: Option<Span> = None;
+    super::class::walk_expr(e, &mut |x| {
+        if done.is_some_and(|d| d.lo <= x.span.lo && x.span.hi <= d.hi) {
+            return true;
+        }
+        match &x.kind {
+            ExprKind::Closure(c) => nested_funcs(&c.body, out),
+            ExprKind::If(i) => {
+                nested_funcs(&i.then_block, out);
+                match &i.else_branch {
+                    Some(ElseBranch::Block(b)) => nested_funcs(b, out),
+                    Some(ElseBranch::If(e)) => nested_in_expr(e, out),
+                    None => {}
+                }
+            }
+            ExprKind::Switch(sw) => sw.cases.iter().flat_map(|c| c.body.iter()).for_each(|s| nested_in_stmt(s, out)),
+            _ => return true,
+        }
+        done = Some(x.span);
+        true
+    });
+}

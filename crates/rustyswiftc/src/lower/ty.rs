@@ -125,6 +125,7 @@ impl<'a> Lcx<'a> {
             && let [seg] = segs.as_slice()
             && seg.generic_args.is_empty()
             && self.self_type_name().as_deref() == Some(seg.name.name.as_str())
+            && !self.is_generic_name(&seg.name.name)
             && let Some(params) = self.ix.classes.get(&seg.name.name).map(|c| c.generic_params.clone()).filter(|p| !p.is_empty())
         {
             let generic_args = params.iter().map(|p| crate::index::named_type(p)).collect();
@@ -306,6 +307,7 @@ impl<'a> Lcx<'a> {
         if let [seg] = segs
             && seg.generic_args.is_empty()
             && self.self_type_name().as_deref() == Some(seg.name.name.as_str())
+            && !self.is_generic_name(&seg.name.name)
             && (self.ix.structs.get(&seg.name.name).is_some_and(|s| !s.generic_params.is_empty())
                 || self.ix.enum_generics.get(&seg.name.name).is_some_and(|g| !g.is_empty()))
             && !self.is_class(&seg.name.name)

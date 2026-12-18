@@ -1,0 +1,12 @@
+error: duplicate fix bug
+error: no task 42
+#2 [H] fix bug ✓
+#3 [M] review
+#1 [L] write docs
+[3, 1]
+code:2 docs:1 urgent:1
+["changed 1", "changed 2", "changed 3", "changed 2"]
+["L", "M", "H"] true
+high 1
+medium 1
+low 1

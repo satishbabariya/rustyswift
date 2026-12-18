@@ -137,7 +137,7 @@ pub(crate) fn parse_toml(text: &str, file: &Path) -> Result<Table, String> {
     Ok(table)
 }
 
-fn is_module_name(s: &str) -> bool {
+pub(crate) fn is_module_name(s: &str) -> bool {
     s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
@@ -184,6 +184,9 @@ impl Manifest {
                 }
                 (None, Some(url)) => {
                     use crate::git::Reference;
+                    if url.starts_with('-') {
+                        return Err(format!("{}: dependency `{dname}`: the git URL `{url}` must not start with `-`", file.display()));
+                    }
                     if crate::git::has_credentials(url) {
                         return Err(format!(
                             "{}: dependency `{dname}`: the git URL holds credentials, which would be printed and written to the lock file; remove them and let git supply them (a credential helper or an SSH key)",
@@ -224,12 +227,21 @@ impl Manifest {
         let targets = Self::targets(&t, dir, &file, &name, &deps, &cargo)?;
         // every two modules' source directories (the package's and its targets'), resolved
         // through links where they exist
-        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| norm(p));
+        let abs = |p: &Path| norm(&std::env::current_dir().map(|c| c.join(p)).unwrap_or_else(|_| p.to_path_buf()));
+        let real_dir = dir.canonicalize().unwrap_or_else(|_| abs(dir));
+        // (a path that does not exist yet keeps its place under the package directory)
+        let real = |p: &Path| match p.canonicalize() {
+            Ok(r) => r,
+            Err(_) => match abs(p).strip_prefix(abs(dir)) {
+                Ok(rest) => real_dir.join(rest),
+                Err(_) => abs(p),
+            },
+        };
         let mut modules: Vec<(&str, &Path)> = vec![(name.as_str(), src.as_path())];
         modules.extend(targets.iter().map(|tm| (tm.name.as_str(), tm.src.as_path())));
         // (an editor finds a file's package by looking up from the file)
         for (n, p) in &modules {
-            if !norm(p).starts_with(norm(dir)) {
+            if !real(p).starts_with(&real_dir) {
                 return Err(format!("{}: the sources of `{n}` ({}) are outside the package directory; a module's sources must be inside it", file.display(), p.display()));
             }
         }

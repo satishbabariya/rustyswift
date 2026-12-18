@@ -683,7 +683,9 @@ impl Lcx<'_> {
             return None;
         }
         let params: HashSet<&str> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).collect();
-        let captures = fcx.locals.iter().chain(fcx.deref_names.iter()).any(|l| !params.contains(l.as_str()) && uses(l));
+        // (a call of a lifted function passes its captures: `lifted.rs`)
+        let captures = fcx.locals.iter().chain(fcx.deref_names.iter()).any(|l| !params.contains(l.as_str()) && uses(l))
+            || self.fns.iter().flat_map(|f| f.lifted_fns.iter()).any(|(n, l)| !l.caps.is_empty() && uses(n));
         if !captures {
             return None;
         }

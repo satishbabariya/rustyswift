@@ -112,8 +112,10 @@ impl Lcx<'_> {
     /// created (`class.rs`, `closure_captures`). Captures in the capture list are copied already.
     pub fn capture_copy_stmts(&mut self, c: &Closure) -> Vec<(String, Expr)> {
         let Some(names) = self.capture_copies.get(&c.body.span).cloned() else { return vec![] };
+        let names: Vec<String> = names.into_iter().filter(|n| self.global_cell(n).is_none()).collect();
         names
             .into_iter()
+            // a global cell is not captured: the closure reads it where it lives
             .filter(|n| n != "self" && !n.starts_with('$') && !c.captures.iter().any(|cap| &cap.name.name == n))
             .filter_map(|n| {
                 let id = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: c.body.span }, vec![]), span: c.body.span };
