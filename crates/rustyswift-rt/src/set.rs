@@ -4,8 +4,9 @@
 //! compiler: `insert`/1 → `ts_insert`, `remove`/1 → `ts_remove`,
 //! `union` → `ts_union`, `intersection` → `ts_intersection` (and, as
 //! everywhere, `contains` → `ts_contains`, `count` → `ts_count`,
-//! `filter` → `ts_filter`). Set-algebra arguments accept any sequence whose
-//! elements are `T` or `&T` (`[T]`, `Set<T>`, `borrow s`, ranges).
+//! `filter` → `ts_filter`). The Set algebra (`union`, `isSubset(of:)`, …) is
+//! written in RustySwift, in the core's `stdlib/Set.swift`
+//! (docs/design/proposals/stdlib-in-rustyswift.md §2.8).
 //! Sequence algorithms (`map`, `sorted`, `forEach`, `min`, `reduce`, …) come
 //! from [`SwiftSetSequence`]; iteration order is hash order, as in Swift.
 
@@ -28,6 +29,9 @@ pub trait SwiftSet {
     /// Swift `insert(_:)` (renamed: collides with `HashSet::insert`):
     /// `(inserted, memberAfterInsert)`.
     fn ts_insert(&mut self, x: Self::Element) -> (bool, Self::Element);
+    /// Swift `insert(_:)` as a statement, whose result is not used: inserts `x` unless the set
+    /// holds an equal member (`HashSet::insert`).
+    fn ts_insert_discarded(&mut self, x: Self::Element);
     /// Swift `update(with:)`: inserts or replaces, returning the replaced member.
     fn update__with(&mut self, x: Self::Element) -> Option<Self::Element>;
     /// Swift `remove(_:)` (renamed: collides with `HashSet::remove`): the removed member.
@@ -38,67 +42,8 @@ pub trait SwiftSet {
     fn removeFirst(&mut self) -> Self::Element;
     /// Swift `popFirst()`.
     fn popFirst(&mut self) -> Option<Self::Element>;
-    /// Swift `union(_:)` (renamed: collides with `HashSet::union`).
-    fn ts_union<S: IntoIterator>(&self, other: S) -> HashSet<Self::Element>
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `intersection(_:)` (renamed: collides with `HashSet::intersection`).
-    fn ts_intersection<S: IntoIterator>(&self, other: S) -> HashSet<Self::Element>
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `subtracting(_:)`.
-    fn subtracting<S: IntoIterator>(&self, other: S) -> HashSet<Self::Element>
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `symmetricDifference(_:)`.
-    fn symmetricDifference<S: IntoIterator>(&self, other: S) -> HashSet<Self::Element>
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `formUnion(_:)`.
-    fn formUnion<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `formIntersection(_:)`.
-    fn formIntersection<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `subtract(_:)`.
-    fn subtract<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `formSymmetricDifference(_:)`.
-    fn formSymmetricDifference<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `isSubset(of:)`.
-    fn isSubset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `isStrictSubset(of:)`.
-    fn isStrictSubset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `isSuperset(of:)`.
-    fn isSuperset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `isStrictSuperset(of:)`.
-    fn isStrictSuperset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<Self::Element>;
-    /// Swift `isDisjoint(with:)`.
-    fn isDisjoint__with<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<Self::Element>;
     /// Swift `filter(_:)` on a Set, which returns a Set (renamed).
     fn ts_filter<F: FnMut(Self::Element) -> bool>(&self, f: F) -> HashSet<Self::Element>;
-}
-
-fn collect_set<T: Eq + Hash + Clone, S: IntoIterator>(other: S) -> HashSet<T>
-where
-    S::Item: Borrow<T>,
-{
-    other.into_iter().map(|e| e.borrow().clone()).collect()
 }
 
 impl<T: Eq + Hash + Clone> SwiftSet for HashSet<T> {
@@ -121,6 +66,10 @@ impl<T: Eq + Hash + Clone> SwiftSet for HashSet<T> {
             }
         }
     }
+    #[inline]
+    fn ts_insert_discarded(&mut self, x: T) {
+        self.insert(x);
+    }
     fn update__with(&mut self, x: T) -> Option<T> {
         self.replace(x)
     }
@@ -137,106 +86,6 @@ impl<T: Eq + Hash + Clone> SwiftSet for HashSet<T> {
     fn popFirst(&mut self) -> Option<T> {
         let first = self.iter().next()?.clone();
         self.take(&first)
-    }
-    fn ts_union<S: IntoIterator>(&self, other: S) -> HashSet<T>
-    where
-        S::Item: Borrow<T>,
-    {
-        let mut out = self.clone();
-        out.formUnion(other);
-        out
-    }
-    fn ts_intersection<S: IntoIterator>(&self, other: S) -> HashSet<T>
-    where
-        S::Item: Borrow<T>,
-    {
-        let other: HashSet<T> = collect_set(other);
-        self.iter().filter(|e| other.contains(*e)).cloned().collect()
-    }
-    fn subtracting<S: IntoIterator>(&self, other: S) -> HashSet<T>
-    where
-        S::Item: Borrow<T>,
-    {
-        let mut out = self.clone();
-        out.subtract(other);
-        out
-    }
-    fn symmetricDifference<S: IntoIterator>(&self, other: S) -> HashSet<T>
-    where
-        S::Item: Borrow<T>,
-    {
-        let mut out = self.clone();
-        out.formSymmetricDifference(other);
-        out
-    }
-    fn formUnion<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<T>,
-    {
-        for e in other {
-            let e = e.borrow();
-            if !self.contains(e) {
-                self.insert(e.clone());
-            }
-        }
-    }
-    fn formIntersection<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<T>,
-    {
-        let other: HashSet<T> = collect_set(other);
-        self.retain(|e| other.contains(e));
-    }
-    fn subtract<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<T>,
-    {
-        for e in other {
-            self.remove(e.borrow());
-        }
-    }
-    fn formSymmetricDifference<S: IntoIterator>(&mut self, other: S)
-    where
-        S::Item: Borrow<T>,
-    {
-        let other: HashSet<T> = collect_set(other);
-        for e in other {
-            if !self.remove(&e) {
-                self.insert(e);
-            }
-        }
-    }
-    fn isSubset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<T>,
-    {
-        self.is_subset(&collect_set(other))
-    }
-    fn isStrictSubset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<T>,
-    {
-        let other: HashSet<T> = collect_set(other);
-        self.len() < other.len() && self.is_subset(&other)
-    }
-    fn isSuperset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<T>,
-    {
-        other.into_iter().all(|e| self.contains(e.borrow()))
-    }
-    fn isStrictSuperset__of<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<T>,
-    {
-        let other: HashSet<T> = collect_set(other);
-        self.len() > other.len() && self.is_superset(&other)
-    }
-    fn isDisjoint__with<S: IntoIterator>(&self, other: S) -> bool
-    where
-        S::Item: Borrow<T>,
-    {
-        other.into_iter().all(|e| !self.contains(e.borrow()))
     }
     fn ts_filter<F: FnMut(T) -> bool>(&self, mut f: F) -> HashSet<T> {
         self.iter().filter(|e| f((*e).clone())).cloned().collect()

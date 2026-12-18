@@ -581,6 +581,16 @@ where
     seq.ts_to_array().into_iter().collect()
 }
 
+/// Swift `Set(s)` for a sequence parameter `s` (seen through [`SeqOf`]): its elements, moved when
+/// `s` owns them and copied when it borrows them (`borrow xs`).
+#[inline(never)]
+pub fn ts_sequence_set<S: IntoIterator>(s: S) -> std::collections::HashSet<S::Item>
+where
+    S::Item: Eq + std::hash::Hash,
+{
+    s.into_iter().collect()
+}
+
 /// Swift `joined()` / `joined(separator:)` on an Array of Arrays (flattening).
 pub trait SwiftJoinedArrays {
     /// Swift `Element` of the inner arrays.
@@ -962,10 +972,17 @@ impl<T, S: IntoIterator<Item: ElementOf<T>> + Clone> SequenceOf<T> for S {}
 pub trait ElementOf<T> {
     /// The element as a `T`.
     fn ts_into_element(self) -> T;
+    /// The element, read in place: `for x in borrow s` over a sequence parameter binds `x` to
+    /// this, so an element is copied only where the loop body keeps it ([`SeqOf::ts_items`]).
+    fn ts_element(&self) -> &T;
 }
 impl<T> ElementOf<T> for T {
     #[inline(always)]
     fn ts_into_element(self) -> T {
+        self
+    }
+    #[inline(always)]
+    fn ts_element(&self) -> &T {
         self
     }
 }
@@ -973,6 +990,10 @@ impl<T: Clone> ElementOf<T> for &T {
     #[inline(always)]
     fn ts_into_element(self) -> T {
         self.clone()
+    }
+    #[inline(always)]
+    fn ts_element(&self) -> &T {
+        self
     }
 }
 
@@ -983,6 +1004,14 @@ impl<S: SequenceOf<T>, T> SeqOf<S, T> {
     #[inline(always)]
     pub fn new(s: S) -> Self {
         SeqOf(s, std::marker::PhantomData)
+    }
+    /// `for x in borrow s`: the sequence's own items, `T`s or `&T`s, each read in place through
+    /// [`ElementOf::ts_element`] (`let x = ElementOf::<T>::ts_element(&item);`). A `borrow xs`
+    /// argument's elements are then never copied as they are read, only where the body keeps one
+    /// (docs/design/proposals/stdlib-in-rustyswift.md §5.2).
+    #[inline(always)]
+    pub fn ts_items(self) -> S::IntoIter {
+        self.0.into_iter()
     }
 }
 impl<S: Clone, T> Clone for SeqOf<S, T> {
@@ -1017,6 +1046,12 @@ impl<I: Iterator<Item: ElementOf<T>>, T> Iterator for SeqOfIter<I, T> {
     #[inline(always)]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.0.size_hint()
+    }
+    // the inner iterator's own `fold` (a `HashSet`'s walks its table group by group), for
+    // `collect`, `extend` and `for_each`
+    #[inline(always)]
+    fn fold<B, F: FnMut(B, T) -> B>(self, init: B, mut f: F) -> B {
+        self.0.fold(init, move |acc, x| f(acc, x.ts_into_element()))
     }
 }
 impl<I: DoubleEndedIterator<Item: ElementOf<T>>, T> DoubleEndedIterator for SeqOfIter<I, T> {

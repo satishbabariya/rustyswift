@@ -169,32 +169,6 @@ fn set_basics() {
 }
 
 #[test]
-fn set_algebra() {
-    let s: HashSet<i64> = HashSet::from([1, 2, 3]);
-    assert_eq!(s.ts_union(Vec::from([4])).sorted(), vec![1, 2, 3, 4]);
-    assert_eq!(s.subtracting(Vec::from([1])).sorted(), vec![2, 3]);
-    assert_eq!(s.ts_intersection(set([2, 3, 5])).sorted(), vec![2, 3]);
-    assert_eq!(s.symmetricDifference(&set([3, 4])).sorted(), vec![1, 2, 4]);
-    assert!(set([2i64, 3]).isSubset__of(&s));
-    assert!(!set([2i64, 9]).isSubset__of(&s));
-    assert!(set([2i64, 3]).isStrictSubset__of(&s));
-    assert!(!s.isStrictSubset__of(&s));
-    assert!(s.isSuperset__of(vec![1, 3]));
-    assert!(s.isStrictSuperset__of(vec![1, 3]));
-    assert!(s.isDisjoint__with(vec![7, 8]));
-    assert!(!s.isDisjoint__with(1..=1));
-    let mut m = s.clone();
-    m.formUnion(5..7);
-    assert_eq!(m.sorted(), vec![1, 2, 3, 5, 6]);
-    m.subtract(vec![1, 5]);
-    assert_eq!(m.sorted(), vec![2, 3, 6]);
-    m.formIntersection(&s);
-    assert_eq!(m.sorted(), vec![2, 3]);
-    m.formSymmetricDifference(vec![3, 4]);
-    assert_eq!(m.sorted(), vec![2, 4]);
-}
-
-#[test]
 fn set_sequence() {
     let s: HashSet<String> = ::rustyswift_rt::ts_set(&strs(&["b", "a", "b"]));
     assert_eq!(s.ts_count(), 2);

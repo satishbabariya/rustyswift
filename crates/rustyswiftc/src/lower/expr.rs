@@ -4597,8 +4597,38 @@ impl<'a> Lcx<'a> {
                 && matches!(a.value.kind, ExprKind::Ident(..))
                 && self.type_of(&a.value).is_some_and(|t| type_is_generic(&t, self))
             {
+                // (a borrowed `x`, `(*x).clone()`: the borrow needs no copy)
+                let v = match &v.kind {
+                    r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() && is_deref(&m.receiver) => m.receiver.clone(),
+                    _ => v,
+                };
                 let sp = v.span;
                 out.push(self.rb.addr_of(false, v, sp));
+                self.closure_inout_first = false;
+                self.closure_tuple_param = false;
+                continue;
+            }
+            // `s.contains(x)` and `s.remove(x)` on a Set (`contains` on an Array) with a
+            // borrowed `x` (a `borrowing` parameter, or the element of `for x in borrow s` over
+            // a sequence parameter): the runtime takes any `Borrow` of the element, so lend `x`
+            // rather than copy it (docs/design/proposals/stdlib-in-rustyswift.md §5.2)
+            if let Callee::Method(_, Some(t)) = callee
+                && i == 0
+                && args.len() == 1
+                && a.label.is_none()
+                && match &self.norm_ty(t).kind {
+                    TypeKind::Array(_) => base == "contains",
+                    TypeKind::Path(ps) => ps.len() == 1 && ps[0].name.name == "Set" && matches!(base, "contains" | "remove"),
+                    _ => false,
+                }
+                && let Some(inner) = match &v.kind {
+                    r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() && is_deref(&m.receiver) => Some(m.receiver.clone()),
+                    _ if is_deref(&v) && matches!(a.value.kind, ExprKind::Ident(..)) => Some(v.clone()),
+                    _ => None,
+                }
+            {
+                let sp = v.span;
+                out.push(self.rb.addr_of(false, inner, sp));
                 self.closure_inout_first = false;
                 self.closure_tuple_param = false;
                 continue;
@@ -5141,6 +5171,19 @@ impl<'a> Lcx<'a> {
                     // `Array(c)` with `C: Collection`: `::rustyswift_rt::ts_collection_array(&c)` (#330)
                     let f = if coll { "ts_collection_array" } else { "ts_sequence_array" };
                     return self.rb.call_global(&["rustyswift_rt", f], thin_vec![r], sp);
+                }
+                // `Set(s)` of a sequence parameter seen through `SeqOf` (`S: Sequence where
+                // S.Element == X`): `::rustyswift_rt::ts_sequence_set(s)`, which takes `s` and
+                // moves the elements it owns (docs/design/proposals/stdlib-in-rustyswift.md §5.2)
+                ("Set", [a])
+                    if a.label.is_none()
+                        && matches!(a.value.kind, ExprKind::Ident(..))
+                        && self.type_of(&a.value).is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
+                            && segs[0].generic_args.is_empty()
+                            && self.seq_elem_subst.iter().any(|(n, _)| *n == segs[0].name.name))) =>
+                {
+                    let v = self.expr(&a.value);
+                    return self.rb.call_global(&["rustyswift_rt", "ts_sequence_set"], thin_vec![v], sp);
                 }
                 // `Array(self)` / `Set(self)` in an `extension Sequence`: through `SequenceView` (#372)
                 ("Array" | "Set", [a]) if a.label.is_none() && self.sequence_self && matches!(a.value.kind, ExprKind::SelfValue) => {
@@ -6837,6 +6880,11 @@ pub fn dump_mentions(dump: &str, n: &str) -> bool {
 }
 
 /// Every name a pattern binds.
+/// `(*x)`: a borrowed binding read in place.
+fn is_deref(e: &r::Expr) -> bool {
+    matches!(&e.kind, r::ExprKind::Paren(d) if matches!(&d.kind, r::ExprKind::Unary(r::UnOp::Deref, _)))
+}
+
 pub fn bound_names(p: &Pattern) -> Vec<String> {
     let mut out = vec![];
     fn go(p: &Pattern, out: &mut Vec<String>) {

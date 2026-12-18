@@ -122,6 +122,9 @@ struct Var {
     /// a parameter whose borrow is being inferred, or a binding that borrows from one: the
     /// parameter's name span
     origin: Option<Span>,
+    /// a parameter whose type is one of its function's generic parameters (`_ s: S`): `for x in
+    /// borrow s` over it takes `s` (docs/design/proposals/stdlib-in-rustyswift.md §5.2)
+    generic_param: bool,
 }
 
 /// The result of pass 1.
@@ -194,6 +197,8 @@ struct Resolver<'a> {
     borrowed_fors: &'a HashSet<Span>,
     /// the parameters (name spans) whose borrow is being inferred
     inferred: &'a HashSet<Span>,
+    /// the generic parameters of the function whose parameters are being defined
+    generic_names: Vec<String>,
     /// the origin of the bindings being defined (see [`Var::origin`])
     cur_origin: Option<Span>,
 }
@@ -227,6 +232,7 @@ impl<'a> Resolver<'a> {
             mutating,
             borrowed_fors,
             inferred,
+            generic_names: vec![],
             cur_origin: None,
         }
     }
@@ -289,7 +295,7 @@ impl<'a> Resolver<'a> {
 
     fn define(&mut self, name: &Ident, owner: Owner) -> VarId {
         let id = self.r.vars.len() as VarId;
-        self.r.vars.push(Var { name: name.name.clone(), owner, ctx: self.ctx(), global: false, simple: false, origin: self.cur_origin });
+        self.r.vars.push(Var { name: name.name.clone(), owner, ctx: self.ctx(), global: false, simple: false, origin: self.cur_origin, generic_param: false });
         self.r.defs.insert(name.span, id);
         if let Some(s) = self.scopes.last_mut() {
             s.insert(name.name.clone(), id);
@@ -391,7 +397,7 @@ impl<'a> Resolver<'a> {
             Some(&id) => id,
             None => {
                 let id = self.r.vars.len() as VarId;
-                self.r.vars.push(Var { name: format!("${n}"), owner: Owner::Owned, ctx, global: false, simple: false, origin: None });
+                self.r.vars.push(Var { name: format!("${n}"), owner: Owner::Owned, ctx, global: false, simple: false, origin: None, generic_param: false });
                 f.dollars.insert(n, id);
                 id
             }
@@ -495,7 +501,9 @@ impl<'a> Resolver<'a> {
         match &item.kind {
             ItemKind::Func(f) => {
                 if let Some(body) = &f.body {
+                    self.generic_names = f.generics.params.iter().map(|g| g.name.name.clone()).collect();
                     self.func_body(&f.params, self_owner(&item.mods), body, f.ret.is_some(), item.span);
+                    self.generic_names.clear();
                 }
             }
             ItemKind::Init(i) => {
@@ -593,8 +601,10 @@ impl<'a> Resolver<'a> {
             if let Some(n) = &p.name {
                 let inferred = p.mode == ParamMode::Borrowing && self.inferred.contains(&n.span);
                 let v = self.define(n, if inferred { Owner::Borrowed } else { param_owner(p.mode) });
+                let generic = matches!(&p.ty.kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && self.generic_names.contains(&segs[0].name.name));
                 let var = &mut self.r.vars[v as usize];
                 var.simple = true;
+                var.generic_param = generic;
                 if inferred {
                     var.origin = Some(n.span);
                 }
@@ -1309,6 +1319,13 @@ impl Analyzer<'_> {
                         _ => seq.span,
                     };
                     self.for_candidates.push((seq.span, site));
+                }
+                // `for x in borrow s` over a generic sequence parameter takes `s` (`SeqOf::ts_items`)
+                if let ExprKind::Ownership(OwnershipOp::Borrow, inner) = &seq.kind
+                    && matches!(inner.kind, ExprKind::Ident(..))
+                    && self.path_root(inner).is_some_and(|v| self.var(v).generic_param)
+                {
+                    return self.expr(inner, Use::Move, head);
                 }
                 let u = if borrowed || is_borrow(seq) || matches!(seq.kind, ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)) { Use::Read } else { Use::Move };
                 self.expr(seq, u, head)
