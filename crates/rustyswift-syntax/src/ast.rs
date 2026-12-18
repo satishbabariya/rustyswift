@@ -205,6 +205,10 @@ pub struct InitDecl {
     pub rust_base: Option<String>,
 }
 
+/// The parameter type of an `inout` parameter in a function type, `(inout T) -> Void`: the path
+/// type `inout<T>` (not a name a program can write).
+pub const INOUT_TYPE: &str = "inout";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamMode {
     Owned,

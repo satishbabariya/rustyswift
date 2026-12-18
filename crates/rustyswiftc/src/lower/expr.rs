@@ -634,6 +634,10 @@ impl<'a> Lcx<'a> {
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
             ExprKind::Member(base, name) => self.member(base, name, sp),
+            ExprKind::Call(callee, args) if let Some(args) = init_refs_as_closures(callee, args) => {
+                let call = Expr { kind: ExprKind::Call(callee.clone(), args), span: e.span };
+                self.expr_with(&call, expected)
+            }
             ExprKind::Call(callee, args) => {
                 // `try xs.map { try f($0) }`: the closure returns a `Result`, adapted to what the
                 // method expects; the first error stops the calls and is the call's error
@@ -5303,7 +5307,10 @@ impl<'a> Lcx<'a> {
     }
 
     fn closure_inner(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
-        let inout_first = std::mem::take(&mut self.closure_inout_first);
+        // a closure for `(inout T) -> Void`: its first parameter is a `&mut T`
+        let inout_param = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. })
+            if matches!(params.first().map(|p| &p.kind), Some(TypeKind::Path(s)) if s.len() == 1 && s[0].name.name == INOUT_TYPE));
+        let inout_first = std::mem::take(&mut self.closure_inout_first) || inout_param;
         // a task body (`task.rs`): the body of an `async move` block
         let escaping_async = std::mem::take(&mut self.closure_async);
         // a closure for an `async` function parameter: an `async` closure (`AsyncFnMut`)
@@ -6300,6 +6307,27 @@ pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
 }
 
 /// Does `e` (outside closures) call a function the index knows throws?
+/// `parts.map(String.init)`, `xs.compactMap(Int.init)`: an initializer used as a function is the
+/// closure `{ String($0) }`. The arguments with that replacement, or `None` when there is none.
+fn init_refs_as_closures(callee: &Expr, args: &[Arg]) -> Option<Vec<Arg>> {
+    let ExprKind::Member(_, m) = &callee.kind else { return None };
+    if !matches!(m.name.as_str(), "map" | "compactMap" | "flatMap" | "forEach") || args.len() != 1 {
+        return None;
+    }
+    let a = &args[0];
+    let ExprKind::Member(ty, init) = &a.value.kind else { return None };
+    let is_type = matches!(&ty.kind, ExprKind::Ident(t, _) if t.name.starts_with(|c: char| c.is_uppercase()));
+    if init.name != "init" || !is_type || a.label.is_some() {
+        return None;
+    }
+    let sp = a.value.span;
+    let arg = Arg { label: None, value: Expr { kind: ExprKind::Dollar(0, sp), span: sp }, span: sp };
+    let call = Expr { kind: ExprKind::Call(ty.clone(), vec![arg]), span: sp };
+    let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
+    let closure = Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body };
+    Some(vec![Arg { label: None, value: Expr { kind: ExprKind::Closure(Box::new(closure)), span: sp }, span: sp }])
+}
+
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
     if let ExprKind::Call(callee, args) = &e.kind
         && let Some(Ok(call)) = cx.resolve_overload(callee, args, e.span)

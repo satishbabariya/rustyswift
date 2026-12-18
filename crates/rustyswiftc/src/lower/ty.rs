@@ -238,6 +238,14 @@ impl<'a> Lcx<'a> {
     }
 
     fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
+        // `inout T`, a parameter of a function type: `&mut T`
+        if let [seg] = segs
+            && seg.name.name == rustyswift_syntax::ast::INOUT_TYPE
+            && let [t] = seg.generic_args.as_slice()
+        {
+            let t = self.ty(t, TyPos::Other);
+            return self.rb.ty_ref(true, t, sp);
+        }
         // `AsyncStream<T>`, `AsyncStream<T>.Continuation`, `CheckedContinuation<T, E>` (`stream.rs`)
         if segs.first().is_some_and(|s| matches!(s.name.name.as_str(), "AsyncStream" | "AsyncThrowingStream" | "CheckedContinuation" | "UnsafeContinuation"))
             && let Some(t) = self.stream_rust_ty(&Type { kind: TypeKind::Path(segs.to_vec()), span: rustyswift_syntax::Span::DUMMY }, sp)

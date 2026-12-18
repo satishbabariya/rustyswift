@@ -61,6 +61,21 @@ ann 31
 | a variable, constant, field, array element or enum payload | `Rc<dyn Fn(A) -> B>` | reference-counted; copying it shares the same closure |
 | a return type `-> (A) -> B` | `impl FnMut(A) -> B` | the closure owns its captures (`move`) |
 
+A parameter of a function type can be `inout`: `(inout T) -> Void` is a closure that takes
+`&mut T`, and `$0` (or a named parameter) changes the caller's variable. An initializer can be
+passed where a function is expected, as in `map(String.init)` or `compactMap(Int.init)`:
+
+```swift
+func apply(_ f: (inout Int) -> Void) -> Int { var x = 1; f(&x); return x }
+print(apply { $0 += 41 })
+print([1, 2].map(String.init), ["4", "x"].compactMap(Int.init))
+```
+
+```output
+42
+["1", "2"] [4]
+```
+
 A closure that returns a closure (currying) returns a stored closure, so the inner one is
 reference-counted too:
 

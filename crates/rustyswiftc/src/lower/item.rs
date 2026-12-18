@@ -766,7 +766,9 @@ impl<'a> Lcx<'a> {
                         add(d, &mut derives);
                     }
                 }
-                "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol" => {}
+                // (a protocol of the program's own with one of these names is just that protocol)
+                "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol"
+                    if !self.ix.protocols.contains_key(&cname) => {}
                 "RandomNumberGenerator" if !self.ix.protocols.contains_key("RandomNumberGenerator") => {}
                 p if super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p) => {}
                 "Sequence" | "IteratorProtocol" if !self.ix.protocols.contains_key(&cname) => {}
@@ -1276,7 +1278,7 @@ impl<'a> Lcx<'a> {
                 if matches!(cname.as_str(), "CustomStringConvertible" | "CustomDebugStringConvertible") && subst.is_empty() {
                     continue;
                 }
-                if KNOWN_PROTOCOLS.contains(&cname.as_str()) {
+                if KNOWN_PROTOCOLS.contains(&cname.as_str()) && !self.ix.protocols.contains_key(&cname) {
                     self.err(c.span, format!("conditional conformance to `{cname}` is not supported yet; declare it on the type"));
                     continue;
                 }
@@ -2746,7 +2748,7 @@ impl<'a> Lcx<'a> {
                 let TypeKind::Path(segs) = &c.kind else { continue };
                 let path = self.type_path(segs, csp);
                 out.push(self.rb.impl_(impl_generics.clone(), Some(path), self_ty.clone(), assoc, sp));
-            } else if KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some() {
+            } else if (KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some()) && !self.ix.protocols.contains_key(&cname) {
                 self.err(c.span, format!("cannot add conformance to `{cname}` for a type from another crate (Rust's orphan rule); wrap it in a struct"));
             }
         }
