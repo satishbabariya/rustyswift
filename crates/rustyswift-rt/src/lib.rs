@@ -197,6 +197,7 @@ pub mod prelude {
         FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,
         SwiftIntegerInit as _, SwiftRounding as _, SwiftStringRadix as _, SwiftWrapping as _,
     };
+    pub use crate::hasher::SwiftHashValue as _;
     pub use crate::optional::{SwiftOptional as _, SwiftResult as _};
     pub use crate::promote::{PromoteOptional as _, PromoteValue as _};
     pub use crate::random::{

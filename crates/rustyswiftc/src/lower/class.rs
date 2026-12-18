@@ -2018,6 +2018,7 @@ impl<'a> Lcx<'a> {
             ExprKind::Unary(_, i) | ExprKind::Paren(i) => self.simple_operand(i),
             ExprKind::Ident(id, g) => {
                 g.is_empty()
+                    && !self.qualified_extern_cell(id)
                     && self.implicit_member_of(id).is_none()
                     && self.fns.last().is_some_and(|f| (f.locals.contains(&id.name) || f.deref_names.contains(&id.name)) && !f.init_moved.contains_key(&id.name) && !f.ref_captures.contains_key(&id.name))
             }

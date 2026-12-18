@@ -148,3 +148,18 @@ mod unordered_tests {
         assert_ne!(h(&a), h(&c));
     }
 }
+
+/// Swift `hashValue` on any `Hashable` value: the value hashed by a fresh `Hasher`.
+#[allow(non_snake_case)]
+pub trait SwiftHashValue {
+    /// Swift `x.hashValue`.
+    fn hashValue(&self) -> i64;
+}
+
+impl<T: Hash + ?Sized> SwiftHashValue for T {
+    fn hashValue(&self) -> i64 {
+        let mut h = Hasher::new();
+        h.combine(self);
+        h.finalize()
+    }
+}

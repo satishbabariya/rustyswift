@@ -1538,7 +1538,11 @@ impl<'a> Lcx<'a> {
             let span = p.span;
             let id = Ident { name: p.name.clone(), span };
             let getter = Block { stmts: vec![], span };
-            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None, settable: false };
+            // and the library's setter body `__C__ts_set_p` for a `{ get set }` requirement, as
+            // `hier_class_item` emits it, so a local subclass's witness setter reaches it
+            let settable = p.kind == crate::index::PropKind::Var && hier_protos.iter().any(|q| self.ix.protocols.get(q).is_some_and(|pi| pi.settable.contains(&p.name)));
+            let setter = settable.then(|| Accessor { param: None, span, body: Block { stmts: vec![], span } });
+            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter, will_set: None, did_set: None, settable: false };
             let item = Item { attrs: vec![], vis: decl.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
             let mut tmp = ThinVec::new();
             self.member_into(&item, &mut tmp, FnKind::Method, false);
