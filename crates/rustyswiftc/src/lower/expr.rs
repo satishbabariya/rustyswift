@@ -424,6 +424,33 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        // `a <> b` with a static operator function: `V.__op_lt_gt(a, b)`
+        if let Some(call) = self.operator_member_call(e) {
+            return self.expr_with_unguarded(&call, expected);
+        }
+        if let Some(call) = self.operator_inout_args(e) {
+            return self.expr_with_unguarded(&call, expected);
+        }
+        // a custom operator that no function implements
+        if let ExprKind::Call(callee, _) = &e.kind
+            && let ExprKind::Ident(id, _) = &callee.kind
+            && let Some((op, fixity)) = id.name.strip_prefix("__op").and(rustyswift_syntax::token::operator_of_fn_name(&id.name))
+            && !self.ix.funcs_by_base.contains_key(&id.name)
+            && !self.ix.methods.values().flatten().any(|f| f.base == id.name)
+            && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name))
+        {
+            let kind = match fixity {
+                rustyswift_syntax::token::Fixity::Prefix => "prefix ",
+                rustyswift_syntax::token::Fixity::Postfix => "postfix ",
+                rustyswift_syntax::token::Fixity::Binary => "",
+            };
+            self.err_with_note(
+                id.span,
+                format!("no {kind}operator function `{op}` is declared"),
+                format!("declare it, as in `infix operator {op}` and `func {op} (lhs: T, rhs: T) -> T`, or put whitespace between operators that follow each other (`a + -b`)"),
+            );
+            return self.rb.err_expr(self.sp(e.span));
+        }
         // a lifted nested function as a value (`return fib`): a closure that calls it with its
         // captures, `{ fib($0) }` (which owns them when it escapes)
         if let ExprKind::Ident(id, g) = &e.kind

@@ -223,7 +223,7 @@ Errors
 Classes (`Rc` to the storage, a `Field` per `var` property) are specified in `docs/design/classes.md` and lowered by `lower/class.rs`.
 
 Not in v0
-- custom operators (new operator declarations), macros, key paths. Concurrency is described in "Concurrency" below.
+- macros, key paths (custom operators are supported: a use is a call of the operator's function, `a <> b` is `__op_lt_gt(a, b)`, with precedence from the module's `operator`/`precedencegroup` declarations). Concurrency is described in "Concurrency" below.
 
 Program shape
 - Lowered parameters (functions and closures) carry `#[allow(unused_variables)]`, since Swift does not warn about them; the injected prelude `use` carries `#[allow(unused_imports)]`.

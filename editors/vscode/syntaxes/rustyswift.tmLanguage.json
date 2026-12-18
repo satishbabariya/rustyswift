@@ -281,7 +281,7 @@
     },
     "contextual-declaration": {
       "name": "storage.type.rustyswift",
-      "match": "\\b(?:actor|associatedtype)\\b(?=\\s+[A-Za-z_])"
+      "match": "\\b(?:actor|associatedtype|precedencegroup)\\b(?=\\s+[A-Za-z_])"
     },
     "contextual-accessor": {
       "name": "keyword.other.accessor.rustyswift",

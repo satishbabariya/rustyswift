@@ -45,6 +45,7 @@ fn is_decl_keyword(t: &Token) -> bool {
                 | Keyword::Operator
         )
     ) || t.is_contextual("associatedtype")
+        || t.is_contextual("precedencegroup")
 }
 
 fn is_reserved_modifier(t: &Token) -> bool {
@@ -320,10 +321,7 @@ impl<'a> Parser<'a> {
                         }
                         mods.subclassing.push((m.to_string(), t.span))
                     }
-                    Some("postfix") => {
-                        let d = Diagnostic::error(t.span, "postfix operator functions are not supported in rustyswift");
-                        self.emit(d);
-                    }
+                    Some("postfix") => mods.is_postfix = true,
                     Some(other) => {
                         let d = Diagnostic::error(t.span, format!("`{other}` is not supported in rustyswift"))
                             .with_suggestion(Span::new(t.span.lo, self.span().lo), "", "remove it");
@@ -360,8 +358,30 @@ impl<'a> Parser<'a> {
                     .collect()
             }
             TokenKind::Keyword(Keyword::Func) => {
-                let f = self.parse_func();
+                let mut f = self.parse_func();
+                // `prefix func √`, `postfix func °`: the custom operator's prefix/postfix function
+                if let Some(rest) = f.name.name.strip_prefix("__op_") {
+                    if mods.is_prefix {
+                        f.name.name = format!("__opp_{rest}");
+                    } else if mods.is_postfix {
+                        f.name.name = format!("__opq_{rest}");
+                    }
+                } else if mods.is_postfix {
+                    let d = Diagnostic::error(f.name.span, "postfix functions of the standard operators are not supported in rustyswift");
+                    self.emit(d);
+                }
                 vec![item(self, ItemKind::Func(f), attrs, mods)]
+            }
+            // `precedencegroup ExponentPrecedence { … }`: read by the parser's operator table
+            TokenKind::Ident { .. } if tok.is_contextual("precedencegroup") => {
+                self.bump();
+                let _ = self.parse_ident();
+                if self.at(&TokenKind::LBrace) {
+                    self.bump();
+                    self.recover_to(&[TokenKind::RBrace]);
+                    self.eat(TokenKind::RBrace);
+                }
+                vec![]
             }
             TokenKind::Keyword(Keyword::Init) => {
                 let f = self.parse_init();
@@ -442,9 +462,17 @@ impl<'a> Parser<'a> {
                 let s = self.parse_subscript(ctx);
                 vec![item(self, ItemKind::Subscript(s), attrs, mods)]
             }
+            // `infix operator <>: AdditionPrecedence`: read by the parser's operator table
             TokenKind::Keyword(Keyword::Operator) => {
-                self.error(tok.span, "new operator declarations are not supported in rustyswift; define functions for the existing operators");
-                self.skip_decl();
+                self.bump();
+                if matches!(self.tok().kind, TokenKind::CustomOp(..) | TokenKind::Op(..)) {
+                    self.bump();
+                } else {
+                    self.error_here("expected an operator after `operator`");
+                }
+                if self.eat(TokenKind::Colon) {
+                    let _ = self.parse_ident();
+                }
                 vec![]
             }
             _ => {
@@ -452,24 +480,6 @@ impl<'a> Parser<'a> {
                 self.error_expected();
                 vec![]
             }
-        }
-    }
-
-    /// Skip an unsupported declaration: to the end of the line, including a `{ }` body.
-    fn skip_decl(&mut self) {
-        self.bump();
-        loop {
-            let t = self.tok();
-            if t.kind == TokenKind::Eof || t.kind == TokenKind::RBrace || (t.at_line_start && t.kind != TokenKind::LBrace) {
-                return;
-            }
-            if t.kind == TokenKind::LBrace {
-                self.bump();
-                self.recover_to(&[TokenKind::RBrace]);
-                self.eat(TokenKind::RBrace);
-                return;
-            }
-            self.bump();
         }
     }
 
@@ -744,7 +754,13 @@ impl<'a> Parser<'a> {
 
     fn parse_func(&mut self) -> FuncDecl {
         self.bump(); // func
-        let name = if let TokenKind::Op(op, _) = self.tok().kind {
+        let name = if let TokenKind::CustomOp(op, _) = &self.tok().kind {
+            // a custom operator's function `static func <> (a: Self, b: Self) -> Self`
+            let name = crate::token::operator_fn_name(op, crate::token::Fixity::Binary);
+            let sp = self.span();
+            self.bump();
+            Ident { name, span: sp }
+        } else if let TokenKind::Op(op, _) = self.tok().kind {
             // operator function `static func + (lhs: V, rhs: V) -> V`
             let sp = self.span();
             self.bump();
@@ -753,7 +769,13 @@ impl<'a> Parser<'a> {
             self.parse_ident().unwrap_or_else(|| Ident { name: String::new(), span: self.span().shrink_to_lo() })
         };
         let mut generics = self.parse_generic_params_opt(name.span);
-        let params = self.parse_params();
+        let mut params = self.parse_params();
+        // an operator function's parameters have no argument labels (`a <> b`)
+        if name.name.starts_with("__op") && crate::token::operator_of_fn_name(&name.name).is_some() {
+            for p in &mut params {
+                p.label = None;
+            }
+        }
         let effects = self.parse_effects();
         let ret = if self.eat_op(Op::Arrow) { Some(self.parse_type()) } else { None };
         if self.at_kw(Keyword::Where) {

@@ -189,15 +189,52 @@ The operators are Swift's standard ones:
 | ternary | `? :` |
 | assignment | `=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` |
 
-There are no custom operators: an operator declaration (`infix operator <>`) is rejected. The
-overflow operators `&+`, `&-` and `&*` are not supported yet ([issue #50](https://github.com/satishbabariya/rustyswift/issues/50)).
+The overflow operators `&+`, `&-` and `&*` are not supported yet ([issue #50](https://github.com/satishbabariya/rustyswift/issues/50)).
+
+### Custom operators
+
+As in Swift, a run of operator characters that is not a standard operator is one custom
+operator: `<>`, `|>`, `**`, or one spelled with Unicode operator characters (`•`, `√`, `⊕`).
+Declare it, and give it functions:
+
+```swift
+precedencegroup ExponentPrecedence { higherThan: MultiplicationPrecedence associativity: right }
+infix operator **: ExponentPrecedence
+infix operator <>: AdditionPrecedence
+prefix operator √
+
+func ** (base: Int, exp: Int) -> Int { exp == 0 ? 1 : base * (base ** (exp - 1)) }
+prefix func √ (x: Double) -> Double { x.squareRoot() }
+
+protocol Monoid { static var empty: Self { get }; static func <> (a: Self, b: Self) -> Self }
+extension String: Monoid {
+    static var empty: String { "" }
+    static func <> (a: String, b: String) -> String { a + b }
+}
+func concatAll<M: Monoid>(_ xs: [M]) -> M { xs.reduce(M.empty, <>) }
+
+print(2 ** 3 ** 2, √16.0, "a" <> "b", concatAll(["x", "y"]))
+```
+
+```output
+512 4.0 ab xy
+```
+
+- An operator function is a free function or a `static func` of an operand's type (also a
+  protocol requirement, so `M: Monoid` finds `<>`). Its parameters have no argument labels.
+- An infix operator without a group has Swift's `DefaultPrecedence`. A `precedencegroup` sits
+  between the groups it is `higherThan` and `lowerThan`.
+- `prefix func` and `postfix func` declare the prefix and postfix forms. An operator whose first
+  parameter is `inout` (`func <>= (lhs: inout T, rhs: T)`) takes its left operand in place.
+- Declarations reach every file of the module, and a library's reach its clients.
+- An operator that no function implements is an error:
 
 ```swift,fail
-infix operator <>
+print(1 <-> 2)
 ```
 
 ```error
-`<>` is not a valid operator
+no operator function `<->` is declared
 ```
 
 ## Attributes
@@ -212,5 +249,4 @@ An attribute starts with `@`. RustySwift understands:
 
 - Single-quoted character literals (`'x'`) are a RustySwift addition.
 - Hexadecimal floating-point literals and the overflow operators (`&+`) are not supported.
-- Custom operators, `#if` compiler directives, and `#selector`/`#keyPath`-style expressions do
-  not exist.
+- `#if` compiler directives and `#selector`/`#keyPath`-style expressions do not exist.
