@@ -73,7 +73,7 @@ impl<'a> Parser<'a> {
         }
         let sp = self.span();
         let at = self.prev_span.shrink_to_hi();
-        let prev_text = self.src.get(self.prev_span.lo as usize..self.prev_span.hi as usize).unwrap_or("");
+        let prev_text = self.text(self.prev_span);
         let next_is_ident = self.at_ident();
         // Common habits from other languages.
         let d = match prev_text {

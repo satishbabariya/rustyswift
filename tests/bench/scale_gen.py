@@ -76,7 +76,10 @@ func total{i}<T: Shape{i}>(_ xs: [T]) -> Int {{
     return acc + total{i}([s])
 }}
 """)
-    L.append(f"func run{i}() -> Int {{\n    let c = Counter{i}()\n    c.bump()\n    return " + " + ".join(f"work{i}_{j}({i})" for j in range(8)) + " + c.count\n}\n")
+    # top-level globals each file declares and uses (a pass once searched every declaration
+    # for every global: quadratic in the module)
+    L.append(f"let base{i} = {i}\nvar runs{i} = 0\n")
+    L.append(f"func run{i}() -> Int {{\n    let c = Counter{i}()\n    c.bump()\n    runs{i} += 1\n    return " + " + ".join(f"work{i}_{j}({i})" for j in range(8)) + f" + c.count + base{i} * runs{i}\n}}\n")
     open(f"{out}/f{i}.swift","w").write("\n".join(L))
 calls = "\n".join(f"    sum += run{i}()" for i in range(n))
 # (a directory generated in the other mode loses that mode's entry file)

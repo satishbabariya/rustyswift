@@ -1,17 +1,57 @@
 # Build release bundles (scripts/package.sh) for each target and attach them to a GitHub
-# release. Triggered by pushing a tag `v<version>` that matches the workspace version.
+# release `v<version>` (the workspace version). Runs when a tag `v<version>` is pushed, and on
+# every push to main: a main push releases only a version that has no release yet, so bumping
+# the workspace version and merging cuts the release (the release creates the tag).
 # `rustyswift setup` downloads   releases/download/v<version>/rustyswift-<version>-<target>.tar.gz
 name: release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      go: ${{ steps.v.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Decide whether this push releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$tag" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version"
+              exit 1
+            fi
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "$tag is already released"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "releasing $tag"
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
   package:
+    needs: version
+    if: needs.version.outputs.go == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -25,15 +65,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check that the tag matches the workspace version
-        shell: bash
-        run: |
-          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version"
-            exit 1
-          fi
-
       # GitHub's runners ship rustup; package.sh installs the pinned nightly from rust-toolchain.toml.
       - name: Build the bundle
         shell: bash
@@ -41,12 +72,16 @@ jobs:
 
       - name: Check the bundle's target
         shell: bash
-        run: test -f "dist/rustyswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: test -f "dist/rustyswift-${TAG#v}-${{ matrix.target }}.tar.gz"
 
       - name: Smoke-test the bundle with `rustyswift setup`
         shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
-          bundle="$GITHUB_WORKSPACE/dist/rustyswift-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
+          bundle="$GITHUB_WORKSPACE/dist/rustyswift-${TAG#v}-${{ matrix.target }}.tar.gz"
           export RUSTYSWIFT_HOME="$RUNNER_TEMP/rustyswift-home"
           cp target/release/rustyswift "$RUNNER_TEMP/rustyswift"
           mkdir -p "$RUNNER_TEMP/work" && cd "$RUNNER_TEMP/work"
@@ -64,7 +99,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: package
+    needs: [version, package]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -74,10 +109,12 @@ jobs:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           ls -l dist
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "RustySwift ${GITHUB_REF_NAME#v}" \
+            --target "$GITHUB_SHA" \
+            --title "RustySwift ${TAG#v}" \
             --generate-notes \
             --prerelease

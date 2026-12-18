@@ -22,7 +22,12 @@ use crate::token::{Keyword, Op, Token, TokenKind};
 
 /// Parse a token stream (from [`crate::lexer::lex`]) into a [`File`].
 pub fn parse(src: &str, tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
-    let mut p = Parser::new(src, tokens);
+    parse_at(src, 0, tokens)
+}
+
+/// [`parse`] for a file whose first byte is at offset `base`: `tokens`' spans already are.
+pub fn parse_at(src: &str, base: u32, tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
+    let mut p = Parser::new(src, base, tokens);
     let file = p.parse_file();
     (file, p.diags)
 }
@@ -40,6 +45,8 @@ pub(crate) const MAX_CHAIN: u32 = 4096;
 
 pub(crate) struct Parser<'a> {
     src: &'a str,
+    /// the offset of `src`'s first byte in the spans
+    base: u32,
     toks: Vec<Token>,
     pos: usize,
     /// Remainder of the current token after splitting off a leading `>`.
@@ -67,13 +74,14 @@ struct Snapshot {
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn new(src: &'a str, mut toks: Vec<Token>) -> Parser<'a> {
+    pub(crate) fn new(src: &'a str, base: u32, mut toks: Vec<Token>) -> Parser<'a> {
         if !matches!(toks.last(), Some(t) if t.kind == TokenKind::Eof) {
-            let end = src.len() as u32;
+            let end = base + src.len() as u32;
             toks.push(Token { kind: TokenKind::Eof, span: Span::new(end, end), at_line_start: true, left_bound: false, right_bound: false });
         }
         Parser {
             src,
+            base,
             toks,
             pos: 0,
             split: None,
@@ -374,8 +382,13 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn token_text(&self, tok: &Token) -> &'a str {
-        let lo = tok.span.lo as usize;
-        let hi = (tok.span.hi as usize).min(self.src.len());
+        self.text(tok.span)
+    }
+
+    /// The source text of `span` (spans start at `base`, the file's offset).
+    pub(crate) fn text(&self, span: Span) -> &'a str {
+        let lo = span.lo.saturating_sub(self.base) as usize;
+        let hi = (span.hi.saturating_sub(self.base) as usize).min(self.src.len());
         self.src.get(lo..hi).unwrap_or("")
     }
 
@@ -571,7 +584,7 @@ impl<'a> Parser<'a> {
                 }
             })
             .collect();
-        File { items, span: Span::new(0, self.src.len() as u32) }
+        File { items, span: Span::new(self.base, self.base + self.src.len() as u32) }
     }
 }
 

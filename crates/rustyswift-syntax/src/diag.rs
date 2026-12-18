@@ -21,6 +21,17 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// Every span of the diagnostic `by` bytes later.
+    pub fn shift(&mut self, by: u32) {
+        self.span = self.span.shifted(by);
+        for (s, _) in &mut self.labels {
+            *s = s.shifted(by);
+        }
+        if let Some((s, _, _)) = &mut self.suggestion {
+            *s = s.shifted(by);
+        }
+    }
+
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
         Diagnostic { level: Level::Error, message: message.into(), span, labels: vec![], notes: vec![], suggestion: None }
     }

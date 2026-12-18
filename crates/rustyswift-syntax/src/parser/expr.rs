@@ -945,7 +945,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_interpolation(&mut self, tokens: Vec<Token>, span: Span) -> Expr {
-        let mut sub = Parser::new(self.src, tokens);
+        let mut sub = Parser::new(self.src, self.base, tokens);
         sub.depth = self.depth;
         sub.prev_span = Span::new(span.lo, span.lo + 2);
         if sub.at_eof() {

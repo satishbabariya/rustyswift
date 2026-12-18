@@ -57,7 +57,7 @@ impl<'a> Parser<'a> {
             return param;
         }
         let arrow = self.span();
-        let src_text = self.src.get(param.span.lo as usize..param.span.hi as usize).unwrap_or("").to_string();
+        let src_text = self.text(param.span).to_string();
         let d = Diagnostic::error(param.span, "single argument function types require parentheses")
             .with_label(arrow, "function type arrow")
             .with_suggestion(param.span, format!("({src_text})"), "add parentheses");

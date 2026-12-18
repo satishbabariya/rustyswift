@@ -597,7 +597,9 @@ impl<'a> Lcx<'a> {
         if self.ix.protocols.contains_key("Sequence") {
             return vec![];
         }
-        let body_dbg = format!("{:?}", body.stmts);
+        // (a debug dump of the body, made only for a function with a candidate parameter)
+        let body_dbg = std::cell::OnceCell::new();
+        let body_dbg = || body_dbg.get_or_init(|| format!("{:?}", body.stmts)).as_str();
         let mut out = vec![];
         for gp in &f.generics.params {
             let n = &gp.name.name;
@@ -646,7 +648,7 @@ impl<'a> Lcx<'a> {
                     Requirement::SameType(a, b) => !is_elem_path(a, n) && (mentions(a) || mentions(b)),
                     Requirement::Conforms(t, _) => mentions(t) && !matches!(&t.kind, TypeKind::Path(s) if s.len() == 1),
                 })
-                || other_use(&body_dbg)
+                || other_use(body_dbg())
             {
                 continue;
             }
