@@ -886,8 +886,8 @@ impl<'a> Lcx<'a> {
         let r = f.ret.as_ref()?;
         let mapping = match_args(&f.params, args)?;
         let mut map = HashMap::new();
-        for (p, m) in f.params.iter().zip(mapping) {
-            let super::expr::ArgMap::Arg(i) = m else { continue };
+        for (p, m) in f.params.iter().zip(mapping.iter()) {
+            let super::expr::ArgMap::Arg(i) = *m else { continue };
             if matches!(args[i].value.kind, ExprKind::Closure(_)) {
                 continue;
             }
@@ -897,6 +897,36 @@ impl<'a> Lcx<'a> {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
                     && !mentions(&t, &f.generics)
+                {
+                    map.insert(g.clone(), t);
+                }
+            }
+        }
+        // closure arguments, in order: their parameter types come from their own annotations or
+        // from what is bound already, their results from their bodies
+        // (`compose({ (s: String) in s.uppercased() }, { $0 + "!" })` → `(String) -> String`)
+        for (p, m) in f.params.iter().zip(mapping) {
+            let super::expr::ArgMap::Arg(i) = m else { continue };
+            let ExprKind::Closure(c) = &args[i].value.kind else { continue };
+            let pt = self.norm_ty(&p.ty);
+            let TypeKind::Function { params: fps, effects, .. } = &pt.kind else { continue };
+            let mut cps = vec![];
+            for (k, fp) in fps.iter().enumerate() {
+                let declared = c.params.as_ref().and_then(|ps| ps.get(k)).and_then(|cp| cp.ty.as_ref()).map(|t| self.norm_ty(t));
+                let t = declared.or_else(|| Some(subst(fp, &map, None)).filter(|t| !mentions(t, &f.generics)));
+                let Some(t) = t else { break };
+                cps.push(t);
+            }
+            if cps.len() != fps.len() {
+                continue;
+            }
+            let Some(rt) = self.closure_result_type(c, &cps) else { continue };
+            let at = mk(TypeKind::Function { params: cps, effects: effects.clone(), ret: Box::new(rt) });
+            for g in &f.generics {
+                if !map.contains_key(g)
+                    && let Some(t) = super::item::bind_assoc(&pt, &at, g)
+                    && !mentions(&t, &f.generics)
+                    && !matches!(t.kind, TypeKind::Infer)
                 {
                     map.insert(g.clone(), t);
                 }

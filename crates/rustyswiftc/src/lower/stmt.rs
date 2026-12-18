@@ -312,6 +312,18 @@ impl<'a> Lcx<'a> {
                     PatternKind::Typed(_, t) => Some(t),
                     _ => None,
                 });
+                // `let inc2 = compose(inc, inc)`: a closure a call returns is a Swift closure value
+                // (`Rc<dyn Fn>`), as if annotated, so it can be passed on and used again
+                let returned_fn = match (annot, &v.pattern.kind, v.init.as_ref()) {
+                    // (and `let again = square`, a second reference to a stored one)
+                    (None, PatternKind::Ident(_), Some(init))
+                        if (matches!(init.kind, ExprKind::Call(..)) && self.impl_fn_value(init)) || (matches!(init.kind, ExprKind::Ident(..)) && !self.impl_fn_value(init)) =>
+                    {
+                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| shareable_fn_type(t))
+                    }
+                    _ => None,
+                };
+                let annot = annot.or(returned_fn.as_ref());
                 let ty = annot.map(|t| self.ty(t, TyPos::Other));
                 // the initializer is lowered before the new name is in scope (`let x = x + 1`)
                 let var_ty = annot.cloned().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)));
@@ -1280,4 +1292,21 @@ fn expr_throws(e: &Expr) -> bool {
         ExprKind::Switch(sw) => sw.cases.iter().any(|c| c.body.iter().any(stmt_throws)),
         _ => false,
     }
+}
+
+/// A function type a closure value of which can be shared (`ts_shared_fn<N>`): fully known, not
+/// `async`, at most six parameters, none `inout`.
+fn shareable_fn_type(t: &Type) -> bool {
+    fn known(t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Infer => false,
+            TypeKind::Array(e) | TypeKind::Optional(e) => known(e),
+            TypeKind::Dictionary(k, v) => known(k) && known(v),
+            TypeKind::Tuple(ts, _) => ts.iter().all(known),
+            TypeKind::Function { params, ret, .. } => params.iter().all(known) && known(ret),
+            TypeKind::Path(segs) => segs.iter().all(|s| s.name.name != rustyswift_syntax::ast::INOUT_TYPE && s.generic_args.iter().all(known)),
+            _ => true,
+        }
+    }
+    matches!(&t.kind, TypeKind::Function { params, effects, .. } if !effects.is_async && params.len() <= 6) && known(t)
 }
