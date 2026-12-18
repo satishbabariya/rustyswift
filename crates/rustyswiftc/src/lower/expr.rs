@@ -7452,7 +7452,7 @@ pub fn is_init_overload(n: &str) -> bool {
 
 /// Free functions of Swift's standard library (never members reached through implicit `self`).
 const SWIFT_FREE_FUNCTIONS: &[&str] = &[
-    "print", "debugPrint", "min", "max", "abs", "sqrt", "pow", "floor", "ceil", "round", "zip", "stride", "fatalError",
+    "print", "debugPrint", "min", "max", "abs", "sqrt", "pow", "floor", "ceil", "round", "zip", "stride", "fatalError", "_trap",
     "precondition", "preconditionFailure", "assert", "assertionFailure", "readLine", "swap", "type", "repeatElement",
     "sequence", "numericCast", "withUnsafePointer", "dump",
 ];

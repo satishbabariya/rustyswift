@@ -35,6 +35,18 @@ pub fn readLine() -> Option<String> {
     }
 }
 
+/// The standard library's trap: stops the program with `message`, reported at the caller of the
+/// `@track_caller` function that called it. Swift's stdlib traps through `Builtin.int_trap`
+/// after printing its message; RustySwift code (the core, `stdlib/*.swift`) cannot invoke
+/// `panic!`, so it calls this: `_trap("Fatal error: \(message)")`
+/// (docs/design/proposals/stdlib-in-rustyswift.md §5.7).
+#[track_caller]
+#[cold]
+#[inline(never)]
+pub fn _trap<M: Display>(message: M) -> ! {
+    panic!("{message}")
+}
+
 /// Swift `fatalError(_:)`.
 #[track_caller]
 pub fn fatalError<M: Display>(message: M) -> ! {
