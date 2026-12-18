@@ -915,6 +915,16 @@ impl<'a> Lcx<'a> {
     /// What the crate function or method a call resolves to throws: `Ok(None)` for nothing,
     /// `Ok(Some(E))` for `throws(E)`, `Err(())` for untyped `throws`, `rethrows` or an unknown callee.
     fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
+        // a local of function type (`body: () throws(E) -> T`): its type says what it throws
+        if let ExprKind::Ident(..) = &callee.kind
+            && let Some(Type { kind: TypeKind::Function { effects, .. }, .. }) = self.type_of(callee)
+        {
+            return match &effects.throws {
+                None => Ok(None),
+                Some(Some(t)) if !effects.rethrows => Ok(Some((**t).clone())),
+                _ => Err(()),
+            };
+        }
         let fs: Vec<crate::index::FuncInfo> = match &callee.kind {
             ExprKind::Ident(id, _) => {
                 let free: Vec<crate::index::FuncInfo> = self.ix.candidates(&id.name, false).into_iter().cloned().collect();

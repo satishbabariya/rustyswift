@@ -47,10 +47,14 @@ func signup(_ name: String, _ pw: String, taken: [String]) throws(SignupError) -
 func attempt<T>(_ body: () throws(SignupError) -> T) -> T? {
     do {
         return try body()
-    } catch .nameTaken(let n) {
-        print("  \(n) is taken")
-    } catch .invalidPassword(let v) {
-        print("  bad password: \(message(for: v))")
+    } catch {
+        // Swift needs a catch-all clause even when the patterns cover every case of `E`
+        switch error {
+        case .nameTaken(let n):
+            print("  \(n) is taken")
+        case .invalidPassword(let v):
+            print("  bad password: \(message(for: v))")
+        }
     }
     return nil
 }
