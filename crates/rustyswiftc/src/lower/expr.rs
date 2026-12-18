@@ -1023,11 +1023,14 @@ impl<'a> Lcx<'a> {
                 // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
                 let (base, name) = self.setter_target(l).expect("setter");
                 let lt = self.type_of(l).unwrap_or_else(infer_ty);
-                let setter = format!("ts_set_{}", name.name);
+                // through a class-constrained protocol value (`a.balance -= x` with `a: any
+                // Account`, `balance -= x` in its extension): the object's `&self` setter
+                let by_ref = self.class_protocol_receiver(&base);
+                let setter = if by_ref { format!("__ts_set_ref_{}", name.name) } else { format!("ts_set_{}", name.name) };
                 let nsp = self.sp(name.span);
                 if *op == AssignOp::Assign {
                     let v = self.expr_with(rhs, Some(&lt));
-                    let b = self.place(&base, true);
+                    let b = self.place(&base, !by_ref);
                     return self.rb.method(b, &setter, nsp, thin_vec![v], sp);
                 }
                 let nv = self.gensym("v");
@@ -1054,7 +1057,7 @@ impl<'a> Lcx<'a> {
                     };
                     st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
                 }
-                let b = self.place(&base, true);
+                let b = self.place(&base, !by_ref);
                 st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
                 self.rb.block_expr(self.rb.block(st, sp), None)
             }
@@ -3864,6 +3867,16 @@ impl<'a> Lcx<'a> {
     }
 
     /// An assignment target that goes through a setter: `(base, property)`.
+    /// Whether a property set through `base` goes through a class-constrained protocol: `base`
+    /// is an `any P` (or `P?` unwrapped) of a protocol whose conformers are all classes, or
+    /// `self` in such a protocol's extension. Its setter is the object's `__ts_set_ref_x(&self)`.
+    pub(super) fn class_protocol_receiver(&self, base: &Expr) -> bool {
+        if matches!(base.kind, ExprKind::SelfValue) {
+            return self.self_types.last().is_some_and(|n| self.ix.class_protocols.contains(n));
+        }
+        self.type_of(base).is_some_and(|t| self.is_class_existential(&self.norm_ty(&t)))
+    }
+
     pub(super) fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
         let (base, name) = match &l.kind {
             ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
@@ -4548,7 +4561,9 @@ impl<'a> Lcx<'a> {
                     if self.class_of_type(&e).is_some()
                         || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty())
                         || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(ts, _) if ts.iter().any(|t| self.class_of_type(t).is_some() || matches!(self.norm_ty(t).kind, TypeKind::Any(_))))
-                        || matches!(self.norm_ty(&e).kind, TypeKind::Any(_)) =>
+                        || matches!(self.norm_ty(&e).kind, TypeKind::Any(_))
+                        // `[P]` of a class-constrained protocol `P`: `xs.sorted { $0.id < $1.id }`
+                        || self.is_class_existential(&self.norm_ty(&e)) =>
                 {
                     Some(*e)
                 }
