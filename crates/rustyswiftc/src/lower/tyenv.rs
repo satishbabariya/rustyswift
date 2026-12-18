@@ -354,7 +354,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn scope_save(&self) -> ScopeSave {
-        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone() }).unwrap_or_default()
+        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone(), lifted_fns: f.lifted_fns.clone() }).unwrap_or_default()
     }
 
     /// Leaving a scope: its variable types go, and a `[weak x]` capture that an `if let x`
@@ -365,6 +365,7 @@ impl<'a> Lcx<'a> {
             f.vars = saved.vars;
             f.ref_captures = saved.ref_captures;
             f.binding_gen = saved.binding_gen;
+            f.lifted_fns = saved.lifted_fns;
         }
     }
 
@@ -1617,6 +1618,7 @@ pub struct ScopeSave {
     vars: HashMap<String, Type>,
     ref_captures: HashMap<String, super::RefOwnership>,
     binding_gen: HashMap<String, u32>,
+    lifted_fns: HashMap<String, super::lifted::Lifted>,
 }
 
 fn ty_has_no_args(t: &Type) -> bool {
