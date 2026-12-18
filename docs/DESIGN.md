@@ -2920,7 +2920,9 @@ exit 0) and `-V`/`--version` (as `rustyswift --version`). The flag is looked for
   `a::b`. Passing unknown attributes through (instead of an allowlist) is what makes helper
   attributes and attribute macros of any crate work; a typo is rustc's "cannot find attribute"
   error, which points at the RustySwift source. Attributes attach to functions, methods, inits,
-  structs, enums, enum cases and struct stored properties. Classes, class properties, extensions,
+  structs, enums, enum cases and struct stored properties; a computed property (of a struct, an
+  enum or an extension) takes the inline attributes only, which go on its getter and its setter
+  (`is_inline_attr`). Classes, class properties, extensions,
   protocols, type aliases and top-level variables lower to several Rust items (or none), so a Rust
   attribute on them is a lowering error rather than a guess about which item gets it.
 - **Attribute-macro tokens.** An attribute macro needs the token stream of the item it decorates.

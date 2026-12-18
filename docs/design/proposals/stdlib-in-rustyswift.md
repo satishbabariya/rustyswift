@@ -729,7 +729,7 @@ literal as a `Double`.
 
 The properties are not `@inlinable`, because that attribute is not accepted on a computed
 property yet, but rustc inlines them across crates anyway (they are small leaf functions). The
-generated code shows it.
+generated code shows it. (§2.15 accepts the attribute, and the witnesses now carry it.)
 
 **Generated code.** Identical. A `-C opt-level=3` program with thirteen `@inline(never)`
 functions, compared with the previous step's compiler: `magnitude` summed over `[Double]` and
@@ -946,8 +946,8 @@ requirement and its witnesses could not agree on one, and these stayed in the ru
   `BinaryInteger`, as the runtime's `SwiftInteger` was. Swift's instance `bitWidth` is not added:
   in Rust it would make `Int.bitWidth` ambiguous with the static one.
 
-The witnesses are not `@inlinable` (§2.11: not yet accepted on a computed property), but rustc
-inlines them across crates, as it did the runtime's.
+The witnesses were written without `@inlinable` (§2.11: not yet accepted on a computed
+property), and rustc inlines them across crates, as it did the runtime's. §2.15 adds it.
 
 **Generated code.** Identical. A `-C opt-level=3` program with fourteen `@inline(never)`
 functions, compared with `main`'s compiler: `magnitude` summed over `[Int]` and `[Int8]`,
@@ -970,6 +970,33 @@ stdlibcore 1.01, wordfreq 0.99.
 (halves, negative halves, -0.4, NaN, infinity) concretely and through a `FloatingPoint` parameter,
 and a `switch` over a rule. Its output equals swiftc's. The runtime's unit tests lose their
 assertions of the moved members.
+
+### 2.15 `@inlinable` on computed properties
+
+A computed property of a struct, an enum or an extension takes `@inlinable` and `@inline(…)`
+(`@inline(__always)`, `@inline(never)`). They go on each function the property lowers to, the
+getter and the setter (`ts_set_…`), as `#[inline]`, `#[inline(always)]` or `#[inline(never)]`.
+Other Rust attributes on a computed property are still an error: which of the functions they
+belong to is a guess. A class's properties lower through the object model and still take none.
+
+```swift
+@inlinable public var magnitude: UInt8 { self.unsigned_abs() }    // #[inline] fn magnitude(&self) -> u8
+@inlinable public var half: Int { get { x / 2 } set { x = newValue * 2 } }  // both #[inline]
+```
+
+The core uses it: every computed witness of `Numeric.swift` (the floating-point constants,
+`magnitude`, `sign`, and §2.14's integer requirements) and `isNaN`, `isZero`, `isFinite` and
+`isInfinite` in `FloatingPoint.swift` are now `@inlinable`, as Swift's are.
+
+**Generated code.** Identical. rustc already inlined these small leaf functions across crates.
+§2.14's integer program, a floating-point program of eight `@inline(never)` functions
+(`magnitude` summed, `isNaN`, `isFinite` on `[Float]`, `isInfinite || isZero`, generic `isFinite &&
+!isNaN` and `magnitude`, the constants, `sign == .minus`) and all 12 benchmark binaries have the
+same opcode sequence as without the attribute.
+
+**Tests.** `tests/run/inlinable_properties.swift`: `@inlinable` on a computed property, on a static
+one, on one with a setter, on an extension's and on an enum's, and `@inline(__always)` on a
+`get`-block property. Its output equals swiftc's.
 
 ## 3. Results
 

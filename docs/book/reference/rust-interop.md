@@ -376,7 +376,8 @@ Swift attributes without a Rust meaning (`@discardableResult`, `@available`, `@o
 `@MainActor`, …) are accepted and ignored.
 
 Rust attributes go on functions, methods, initializers, structs, enums, enum cases and stored
-properties of structs, so derive helper attributes such as serde's work:
+properties of structs (a computed property takes only `@inlinable` and `@inline(…)`, which apply
+to its getter and setter), so derive helper attributes such as serde's work:
 
 ```swift,ignore
 import serde
