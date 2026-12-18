@@ -796,6 +796,13 @@ impl<'a> Lcx<'a> {
                     _ => self.ix.property_type(n, name)?.clone(),
                 }
             }
+            // `shapes.reduce(0) { $0 + $1.area }` over `[any Shape]`: a protocol's property requirement
+            TypeKind::Any(ps) => ps.iter().find_map(|p| match &p.kind {
+                TypeKind::Path(segs) if let [seg] = segs.as_slice() && self.ix.protocols.contains_key(&seg.name.name) => {
+                    self.ix.property_type(&seg.name.name, name).filter(|t| !super::mentions_self(t)).cloned()
+                }
+                _ => None,
+            })?,
             _ => return None,
         };
         Some(self.norm_ty(&t))
@@ -1215,6 +1222,13 @@ impl<'a> Lcx<'a> {
             ))))),
             (TypeKind::Array(e), "reduce") => match first {
                 Some(x) if !is_literalish(x) => self.type_of(x)?,
+                // `shapes.reduce(0) { $0 + $1.area }`: the closure's result
+                Some(_)
+                    if let Some(Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }) = args.get(1)
+                        && let Some(r) = self.reduce_result_type(c, e).filter(|r| self.numeric_of(r).is_some()) =>
+                {
+                    r
+                }
                 Some(_) if self.numeric_of(e).is_some() => (**e).clone(),
                 _ => return None,
             },

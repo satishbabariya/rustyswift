@@ -935,7 +935,7 @@ pub fn twin_probe(ix: &crate::index::Index, base: &str, mangled: &str) -> bool {
         .all(|(_, f)| !f.mutating && !f.is_static && !f.param_types.iter().chain(f.ret.iter()).any(mentions_self))
 }
 
-fn mentions_self(t: &rustyswift_syntax::ast::Type) -> bool {
+pub(super) fn mentions_self(t: &rustyswift_syntax::ast::Type) -> bool {
     use rustyswift_syntax::ast::TypeKind as K;
     match &t.kind {
         K::SelfType => true,

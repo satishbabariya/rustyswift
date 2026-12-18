@@ -324,6 +324,22 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 };
                 let annot = annot.or(returned_fn.as_ref());
+                // `let incr: () -> Int = { counter += 1; return counter }`: a closure literal that
+                // changes what it captures cannot be an `Rc<dyn Fn>`, which owns its captures; it
+                // stays a Rust closure that borrows them, as an unannotated `let` would, and the
+                // annotation only types its parameters
+                let fn_literal_annot = match (annot, &v.pattern.kind, v.init.as_ref()) {
+                    (Some(t), PatternKind::Ident(_), Some(Expr { kind: ExprKind::Closure(c), .. }))
+                        if v.is_let
+                            && c.captures.is_empty()
+                            && shareable_fn_type(&self.norm_ty(t))
+                            && self.closure_mutates_captures(c) =>
+                    {
+                        Some(t.clone())
+                    }
+                    _ => None,
+                };
+                let annot = if fn_literal_annot.is_some() { None } else { annot };
                 let ty = annot.map(|t| self.ty(t, TyPos::Other));
                 // the initializer is lowered before the new name is in scope (`let x = x + 1`)
                 let var_ty = annot.cloned().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)));
@@ -343,8 +359,12 @@ impl<'a> Lcx<'a> {
                     }
                     _ => var_ty,
                 };
+                let var_ty = var_ty.or(fn_literal_annot.clone());
                 let impl_fn = annot.is_none() && v.init.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Closure(_)) || self.impl_fn_value(e));
-                let mut init = v.init.as_ref().map(|e| self.expr_expect(e, annot));
+                let mut init = match &fn_literal_annot {
+                    Some(t) => v.init.as_ref().map(|e| self.expr_unboxed(e, Some(t))),
+                    None => v.init.as_ref().map(|e| self.expr_expect(e, annot)),
+                };
                 // `var x: T?` with no initializer starts as `nil`, as in Swift (#271)
                 if init.is_none()
                     && !v.is_let
@@ -1343,6 +1363,49 @@ fn shareable_fn_type(t: &Type) -> bool {
         }
     }
     matches!(&t.kind, TypeKind::Function { params, effects, .. } if !effects.is_async && params.len() <= 6) && known(t)
+}
+
+impl super::Lcx<'_> {
+    /// Does a closure literal assign to (or call a mutating builtin on) a variable it captures?
+    pub(super) fn closure_mutates_captures(&self, c: &rustyswift_syntax::ast::Closure) -> bool {
+        let mut own: std::collections::HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+        for st in &c.body.stmts {
+            if let StmtKind::Item(it) = &st.kind
+                && let rustyswift_syntax::ast::ItemKind::Var(v) = &it.kind
+            {
+                own.extend(super::expr::bound_names(&v.pattern));
+            }
+        }
+        fn root(e: &Expr) -> Option<&str> {
+            match &e.kind {
+                ExprKind::Ident(id, _) => Some(&id.name),
+                ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) | ExprKind::Paren(b) => root(b),
+                _ => None,
+            }
+        }
+        let mut found = false;
+        super::class::walk_block(&c.body, &mut |e| {
+            let r = match &e.kind {
+                ExprKind::Assign(_, l, _) | ExprKind::InOut(l) => root(l),
+                ExprKind::Call(f, _) => match &f.kind {
+                    ExprKind::Member(b, m) if super::expr::MUTATING_BUILTINS.contains(&m.name.as_str()) => root(b),
+                    _ => None,
+                },
+                // a nested closure is its own scope
+                ExprKind::Closure(_) => return false,
+                _ => None,
+            };
+            if let Some(r) = r
+                && r != "self"
+                && !own.contains(r)
+                && self.type_of(&Expr { kind: ExprKind::Ident(rustyswift_syntax::ast::Ident { name: r.to_string(), span: e.span }, vec![]), span: e.span }).is_some()
+            {
+                found = true;
+            }
+            !found
+        });
+        found
+    }
 }
 
 /// The name a plain binding pattern binds (`let e`, `e`, `var e`).

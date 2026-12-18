@@ -4312,6 +4312,21 @@ impl<'a> Lcx<'a> {
                 {
                     Some(r)
                 }
+                // `shapes.reduce(0) { $0 + $1.area }` over `[any Shape]`: the closure's result
+                // types the initial value, though the existential element does not (#123)
+                (None, Callee::Method(_, Some(t)))
+                    if base == "reduce"
+                        && i == 0
+                        && args.len() == 2
+                        && args[0].label.is_none()
+                        && let TypeKind::Array(el) = self.norm_ty(t).kind
+                        && matches!(self.norm_ty(&el).kind, TypeKind::Any(_))
+                        && let ExprKind::Closure(c) = &args[1].value.kind
+                        && let Some(r) = self.reduce_result_type(c, &el)
+                        && self.numeric_of(&r).is_some() =>
+                {
+                    Some(r)
+                }
                 // `xs.reduce(0, +)`: an operator combines two elements, so the initial value has
                 // the element's type (a generic `T: Numeric` too)
                 (Some(el), Callee::Method(..))

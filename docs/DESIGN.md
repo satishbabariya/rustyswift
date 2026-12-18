@@ -1033,7 +1033,10 @@ environment knows is a function type, or that is initialized by a call of a crat
 declared result is a function type (`let add2 = makeAdder(2)`, `let h = compose(f, g)`), is an
 `impl FnMut` bound `let mut` (`FnCtx::impl_fns`). Swift's `let` constant closures that mutate
 their captures then work; `unused_mut` is allowed. An annotated `let f: (Int) -> Int` is an
-`Rc<dyn Fn>`.
+`Rc<dyn Fn>`, unless its initializer is a closure literal that changes a variable it captures
+(`let incr: () -> Int = { counter += 1; return counter }`, `Lcx::closure_mutates_captures`): an
+`Rc<dyn Fn>` owns its captures and cannot change them, so that one is lowered like the
+unannotated form, with the annotation typing its parameters.
 
 **From one form to the other.** A *Rust closure value* (`Lcx::impl_fn_value`) is a
 function-typed parameter, such an `impl FnMut` local, the name of a crate function, a call of a
