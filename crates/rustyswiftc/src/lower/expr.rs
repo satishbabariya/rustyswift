@@ -4938,10 +4938,22 @@ impl<'a> Lcx<'a> {
                     let p = self.method_turbofish(v, "parse", ty, ThinVec::new(), sp);
                     return self.rb.method(p, "ok", sp, ThinVec::new(), sp);
                 }
+                // `Float(2.5)`, `Double(3)`, `UInt8(-1)`: a literal of the target type, as in
+                // Swift (and an out-of-range literal is a compile-time error, as there)
+                (n, [a]) if is_primitive_numeric(n) && a.label.is_none() && is_plain_number_literal(&a.value)
+                    && (matches!(n, "Double" | "Float" | "Float32" | "Float64") || !has_float_literal(&a.value)) =>
+                {
+                    return self.expr_with(&a.value, Some(&crate::index::named_type(n)));
+                }
                 (n, [a]) if is_primitive_numeric(n) && a.label.is_none() => {
                     // Swift conversions trap when the value doesn't fit (never `as`); a named
-                    // argument is borrowed, so a `String` converted with `Int(text)` is not moved
-                    let v = if is_place_like(&a.value) {
+                    // argument is borrowed, so a `String` converted with `Int(text)` is not moved.
+                    // A literal-only argument (`Int(7.9)`, `Float(1.5 * 2)`) has Swift's default
+                    // literal type, `Int` or `Double`, so the conversion's source type is known.
+                    let v = if is_literalish(&a.value) {
+                        let def = crate::index::named_type(if has_float_literal(&a.value) { "Double" } else { "Int" });
+                        self.expr_with(&a.value, Some(&def))
+                    } else if is_place_like(&a.value) {
                         let p = self.place(&a.value, false);
                         let psp = p.span;
                         self.rb.addr_of(false, p, psp)
@@ -7852,4 +7864,13 @@ fn foundation_string_method(name: &str, args: &[Arg]) -> Option<&'static str> {
 fn foundation_signature(name: &str, args: &[Arg]) -> String {
     let labels: String = args.iter().map(|a| format!("{}:", a.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
     format!("{name}({labels})")
+}
+
+/// `2.5`, `-1`, `(4)`: a number literal, possibly negated or parenthesized.
+fn is_plain_number_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary(UnOp::Neg, b) | ExprKind::Paren(b) => is_plain_number_literal(b),
+        _ => false,
+    }
 }
