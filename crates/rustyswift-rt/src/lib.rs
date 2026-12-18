@@ -208,7 +208,7 @@ pub mod prelude {
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
         SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _,
     };
-    pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next, swap};
+    pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next};
     pub use crate::set::{SwiftOptionSet as _, SwiftSet as _, SwiftSetSequence as _};
     pub use crate::string::{
         ForInObject as _, ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,

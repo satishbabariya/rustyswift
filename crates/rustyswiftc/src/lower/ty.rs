@@ -599,11 +599,21 @@ impl<'a> Lcx<'a> {
                 // Swift generic parameters are implicitly `Copyable`; rustyswift's copy is `Clone`.
                 // They are also `'static`: a Swift value never borrows, and a class object
                 // (`Rc<C<T>>`) or a shared closure requires it, so a generic struct can hold a
-                // `Node<T>?` (#293)
+                // `Node<T>?` (#293). `T: ~Copyable` drops the `Clone`, and `T: ~Escapable` the
+                // `'static`, as Swift's suppressed conformances do: the standard library's
+                // `swap<T: ~Copyable & ~Escapable>` takes any Rust type, references too
+                // (docs/design/proposals/stdlib-in-rustyswift.md §5.6)
+                let suppressed = |name: &str| {
+                    p.bounds.iter().any(|t| matches!(&t.kind, TypeKind::Suppressed(inner) if crate::index::type_head_name(inner).as_deref() == Some(name)))
+                };
                 let psp = self.sp(p.name.span);
-                let clone = self.rb.global_path(&["std", "clone", "Clone"], psp);
-                b.push(self.rb.trait_bound(clone, false));
-                b.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
+                if !suppressed("Copyable") {
+                    let clone = self.rb.global_path(&["std", "clone", "Clone"], psp);
+                    b.push(self.rb.trait_bound(clone, false));
+                }
+                if !suppressed("Escapable") {
+                    b.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
+                }
                 let id = self.ident(&p.name);
                 self.rb.generic_param(id, b)
             })

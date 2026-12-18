@@ -230,6 +230,28 @@ print(w.total())
 30
 ```
 
+A generic parameter is implicitly `Copyable` too (a Rust `Clone` bound). `T: ~Copyable` drops that
+bound, so the function also takes `~Copyable` types, and its body may move a `T` but not copy one.
+The standard library's `swap<T: ~Copyable & ~Escapable>` is declared this way. `~Escapable` also
+drops the implicit `'static`, so the function takes values that borrow, such as Rust references:
+
+```swift
+struct Ticket: ~Copyable {
+    let seat: Int
+}
+func exchange<T: ~Copyable>(_ a: inout T, _ b: inout T) {
+    swap(&a, &b)
+}
+var front = Ticket(seat: 1)
+var back = Ticket(seat: 9)
+exchange(&front, &back)
+print(front.seat, back.seat)
+```
+
+```output
+9 1
+```
+
 ## `copy`: explicit copies
 
 `copy x` makes an independent copy of `x` (Rust's `x.clone()`). It works for every type without a

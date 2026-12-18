@@ -249,6 +249,31 @@ from the core's MIR instead of the runtime's). No benchmark calls `zip`.
 usable and the pairs hold values), unbounded ranges, Strings, `indices`, `stride` and
 `dropFirst()`. Its output equals swiftc's for the same program without `borrow`.
 
+### 2.4 Suppressed conformances on generic parameters; `swap`
+
+§5.6. A generic parameter is implicitly `Clone + 'static` (`ty.rs`, `generics`). Swift's
+spelling for dropping an implicit constraint is a suppressed conformance, which the parser
+already read (`TypeKind::Suppressed`). Now `T: ~Copyable` drops the `Clone` bound and
+`T: ~Escapable` drops the `'static`, in the core and in programs. A program's
+`func exchange<T: ~Copyable>(_ a: inout T, _ b: inout T)` now takes a `~Copyable` struct, where
+the implicit `Clone` used to reject it.
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `swap(_:_:)` | `Swap.swift` (10 lines) | `lazy.rs`: `swap` |
+
+`swap<T: ~Copyable & ~Escapable>(_ a: inout T, _ b: inout T)` is `std.mem.swap(&a, &b)`, with
+the same bounds as the runtime's `swap<T>` (none). `CORE_LIBRARY_FUNCTIONS` now names it, so a
+file that imports a std module pins `swap` to the core, not to `std::mem::swap`.
+
+**Generated code.** Calls of `swap` lower to the same `swap(&mut a, &mut b)` as before. The
+callee is `std::mem::swap` in both. `@inline(never)` functions swapping two `Int` locals in a
+loop and two `inout String`s, at `-C opt-level=3`, are 35 and 9 instructions, before and after.
+No benchmark calls `swap`, and every benchmark binary's `.text` is the same size as on `main`.
+
+**Tests.** `tests/run/stdlib_core_swap.swift` swaps Ints, Strings, arrays, class references and,
+through a program's `exchange<T: ~Copyable>`, a `~Copyable` struct. Its output equals swiftc's.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -429,7 +454,9 @@ Each item was hit in this pilot or in the attempts that preceded it.
    read (step 7 below).
 6. **Implicit `Clone + 'static` on generic parameters.** The rule is right for user code, but too
    strong for library functions that Rust code may call with references (§3.5). An opt-out in
-   core mode, or a `~Copyable`-style spelling, would restore the old bounds.
+   core mode, or a `~Copyable`-style spelling, would restore the old bounds. *Done* with Swift's
+   own spelling: `T: ~Copyable` drops the implicit `Clone` and `T: ~Escapable` the `'static`,
+   in the core and in programs. `swap<T: ~Copyable & ~Escapable>` moved on it (§2.4).
 7. **Traps.** *Done.* `fatalError`, `precondition` and index traps print Swift's message through
    `panic!`, with `#[track_caller]`. RustySwift can write `@track_caller` but cannot invoke a
    macro. `_trap(message)` (`rustyswift_rt::_trap`, `#[track_caller]`, `#[cold]`, `-> !`) stops
@@ -455,8 +482,7 @@ comparison of the moved functions, as in section 3.
 1. **This pilot.** The mechanism, plus free functions and one `Array` method.
 2. **Free functions.** *Done* (§2.1): `readLine`, `fatalError`, `precondition`, `assert` and
    `stride` moved, on `_trap` (§5.7) and the numeric protocols (§5.3). `zip` moved with step 7
-   (§2.2); `abs` stays. `swap` (in `lazy.rs`) waits for §5.6: the core's implicit `Clone + 'static`
-   would narrow it.
+   (§2.2); `abs` stays. `swap` moved once §5.6 was done (§2.4).
 3. **Numeric protocols (§5.3).** Then `abs` and the integer and float members of
    `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`.
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
