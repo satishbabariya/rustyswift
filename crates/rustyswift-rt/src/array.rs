@@ -161,12 +161,6 @@ pub trait SwiftMutableCollection {
     fn sort__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&mut self, f: F);
     /// Swift `swapAt(_:_:)`.
     fn swapAt(&mut self, i: i64, j: i64);
-    /// Swift `partition(by:)`: moves the elements that satisfy the predicate to the end and
-    /// returns the index of the first of them. Swift's algorithm, so the order of the elements
-    /// afterwards is Swift's too.
-    fn partition__by<F: FnMut(Self::Element) -> bool>(&mut self, f: F) -> i64
-    where
-        Self::Element: Clone;
 }
 
 impl<T> SwiftMutableCollection for [T] {
@@ -184,35 +178,6 @@ impl<T> SwiftMutableCollection for [T] {
     fn swapAt(&mut self, i: i64, j: i64) {
         let (i, j) = (util::index(i, self.len()), util::index(j, self.len()));
         self.swap(i, j)
-    }
-    fn partition__by<F: FnMut(T) -> bool>(&mut self, mut second: F) -> i64
-    where
-        T: Clone,
-    {
-        // `MutableCollection where Self: BidirectionalCollection`: walk in from both ends
-        let (mut lo, mut hi) = (0usize, self.len());
-        loop {
-            loop {
-                if lo == hi {
-                    return lo as i64;
-                }
-                if second(self[lo].clone()) {
-                    break;
-                }
-                lo += 1;
-            }
-            loop {
-                hi -= 1;
-                if lo == hi {
-                    return lo as i64;
-                }
-                if !second(self[hi].clone()) {
-                    break;
-                }
-            }
-            self.swap(lo, hi);
-            lo += 1;
-        }
     }
 }
 

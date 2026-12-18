@@ -632,7 +632,7 @@ pub fn rewrite_code(s: &str) -> String {
     out
 }
 
-const STRIP_ROOTS: &[&str] = &["std", "core", "alloc", "rustyswift_rt", "crate", "prelude"];
+const STRIP_ROOTS: &[&str] = &["std", "core", "alloc", "rustyswift_rt", "rustyswift_core", "crate", "prelude"];
 
 /// A pattern rustc prints for a non-exhaustive `match` over an integer:
 /// `i64::MIN..=0_i64` → `Int.min...0`, `2_i64..` → `2...`, `5_u8` → `5`.

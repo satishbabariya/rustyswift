@@ -128,6 +128,7 @@ otherwise "immutable value 'x'".
 | `rustyswift-syntax` | lexer, parser, AST, syntax diagnostics. Pure and unit-testable. | no |
 | `rustyswiftc` | driver, declaration index, lowering to `rustc_ast` | yes (nightly pinned) |
 | `rustyswift-rt` | Swift-named methods (`append`, `count`, `isEmpty`, `map`…) as extension traits over Rust std. The compiler links it with `--extern rustyswift_rt` and injects `use rustyswift_rt::prelude::*`. | no |
+| `rustyswift_core` (`stdlib/*.swift`) | the part of the standard library written in RustySwift (today `min`, `max`, `sqrt`, `pow`, `floor`, `ceil` and `Array.partition(by:)`). Not a Cargo crate: `rustyswiftc` embeds the sources and compiles them with itself on first use, into `<runtime dir>/core-<key>/`; programs get `--extern rustyswift_core` and `use ::rustyswift_core::*`. See [the proposal](design/proposals/stdlib-in-rustyswift.md). | no |
 | `rustyswift` | the CLI: finds `rustyswiftc` and the toolchain, builds packages, and runs `rustyswift lsp`. Builds with stable Rust; its one dependency is `rustyswift-syntax`. | no |
 
 **Editor support.** `rustyswift lsp` is a Language Server Protocol server in the CLI, designed in
@@ -243,6 +244,8 @@ Program shape
 ## Decisions made while building the lowering
 
 - **The runtime is built by `rustyswiftc`'s build script.** It uses the same rustc and the same flags, and the path is baked in. The fallbacks are `RUSTYSWIFT_RT_DIR`, then next to the exe, then `../lib/rustyswift`. Cargo no longer puts rlibs in `target/debug`.
+- **The RustySwift-written core (`stdlib/`) is built by `rustyswiftc` itself, on first use** (`stdlib_core.rs`): the build script cannot run the compiler it is building. The sources are embedded; the result goes to `<runtime dir>/core-<key>/` (else `~/.cache/rustyswift/`), where the key hashes the compiler's, the runtime's and the core's sources. `scripts/install.sh` builds it once with `rustyswiftc --build-core`; `RUSTYSWIFT_CORE_DIR` names a prebuilt one.
+  While compiling it (`--rustyswift-core`, `Lcx::with_core` false) three rules differ: `@_silgen_name("ts_min_3")` gives a top-level function the Rust name the call lowering uses (`FREE_ARITY_RENAMES`); an extension trait with public members is `pub` and named `__CoreExt_…`, so a program's glob import brings it in scope and a program's own `__Ext_…` traits cannot shadow it; and `extension Array` is implemented for `[Element]`, one autoderef step past `Vec`, so a program's own member of the same name wins, as in Swift.
 - **Implicit `self`:** a bare name that is a member of the enclosing type and not a local becomes `self.name`.
 - **Optional promotion** (`T` → `T?`): a value whose type is not known statically goes through `::rustyswift_rt::Promote` (autoref specialisation). If it is already an `Option`, it passes through; anything else gets wrapped in `Some`. Literals get `Some(..)` directly.
 - **`Unref` rebinding:** pattern bindings in `if`/`guard`/`switch`/`for` that come out of match ergonomics as `&T` are re-bound by value when `T: Copy`, so Swift code that treats them as values works.

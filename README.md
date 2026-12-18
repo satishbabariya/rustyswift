@@ -210,6 +210,7 @@ An install looks like this:
   0.1.0/
     bin/rustyswift, bin/rustyswiftc
     lib/rustyswift/librustyswift_rt.rlib     the runtime, built by the same rustc as rustyswiftc
+    lib/rustyswift/core-<key>/               the standard library's RustySwift part (stdlib/), built by rustyswiftc
     TOOLCHAIN                        the pinned nightly, e.g. nightly-2026-12-16
     toolchain -> ~/.rustup/toolchains/nightly-2026-12-16-<target>
 ```

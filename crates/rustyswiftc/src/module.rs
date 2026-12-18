@@ -392,9 +392,17 @@ fn mod_name(path: &Path, i: usize) -> String {
     format!("__file{i}_{stem}")
 }
 
-fn is_prelude_use(it: &ast::Item) -> bool {
-    matches!(&it.kind, ast::ItemKind::Use(t) if matches!(t.kind, ast::UseTreeKind::Glob(_))
-        && t.prefix.segments.iter().any(|s| s.ident.name.as_str() == "rustyswift_rt"))
+/// `use ::rustyswift_rt::prelude::*;` or `use ::rustyswift_core::*;`: which of the two crates.
+fn prelude_use(it: &ast::Item) -> Option<&'static str> {
+    let ast::ItemKind::Use(t) = &it.kind else { return None };
+    if !matches!(t.kind, ast::UseTreeKind::Glob(_)) {
+        return None;
+    }
+    t.prefix.segments.iter().find_map(|s| match s.ident.name.as_str() {
+        "rustyswift_rt" => Some("rustyswift_rt"),
+        "rustyswift_core" => Some("rustyswift_core"),
+        _ => None,
+    })
 }
 
 /// `Lib.f()` and `Lib.Point` keep their library: the path to the name whose module qualifier
@@ -501,10 +509,12 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
     let files = Files { ranges: units.iter().map(|u| (rb.base + BytePos(u.lo), rb.base + BytePos(u.hi()))).collect(), main: units.iter().position(|u| u.is_main).unwrap_or(0) };
     let names: Vec<String> = units.iter().enumerate().map(|(i, u)| mod_name(&u.path, i)).collect();
     let mut per_file: Vec<ThinVec<Box<ast::Item>>> = units.iter().map(|_| ThinVec::new()).collect();
-    let mut prelude: Option<Box<ast::Item>> = None;
+    let mut prelude: Vec<Box<ast::Item>> = vec![];
     for mut it in std::mem::take(&mut krate.items) {
-        if is_prelude_use(&it) && prelude.is_none() {
-            prelude = Some(it);
+        if let Some(c) = prelude_use(&it)
+            && !prelude.iter().any(|p| prelude_use(p) == Some(c))
+        {
+            prelude.push(it);
             continue;
         }
         // the program's `main` (its body can start with another file's top-level `let`s)
@@ -569,9 +579,7 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
         let sp = files.ranges.get(f).map(|(lo, hi)| Span::new(*lo, *hi, rustc_span::SyntaxContext::root(), None)).unwrap_or(krate.spans.inner_span);
         let at = sp.shrink_to_lo();
         let mut body: ThinVec<Box<ast::Item>> = ThinVec::new();
-        if let Some(p) = &prelude {
-            body.push(p.clone());
-        }
+        body.extend(prelude.iter().cloned());
         body.push(rb.item(ast::ItemKind::Use(ast::UseTree { prefix: rb.path(&["crate", ALL_MOD], at), kind: ast::UseTreeKind::Glob(at) }), ast::AttrVec::new(), false, at));
         let mut mentioned = Mentions::default();
         for it in &items {

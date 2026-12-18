@@ -1,0 +1,141 @@
+//! The part of the standard library written in RustySwift: the crate `rustyswift_core`, compiled
+//! from `stdlib/*.swift` by this compiler (docs/design/proposals/stdlib-in-rustyswift.md).
+//!
+//! The sources are embedded in `rustyswiftc` (`build.rs`). The first time a program needs the
+//! core, `rustyswiftc` compiles it with itself, in core mode (`--rustyswift-core`), against the
+//! runtime it links programs with, into `<runtime dir>/core-<key>/` (or, if that directory is
+//! not writable, the user's cache directory). The key changes with the compiler, the runtime and
+//! the sources, so a stale core is never used. Every program then gets
+//! `--extern rustyswift_core=…` and `use ::rustyswift_core::*;`, next to the runtime's prelude.
+//!
+//! The core is built like the runtime: `-C opt-level=2`, overflow checks on.
+//! `RUSTYSWIFT_CORE_DIR` names a directory holding a prebuilt `librustyswift_core.rlib` instead.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+include!(concat!(env!("OUT_DIR"), "/core_sources.rs"));
+
+/// The core's crate name.
+pub const CRATE: &str = "rustyswift_core";
+/// The compiler flag that compiles the core itself (internal).
+pub const CORE_FLAG: &str = "--rustyswift-core";
+/// The compiler flag that builds the core if needed and prints where it is.
+pub const BUILD_FLAG: &str = "--build-core";
+/// Identifies the compiler, the runtime and the core's sources (`build.rs`).
+const KEY: &str = env!("RUSTYSWIFT_CORE_KEY");
+
+fn rlib_name() -> String {
+    format!("lib{CRATE}.rlib")
+}
+
+/// The core's rlib for programs linked against the runtime in `rt_dir`: built now if needed.
+pub fn rlib(rt_dir: &Path) -> Result<PathBuf, String> {
+    if let Ok(d) = std::env::var("RUSTYSWIFT_CORE_DIR") {
+        let p = PathBuf::from(d).join(rlib_name());
+        return if p.is_file() { Ok(p) } else { Err(format!("RUSTYSWIFT_CORE_DIR has no {}", rlib_name())) };
+    }
+    let mut dirs = vec![rt_dir.to_path_buf()];
+    if let Some(c) = cache_dir() {
+        dirs.push(c);
+    }
+    for d in &dirs {
+        let p = d.join(format!("core-{KEY}")).join(rlib_name());
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let mut last = String::new();
+    for d in &dirs {
+        match build(d, rt_dir) {
+            Ok(p) => return Ok(p),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// `$XDG_CACHE_HOME/rustyswift`, `~/.cache/rustyswift` (`%LOCALAPPDATA%` on Windows).
+fn cache_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    Some(base.join("rustyswift"))
+}
+
+/// Compile the core into `<parent>/core-<key>/`: into a private directory first, renamed into
+/// place when complete, so concurrent compilers never see half a core.
+fn build(parent: &Path, rt_dir: &Path) -> Result<PathBuf, String> {
+    let fin = parent.join(format!("core-{KEY}"));
+    let tmp = parent.join(format!(".core-{KEY}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
+    let mut inputs = vec![];
+    for (name, text) in SOURCES {
+        let p = src.join(name);
+        std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        inputs.push(p);
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find rustyswiftc: {e}"))?;
+    let out = Command::new(exe)
+        .arg(CORE_FLAG)
+        .args(&inputs)
+        .args(["--crate-type", "rlib", "--crate-name", CRATE, "-C", "opt-level=2", "-o"])
+        .arg(tmp.join(rlib_name()))
+        // the paths it records (for diagnostics and go-to-definition) are where it ends up
+        .arg("--remap-path-prefix")
+        .arg(format!("{}={}", tmp.display(), fin.display()))
+        .env("RUSTYSWIFT_RT_DIR", rt_dir)
+        .output()
+        .map_err(|e| format!("cannot run rustyswiftc to build the standard library: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!("building the standard library (`{CRATE}`) failed:\n{}", String::from_utf8_lossy(&out.stderr)));
+    }
+    // another compiler may have finished first: theirs is as good as ours
+    if std::fs::rename(&tmp, &fin).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    let p = fin.join(rlib_name());
+    if !p.is_file() {
+        return Err(format!("building the standard library did not produce {}", p.display()));
+    }
+    // cores of earlier compilers
+    if let Ok(rd) = std::fs::read_dir(parent) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("core-") && n != format!("core-{KEY}") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    Ok(p)
+}
+
+/// `@_silgen_name("ts_min_3")` on a top-level function of the core gives it that Rust name (the
+/// name the call lowering uses), as Swift's standard library binds declarations to fixed
+/// symbols. Returns the diagnostics for one anywhere else, or outside the core.
+pub fn apply_silgen_names(file: &mut rustyswift_syntax::ast::File, core: bool) -> Vec<rustyswift_syntax::Diagnostic> {
+    use rustyswift_syntax::ast::{AttrArg, AttrLitKind, ItemKind};
+    let mut diags = vec![];
+    for it in &mut file.items {
+        let Some(i) = it.attrs.iter().position(|a| a.path.len() == 1 && a.name.name == "_silgen_name") else { continue };
+        let a = it.attrs.remove(i);
+        let name = match a.meta.as_deref() {
+            Some([AttrArg::Lit(l)]) => match &l.kind {
+                AttrLitKind::Str(s) => Some(s.trim_matches('"').to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match (&mut it.kind, name) {
+            (ItemKind::Func(f), Some(n)) if core => f.name.name = n,
+            _ if !core => diags.push(rustyswift_syntax::Diagnostic::error(a.span, "`@_silgen_name` is only for the standard library")),
+            _ => diags.push(rustyswift_syntax::Diagnostic::error(a.span, "`@_silgen_name(\"name\")` goes on a top-level function")),
+        }
+    }
+    diags
+}

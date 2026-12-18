@@ -129,13 +129,7 @@ fn free_functions() {
     assert_eq!(abs(-3i64), 3);
     assert_eq!(abs(-2.5f64), 2.5);
     assert_eq!(abs(3u8), 3u8);
-    assert_eq!(min(3i64, 1), 1);
-    assert_eq!(max(3i64, 1), 3);
-    assert_eq!(ts_min_3(3i64, 1, 2), 1);
-    assert_eq!(ts_max_3(3i64, 9, 2), 9);
-    assert_eq!(ts_min_4(3.5f64, 1.5, 2.0, 0.5), 0.5);
-    assert_eq!(ts_max_4(String::from("b"), String::from("a"), String::from("d"), String::from("c")), "d");
-    assert_eq!(pow(2.0, 10.0), 1024.0);
+    // `min`, `max` and `pow` are in `stdlib/` (RustySwift): tests/run/stdlib_core_functions.swift
     assert_eq!((-7i64).signum(), -1);
     assert!(12i64.isMultiple__of(4));
     assert!(!12i64.isMultiple__of(5));

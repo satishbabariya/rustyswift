@@ -1,0 +1,314 @@
+# Proposal: the standard library in RustySwift
+
+**Status:** pilot implemented. The owner's direction is that RustySwift's standard library is
+written in RustySwift, as Swift's is written in Swift. Rust's `core`, `alloc` and `std` stay
+the foundation. The Swift-facing runtime, `crates/rustyswift-rt`, moves step by step into
+RustySwift source that our own compiler compiles. This document gives the design, the results
+of a pilot that moved one piece, what can move next and what stays in Rust, the language
+features a full move still needs, and an ordered plan.
+
+## 0. Summary
+
+| Question | Answer |
+|---|---|
+| Where does the RustySwift part live? | `stdlib/*.swift`. It is compiled to a second runtime crate, `rustyswift_core`, which depends on `rustyswift_rt`. `rustyswift_rt` never depends on it. |
+| How is it built? | `rustyswiftc` embeds the sources. The first time a program needs the core, the compiler compiles it with itself, into `<runtime dir>/core-<key>/`, in about 50 ms. The key hashes the compiler's, the runtime's and the core's sources. `scripts/install.sh` builds it once at install time. The compiler binary does not depend on it. |
+| How do programs see it? | Each program gets `--extern rustyswift_core=…` and `use ::rustyswift_core::*;` next to the runtime's prelude. The core keeps the Rust names the call lowering already uses (`ts_min_3`, `partition__by`), so call sites do not change. |
+| What moved in the pilot? | The global `min` and `max` (2, 3 and 4 arguments), `sqrt`, `pow`, `floor`, `ceil`, and `Array.partition(by:)`: 109 lines of RustySwift in `stdlib/` replace their Rust versions. |
+| Did anything regress? | No. Every gate suite passes. The generated code is the same: the assembly of the affected functions is identical at `-O3`, and 11 of the 12 benchmark binaries have the same `.text` size. Benchmarks are within noise. Compile time per program is within noise. |
+| What stays in Rust? | Roughly 10.4k of the runtime's 17.9k lines. That is the compiler hooks that rely on Rust trait tricks (`Cmp`, `Describe`, `Promote`, `Unref`, subscripts, concatenation, conversions), the class object model (`Rc`, `RefCell`, `Weak`, trait objects), the async executor, globals, and the generated Unicode tables. |
+| What can move? | About 7.5k lines of ordinary Swift-API code: the collection algorithms, `Set`, `Dictionary`, `Array`, the numeric and `String`/`Character` APIs, and `random`. Most of it needs one or more of the language features in section 5 first. |
+| Recommendation | Keep the mechanism. Next, add generic extensions of `Range`, numeric protocols and sequence parameters that accept borrows (section 5). Then move the runtime module by module in the order of section 6. Each step needs the same gate, benchmark and codegen checks as this pilot. |
+
+## 1. Design
+
+### 1.1 Layers
+
+```text
+Rust core / alloc / std             the foundation (unchanged)
+  └─ rustyswift_rt   (Rust)         compiler hooks, object model, executor, tables, the rest of the API for now
+       └─ rustyswift_core (RustySwift, stdlib/*.swift)   the Swift API written in Swift syntax
+            └─ every program        --extern rustyswift_rt, --extern rustyswift_core
+```
+
+`rustyswift_core` is an ordinary RustySwift library. It is compiled by `rustyswiftc` from
+`stdlib/*.swift`, with the runtime's prelude in scope like any program. It can call
+`rustyswift_rt` and Rust std (`x.powf(y)`, `std.…` paths), so a piece can move without moving
+everything it uses.
+
+### 1.2 Bootstrap
+
+The runtime is built by `rustyswiftc`'s build script, with the same `rustc`. The core cannot be
+built there, because the compiler that would build it is the one being built. The options were:
+
+| Option | Verdict |
+|---|---|
+| Build the core in `build.rs` | Impossible: `build.rs` runs before `rustyswiftc` exists. |
+| A Cargo crate whose build script runs the `rustyswiftc` binary | Cargo has no stable way to depend on a binary (artifact dependencies are unstable), and it would add a second compiler build to every `cargo build`. |
+| Check in the lowered Rust | Generated code in the repository that drifts from both the source and the compiler. |
+| Compile `stdlib/*.swift` into every program | Recompiles the library in every program, and its `internal` names would mix with the program's. |
+| **The compiler builds the core with itself on first use, and caches it (chosen)** | Simple, and it is never stale. The compiler binary does not depend on the core. |
+
+How it works (`crates/rustyswiftc/src/stdlib_core.rs`, `build.rs`):
+
+1. `build.rs` embeds `stdlib/*.swift` in `rustyswiftc` (`core_sources.rs`) and bakes in
+   `RUSTYSWIFT_CORE_KEY`. That is an FNV hash of the runtime's sources, `rustc -vV`, `stdlib/`,
+   `rustyswiftc/src` and `rustyswift-syntax/src`. Any change that can change the compiled core
+   changes the key. `build.rs` now reruns on compiler edits, to compute the key, so it skips
+   recompiling the runtime when the runtime's sources are unchanged (`librustyswift_rt.stamp`).
+2. When `rustyswiftc` compiles a program, it looks for
+   `<runtime dir>/core-<key>/librustyswift_core.rlib`, and then for the same path under
+   `~/.cache/rustyswift/` (`$XDG_CACHE_HOME`, `%LOCALAPPDATA%`). If neither exists, it runs itself
+   in core mode:
+   `rustyswiftc --rustyswift-core src/*.swift --crate-type rlib --crate-name rustyswift_core -C opt-level=2`.
+   The output goes to a private directory, which is renamed into place when it is complete, so
+   concurrent compilers never see half a core. If two compilers race, the second one's rename
+   fails, and it uses the first one's core. Cores of earlier keys are deleted.
+   `--remap-path-prefix` records the final path, so diagnostics and go-to-definition point at
+   `core-<key>/src/*.swift`.
+3. The core is built like the runtime: `-C opt-level=2`, overflow checks on, edition 2024.
+4. `rustyswiftc --build-core` builds it if needed and prints its path. `scripts/install.sh` runs
+   this once, so an install (and the release tarball) ships it next to `librustyswift_rt.rlib`.
+   `RUSTYSWIFT_CORE_DIR` names a prebuilt core instead.
+
+### 1.3 Binding to the compiler
+
+The runtime and the compiler agree on Rust names: label mangling (`partition(by:)` is
+`partition__by`), `METHOD_RENAMES` (`min` is `ts_min`) and `FREE_ARITY_RENAMES` (`min/3` is
+`ts_min_3`). The core keeps that contract, so nothing changes at call sites:
+
+- **Label mangling and method renames** apply to the core's declarations as to any program's.
+- **Arity overloads** get the name the call lowering expects from `@_silgen_name("ts_min_3")`,
+  as Swift's standard library binds declarations to fixed symbols. This is accepted only in core
+  mode, and is an error anywhere else. Without it, the overload pass would hash-mangle
+  `min(_:_:_:)` to `min_ts9e3afcb9`.
+- **Extension traits.** In core mode, an extension trait with public members is `pub` and named
+  `__CoreExt_…`. The program's glob import then brings it into scope, and the program's own
+  `__Ext_…` traits cannot shadow it.
+- **Shadowing.** In core mode, `extension Array` is implemented for `[Element]`, one autoderef
+  step past `Vec`. A program's own `extension Array { mutating func partition(by:) }` is on `Vec`,
+  so Rust's method probe finds it first, and it wins as in Swift. Without this rule, that
+  program failed with E0034 (multiple applicable items). The rule also gives the members to
+  mutable slices, as the Rust version did.
+- **`@inlinable`** is `#[inline]`, as for every RustySwift function, so non-generic functions
+  inline across the crate boundary as the runtime's do.
+- The compiler's knowledge of these names stays in its tables (return types in `tyenv.rs`,
+  `SWIFT_FREE_FUNCTIONS`, `CORE_FUNCTIONS`). A file that imports a std module pins the core's free
+  functions to `::rustyswift_core::<name>` (`CORE_LIBRARY_FUNCTIONS` in `lower/item.rs`), as it
+  pins the runtime's. The core also writes an interface (`librustyswift_core.rustyswiftmodule`).
+  Later, that interface could replace hand-written tables (section 6, step 7).
+
+## 2. The pilot
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `min(_:_:)`, `max(_:_:)`, `min`/`max` with 3 and 4 arguments | `Algorithm.swift` (47 lines) | `functions.rs`: `min`, `max`, `ts_min_3`, `ts_min_4`, `ts_max_3`, `ts_max_4` |
+| `sqrt`, `pow`, `floor`, `ceil` | `Math.swift` (26 lines) | `functions.rs`: the four Foundation functions |
+| `Array.partition(by:)` (Swift's two-ended algorithm) | `Partition.swift` (36 lines) | `array.rs`: `SwiftMutableCollection::partition__by` |
+
+The pilot covers both kinds of runtime API: free functions (including generic ones and arity
+overloads) and methods on a standard type (a `mutating` method with a closure parameter). The
+Sequence/Collection algorithms and the Set algebra that the brief named were tried first. They
+are blocked by missing features, which section 5 lists with the evidence. Each blocker is a
+finding of this pilot.
+
+New tests: `tests/run/stdlib_core_functions.swift` covers ties (`min` returns the first of
+equal values, `max` the last), Strings, `Swift.min` and the arities. `tests/run/stdlib_core_partition.swift`
+checks Swift's element order afterwards, plus empty, all-in and none-in arrays, structs and
+Strings. `tests/bench/stdlibcore.swift` (and its Rust baseline) runs the moved functions in hot
+loops. The Rust unit tests of the moved functions were removed from `crates/rustyswift-rt/tests`.
+
+## 3. Results
+
+### 3.1 Gate
+
+| Suite | Result |
+|---|---|
+| `tests/run.sh` | 353 passed, 0 failed |
+| `cargo test -p rustyswiftc -p rustyswift-syntax -p rustyswift-rt -p rustyswift` | 296 passed, 0 failed |
+| `tests/conformance/run.sh` | 233/233 |
+| `tests/docs/run.sh` | 321 passed, 5 ignored |
+| `tests/interop`, `modules`, `lsp`, `apps` | 12, 25, 15, 18 passed |
+| `tests/stdlib/run.sh` | 522/522 probes |
+| `scripts/check-rustc-api.sh` | ok (`stdlib_core.rs` uses no rustc API) |
+
+### 3.2 Generated code
+
+The comparison builds the same program with `origin/main`'s compiler (base) and with this one
+(new):
+
+- **`min`, `max`, `min(a, b, c, d)`, `max(a, b, c)` on `Int`, `Double` and `String`, and
+  `sqrt + floor + ceil + pow`.** At `-C opt-level=3`, the whole program's assembly is identical,
+  apart from `.file`/`.loc` lines. At opt-level 0, the monomorphized `min::<i64>` has the same
+  21 IR instructions: the core's `Cmp(&y, &x).ts_lt()` (the lowering's comparison hook) is
+  inlined to the same `icmp slt` as the runtime's `b < a`.
+- **`partition(by:)`** at `-O3`: 57 instructions with 2 panic calls (new), against 63 with 3
+  (base). The lowered RustySwift uses `Int` indices and the checked `self[i]`, where the Rust used
+  `usize` and `hi -= 1` with an overflow check. LLVM removes the redundant checks in both, and
+  the RustySwift version comes out slightly shorter.
+- **Benchmark binaries.** 11 of the 12 have the same `.text` size. The exception is
+  `stdlibcore`, which is 64 bytes smaller: the `partition` difference above.
+
+### 3.3 Benchmarks
+
+`tests/bench` binaries were built once with each compiler (`rustyswift build --release`), and
+run 9 rounds interleaved (base, new, then new, base). Times are seconds. The machine was shared
+with other jobs, so the minimum is the figure to compare. The medians drift up to ±12% in both
+directions, which is noise.
+
+| benchmark | base min | new min | new/base (min) | Rust min |
+|---|---|---|---|---|
+| actors | 0.195 | 0.186 | 0.95 | 0.101 |
+| binarytrees | 1.563 | 1.561 | 1.00 | 1.422 |
+| fannkuch | 1.951 | 1.893 | 0.97 | 2.156 |
+| graph | 0.711 | 0.712 | 1.00 | 0.570 |
+| interpolation | 0.187 | 0.187 | 1.00 | 0.154 |
+| nbody | 0.753 | 0.755 | 1.00 | 0.743 |
+| parser | 0.179 | 0.183 | 1.02 | 0.102 |
+| seqext | 0.040 | 0.041 | 1.03 | 0.022 |
+| sorting | 0.586 | 0.526 | 0.90 | 0.386 |
+| spectralnorm | 0.401 | 0.382 | 0.95 | 0.381 |
+| stdlibcore (new) | 0.489 | 0.492 | 1.01 | 0.478 |
+| wordfreq | 0.402 | 0.399 | 0.99 | 0.189 |
+
+All outputs are equal to the Rust baselines. No benchmark regressed. The binaries' machine
+code matches, so the differences are scheduling noise.
+
+### 3.4 Compile time
+
+- **Building the core:** 40–60 ms, once per compiler build (5 runs: 53, 56, 54, 59, 55 ms with
+  the release compiler). The rlib is 28 KB.
+- **Looking it up afterwards:** one `stat`. `rustyswiftc --build-core` on a built core takes
+  9 ms in total, process start included.
+- **Per program:** within noise. The figures are medians of 30 interleaved runs:
+
+| program | base | new |
+|---|---|---|
+| `stdlibcore.swift` (debug) | 0.101 s | 0.103 s |
+| `stdlibcore.swift` (`-O`) | 0.151 s | 0.152 s |
+| `stdlib_core_partition.swift` | 0.189 s | 0.187 s |
+| hello world (12 runs) | 0.079 s | 0.081 s |
+| `parser.swift` (12 runs) | 0.158 s | 0.154 s |
+
+  One more extern crate's metadata is loaded, which costs little. Generic code is monomorphized
+  in the program either way.
+- **Building the compiler:** `build.rs` now also reruns when the compiler's sources change, to
+  hash them (milliseconds). It skips recompiling the runtime when the runtime's sources are
+  unchanged, so a compiler edit costs what it did before.
+
+### 3.5 Behavior
+
+Program output is unchanged everywhere. Two user-visible differences:
+
+- A type error in a call of a moved function now has rustc's note "function defined here",
+  pointing at the RustySwift source (`core-<key>/src/Algorithm.swift:11:13`,
+  `public func min<T: Comparable>(_ x: T, _ y: T) -> T`). Before, there was no note. This is the
+  Swift experience: the library's declaration is Swift.
+- A generic parameter of a RustySwift function is `Clone + 'static`. `min` used to accept any
+  `PartialOrd` type, including references. RustySwift code never passes a reference to `min`, so
+  no test noticed. Rust code calling `rustyswift_core::min` directly would.
+
+## 4. What moves next, and what stays in Rust
+
+`crates/rustyswift-rt/src` is 17.9k lines. Of those, 4.8k are generated Unicode tables, and
+there is one `unsafe` block (`character.rs`, `from_utf8_unchecked` on a buffer that the code
+above it fills with UTF-8).
+
+### 4.1 Stays in Rust (≈10.4k lines)
+
+| Module | Lines | Why |
+|---|---|---|
+| `compare.rs` (`Cmp`, `CmpText*`/`CmpValue*`) | 320 | Autoref specialization: the method probe chooses text or value comparison by type. RustySwift has no way to write two impls that the probe orders. |
+| `describe.rs` (`Describe`, `SwiftDescription`, `Mirror`) | 821 | The same priority trick for `print`/interpolation, plus `Display`/`Debug` impls over std types. |
+| `promote.rs`, `unref.rs`, `element_ref.rs`, `unbox.rs`, `concat.rs`, `convert.rs`, `subscript.rs`, `errors.rs` | 1,365 | Compiler hooks. The lowering emits these paths (`::rustyswift_rt::Unref::new(x).ts_unref()`, `SubscriptGet::ts_get`), and they depend on blanket impls over `&T`, `&mut T` and `Rc<T>`, and on priority traits. |
+| `class.rs`, `global.rs`, `shared_fn.rs` | 1,166 | The object model: `Rc<RefCell<…>>`, `Weak`, `dyn ClassObject`, downcasts, lazily initialized thread-local globals, shared closures. This is the plumbing that RustySwift classes are lowered *to*. |
+| `task/` | 1,382 | The async executor: wakers, `Pin`, `Future` impls, `Rc<RefCell>` task state. RustySwift cannot write a `Future` impl. |
+| `lazy.rs` | 221 | Lazy adaptors over iterators, with `Rc<RefCell>` state and iterator trait impls. |
+| `unicode/tables.rs` | 4,819 | Generated data (`crates/rustyswift-rt/tools`). Translating it gains nothing and would slow the core's build. |
+| `lib.rs`, `util.rs` | 265 | The prelude and index checks. |
+
+### 4.2 Can move (≈7.5k lines), in rough order of readiness
+
+| Module | Lines | Ready? | Blocker |
+|---|---|---|---|
+| `functions.rs` (`zip`, `stride`, `readLine`, `precondition`, `assert`, `fatalError`) | 132 | partly | `stride` needs numeric protocols (§5.3). `fatalError` needs `panic!` (§5.7). `readLine` can move now: `@track_caller` already passes through as a Rust attribute. |
+| `array.rs` (`append`, `insert(_:at:)`, `remove(at:)`, `removeFirst`/`Last`, `removeAll(where:)`, `reserveCapacity`, `swapAt`, `sort`) | 221 | mostly | Resizing members need `Vec`, not `[Element]`, so they cannot shadow-safely use the `[Element]` rule (§5.5). `sort` uses `sort_by` with a comparator built from `(T, T) -> Bool`; that is fine. |
+| `optional.rs`, `tuple.rs`, `hasher.rs`, `labeled.rs` | 266 | mostly | `extension Optional` works. `Hasher` needs `std.hash` traits. |
+| `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
+| `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
+| `set.rs` (Set algebra) | 358 | no | Arguments must accept `[T]`, `Set<T>`, ranges *and* `borrow s` (§5.2). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits, and the compiler's UFCS paths (`SequenceView::max(&SeqRef(&s))`) must follow. |
+| `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
+| `numeric.rs` | 548 | no | Macros over ten primitive types; needs `extension BinaryInteger`/`FloatingPoint` (§5.3). |
+| `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
+
+## 5. Language features a full move needs
+
+Each item was hit in this pilot or in the attempts that preceded it.
+
+1. **Generic extensions of `Range` and `ClosedRange`.** `extension Range where Bound: Comparable`
+   lowers `Bound` as an unknown type (`E0425: cannot find type Bound`). Implicit generic
+   parameters exist only for `Array`, `Set`, `Dictionary` and `Optional`. This blocks
+   `clamped(to:)`, `overlaps(_:)` and `~=`.
+2. **Sequence parameters that accept borrows.** The runtime's Set algebra and `Dictionary` take
+   `S: IntoIterator where S::Item: Borrow<T>`, so `a.union(b)`, `a.union([1, 2])` and
+   `a.union(borrow b)` all work. Swift's `S: Sequence where S.Element == Element` lowers to
+   `Sequence<Element = T>`, which rejects `&HashSet<T>` (whose items are `&T`). `borrow b` is
+   used in the tests. A lowering of `S.Element == Element` to "`T` or `&T`" is needed.
+3. **Numeric protocols.** `AdditiveArithmetic`, `Numeric`, `SignedNumeric`, `BinaryInteger`,
+   `FixedWidthInteger`, `FloatingPoint` and `Strideable` are not in `builtin_protocol`
+   (`lower/ty.rs`), so `stride`, `abs`, `numericCast` and the integer and float APIs cannot be
+   written generically.
+4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
+   `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
+   `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
+   runtime's own traits by path (`SequenceView`, `SwiftSequence`, `SwiftSetSequence`, …). Moving
+   the algorithms needs one Rust trait per Swift protocol that both the core and the call
+   lowering use. That is a compiler refactor before it is a port.
+5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
+   can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
+   back E0034 when a program declares the same member. The fix is for the compiler to rename the
+   program's member when it shadows a core member (it does this for `extension String` vs
+   `extension Collection` already, `shadowing_ext_name`). That needs the core's interface to be
+   read (step 7 below).
+6. **Implicit `Clone + 'static` on generic parameters.** The rule is right for user code, but too
+   strong for library functions that Rust code may call with references (§3.5). An opt-out in
+   core mode, or a `~Copyable`-style spelling, would restore the old bounds.
+7. **Traps.** `fatalError`, `precondition` and index traps print Swift's message through
+   `panic!`, with `#[track_caller]`. RustySwift can write `@track_caller` but cannot invoke a
+   macro. A `Swift._trap(message)` intrinsic, or a call to a runtime function, would do.
+8. **Variadic parameters** (`min(_:_:_:_ rest: T...)`). The compiler lowers fixed arities
+   (`FREE_ARITY_RENAMES`) instead. `@_silgen_name` binds them, but `min(a, b, c, d, e)` is still
+   unsupported, here and before.
+9. **Exporting public extensions of foreign types from libraries.** This is done for the core
+   only (`pub` `__CoreExt_` traits). Ordinary libraries still do not export them
+   ([modules.md](../../book/reference/modules.md#what-is-not-there-yet)). The same change, plus
+   the interface, would serve both.
+10. **Compiler hooks** (§4.1) need Rust features RustySwift does not have (impl priority,
+    blanket impls over references, `Future`). They stay in Rust by design, not as a gap.
+
+## 6. Migration plan
+
+Each step is one PR with the gate, an interleaved benchmark run against `main`, and a codegen
+comparison of the moved functions, as in section 3.
+
+1. **This pilot.** The mechanism, plus free functions and one `Array` method.
+2. **Free functions that are ready now:** `readLine`, `zip`, and `swap` (with `inout`). Add a
+   `_trap` intrinsic (§5.7), then move `fatalError`, `precondition` and `assert`.
+3. **Numeric protocols (§5.3).** Then `stride`, `abs`, and the integer and float members of
+   `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`.
+4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
+5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
+   `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.
+6. **Borrowing sequence parameters (§5.2).** Then the `Set` algebra and the `Dictionary`
+   initializers.
+7. **Read the core's interface in the compiler.** Load `librustyswift_core.rustyswiftmodule` like
+   an `import`. The labels, return types and `throws` of core functions then come from the
+   source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
+8. **The collection algorithms (§5.4).** Unify the receiver traits, then move `seq_core!`,
+   `seq_search!` and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
+   time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
+9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
+10. **What stays.** The hooks, the object model, the executor and the tables (§4.1) remain the
+    Rust runtime. By then it is a small, `unsafe`-free (but for one block) layer, like the C++
+    and runtime parts under Swift's own Swift-written standard library.

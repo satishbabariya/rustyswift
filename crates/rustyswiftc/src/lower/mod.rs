@@ -397,6 +397,9 @@ pub struct Lcx<'a> {
     /// the crate is a library (`--crate-type lib`): its public protocols are always erased
     /// (`dyncompat.rs`, #380)
     pub library: bool,
+    /// the program links the standard library's RustySwift part (`rustyswift_core`); false while
+    /// compiling that library itself (`stdlib_core.rs`)
+    pub with_core: bool,
     /// the protocols each generic parameter in scope is constrained to, by
     /// (`generic_names` depth, name) (#198)
     pub generic_bounds: HashMap<(usize, String), Vec<String>>,
@@ -534,6 +537,7 @@ impl<'a> Lcx<'a> {
             extern_crates: Vec::new(),
             std_pinned: HashSet::new(),
             library: false,
+            with_core: false,
             implicit_copies: false,
             moves: HashMap::new(),
             capture_copies: HashMap::new(),
@@ -631,6 +635,12 @@ impl<'a> Lcx<'a> {
         let mut prelude = self.rb.use_glob(&["rustyswift_rt", "prelude"], sp.shrink_to_lo());
         prelude.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
         items.push(prelude);
+        // `use ::rustyswift_core::*;`: the standard library's RustySwift part (`stdlib/`)
+        if self.with_core {
+            let mut core = self.rb.use_glob(&["rustyswift_core"], sp.shrink_to_lo());
+            core.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
+            items.push(core);
+        }
         self.async_sequence_bound = false;
 
         if self.implicit_copies {
