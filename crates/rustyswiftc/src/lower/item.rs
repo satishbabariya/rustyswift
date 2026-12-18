@@ -318,9 +318,10 @@ impl<'a> Lcx<'a> {
             (_, Some(d)) if d != self.self_types.len() => name,
             _ => super::STD_METHOD_NAMES.contains(&name.as_str()).then(|| format!("ts_{name}")).unwrap_or(name),
         };
-        // `extension String { func describe() }` beside `extension Collection { func describe() }` (#358)
+        // `extension String { func describe() }` beside `extension Collection { func describe() }`
+        // (#358); a static member (`static var max`) is not an instance method's twin
         let name = match (kind, self.foreign_ext_depth) {
-            (_, Some(d)) if kind != FnKind::Free && d == self.self_types.len() => {
+            (_, Some(d)) if kind != FnKind::Free && d == self.self_types.len() && !it.mods.is_static => {
                 super::shadowing_ext_name(self.ix, &self.foreign_ext_head, &f.name.name, &mangle(&f.name.name, &param_labels(&f.params))).unwrap_or(name)
             }
             _ => name,
@@ -3061,6 +3062,26 @@ impl<'a> Lcx<'a> {
                     if member_key(m).is_some_and(|k| pinfo.is_witness(&k)) {
                         self.member_into(m, &mut assoc, FnKind::Method, false);
                     }
+                    // `typealias Magnitude = UInt64` satisfies an associated type
+                    if let ItemKind::TypeAlias(t) = &m.kind
+                        && pinfo.assoc_types.contains(&t.name.name)
+                    {
+                        let tsp = self.sp(m.span);
+                        let ty = self.ty(&t.ty, TyPos::Other);
+                        let id = self.ident(&t.name);
+                        assoc.push(self.rb.assoc(
+                            r::AssocItemKind::Type(Box::new(r::TyAlias {
+                                defaultness: r::Defaultness::Implicit,
+                                ident: id,
+                                generics: self.rb.generics(ThinVec::new(), ThinVec::new(), tsp),
+                                after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: tsp },
+                                bounds: ThinVec::new(),
+                                ty: Some(ty),
+                            })),
+                            false,
+                            tsp,
+                        ));
+                    }
                 }
                 let csp = self.sp(c.span);
                 let TypeKind::Path(segs) = &c.kind else { continue };
@@ -3078,7 +3099,14 @@ impl<'a> Lcx<'a> {
             .filter_map(|n| self.ix.protocols.get(&n).cloned())
             .flat_map(|p| p.methods.iter().chain(&p.properties).filter(|k| p.is_witness(k)).cloned().collect::<Vec<_>>())
             .collect();
-        let members: Vec<&Item> = x.members.iter().filter(|m| !member_key(m).is_some_and(|k| conform_keys.contains(&k))).collect();
+        let conform_assoc: HashSet<String> =
+            x.inherits.iter().filter_map(type_head_name).filter_map(|n| self.ix.protocols.get(&n)).flat_map(|p| p.assoc_types.iter().cloned()).collect();
+        let members: Vec<&Item> = x
+            .members
+            .iter()
+            .filter(|m| !member_key(m).is_some_and(|k| conform_keys.contains(&k)))
+            .filter(|m| !matches!(&m.kind, ItemKind::TypeAlias(t) if conform_assoc.contains(&t.name.name)))
+            .collect();
         if !members.is_empty() {
             // the standard library's (`stdlib/`) extension traits are public, for programs'
             // `use ::rustyswift_core::*;`, and named apart from a program's own `__Ext_…`, which would

@@ -115,9 +115,12 @@ fn build(parent: &Path, rt_dir: &Path) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-/// `@_silgen_name("ts_min_3")` on a top-level function of the core, or on a method of one of its
-/// extensions (`@_silgen_name("ts_rounded_1")`), gives it that Rust name (the name the call
-/// lowering uses), as Swift's standard library binds declarations to fixed symbols. Returns the
+/// `@_silgen_name("ts_min_3")` on a top-level function of the core, on a method or computed
+/// property of one of its extensions (`@_silgen_name("ts_rounded_1")`), or on a requirement of one
+/// of its protocols, gives it that Rust name (the name the call lowering uses), as Swift's
+/// standard library binds declarations to fixed symbols. A requirement and its witnesses take the
+/// same name: `@_silgen_name("ts_max") static var max: Self { get }` in `protocol BinaryInteger`,
+/// and the same attribute on `static var max: Int` in `extension Int: BinaryInteger`. Returns the
 /// diagnostics for one anywhere else, or outside the core.
 pub fn apply_silgen_names(file: &mut rustyswift_syntax::ast::File, core: bool) -> Vec<rustyswift_syntax::Diagnostic> {
     let mut diags = vec![];
@@ -126,11 +129,18 @@ pub fn apply_silgen_names(file: &mut rustyswift_syntax::ast::File, core: bool) -
 }
 
 fn apply_silgen_names_in(items: &mut [rustyswift_syntax::ast::Item], core: bool, top: bool, diags: &mut Vec<rustyswift_syntax::Diagnostic>) {
-    use rustyswift_syntax::ast::{AttrArg, AttrLitKind, ItemKind};
+    use rustyswift_syntax::ast::{AttrArg, AttrLitKind, ItemKind, PatternKind};
     for it in items {
-        if top && let ItemKind::Extension(e) = &mut it.kind {
-            apply_silgen_names_in(&mut e.members, core, false, diags);
-            continue;
+        match &mut it.kind {
+            ItemKind::Extension(e) if top => {
+                apply_silgen_names_in(&mut e.members, core, false, diags);
+                continue;
+            }
+            ItemKind::Protocol(p) if top => {
+                apply_silgen_names_in(&mut p.members, core, false, diags);
+                continue;
+            }
+            _ => {}
         }
         let Some(i) = it.attrs.iter().position(|a| a.path.len() == 1 && a.name.name == "_silgen_name") else { continue };
         let a = it.attrs.remove(i);
@@ -143,8 +153,17 @@ fn apply_silgen_names_in(items: &mut [rustyswift_syntax::ast::Item], core: bool,
         };
         match (&mut it.kind, name) {
             (ItemKind::Func(f), Some(n)) if core => f.name.name = n,
+            // a computed property, or a property requirement (`static var max: Self { get }`)
+            (ItemKind::Var(v), Some(n)) if core && !top && v.init.is_none() && matches!(v.pattern.kind, PatternKind::Ident(_)) => {
+                if let PatternKind::Ident(id) = &mut v.pattern.kind {
+                    id.name = n;
+                }
+            }
             _ if !core => diags.push(rustyswift_syntax::Diagnostic::error(a.span, "`@_silgen_name` is only for the standard library")),
-            _ => diags.push(rustyswift_syntax::Diagnostic::error(a.span, "`@_silgen_name(\"name\")` goes on a top-level function or an extension's method")),
+            _ => diags.push(rustyswift_syntax::Diagnostic::error(
+                a.span,
+                "`@_silgen_name(\"name\")` goes on a top-level function, an extension's method or computed property, or a protocol's requirement",
+            )),
         }
     }
 }

@@ -2,17 +2,33 @@
 // docs/design/proposals/stdlib-in-rustyswift.md §2.10, #481). A constraint `T: FloatingPoint`
 // names the core's trait, and the core's extensions (`FloatingPoint.swift`, `Integers.swift`)
 // hang off it. Each refines the runtime's trait of the same name, which brings the operators,
-// the literals and the conversions, and the per-type requirements that have not moved yet (the
-// integers' `magnitude` and `Self.max`, the floats' `round(_:)`). `FloatingPoint`'s other
-// requirements are declared and implemented here (§2.11). Swift's own declarations are in its stdlib's `Integers.swift`
+// the literals and the conversions. The per-type requirements are declared and implemented here
+// (§2.11, §2.14). Swift's own declarations are in its stdlib's `Integers.swift`
 // and `FloatingPoint.swift`; the conformances below are what its `IntegerTypes.swift.gyb` and
 // `FloatingPointTypes.swift.gyb` generate per type.
 //
 // `AdditiveArithmetic`, `Numeric` and `SignedNumeric` stay the runtime's: the program's own
 // types conform to them.
 
-/// An integer type with a binary representation.
-public protocol BinaryInteger: Numeric, Comparable, Hashable {}
+/// An integer type with a binary representation. (`max`, `min` and `bitWidth` are
+/// `FixedWidthInteger`'s in Swift. Every integer type here has a fixed width, and the extension in
+/// `Integers.swift` is written with them, so they are required here, as the runtime had them.)
+public protocol BinaryInteger: Numeric, Comparable, Hashable {
+    /// The type of `magnitude`: the unsigned integer type of the same width.
+    associatedtype Magnitude
+    /// The absolute value of this value, as a `Magnitude`: `Int8(-128).magnitude` is 128.
+    var magnitude: Magnitude { get }
+    /// Whether this type can represent negative values.
+    static var isSigned: Bool { get }
+    /// The largest value of this type. (`ts_max`: Rust's `Ord::max` has the name.)
+    @_silgen_name("ts_max")
+    static var max: Self { get }
+    /// The smallest value of this type. (`ts_min`: Rust's `Ord::min` has the name.)
+    @_silgen_name("ts_min")
+    static var min: Self { get }
+    /// The number of bits of this type's representation.
+    static var bitWidth: Int { get }
+}
 
 /// An integer type that uses a fixed size for every instance.
 public protocol FixedWidthInteger: BinaryInteger {}
@@ -49,21 +65,106 @@ public protocol FloatingPoint: SignedNumeric, Comparable {
     /// Replaces this value with the remainder of dividing it by `other`, the quotient truncated
     /// toward zero.
     mutating func formTruncatingRemainder(dividingBy other: Self)
+    /// Rounds this value to an integral value by `rule`. (`ts_round_1`: `round()` is an overload
+    /// by arity, and Rust's inherent `f64::round` has the name.)
+    @_silgen_name("ts_round_1")
+    mutating func round(_ rule: FloatingPointRoundingRule)
 }
 
 /// A radix-2 (binary) floating-point type.
 public protocol BinaryFloatingPoint: FloatingPoint {}
 
 // (`Int64` is `Int`, and `Float64` is `Double`: the same Rust types)
-extension Int: BinaryInteger, FixedWidthInteger, SignedInteger {}
-extension Int8: BinaryInteger, FixedWidthInteger, SignedInteger {}
-extension Int16: BinaryInteger, FixedWidthInteger, SignedInteger {}
-extension Int32: BinaryInteger, FixedWidthInteger, SignedInteger {}
-extension UInt: BinaryInteger, FixedWidthInteger, UnsignedInteger {}
-extension UInt64: BinaryInteger, FixedWidthInteger, UnsignedInteger {}
-extension UInt8: BinaryInteger, FixedWidthInteger, UnsignedInteger {}
-extension UInt16: BinaryInteger, FixedWidthInteger, UnsignedInteger {}
-extension UInt32: BinaryInteger, FixedWidthInteger, UnsignedInteger {}
+extension Int: BinaryInteger, FixedWidthInteger, SignedInteger {
+    public typealias Magnitude = UInt64
+    public var magnitude: UInt64 { self.unsigned_abs() }
+    public static var isSigned: Bool { true }
+    @_silgen_name("ts_max")
+    public static var max: Int { 9223372036854775807 }
+    @_silgen_name("ts_min")
+    public static var min: Int { -9223372036854775808 }
+    public static var bitWidth: Int { 64 }
+}
+extension Int8: BinaryInteger, FixedWidthInteger, SignedInteger {
+    public typealias Magnitude = UInt8
+    public var magnitude: UInt8 { self.unsigned_abs() }
+    public static var isSigned: Bool { true }
+    @_silgen_name("ts_max")
+    public static var max: Int8 { 127 }
+    @_silgen_name("ts_min")
+    public static var min: Int8 { -128 }
+    public static var bitWidth: Int { 8 }
+}
+extension Int16: BinaryInteger, FixedWidthInteger, SignedInteger {
+    public typealias Magnitude = UInt16
+    public var magnitude: UInt16 { self.unsigned_abs() }
+    public static var isSigned: Bool { true }
+    @_silgen_name("ts_max")
+    public static var max: Int16 { 32767 }
+    @_silgen_name("ts_min")
+    public static var min: Int16 { -32768 }
+    public static var bitWidth: Int { 16 }
+}
+extension Int32: BinaryInteger, FixedWidthInteger, SignedInteger {
+    public typealias Magnitude = UInt32
+    public var magnitude: UInt32 { self.unsigned_abs() }
+    public static var isSigned: Bool { true }
+    @_silgen_name("ts_max")
+    public static var max: Int32 { 2147483647 }
+    @_silgen_name("ts_min")
+    public static var min: Int32 { -2147483648 }
+    public static var bitWidth: Int { 32 }
+}
+extension UInt: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+    public typealias Magnitude = UInt
+    public var magnitude: UInt { self }
+    public static var isSigned: Bool { false }
+    @_silgen_name("ts_max")
+    public static var max: UInt { 18446744073709551615 }
+    @_silgen_name("ts_min")
+    public static var min: UInt { 0 }
+    public static var bitWidth: Int { 64 }
+}
+extension UInt64: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+    public typealias Magnitude = UInt64
+    public var magnitude: UInt64 { self }
+    public static var isSigned: Bool { false }
+    @_silgen_name("ts_max")
+    public static var max: UInt64 { 18446744073709551615 }
+    @_silgen_name("ts_min")
+    public static var min: UInt64 { 0 }
+    public static var bitWidth: Int { 64 }
+}
+extension UInt8: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+    public typealias Magnitude = UInt8
+    public var magnitude: UInt8 { self }
+    public static var isSigned: Bool { false }
+    @_silgen_name("ts_max")
+    public static var max: UInt8 { 255 }
+    @_silgen_name("ts_min")
+    public static var min: UInt8 { 0 }
+    public static var bitWidth: Int { 8 }
+}
+extension UInt16: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+    public typealias Magnitude = UInt16
+    public var magnitude: UInt16 { self }
+    public static var isSigned: Bool { false }
+    @_silgen_name("ts_max")
+    public static var max: UInt16 { 65535 }
+    @_silgen_name("ts_min")
+    public static var min: UInt16 { 0 }
+    public static var bitWidth: Int { 16 }
+}
+extension UInt32: BinaryInteger, FixedWidthInteger, UnsignedInteger {
+    public typealias Magnitude = UInt32
+    public var magnitude: UInt32 { self }
+    public static var isSigned: Bool { false }
+    @_silgen_name("ts_max")
+    public static var max: UInt32 { 4294967295 }
+    @_silgen_name("ts_min")
+    public static var min: UInt32 { 0 }
+    public static var bitWidth: Int { 32 }
+}
 extension Double: FloatingPoint, BinaryFloatingPoint {
     public static var pi: Double { 3.141592653589793 }
     public static var infinity: Double { 1.0 / 0.0 }
@@ -78,6 +179,18 @@ extension Double: FloatingPoint, BinaryFloatingPoint {
     public mutating func formSquareRoot() { self = std.intrinsics.sqrt(self) }
     @inlinable
     public mutating func formTruncatingRemainder(dividingBy other: Double) { self %= other }
+    @inlinable
+    @_silgen_name("ts_round_1")
+    public mutating func round(_ rule: FloatingPointRoundingRule) {
+        switch rule {
+        case .toNearestOrAwayFromZero: self = std.intrinsics.round(self)
+        case .toNearestOrEven: self = std.intrinsics.round_ties_even(self)
+        case .up: self = std.intrinsics.ceil(self)
+        case .down: self = std.intrinsics.floor(self)
+        case .towardZero: self = std.intrinsics.trunc(self)
+        case .awayFromZero: self = self < 0 ? std.intrinsics.floor(self) : std.intrinsics.ceil(self)
+        }
+    }
 }
 
 // `Float.pi` is rounded toward zero, as Swift's is: 3.1415925, one ulp below the nearest `Float`
@@ -95,4 +208,16 @@ extension Float: FloatingPoint, BinaryFloatingPoint {
     public mutating func formSquareRoot() { self = std.intrinsics.sqrt(self) }
     @inlinable
     public mutating func formTruncatingRemainder(dividingBy other: Float) { self %= other }
+    @inlinable
+    @_silgen_name("ts_round_1")
+    public mutating func round(_ rule: FloatingPointRoundingRule) {
+        switch rule {
+        case .toNearestOrAwayFromZero: self = std.intrinsics.round(self)
+        case .toNearestOrEven: self = std.intrinsics.round_ties_even(self)
+        case .up: self = std.intrinsics.ceil(self)
+        case .down: self = std.intrinsics.floor(self)
+        case .towardZero: self = std.intrinsics.trunc(self)
+        case .awayFromZero: self = self < 0 ? std.intrinsics.floor(self) : std.intrinsics.ceil(self)
+        }
+    }
 }

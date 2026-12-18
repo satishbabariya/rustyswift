@@ -2,9 +2,10 @@
 // docs/design/proposals/stdlib-in-rustyswift.md). Swift's own versions are in its stdlib's
 // `Integers.swift`.
 //
-// The per-type members (`magnitude`, `Self.max`, `Self.min`, `Self.bitWidth`) are the runtime's,
-// as Swift's are generated per type. Rust's compiler intrinsics are this library's `Builtin`: they
-// are generic over the integer types, as `Builtin.int_ctpop` is in Swift.
+// The per-type requirements (`magnitude`, `Self.max`, `Self.min`, `Self.bitWidth`, `isSigned`)
+// are declared and implemented in `Numeric.swift`, as Swift's are generated per type. Rust's
+// compiler intrinsics are this library's `Builtin`: they are generic over the integer types, as
+// `Builtin.int_ctpop` is in Swift.
 
 extension BinaryInteger {
     /// Whether this value is a multiple of `other`: `self == other * k` for some `k`. Only zero
