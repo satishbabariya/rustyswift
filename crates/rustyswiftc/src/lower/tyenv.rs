@@ -706,7 +706,7 @@ impl<'a> Lcx<'a> {
             if let TypeRef::Builtin(b, _) = &t {
                 return match name.name.as_str() {
                     "max" | "min" if numeric_rust(b).is_some() => Some(named_type(b)),
-                    "pi" | "infinity" | "nan" | "greatestFiniteMagnitude" => Some(named_type(b)),
+                    "pi" | "infinity" | "nan" | "greatestFiniteMagnitude" | "leastNonzeroMagnitude" | "leastNormalMagnitude" | "ulpOfOne" => Some(named_type(b)),
                     _ => None,
                 };
             }

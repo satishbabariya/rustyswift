@@ -705,6 +705,46 @@ protocols, a composition (`FixedWidthInteger & SignedInteger`), `some BinaryInte
 clause, the program's own extensions of three of them, a protocol refining `FloatingPoint` with
 `Double` conforming, and a generic struct over `BinaryFloatingPoint`. Its output equals swiftc's.
 
+### 2.11 `FloatingPoint`'s requirements and constants (#481, stage b)
+
+The core's `FloatingPoint` (§2.10) now declares the per-type requirements, and
+`extension Double: FloatingPoint` / `extension Float: FloatingPoint` implement them, as Swift's
+`FloatingPointTypes.swift.gyb` does. The runtime's `SwiftFloatingPoint` trait is gone.
+
+| Moved | RustySwift (`stdlib/Numeric.swift`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `pi`, `infinity`, `nan`, `greatestFiniteMagnitude`, `leastNonzeroMagnitude`, `leastNormalMagnitude`, `ulpOfOne` | literals (`1.0 / 0.0`, `0.0 / 0.0`, `4.9406564584124654e-324`, …); `Float.pi` is `3.1415925`, rounded toward zero as Swift's is | `numeric.rs`: `SwiftFloatingPoint`, `float_impls!` |
+| `magnitude` | `std.intrinsics.fabs(self)` | the same |
+| `sign` | `self.is_sign_negative() ? .minus : .plus` | the same |
+| `formSquareRoot()` | `self = std.intrinsics.sqrt(self)` | the same |
+| `formTruncatingRemainder(dividingBy:)` | `self %= other` (Rust's `%` is C's `fmod`) | the same |
+
+`std.intrinsics.sqrt` and `fabs` are generic over the private `FloatPrimitive` bound, so a
+generic `extension FloatingPoint` cannot call them (§5.3), but a concrete `extension Double` can,
+as Swift's standard library calls `Builtin.int_sqrt_FPIEEE64`. `round(_:)` stays the runtime's
+(`SwiftRounding`) for now: it is an arity overload (`ts_round_1`), and `@_silgen_name` does not
+yet apply to a protocol requirement and its witnesses. The type environment now knows the types of
+`leastNonzeroMagnitude`, `leastNormalMagnitude` and `ulpOfOne`, so `Double.ulpOfOne / 2` types its
+literal as a `Double`.
+
+The properties are not `@inlinable`, because that attribute is not accepted on a computed
+property yet, but rustc inlines them across crates anyway (they are small leaf functions). The
+generated code shows it.
+
+**Generated code.** Identical. A `-C opt-level=3` program with thirteen `@inline(never)`
+functions, compared with the previous step's compiler: `magnitude` summed over `[Double]` and
+`[Float]`, `sign == .minus` counted, `formSquareRoot()`, `formTruncatingRemainder(dividingBy: 3)`,
+`Float.pi`/`ulpOfOne`/`leastNormalMagnitude` in a loop, `Double` constants in comparisons, and,
+through generic parameters, `magnitude`, `T.infinity` with `sign`, `T.nan`, and `squareRoot()`
+with `truncatingRemainder`. Each has the same instruction count (77, 36, 54, 81, 73, 106, 65, 54,
+27, 89, 65, 78, and 1,172 for `main`), and the whole binary has the same opcode sequence. So do
+§2.10's program and all 12 benchmark binaries.
+
+**Tests.** `tests/run/stdlib_core_float_requirements.swift`: every constant of `Double` and
+`Float`, printed concretely and through a generic parameter; `magnitude` and `sign` of negatives,
+-0.0 and NaNs; `formSquareRoot()` and `formTruncatingRemainder(dividingBy:)` with negative operands.
+Its output equals swiftc's. The runtime's unit tests lose their float assertions.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -881,7 +921,7 @@ Each item was hit in this pilot or in the attempts that preceded it.
    `f64` (the orphan rule), while generic code reaches only the trait's methods. The fix is for
    the core to declare the protocols, so that a constraint `T: FloatingPoint` names the core's
    trait, and for the core's per-type extensions to implement it. The core now declares them
-   (§2.10); the per-type members themselves have not moved yet.
+   (§2.10), and `FloatingPoint`'s requirements have moved (§2.11). The integers' have not.
 4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
    `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
