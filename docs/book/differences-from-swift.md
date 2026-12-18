@@ -299,7 +299,7 @@ closures may capture mutable state, so the sequence cannot be copied.
 
 When an extension of `Pet: Animal` and an extension of `Animal` both declare a member such as
 `intro()`, the call is resolved statically from the receiver's type, as in Swift. When RustySwift cannot
-tell that type (a destructured `zip` element, the parameter of an `Optional.map` closure), it reports
+tell that type (an element of a lazy sequence, the parameter of an `Optional.map` closure), it reports
 `ambiguous use of 'intro'` instead of guessing; annotate the value's type. **Why:** the two members
 are distinct Rust methods, and the choice must be made while lowering.
 
@@ -316,8 +316,8 @@ type cannot have both a conditional and a fallback printing impl.
 An `extension Sequence` member that returns `Self`, called on a lazy sequence, reads that
 sequence: the result is a lazy sequence of its remaining elements, and the original cannot be read
 again. When an `extension Sequence` and an `extension Collection` both declare a member that is
-`mutating`, `static`, or mentions `Self`, a call on a value whose type RustySwift cannot tell (a
-destructured `zip` element) picks the `Collection` one, and is an error if the value is not a
+`mutating`, `static`, or mentions `Self`, a call on a value whose type RustySwift cannot tell (an
+element of a lazy sequence) picks the `Collection` one, and is an error if the value is not a
 collection; other such members are chosen as in Swift. **Why:** a lazy sequence's closures may
 capture state, so it cannot be copied without reading it, and the choice between the two members
 is made while lowering, through Rust's method resolution.

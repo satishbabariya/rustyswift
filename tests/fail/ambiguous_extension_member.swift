@@ -11,8 +11,8 @@ extension Pet {
     func intro() -> String { "pet \(name)" }
 }
 struct Cat: Pet { let name: String }
-for (c, n) in zip([Cat(name: "a")], [1]) {
-    print(c.intro(), n)
-}
+// (a lazy sequence's element type is not tracked)
+let c = Array([Cat(name: "a")].lazy.filter { _ in true }).first!
+print(c.intro())
 // error: ambiguous use of 'intro'
 // error: add a type annotation

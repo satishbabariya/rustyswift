@@ -381,6 +381,11 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(i) => self.elem_type(i),
             ExprKind::Ownership(_, i) => self.elem_type(i),
             ExprKind::Member(b, n) if n.name == "indices" && self.type_of(b).is_some() => Some(named_type("Int")),
+            // `zip(a, b)`: pairs of their elements
+            ExprKind::Call(f, args) if matches!(&f.kind, ExprKind::Ident(id, _) if id.name == "zip") && args.len() == 2 && args.iter().all(|a| a.label.is_none()) => {
+                let (a, b) = (self.elem_type(&args[0].value)?, self.elem_type(&args[1].value)?);
+                Some(Type { kind: TypeKind::Tuple(vec![a, b], vec![None, None]), span: seq.span })
+            }
             _ => {
                 let t = self.norm_ty(&self.type_of(seq)?);
                 match t.kind {
@@ -562,15 +567,21 @@ impl<'a> Lcx<'a> {
             // `[Dog(), Cat()]` is `[Animal]`: the nearest common superclass
             ExprKind::Array(es) if let Some(j) = self.class_join_of(&es.iter().collect::<Vec<_>>()) => mk(TypeKind::Array(Box::new(named_type(&j)))),
             ExprKind::Array(es) => {
-                let el = es.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
-                    if es.is_empty() || !es.iter().all(is_literalish) {
+                let has_nil = es.iter().any(|x| matches!(x.kind, ExprKind::Nil));
+                let typed: Vec<&Expr> = es.iter().filter(|x| !matches!(x.kind, ExprKind::Nil)).collect();
+                let el = typed.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
+                    if typed.is_empty() || !typed.iter().all(|x| is_literalish(x)) {
                         None
-                    } else if es.iter().any(has_float_literal) {
+                    } else if typed.iter().any(|x| has_float_literal(x)) {
                         Some(named_type("Double"))
-                    } else {
+                    } else if typed.iter().all(|x| matches!(x.kind, ExprKind::Int(_))) {
                         Some(named_type("Int"))
+                    } else {
+                        typed.iter().find_map(|x| self.type_of(x))
                     }
                 })?;
+                // `[1, nil, 3]` is `[Int?]`
+                let el = if has_nil && !matches!(self.norm_ty(&el).kind, TypeKind::Optional(_)) { Type { kind: TypeKind::Optional(Box::new(el)), span: e.span } } else { el };
                 mk(TypeKind::Array(Box::new(el)))
             }
             ExprKind::Dictionary(ps) => {
@@ -1150,6 +1161,10 @@ impl<'a> Lcx<'a> {
                 _ => return None,
             },
             // `counts.sorted { … }`: an Array of `(key: K, value: V)`
+            // `d.min { $0.value < $1.value }`, `d.first(where:)`: `(key: K, value: V)?`
+            (TypeKind::Dictionary(k, v), "first" | "min" | "max" | "randomElement") if args.len() <= 1 && args.iter().all(|a| matches!(a.value.kind, ExprKind::Closure(_))) => {
+                mk(TypeKind::Optional(Box::new(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())])))))
+            }
             (TypeKind::Dictionary(k, v), "sorted" | "shuffled") => {
                 mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())])))))
             }
@@ -1437,6 +1452,13 @@ impl<'a> Lcx<'a> {
                     let ExprKind::Closure(c) = &args[1].value.kind else { return None };
                     let k = self.closure_result_type(c, std::slice::from_ref(&el))?;
                     Some(mk(TypeKind::Dictionary(Box::new(k), Box::new(mk(TypeKind::Array(Box::new(el)))))))
+                }
+                // `Dictionary(uniqueKeysWithValues: zip(keys, values))`: the pairs' types
+                "Dictionary" if matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "uniqueKeysWithValues")) => {
+                    let el = self.elem_type(&args[0].value)?;
+                    let TypeKind::Tuple(ts, _) = self.norm_ty(&el).kind else { return None };
+                    let [k, v] = <[Type; 2]>::try_from(ts).ok()?;
+                    Some(mk(TypeKind::Dictionary(Box::new(k), Box::new(v))))
                 }
                 // `Set<Job>(jobs)`, `Set(jobs)`: the sequence's elements
                 "Set" if gargs.len() == 1 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
