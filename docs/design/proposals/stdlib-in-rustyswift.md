@@ -253,10 +253,13 @@ above it fills with UTF-8).
 
 Each item was hit in this pilot or in the attempts that preceded it.
 
-1. **Generic extensions of `Range` and `ClosedRange`.** `extension Range where Bound: Comparable`
-   lowers `Bound` as an unknown type (`E0425: cannot find type Bound`). Implicit generic
-   parameters exist only for `Array`, `Set`, `Dictionary` and `Optional`. This blocks
-   `clamped(to:)`, `overlaps(_:)` and `~=`.
+1. **Generic extensions of `Range` and `ClosedRange`.** *Done.* `extension Range where Bound:
+   Comparable` used to lower `Bound` as an unknown type (`E0425: cannot find type Bound`), as
+   implicit generic parameters existed only for `Array`, `Set`, `Dictionary` and `Optional`.
+   `Range` and `ClosedRange` now have `Bound`, constrained or fixed by the `where` clause, in
+   programs and in the core. `isEmpty` on a range compares the bounds
+   (`rustyswift_rt::ts_range_is_empty`), as `contains(_:)` does, so it needs only `Comparable`.
+   This unblocks `clamped(to:)`, `overlaps(_:)` and `~=` (`tests/run/range_extensions.swift`).
 2. **Sequence parameters that accept borrows.** The runtime's Set algebra and `Dictionary` take
    `S: IntoIterator where S::Item: Borrow<T>`, so `a.union(b)`, `a.union([1, 2])` and
    `a.union(borrow b)` all work. Swift's `S: Sequence where S.Element == Element` lowers to

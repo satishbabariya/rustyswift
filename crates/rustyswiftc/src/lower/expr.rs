@@ -1845,6 +1845,17 @@ impl<'a> Lcx<'a> {
             let t = if is_place_like(text) { self.place(text, false) } else { self.expr(text) };
             return self.rb.method(t, &format!("ts_{}_count", view.name), self.sp(name.span), ThinVec::new(), sp);
         }
+        // `r.isEmpty` on a `Range`/`ClosedRange`: a comparison of the bounds, so a generic
+        // `Bound: Comparable` (`extension Range where Bound: Comparable`) needs no iteration
+        if name.name == "isEmpty"
+            && let Some(TypeKind::Path(segs)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
+            && let [seg] = segs.as_slice()
+            && matches!(seg.name.name.as_str(), "Range" | "ClosedRange")
+        {
+            let r_ = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let r_ = self.rb.addr_of(false, r_, sp);
+            return self.rb.call_global(&["rustyswift_rt", "ts_range_is_empty"], thin_vec![r_], sp);
+        }
         let nsp = self.sp(name.span);
         // `std.collections.BTreeMap<String, Int>.new` (#442)
         if matches!(base.kind, ExprKind::Specialize(..)) {

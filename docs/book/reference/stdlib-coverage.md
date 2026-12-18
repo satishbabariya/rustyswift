@@ -7,7 +7,7 @@ and prints its result. The probe passes when rustyswift compiles it and prints w
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**525 of 525 probes pass.**
+**527 of 527 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -26,7 +26,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | Bool | 7 | 7 |
 | Optional | 19 | 19 |
 | Result | 8 | 8 |
-| Range | 17 | 17 |
+| Range | 19 | 19 |
 | stride | 4 | 4 |
 | Sequence | 80 | 80 |
 | IteratorProtocol | 1 | 1 |
@@ -488,6 +488,8 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `ClosedRange clamped(to:)` | yes |
 | `overlaps(_:) of closed ranges` | yes |
 | `~= with a value pattern` | yes |
+| `extension Range where Bound: Comparable` | yes |
+| `extension ClosedRange where Bound == Int` | yes |
 
 ## stride
 
