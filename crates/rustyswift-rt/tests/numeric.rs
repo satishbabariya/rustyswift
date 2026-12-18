@@ -104,24 +104,27 @@ fn exactly_and_friends() {
 
 #[test]
 fn rounding_rules() {
-    use rustyswift_rt::FloatingPointRoundingRule;
-    assert_eq!((2.5f64).rounded(), 3.0);
-    assert_eq!((-2.5f64).rounded(), -3.0);
-    assert_eq!((3.7f64).ts_rounded_1(FloatingPointRoundingRule::down), 3.0);
-    assert_eq!((-3.2f64).ts_rounded_1(FloatingPointRoundingRule::up), -3.0);
-    assert_eq!((2.5f64).ts_rounded_1(FloatingPointRoundingRule::toNearestOrEven), 2.0);
-    assert_eq!((3.5f64).ts_rounded_1(FloatingPointRoundingRule::toNearestOrEven), 4.0);
-    assert_eq!((2.5f64).ts_rounded_1(FloatingPointRoundingRule::toNearestOrAwayFromZero), 3.0);
-    assert_eq!((-3.7f64).ts_rounded_1(FloatingPointRoundingRule::towardZero), -3.0);
-    assert_eq!((-3.2f64).ts_rounded_1(FloatingPointRoundingRule::awayFromZero), -4.0);
-    assert_eq!((3.2f64).ts_rounded_1(FloatingPointRoundingRule::awayFromZero), 4.0);
-    assert_eq!((1.5f32).ts_rounded_1(FloatingPointRoundingRule::down), 1.0f32);
-    let mut x = 2.5f64;
-    x.ts_round();
-    assert_eq!(x, 3.0);
-    let mut y = 2.7f64;
-    y.ts_round_1(FloatingPointRoundingRule::towardZero);
-    assert_eq!(y, 2.0);
+    // `rounded()`, `rounded(_:)` and `round()` are in `stdlib/` (RustySwift):
+    // tests/run/stdlib_core_float.swift
+    use rustyswift_rt::FloatingPointRoundingRule::*;
+    let cases = [
+        (3.7f64, down, 3.0),
+        (-3.2, up, -3.0),
+        (2.5, toNearestOrEven, 2.0),
+        (3.5, toNearestOrEven, 4.0),
+        (2.5, toNearestOrAwayFromZero, 3.0),
+        (-3.7, towardZero, -3.0),
+        (-3.2, awayFromZero, -4.0),
+        (3.2, awayFromZero, 4.0),
+    ];
+    for (x, rule, r) in cases {
+        let mut y = x;
+        y.ts_round_1(rule);
+        assert_eq!(y, r);
+    }
+    let mut z = 1.5f32;
+    z.ts_round_1(down);
+    assert_eq!(z, 1.0f32);
 }
 
 #[test]

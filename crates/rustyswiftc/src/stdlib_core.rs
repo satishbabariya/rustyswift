@@ -115,13 +115,23 @@ fn build(parent: &Path, rt_dir: &Path) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-/// `@_silgen_name("ts_min_3")` on a top-level function of the core gives it that Rust name (the
-/// name the call lowering uses), as Swift's standard library binds declarations to fixed
-/// symbols. Returns the diagnostics for one anywhere else, or outside the core.
+/// `@_silgen_name("ts_min_3")` on a top-level function of the core, or on a method of one of its
+/// extensions (`@_silgen_name("ts_rounded_1")`), gives it that Rust name (the name the call
+/// lowering uses), as Swift's standard library binds declarations to fixed symbols. Returns the
+/// diagnostics for one anywhere else, or outside the core.
 pub fn apply_silgen_names(file: &mut rustyswift_syntax::ast::File, core: bool) -> Vec<rustyswift_syntax::Diagnostic> {
-    use rustyswift_syntax::ast::{AttrArg, AttrLitKind, ItemKind};
     let mut diags = vec![];
-    for it in &mut file.items {
+    apply_silgen_names_in(&mut file.items, core, true, &mut diags);
+    diags
+}
+
+fn apply_silgen_names_in(items: &mut [rustyswift_syntax::ast::Item], core: bool, top: bool, diags: &mut Vec<rustyswift_syntax::Diagnostic>) {
+    use rustyswift_syntax::ast::{AttrArg, AttrLitKind, ItemKind};
+    for it in items {
+        if top && let ItemKind::Extension(e) = &mut it.kind {
+            apply_silgen_names_in(&mut e.members, core, false, diags);
+            continue;
+        }
         let Some(i) = it.attrs.iter().position(|a| a.path.len() == 1 && a.name.name == "_silgen_name") else { continue };
         let a = it.attrs.remove(i);
         let name = match a.meta.as_deref() {
@@ -134,8 +144,7 @@ pub fn apply_silgen_names(file: &mut rustyswift_syntax::ast::File, core: bool) -
         match (&mut it.kind, name) {
             (ItemKind::Func(f), Some(n)) if core => f.name.name = n,
             _ if !core => diags.push(rustyswift_syntax::Diagnostic::error(a.span, "`@_silgen_name` is only for the standard library")),
-            _ => diags.push(rustyswift_syntax::Diagnostic::error(a.span, "`@_silgen_name(\"name\")` goes on a top-level function")),
+            _ => diags.push(rustyswift_syntax::Diagnostic::error(a.span, "`@_silgen_name(\"name\")` goes on a top-level function or an extension's method")),
         }
     }
-    diags
 }

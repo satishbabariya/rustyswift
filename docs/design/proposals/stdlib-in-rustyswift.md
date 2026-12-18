@@ -398,8 +398,8 @@ helpers. The runtime's versions computed in `i128` and trapped with `arithmetic 
 
 What stays in the runtime are the per-type members, as Swift generates them per type:
 `magnitude` (with its `Magnitude` type), `Self.max`, `Self.min`, `Self.bitWidth`, the
-floating-point constants, `squareRoot()`, `rounded()`, `isFinite`, `isInfinite` and `sign`. The
-core cannot write them generically: Rust's floating-point intrinsics are bounded by a private
+floating-point constants and `sign` (and, until §2.7, `squareRoot()`, `rounded()`, `isFinite`
+and `isInfinite`). The core cannot write them generically: Rust's floating-point intrinsics are bounded by a private
 trait, and the core cannot implement the runtime's traits for the primitive types (the orphan
 rule). §5.3 records what moving them needs.
 
@@ -424,6 +424,40 @@ generic `T: FixedWidthInteger`), `advanced(by:)` and `distance(to:)` at the ends
 and unsigned ranges, `numericCast` both ways and generic `Int(x)`, `T(exactly:)`. Its output
 equals swiftc's. `stdlib_core_advanced_trap.swift`, `stdlib_core_distance_trap.swift` and
 `stdlib_core_numeric_cast_trap.swift` check the traps and their messages.
+
+### 2.7 The floating-point protocol extension (`FloatingPoint.swift`)
+
+Swift's `FloatingPoint.swift` is a protocol extension written with the per-type requirements:
+`squareRoot()` is `formSquareRoot()` on a copy, `rounded(_:)` is `round(_:)` on a copy, and
+`truncatingRemainder(dividingBy:)` is `formTruncatingRemainder(dividingBy:)` on a copy. The core
+now has that split. The runtime's `SwiftFloatingPoint` keeps the per-type requirements, which
+gain Swift's own names (`formSquareRoot()` and `formTruncatingRemainder(dividingBy:)` are new
+API for programs too). `SwiftRounding` keeps only `round(_:)` (`ts_round_1`), and is now a
+supertrait of `FloatingPoint`, so the core's generic code reaches it.
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `squareRoot()`, `truncatingRemainder(dividingBy:)` | `FloatingPoint.swift` | `numeric.rs`: `SwiftFloatingPoint` |
+| `rounded()`, `rounded(_:)`, `round()` | `FloatingPoint.swift` | `numeric.rs`: `SwiftRounding` |
+| `isFinite` (`magnitude < .infinity`), `isInfinite` (`magnitude == .infinity`) | `FloatingPoint.swift` | `numeric.rs`: `SwiftFloatingPoint` |
+
+`rounded(_:)` and `round()` are arity overloads that the call lowering names `ts_rounded_1` and
+`ts_round` (`ARITY_RENAMES`). `@_silgen_name` now also applies to the methods of the core's
+extensions, so `@_silgen_name("ts_rounded_1") public func rounded(_ rule:)` gets that name, as
+the arity overloads of `min` and `max` do (§1.3). `isFinite` is what Rust's `f64::is_finite` is:
+`self.abs() < INFINITY`.
+
+**Generated code.** `@inline(never)` functions at `-C opt-level=3`, with inputs read at run time.
+Each one sums or counts over a `[Double]` (`[Float]` for `isInfinite`): `squareRoot()`,
+`rounded()`, `rounded(.down)`, `round(.up)` then `rounded(.toNearestOrEven)`,
+`truncatingRemainder(dividingBy:)`, `isFinite`, `isInfinite`, the mutating `round()`, and a
+generic `T: FloatingPoint` `squareRoot()`. All nine are identical to `main`'s, instruction for
+instruction (76, 26, 26, 79, 89, 60, 7, 89, 4).
+
+**Tests.** `tests/run/stdlib_core_float.swift`: the members on `Double` and `Float`, generic
+callers, every rounding rule, negative remainders, NaN and the infinities, and the new
+`formSquareRoot()` and `formTruncatingRemainder(dividingBy:)`. Its output equals swiftc's. The
+runtime's unit tests now exercise the remaining requirements.
 
 ## 3. Results
 
@@ -546,7 +580,7 @@ above it fills with UTF-8).
 | `set.rs` (Set algebra) | 358 | no | Arguments must accept `[T]`, `Set<T>`, ranges *and* `borrow s` (§5.2). |
 | `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits, and the compiler's UFCS paths (`SequenceView::max(&SeqRef(&s))`) must follow. |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
-| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6). The per-type members (`magnitude`, the constants, `squareRoot()`, `rounded()`) need protocols declared in the core (§5.3). |
+| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). The per-type members (`magnitude`, the constants, `formSquareRoot()`, `round(_:)`) need protocols declared in the core (§5.3). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
 
 ## 5. Language features a full move needs
@@ -643,9 +677,10 @@ comparison of the moved functions, as in section 3.
    `stride` moved, on `_trap` (§5.7) and the numeric protocols (§5.3). `zip` moved with step 7
    (§2.2); `abs` stays. `swap` moved once §5.6 was done (§2.4).
 3. **Numeric protocols (§5.3).** Then `abs` and the integer and float members of
-   `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5, §2.6): the
+   `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5–§2.7): the
    members written with the protocols' operators moved, then `numericCast`, the bit counts and
-   the integer strides. The per-type members need the core to declare the protocols (§5.3).
+   the integer strides, then the floating-point protocol extension (§2.7). The per-type members
+   need the core to declare the protocols (§5.3).
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.

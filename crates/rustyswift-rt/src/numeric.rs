@@ -45,20 +45,17 @@ int_impls!(
     u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usize
 );
 
-/// Swift `FloatingPoint` members, for `f64` (`Double`) and `f32` (`Float`).
+/// Swift `FloatingPoint`'s per-type requirements, for `f64` (`Double`) and `f32` (`Float`). The
+/// members written with them (`squareRoot()`, `rounded()`, `truncatingRemainder(dividingBy:)`,
+/// `isFinite`, …) are the core's `extension FloatingPoint` (`stdlib/FloatingPoint.swift`), as
+/// they are Swift's protocol extension.
 pub trait SwiftFloatingPoint: Sized {
-    /// Swift `squareRoot()`.
-    fn squareRoot(&self) -> Self;
-    /// Swift `rounded()` (to nearest, ties away from zero).
-    fn rounded(&self) -> Self;
-    /// Swift `isInfinite`.
-    fn isInfinite(&self) -> bool;
-    /// Swift `isFinite`.
-    fn isFinite(&self) -> bool;
+    /// Swift `formSquareRoot()`: replaces the value with its square root.
+    fn formSquareRoot(&mut self);
+    /// Swift `formTruncatingRemainder(dividingBy:)` (Rust `%`).
+    fn formTruncatingRemainder__dividingBy(&mut self, other: Self);
     /// Swift `magnitude` (absolute value).
     fn magnitude(&self) -> Self;
-    /// Swift `truncatingRemainder(dividingBy:)` (Rust `%`).
-    fn truncatingRemainder__dividingBy(&self, other: Self) -> Self;
     /// Swift `Double.pi` (a static property, lowered as `f64::pi()`).
     fn pi() -> Self;
     /// Swift `Double.infinity`.
@@ -101,13 +98,14 @@ impl crate::describe::SwiftDescription for FloatingPointSign {
 macro_rules! float_impls {
     ($($t:ident => $pi:expr),*) => {$(
         impl SwiftFloatingPoint for $t {
-            fn squareRoot(&self) -> $t { self.sqrt() }
-            fn rounded(&self) -> $t { self.round() }
-            fn isInfinite(&self) -> bool { self.is_infinite() }
-            fn isFinite(&self) -> bool { self.is_finite() }
+            #[inline]
+            fn formSquareRoot(&mut self) { *self = self.sqrt() }
+            #[inline]
+            fn formTruncatingRemainder__dividingBy(&mut self, other: $t) { *self %= other }
+            #[inline]
             fn magnitude(&self) -> $t { self.abs() }
-            fn truncatingRemainder__dividingBy(&self, other: $t) -> $t { *self % other }
             fn pi() -> $t { $pi }
+            #[inline]
             fn infinity() -> $t { $t::INFINITY }
             fn nan() -> $t { $t::NAN }
             fn greatestFiniteMagnitude() -> $t { $t::MAX }
@@ -189,16 +187,10 @@ impl crate::describe::SwiftDescription for FloatingPointRoundingRule {
     }
 }
 
-/// Swift `FloatingPoint` rounding with an explicit rule. `rounded(_:)` and
-/// `round(_:)` have arity overloads in Swift, so the compiler renames the
-/// 1-argument forms: `rounded`/1 → `ts_rounded_1`, `round`/1 → `ts_round_1`.
-/// `round()` (mutating) is `ts_round`: the inherent `f64::round` returns a new
-/// value and would silently leave the variable unchanged.
+/// Swift `FloatingPoint.round(_:)`, the per-type rounding requirement. `round(_:)` has an
+/// arity overload in Swift, so the compiler renames it: `round`/1 → `ts_round_1`. `rounded()`,
+/// `rounded(_:)` and `round()` are the core's (`stdlib/FloatingPoint.swift`).
 pub trait SwiftRounding: Sized {
-    /// Swift `rounded(_:)`.
-    fn ts_rounded_1(&self, rule: FloatingPointRoundingRule) -> Self;
-    /// Swift `round()` (mutating; ties away from zero).
-    fn ts_round(&mut self);
     /// Swift `round(_:)` (mutating).
     fn ts_round_1(&mut self, rule: FloatingPointRoundingRule);
 }
@@ -206,23 +198,18 @@ pub trait SwiftRounding: Sized {
 macro_rules! rounding_impls {
     ($($t:ident),*) => {$(
         impl SwiftRounding for $t {
-            fn ts_rounded_1(&self, rule: FloatingPointRoundingRule) -> $t {
+            #[inline]
+            fn ts_round_1(&mut self, rule: FloatingPointRoundingRule) {
                 use FloatingPointRoundingRule::*;
                 let x = *self;
-                match rule {
+                *self = match rule {
                     toNearestOrAwayFromZero => x.round(),
                     toNearestOrEven => x.round_ties_even(),
                     up => x.ceil(),
                     down => x.floor(),
                     towardZero => x.trunc(),
                     awayFromZero => if x < 0.0 { x.floor() } else { x.ceil() },
-                }
-            }
-            fn ts_round(&mut self) {
-                *self = self.round();
-            }
-            fn ts_round_1(&mut self, rule: FloatingPointRoundingRule) {
-                *self = self.ts_rounded_1(rule);
+                };
             }
         }
     )*};

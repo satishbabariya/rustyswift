@@ -41,12 +41,12 @@
 //! | `insert` (1 argument) | `ts_insert` | `HashSet::insert -> bool` (Swift: `(inserted:memberAfterInsert:)`) |
 //! | `remove` (1 argument) | `ts_remove` | `HashSet::remove -> bool` (Swift: `Element?`) |
 //! | `union` / `intersection` | `ts_union` / `ts_intersection` | `HashSet::union`/`intersection` (iterators) |
-//! | `round` (0 arguments) | `ts_round` | `f64::round`, which returns a value instead of mutating |
+//! | `round` (0 arguments) | `ts_round` | `f64::round`, which returns a value instead of mutating (the core's) |
 //!
 //! Arity overloads (Swift default arguments) are renamed by `(name, argc)`:
 //! `dropFirst`/1 → `ts_dropFirst_1`, `dropLast`/1 → `ts_dropLast_1`,
 //! `removeFirst`/1 → `ts_removeFirst_1`, `removeLast`/1 → `ts_removeLast_1`,
-//! `rounded`/1 → `ts_rounded_1`, `round`/1 → `ts_round_1` (methods), and
+//! `rounded`/1 → `ts_rounded_1` (the core's), `round`/1 → `ts_round_1` (methods), and
 //! `min`/3 → `ts_min_3`, `min`/4 → `ts_min_4`,
 //! `max`/3 → `ts_max_3`, `max`/4 → `ts_max_4` (free functions; all of them, and `min` and `max`
 //! themselves, are in `rustyswift_core`, the standard library's RustySwift part, `stdlib/`).
