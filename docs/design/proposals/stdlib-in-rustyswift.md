@@ -577,7 +577,7 @@ above it fills with UTF-8).
 | `optional.rs`, `tuple.rs`, `hasher.rs`, `labeled.rs` | 266 | mostly | `extension Optional` works. `Hasher` needs `std.hash` traits. |
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
-| `set.rs` (Set algebra) | 358 | no | Arguments must accept `[T]`, `Set<T>`, ranges *and* `borrow s` (§5.2). |
+| `set.rs` (Set algebra) | 358 | no | Arguments accept `[T]`, `Set<T>`, ranges and `borrow s` now (§5.2), but a core version copies each element of a `borrow s` argument as it reads it, where the runtime's clones only what it inserts: one `String` allocation per element. It needs borrowed iteration of sequence parameters (design note: #482). |
 | `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits, and the compiler's UFCS paths (`SequenceView::max(&SeqRef(&s))`) must follow. |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). The per-type members (`magnitude`, the constants, `formSquareRoot()`, `round(_:)`) need protocols declared in the core (§5.3). |
@@ -632,7 +632,7 @@ Each item was hit in this pilot or in the attempts that preceded it.
    the protocols are the runtime's traits, and the core cannot implement a runtime trait for
    `f64` (the orphan rule), while generic code reaches only the trait's methods. The fix is for
    the core to declare the protocols, so that a constraint `T: FloatingPoint` names the core's
-   trait, and for the core's per-type extensions to implement it.
+   trait, and for the core's per-type extensions to implement it (design note: #481).
 4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
    `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
