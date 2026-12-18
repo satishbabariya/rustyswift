@@ -30,6 +30,13 @@ pub fn _trap<M: Display>(message: M) -> ! {
     panic!("{message}")
 }
 
+/// The value after `current` in a stride from `start`, `index` steps in; `None` when an integer
+/// stride would overflow (Swift's `Strideable._step`). Used by the core's `stride`.
+#[inline]
+pub fn _strideStep<T: crate::AdditiveArithmetic>(start: T, stride: T, index: i64, current: T) -> Option<T> {
+    T::ts_stride_step(start, stride, index, current)
+}
+
 /// Swift's `_isDebugAssertConfiguration()`: is `assert` checked? As before `assert` moved to the
 /// core, this is the runtime's own build setting (`cfg!(debug_assertions)`).
 #[inline]

@@ -192,7 +192,7 @@ pub mod prelude {
         SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,
         SwiftDictionarySequence as _,
     };
-    pub use crate::functions::{_isDebugAssertConfiguration, _trap, abs, zip};
+    pub use crate::functions::{_isDebugAssertConfiguration, _strideStep, _trap, abs, zip};
     pub use crate::numeric::{
         FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftFloatingPoint as _, SwiftInteger as _,
         SwiftIntegerInit as _, SwiftRounding as _, SwiftStringRadix as _, SwiftWrapping as _,
