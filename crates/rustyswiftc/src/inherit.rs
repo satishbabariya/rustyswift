@@ -800,7 +800,7 @@ pub fn virtualize_overridden_stored(file: &mut File) -> Vec<Diagnostic> {
             attrs: vec![],
             vis: m.vis,
             mods: m.mods.clone(),
-            kind: ItemKind::Var(VarDecl { is_let: false, pattern: v.pattern.clone(), ty: Some(ty), init: None, getter: Some(getter), setter: Some(Accessor { param: None, body: setter, span: sp }), will_set: None, did_set: None }),
+            kind: ItemKind::Var(VarDecl { is_let: false, pattern: v.pattern.clone(), ty: Some(ty), init: None, getter: Some(getter), setter: Some(Accessor { param: None, body: setter, span: sp }), will_set: None, did_set: None, settable: false }),
             span: m.span,
         };
         s.members[mi] = storage;
@@ -838,7 +838,7 @@ pub fn virtualize_overridden_stored(file: &mut File) -> Vec<Diagnostic> {
                     attrs: vec![],
                     vis: Visibility::Internal,
                     mods: Modifiers::default(),
-                    kind: ItemKind::Var(VarDecl { is_let: true, pattern: Pattern { kind: PatternKind::Ident(Ident { name: n.into(), span: sp }), span: sp }, ty: v.ty.clone(), init: Some(init), getter: None, setter: None, will_set: None, did_set: None }),
+                    kind: ItemKind::Var(VarDecl { is_let: true, pattern: Pattern { kind: PatternKind::Ident(Ident { name: n.into(), span: sp }), span: sp }, ty: v.ty.clone(), init: Some(init), getter: None, setter: None, will_set: None, did_set: None, settable: false }),
                     span: sp,
                 })),
                 span: sp,

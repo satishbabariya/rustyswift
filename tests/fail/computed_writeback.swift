@@ -1,14 +1,8 @@
 // error: cannot use mutating member on immutable value: 'ro' is a get-only property
 // error: changing 'maybe' in place here (it has a setter or observers) is not supported in rustyswift yet (#366)
-// error: changing the protocol requirement 'list' through a generic or `any` value is not supported in rustyswift yet (#366)
 // error: overlapping accesses to 't.hits', but modification requires exclusive access
 // error: cannot assign to property: 'ro' is a get-only property
-// error: assigning the protocol requirement 'list' through a generic or `any` value is not supported in rustyswift yet
 // not-error: E0
-protocol HasList {
-    var list: [Int] { get set }
-}
-
 struct S {
     var store: [Int] = []
     var ro: [Int] { store }
@@ -24,8 +18,6 @@ struct Tracker {
     }
 }
 
-func fill<T: HasList>(_ x: inout T) { x.list.append(1) }
-func reset(_ x: inout any HasList) { x.list = [] }
 
 var s = S()
 s.ro.append(1)

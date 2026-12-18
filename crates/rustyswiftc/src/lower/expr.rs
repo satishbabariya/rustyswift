@@ -647,6 +647,15 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Discard => self.rb.expr(r::ExprKind::Underscore, sp),
             ExprKind::ImplicitMember(name) => {
+                // `.pi * r`, `.max` against a numeric type: its constant
+                if let Some(t) = expected.map(|t| self.norm_ty(t))
+                    && let TypeKind::Path(segs) = &t.kind
+                    && let [seg] = segs.as_slice()
+                    && !self.ix.types.contains(&seg.name.name)
+                    && let Some(c) = builtin_constant(&seg.name.name, &name.name)
+                {
+                    return self.rb.expr_global(c, sp);
+                }
                 if let Some(v) = self.implicit_static(expected, name, None, e.span) {
                     return v;
                 }
@@ -904,8 +913,26 @@ impl<'a> Lcx<'a> {
                 let cur = self.expr(l);
                 let cur = self.rb.method(cur, "clone", sp, ThinVec::new(), sp);
                 let mut st = thin_vec![self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(cur), None, sp)];
-                let v = self.expr_with(rhs, Some(&lt));
-                st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+                let text = *op == AssignOp::Add && (self.is_type_named(&lt, "String") || self.is_string_operand(rhs));
+                let list = *op == AssignOp::Add && matches!(self.norm_ty(&lt).kind, TypeKind::Array(_));
+                if list {
+                    // `xs += ys` → `ts_concat_assign(&mut __v, ys)`
+                    let v = self.concat_operand(rhs, Some(&lt));
+                    let m = self.rb.addr_of(true, self.rb.expr_ident(&nv, sp), sp);
+                    st.push(self.rb.semi(self.rb.call_global(&["rustyswift_rt", "ts_concat_assign"], thin_vec![m, v], sp)));
+                } else {
+                    let v = match self.str_literal_text(rhs) {
+                        Some(t) if text => self.rb.str_lit(&t, self.sp(rhs.span)),
+                        // `s += t` → `s += &t` (`String: AddAssign<&str>`)
+                        _ if text => {
+                            let v = self.expr(rhs);
+                            let vsp = v.span;
+                            self.rb.addr_of(false, v, vsp)
+                        }
+                        _ => self.expr_with(rhs, Some(&lt)),
+                    };
+                    st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
+                }
                 let b = self.place(&base, true);
                 st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
                 self.rb.block_expr(self.rb.block(st, sp), None)
@@ -3034,10 +3061,13 @@ impl<'a> Lcx<'a> {
                     && !self.ix.funcs_by_base.contains_key("type")
                     && matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "of")) =>
             {
+                // `self` in a protocol extension: `Self` is not known to be printable, so the
+                // name comes from Rust's (`ts_erased_type_of`)
+                let erased = matches!(args[0].value.kind, ExprKind::SelfValue) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n));
                 let v = self.place(&args[0].value, false);
                 let vsp = v.span;
                 let r = self.rb.addr_of(false, v, vsp);
-                self.rb.call_global(&["rustyswift_rt", "ts_type_of"], thin_vec![r], sp)
+                self.rb.call_global(&["rustyswift_rt", if erased { "ts_erased_type_of" } else { "ts_type_of" }], thin_vec![r], sp)
             }
             ExprKind::Ident(id, gargs) => {
                 if gargs.is_empty()
@@ -3549,7 +3579,9 @@ impl<'a> Lcx<'a> {
             return None;
         }
         let ok = match self.type_of(&base).map(|t| self.recv_of(&t)) {
-            Some(Recv::Crate(n)) => self.ix.owners_for(&n).iter().any(|o| self.ix.setters.get(o).is_some_and(|s| s.contains(&name.name))),
+            // (a concrete type's own stored property witnessing a `{ get set }` requirement
+            // stays a field: only the protocol itself, `Self` in its extension, goes through it)
+            Some(Recv::Crate(n)) => self.ix.owners_for(&n).iter().any(|o| (o == &n || !self.ix.protocols.contains_key(o)) && self.ix.setters.get(o).is_some_and(|s| s.contains(&name.name))),
             Some(Recv::Builtin(_)) => false,
             _ => self.ix.setter_names.contains(&name.name),
         };

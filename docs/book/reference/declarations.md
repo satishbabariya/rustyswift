@@ -406,7 +406,6 @@ changes the copy, and writes it back through the setter, as Swift does. The obse
 for the whole change. Arguments and indices are evaluated before the getter runs. These are
 errors for now:
 - changing a property through an optional chain (`a.items?.append(x)`);
-- changing a protocol's `{ get set }` requirement through a generic or `any` value;
 - two `inout` arguments inside the same property (`swap(&a.items[0], &a.items[1])`). Swift
   rejects this too, as overlapping accesses.
 

@@ -135,7 +135,7 @@ pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters, ts_byte_slice};
 pub use describe::{
     CharacterSequence, DebugDescribe, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
-    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of,
+    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of, ErasedMetatype, ts_erased_type_of,
 };
 pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
 pub use numeric::{

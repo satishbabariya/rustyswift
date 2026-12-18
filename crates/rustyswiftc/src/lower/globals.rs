@@ -693,6 +693,7 @@ impl Lcx<'_> {
             setter: None,
             will_set: None,
             did_set: None,
+            settable: false,
         };
         Some(Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Var(v), span })
     }

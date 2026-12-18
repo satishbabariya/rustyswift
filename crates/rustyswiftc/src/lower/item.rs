@@ -997,6 +997,7 @@ impl<'a> Lcx<'a> {
                         setter: None,
                         will_set: None,
                         did_set: None,
+                        settable: false,
                     };
                     let bind = Item { attrs: vec![], vis: Visibility::Default, mods: Default::default(), kind: ItemKind::Var(bind), span: sp };
                     let names: Vec<Ident> = (0..params.len()).map(|i| Ident { name: format!("__a{i}"), span: sp }).collect();
@@ -1010,7 +1011,14 @@ impl<'a> Lcx<'a> {
                     vec![Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp }), span: sp }]
                 };
                 let getter = Block { stmts, span: sp };
-                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+                // a `{ get set }` requirement: the impl also gets `set { self.name = newValue }`
+                let setter = (!v.is_let && self.ix.protocols.get(&trait_impls[i].1).is_some_and(|p| p.settable.contains(&id.name))).then(|| {
+                        let self_field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
+                        let value = Expr { kind: ExprKind::Ident(Ident { name: "newValue".into(), span: sp }, vec![]), span: sp };
+                        let assign = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(self_field), Box::new(value)), span: sp };
+                        Accessor { param: None, span: sp, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(assign), span: sp }], span: sp } }
+                    });
+                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter, will_set: None, did_set: None, settable: false };
                 Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
             })
             .collect();
@@ -1507,6 +1515,7 @@ impl<'a> Lcx<'a> {
                             setter: None,
                             will_set: None,
                             did_set: None,
+                            settable: false,
                         };
                         let item = Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Var(decl), span };
                         stmts.push(Stmt { kind: StmtKind::Item(Box::new(item)), span });
@@ -2365,6 +2374,33 @@ impl<'a> Lcx<'a> {
                         }
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
+                    }
+                    // `{ get set }` → also `fn ts_set_x(&mut self, newValue: T);`
+                    if v.settable && !m.mods.is_static {
+                        let mut sm = m.clone();
+                        sm.mods.is_mutating = true;
+                        let f = FuncDecl {
+                            name: Ident { name: format!("ts_set_{}", id.name), span: id.span },
+                            generics: Generics::default(),
+                            params: vec![Param { label: None, name: Some(Ident { name: "newValue".into(), span: id.span }), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, span: id.span }],
+                            effects: Effects::default(),
+                            ret: None,
+                            body: None,
+                        };
+                        if let Some(func) = self.func(&sm, &f, FnKind::TraitItem) {
+                            forward.push(func.clone());
+                            items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
+                        }
+                        // a class's setter writes through its cells (`&self`): the object's impl
+                        // overrides the hidden `__ts_set_ref_x`, which `Rc<C>` forwards to
+                        let mut rm = m.clone();
+                        rm.mods.is_mutating = false;
+                        let fatal = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: "fatalError".into(), span: id.span }, vec![]), span: id.span }), vec![]), span: id.span };
+                        let rf = FuncDecl { name: Ident { name: format!("__ts_set_ref_{}", id.name), span: id.span }, body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(fatal), span: id.span }], span: id.span }), ..f };
+                        if let Some(func) = self.func(&rm, &rf, FnKind::TraitItem) {
+                            forward.push(func.clone());
+                            items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
+                        }
                     }
                 }
                 ItemKind::Func(f) => {

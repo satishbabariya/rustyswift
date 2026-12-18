@@ -115,6 +115,7 @@ fn rewrite(mut m: Item, lazy_sp: Span) -> Result<[Item; 2], Diagnostic> {
             setter: None,
             will_set: None,
             did_set: None,
+            settable: false,
         }),
         span: sp,
     };

@@ -613,6 +613,37 @@ print(q.pop() ?? -1)
 
 An associated type is implicitly `Copyable` (a `Clone` bound in Rust), like a generic parameter.
 
+A property requirement can be settable (`{ get set }`). A stored `var` or a computed property
+with a setter meets it, in a struct or a class, and code that only knows the protocol (a
+generic, `Self` in an extension, `any P`) can assign or change it in place:
+
+```swift
+protocol Named {
+    var name: String { get set }
+}
+extension Named {
+    mutating func shout() { name = name.uppercased() }
+}
+struct Dog: Named { var name: String }
+final class Cat: Named { var name = "tom" }
+
+func rename<T: Named>(_ x: inout T, _ n: String) {
+    x.name = n
+    x.name += "!"
+}
+var d = Dog(name: "rex")
+d.shout()
+print(d.name)
+var c = Cat()
+rename(&c, "kit")
+print(c.name)
+```
+
+```output
+REX
+kit!
+```
+
 A protocol can require a subscript, read-only (`{ get }`) or settable (`{ get set }`). A
 conforming type's own subscript is the witness, and it can also fix an associated type:
 

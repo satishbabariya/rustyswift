@@ -1250,7 +1250,7 @@ impl<'a> Lcx<'a> {
             let id = Ident { name: p.name.clone(), span };
             let body = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span }), id.clone()), span };
             let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span }], span };
-            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None, settable: false };
             let item = Item { attrs: vec![], vis: it.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
             let mut tmp = ThinVec::new();
             self.member_into(&item, &mut tmp, FnKind::Method, false);
@@ -1531,7 +1531,7 @@ impl<'a> Lcx<'a> {
             let span = p.span;
             let id = Ident { name: p.name.clone(), span };
             let getter = Block { stmts: vec![], span };
-            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None, settable: false };
             let item = Item { attrs: vec![], vis: decl.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
             let mut tmp = ThinVec::new();
             self.member_into(&item, &mut tmp, FnKind::Method, false);
@@ -1766,10 +1766,32 @@ impl<'a> Lcx<'a> {
                 f.body = Some(body);
                 items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
             }
-            let src = format!("impl{g} {p} for {x}{gp} {{}}");
+            // a `{ get set }` requirement: the class's setter takes `&self` (`__ts_set_ref_x`)
+            let mut settable: Vec<(String, String)> = pi.settable.iter().filter_map(|s| {
+                let ty = reqs.iter().chain(renamed.iter()).find(|f| f.ident.name.as_str() == s.as_str()).and_then(|f| match &f.sig.decl.output {
+                    r::FnRetTy::Ty(t) => Some(rustc_ast_pretty::pprust::ty_to_string(t)),
+                    r::FnRetTy::Default(_) => None,
+                })?;
+                Some((s.clone(), ty))
+            }).collect();
+            settable.sort();
+            let mut setter_src = String::new();
+            for (s, ty) in &settable {
+                let owner = up.iter().rev().find(|y| self.ix.type_members.get(*y).is_some_and(|ms| ms.contains_key(s)));
+                let call = match owner {
+                    Some(y) if self.is_dispatch_class(y) => format!("{y}__Class::ts_set_{s}(self, newValue)"),
+                    _ => format!("Self::ts_set_{s}(self, newValue)"),
+                };
+                setter_src.push_str(&format!(
+                    "fn __ts_set_ref_{s}(&self, newValue: {ty}) {{ {call} }} fn ts_set_{s}(&mut self, newValue: {ty}) {{ {p}::__ts_set_ref_{s}(self, newValue) }} "
+                ));
+            }
+            let src = format!("impl{g} {p} for {x}{gp} {{ {setter_src} }}");
             if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
                 if let r::ItemKind::Impl(i) = &mut imp.kind {
+                    let extra = std::mem::take(&mut i.items);
                     i.items = items;
+                    i.items.extend(extra);
                 }
                 out.push(imp);
             }
@@ -1786,11 +1808,19 @@ impl<'a> Lcx<'a> {
                     f.body = Some(deref_forward_body(&self.rb, req, &p, req.sig.span));
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
                 }
+                let mut setter_src = String::new();
+                for (s, ty) in &settable {
+                    setter_src.push_str(&format!(
+                        "fn __ts_set_ref_{s}(&self, newValue: {ty}) {{ {p}::__ts_set_ref_{s}(&**self, newValue) }} fn ts_set_{s}(&mut self, newValue: {ty}) {{ {p}::__ts_set_ref_{s}(&**self, newValue) }} "
+                    ));
+                }
                 // (`__TsClone_P` comes from the blanket impl for `Clone` types)
-                let src = format!("impl{g} {p} for ::std::rc::Rc<dyn {x}__Class{gp}> {{}}");
+                let src = format!("impl{g} {p} for ::std::rc::Rc<dyn {x}__Class{gp}> {{ {setter_src} }}");
                 if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
                     if let r::ItemKind::Impl(i) = &mut imp.kind {
+                        let extra = std::mem::take(&mut i.items);
                         i.items = items;
+                        i.items.extend(extra);
                     }
                     out.push(imp);
                 }

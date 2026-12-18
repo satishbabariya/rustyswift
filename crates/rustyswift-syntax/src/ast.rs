@@ -280,6 +280,8 @@ pub struct VarDecl {
     /// stored property observers
     pub will_set: Option<Accessor>,
     pub did_set: Option<Accessor>,
+    /// protocol requirement `{ get set }`
+    pub settable: bool,
 }
 
 #[derive(Clone, Debug)]
