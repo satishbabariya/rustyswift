@@ -44,7 +44,8 @@ Measured with `tests/bench/scale.sh` (synthetic modules of ~310 lines per file).
 - [ ] Frontend lowering throughput (~35 µs per line today) and per-module memory (~20 KB per line): profile and cut.
 - [x] Dependencies from git (`{ git = "…", tag | branch | rev = "…" }`) and a lock file (`rustyswift.lock`) pinning each one, so a build is reproducible; `rustyswift update`, `--locked`.
 - [x] A package rebuilds when a dependency moves to another checkout or its flags change (fingerprints, not only timestamps).
-- [ ] Semantic versions (`version = "^1.2"` over a repository's tags) and a package registry.
+- [x] Semantic versions over a repository's tags (`version = "^1.2"`).
+- [ ] Version unification across the graph (two requirements on one package share the newest version both allow) and a package registry.
 - [ ] Several modules (targets) in one package, like SwiftPM targets, so a big codebase splits into crates that build in parallel and incrementally.
 - [ ] Interface changes that do not change the public API do not rebuild clients (hash the `.rustyswiftmodule`, not the `.rlib`'s timestamp).
 - [x] A scaling gate: `tests/bench/scale.sh --check` fails when 4x the code takes more than 6x the time or memory (today 4.1x / 3.0x).

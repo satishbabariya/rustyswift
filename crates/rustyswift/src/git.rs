@@ -55,6 +55,8 @@ pub enum Reference {
     Tag(String),
     Branch(String),
     Rev(String),
+    /// `version = "^1.2"`: the newest tag (`v1.4.0`, `1.4.0`) the requirement allows
+    Version(String),
     /// the repository's default branch
     Head,
 }
@@ -66,6 +68,7 @@ impl Reference {
             Reference::Tag(t) => format!("tag={t}"),
             Reference::Branch(b) => format!("branch={b}"),
             Reference::Rev(r) => format!("rev={r}"),
+            Reference::Version(v) => format!("version={v}"),
             Reference::Head => "head".to_string(),
         }
     }
@@ -200,6 +203,33 @@ fn resolve_rev(url: &str, reference: &Reference) -> Result<String, String> {
             let dir = db(url)?;
             return git(&["rev-parse", "--verify", &format!("{r}^{{commit}}")], Some(&dir)).map_err(|_| format!("no commit `{r}` in {url}"));
         }
+        Reference::Version(req) => {
+            let req = VersionReq::parse(req)?;
+            let listing = git(&["ls-remote", "--tags", url], None)?;
+            let mut best: Option<(Version, String)> = None;
+            let mut peeled: BTreeMap<String, String> = BTreeMap::new();
+            for line in listing.lines() {
+                let Some((sha, r)) = line.split_once('\t') else { continue };
+                let Some(tag) = r.strip_prefix("refs/tags/") else { continue };
+                match tag.strip_suffix("^{}") {
+                    Some(t) => {
+                        peeled.insert(t.to_string(), sha.to_string());
+                    }
+                    None => {
+                        peeled.entry(tag.to_string()).or_insert_with(|| sha.to_string());
+                    }
+                }
+            }
+            for (tag, sha) in peeled {
+                if let Some(v) = Version::parse(tag.strip_prefix('v').unwrap_or(&tag))
+                    && req.matches(&v)
+                    && best.as_ref().is_none_or(|(b, _)| v > *b)
+                {
+                    best = Some((v, sha));
+                }
+            }
+            return best.map(|(_, sha)| sha).ok_or_else(|| format!("{url} has no tag that matches version `{}`", req.text));
+        }
         Reference::Tag(t) => vec![format!("refs/tags/{t}^{{}}"), format!("refs/tags/{t}")],
         Reference::Branch(b) => vec![format!("refs/heads/{b}")],
         Reference::Head => vec!["HEAD".to_string()],
@@ -268,8 +298,164 @@ fn checkout(name: &str, url: &str, rev: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// A release version: `1.4.2`, `1.4.2-beta.1`; the tags `v1.4.2` and `1.4` count too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Version {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    /// a pre-release sorts before its release (`None`)
+    pre: Option<PreRelease>,
+}
+
+/// A pre-release's text: dot-separated identifiers, numbers compared as numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreRelease(String);
+
+impl PartialOrd for PreRelease {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for PreRelease {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        // dot-separated identifiers: numeric ones compare as numbers and sort first
+        let (a, b): (Vec<&str>, Vec<&str>) = (self.0.split('.').collect(), o.0.split('.').collect());
+        for (x, y) in a.iter().zip(&b) {
+            let c = match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(m), Ok(n)) => m.cmp(&n),
+                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                _ => x.cmp(y),
+            };
+            if c != std::cmp::Ordering::Equal {
+                return c;
+            }
+        }
+        a.len().cmp(&b.len())
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Version {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch).cmp(&(o.major, o.minor, o.patch)).then_with(|| match (&self.pre, &o.pre) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(a), Some(b)) => a.cmp(b),
+        })
+    }
+}
+
+impl Version {
+    fn parse(s: &str) -> Option<Version> {
+        let s = s.split('+').next()?; // build metadata does not count
+        let (core, pre) = match s.split_once('-') {
+            Some((c, p)) => (c, Some(PreRelease(p.to_string()))),
+            None => (s, None),
+        };
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().map_or(Some(0), |p| p.parse().ok())?;
+        let patch = parts.next().map_or(Some(0), |p| p.parse().ok())?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Version { major, minor, patch, pre })
+    }
+}
+
+/// `^1.2` (the default: `1.2` means `^1.2`), `~1.2.3`, `=1.2.3`, `>=1.2, <2`, `*`.
+#[derive(Debug)]
+struct VersionReq {
+    text: String,
+    /// every comparator must hold
+    all: Vec<(Op, Version, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Caret,
+    Tilde,
+    Exact,
+    Ge,
+    Gt,
+    Le,
+    Lt,
+}
+
+impl VersionReq {
+    fn parse(text: &str) -> Result<VersionReq, String> {
+        let mut all = vec![];
+        for part in text.split(',').map(str::trim).filter(|p| !p.is_empty() && *p != "*") {
+            let (op, rest) = [(">=", Op::Ge), ("<=", Op::Le), (">", Op::Gt), ("<", Op::Lt), ("=", Op::Exact), ("^", Op::Caret), ("~", Op::Tilde)]
+                .iter()
+                .find_map(|(p, op)| part.strip_prefix(p).map(|r| (*op, r.trim())))
+                .unwrap_or((Op::Caret, part));
+            let rest = rest.strip_prefix('v').unwrap_or(rest);
+            let v = Version::parse(rest).ok_or_else(|| format!("`{text}` is not a version requirement (such as \"^1.2\")"))?;
+            all.push((op, v, rest.split('-').next().unwrap_or(rest).split('.').count()));
+        }
+        Ok(VersionReq { text: text.to_string(), all })
+    }
+
+    fn matches(&self, v: &Version) -> bool {
+        // a pre-release matches only a requirement that names one
+        if v.pre.is_some() && !self.all.iter().any(|(_, r, _)| r.pre.is_some() && (r.major, r.minor, r.patch) == (v.major, v.minor, v.patch)) {
+            return false;
+        }
+        self.all.iter().all(|(op, r, parts)| {
+            let upper = |v: &Version, bump: &Version| *v < *bump;
+            match op {
+                Op::Exact => *v == *r || (*parts < 3 && v.major == r.major && (*parts < 2 || v.minor == r.minor)),
+                Op::Ge => *v >= *r,
+                Op::Gt => *v > *r,
+                Op::Le => *v <= *r,
+                Op::Lt => *v < *r,
+                Op::Tilde => {
+                    let bump = if *parts == 1 { Version { major: r.major + 1, minor: 0, patch: 0, pre: None } } else { Version { major: r.major, minor: r.minor + 1, patch: 0, pre: None } };
+                    *v >= *r && upper(v, &bump)
+                }
+                Op::Caret => {
+                    // the left-most non-zero part may not change
+                    let bump = if r.major > 0 || *parts == 1 {
+                        Version { major: r.major + 1, minor: 0, patch: 0, pre: None }
+                    } else if r.minor > 0 || *parts == 2 {
+                        Version { major: 0, minor: r.minor + 1, patch: 0, pre: None }
+                    } else {
+                        Version { major: 0, minor: 0, patch: r.patch + 1, pre: None }
+                    };
+                    *v >= *r && upper(v, &bump)
+                }
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_requirements() {
+        let m = |req: &str, v: &str| VersionReq::parse(req).unwrap().matches(&Version::parse(v).unwrap());
+        assert!(m("^1.2", "1.9.0") && !m("^1.2", "2.0.0") && !m("^1.2", "1.1.9"));
+        assert!(m("1.2", "1.2.0"));
+        assert!(m("^0.3.1", "0.3.9") && !m("^0.3.1", "0.4.0"));
+        assert!(m("^0.0.3", "0.0.3") && !m("^0.0.3", "0.0.4"));
+        assert!(m("~1.2.3", "1.2.9") && !m("~1.2.3", "1.3.0"));
+        assert!(m(">=1.2, <2", "1.5.0") && !m(">=1.2, <2", "2.0.0"));
+        assert!(m("=1.2.3", "1.2.3") && !m("=1.2.3", "1.2.4"));
+        assert!(m("*", "3.0.0"));
+        assert!(!m("^1.0", "1.1.0-beta.1") && m("^1.1.0-beta.1", "1.1.0-beta.2"));
+        assert!(Version::parse("1.0.0-alpha").unwrap() < Version::parse("1.0.0").unwrap());
+        assert!(Version::parse("1.0.0-alpha.2").unwrap() < Version::parse("1.0.0-alpha.10").unwrap());
+        assert!(VersionReq::parse("one").is_err());
+    }
+
     use super::*;
 
     #[test]

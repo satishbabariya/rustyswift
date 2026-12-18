@@ -112,7 +112,7 @@ if [[ -z "$filter" || "git" == *"$filter"* ]]; then
   (cd "$G/repo" && gitq init && gitq add . && gitq commit -m v1 && gitq tag v1.0)
   v1=$(git -C "$G/repo" rev-parse HEAD)
   sed -i 's/x \* 100/x * 1000/' "$G/repo/src/units.swift"
-  (cd "$G/repo" && gitq commit -am v2)
+  (cd "$G/repo" && gitq commit -am v2 && gitq tag v1.1.0)
   mkdir -p "$G/app/src"
   printf 'import Metric\nprint(Metric.convert(2))\n' > "$G/app/src/main.swift"
   manifest() { printf '[package]\nname = "GitApp"\n\n[dependencies]\nMetric = { git = "../repo", %s }\n' "$1" > "$G/app/rustyswift.toml"; }
@@ -131,12 +131,21 @@ if [[ -z "$filter" || "git" == *"$filter"* ]]; then
   if (cd "$G/app" && "$RUSTYSWIFT" build --locked) > /dev/null 2>&1; then echo "FAIL (git) --locked accepted a changed manifest"; bad git/locked; else ok "git/--locked refuses a changed manifest"; fi
   git_case branch 2000 "$RUSTYSWIFT" run
   # the branch moves on, the lock does not
-  sed -i 's/x \* 1000/x * 7/' "$G/repo/src/units.swift"; (cd "$G/repo" && gitq commit -am v3)
+  sed -i 's/x \* 1000/x * 7/' "$G/repo/src/units.swift"; (cd "$G/repo" && gitq commit -am v3 && gitq tag v2.0.0 && gitq tag v2.1.0-beta.1)
   git_case locked-branch 2000 "$RUSTYSWIFT" run --locked
   git_case update "" "$RUSTYSWIFT" update
   git_case updated-branch 14 "$RUSTYSWIFT" run
   manifest "rev = \"${v1:0:10}\""
   git_case short-rev 200 "$RUSTYSWIFT" run
+  # versions: the newest tag the requirement allows (not a pre-release)
+  manifest 'version = "^1.0"'
+  git_case version-caret 2000 "$RUSTYSWIFT" run
+  manifest 'version = ">=1.0, <3"'
+  git_case version-range 14 "$RUSTYSWIFT" run
+  manifest 'version = "^3"'
+  if (cd "$G/app" && "$RUSTYSWIFT" build) > /dev/null 2> "$G/nover.stderr" || ! grep -q "no tag that matches" "$G/nover.stderr"; then
+    echo "FAIL (git) no matching version: $(cat "$G/nover.stderr")"; bad git/no-version
+  else ok "git/no matching version"; fi
 fi
 
 echo "---- modules: $pass passed, $fail failed ${failed[*]:-}"

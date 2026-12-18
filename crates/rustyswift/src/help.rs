@@ -115,8 +115,8 @@ rustyswift update: resolve the package's git dependencies again
 USAGE:
     rustyswift update [--package-path <dir>]
 
-Resolves every git dependency (`{ git = \"…\", tag | branch | rev = \"…\" }`) to the commit its
-tag, branch or revision names now, and records them in rustyswift.lock. Builds use the commits in
+Resolves every git dependency (`{ git = \"…\", version | tag | branch | rev = \"…\" }`) to the
+commit its version requirement, tag, branch or revision names now, and records them in rustyswift.lock. Builds use the commits in
 the lock file until the next update; `--locked` on build, run and test makes a build fail
 instead of changing the lock file.
 

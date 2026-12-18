@@ -60,7 +60,7 @@ In a package (a directory with rustyswift.toml, or below one; or --package-path 
 
     rustyswift.toml:   [package]       name = \"App\"   type = \"bin\" | \"lib\"
                    [dependencies]  Geometry = { path = \"../Geometry\" }
-                                   Json = { git = \"https://…\", tag = \"v1.0\" }   (or branch, rev)
+                                   Json = { git = \"https://…\", version = \"^1.0\" }   (or tag, branch, rev)
                    [rust]          deps = \"rust-deps\"   (a Cargo package, as --deps)
     sources in src/, test programs in tests/, output in .build/debug or .build/release
 

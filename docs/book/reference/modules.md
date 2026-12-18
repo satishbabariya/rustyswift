@@ -302,8 +302,12 @@ previous one. A `--release` build is not incremental.
 
 ### Git dependencies and `rustyswift.lock`
 
-A dependency can come from a git repository: `{ git = "<url>", tag = "v1.2.0" }`, `branch = "main"`,
-`rev = "<commit>"`, or none of them for the repository's default branch. A local repository works
+A dependency can come from a git repository: `{ git = "<url>", version = "^1.2" }` (the newest
+tag, `v1.4.0` or `1.4.0`, that the requirement allows), `tag = "v1.2.0"`, `branch = "main"`,
+`rev = "<commit>"`, or none of them for the repository's default branch. Version requirements are
+Cargo's: `^1.2` (also written `1.2`: at least 1.2.0, below 2.0.0), `~1.2.3` (below 1.3.0),
+`=1.2.3`, `>=1.2, <3`, `*`; a pre-release tag (`v2.0.0-beta.1`) is chosen only by a requirement
+that names a pre-release. A local repository works
 too (`git = "../json"`). The first build resolves each git dependency, its dependencies' too, to a
 commit and records it in `rustyswift.lock` next to the root package's manifest:
 
@@ -332,5 +336,6 @@ library's declaration (`tests/modules/packages/UnitsApp`).
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary
   module format, no versioning, and no resilience: rebuild the clients when a library changes.
-- Packages come from local paths and git repositories; there is no registry and no semantic-version
-  resolution (`version = "^1.2"`).
+- Packages come from local paths and git repositories; there is no registry. Each git dependency
+  resolves on its own: two packages that need different versions of one library fail to build
+  instead of sharing a version both allow.

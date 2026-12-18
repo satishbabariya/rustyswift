@@ -162,8 +162,8 @@ impl Manifest {
                 return Err(format!("{}: dependency `{dname}` must be `{{ path = \"…\" }}` or `{{ git = \"…\", tag = \"…\" }}`", file.display()));
             };
             for k in m.keys() {
-                if !matches!(k.as_str(), "path" | "git" | "tag" | "branch" | "rev") {
-                    return Err(format!("{}: dependency `{dname}`: unknown key `{k}` (expected `path`, or `git` with `tag`, `branch` or `rev`)", file.display()));
+                if !matches!(k.as_str(), "path" | "git" | "tag" | "branch" | "rev" | "version") {
+                    return Err(format!("{}: dependency `{dname}`: unknown key `{k}` (expected `path`, or `git` with `version`, `tag`, `branch` or `rev`)", file.display()));
                 }
             }
             let src = match (m.get("path"), m.get("git")) {
@@ -177,12 +177,13 @@ impl Manifest {
                         m.get("tag").map(|t| Reference::Tag(t.clone())),
                         m.get("branch").map(|b| Reference::Branch(b.clone())),
                         m.get("rev").map(|r| Reference::Rev(r.clone())),
+                        m.get("version").map(|v| Reference::Version(v.clone())),
                     ]
                     .into_iter()
                     .flatten()
                     .collect();
                     if refs.len() > 1 {
-                        return Err(format!("{}: dependency `{dname}`: give only one of `tag`, `branch` and `rev`", file.display()));
+                        return Err(format!("{}: dependency `{dname}`: give only one of `version`, `tag`, `branch` and `rev`", file.display()));
                     }
                     Source::Git(crate::git::GitSource { url: url.clone(), reference: refs.into_iter().next().unwrap_or(Reference::Head) })
                 }
