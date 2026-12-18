@@ -2691,7 +2691,8 @@ impl<'a> Lcx<'a> {
             })
             .collect();
         let gens = Generics { params: gen_params, where_clause: if subst.is_empty() { x.where_clause.clone() } else { rest }, span: x.ty.span };
-        self.push_generic_names(free.iter().map(|s| s.to_string()).collect());
+        // (with their protocols: `where Element: Numeric` types `0` as an `Element`)
+        self.push_generics(&gens);
         let self_ty = match (&x_ty.kind, implicit.is_empty()) {
             (TypeKind::Path(segs), false) => {
                 let mut segs = segs.clone();

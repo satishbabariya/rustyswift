@@ -176,6 +176,28 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `CustomStringConvertible` | `Display`, from your `description` | `print` and `"\(x)"` use it |
 | `Error` | `Debug + Display + std::error::Error` | can be thrown |
 | `CaseIterable` (enums) | — | `allCases` |
+| `AdditiveArithmetic`, `Numeric`, `SignedNumeric` | the runtime's traits of the same names | `+`, `-`, `*`, negation, integer literals and `zero` in generic code |
+| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the runtime's traits | also `/`, `%`, comparison, `isMultiple(of:)`, `T(x)` |
+| `FloatingPoint`, `BinaryFloatingPoint` | the runtime's traits | also `/`, float literals, `squareRoot()`, `T(x)` |
+
+Generic numeric code uses the numeric protocols as in Swift; the integer types, `Double` and
+`Float` conform:
+
+```swift
+func mean<T: FloatingPoint>(_ xs: [T]) -> T {
+    var s: T = 0
+    for x in xs { s += x }
+    return s / T(xs.count)
+}
+extension Array where Element: Numeric {
+    func sum() -> Element { reduce(0, +) }
+}
+print(mean([1.0, 2.0, 4.5]), [1, 2, 3].sum(), [0.5, 0.25].sum())
+```
+
+```output
+2.5 6 0.75
+```
 
 A synthesized `Hashable` also covers stored properties that Rust's derive cannot hash:
 `Double`/`Float` ones hash by their bits, and `Set`/`Dictionary` ones independently of their

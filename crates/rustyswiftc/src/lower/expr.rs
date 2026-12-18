@@ -543,6 +543,10 @@ impl<'a> Lcx<'a> {
                 Some((p, _)) => self.rb.expr_path(p),
                 None => self.rb.err_expr(sp),
             },
+            ExprKind::Float(t) if let Some(et) = expected.filter(|et| self.generic_numeric(et) == Some(true)) => {
+                let lit = self.rb.float(t, Some("f64"), sp);
+                self.generic_literal("ts_float_literal", et, lit, sp)
+            }
             ExprKind::Float(t) => {
                 let suffix = expected.and_then(|t| self.numeric_of(t)).filter(|s| s.starts_with('f'));
                 self.rb.float(t, suffix, sp)
@@ -570,6 +574,22 @@ impl<'a> Lcx<'a> {
             ExprKind::Char(c) => self.character_value(&c.to_string(), e.span, sp),
             ExprKind::Bool(b) => self.rb.bool_lit(*b, sp),
             ExprKind::Nil => self.rb.expr_global(&["std", "option", "Option", "None"], sp),
+            // `let pick: (Int, Int) -> Int = max`: the standard `max`/`min` as a stored closure,
+            // `{ max($0, $1) }`
+            ExprKind::Ident(id, g)
+                if !unboxed
+                    && g.is_empty()
+                    && matches!(id.name.as_str(), "max" | "min")
+                    && !self.ix.funcs_by_base.contains_key(&id.name)
+                    && !self.fns.iter().any(|f| f.locals.contains(&id.name) || f.vars.contains_key(&id.name))
+                    && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. }) if params.len() == 2) =>
+            {
+                let s = e.span;
+                let arg = |i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i, s), span: s }, span: s };
+                let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), vec![arg(0), arg(1)]), span: s };
+                let c = Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: s }], span: s } };
+                self.expr_with(&Expr { kind: ExprKind::Closure(Box::new(c)), span: s }, expected)
+            }
             ExprKind::Ident(id, gargs) if gargs.is_empty() && self.fns.last().is_some_and(|f| f.clone_caps.contains(&id.name)) => {
                 let v = self.ident_expr(id, gargs, sp);
                 let r = self.rb.addr_of(false, v, sp);
@@ -634,6 +654,27 @@ impl<'a> Lcx<'a> {
                 self.enum_case_value(None, name, None, ee.as_deref(), sp)
             }
             ExprKind::Member(base, name) => self.member(base, name, sp),
+            // `T(x)` for a generic numeric `T` (`T: FloatingPoint`): a numeric conversion, as for
+            // `Double(x)`
+            ExprKind::Call(callee, args)
+                if let ExprKind::Ident(id, g) = &callee.kind
+                    && g.is_empty()
+                    && let [a] = args.as_slice()
+                    && a.label.is_none()
+                    && self.is_generic_name(&id.name)
+                    && self.generic_numeric(&crate::index::named_type(&id.name)).is_some() =>
+            {
+                let v = self.expr(&a.value);
+                let t = crate::index::named_type(&id.name);
+                let ty = self.ty(&t, TyPos::Other);
+                let infer = self.rb.ty_infer(sp);
+                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_convert"], sp);
+                path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                    span: sp,
+                    args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
+                })));
+                self.rb.call(self.rb.expr_path(path), thin_vec![v], sp)
+            }
             // a `lazy var`'s storage (`crate::lazy_props`): empty, or set by an assignment
             ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == crate::lazy_props::STORAGE) => {
                 let f = if args.is_empty() { "ts_new" } else { "ts_with" };
@@ -1161,6 +1202,14 @@ impl<'a> Lcx<'a> {
             {
                 self.expr_with(&operator_closure(*op, e.span), expected)
             }
+            // `["+": (+)]` as `[String: (Int, Int) -> Int]`: a stored closure, like `{ $0 + $1 }`
+            ExprKind::OperatorRef(op)
+                if !unboxed
+                    && matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { params, .. }) if params.len() == 2)
+                    && !matches!(op, BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::Identical | BinOp::NotIdentical) =>
+            {
+                self.expr_with(&operator_closure(*op, e.span), expected)
+            }
             ExprKind::OperatorRef(op) => {
                 // `+` as a function value → `|a, b| a + b` (parameter types from the callee)
                 let a = self.rb.expr_ident("__lhs", sp);
@@ -1250,10 +1299,36 @@ impl<'a> Lcx<'a> {
     /// - a numeric type → that type's suffix (`Double`/`Float` → a float literal);
     /// - `Infer` (rustc knows the context, we don't) or a non-numeric type → unsuffixed;
     /// - no context → `i64` (Swift's `Int`; rustc would fall back to `i32`).
+    /// The numeric protocol a generic parameter `t` conforms to, if any: `Some(true)` for a
+    /// floating-point one (`T: FloatingPoint`), `Some(false)` for another (`T: Numeric`).
+    fn generic_numeric(&self, t: &Type) -> Option<bool> {
+        const FLOAT: [&str; 2] = ["FloatingPoint", "BinaryFloatingPoint"];
+        const OTHER: [&str; 7] = ["AdditiveArithmetic", "Numeric", "SignedNumeric", "BinaryInteger", "FixedWidthInteger", "SignedInteger", "UnsignedInteger"];
+        if FLOAT.iter().any(|p| self.generic_conforms(t, p)) {
+            return Some(true);
+        }
+        OTHER.iter().any(|p| self.generic_conforms(t, p)).then_some(false)
+    }
+
+    /// A literal of a generic numeric type: `::rustyswift_rt::ts_int_literal::<T>(5)`.
+    fn generic_literal(&mut self, f: &str, t: &Type, lit: PExpr, sp: rustc_span::Span) -> PExpr {
+        let mut path = self.rb.global_path(&["rustyswift_rt", f], sp);
+        let ty = self.ty(t, TyPos::Other);
+        if let Some(seg) = path.segments.last_mut() {
+            seg.args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+        }
+        self.rb.call(self.rb.expr_path(path), thin_vec![lit], sp)
+    }
+
     fn int_lit(&mut self, text: &str, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let Some(t) = expected else {
             return self.rb.int(text, Some("i64"), sp);
         };
+        // `T: Numeric`: Swift's `ExpressibleByIntegerLiteral`
+        if self.generic_numeric(t).is_some() {
+            let lit = self.rb.int(text, Some("i128"), sp);
+            return self.generic_literal("ts_int_literal", t, lit, sp);
+        }
         match self.numeric_of(t) {
             Some(f @ ("f64" | "f32")) => {
                 let v = parse_int_literal(text).map_or_else(|| text.to_string(), |v| v.to_string());
@@ -3126,7 +3201,7 @@ impl<'a> Lcx<'a> {
                 // a value of a std type that is not a core one (`BTreeMap`, `VecDeque`): its
                 // methods are Rust's, not the runtime's Swift ones of the same name (#427)
                 let foreign_recv = recv == Recv::Unknown && recv_ty.as_ref().is_some_and(|t| self.is_foreign_type(t));
-                let ce = expected.filter(|t| self.numeric_of(t).is_some()).cloned();
+                let ce = expected.filter(|t| self.numeric_of(t).is_some() || self.generic_numeric(t).is_some()).cloned();
                 let saved = std::mem::replace(&mut self.call_expected, ce);
                 self.ref_closure_call = false;
                 let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
@@ -4116,6 +4191,13 @@ impl<'a> Lcx<'a> {
                         && self.numeric_of(&r).is_some() =>
                 {
                     Some(r)
+                }
+                // `xs.reduce(0, +)`: an operator combines two elements, so the initial value has
+                // the element's type (a generic `T: Numeric` too)
+                (Some(el), Callee::Method(..))
+                    if base == "reduce" && i == 0 && args.len() == 2 && args[0].label.is_none() && matches!(args[1].value.kind, ExprKind::OperatorRef(_)) =>
+                {
+                    Some(el.clone())
                 }
                 _ => ctx,
             };

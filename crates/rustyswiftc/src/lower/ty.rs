@@ -91,6 +91,16 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "MutableCollection" => &[&["{{root}}", "rustyswift_rt", "MutableCollection"]],
         "RangeReplaceableCollection" => &[&["{{root}}", "rustyswift_rt", "RangeReplaceableCollection"]],
         "RandomNumberGenerator" => &[&["{{root}}", "rustyswift_rt", "RandomNumberGenerator"]],
+        // the numeric protocols (`rustyswift_rt::numeric_protocols`)
+        "AdditiveArithmetic" => &[&["{{root}}", "rustyswift_rt", "AdditiveArithmetic"]],
+        "Numeric" => &[&["{{root}}", "rustyswift_rt", "Numeric"]],
+        "SignedNumeric" => &[&["{{root}}", "rustyswift_rt", "SignedNumeric"]],
+        "BinaryInteger" => &[&["{{root}}", "rustyswift_rt", "BinaryInteger"]],
+        "FixedWidthInteger" => &[&["{{root}}", "rustyswift_rt", "FixedWidthInteger"]],
+        "SignedInteger" => &[&["{{root}}", "rustyswift_rt", "SignedInteger"]],
+        "UnsignedInteger" => &[&["{{root}}", "rustyswift_rt", "UnsignedInteger"]],
+        "FloatingPoint" => &[&["{{root}}", "rustyswift_rt", "FloatingPoint"]],
+        "BinaryFloatingPoint" => &[&["{{root}}", "rustyswift_rt", "BinaryFloatingPoint"]],
         _ => return None,
     })
 }
@@ -253,6 +263,17 @@ impl<'a> Lcx<'a> {
             && let Some(t) = self.stream_rust_ty(&Type { kind: TypeKind::Path(segs.to_vec()), span: rustyswift_syntax::Span::DUMMY }, sp)
         {
             return t;
+        }
+        // inside a generic struct or enum (or its extension), its bare name is `Self`:
+        // `static func + (a: Vec2, b: Vec2) -> Vec2` in `Vec2<T>` means `Vec2<T>`, as in Swift
+        if let [seg] = segs
+            && seg.generic_args.is_empty()
+            && self.self_type_name().as_deref() == Some(seg.name.name.as_str())
+            && (self.ix.structs.get(&seg.name.name).is_some_and(|s| !s.generic_params.is_empty())
+                || self.ix.enum_generics.get(&seg.name.name).is_some_and(|g| !g.is_empty()))
+            && !self.is_class(&seg.name.name)
+        {
+            return self.rb.ty_path(self.rb.path(&["Self"], sp));
         }
         // inside a protocol or its extension, a bare associated type is `Self::Element` (#54)
         if segs.len() == 1
