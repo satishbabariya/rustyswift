@@ -6,15 +6,19 @@
 
 extension FloatingPoint {
     /// Whether this value is NaN: the one value not equal to itself.
+    @inlinable
     public var isNaN: Bool { self != self }
 
     /// Whether this value is zero, of either sign.
+    @inlinable
     public var isZero: Bool { self == 0 }
 
     /// Whether this value is neither infinite nor NaN.
+    @inlinable
     public var isFinite: Bool { magnitude < Self.infinity }
 
     /// Whether this value is positive or negative infinity.
+    @inlinable
     public var isInfinite: Bool { magnitude == Self.infinity }
 
     /// The value `n` away from this one (`Strideable`): `self + n`.
