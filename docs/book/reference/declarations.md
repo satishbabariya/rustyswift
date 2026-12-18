@@ -406,7 +406,6 @@ changes the copy, and writes it back through the setter, as Swift does. The obse
 for the whole change. Arguments and indices are evaluated before the getter runs. These are
 errors for now:
 - changing a property through an optional chain (`a.items?.append(x)`);
-- changing a protocol's `{ get set }` requirement through a generic or `any` value;
 - two `inout` arguments inside the same property (`swap(&a.items[0], &a.items[1])`). Swift
   rejects this too, as overlapping accesses.
 
@@ -798,21 +797,32 @@ print(ledger)
   other modules see; see [Modules, access control and packages](modules.md#access-control).
   `private(set)` is accepted and ignored.
 - `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
-  [Classes](classes.md). `lazy` is not supported.
+  [Classes](classes.md).
+- `lazy var` is a stored property of a struct or class computed by its initializer when it is
+  first read (the initializer can use `self`). Its type is the annotation, or the type of an
+  integer, floating-point, string or Boolean literal, or of an initializer call
+  (`lazy var cache = Cache()`); any other initializer needs an annotation
+  (`lazy var xs: [Int] = [1, 2]`). A struct's lazy property can also be read through a `let`,
+  unlike in Swift. A local variable cannot be `lazy`.
 - `open` is the access level above `public`, for a class that other modules can subclass and
   for the members they can override; see [Classes](classes.md#open-and-other-modules).
 - `import` brings a Rust crate's names into scope (`import serde`, `import serde_json.to_string`);
   see [Rust interop](rust-interop.md#using-rust-crates). An `import` of anything that is not a
   crate passed to the compiler, such as `import Foundation`, is accepted and ignored.
 
-```swift,fail
-struct Cache {
-    lazy var value = 42
+```swift
+struct Report {
+    let rows: [Int]
+    lazy var total: Int = rows.reduce(0, +)
 }
+var r = Report(rows: [1, 2, 3])
+print(r)
+print(r.total, r)
 ```
 
-```error
-`lazy` is not supported in rustyswift
+```output
+Report(rows: [1, 2, 3], $__lazy_storage_$_total: nil)
+6 Report(rows: [1, 2, 3], $__lazy_storage_$_total: Optional(6))
 ```
 
 ## Classes

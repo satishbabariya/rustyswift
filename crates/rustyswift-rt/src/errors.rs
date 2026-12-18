@@ -100,3 +100,82 @@ impl<'a, T> ErrorCastRef<'a, T> for &ErrorCast<'a, T> {
         self.0
     }
 }
+
+// ── throwing closures passed to collection algorithms (`try xs.map { try f($0) }`)
+//
+// The closure returns a `Result`; an adapter turns it into what the algorithm expects, records the
+// first error in a slot and stops calling the closure after it. `ts_try_run` gives the slot and
+// turns a recorded error into the call's error.
+
+/// The error type of an untyped `throws`.
+pub type AnyError = Box<dyn std::error::Error>;
+
+thread_local! {
+    /// Set when an adapter records an error: the sequence algorithms stop taking elements, so an
+    /// iterator is not drained (or, when endless, run forever) after the error.
+    static TRY_STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Has a throwing closure of the running algorithm thrown?
+#[inline]
+pub fn ts_try_stopped() -> bool {
+    TRY_STOPPED.with(|s| s.get())
+}
+
+/// `it`'s elements until a throwing closure throws; the next element is not taken.
+#[inline]
+pub fn ts_until_stopped<I: Iterator>(mut it: I) -> impl Iterator<Item = I::Item> {
+    std::iter::from_fn(move || if ts_try_stopped() { None } else { it.next() })
+}
+
+/// Runs `body` with an empty error slot: `Err` with the error an adapter recorded, if any.
+pub fn ts_try_run<R>(body: impl FnOnce(&mut Option<AnyError>) -> R) -> Result<R, AnyError> {
+    let mut slot = None;
+    let outer = TRY_STOPPED.with(|s| s.replace(false));
+    let r = body(&mut slot);
+    TRY_STOPPED.with(|s| s.set(outer));
+    match slot {
+        Some(e) => Err(e),
+        None => Ok(r),
+    }
+}
+
+// Each adapter is called once per element, from a closure the lowering writes around the
+// user's closure (`|a| ts_try_val(slot, a, |x| …)`): passing the element first lets rustc infer
+// the closure's parameter type from the algorithm.
+
+/// `map`: the closure's value, or `None` once an error is recorded (`ts_try_unwrap_all` drops them).
+pub fn ts_try_val<A, U>(slot: &mut Option<AnyError>, a: A, f: impl FnOnce(A) -> Result<U, AnyError>) -> Option<U> {
+    if slot.is_some() {
+        return None;
+    }
+    match f(a) {
+        Ok(u) => Some(u),
+        Err(e) => {
+            *slot = Some(e);
+            TRY_STOPPED.with(|s| s.set(true));
+            None
+        }
+    }
+}
+
+/// `compactMap`: the closure's optional, or `None` once an error is recorded.
+pub fn ts_try_opt<A, U>(slot: &mut Option<AnyError>, a: A, f: impl FnOnce(A) -> Result<Option<U>, AnyError>) -> Option<U> {
+    ts_try_val(slot, a, f).flatten()
+}
+
+/// `forEach`.
+pub fn ts_try_unit<A>(slot: &mut Option<AnyError>, a: A, f: impl FnOnce(A) -> Result<(), AnyError>) {
+    ts_try_val(slot, a, f);
+}
+
+/// `filter`, `allSatisfy`, `contains(where:)`, `first(where:)`: after an error, `stop` (the
+/// answer that ends the algorithm early: `true` for `contains`, `false` for `allSatisfy`).
+pub fn ts_try_pred<A>(slot: &mut Option<AnyError>, a: A, f: impl FnOnce(A) -> Result<bool, AnyError>, stop: bool) -> bool {
+    ts_try_val(slot, a, f).unwrap_or(stop)
+}
+
+/// `map`'s values once no error was recorded: every one is there.
+pub fn ts_try_unwrap_all<U>(v: Vec<Option<U>>) -> Vec<U> {
+    v.into_iter().flatten().collect()
+}

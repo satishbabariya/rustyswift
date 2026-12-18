@@ -57,6 +57,49 @@ macro_rules! labeled_tuple {
 }
 labeled_tuple!((0 A, 1 B) (0 A, 1 B, 2 C) (0 A, 1 B, 2 C, 3 D) (0 A, 1 B, 2 C, 3 D, 4 E) (0 A, 1 B, 2 C, 3 D, 4 E, 5 F));
 
+/// An array of labeled tuples: `[(key: "a", value: 1)]`.
+pub struct LabeledSeq<'a, T>(pub &'a [&'a str], pub &'a [T]);
+
+impl<T> LabeledSwift for LabeledSeq<'_, T>
+where
+    for<'x> Labeled<'x, T>: LabeledSwift,
+{
+    fn ts_labeled(&self) -> String {
+        let items: Vec<String> = self.1.iter().map(|t| Labeled(self.0, t).ts_labeled()).collect();
+        format!("[{}]", items.join(", "))
+    }
+}
+
+impl<T: Debug> LabeledDebug for &LabeledSeq<'_, T> {
+    fn ts_labeled(&self) -> String {
+        format!("{:?}", self.1)
+    }
+}
+
+/// An optional labeled tuple: `Optional((key: "a", value: 1))`, `nil`.
+pub struct LabeledOpt<'a, T>(pub &'a [&'a str], pub &'a Option<T>);
+
+impl<T> LabeledSwift for LabeledOpt<'_, T>
+where
+    for<'x> Labeled<'x, T>: LabeledSwift,
+{
+    fn ts_labeled(&self) -> String {
+        match self.1 {
+            Some(t) => format!("Optional({})", Labeled(self.0, t).ts_labeled()),
+            None => "nil".to_string(),
+        }
+    }
+}
+
+impl<T: Debug> LabeledDebug for &LabeledOpt<'_, T> {
+    fn ts_labeled(&self) -> String {
+        match self.1 {
+            Some(t) => format!("Optional({t:?})"),
+            None => "nil".to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +112,13 @@ mod tests {
         #[derive(Debug)]
         struct Opaque;
         assert_eq!((&Labeled(&["a", "b"], &(Opaque, 1))).ts_labeled(), "(Opaque, 1)");
+    }
+
+    #[test]
+    fn arrays_and_optionals() {
+        let v = vec![(String::from("a"), 1i64), (String::from("b"), 2)];
+        assert_eq!((&LabeledSeq(&["key", "value"], &v)).ts_labeled(), "[(key: \"a\", value: 1), (key: \"b\", value: 2)]");
+        assert_eq!((&LabeledOpt(&["key", "value"], &v.first().cloned())).ts_labeled(), "Optional((key: \"a\", value: 1))");
+        assert_eq!((&LabeledOpt::<(i64, i64)>(&["x", "y"], &None)).ts_labeled(), "nil");
     }
 }

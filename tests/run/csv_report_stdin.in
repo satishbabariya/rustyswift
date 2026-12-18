@@ -1,0 +1,8 @@
+region,product,units,price
+east, apple, 10, 0.5
+west,pear,4,1.25
+east,pear,2,1.25
+north,apple,x,0.5
+west,plum
+
+north,plum,7,2

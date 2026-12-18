@@ -21,9 +21,9 @@ pub(crate) enum DeclCtx {
 
 const CONTEXTUAL_MODIFIERS: &[&str] = &[
     "mutating", "consuming", "borrowing", "indirect", "prefix", "infix", "postfix", "final", "convenience", "weak", "unowned", "override",
-    "required", "open", "async", "nonisolated",
+    "required", "open", "async", "nonisolated", "lazy",
 ];
-const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "lazy", "package", "dynamic", "optional"];
+const UNSUPPORTED_MODIFIERS: &[&str] = &["nonmutating", "package", "dynamic", "optional"];
 
 fn is_decl_keyword(t: &Token) -> bool {
     matches!(
@@ -292,6 +292,7 @@ impl<'a> Parser<'a> {
                     Some("convenience") => mods.is_convenience = true,
                     Some("async") => mods.is_async = true,
                     Some("nonisolated") => mods.is_nonisolated = true,
+                    Some("lazy") => mods.lazy = Some(t.span),
                     Some("weak") => mods.ownership = Some(RefOwnership::Weak),
                     Some("unowned") => {
                         mods.ownership = Some(RefOwnership::Unowned);
@@ -575,10 +576,21 @@ impl<'a> Parser<'a> {
                     self.error(pattern.span, "a property with an initial value cannot have `get`/`set` accessors");
                 }
             }
-            let Accessors { getter, setter, will_set, did_set, .. } = acc;
-            out.push((VarDecl { is_let, pattern, ty, init, getter, setter, will_set, did_set }, self.prev_span));
+            let Accessors { getter, setter, will_set, did_set, settable } = acc;
+            out.push((VarDecl { is_let, pattern, ty, init, getter, setter, will_set, did_set, settable }, self.prev_span));
             if !self.eat(TokenKind::Comma) {
                 break;
+            }
+        }
+        // `var w, h: Double`: a bare name takes the type annotation of the next name that has one
+        let mut next_ty: Option<Type> = None;
+        for (d, _) in out.iter_mut().rev() {
+            let bare = d.init.is_none() && d.getter.is_none() && d.setter.is_none() && d.will_set.is_none() && d.did_set.is_none();
+            match &d.ty {
+                Some(t) if bare => next_ty = Some(t.clone()),
+                Some(_) => next_ty = None,
+                None if bare => d.ty = next_ty.clone(),
+                None => next_ty = None,
             }
         }
         out

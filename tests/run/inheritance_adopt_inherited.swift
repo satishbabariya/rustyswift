@@ -55,3 +55,11 @@ for x in borrow s { print(x.speak()) }
 print(talk(Puppy(name: "q")), talk(Cat(name: "c")))
 let n: any Named = Puppy(name: "n")
 print(n.title)
+
+// the settable requirement through `T: P` and `any P`
+func relabel<T: Labeled>(_ x: inout T, _ s: String) { x.label += s }
+var leaf = Leaf()
+relabel(&leaf, "!")
+var anyL: any Labeled = leaf
+anyL.label = "via any"
+print(leaf.label)

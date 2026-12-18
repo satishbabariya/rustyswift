@@ -194,6 +194,25 @@ errors thrown here are not handled
 mark the enclosing function `throws`, or wrap the call in `do { … } catch { … }`
 ```
 
+So is a `do` whose clauses may not catch every error, in a function that does not throw (at top
+level, an error no clause catches stops the program):
+
+```swift,fail
+enum E: Error { case a, b }
+func f() throws { throw E.a }
+func g() {
+    do {
+        try f()
+    } catch E.a {
+        print("a")
+    }
+}
+```
+
+```error
+errors thrown from here are not handled because the enclosing catch is not exhaustive
+```
+
 `try` covers everything to its right, so `try! a() == b` and `try? a() + b()` apply to both calls:
 
 ```swift
@@ -556,7 +575,33 @@ do {
 too big: 5
 ```
 
-Standard-library methods such as `map` do not rethrow: a closure passed to them cannot throw.
+The collection algorithms `map`, `compactMap`, `filter`, `forEach`, `allSatisfy`,
+`contains(where:)`, `first(where:)`, `firstIndex(where:)` and `lastIndex(where:)` rethrow too: their
+closure may throw when the call is marked `try`. The first error stops the calls and is the
+call's error.
+
+```swift
+enum E: Error { case negative(Int) }
+func check(_ x: Int) throws -> Int {
+    if x < 0 { throw E.negative(x) }
+    return x * 10
+}
+
+do {
+    print(try [1, 2].map { try check($0) })
+    print(try [3, -4, 5].filter { try check($0) > 0 })
+} catch E.negative(let n) {
+    print("negative:", n)
+}
+```
+
+```output
+[10, 20]
+negative: -4
+```
+
+Other standard-library methods (`sorted(by:)`, `reduce`) do not rethrow yet: a closure passed to them
+cannot throw.
 
 ## Errors from Rust std
 

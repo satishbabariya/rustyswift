@@ -1,0 +1,11 @@
+# A package of three modules: the program and two library targets.
+[package]
+name = "Layers"
+path = "Sources/Layers"
+
+[dependencies]
+Geometry = { path = "../Geometry" }
+
+[targets]
+Model = { path = "Sources/Model" }
+Store = { path = "Sources/Store", deps = "Model" }

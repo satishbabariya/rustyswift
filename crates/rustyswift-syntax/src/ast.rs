@@ -106,6 +106,8 @@ pub struct Modifiers {
     pub is_actor: bool,
     /// `nonisolated func` / `nonisolated let` in an actor
     pub is_nonisolated: bool,
+    /// `lazy var` (a stored property computed when first read), with the modifier's span
+    pub lazy: Option<Span>,
 }
 
 impl Modifiers {
@@ -205,6 +207,10 @@ pub struct InitDecl {
     pub rust_base: Option<String>,
 }
 
+/// The parameter type of an `inout` parameter in a function type, `(inout T) -> Void`: the path
+/// type `inout·<T>` (`·` is not a character a program can write).
+pub const INOUT_TYPE: &str = "inout·";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamMode {
     Owned,
@@ -274,6 +280,8 @@ pub struct VarDecl {
     /// stored property observers
     pub will_set: Option<Accessor>,
     pub did_set: Option<Accessor>,
+    /// protocol requirement `{ get set }`
+    pub settable: bool,
 }
 
 #[derive(Clone, Debug)]

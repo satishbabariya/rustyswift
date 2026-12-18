@@ -885,7 +885,12 @@ impl<'a> Lcx<'a> {
                     args.push(self.rb.expr_ident(id.name.as_str(), fsp));
                 }
             }
-            let callee = self.rb.expr_path(self.rb.path(&[&name.name, f.ident.name.as_str()], fsp));
+            // a `{ get set }` requirement's setter goes through the object's `&self` setter
+            let target = match f.ident.name.as_str().strip_prefix("ts_set_") {
+                Some(prop) if self.ix.protocols.get(&name.name).is_some_and(|p| p.settable.contains(prop)) => format!("__ts_set_ref_{prop}"),
+                _ => f.ident.name.as_str().to_string(),
+            };
+            let callee = self.rb.expr_path(self.rb.path(&[&name.name, &target], fsp));
             let call = self.rb.call(callee, args, fsp);
             // an `async` requirement forwards with `.await`
             let call = if f.sig.header.coroutine_marker.is_some() { self.rb.await_(call, fsp) } else { call };
@@ -916,6 +921,33 @@ impl<'a> Lcx<'a> {
         let self_ty = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![t], nsp);
         let path = self.rb.path(&[&name.name], nsp);
         self.rb.impl_(g, Some(path), self_ty, items, sp)
+    }
+
+    /// A class's setter for a `{ get set }` requirement takes `&self` (it writes through the
+    /// object's cells): it becomes the hidden `__ts_set_ref_x`, and the requirement's
+    /// `ts_set_x(&mut self, v)` calls it.
+    fn settable_witnesses(&mut self, pname: &str, a: &mut ThinVec<Box<r::AssocItem>>) {
+        let Some(settable) = self.ix.protocols.get(pname).map(|p| p.settable.clone()) else { return };
+        let mut extra = vec![];
+        for it in a.iter_mut() {
+            let r::AssocItemKind::Fn(f) = &mut it.kind else { continue };
+            let Some(prop) = f.ident.name.as_str().strip_prefix("ts_set_").filter(|p| settable.contains(*p)).map(str::to_string) else { continue };
+            let fsp = f.sig.span;
+            let hidden = format!("__ts_set_ref_{prop}");
+            let mut w = f.clone();
+            f.ident = self.rb.ident(&hidden, f.ident.span);
+            let mut args = thin_vec![self.rb.expr_ident("self", fsp)];
+            for p in w.sig.decl.inputs.iter().skip(1) {
+                if let r::PatKind::Ident(_, id, _) = &p.pat.kind {
+                    args.push(self.rb.expr_ident(id.name.as_str(), fsp));
+                }
+            }
+            w.sig.decl.inputs[0] = self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Mut), fsp);
+            let callee = self.rb.expr_path(self.rb.path(&["Self", &hidden], fsp));
+            w.body = Some(self.rb.block_of_expr(self.rb.call(callee, args, fsp)));
+            extra.push(self.rb.assoc(r::AssocItemKind::Fn(w), false, fsp));
+        }
+        a.extend(extra);
     }
 
     /// `impl<__T: ?Sized + P + Class> P for Rc<__T>` for a protocol that is not class-constrained
@@ -1510,7 +1542,14 @@ impl<'a> Lcx<'a> {
                 let sp = m.span;
                 let body = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
                 let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span: sp }], span: sp };
-                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+                // a `{ get set }` requirement: `set { self.name = newValue }`
+                let setter = (!v.is_let && self.ix.protocols.get(&trait_impls[i].1).is_some_and(|p| p.settable.contains(&id.name))).then(|| {
+                    let field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
+                    let value = Expr { kind: ExprKind::Ident(Ident { name: "newValue".into(), span: sp }, vec![]), span: sp };
+                    let assign = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(field), Box::new(value)), span: sp };
+                    Accessor { param: None, span: sp, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(assign), span: sp }], span: sp } }
+                });
+                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter, will_set: None, did_set: None, settable: false };
                 Some((i, Item { attrs: vec![], vis: m.vis, mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
             })
             .collect();
@@ -1557,6 +1596,14 @@ impl<'a> Lcx<'a> {
                 format!("stored property '{}' has no initial value; add an `init` that assigns it", missing.first().copied().unwrap_or("?")),
             );
         }
+        // a method that prints one of the class's type parameters gets a `SwiftDescription`
+        // bound for it, as a generic struct's does (#233)
+        self.inherent_type_params = self.describe_type_params(&s.generics).map(|own| {
+            let names: HashSet<String> = own.keys().cloned().collect();
+            // (all members: a printed stored property `value: T` counts)
+            let by_method = super::describe::describe_methods(&names, &all_members);
+            (own, by_method)
+        });
         for m in &inherent {
             let msp = self.sp(m.span);
             match &m.kind {
@@ -1568,6 +1615,7 @@ impl<'a> Lcx<'a> {
                 _ => self.member_into(m, &mut assoc, FnKind::Method, false),
             }
         }
+        self.inherent_type_params = None;
         // `static func ==`: its body function (`Point::ts_op_eq`); `class_eq_impls` adds the
         // `PartialEq` impl
         let mut eq_items = ThinVec::new();
@@ -1618,6 +1666,7 @@ impl<'a> Lcx<'a> {
             for m in self.shadowing_members(pname, &name.name, &all_members) {
                 self.member_into(&m, &mut a, FnKind::Method, false);
             }
+            self.settable_witnesses(pname, &mut a);
             let psp = self.sp(pty.span);
             let TypeKind::Path(segs) = &pty.kind else { continue };
             let path = self.type_path(segs, psp);

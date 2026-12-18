@@ -737,6 +737,7 @@ impl Lcx<'_> {
                 setter: None,
                 will_set: None,
                 did_set: None,
+                settable: false,
             }),
             span: isp,
         };

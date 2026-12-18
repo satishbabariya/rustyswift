@@ -3,7 +3,7 @@
 RustySwift's errors come from two places:
 
 - **The RustySwift frontend** reports syntax errors and constructs it does not support (for example
-  `` `lazy` is not supported in RustySwift ``). These have no error code.
+  `` `dynamic` is not supported in rustyswift ``). These have no error code.
 - **rustc** reports type errors, borrow-checker errors and everything else, with an error code
   such as `E0382`. RustySwift rewrites them into Swift terms before they are printed: `Vec<i64>` is
   shown as `[Int]`, `Option<T>` as `T?`, `&T` as `borrowing T`, `.clone()` as `copy`, `let mut`

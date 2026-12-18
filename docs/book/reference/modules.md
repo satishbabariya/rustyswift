@@ -4,7 +4,7 @@ A RustySwift **module** is a set of `.swift` files compiled together into one Ru
 Swift module is a set of `.swift` files. Every top-level declaration of every file is visible in
 all the other files, with no `import` and in any order. A module is either a program or a
 **library** that other modules `import`. A **package** is a directory with a `rustyswift.toml`
-manifest that names a module and its dependencies, and is built by `rustyswift build`, `run` and `test`.
+manifest that names a module (or [several](#several-modules-in-one-package)) and its dependencies, and is built by `rustyswift build`, `run` and `test`.
 
 ## Compiling several files
 
@@ -270,9 +270,11 @@ App/
 [package]
 name = "App"            # the module name; `import App` for a library
 type = "bin"            # "bin" (a program, the default) or "lib" (a library)
+# path = "Sources/App"  # where its files are (default: src/)
 
 [dependencies]
 Geometry = { path = "../Geometry" }   # another rustyswift package; it must be a library
+Json = { git = "https://github.com/acme/json.git", tag = "v1.2.0" }   # or branch = "…", rev = "…"
 
 [rust]
 deps = "rust-deps"      # a Cargo package whose [dependencies] the module can import
@@ -294,6 +296,65 @@ A program builds to `.build/debug/<name>`; a library to `.build/debug/lib<name>.
 interface. Dependencies are built first, into the same directory, and only rebuilt when their
 files change.
 
+Dependencies that do not depend on each other compile in parallel, up to one per CPU core
+(`RUSTYSWIFT_JOBS=<n>` sets the number). A debug build is incremental, as with Cargo: rustc keeps
+its work in `.build/debug/incremental/`, so a rebuild after a small change reuses most of the
+previous one. A `--release` build is not incremental.
+
+### Several modules in one package
+
+A large program is easier to build as several modules: each compiles on its own, independent
+ones in parallel, and a change to one rebuilds only it and the modules that import it. A
+package's `[targets]` are library modules with their own source directories, built by the same
+`rustyswift build`:
+
+```toml
+[package]
+name = "Layers"
+path = "Sources/Layers"   # the package's own module (default: src/)
+
+[dependencies]
+Geometry = { path = "../Geometry" }
+
+[targets]
+Model = { path = "Sources/Model" }                  # path defaults to the target's name
+Store = { path = "Sources/Store", deps = "Model" }  # targets it imports (separated by spaces or commas)
+```
+
+Every target can import the package's `[dependencies]` and the targets its `deps` names; the
+package's own module, and its `tests/`, can import all of them. Targets are libraries (their
+`public` declarations are their interface), their names must differ from the package's and its
+dependencies', their directories must be inside the package directory and must not overlap, and they may not depend on each other in a
+cycle. `tests/modules/packages/Layers` is an example.
+
+### Git dependencies and `rustyswift.lock`
+
+A dependency can come from a git repository: `{ git = "<url>", version = "^1.2" }` (the newest
+tag, `v1.4.0` or `1.4.0`, that the requirement allows), `tag = "v1.2.0"`, `branch = "main"`,
+`rev = "<commit>"`, or none of them for the repository's default branch. Version requirements are
+Cargo's: `^1.2` (also written `1.2`: at least 1.2.0, below 2.0.0), `~1.2.3` (below 1.3.0),
+`=1.2.3`, `>=1.2, <3`, `*`; a pre-release tag (`v2.0.0-beta.1`) is chosen only by a requirement
+that names a pre-release. A local repository works
+too (`git = "../json"`). The first build resolves each git dependency, its dependencies' too, to a
+commit and records it in `rustyswift.lock` next to the root package's manifest:
+
+```toml
+[git]
+Json = { git = "https://github.com/acme/json.git", ref = "tag=v1.2.0", rev = "4f1c2a…" }
+```
+
+Later builds use the recorded commits, even when a branch has moved on, so commit the lock file
+and every build of a revision builds the same code. `rustyswift update` resolves every git
+dependency again and rewrites the lock file; changing a dependency's `git`, `tag`, `branch` or `rev`
+in a manifest resolves that one again on the next build. `rustyswift build --locked` (and `run`,
+`test`) fails instead of changing the lock file, for CI. Commits are checked out once into the
+cache (`~/.cache/rustyswift/git`), shared by every package, so a build whose commits are already
+there needs no network.
+
+Two libraries may declare the same name. A name used without its module must then be qualified,
+as in Swift: `Metric.convert(2)`, `Imperial.Length(value: 4)`, `Metric.unitName` each reach their own
+library's declaration (`tests/modules/packages/UnitsApp`).
+
 ## What is not there yet
 
 - A `private` member declared in an extension in another file than its type is lowered into the
@@ -302,4 +363,6 @@ files change.
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary
   module format, no versioning, and no resilience: rebuild the clients when a library changes.
-- Packages come from local paths only; there is no registry or version resolution.
+- Packages come from local paths and git repositories; there is no registry. One version of each
+  package is used in a build: when two packages require one by version (`^1.0` and `~1.0.0`), it
+  is the newest version both allow, and requirements that no version meets are an error.

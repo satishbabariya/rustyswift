@@ -381,6 +381,11 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(i) => self.elem_type(i),
             ExprKind::Ownership(_, i) => self.elem_type(i),
             ExprKind::Member(b, n) if n.name == "indices" && self.type_of(b).is_some() => Some(named_type("Int")),
+            // `zip(a, b)`: pairs of their elements
+            ExprKind::Call(f, args) if matches!(&f.kind, ExprKind::Ident(id, _) if id.name == "zip") && !self.ix.funcs_by_base.contains_key("zip") && args.len() == 2 && args.iter().all(|a| a.label.is_none()) => {
+                let (a, b) = (self.elem_type(&args[0].value)?, self.elem_type(&args[1].value)?);
+                Some(Type { kind: TypeKind::Tuple(vec![a, b], vec![None, None]), span: seq.span })
+            }
             _ => {
                 let t = self.norm_ty(&self.type_of(seq)?);
                 match t.kind {
@@ -506,6 +511,8 @@ impl<'a> Lcx<'a> {
                 let t = self.var_type(&id.name)?;
                 if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
             }
+            // `Metric.x`: the global of that library
+            ExprKind::Ident(id, g) if g.is_empty() && let Some(t) = self.qualifier.get(&id.span.lo).and_then(|q| self.extern_cell_types.get(&(q.clone(), id.name.clone()))) => t.clone(),
             ExprKind::Ident(id, g) if g.is_empty() => {
                 if let Some(t) = self.var_type(&id.name) {
                     t
@@ -535,6 +542,8 @@ impl<'a> Lcx<'a> {
                 let t = self.norm_ty(&self.type_of(i)?);
                 if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
             }
+            // `x as Any` (silencing Swift's optional-to-Any warning) keeps the value's type
+            ExprKind::Cast(i, CastKind::As, t) if is_bare_any(t) && !self.ix.types.contains("Any") => return self.type_of(i),
             ExprKind::Cast(_, CastKind::As, t) => t.clone(),
             ExprKind::Cast(_, CastKind::AsForce, t) => t.clone(),
             ExprKind::Cast(_, CastKind::AsOptional, t) => mk(TypeKind::Optional(Box::new(t.clone()))),
@@ -562,15 +571,21 @@ impl<'a> Lcx<'a> {
             // `[Dog(), Cat()]` is `[Animal]`: the nearest common superclass
             ExprKind::Array(es) if let Some(j) = self.class_join_of(&es.iter().collect::<Vec<_>>()) => mk(TypeKind::Array(Box::new(named_type(&j)))),
             ExprKind::Array(es) => {
-                let el = es.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
-                    if es.is_empty() || !es.iter().all(is_literalish) {
+                let has_nil = es.iter().any(|x| matches!(x.kind, ExprKind::Nil));
+                let typed: Vec<&Expr> = es.iter().filter(|x| !matches!(x.kind, ExprKind::Nil)).collect();
+                let el = typed.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
+                    if typed.is_empty() || !typed.iter().all(|x| is_literalish(x)) {
                         None
-                    } else if es.iter().any(has_float_literal) {
+                    } else if typed.iter().any(|x| has_float_literal(x)) {
                         Some(named_type("Double"))
-                    } else {
+                    } else if typed.iter().all(|x| matches!(x.kind, ExprKind::Int(_))) {
                         Some(named_type("Int"))
+                    } else {
+                        typed.iter().find_map(|x| self.type_of(x))
                     }
                 })?;
+                // `[1, nil, 3]` is `[Int?]`
+                let el = if has_nil && !matches!(self.norm_ty(&el).kind, TypeKind::Optional(_)) { Type { kind: TypeKind::Optional(Box::new(el)), span: e.span } } else { el };
                 mk(TypeKind::Array(Box::new(el)))
             }
             ExprKind::Dictionary(ps) => {
@@ -622,8 +637,15 @@ impl<'a> Lcx<'a> {
         match op {
             BinOp::NilCoalesce => {
                 let lt = self.type_of(l).map(|t| self.norm_ty(&t));
-                match lt.map(|t| t.kind) {
-                    Some(TypeKind::Optional(i)) => Some(*i),
+                match lt.map(|t| (t.kind, t.span)) {
+                    // `a ?? b` with an optional `b` is optional
+                    Some((TypeKind::Optional(i), sp))
+                        if !matches!(i.kind, TypeKind::Optional(_))
+                            && (matches!(r.kind, ExprKind::Nil) || self.type_of(r).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)))) =>
+                    {
+                        Some(Type { kind: TypeKind::Optional(i), span: sp })
+                    }
+                    Some((TypeKind::Optional(i), _)) => Some(*i),
                     _ => self.type_of(r),
                 }
             }
@@ -810,8 +832,15 @@ impl<'a> Lcx<'a> {
     /// the receiver's type arguments substituted and the method's type parameters bound from the
     /// arguments, including a closure argument's result (#117).
     fn generic_method_ret(&self, f: &FuncInfo, owner: &Type, args: &[Arg]) -> Option<Type> {
+        self.generic_method_ret_with(f, owner, args, HashMap::new())
+    }
+
+    /// `generic_method_ret`, with more of the receiver's names bound (`Element` of an Array
+    /// calling a method of an `extension Sequence`).
+    fn generic_method_ret_with(&self, f: &FuncInfo, owner: &Type, args: &[Arg], extra: HashMap<String, Type>) -> Option<Type> {
         let r = f.ret.as_ref()?;
         let mut owner_map: HashMap<String, Type> = self.owner_subst(owner, |c| self.declares_method(c, &f.base));
+        owner_map.extend(extra);
         let mapping = match_args(&f.params, args)?;
         let mut map: HashMap<String, Type> = HashMap::new();
         for (p, m) in f.params.iter().zip(mapping) {
@@ -857,8 +886,8 @@ impl<'a> Lcx<'a> {
         let r = f.ret.as_ref()?;
         let mapping = match_args(&f.params, args)?;
         let mut map = HashMap::new();
-        for (p, m) in f.params.iter().zip(mapping) {
-            let super::expr::ArgMap::Arg(i) = m else { continue };
+        for (p, m) in f.params.iter().zip(mapping.iter()) {
+            let super::expr::ArgMap::Arg(i) = *m else { continue };
             if matches!(args[i].value.kind, ExprKind::Closure(_)) {
                 continue;
             }
@@ -868,6 +897,36 @@ impl<'a> Lcx<'a> {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
                     && !mentions(&t, &f.generics)
+                {
+                    map.insert(g.clone(), t);
+                }
+            }
+        }
+        // closure arguments, in order: their parameter types come from their own annotations or
+        // from what is bound already, their results from their bodies
+        // (`compose({ (s: String) in s.uppercased() }, { $0 + "!" })` → `(String) -> String`)
+        for (p, m) in f.params.iter().zip(mapping) {
+            let super::expr::ArgMap::Arg(i) = m else { continue };
+            let ExprKind::Closure(c) = &args[i].value.kind else { continue };
+            let pt = self.norm_ty(&p.ty);
+            let TypeKind::Function { params: fps, effects, .. } = &pt.kind else { continue };
+            let mut cps = vec![];
+            for (k, fp) in fps.iter().enumerate() {
+                let declared = c.params.as_ref().and_then(|ps| ps.get(k)).and_then(|cp| cp.ty.as_ref()).map(|t| self.norm_ty(t));
+                let t = declared.or_else(|| Some(subst(fp, &map, None)).filter(|t| !mentions(t, &f.generics)));
+                let Some(t) = t else { break };
+                cps.push(t);
+            }
+            if cps.len() != fps.len() {
+                continue;
+            }
+            let Some(rt) = self.closure_result_type(c, &cps) else { continue };
+            let at = mk(TypeKind::Function { params: cps, effects: effects.clone(), ret: Box::new(rt) });
+            for g in &f.generics {
+                if !map.contains_key(g)
+                    && let Some(t) = super::item::bind_assoc(&pt, &at, g)
+                    && !mentions(&t, &f.generics)
+                    && !matches!(t.kind, TypeKind::Infer)
                 {
                     map.insert(g.clone(), t);
                 }
@@ -933,6 +992,25 @@ impl<'a> Lcx<'a> {
             }
         }
         None
+    }
+
+    /// What `reduce`'s combining closure returns, from its element parameter alone (the
+    /// accumulator's type is what is being found): `{ $0 + $1.price }` → `Double`.
+    pub fn reduce_result_type(&self, c: &Closure, elem: &Type) -> Option<Type> {
+        if let Some(r) = &c.ret {
+            return Some(self.norm_ty(r));
+        }
+        let [stmt] = c.body.stmts.as_slice() else { return None };
+        let (StmtKind::Expr(e) | StmtKind::Return(Some(e))) = &stmt.kind else { return None };
+        let name = match &c.params {
+            Some(ps) if ps.len() == 2 => ps[1].name.as_ref()?.name.clone(),
+            Some(_) => return None,
+            None => "__dollar1".to_string(),
+        };
+        self.ty_overlay.borrow_mut().push(HashMap::from([(name, elem.clone())]));
+        let t = self.type_of(e);
+        self.ty_overlay.borrow_mut().pop();
+        t.filter(|t| !matches!(t.kind, TypeKind::Infer))
     }
 
     pub fn closure_result_type(&self, c: &Closure, params: &[Type]) -> Option<Type> {
@@ -1038,6 +1116,22 @@ impl<'a> Lcx<'a> {
         if let Some(f) = self.method_on(&owner_name, name, args) {
             return self.ret_of(&f, Some(&o)).or_else(|| self.generic_method_ret(&f, &o, args));
         }
+        // a method of the program's `extension Sequence` (or a collection protocol) called on an
+        // Array, Set, Dictionary or String: its `Element` is the receiver's element
+        if matches!(owner_name.as_str(), "Array" | "Set" | "Dictionary" | "String")
+            && let Some(el) = match &o.kind {
+                TypeKind::Dictionary(k, v) => Some(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())]))),
+                TypeKind::Path(segs) if owner_name == "Set" => segs[0].generic_args.first().cloned(),
+                _ => self.seq_elem(&o),
+            }
+            && let Some(f) = ["Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection", "MutableCollection", "RangeReplaceableCollection"]
+                .iter()
+                .filter(|p| !self.ix.protocols.contains_key(**p))
+                .find_map(|p| self.method_on(p, name, args))
+        {
+            let extra: HashMap<String, Type> = [("Element".to_string(), el)].into_iter().collect();
+            return self.generic_method_ret_with(&f, &o, args, extra);
+        }
         // an `OptionSet`'s set algebra (#153)
         if self.option_set_type(Some(&o)).is_some() {
             match name {
@@ -1067,6 +1161,15 @@ impl<'a> Lcx<'a> {
                 _ => r,
             };
             return Some(mk(TypeKind::Array(Box::new(r))));
+        }
+        // `parts.map(String.init)`: an Array of that type
+        if name == "map"
+            && let [Arg { value: Expr { kind: ExprKind::Member(t, n), .. }, label: None, .. }] = args
+            && n.name == "init"
+            && self.seq_elem(&o).is_some()
+            && let Some(t) = super::expr::type_of_type_expr(t)
+        {
+            return Some(mk(TypeKind::Array(Box::new(self.norm_ty(&t)))));
         }
         // `logs.flatMap { $0.entries }`: an Array, of the closure's elements when they are known
         if let (TypeKind::Array(e), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (&o.kind, args)
@@ -1124,6 +1227,10 @@ impl<'a> Lcx<'a> {
                 _ => return None,
             },
             // `counts.sorted { … }`: an Array of `(key: K, value: V)`
+            // `d.min { $0.value < $1.value }`, `d.first(where:)`: `(key: K, value: V)?`
+            (TypeKind::Dictionary(k, v), "first" | "min" | "max" | "randomElement") if args.len() <= 1 && args.iter().all(|a| matches!(a.value.kind, ExprKind::Closure(_))) => {
+                mk(TypeKind::Optional(Box::new(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())])))))
+            }
             (TypeKind::Dictionary(k, v), "sorted" | "shuffled") => {
                 mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())])))))
             }
@@ -1412,6 +1519,13 @@ impl<'a> Lcx<'a> {
                     let k = self.closure_result_type(c, std::slice::from_ref(&el))?;
                     Some(mk(TypeKind::Dictionary(Box::new(k), Box::new(mk(TypeKind::Array(Box::new(el)))))))
                 }
+                // `Dictionary(uniqueKeysWithValues: zip(keys, values))`: the pairs' types
+                "Dictionary" if matches!(args, [a] if a.label.as_ref().is_some_and(|l| l.name == "uniqueKeysWithValues")) => {
+                    let el = self.elem_type(&args[0].value)?;
+                    let TypeKind::Tuple(ts, _) = self.norm_ty(&el).kind else { return None };
+                    let [k, v] = <[Type; 2]>::try_from(ts).ok()?;
+                    Some(mk(TypeKind::Dictionary(Box::new(k), Box::new(v))))
+                }
                 // `Set<Job>(jobs)`, `Set(jobs)`: the sequence's elements
                 "Set" if gargs.len() == 1 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
                 "Set" if matches!(args, [a] if a.label.is_none()) => {
@@ -1481,4 +1595,9 @@ pub struct ScopeSave {
 
 fn ty_has_no_args(t: &Type) -> bool {
     matches!(&t.kind, TypeKind::Path(segs) if segs.iter().all(|s| s.generic_args.is_empty()))
+}
+
+/// The type `Any`, unqualified.
+pub fn is_bare_any(t: &Type) -> bool {
+    matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Any" && s[0].generic_args.is_empty())
 }

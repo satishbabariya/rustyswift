@@ -180,6 +180,8 @@ impl Lcx<'_> {
         let cand_names: HashSet<&str> = cands.iter().map(|(id, _)| id.name.as_str()).collect();
         // the wanted set: used by a declaration, plus what their initializers need
         let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name) || public.contains(&id.name)).map(|(id, _)| id.name.clone()).collect();
+        let vars: HashSet<&str> = cands.iter().filter(|(_, v)| !v.is_let).map(|(id, _)| id.name.as_str()).collect();
+        wanted.extend(self.stored_closure_uses(file, &vars));
         if wanted.is_empty() {
             out.extend(self.global_cells_items(statics, file));
             return out;
@@ -249,6 +251,76 @@ impl Lcx<'_> {
         out
     }
 
+    /// The top-level `var`s that a stored closure in top-level code names (`button.onTap = {
+    /// taps += 1 }`): a closure assigned to a variable or property, put in an array, or passed
+    /// to an `@escaping` parameter of a function or initializer of this module. Like Swift's
+    /// globals, they outlive the top-level code and are shared with the closure, so they are
+    /// global cells, not locals of `main` the closure would have to borrow. (Not for an async
+    /// closure.)
+    fn stored_closure_uses(&self, file: &File, vars: &HashSet<&str>) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if vars.is_empty() {
+            return out;
+        }
+        let escaping = |f: &crate::index::FuncInfo| f.params.iter().any(|p| p.escaping && !matches!(&p.ty.kind, TypeKind::Function { effects, .. } if effects.is_async));
+        let takes_escaping = |callee: &Expr| -> bool {
+            match &callee.kind {
+                ExprKind::Ident(id, _) => {
+                    self.ix.funcs_by_base.get(&id.name).is_some_and(|fs| fs.iter().any(escaping))
+                        || self.ix.inits.get(&id.name).is_some_and(|fs| fs.iter().any(escaping))
+                        // the standard library's types that keep their closure
+                        || matches!(id.name.as_str(), "AnyIterator" | "AnySequence") && !self.ix.types.contains(&id.name)
+                }
+                ExprKind::Member(_, m) => self.ix.methods_by_base.get(&m.name).is_some_and(|fs| fs.iter().any(|(_, f)| escaping(f))),
+                _ => false,
+            }
+        };
+        let mut visit = |e: &Expr| {
+            let mut scan = |x: &Expr| {
+                // (an async closure may run concurrently with itself, on another thread: it
+                // still cannot change what it captures, as a `@Sendable` closure cannot)
+                let is_async = |c: &Closure| {
+                    c.effects.is_async
+                        || !super::class::walk_block(&c.body, &mut |e| !matches!(e.kind, ExprKind::Await(_)))
+                };
+                if let ExprKind::Closure(c) = &x.kind
+                    && !is_async(c)
+                {
+                    super::class::walk_expr(x, &mut |e| {
+                        if let ExprKind::Ident(id, g) = &e.kind
+                            && g.is_empty()
+                            && vars.contains(id.name.as_str())
+                        {
+                            out.insert(id.name.clone());
+                        }
+                        true
+                    });
+                }
+            };
+            match &e.kind {
+                ExprKind::Assign(_, _, rhs) => scan(rhs),
+                ExprKind::Array(es) => es.iter().for_each(&mut scan),
+                ExprKind::Call(callee, args) if takes_escaping(callee) => args.iter().for_each(|a| scan(&a.value)),
+                _ => {}
+            }
+            true
+        };
+        for item in &file.items {
+            match &item.kind {
+                ItemKind::Stmt(st) => {
+                    super::class::walk_stmt(st, &mut visit);
+                }
+                ItemKind::Var(v) => {
+                    if let Some(init) = &v.init {
+                        super::class::walk_expr(init, &mut visit);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// The thread-local globals of a module (#220): `struct __TsGlobals { x: Global<T>, … }`
     /// and `#[thread_local] static __tsG_<crate>: __TsGlobals`, with an initializer function
     /// `__gi_x()` for each lazy one (declared outside `main.swift`, in a library, or a
@@ -260,7 +332,12 @@ impl Lcx<'_> {
         }
         let types = &self.sess.opts.crate_types;
         let wants_bin = types.is_empty() || types.iter().any(|t| format!("{t:?}") == "Executable");
-        let has_top_code = file.items.iter().any(|i| matches!(i.kind, ItemKind::Stmt(_)));
+        // (a variable's initializer is top-level code too: `var n = initial()` runs in order)
+        let has_top_code = file.items.iter().any(|i| match &i.kind {
+            ItemKind::Stmt(_) => true,
+            ItemKind::Var(v) => v.init.is_some() && !i.mods.is_static,
+            _ => false,
+        });
         let mut fields = String::new();
         let mut inits = String::new();
         let mut sp0 = None;
@@ -491,6 +568,9 @@ impl Lcx<'_> {
                 if v.is_let {
                     this.global_lets.insert(field.clone());
                 }
+                if owner.is_none() {
+                    this.extern_cell_types.insert((krate.clone(), field.clone()), ty.clone());
+                }
                 this.cell_base.insert(field.clone(), base.clone());
                 this.global_cells.insert(field.clone(), crate::index::ClassProp { name: field, kind: crate::index::PropKind::Var, ty: Some(ty), default: None, span });
             };
@@ -623,6 +703,7 @@ impl Lcx<'_> {
             setter: None,
             will_set: None,
             did_set: None,
+            settable: false,
         };
         Some(Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Var(v), span })
     }

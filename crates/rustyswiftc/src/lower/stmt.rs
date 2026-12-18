@@ -286,6 +286,10 @@ impl<'a> Lcx<'a> {
                     self.err(item.span, "local computed variables are not supported; use a function");
                     return;
                 }
+                if let Some(lsp) = item.mods.lazy {
+                    self.err(lsp, "`lazy` is only supported on a stored property of a struct or class");
+                    return;
+                }
                 if item.mods.is_async {
                     self.async_let(item, v, out);
                     return;
@@ -308,6 +312,18 @@ impl<'a> Lcx<'a> {
                     PatternKind::Typed(_, t) => Some(t),
                     _ => None,
                 });
+                // `let inc2 = compose(inc, inc)`: a closure a call returns is a Swift closure value
+                // (`Rc<dyn Fn>`), as if annotated, so it can be passed on and used again
+                let returned_fn = match (annot, &v.pattern.kind, v.init.as_ref()) {
+                    // (and `let again = square`, a second reference to a stored one)
+                    (None, PatternKind::Ident(_), Some(init))
+                        if (matches!(init.kind, ExprKind::Call(..)) && self.impl_fn_value(init)) || (matches!(init.kind, ExprKind::Ident(..)) && !self.impl_fn_value(init)) =>
+                    {
+                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| shareable_fn_type(t))
+                    }
+                    _ => None,
+                };
+                let annot = annot.or(returned_fn.as_ref());
                 let ty = annot.map(|t| self.ty(t, TyPos::Other));
                 // the initializer is lowered before the new name is in scope (`let x = x + 1`)
                 let var_ty = annot.cloned().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)));
@@ -657,7 +673,7 @@ impl<'a> Lcx<'a> {
 
     /// do { body } catch P where c { … } catch { … }
     /// → { let __r = 'do: { body; Ok(()) }; match __r { Ok(()) => {}, Err(P) if c => {…}, Err(error) => {…} } }
-    fn do_catch(&mut self, body: &Block, catches: &[CatchClause], sp: rustc_span::Span) -> Box<r::Expr> {
+    pub(super) fn do_catch(&mut self, body: &Block, catches: &[CatchClause], sp: rustc_span::Span) -> Box<r::Expr> {
         let label = self.pending_label.take();
         if catches.is_empty() {
             let b = self.block(body);
@@ -681,6 +697,19 @@ impl<'a> Lcx<'a> {
         // the same `E`: the `do` throws `E`, and `error` is an `E` (#131)
         let body_err = if !casts && !typed && catches.iter().all(|c| c.patterns.iter().all(is_catch_all)) { self.do_body_error_type(body) } else { None };
         let typed = typed || body_err.is_some();
+        // Swift: in a function that does not throw, a `do` whose clauses may not catch every
+        // error is an error (only a `throws(E)` body whose cases are all caught is complete;
+        // top-level code may throw)
+        if !catches.iter().any(|c| (c.patterns.is_empty() || c.patterns.iter().any(is_catch_all)) && c.where_clause.is_none())
+            && self.fns.last().is_some_and(|f| !f.throws && !f.top_level && f.do_labels.is_empty())
+            && self.body_throws_untyped(body)
+        {
+            self.err_with_note(
+                body.span,
+                "errors thrown from here are not handled because the enclosing catch is not exhaustive",
+                "add a catch-all `catch { … }` clause, or mark the function `throws`",
+            );
+        }
         let dl = self.gensym("do").trim_start_matches('_').to_string();
         self.fcx().do_labels.push((dl.clone(), typed));
         let mut stmts = ThinVec::new();
@@ -865,6 +894,12 @@ impl<'a> Lcx<'a> {
                     }
                 };
                 arms.push(self.rb.arm(pat, None, body, sp));
+            } else if self.fns.last().is_some_and(|f| f.top_level) {
+                // top-level code: an error no clause catches stops the program, as in Swift
+                let e = self.gensym("e");
+                let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident(&e, false, sp)], sp);
+                let body = self.rb.call_global(&["rustyswift_rt", "ts_unhandled"], thin_vec![self.rb.expr_ident(&e, sp)], sp);
+                arms.push(self.rb.arm(pat, None, body, sp));
             }
         }
         let m = self.rb.match_(self.rb.expr_ident(&r_name, sp), arms, sp);
@@ -914,6 +949,48 @@ impl<'a> Lcx<'a> {
 
     /// What the crate function or method a call resolves to throws: `Ok(None)` for nothing,
     /// `Ok(Some(E))` for `throws(E)`, `Err(())` for untyped `throws`, `rethrows` or an unknown callee.
+    /// Does the `do` body certainly throw `any Error`: a `throw`, or a `try` of a crate function
+    /// declared with an untyped `throws`?
+    fn body_throws_untyped(&self, body: &Block) -> bool {
+        if body.stmts.iter().any(stmt_throws) {
+            return true;
+        }
+        // errors a nested `do` with a catch-all handles, or a closure's, do not reach here
+        let mut shields = vec![];
+        shielded_regions(body, &mut shields);
+        let inside = |sp: rustyswift_syntax::Span| shields.iter().any(|s: &rustyswift_syntax::Span| s.lo <= sp.lo && sp.hi <= s.hi);
+        !super::class::walk_block(body, &mut |e| {
+            let ExprKind::Try(TryKind::Plain, inner) = &e.kind else { return true };
+            if inside(e.span) {
+                return true;
+            }
+            super::class::walk_expr(inner, &mut |x| {
+                let ExprKind::Call(c, args) = &x.kind else { return true };
+                let fs = self.callee_candidates(c, args);
+                if fs.is_empty() {
+                    // a standard-library algorithm (`forEach`, `map`) rethrows its closure's
+                    // errors, which are untyped
+                    return !args.iter().any(|a| matches!(&a.value.kind, ExprKind::Closure(cl) if closure_throws(&cl.body)));
+                }
+                !fs.iter().all(|f| f.throws && f.throws_ty.is_none() && !f.rethrows)
+            })
+        })
+    }
+
+    fn callee_candidates(&self, callee: &Expr, args: &[Arg]) -> Vec<crate::index::FuncInfo> {
+        match &callee.kind {
+            ExprKind::Ident(id, _) => {
+                let free: Vec<crate::index::FuncInfo> = self.ix.candidates(&id.name, false).into_iter().cloned().collect();
+                if free.is_empty() { self.ix.candidates(&id.name, true).into_iter().cloned().collect() } else { free }
+            }
+            ExprKind::Member(base, name) => match self.type_of(base).map(|t| self.recv_of(&t)) {
+                Some(super::tyenv::Recv::Crate(n)) => self.method_on(&n, &name.name, args).into_iter().collect(),
+                _ => self.ix.candidates(&name.name, true).into_iter().cloned().collect(),
+            },
+            _ => vec![],
+        }
+    }
+
     fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
         let fs: Vec<crate::index::FuncInfo> = match &callee.kind {
             ExprKind::Ident(id, _) => {
@@ -959,7 +1036,7 @@ impl<'a> Lcx<'a> {
         Some(out)
     }
 
-    fn pattern_error_type(&self, p: &Pattern) -> Option<String> {
+    pub(super) fn pattern_error_type(&self, p: &Pattern) -> Option<String> {
         match &p.kind {
             PatternKind::Binding { inner, .. } => self.pattern_error_type(inner),
             PatternKind::EnumCase { ty: Some(segs), case, .. } => {
@@ -1121,14 +1198,79 @@ fn is_catch_all(p: &Pattern) -> bool {
 
 
 /// Does a statement (outside closures) contain a `throw`?
-fn stmt_throws(s: &Stmt) -> bool {
+/// The parts of `b` whose errors do not escape it: the bodies of `do` statements with a
+/// catch-all clause, and closures.
+fn shielded_regions(b: &Block, out: &mut Vec<rustyswift_syntax::Span>) {
+    for s in &b.stmts {
+        shielded_stmt(s, out);
+    }
+}
+
+fn shielded_stmt(s: &Stmt, out: &mut Vec<rustyswift_syntax::Span>) {
+    let exprs = |e: &Expr, out: &mut Vec<rustyswift_syntax::Span>| {
+        super::class::walk_expr(e, &mut |x| {
+            match &x.kind {
+                ExprKind::Closure(c) => out.push(c.body.span),
+                ExprKind::If(i) => {
+                    shielded_regions(&i.then_block, out);
+                    if let Some(ElseBranch::Block(b)) = &i.else_branch {
+                        shielded_regions(b, out);
+                    }
+                }
+                ExprKind::Switch(sw) => {
+                    for c in &sw.cases {
+                        c.body.iter().for_each(|s| shielded_stmt(s, out));
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+    };
+    match &s.kind {
+        StmtKind::Do { body, catches } => {
+            if catches.iter().any(|c| c.where_clause.is_none() && (c.patterns.is_empty() || c.patterns.iter().all(is_catch_all))) {
+                out.push(body.span);
+            }
+            shielded_regions(body, out);
+            catches.iter().for_each(|c| shielded_regions(&c.body, out));
+        }
+        StmtKind::Guard { else_block: b, .. } | StmtKind::While { body: b, .. } | StmtKind::Repeat { body: b, .. } | StmtKind::For { body: b, .. } | StmtKind::Defer(b) => {
+            shielded_regions(b, out)
+        }
+        StmtKind::Labeled(_, s) => shielded_stmt(s, out),
+        StmtKind::Item(it) => match &it.kind {
+            ItemKind::Stmt(s) => shielded_stmt(s, out),
+            ItemKind::Var(v) => {
+                if let Some(e) = &v.init {
+                    exprs(e, out)
+                }
+            }
+            _ => {}
+        },
+        StmtKind::Expr(e) | StmtKind::Throw(e) => exprs(e, out),
+        StmtKind::Return(Some(e)) => exprs(e, out),
+        _ => {}
+    }
+}
+
+/// Can a closure body throw (a `throw`, or a `try` outside its own nested closures)?
+fn closure_throws(b: &Block) -> bool {
+    b.stmts.iter().any(stmt_throws) || !super::class::walk_block(b, &mut |e| !matches!(e.kind, ExprKind::Try(TryKind::Plain, _)))
+}
+
+pub(super) fn stmt_throws(s: &Stmt) -> bool {
     let block = |b: &Block| b.stmts.iter().any(stmt_throws);
     match &s.kind {
         StmtKind::Throw(_) => true,
         StmtKind::Item(it) => matches!(&it.kind, ItemKind::Stmt(s) if stmt_throws(s)),
         StmtKind::Guard { else_block, .. } => block(else_block),
         StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::For { body, .. } | StmtKind::Defer(body) => block(body),
-        StmtKind::Do { body, catches } => block(body) || catches.iter().any(|c| block(&c.body)),
+        // (a catch-all clause handles what the body throws)
+        StmtKind::Do { body, catches } => {
+            let catch_all = catches.iter().any(|c| c.where_clause.is_none() && (c.patterns.is_empty() || c.patterns.iter().all(is_catch_all)));
+            (!catch_all && block(body)) || catches.iter().any(|c| block(&c.body))
+        }
         StmtKind::Labeled(_, s) => stmt_throws(s),
         StmtKind::Expr(e) => expr_throws(e),
         _ => false,
@@ -1150,4 +1292,21 @@ fn expr_throws(e: &Expr) -> bool {
         ExprKind::Switch(sw) => sw.cases.iter().any(|c| c.body.iter().any(stmt_throws)),
         _ => false,
     }
+}
+
+/// A function type a closure value of which can be shared (`ts_shared_fn<N>`): fully known, not
+/// `async`, at most six parameters, none `inout`.
+fn shareable_fn_type(t: &Type) -> bool {
+    fn known(t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Infer => false,
+            TypeKind::Array(e) | TypeKind::Optional(e) => known(e),
+            TypeKind::Dictionary(k, v) => known(k) && known(v),
+            TypeKind::Tuple(ts, _) => ts.iter().all(known),
+            TypeKind::Function { params, ret, .. } => params.iter().all(known) && known(ret),
+            TypeKind::Path(segs) => segs.iter().all(|s| s.name.name != rustyswift_syntax::ast::INOUT_TYPE && s.generic_args.iter().all(known)),
+            _ => true,
+        }
+    }
+    matches!(&t.kind, TypeKind::Function { params, effects, .. } if !effects.is_async && params.len() <= 6) && known(t)
 }

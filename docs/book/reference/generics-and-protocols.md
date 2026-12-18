@@ -176,8 +176,35 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `CustomStringConvertible` | `Display`, from your `description` | `print` and `"\(x)"` use it |
 | `Error` | `Debug + Display + std::error::Error` | can be thrown |
 | `CaseIterable` (enums) | — | `allCases` |
+| `AdditiveArithmetic`, `Numeric`, `SignedNumeric` | the runtime's traits of the same names | `+`, `-`, `*`, negation, integer literals and `zero` in generic code |
+| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the runtime's traits | also `/`, `%`, comparison, `isMultiple(of:)`, `T(x)` |
+| `FloatingPoint`, `BinaryFloatingPoint` | the runtime's traits | also `/`, float literals, `squareRoot()`, `T(x)` |
 
-`Codable`, `Sendable` and `Identifiable` are accepted and have no effect yet.
+Generic numeric code uses the numeric protocols as in Swift; the integer types, `Double` and
+`Float` conform:
+
+```swift
+func mean<T: FloatingPoint>(_ xs: [T]) -> T {
+    var s: T = 0
+    for x in xs { s += x }
+    return s / T(xs.count)
+}
+extension Array where Element: Numeric {
+    func sum() -> Element { reduce(0, +) }
+}
+print(mean([1.0, 2.0, 4.5]), [1, 2, 3].sum(), [0.5, 0.25].sum())
+```
+
+```output
+2.5 6 0.75
+```
+
+A synthesized `Hashable` also covers stored properties that Rust's derive cannot hash:
+`Double`/`Float` ones hash by their bits, and `Set`/`Dictionary` ones independently of their
+order, as Swift's do.
+
+`Codable`, `Sendable` and `Identifiable` are accepted and have no effect yet (a program may also
+declare its own protocol with one of those names).
 
 `Sequence` can be used as a constraint (`func f<S: Sequence>(_ s: S) where S.Element: Shape`). It
 maps to the runtime's `Sequence` trait, which every Rust `IntoIterator` (Arrays, Sets, ranges)
@@ -586,6 +613,37 @@ print(q.pop() ?? -1)
 
 An associated type is implicitly `Copyable` (a `Clone` bound in Rust), like a generic parameter.
 
+A property requirement can be settable (`{ get set }`). A stored `var` or a computed property
+with a setter meets it, in a struct or a class, and code that only knows the protocol (a
+generic, `Self` in an extension, `any P`) can assign or change it in place:
+
+```swift
+protocol Named {
+    var name: String { get set }
+}
+extension Named {
+    mutating func shout() { name = name.uppercased() }
+}
+struct Dog: Named { var name: String }
+final class Cat: Named { var name = "tom" }
+
+func rename<T: Named>(_ x: inout T, _ n: String) {
+    x.name = n
+    x.name += "!"
+}
+var d = Dog(name: "rex")
+d.shout()
+print(d.name)
+var c = Cat()
+rename(&c, "kit")
+print(c.name)
+```
+
+```output
+REX
+kit!
+```
+
 A protocol can require a subscript, read-only (`{ get }`) or settable (`{ get set }`). A
 conforming type's own subscript is the witness, and it can also fix an associated type:
 
@@ -674,8 +732,9 @@ for s in borrow shapes {
 
 Requirements may take closures (`@escaping` or not) and return them, as in a visitor or a
 callback API. A closure read from a function-typed property requirement (`let a = listener.accepts`)
-can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) or an `async` one cannot
-be used as `any P` yet; use a generic parameter or `some P` there.
+can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) cannot
+be used as `any P` yet; use a generic parameter or `some P` there. A protocol with `async`
+requirements can (see [Concurrency](concurrency.md#async-protocol-requirements-and-function-parameters)).
 
 ```swift
 protocol Visitor {

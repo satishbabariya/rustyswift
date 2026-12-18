@@ -766,7 +766,9 @@ impl<'a> Lcx<'a> {
                         add(d, &mut derives);
                     }
                 }
-                "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol" => {}
+                // (a protocol of the program's own with one of these names is just that protocol)
+                "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol"
+                    if !self.ix.protocols.contains_key(&cname) => {}
                 "RandomNumberGenerator" if !self.ix.protocols.contains_key("RandomNumberGenerator") => {}
                 p if super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p) => {}
                 "Sequence" | "IteratorProtocol" if !self.ix.protocols.contains_key(&cname) => {}
@@ -829,19 +831,33 @@ impl<'a> Lcx<'a> {
             derives.retain(|d| *d != "Hash");
         }
         // a synthesized `Hashable` with `Double`/`Float` stored properties: Rust's floats are not
-        // `Eq + Hash`, so the impls are written out, hashing each float by its bits
-        let mut float_hash: Option<Vec<(String, bool)>> = None;
+        // `Eq + Hash`, so the impls are written out, hashing each float by its bits; and with
+        // `Set`/`Dictionary` ones, which are not `Hash` in Rust: `Hash` is written out, hashing
+        // them independently of their order
+        let mut float_hash: Option<(Vec<(String, FieldHash, Option<Type>)>, bool)> = None;
         if derives.contains(&"Hash")
             && let Nominal::Struct(_) = n
         {
-            let is_float = |t: &Type| {
-                let t = match &t.kind {
-                    TypeKind::Optional(i) => &**i,
-                    _ => t,
+            // (at any depth: `[Double]?` holds floats, `[String: Set<Int>]` sets)
+            fn kind(t: &Type) -> FieldHash {
+                let parts: Vec<&Type> = match &t.kind {
+                    TypeKind::Optional(i) | TypeKind::Array(i) => vec![&**i],
+                    TypeKind::Dictionary(k, v) => vec![&**k, &**v],
+                    TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.iter().collect()).unwrap_or_default(),
+                    _ => vec![],
                 };
-                matches!(type_head_name(t).as_deref(), Some("Double" | "Float" | "Float32" | "Float64"))
-            };
-            let fields: Vec<(String, bool)> = members
+                let own = match (&t.kind, type_head_name(t).as_deref()) {
+                    (_, Some("Double" | "Float" | "Float32" | "Float64")) => FieldHash::Float,
+                    (TypeKind::Dictionary(..), _) | (_, Some("Set" | "Dictionary")) => FieldHash::Unordered,
+                    _ => FieldHash::Plain,
+                };
+                parts.into_iter().map(kind).chain([own]).fold(FieldHash::Plain, |a, b| match (a, b) {
+                    (FieldHash::Float, _) | (_, FieldHash::Float) => FieldHash::Float,
+                    (FieldHash::Unordered, _) | (_, FieldHash::Unordered) => FieldHash::Unordered,
+                    _ => FieldHash::Plain,
+                })
+            }
+            let fields: Vec<(String, FieldHash, Option<Type>)> = members
                 .iter()
                 .filter_map(|m| match &m.kind {
                     ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => Some(crate::index::stored_names(&v.pattern, v.ty.as_ref())),
@@ -849,13 +865,17 @@ impl<'a> Lcx<'a> {
                 })
                 .flatten()
                 .map(|(f, t)| {
-                    let fl = t.as_ref().is_some_and(|t| is_float(t) || is_float(&self.norm_ty(t)));
-                    (f, fl)
+                    let k = t.as_ref().map_or(FieldHash::Plain, |t| match kind(t) {
+                        FieldHash::Plain => kind(&self.norm_ty(t)),
+                        k => k,
+                    });
+                    (f, k, t)
                 })
                 .collect();
-            if fields.iter().any(|(_, fl)| *fl) {
-                derives.retain(|d| *d != "Hash" && *d != "Eq");
-                float_hash = Some(fields);
+            let floats = fields.iter().any(|(_, k, _)| *k == FieldHash::Float);
+            if floats || fields.iter().any(|(_, k, _)| *k == FieldHash::Unordered) {
+                derives.retain(|d| *d != "Hash" && (!floats || *d != "Eq"));
+                float_hash = Some((fields, floats));
             }
         }
 
@@ -985,6 +1005,7 @@ impl<'a> Lcx<'a> {
                         setter: None,
                         will_set: None,
                         did_set: None,
+                        settable: false,
                     };
                     let bind = Item { attrs: vec![], vis: Visibility::Default, mods: Default::default(), kind: ItemKind::Var(bind), span: sp };
                     let names: Vec<Ident> = (0..params.len()).map(|i| Ident { name: format!("__a{i}"), span: sp }).collect();
@@ -998,7 +1019,14 @@ impl<'a> Lcx<'a> {
                     vec![Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp }), span: sp }]
                 };
                 let getter = Block { stmts, span: sp };
-                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None };
+                // a `{ get set }` requirement: the impl also gets `set { self.name = newValue }`
+                let setter = (!v.is_let && self.ix.protocols.get(&trait_impls[i].1).is_some_and(|p| p.settable.contains(&id.name))).then(|| {
+                        let self_field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
+                        let value = Expr { kind: ExprKind::Ident(Ident { name: "newValue".into(), span: sp }, vec![]), span: sp };
+                        let assign = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(self_field), Box::new(value)), span: sp };
+                        Accessor { param: None, span: sp, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(assign), span: sp }], span: sp } }
+                    });
+                let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter, will_set: None, did_set: None, settable: false };
                 Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
             })
             .collect();
@@ -1181,13 +1209,20 @@ impl<'a> Lcx<'a> {
                        ::rustyswift_rt::Hasher::ts_hash_with(state, |h| Self::hash__into(self, h)) } }";
             out.extend(self.glue_impl(src, &g, &self_ty, |_, _| {}, sp));
         }
-        if let Some(fields) = float_hash {
-            let body: String = fields
-                .iter()
-                .map(|(f, fl)| if *fl { format!("::rustyswift_rt::HashFloat::ts_hash_float(&self.{f}, state);") } else { format!("::std::hash::Hash::hash(&self.{f}, state);") })
-                .collect();
-            let src = format!("impl ::std::cmp::Eq for __TsSelf {{}} impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
-            out.extend(self.glue_impl(&src, &g, &self_ty, |_, _| {}, sp));
+        if let Some((fields, floats)) = float_hash {
+            let mut n = 0;
+            let body: String = fields.iter().map(|(f, _, t)| self.hash_code(t.as_ref(), &format!("(&self.{f})"), "state", &mut n)).collect();
+            let eq = if floats { "impl ::std::cmp::Eq for __TsSelf {}" } else { "" };
+            let src = format!("{eq} impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
+            // every type parameter is `Hash`, as a derive makes it (a conditional conformance,
+            // `extension Bag: Hashable where T: Hashable`, has no other bound here)
+            let mut hg = g.clone();
+            for p in &generics.params {
+                let hash = self.rb.trait_bound(self.rb.global_path(&["std", "hash", "Hash"], sp), false);
+                let pred = self.rb.where_bound(self.rb.ty_name(&p.name.name, sp), thin_vec![hash], sp);
+                hg.where_clause.predicates.push(pred);
+            }
+            out.extend(self.glue_impl(&src, &hg, &self_ty, |_, _| {}, sp));
         }
         if display_from_description {
             out.push(self.display_impl(&desc_g, &self_ty, true, sp));
@@ -1276,7 +1311,7 @@ impl<'a> Lcx<'a> {
                 if matches!(cname.as_str(), "CustomStringConvertible" | "CustomDebugStringConvertible") && subst.is_empty() {
                     continue;
                 }
-                if KNOWN_PROTOCOLS.contains(&cname.as_str()) {
+                if KNOWN_PROTOCOLS.contains(&cname.as_str()) && !self.ix.protocols.contains_key(&cname) {
                     self.err(c.span, format!("conditional conformance to `{cname}` is not supported yet; declare it on the type"));
                     continue;
                 }
@@ -1490,6 +1525,7 @@ impl<'a> Lcx<'a> {
                             setter: None,
                             will_set: None,
                             did_set: None,
+                            settable: false,
                         };
                         let item = Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Var(decl), span };
                         stmts.push(Stmt { kind: StmtKind::Item(Box::new(item)), span });
@@ -2349,6 +2385,33 @@ impl<'a> Lcx<'a> {
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                     }
+                    // `{ get set }` → also `fn ts_set_x(&mut self, newValue: T);`
+                    if v.settable && !m.mods.is_static {
+                        let mut sm = m.clone();
+                        sm.mods.is_mutating = true;
+                        let f = FuncDecl {
+                            name: Ident { name: format!("ts_set_{}", id.name), span: id.span },
+                            generics: Generics::default(),
+                            params: vec![Param { label: None, name: Some(Ident { name: "newValue".into(), span: id.span }), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, span: id.span }],
+                            effects: Effects::default(),
+                            ret: None,
+                            body: None,
+                        };
+                        if let Some(func) = self.func(&sm, &f, FnKind::TraitItem) {
+                            forward.push(func.clone());
+                            items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
+                        }
+                        // a class's setter writes through its cells (`&self`): the object's impl
+                        // overrides the hidden `__ts_set_ref_x`, which `Rc<C>` forwards to
+                        let mut rm = m.clone();
+                        rm.mods.is_mutating = false;
+                        let fatal = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: "fatalError".into(), span: id.span }, vec![]), span: id.span }), vec![]), span: id.span };
+                        let rf = FuncDecl { name: Ident { name: format!("__ts_set_ref_{}", id.name), span: id.span }, body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(fatal), span: id.span }], span: id.span }), ..f };
+                        if let Some(func) = self.func(&rm, &rf, FnKind::TraitItem) {
+                            forward.push(func.clone());
+                            items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
+                        }
+                    }
                 }
                 ItemKind::Func(f) => {
                     let mut f = f.clone();
@@ -2586,7 +2649,7 @@ impl<'a> Lcx<'a> {
         };
         let member_ok = |m: &Item| match &m.kind {
             ItemKind::Func(f) => {
-                !m.mods.is_static && !f.effects.is_async && f.generics.params.is_empty() && !f.params.iter().any(|q| mentions_self(&q.ty)) && !f.ret.as_ref().is_some_and(mentions_self)
+                !m.mods.is_static && f.generics.params.is_empty() && !f.params.iter().any(|q| mentions_self(&q.ty)) && !f.ret.as_ref().is_some_and(mentions_self)
             }
             ItemKind::Var(v) => !m.mods.is_static && !v.ty.as_ref().is_some_and(mentions_self),
             _ => false,
@@ -2674,7 +2737,8 @@ impl<'a> Lcx<'a> {
             })
             .collect();
         let gens = Generics { params: gen_params, where_clause: if subst.is_empty() { x.where_clause.clone() } else { rest }, span: x.ty.span };
-        self.push_generic_names(free.iter().map(|s| s.to_string()).collect());
+        // (with their protocols: `where Element: Numeric` types `0` as an `Element`)
+        self.push_generics(&gens);
         let self_ty = match (&x_ty.kind, implicit.is_empty()) {
             (TypeKind::Path(segs), false) => {
                 let mut segs = segs.clone();
@@ -2746,7 +2810,7 @@ impl<'a> Lcx<'a> {
                 let TypeKind::Path(segs) = &c.kind else { continue };
                 let path = self.type_path(segs, csp);
                 out.push(self.rb.impl_(impl_generics.clone(), Some(path), self_ty.clone(), assoc, sp));
-            } else if KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some() {
+            } else if (KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some()) && !self.ix.protocols.contains_key(&cname) {
                 self.err(c.span, format!("cannot add conformance to `{cname}` for a type from another crate (Rust's orphan rule); wrap it in a struct"));
             }
         }
@@ -3258,7 +3322,7 @@ pub fn count_returns(stmts: &[Stmt]) -> usize {
 impl Lcx<'_> {
     /// The parameters of a generic type that its inherent methods may print (#233): those without
     /// a `CustomStringConvertible` constraint, with the protocols they are constrained to.
-    fn describe_type_params(&self, g: &Generics) -> Option<HashMap<String, Vec<String>>> {
+    pub(super) fn describe_type_params(&self, g: &Generics) -> Option<HashMap<String, Vec<String>>> {
         let mut own: HashMap<String, Vec<String>> = HashMap::new();
         for p in &g.params {
             own.insert(p.name.name.clone(), p.bounds.iter().map(super::expr::path_key).collect());
@@ -3286,3 +3350,70 @@ fn mentions_self_ty(d: &r::FnDecl) -> bool {
 /// that imports a std module, so the Swift meaning wins (#427).
 const CORE_FUNCTIONS: &[&str] =
     &["abs", "assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt", "swap", "zip", "Character", "UTF8", "UTF16", "UTF32"];
+
+impl<'a> Lcx<'a> {
+    /// Rust statements hashing `v` (a reference to a value of Swift type `t`) into `st` the way
+    /// Swift does: `Double` by its bits, `Set` and `Dictionary` independently of their order,
+    /// at any depth (`[String: Set<Int>]`).
+    fn hash_code(&self, t: Option<&Type>, v: &str, st: &str, n: &mut usize) -> String {
+        let plain = format!("::std::hash::Hash::hash({v}, {st});");
+        let Some(t) = t else { return plain };
+        let t = self.norm_ty(t);
+        if !self.hash_needs_care(&t) {
+            return plain;
+        }
+        *n += 1;
+        let k = *n;
+        let args = |t: &Type| match &t.kind {
+            TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.clone()).unwrap_or_default(),
+            _ => vec![],
+        };
+        match &t.kind {
+            TypeKind::Optional(i) => {
+                let inner = self.hash_code(Some(i), &format!("__x{k}"), st, n);
+                format!("match {v} {{ ::std::option::Option::Some(__x{k}) => {{ {st}.write_u8(1); {inner} }} ::std::option::Option::None => {st}.write_u8(0), }}")
+            }
+            TypeKind::Array(e) => {
+                let inner = self.hash_code(Some(e), &format!("__e{k}"), st, n);
+                format!("{st}.write_usize(({v}).len()); for __e{k} in ({v}).iter() {{ {inner} }}")
+            }
+            TypeKind::Dictionary(kt, vt) => self.hash_map_code(kt, vt, v, st, k, n),
+            _ => match type_head_name(&t).as_deref() {
+                Some("Double" | "Float" | "Float32" | "Float64") => format!("::rustyswift_rt::HashFloat::ts_hash_float({v}, {st});"),
+                Some("Set") if let [e] = args(&t).as_slice() => {
+                    let inner = self.hash_code(Some(e), &format!("__e{k}"), &format!("__h{k}"), n);
+                    format!("::rustyswift_rt::ts_hash_set_by({v}, {st}, |__e{k}, __h{k}| {{ {inner} }});")
+                }
+                Some("Dictionary") if let [kt, vt] = args(&t).as_slice() => self.hash_map_code(kt, vt, v, st, k, n),
+                _ => plain,
+            },
+        }
+    }
+
+    fn hash_map_code(&self, kt: &Type, vt: &Type, v: &str, st: &str, k: usize, n: &mut usize) -> String {
+        let h = format!("__h{k}");
+        let kc = self.hash_code(Some(kt), &format!("__k{k}"), &h, n);
+        let vc = self.hash_code(Some(vt), &format!("__v{k}"), &h, n);
+        format!("::rustyswift_rt::ts_hash_map_by({v}, {st}, |__k{k}, __v{k}, {h}| {{ {kc} {vc} }});")
+    }
+
+    /// Is a value of type `t` hashed other than by Rust's `Hash` (`hash_code`)?
+    fn hash_needs_care(&self, t: &Type) -> bool {
+        let t = self.norm_ty(t);
+        match &t.kind {
+            TypeKind::Optional(i) | TypeKind::Array(i) => self.hash_needs_care(i),
+            TypeKind::Dictionary(..) => true,
+            _ => matches!(type_head_name(&t).as_deref(), Some("Double" | "Float" | "Float32" | "Float64" | "Set" | "Dictionary")),
+        }
+    }
+}
+
+/// How a stored property is hashed in a synthesized `Hashable` conformance.
+#[derive(Clone, Copy, PartialEq)]
+enum FieldHash {
+    Plain,
+    /// `Double`, `Float`: by their bits
+    Float,
+    /// `Set`, `Dictionary`: independently of their order
+    Unordered,
+}

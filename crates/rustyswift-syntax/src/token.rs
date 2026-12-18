@@ -27,6 +27,8 @@ pub enum TokenKind {
     Keyword(Keyword),
     /// `$0`, `$1`, ...
     Dollar(u32),
+    /// `\` outside a string: a key path (`\.name`, `\Person.name`)
+    Backslash,
     /// `_`
     Underscore,
     /// Integer literal text, `_` removed, prefix kept.
@@ -238,6 +240,7 @@ impl TokenKind {
             TokenKind::Ident { name, escaped: true } => format!("`` `{name}` ``"),
             TokenKind::Keyword(k) => format!("keyword `{}`", k.as_str()),
             TokenKind::Dollar(n) => format!("`${n}`"),
+            TokenKind::Backslash => "`\\`".into(),
             TokenKind::Underscore => "`_`".into(),
             TokenKind::Int(s) => format!("integer literal `{s}`"),
             TokenKind::Float(s) => format!("float literal `{s}`"),

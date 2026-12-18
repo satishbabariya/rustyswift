@@ -1,0 +1,138 @@
+//! Swift's numeric protocols as traits, for generic code: `func sum<T: Numeric>(_ xs: [T]) -> T`.
+//!
+//! Each is implemented by the Rust primitive numbers that conform in Swift. An integer literal
+//! of a generic type `T: Numeric` lowers to `T::ts_from_int_literal(…)` (and a float literal of a
+//! `T: FloatingPoint` to `T::ts_from_float_literal(…)`), Swift's `ExpressibleByIntegerLiteral`.
+
+use crate::convert::ConvertFrom;
+use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign};
+
+/// Swift `AdditiveArithmetic`: `+`, `-` and `zero`.
+pub trait AdditiveArithmetic:
+    Copy + PartialEq + Default + std::fmt::Display + std::fmt::Debug + crate::SwiftDescription + Add<Output = Self> + Sub<Output = Self> + AddAssign + SubAssign
+{
+    /// Swift `zero` (a static property, lowered as `T::zero()`).
+    fn zero() -> Self {
+        Self::default()
+    }
+    /// An integer literal of this type (`ExpressibleByIntegerLiteral`).
+    fn ts_from_int_literal(v: i128) -> Self;
+}
+
+/// Swift `Numeric`: `AdditiveArithmetic` with `*`.
+pub trait Numeric: AdditiveArithmetic + Mul<Output = Self> + MulAssign {}
+
+/// Swift `SignedNumeric`: `Numeric` with negation.
+pub trait SignedNumeric: Numeric + Neg<Output = Self> {}
+
+/// Swift `BinaryInteger`: integer division, remainder and comparison, and the integer
+/// members (`isMultiple(of:)`, …).
+pub trait BinaryInteger:
+    Numeric
+    + Ord
+    + Eq
+    + std::hash::Hash
+    + Div<Output = Self>
+    + DivAssign
+    + Rem<Output = Self>
+    + RemAssign
+    + crate::numeric::SwiftInteger
+    + ConvertFrom<i64, Output = Self>
+    + ConvertFrom<f64, Output = Self>
+{
+}
+
+/// Swift `FixedWidthInteger` (`Int.max` is `T::ts_max()`).
+pub trait FixedWidthInteger: BinaryInteger {}
+
+/// Swift `SignedInteger`.
+pub trait SignedInteger: BinaryInteger + SignedNumeric {}
+
+/// Swift `UnsignedInteger`.
+pub trait UnsignedInteger: BinaryInteger {}
+
+/// Swift `FloatingPoint`: division, comparison and the floating-point members
+/// (`squareRoot()`, …).
+pub trait FloatingPoint:
+    SignedNumeric + PartialOrd + Div<Output = Self> + DivAssign + crate::numeric::SwiftFloatingPoint + ConvertFrom<i64, Output = Self> + ConvertFrom<f64, Output = Self>
+{
+    /// A floating-point literal of this type (`ExpressibleByFloatLiteral`).
+    fn ts_from_float_literal(v: f64) -> Self;
+}
+
+/// Swift `BinaryFloatingPoint`.
+pub trait BinaryFloatingPoint: FloatingPoint {}
+
+macro_rules! signed_ints {
+    ($($t:ty)*) => {$(
+        impl AdditiveArithmetic for $t {
+            fn ts_from_int_literal(v: i128) -> Self {
+                // Swift rejects a literal its type cannot hold; here the type is a generic's
+                <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
+            }
+        }
+        impl Numeric for $t {}
+        impl SignedNumeric for $t {}
+        impl BinaryInteger for $t {}
+        impl FixedWidthInteger for $t {}
+        impl SignedInteger for $t {}
+    )*};
+}
+signed_ints!(i8 i16 i32 i64 isize);
+
+macro_rules! unsigned_ints {
+    ($($t:ty)*) => {$(
+        impl AdditiveArithmetic for $t {
+            fn ts_from_int_literal(v: i128) -> Self {
+                // Swift rejects a literal its type cannot hold; here the type is a generic's
+                <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
+            }
+        }
+        impl Numeric for $t {}
+        impl BinaryInteger for $t {}
+        impl FixedWidthInteger for $t {}
+        impl UnsignedInteger for $t {}
+    )*};
+}
+unsigned_ints!(u8 u16 u32 u64 usize);
+
+macro_rules! floats {
+    ($($t:ty)*) => {$(
+        impl AdditiveArithmetic for $t {
+            fn ts_from_int_literal(v: i128) -> Self { v as $t }
+        }
+        impl Numeric for $t {}
+        impl SignedNumeric for $t {}
+        impl FloatingPoint for $t {
+            fn ts_from_float_literal(v: f64) -> Self { v as $t }
+        }
+        impl BinaryFloatingPoint for $t {}
+    )*};
+}
+floats!(f32 f64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn total<T: Numeric>(xs: &[T]) -> T {
+        xs.iter().fold(T::ts_from_int_literal(0), |a, b| a + *b)
+    }
+
+    #[test]
+    fn generic_sums() {
+        assert_eq!(total(&[1i64, 2, 3]), 6);
+        assert_eq!(total(&[1.5f64, 2.0]), 3.5);
+        assert_eq!(<u8 as AdditiveArithmetic>::zero(), 0);
+    }
+}
+
+/// An integer literal of a generic numeric type: `ts_int_literal::<T>(0)`.
+pub fn ts_int_literal<T: AdditiveArithmetic>(v: i128) -> T {
+    T::ts_from_int_literal(v)
+}
+
+/// A floating-point literal of a generic floating-point type.
+pub fn ts_float_literal<T: FloatingPoint>(v: f64) -> T {
+    T::ts_from_float_literal(v)
+}

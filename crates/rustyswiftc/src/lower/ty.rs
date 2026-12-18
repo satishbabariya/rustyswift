@@ -54,6 +54,8 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "IndexingIterator" => &["{{root}}", "rustyswift_rt", "IndexingIter"],
         "AnyIterator" => &["{{root}}", "rustyswift_rt", "AnyIterator"],
         "AnySequence" => &["{{root}}", "rustyswift_rt", "AnySequence"],
+        // the storage of a `lazy var` (`crate::lazy_props`)
+        crate::lazy_props::STORAGE => &["{{root}}", "rustyswift_rt", "LazyVar"],
         _ => return None,
     })
 }
@@ -89,6 +91,16 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "MutableCollection" => &[&["{{root}}", "rustyswift_rt", "MutableCollection"]],
         "RangeReplaceableCollection" => &[&["{{root}}", "rustyswift_rt", "RangeReplaceableCollection"]],
         "RandomNumberGenerator" => &[&["{{root}}", "rustyswift_rt", "RandomNumberGenerator"]],
+        // the numeric protocols (`rustyswift_rt::numeric_protocols`)
+        "AdditiveArithmetic" => &[&["{{root}}", "rustyswift_rt", "AdditiveArithmetic"]],
+        "Numeric" => &[&["{{root}}", "rustyswift_rt", "Numeric"]],
+        "SignedNumeric" => &[&["{{root}}", "rustyswift_rt", "SignedNumeric"]],
+        "BinaryInteger" => &[&["{{root}}", "rustyswift_rt", "BinaryInteger"]],
+        "FixedWidthInteger" => &[&["{{root}}", "rustyswift_rt", "FixedWidthInteger"]],
+        "SignedInteger" => &[&["{{root}}", "rustyswift_rt", "SignedInteger"]],
+        "UnsignedInteger" => &[&["{{root}}", "rustyswift_rt", "UnsignedInteger"]],
+        "FloatingPoint" => &[&["{{root}}", "rustyswift_rt", "FloatingPoint"]],
+        "BinaryFloatingPoint" => &[&["{{root}}", "rustyswift_rt", "BinaryFloatingPoint"]],
         _ => return None,
     })
 }
@@ -96,6 +108,18 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
 impl<'a> Lcx<'a> {
     pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
         let sp = self.sp(t.span);
+        // inside a generic class, its bare name is the class with its own parameters
+        // (`var next: Node?` in `Node<Key, Value>`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && seg.generic_args.is_empty()
+            && self.self_type_name().as_deref() == Some(seg.name.name.as_str())
+            && let Some(params) = self.ix.classes.get(&seg.name.name).map(|c| c.generic_params.clone()).filter(|p| !p.is_empty())
+        {
+            let generic_args = params.iter().map(|p| crate::index::named_type(p)).collect();
+            let t = Type { kind: TypeKind::Path(vec![PathSegment { name: seg.name.clone(), generic_args }]), span: t.span };
+            return self.ty(&t, pos);
+        }
         // class references, class-constrained existentials, `AnyObject` (`class.rs`)
         if let Some(c) = self.class_ty(t) {
             return c;
@@ -185,8 +209,8 @@ impl<'a> Lcx<'a> {
                 for p in ps {
                     if let TypeKind::Path(segs) = &p.kind
                         && let [seg] = segs.as_slice()
-                        && (self.async_protocols.contains(&seg.name.name)
-                            || (matches!(seg.name.name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") && !self.ix.protocols.contains_key(&seg.name.name)))
+                        && matches!(seg.name.name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol")
+                        && !self.ix.protocols.contains_key(&seg.name.name)
                     {
                         self.diags.push(
                             rustyswift_syntax::Diagnostic::error(p.span, format!("a protocol with 'async' requirements cannot be used as 'any {}' yet", seg.name.name))
@@ -238,11 +262,30 @@ impl<'a> Lcx<'a> {
     }
 
     fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
+        // `inout T`, a parameter of a function type: `&mut T`
+        if let [seg] = segs
+            && seg.name.name == rustyswift_syntax::ast::INOUT_TYPE
+            && let [t] = seg.generic_args.as_slice()
+        {
+            let t = self.ty(t, TyPos::Other);
+            return self.rb.ty_ref(true, t, sp);
+        }
         // `AsyncStream<T>`, `AsyncStream<T>.Continuation`, `CheckedContinuation<T, E>` (`stream.rs`)
         if segs.first().is_some_and(|s| matches!(s.name.name.as_str(), "AsyncStream" | "AsyncThrowingStream" | "CheckedContinuation" | "UnsafeContinuation"))
             && let Some(t) = self.stream_rust_ty(&Type { kind: TypeKind::Path(segs.to_vec()), span: rustyswift_syntax::Span::DUMMY }, sp)
         {
             return t;
+        }
+        // inside a generic struct or enum (or its extension), its bare name is `Self`:
+        // `static func + (a: Vec2, b: Vec2) -> Vec2` in `Vec2<T>` means `Vec2<T>`, as in Swift
+        if let [seg] = segs
+            && seg.generic_args.is_empty()
+            && self.self_type_name().as_deref() == Some(seg.name.name.as_str())
+            && (self.ix.structs.get(&seg.name.name).is_some_and(|s| !s.generic_params.is_empty())
+                || self.ix.enum_generics.get(&seg.name.name).is_some_and(|g| !g.is_empty()))
+            && !self.is_class(&seg.name.name)
+        {
+            return self.rb.ty_path(self.rb.path(&["Self"], sp));
         }
         // inside a protocol or its extension, a bare associated type is `Self::Element` (#54)
         if segs.len() == 1
@@ -440,7 +483,8 @@ impl<'a> Lcx<'a> {
             }
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let name = &segs[0].name.name;
-                if let Some(paths) = builtin_protocol(name) {
+                // (a program's own protocol of a Swift protocol's name is the program's)
+                if let Some(paths) = builtin_protocol(name).filter(|_| !self.ix.protocols.contains_key(name)) {
                     for segs in paths.iter() {
                         let s: Vec<&str> = segs[1..].to_vec();
                         let path = self.rb.global_path(&s, sp);

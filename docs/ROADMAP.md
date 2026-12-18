@@ -35,3 +35,19 @@ RustySwift is a Rust dialect with Swift syntax ("Rust core"). It is production r
 - [ ] CI on every PR: unit, end-to-end and conformance tests. The workflow exists (`.github/workflows/ci.yml`) but cannot run until the account's Actions billing is fixed; until then every merge is gated locally on the same suites.
 - [x] Parser fuzzing (`fuzz/`) and an ICE sweep: `tests/robustness/ice.sh` compiles a 450-program corpus with 0 internal compiler errors.
 - [x] Toolchain bump procedure documented and tested; rustc API use kept inside the driver, `rb.rs`, `lower/` and `diagnostics/` ([docs/maintainers/toolchain-bump.md](maintainers/toolchain-bump.md), checked by `scripts/check-rustc-api.sh`).
+
+## 5. Scale: projects of millions of lines with many dependencies
+Measured with `tests/bench/scale.sh` (synthetic modules of ~310 lines per file).
+- [x] Compile time and memory grow linearly with a module's size: a 93k-line, 300-file module went from 82 s / 6.8 GB to 36 s / 1.9 GB (file imports and overload linking were quadratic).
+- [x] A package's independent dependencies compile in parallel (`RUSTYSWIFT_JOBS`), and debug builds are incremental (rustc's `-C incremental`): a one-line change in a 31k-line module rebuilds in ~3 s instead of ~8 s.
+- [x] Module qualifiers pick between libraries that declare the same name (`Metric.convert`, `Imperial.Length`, a library's globals).
+- [ ] Frontend lowering throughput (~35 µs per line today) and per-module memory (~20 KB per line): profile and cut.
+- [x] Dependencies from git (`{ git = "…", tag | branch | rev = "…" }`) and a lock file (`rustyswift.lock`) pinning each one, so a build is reproducible; `rustyswift update`, `--locked`.
+- [x] A package rebuilds when a dependency moves to another checkout or its flags change (fingerprints, not only timestamps).
+- [x] Semantic versions over a repository's tags (`version = "^1.2"`).
+- [x] Version unification across the graph: two requirements on one package share the newest version both allow.
+- [ ] A package registry.
+- [x] Several modules (targets) in one package, like SwiftPM targets, so a big codebase splits into crates that build in parallel and incrementally (`[targets]`).
+- [ ] Interface changes that do not change the public API do not rebuild clients (hash the `.rustyswiftmodule`, not the `.rlib`'s timestamp).
+- [x] A scaling gate, run by CI: `tests/bench/scale.sh --check` fails when 4x the code takes more than 6x the time or memory (today 4.5x / 2.9x).
+- [ ] A real-world-shaped corpus (hundreds of packages, deep dependency graph) built in CI-like conditions, with time and memory budgets that fail the gate when exceeded.

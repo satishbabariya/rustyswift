@@ -299,7 +299,7 @@ closures may capture mutable state, so the sequence cannot be copied.
 
 When an extension of `Pet: Animal` and an extension of `Animal` both declare a member such as
 `intro()`, the call is resolved statically from the receiver's type, as in Swift. When RustySwift cannot
-tell that type (a destructured `zip` element, the parameter of an `Optional.map` closure), it reports
+tell that type (an element of a lazy sequence, the parameter of an `Optional.map` closure), it reports
 `ambiguous use of 'intro'` instead of guessing; annotate the value's type. **Why:** the two members
 are distinct Rust methods, and the choice must be made while lowering.
 
@@ -316,8 +316,8 @@ type cannot have both a conditional and a fallback printing impl.
 An `extension Sequence` member that returns `Self`, called on a lazy sequence, reads that
 sequence: the result is a lazy sequence of its remaining elements, and the original cannot be read
 again. When an `extension Sequence` and an `extension Collection` both declare a member that is
-`mutating`, `static`, or mentions `Self`, a call on a value whose type RustySwift cannot tell (a
-destructured `zip` element) picks the `Collection` one, and is an error if the value is not a
+`mutating`, `static`, or mentions `Self`, a call on a value whose type RustySwift cannot tell (an
+element of a lazy sequence) picks the `Collection` one, and is an error if the value is not a
 collection; other such members are chosen as in Swift. **Why:** a lazy sequence's closures may
 capture state, so it cannot be copied without reading it, and the choice between the two members
 is made while lowering, through Rust's method resolution.
@@ -450,14 +450,13 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes, and observers, declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| `lazy` properties | not decided | |
 | a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
-| throwing closures passed to `map`, `filter` and other standard-library methods | not decided | |
+| throwing closures passed to `sorted(by:)`, `reduce` and other standard-library methods (`map`, `filter`, `compactMap`, `forEach`, `allSatisfy`, `contains(where:)`, `first(where:)` work) | not decided | |
 | custom operators (`infix operator`) | not planned for v1 | |
-| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, `any P` for a protocol with `async` requirements, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
+| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| macros, key paths, `#if`, property wrappers, result builders | not planned for v1 | |
+| macros, key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), `#if`, property wrappers, result builders | not planned for v1 | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `String(format:)` | removed; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |

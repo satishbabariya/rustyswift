@@ -116,6 +116,8 @@ pub struct ClassInfo {
     pub convenience: HashSet<String>,
     /// the synthesized `init()` (every stored property has a default)
     pub default_init: bool,
+    /// the class's own generic parameter names
+    pub generic_params: Vec<String>,
 }
 
 impl ClassInfo {
@@ -163,6 +165,8 @@ pub struct ProtocolInfo {
     pub methods: HashSet<String>,
     /// property requirements (`var x: T { get }`) → lowered as methods
     pub properties: HashSet<String>,
+    /// property requirements declared `{ get set }`
+    pub settable: HashSet<String>,
     pub assoc_types: HashSet<String>,
     /// primary associated types, in order (`protocol P<Element>`)
     pub primary: Vec<String>,
@@ -448,7 +452,7 @@ impl Index {
             }
             ItemKind::Class(s) => {
                 let name = s.name.name.clone();
-                let mut info = ClassInfo::default();
+                let mut info = ClassInfo { generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(), ..ClassInfo::default() };
                 for m in &s.members {
                     match &m.kind {
                         ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
@@ -599,6 +603,12 @@ impl Index {
                         ItemKind::Var(v) => {
                             if let PatternKind::Ident(id) = &v.pattern.kind {
                                 info.properties.insert(id.name.clone());
+                                if v.settable && !m.mods.is_static {
+                                    info.settable.insert(id.name.clone());
+                                    // assigned through `ts_set_<name>` on a generic or `Self`
+                                    self.setters.entry(name.clone()).or_default().insert(id.name.clone());
+                                    self.setter_names.insert(id.name.clone());
+                                }
                                 self.computed.insert(id.name.clone());
                             }
                         }

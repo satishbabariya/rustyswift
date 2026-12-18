@@ -18,7 +18,7 @@ mod dyncompat;
 mod element_ref;
 mod expr;
 mod format;
-mod globals;
+pub(crate) mod globals;
 mod hier;
 pub use globals::type_source;
 pub use dyncompat::EXT_SUFFIX;
@@ -241,6 +241,9 @@ pub struct Lcx<'a> {
     pub closure_async: bool,
     /// set with `closure_async`: the body throws (Swift infers it from a `try` in the body)
     pub closure_force_throws: bool,
+    /// throwing closures passed to `map`, `filter`, … (`try xs.map { try f($0) }`): by the
+    /// start of the closure's body, how its result is adapted (`expr.rs`, `try_closure_shape`)
+    pub try_closures: HashMap<u32, &'static str>,
     /// set right before lowering a task group's body: an `async` closure that borrows what it
     /// captures (the group awaits it in place). Consumed by the next closure.
     pub closure_scoped_async: bool,
@@ -249,8 +252,6 @@ pub struct Lcx<'a> {
     pub actor_free: HashSet<(String, String)>,
     /// actor isolation errors already reported (by span)
     pub actor_reported: HashSet<(u32, u32)>,
-    /// protocols with an `async` requirement (no `any P` yet)
-    pub async_protocols: HashSet<String>,
     /// protocol → a requirement of it that is generic or returns `some` (not usable as `any P`, #360)
     pub generic_protocols: HashMap<String, String>,
     /// an `AsyncSequence`/`AsyncIteratorProtocol` constraint was lowered: the file imports
@@ -367,6 +368,11 @@ pub struct Lcx<'a> {
     /// names written with a module qualifier (`Swift.min`), by span start: never a member of
     /// `self` (#265)
     pub qualified: std::collections::HashSet<u32>,
+    /// the module of each qualified name (`Metric.x`: `Metric`), by span start
+    pub qualifier: HashMap<u32, String>,
+    /// the imported libraries' public globals, by (library, name): `Metric.x` has the type of
+    /// `Metric`'s `x` when two libraries have an `x`
+    pub extern_cell_types: HashMap<(String, String), Type>,
     /// functions overloaded by parameter type, renamed by `crate::overloads` (#266)
     pub overloads: crate::overloads::Overloads,
     /// the last `match_subject` lowered its subject by value (not through a reference)
@@ -468,11 +474,11 @@ impl<'a> Lcx<'a> {
             closure_escaping: false,
             closure_async: false,
             closure_force_throws: false,
+            try_closures: HashMap::new(),
             closure_scoped_async: false,
             actors: HashSet::new(),
             actor_free: HashSet::new(),
             actor_reported: HashSet::new(),
-            async_protocols: HashSet::new(),
             generic_protocols: HashMap::new(),
             async_sequence_bound: false,
             collection_self: false,
@@ -515,6 +521,8 @@ impl<'a> Lcx<'a> {
             global_cells: HashMap::new(),
             main_file: None,
             qualified: Default::default(),
+            qualifier: Default::default(),
+            extern_cell_types: Default::default(),
             last_subject_by_value: false,
             owned_binds: HashSet::new(),
             overloads: Default::default(),
@@ -629,14 +637,6 @@ impl<'a> Lcx<'a> {
             self.collect_moves(file);
         }
         (self.actors, self.actor_free) = actor::collect(file);
-        self.async_protocols = file
-            .items
-            .iter()
-            .filter_map(|it| match &it.kind {
-                ItemKind::Protocol(p) if p.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.effects.is_async)) => Some(p.name.name.clone()),
-                _ => None,
-            })
-            .collect();
         self.generic_protocols = file
             .items
             .iter()

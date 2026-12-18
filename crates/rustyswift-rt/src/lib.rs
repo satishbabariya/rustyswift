@@ -101,11 +101,13 @@ pub mod global;
 pub mod hasher;
 pub mod labeled;
 pub mod numeric;
+pub mod numeric_protocols;
 pub mod optional;
 pub mod convert;
 pub mod promote;
 pub mod random;
 pub mod lazy;
+pub mod lazy_var;
 pub mod sequence;
 pub mod set;
 pub mod slice;
@@ -125,12 +127,15 @@ pub use class::{
     ClassError, ts_error_object,
     ts_keep_alive, ts_object_addr, ts_strong,
 };
-pub use errors::{Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_top, ts_uncatch, ts_unhandled};
+pub use errors::{
+    AnyError, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
+    ts_try_val, ts_uncatch, ts_unhandled,
+};
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters, ts_byte_slice};
 pub use describe::{
     CharacterSequence, DebugDescribe, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
-    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of,
+    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of, ErasedMetatype, ts_erased_type_of,
 };
 pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
 pub use numeric::{
@@ -139,6 +144,12 @@ pub use numeric::{
 };
 pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_range_contains, ts_set};
 pub use lazy::{Lazy, SwiftLazy};
+pub use lazy_var::LazyVar;
+pub use functions::ts_command_line_arguments;
+pub use numeric_protocols::{
+    AdditiveArithmetic, BinaryFloatingPoint, BinaryInteger, FixedWidthInteger, FloatingPoint, Numeric, SignedInteger, SignedNumeric, UnsignedInteger, ts_float_literal,
+    ts_int_literal,
+};
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
 pub use convert::{ConvertFrom, ts_bool_init, ts_convert};
@@ -151,7 +162,7 @@ pub use collection::{
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
-pub use hasher::{HashFloat, Hasher};
+pub use hasher::{HashFloat, HashUnordered, Hasher, ts_hash_map_by, ts_hash_set_by};
 pub use set::SwiftOptionSet;
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 

@@ -233,13 +233,21 @@ impl<'a> Parser<'a> {
             labels.push(label);
             let mode_tok = self.tok().clone();
             let mode = self.parse_param_mode();
-            if mode != ParamMode::Owned {
+            if !matches!(mode, ParamMode::Owned | ParamMode::Inout) {
                 self.error(
                     mode_tok.span,
                     format!("`{}` in function types is not supported in rustyswift", self.token_text(&mode_tok)),
                 );
             }
-            elems.push(self.parse_type());
+            let t = self.parse_type();
+            // `(inout T) -> Void`: the parameter type `inout<T>`, a `&mut T` (`crate::ast::INOUT_TYPE`)
+            let t = if mode == ParamMode::Inout {
+                let span = mode_tok.span.to(t.span);
+                Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: INOUT_TYPE.into(), span: mode_tok.span }, generic_args: vec![t] }]), span }
+            } else {
+                t
+            };
+            elems.push(t);
             if self.eat(TokenKind::Comma) {
                 trailing_comma = true;
                 continue;

@@ -819,3 +819,98 @@ impl<T: SwiftDescription> SwiftDescription for Metatype<T> {
 pub fn ts_type_of<T: SwiftDescription>(_: &T) -> Metatype<T> {
     Metatype(std::marker::PhantomData)
 }
+
+/// `type(of: self)` where the type is not known to be [`SwiftDescription`] (`Self` in a protocol
+/// extension): prints the Swift spelling of the Rust type's name (`Circle`, `Stack<Int>`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ErasedMetatype(&'static str);
+
+impl SwiftDescription for ErasedMetatype {
+    fn description(&self) -> String {
+        swift_type_name(self.0)
+    }
+    fn debugDescription(&self) -> String {
+        swift_type_name(self.0)
+    }
+}
+
+/// `type(of: x)` for an `x` whose type is not known to be [`SwiftDescription`].
+pub fn ts_erased_type_of<T: ?Sized>(_: &T) -> ErasedMetatype {
+    ErasedMetatype(std::any::type_name::<T>())
+}
+
+/// `main::Stack<i64>` → `Stack<Int>`; `alloc::rc::Rc<main::Dog>` → `Dog` (a class reference).
+fn swift_type_name(rust: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.is_empty() {
+            return;
+        }
+        let last = word.rsplit("::").next().unwrap_or(word);
+        out.push_str(match last {
+            "i64" | "isize" => "Int",
+            "i32" => "Int32",
+            "i16" => "Int16",
+            "i8" => "Int8",
+            "u64" | "usize" => "UInt",
+            "u32" => "UInt32",
+            "u16" => "UInt16",
+            "u8" => "UInt8",
+            "f64" => "Double",
+            "f32" => "Float",
+            "bool" => "Bool",
+            "char" => "Character",
+            "Vec" => "Array",
+            "HashMap" | "IndexMap" => "Dictionary",
+            "HashSet" | "IndexSet" => "Set",
+            "Rc" | "Box" | "Field" => "\u{0}",
+            other => other,
+        });
+        word.clear();
+    };
+    for c in rust.chars() {
+        if c.is_alphanumeric() || c == '_' || c == ':' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    // a reference wrapper (`Rc<Dog>`) prints as what it refers to
+    while let Some(i) = out.find("\u{0}<") {
+        let mut depth = 0;
+        let mut end = None;
+        for (j, c) in out[i + 1..].char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(i + 1 + j);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else { break };
+        out.replace_range(end..end + 1, "");
+        out.replace_range(i..i + 2, "");
+    }
+    out.replace('\u{0}', "")
+}
+
+#[cfg(test)]
+mod erased_type_name_tests {
+    use super::swift_type_name;
+
+    #[test]
+    fn swift_spelling() {
+        assert_eq!(swift_type_name("main::Circle"), "Circle");
+        assert_eq!(swift_type_name("main::Stack<i64>"), "Stack<Int>");
+        assert_eq!(swift_type_name("alloc::rc::Rc<main::Dog>"), "Dog");
+        assert_eq!(swift_type_name("main::Pair<alloc::vec::Vec<f64>, bool>"), "Pair<Array<Double>, Bool>");
+    }
+}

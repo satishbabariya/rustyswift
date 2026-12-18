@@ -33,21 +33,34 @@ pub enum Kind {
     Lib,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     pub dir: PathBuf,
+    /// the module's source directory: `src/`, `[package] path`, or a target's `path`
+    pub src: PathBuf,
     pub name: String,
     pub kind: Kind,
-    /// rustyswift packages: name → directory
-    pub deps: Vec<(String, PathBuf)>,
+    /// rustyswift packages: name → where it comes from
+    pub deps: Vec<(String, Source)>,
     /// a Cargo package for `--deps`
     pub cargo: Option<PathBuf>,
 }
 
-type Table = BTreeMap<String, BTreeMap<String, Value>>;
+/// Where a dependency comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// `{ path = "../Geometry" }`: the directory
+    Path(PathBuf),
+    /// `{ git = "…", tag | branch | rev = "…" }` (`git.rs`)
+    Git(crate::git::GitSource),
+    /// another module of the same package (`[targets]`)
+    Target(std::rc::Rc<Manifest>),
+}
+
+pub(crate) type Table = BTreeMap<String, BTreeMap<String, Value>>;
 
 #[derive(Debug, Clone)]
-enum Value {
+pub(crate) enum Value {
     Str(String),
     Inline(BTreeMap<String, String>),
 }
@@ -82,7 +95,7 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn parse_toml(text: &str, file: &Path) -> Result<Table, String> {
+pub(crate) fn parse_toml(text: &str, file: &Path) -> Result<Table, String> {
     let mut table = Table::new();
     let mut section = String::new();
     for (n, raw) in text.lines().enumerate() {
@@ -149,26 +162,186 @@ impl Manifest {
         };
         let mut deps = vec![];
         for (dname, v) in t.get("dependencies").into_iter().flatten() {
+            // (the name becomes a path component of the checkout)
+            if !is_module_name(dname) {
+                return Err(format!("{}: the dependency name `{dname}` must be a module name (letters, digits and `_`)", file.display()));
+            }
             let Value::Inline(m) = v else {
-                return Err(format!("{}: dependency `{dname}` must be `{{ path = \"…\" }}`", file.display()));
+                return Err(format!("{}: dependency `{dname}` must be `{{ path = \"…\" }}` or `{{ git = \"…\", tag = \"…\" }}`", file.display()));
             };
-            let path = m.get("path").ok_or_else(|| format!("{}: dependency `{dname}` needs a `path`", file.display()))?;
-            let d = dir.join(path);
-            deps.push((dname.clone(), d.canonicalize().unwrap_or(d)));
+            for k in m.keys() {
+                if !matches!(k.as_str(), "path" | "git" | "tag" | "branch" | "rev" | "version") {
+                    return Err(format!("{}: dependency `{dname}`: unknown key `{k}` (expected `path`, or `git` with `version`, `tag`, `branch` or `rev`)", file.display()));
+                }
+            }
+            let src = match (m.get("path"), m.get("git")) {
+                (Some(path), None) => {
+                    if let Some(k) = ["tag", "branch", "rev", "version"].into_iter().find(|k| m.contains_key(*k)) {
+                        return Err(format!("{}: dependency `{dname}`: `{k}` needs a `git` dependency; a `path` dependency builds the directory as it is", file.display()));
+                    }
+                    let d = dir.join(path);
+                    Source::Path(d.canonicalize().unwrap_or(d))
+                }
+                (None, Some(url)) => {
+                    use crate::git::Reference;
+                    if crate::git::has_credentials(url) {
+                        return Err(format!(
+                            "{}: dependency `{dname}`: the git URL holds credentials, which would be printed and written to the lock file; remove them and let git supply them (a credential helper or an SSH key)",
+                            file.display()
+                        ));
+                    }
+                    let refs: Vec<Reference> = [
+                        m.get("tag").map(|t| Reference::Tag(t.clone())),
+                        m.get("branch").map(|b| Reference::Branch(b.clone())),
+                        m.get("rev").map(|r| Reference::Rev(r.clone())),
+                        m.get("version").map(|v| Reference::Version(v.clone())),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    if refs.len() > 1 {
+                        return Err(format!("{}: dependency `{dname}`: give only one of `version`, `tag`, `branch` and `rev`", file.display()));
+                    }
+                    Source::Git(crate::git::GitSource { url: url.clone(), reference: refs.into_iter().next().unwrap_or(Reference::Head) })
+                }
+                (Some(_), Some(_)) => return Err(format!("{}: dependency `{dname}` has both `path` and `git`", file.display())),
+                (None, None) => return Err(format!("{}: dependency `{dname}` needs a `path` or a `git`", file.display())),
+            };
+            deps.push((dname.clone(), src));
         }
         let cargo = get("rust", "deps")?.map(|p| dir.join(p));
         for sec in t.keys() {
-            if !matches!(sec.as_str(), "" | "package" | "dependencies" | "rust") {
+            if !matches!(sec.as_str(), "" | "package" | "dependencies" | "rust" | "targets") {
                 return Err(format!("{}: unknown section [{sec}]", file.display()));
             }
         }
-        Ok(Manifest { dir: dir.to_path_buf(), name, kind, deps, cargo })
+        for k in t.get("package").into_iter().flat_map(|p| p.keys()) {
+            if !matches!(k.as_str(), "name" | "type" | "path") {
+                return Err(format!("{}: unknown key `{k}` in [package] (expected `name`, `type` or `path`)", file.display()));
+            }
+        }
+        let src = dir.join(get("package", "path")?.unwrap_or_else(|| "src".into()));
+        let targets = Self::targets(&t, dir, &file, &name, &deps, &cargo)?;
+        // every two modules' source directories (the package's and its targets'), resolved
+        // through links where they exist
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| norm(p));
+        let mut modules: Vec<(&str, &Path)> = vec![(name.as_str(), src.as_path())];
+        modules.extend(targets.iter().map(|tm| (tm.name.as_str(), tm.src.as_path())));
+        // (an editor finds a file's package by looking up from the file)
+        for (n, p) in &modules {
+            if !norm(p).starts_with(norm(dir)) {
+                return Err(format!("{}: the sources of `{n}` ({}) are outside the package directory; a module's sources must be inside it", file.display(), p.display()));
+            }
+        }
+        for (i, (n1, p1)) in modules.iter().enumerate() {
+            for (n2, p2) in &modules[i + 1..] {
+                let (a, b) = (real(p1), real(p2));
+                if a.starts_with(&b) || b.starts_with(&a) {
+                    let hint = if *n1 == name { format!(" (`[package] path` moves `{name}`'s)") } else { String::new() };
+                    return Err(format!(
+                        "{}: the sources of `{n2}` ({}) and `{n1}` ({}) overlap; give each module its own directory{hint}",
+                        file.display(),
+                        p2.display(),
+                        p1.display()
+                    ));
+                }
+            }
+        }
+        // the package's own module can import each of its targets
+        deps.extend(targets.into_iter().map(|tm| (tm.name.clone(), Source::Target(tm))));
+        Ok(Manifest { dir: dir.to_path_buf(), src, name, kind, deps, cargo })
+    }
+
+    /// The modules of `[targets]`: libraries with their own source directories, each able to
+    /// import the package's dependencies and the targets its `deps` names. Returned in
+    /// dependency order.
+    fn targets(
+        t: &Table,
+        dir: &Path,
+        file: &Path,
+        pkg: &str,
+        pkg_deps: &[(String, Source)],
+        cargo: &Option<PathBuf>,
+    ) -> Result<Vec<std::rc::Rc<Manifest>>, String> {
+        let Some(sec) = t.get("targets") else { return Ok(vec![]) };
+        let mut decl: BTreeMap<&str, (PathBuf, Vec<String>)> = BTreeMap::new();
+        for (tname, v) in sec {
+            let Value::Inline(m) = v else {
+                return Err(format!("{}: target `{tname}` must be `{{ path = \"…\", deps = \"A B\" }}`", file.display()));
+            };
+            for k in m.keys() {
+                if !matches!(k.as_str(), "path" | "deps") {
+                    return Err(format!("{}: target `{tname}`: unknown key `{k}` (expected `path` or `deps`)", file.display()));
+                }
+            }
+            if !is_module_name(tname) {
+                return Err(format!("{}: the target name `{tname}` must be a module name (letters, digits and `_`)", file.display()));
+            }
+            if tname == pkg || pkg_deps.iter().any(|(d, _)| d == tname) {
+                return Err(format!("{}: the target name `{tname}` is already the name of the package or a dependency", file.display()));
+            }
+            let path = dir.join(m.get("path").map(String::as_str).unwrap_or(tname));
+            let tdeps: Vec<String> =
+                m.get("deps").map(|d| d.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
+            for d in &tdeps {
+                if !sec.contains_key(d) {
+                    return Err(format!("{}: target `{tname}` depends on `{d}`, which is not a target of this package", file.display()));
+                }
+            }
+            decl.insert(tname, (path, tdeps));
+        }
+        // depth-first, dependencies first, with cycle detection
+        let mut built: BTreeMap<&str, std::rc::Rc<Manifest>> = BTreeMap::new();
+        let mut order = vec![];
+        fn go<'a>(
+            n: &'a str,
+            decl: &'a BTreeMap<&'a str, (PathBuf, Vec<String>)>,
+            built: &mut BTreeMap<&'a str, std::rc::Rc<Manifest>>,
+            order: &mut Vec<std::rc::Rc<Manifest>>,
+            stack: &mut Vec<&'a str>,
+            mk: &dyn Fn(&str, &Path, Vec<(String, Source)>) -> Manifest,
+        ) -> Result<(), String> {
+            if built.contains_key(n) {
+                return Ok(());
+            }
+            if stack.contains(&n) {
+                return Err(format!("the targets depend on each other in a cycle through `{n}`"));
+            }
+            stack.push(n);
+            let (path, tdeps) = &decl[n];
+            let mut deps = vec![];
+            for d in tdeps {
+                let (k, _) = decl.get_key_value(d.as_str()).unwrap();
+                go(k, decl, built, order, stack, mk)?;
+                deps.push((d.clone(), Source::Target(built[k].clone())));
+            }
+            stack.pop();
+            let m = std::rc::Rc::new(mk(n, path, deps));
+            built.insert(n, m.clone());
+            order.push(m);
+            Ok(())
+        }
+        let mk = |n: &str, path: &Path, tdeps: Vec<(String, Source)>| {
+            let mut deps = pkg_deps.to_vec();
+            deps.extend(tdeps);
+            Manifest { dir: dir.to_path_buf(), src: path.to_path_buf(), name: n.to_string(), kind: Kind::Lib, deps, cargo: cargo.clone() }
+        };
+        for n in decl.keys() {
+            go(n, &decl, &mut built, &mut order, &mut vec![], &mk).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        Ok(order)
+    }
+
+    /// Where the module is, for messages: the package directory, or a module's own directory
+    /// when it is not the package's `src/`
+    pub fn location(&self) -> &Path {
+        if self.src == self.dir.join("src") { &self.dir } else { &self.src }
     }
 
     pub fn sources(&self) -> Result<Vec<PathBuf>, String> {
-        let src = self.dir.join("src");
+        let src = &self.src;
         let mut out = vec![];
-        collect(&src, &mut out).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+        collect(src, &mut out).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
         if out.is_empty() {
             return Err(format!("no `.swift` files in {}", src.display()));
         }
@@ -180,6 +353,21 @@ impl Manifest {
         let _ = collect(&self.dir.join("tests"), &mut out);
         out
     }
+}
+
+/// `path` without `.` and `..` components (it need not exist)
+fn norm(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -220,6 +408,8 @@ pub struct Step {
     pub flags: Vec<OsString>,
     /// the files whose change makes the output stale
     pub inputs: Vec<PathBuf>,
+    /// the steps of its direct dependencies (indices into the plan; always earlier steps)
+    pub deps: Vec<usize>,
 }
 
 pub fn build_dir(root: &Path, release: bool) -> PathBuf {
@@ -240,7 +430,19 @@ pub fn plan(
     let mut steps: Vec<Step> = vec![];
     let mut done: HashSet<PathBuf> = HashSet::new();
     let mut stack: Vec<PathBuf> = vec![];
-    visit(root, &out_dir, cargo_flags, &mut steps, &mut done, &mut stack)?;
+    let mut git = crate::git::Resolver::new(&root.dir)?;
+    // two packages' version requirements on one git dependency merge into one, which can change
+    // a commit an earlier part of the graph used: plan again until nothing changes
+    for _ in 0..16 {
+        git.begin_pass();
+        steps.clear();
+        done.clear();
+        visit(root, &out_dir, cargo_flags, &mut git, &mut steps, &mut done, &mut stack)?;
+        if !git.restart {
+            break;
+        }
+    }
+    git.finish()?;
     Ok(steps)
 }
 
@@ -248,11 +450,12 @@ fn visit(
     m: &Manifest,
     out_dir: &Path,
     cargo_flags: &mut dyn FnMut(&Path) -> Result<Vec<OsString>, String>,
+    git: &mut crate::git::Resolver,
     steps: &mut Vec<Step>,
     done: &mut HashSet<PathBuf>,
     stack: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
-    let key = m.dir.canonicalize().unwrap_or_else(|_| m.dir.clone());
+    let key = m.src.canonicalize().unwrap_or_else(|_| norm(&m.src));
     if done.contains(&key) {
         return Ok(());
     }
@@ -263,16 +466,31 @@ fn visit(
     let mut flags: Vec<OsString> = vec![];
     let mut inputs = m.sources()?;
     inputs.push(m.dir.join(MANIFEST));
-    for (name, dir) in &m.deps {
-        let dm = Manifest::load(dir).map_err(|e| format!("dependency `{name}`: {e}"))?;
-        if dm.kind != Kind::Lib {
-            return Err(format!("dependency `{name}` ({}) is not a library; set `type = \"lib\"` in its {MANIFEST}", dir.display()));
-        }
-        if dm.name != *name {
-            return Err(format!("dependency `{name}` ({}) is named `{}` in its {MANIFEST}", dir.display(), dm.name));
-        }
-        visit(&dm, out_dir, cargo_flags, steps, done, stack)?;
+    let mut deps = vec![];
+    for (name, src) in &m.deps {
+        let dm = match src {
+            Source::Target(t) => (**t).clone(),
+            Source::Path(_) | Source::Git(_) => {
+                let dir = match src {
+                    Source::Git(g) => git.resolve(name, g, &m.dir).map_err(|e| format!("dependency `{name}`: {e}"))?,
+                    Source::Path(d) => d.clone(),
+                    Source::Target(t) => t.src.clone(),
+                };
+                let dm = Manifest::load(&dir).map_err(|e| format!("dependency `{name}`: {e}"))?;
+                if dm.kind != Kind::Lib {
+                    return Err(format!("dependency `{name}` ({}) is not a library; set `type = \"lib\"` in its {MANIFEST}", dir.display()));
+                }
+                if dm.name != *name {
+                    return Err(format!("dependency `{name}` ({}) is named `{}` in its {MANIFEST}", dir.display(), dm.name));
+                }
+                dm
+            }
+        };
+        visit(&dm, out_dir, cargo_flags, git, steps, done, stack)?;
         let lib = lib_file(out_dir, name);
+        if let Some(i) = steps.iter().position(|s| s.out == lib) {
+            deps.push(i);
+        }
         flags.push("--extern".into());
         flags.push(format!("{name}={}", lib.display()).into());
         inputs.push(lib);
@@ -301,8 +519,19 @@ fn visit(
         Kind::Bin => out_dir.join(format!("{}{}", m.name, std::env::consts::EXE_SUFFIX)),
     };
     stack.pop();
+    // (a pass that will be planned again can see two commits of one git dependency)
+    if !git.restart
+        && let Some(other) = steps.iter().find(|s| s.out == out)
+    {
+        return Err(format!(
+            "two modules are named `{}`: {} and {}; a build can hold only one module of each name",
+            m.name,
+            other.manifest.src.display(),
+            m.src.display()
+        ));
+    }
     done.insert(key);
-    steps.push(Step { manifest: m.clone(), out, flags, inputs });
+    steps.push(Step { manifest: m.clone(), out, flags, inputs, deps });
     Ok(())
 }
 

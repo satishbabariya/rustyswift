@@ -43,9 +43,21 @@ pub fn target_of(file: &Path) -> Target {
     let mut dir = file.parent().map(Path::to_path_buf);
     while let Some(d) = dir {
         if d.join(package::MANIFEST).is_file() {
-            let src = d.join("src");
-            if file.starts_with(&src) {
-                return Target { key: src.clone(), inputs: vec![src], package: Some((d, false)) };
+            // the package's module, or one of its `[targets]`
+            let srcs: Vec<PathBuf> = match package::Manifest::load(&d) {
+                Ok(m) => std::iter::once(m.src.clone())
+                    .chain(m.deps.iter().filter_map(|(_, s)| match s {
+                        package::Source::Target(t) => Some(t.src.clone()),
+                        _ => None,
+                    }))
+                    .collect(),
+                Err(_) => vec![d.join("src")],
+            };
+            for src in srcs {
+                let src = src.canonicalize().unwrap_or(src);
+                if file.starts_with(&src) {
+                    return Target { key: src.clone(), inputs: vec![src], package: Some((d, false)) };
+                }
             }
             if file.starts_with(d.join("tests")) {
                 return single(Some((d, true)));
@@ -206,6 +218,28 @@ impl Worker {
         let m = package::Manifest::load(dir)?;
         let toolchain = inst.toolchain.clone();
         let mut steps = package::plan(&m, false, &mut |c: &Path| crate::deps::flags(c, &toolchain, false))?;
+        // a file of one of the package's `[targets]` is checked as that module
+        if !*is_test
+            && let Some(i) = steps.iter().position(|s| s.manifest.src.canonicalize().is_ok_and(|p| p == t.key))
+        {
+            // only that module's prerequisites, in plan order (an unrelated target that does
+            // not build does not stop it)
+            let mut need = vec![false; i + 1];
+            need[i] = true;
+            for k in (0..=i).rev() {
+                if need[k] {
+                    for &d in &steps[k].deps {
+                        need[d] = true;
+                    }
+                }
+            }
+            let mut k = 0;
+            steps.truncate(i + 1);
+            steps.retain(|_| {
+                k += 1;
+                need[k - 1]
+            });
+        }
         let root = steps.pop().ok_or("empty build plan")?;
         // a test program also sees the package itself, if it is a library: build it too
         if *is_test && m.kind == package::Kind::Lib {
@@ -247,16 +281,23 @@ impl Worker {
     fn build_steps(&mut self, steps: &[package::Step]) -> Result<(), String> {
         let Some(Ok((inst, _))) = &self.compiler else { return Err("no compiler".into()) };
         let inst = inst.clone();
+        // (as a command-line build does: not interleaved with another build of these outputs)
+        let _locks = crate::lock_outputs(steps.iter().map(|s| s.out.as_path()))?;
         for s in steps {
             let mut inputs = s.inputs.clone();
             inputs.push(inst.rustyswiftc.clone());
-            if crate::is_fresh(&s.out, &inputs) {
+            // as the command line decides: a dependency can move to an older checkout (`git.rs`)
+            let stamp = crate::fingerprint(&inputs, &s.flags);
+            let stamp_file = crate::fingerprint_file(&s.out);
+            if crate::is_fresh(&s.out, &inputs) && std::fs::read_to_string(&stamp_file).is_ok_and(|x| x == stamp) {
                 continue;
             }
-            self.log(&format!("Compiling {} ({})", s.manifest.name, s.manifest.dir.display()));
-            if !crate::compile(&inst, &[s.manifest.dir.join("src")], &s.out, false, &s.flags)? {
+            let _ = std::fs::remove_file(&stamp_file);
+            self.log(&format!("Compiling {} ({})", s.manifest.name, s.manifest.location().display()));
+            if !crate::compile(&inst, &[s.manifest.src.clone()], &s.out, false, &s.flags)? {
                 return Err(format!("the package `{}` does not build; run `rustyswift build` in {}", s.manifest.name, s.manifest.dir.display()));
             }
+            let _ = std::fs::write(&stamp_file, stamp);
         }
         Ok(())
     }
@@ -524,5 +565,23 @@ mod tests {
         assert_eq!(target_of(&root.join("pkg/other/x.swift")).package, None);
         let y = target_of(&root.join("loose/y.swift"));
         assert_eq!((y.key.clone(), y.inputs, y.package), (root.join("loose/y.swift"), vec![root.join("loose/y.swift")], None));
+    }
+
+    #[test]
+    fn finds_the_target_of_a_file() {
+        let root = std::env::temp_dir().join(format!("rustyswift-lsp-targets-{}", std::process::id()));
+        let _g = RemoveOnDrop(root.clone());
+        for d in ["pkg/Sources/App", "pkg/Sources/Core"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let manifest = "[package]\nname = \"App\"\npath = \"Sources/App\"\n[targets]\nCore = { path = \"Sources/Core\" }\n";
+        std::fs::write(root.join("pkg/rustyswift.toml"), manifest).unwrap();
+        for f in ["pkg/Sources/App/main.swift", "pkg/Sources/Core/c.swift"] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let c = target_of(&root.join("pkg/Sources/Core/c.swift"));
+        assert_eq!((c.key, c.package), (root.join("pkg/Sources/Core"), Some((root.join("pkg"), false))));
+        assert_eq!(target_of(&root.join("pkg/Sources/App/main.swift")).key, root.join("pkg/Sources/App"));
     }
 }

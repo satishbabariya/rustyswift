@@ -1,9 +1,10 @@
 import serde
 import Geometry
 
-@derive(Serialize)
+@derive(Serialize, Deserialize)
 struct Row {
     var name: String
+    @serde(default: "max")
     var area: Int
 }
 

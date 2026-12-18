@@ -126,6 +126,7 @@ impl<'a> Parser<'a> {
         match &t.kind {
             TokenKind::Ident { .. }
             | TokenKind::Dollar(_)
+            | TokenKind::Backslash
             | TokenKind::Underscore
             | TokenKind::Int(_)
             | TokenKind::Float(_)
@@ -404,6 +405,51 @@ impl<'a> Parser<'a> {
             _ => ExprKind::Range(None, Some(operand), true),
         };
         mk(kind, span)
+    }
+
+    /// `\.name.count` or `\Person.name`: a key path, used as a function (SE-0249): it is the
+    /// closure `{ $0.name.count }` (with a root type, `{ (r: Person) in r.name }`).
+    fn parse_key_path(&mut self) -> Expr {
+        let lo = self.span();
+        self.bump(); // `\`
+        let root_ty = match &self.tok().kind {
+            // (the root is a type whatever its spelling: `\person.name` for `struct person`)
+            TokenKind::Ident { .. } if matches!(self.nth(1).kind, TokenKind::Period) => {
+                let name = self.bump_name();
+                let span = name.span;
+                Some(Type { kind: TypeKind::Path(vec![PathSegment { name, generic_args: vec![] }]), span })
+            }
+            _ => None,
+        };
+        let root = Ident { name: "__key_path_root".into(), span: lo };
+        let mut e = match &root_ty {
+            Some(_) => mk(ExprKind::Ident(root.clone(), vec![]), lo),
+            None => mk(ExprKind::Dollar(0, lo), lo),
+        };
+        let mut any = false;
+        let mut links = 0;
+        while matches!(self.tok().kind, TokenKind::Period) {
+            self.bump();
+            if !self.at_name_like() {
+                self.expect_thing("member name");
+                self.error_expected();
+                return mk(ExprKind::Error, lo);
+            }
+            let name = self.bump_name();
+            e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
+            e = self.chain_link(&mut links, e);
+            any = true;
+        }
+        if !any {
+            let d = Diagnostic::error(lo.to(self.prev_span), "a key path needs a property: `\\.name` or `\\Type.name`");
+            self.emit(d);
+            return mk(ExprKind::Error, lo);
+        }
+        let span = lo.to(self.prev_span);
+        let params = root_ty.map(|t| vec![ClosureParam { name: Some(root), mode: ParamMode::Owned, ty: Some(t), span: lo }]);
+        let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(e), span }], span };
+        let closure = Closure { captures: vec![], params, effects: Default::default(), ret: None, body };
+        mk(ExprKind::Closure(Box::new(closure)), span)
     }
 
     /// Can `nth(n)` start an operand (used for `- x` recovery)?
@@ -691,6 +737,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 mk(ExprKind::Dollar(*n, lo), lo)
             }
+            TokenKind::Backslash => self.parse_key_path(),
             TokenKind::Underscore => {
                 self.bump();
                 mk(ExprKind::Discard, lo)

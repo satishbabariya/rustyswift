@@ -61,6 +61,21 @@ ann 31
 | a variable, constant, field, array element or enum payload | `Rc<dyn Fn(A) -> B>` | reference-counted; copying it shares the same closure |
 | a return type `-> (A) -> B` | `impl FnMut(A) -> B` | the closure owns its captures (`move`) |
 
+A parameter of a function type can be `inout`: `(inout T) -> Void` is a closure that takes
+`&mut T`, and `$0` (or a named parameter) changes the caller's variable. An initializer can be
+passed where a function is expected, as in `map(String.init)` or `compactMap(Int.init)`:
+
+```swift
+func apply(_ f: (inout Int) -> Void) -> Int { var x = 1; f(&x); return x }
+print(apply { $0 += 41 })
+print([1, 2].map(String.init), ["4", "x"].compactMap(Int.init))
+```
+
+```output
+42
+["1", "2"] [4]
+```
+
 A closure that returns a closure (currying) returns a stored closure, so the inner one is
 reference-counted too:
 
@@ -357,10 +372,13 @@ the enclosing scope.
   borrow their captures as Rust closures do, and there is no shared box.
 - A closure that mutates its captures borrows them mutably while it is alive.
 - A global variable is not captured: a closure that names one reads and writes the global itself,
-  as in Swift.
+  as in Swift. A top-level `var` that a stored closure in top-level code names (assigned to a
+  property, put in an array, or passed to an `@escaping` parameter: `button.onTap = { taps += 1 }`)
+  is such a global too, so the closure can change it.
 - An escaping closure moves the non-`Copyable` values it uses.
 - Capture lists (`[weak self]`, `[unowned self]`, `[x]`) are supported; see
   [Classes](classes.md#closures-and-capture-lists).
-- A closure passed to a standard-library method (`map`, `filter`, …) cannot throw; those methods
-  do not rethrow. Closures for your own throwing and `rethrows` functions can; see
-  [Errors](errors.md).
+- A closure passed to `map`, `compactMap`, `filter`, `forEach`, `allSatisfy`,
+  `contains(where:)`, `first(where:)`, `firstIndex(where:)` or `lastIndex(where:)` can throw;
+  other standard-library methods (`sorted(by:)`, `reduce`) do not rethrow yet. Closures for your
+  own throwing and `rethrows` functions can; see [Errors](errors.md#throwing-closures-and-rethrows).

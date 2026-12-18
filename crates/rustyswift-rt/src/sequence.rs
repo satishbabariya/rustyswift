@@ -34,15 +34,16 @@ macro_rules! seq_core {
     () => {
         /// Swift `forEach(_:)`.
         fn forEach<F: FnMut(Self::Element)>(&self, f: F) {
-            self.ts_elems().for_each(f)
+            // (an iterator is not advanced past an element whose closure threw)
+            $crate::errors::ts_until_stopped(self.ts_elems()).for_each(f)
         }
         /// Swift `map(_:)` (renamed: collides with `Iterator::map`). Returns an Array.
         fn ts_map<U, F: FnMut(Self::Element) -> U>(&self, f: F) -> Vec<U> {
-            self.ts_elems().map(f).collect()
+            $crate::errors::ts_until_stopped(self.ts_elems()).map(f).collect()
         }
         /// Swift `compactMap(_:)`.
         fn compactMap<U, F: FnMut(Self::Element) -> Option<U>>(&self, f: F) -> Vec<U> {
-            self.ts_elems().filter_map(f).collect()
+            $crate::errors::ts_until_stopped(self.ts_elems()).filter_map(f).collect()
         }
         /// Swift `flatMap(_:)` (the closure returns a sequence).
         fn flatMap<S: IntoIterator, F: FnMut(Self::Element) -> S>(&self, f: F) -> Vec<S::Item> {
@@ -299,7 +300,7 @@ macro_rules! seq_array_like {
         where
             Self::Element: Clone,
         {
-            self.ts_elems().filter(|e| f(e.clone())).collect()
+            $crate::errors::ts_until_stopped(self.ts_elems()).filter(|e| f(e.clone())).collect()
         }
         /// Swift `reversed()`. Returns an Array.
         fn reversed(&self) -> Vec<Self::Element> {

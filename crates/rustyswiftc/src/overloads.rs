@@ -362,12 +362,20 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         }
         let mut linked: HashSet<InitKey> = HashSet::new();
         {
-            let all: Vec<(&InitKey, Candidate)> = groups.iter().flat_map(|(k, v)| v.iter().map(move |at| (k, at))).map(|(k, at)| (k, candidate_of(String::new(), &decls[at].params, &decls[at].generics))).collect();
-            for (x, (ka, a)) in all.iter().enumerate() {
-                for (kb, b) in &all[x + 1..] {
-                    if ka.0 == kb.0 && ka.1 != kb.1 && (overlap(a, b) || same_rust_name(&ka.1, &kb.1)) {
-                        linked.insert((*ka).clone());
-                        linked.insert((*kb).clone());
+            // only one type's initializers can overload each other: compare within each type
+            let mut by_owner: HashMap<&str, Vec<(&InitKey, Candidate)>> = HashMap::new();
+            for (k, v) in &groups {
+                for at in v {
+                    by_owner.entry(k.0.as_str()).or_default().push((k, candidate_of(String::new(), &decls[at].params, &decls[at].generics)));
+                }
+            }
+            for all in by_owner.values() {
+                for (x, (ka, a)) in all.iter().enumerate() {
+                    for (kb, b) in &all[x + 1..] {
+                        if ka.1 != kb.1 && (overlap(a, b) || same_rust_name(&ka.1, &kb.1)) {
+                            linked.insert((*ka).clone());
+                            linked.insert((*kb).clone());
+                        }
                     }
                 }
             }
@@ -427,20 +435,25 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
     let mut linked: HashSet<Key> = HashSet::new();
     {
         let infos = &infos;
-        let all: Vec<(&Key, Candidate)> = groups
-            .iter()
-            .flat_map(|(k, fs)| fs.iter().map(move |(s, i, _)| (k, candidate(String::new(), &infos[&(*s, *i)].2))))
-            .collect();
-        for (x, (ka, a)) in all.iter().enumerate() {
-            for (kb, b) in &all[x + 1..] {
-                // a `static func` and an instance method of one name share the type's Rust
-                // namespace: they need names of their own too
-                let same_scope = ka.0 == kb.0 && ka.2 == kb.2;
-                let by_labels = ka.1 == kb.1 && ka.3 != kb.3 && (overlap(a, b) || same_rust_name(&ka.3, &kb.3));
-                let by_static = ka.1 != kb.1 && ka.3 == kb.3;
-                if same_scope && (by_labels || by_static) {
-                    linked.insert((*ka).clone());
-                    linked.insert((*kb).clone());
+        // only functions of one scope and base name can link: compare within each such bucket
+        // (comparing every pair of the module's functions was quadratic in the module's size)
+        let mut buckets: HashMap<(&Option<String>, &str), Vec<(&Key, Candidate)>> = HashMap::new();
+        for (k, fs) in &groups {
+            for (s, i, _) in fs {
+                buckets.entry((&k.0, k.2.as_str())).or_default().push((k, candidate(String::new(), &infos[&(*s, *i)].2)));
+            }
+        }
+        for all in buckets.values() {
+            for (x, (ka, a)) in all.iter().enumerate() {
+                for (kb, b) in &all[x + 1..] {
+                    // a `static func` and an instance method of one name share the type's Rust
+                    // namespace: they need names of their own too
+                    let by_labels = ka.1 == kb.1 && ka.3 != kb.3 && (overlap(a, b) || same_rust_name(&ka.3, &kb.3));
+                    let by_static = ka.1 != kb.1 && ka.3 == kb.3;
+                    if by_labels || by_static {
+                        linked.insert((*ka).clone());
+                        linked.insert((*kb).clone());
+                    }
                 }
             }
         }

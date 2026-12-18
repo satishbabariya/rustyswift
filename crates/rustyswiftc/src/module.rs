@@ -10,7 +10,9 @@
 //! - **Access control** (`modularize`, multi-file modules only): each file becomes a private
 //!   Rust module, so `private`/`fileprivate` declarations (Rust-private) are visible in their
 //!   own file only. Every other declaration is `pub(crate)` (Swift's default `internal`) or
-//!   `pub` (`public`), and each file module imports the other files' non-private names.
+//!   `pub` (`public`). One crate-level module re-exports every file's non-private names, and
+//!   each file module imports it with a glob, plus explicitly the names it mentions (an explicit
+//!   import beats the runtime prelude's and `import`ed modules' globs).
 //!   The crate root re-exports the `public` names, for libraries.
 //! - **Libraries** (`--crate-type lib`) also get a textual interface, `lib<name>.rustyswiftmodule`
 //!   next to the `.rlib`: the module's `public` declarations, sliced from the source. An
@@ -395,6 +397,105 @@ fn is_prelude_use(it: &ast::Item) -> bool {
         && t.prefix.segments.iter().any(|s| s.ident.name.as_str() == "rustyswift_rt"))
 }
 
+/// `Lib.f()` and `Lib.Point` keep their library: the path to the name whose module qualifier
+/// `strip_module_qualifiers` dropped (#265) becomes `::Lib::f`, so two imported libraries can
+/// declare the same name and the qualifier picks one, as in Swift.
+pub fn qualify_library_paths(rb: &Rb, krate: &mut ast::Crate, qualified: &HashMap<u32, (String, String)>, libraries: &[String]) {
+    let mut by_pos: HashMap<BytePos, (String, String)> = HashMap::new();
+    for (lo, (m, name)) in qualified {
+        if libraries.contains(m) {
+            by_pos.insert(rb.base + BytePos(*lo), (m.clone(), name.clone()));
+        }
+    }
+    if by_pos.is_empty() {
+        return;
+    }
+    let mut q = Qualifier { by_pos };
+    for it in krate.items.iter_mut() {
+        rustc_ast::mut_visit::MutVisitor::visit_item(&mut q, it);
+    }
+}
+
+struct Qualifier {
+    by_pos: HashMap<BytePos, (String, String)>,
+}
+
+impl rustc_ast::mut_visit::MutVisitor for Qualifier {
+    fn visit_path(&mut self, path: &mut ast::Path) {
+        if let Some(first) = path.segments.first_mut()
+            && first.ident.name != rustc_span::symbol::kw::PathRoot
+            && let Some((m, name)) = self.by_pos.get(&first.ident.span.lo()).or_else(|| self.by_pos.get(&path.span.lo()))
+        {
+            let seg = first.ident.name;
+            let seg = seg.as_str();
+            if seg.starts_with(crate::lower::globals::CELLS) {
+                // a library's global: its own static of cells (`__tsG_Lib.x`)
+                first.ident.name = rustc_span::Symbol::intern(&format!("{}{m}", crate::lower::globals::CELLS));
+            } else if seg == name || seg.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with("_ts")) {
+                let sp = first.ident.span.shrink_to_lo();
+                let module = ast::PathSegment::from_ident(rustc_span::Ident::from_str_and_span(m, sp));
+                path.segments.insert(0, module);
+                path.segments.insert(0, ast::PathSegment::path_root(sp));
+            }
+        }
+        rustc_ast::mut_visit::walk_path(self, path);
+    }
+}
+
+/// The module that re-exports every file's non-private names (see [`modularize`]). The `·` is a
+/// character no Swift identifier the lexer accepts can contain, so no declaration can collide
+/// with it; rustc takes any symbol in an AST it is given.
+const ALL_MOD: &str = "__rustyswift·module";
+
+/// Every identifier an item mentions: in paths, and in the tokens of macro calls (`format!`).
+#[derive(Default)]
+struct Mentions {
+    names: HashSet<rustc_span::Symbol>,
+}
+
+impl Mentions {
+    fn tokens(&mut self, ts: &rustc_ast::tokenstream::TokenStream) {
+        for tt in ts.iter() {
+            match tt {
+                rustc_ast::tokenstream::TokenTree::Token(t, _) => {
+                    match t.kind {
+                        rustc_ast::token::TokenKind::Ident(name, _) => {
+                            self.names.insert(name);
+                        }
+                        // a derive's helper named by a string that it calls as a path:
+                        // `@serde(default: "max")` lowers to `#[serde(default = "max")]`
+                        rustc_ast::token::TokenKind::Literal(rustc_ast::token::Lit { kind: rustc_ast::token::LitKind::Str, symbol, .. }) => {
+                            for seg in symbol.as_str().split("::") {
+                                self.names.insert(rustc_span::Symbol::intern(seg.trim()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                rustc_ast::tokenstream::TokenTree::Delimited(_, _, _, inner) => self.tokens(inner),
+            }
+        }
+    }
+}
+
+impl<'a> rustc_ast::visit::Visitor<'a> for Mentions {
+    fn visit_ident(&mut self, ident: &'a rustc_span::Ident) {
+        self.names.insert(ident.name);
+    }
+    fn visit_mac_call(&mut self, mac: &'a ast::MacCall) {
+        self.tokens(&mac.args.tokens);
+        rustc_ast::visit::walk_mac(self, mac);
+    }
+    fn visit_attribute(&mut self, attr: &'a ast::Attribute) {
+        if let ast::AttrKind::Normal(item) = &attr.kind
+            && let ast::AttrArgs::Delimited(d) = &item.item.args
+        {
+            self.tokens(&d.tokens);
+        }
+        rustc_ast::visit::walk_attribute(self, attr);
+    }
+}
+
 /// Split a lowered multi-file crate into one Rust module per file (see the module docs).
 pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(BytePos, BytePos)>, krate: &mut ast::Crate) {
     let files = Files { ranges: units.iter().map(|u| (rb.base + BytePos(u.lo), rb.base + BytePos(u.hi()))).collect(), main: units.iter().position(|u| u.is_main).unwrap_or(0) };
@@ -443,7 +544,27 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
     // every name each file declares itself (a private one too): not imported from elsewhere
     let own: Vec<HashSet<rustc_span::Symbol>> = per_file.iter().map(|items| items.iter().filter_map(|it| declared_name(it)).map(|id| id.name).collect()).collect();
     let allow = |sp: Span| rb.attr_list(sess, "allow", &["unused_imports", "private_interfaces", "private_bounds"], false, sp);
+    let crate_sp = krate.spans.inner_span.shrink_to_lo();
+    // One module re-exports every file's non-private names (`pub(crate) use crate::f::Name;`),
+    // and each file imports it with a glob: the imports grow with the module's size, not with
+    // files × names (a module of 300 files spent most of its time resolving those imports).
+    // A glob loses to any other glob of the same name (the runtime prelude, `import Lib`), so a
+    // file also imports explicitly each of the other files' names it mentions.
+    let mut all: ThinVec<Box<ast::Item>> = ThinVec::new();
+    let mut by_name: HashSet<rustc_span::Symbol> = HashSet::new();
+    for (g, ids) in exported.iter().enumerate() {
+        for id in ids {
+            by_name.insert(id.name);
+            let mut u = rb.use_simple(rb.path(&["crate", &names[g], id.name.as_str()], crate_sp), crate_sp);
+            u.vis = pub_crate(crate_sp);
+            all.push(u);
+        }
+    }
+    let all_spans = ast::ModSpans { inner_span: krate.spans.inner_span, inject_use_span: crate_sp };
+    let mut all_mod = rb.item(ast::ItemKind::Mod(ast::Safety::Default, rb.ident(ALL_MOD, crate_sp), ast::ModKind::Loaded(all, ast::Inline::Yes, all_spans)), ast::AttrVec::new(), false, crate_sp);
+    all_mod.attrs.push(allow(crate_sp));
     let mut root: ThinVec<Box<ast::Item>> = ThinVec::new();
+    root.push(all_mod);
     for (f, items) in per_file.into_iter().enumerate() {
         let sp = files.ranges.get(f).map(|(lo, hi)| Span::new(*lo, *hi, rustc_span::SyntaxContext::root(), None)).unwrap_or(krate.spans.inner_span);
         let at = sp.shrink_to_lo();
@@ -451,17 +572,15 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
         if let Some(p) = &prelude {
             body.push(p.clone());
         }
-        for (g, ids) in exported.iter().enumerate() {
-            if g == f {
-                continue;
-            }
-            for id in ids {
-                if own[f].contains(&id.name) {
-                    continue;
-                }
-                let path = rb.path(&["crate", &names[g], id.name.as_str()], at);
-                body.push(rb.use_simple(path, at));
-            }
+        body.push(rb.item(ast::ItemKind::Use(ast::UseTree { prefix: rb.path(&["crate", ALL_MOD], at), kind: ast::UseTreeKind::Glob(at) }), ast::AttrVec::new(), false, at));
+        let mut mentioned = Mentions::default();
+        for it in &items {
+            rustc_ast::visit::Visitor::visit_item(&mut mentioned, it);
+        }
+        let mut wanted: Vec<rustc_span::Symbol> = mentioned.names.into_iter().filter(|n| by_name.contains(n) && !own[f].contains(n)).collect();
+        wanted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        for name in wanted {
+            body.push(rb.use_simple(rb.path(&["crate", ALL_MOD, name.as_str()], at), at));
         }
         let has_main = items.iter().any(|it| matches!(&it.kind, ast::ItemKind::Fn(fun) if fun.ident.name.as_str() == "main"));
         body.extend(items);
