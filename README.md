@@ -26,9 +26,9 @@ help: consider passing a copy if the performance cost is acceptable
   |         ++++
 ```
 
-> **Status: research prototype.** It compiles real programs (see `examples/` and `tests/run/`),
-> but the language is incomplete, it changes without notice, and it depends on a pinned nightly
-> Rust. Don't use it for anything that matters yet. See [Project status](#project-status).
+> **Status: pre-1.0.** It compiles real multi-file programs and packages (see `examples/`,
+> `tests/run/` and the apps in `tests/apps/`), but the language still changes without notice and
+> each version depends on one pinned nightly Rust. See [Project status](#project-status).
 
 ## Hello, world
 
@@ -60,6 +60,97 @@ $ rustyswift run hello.swift
 Hello, world!
 p = (4, 2)
 ```
+
+## A tour of the language
+
+Structs, enums, protocols, classes with single inheritance, typed `throws`, and `async`/`await`
+with actors all work, with Rust semantics underneath:
+
+```swift
+protocol Shape {
+    func area() -> Double
+}
+
+struct Circle: Shape {
+    var r: Double
+    func area() -> Double { 3.14159 * r * r }
+}
+
+class Animal {
+    let name: String
+    init(name: String) { self.name = name }
+    func speak() -> String { "..." }
+}
+
+final class Dog: Animal {
+    override func speak() -> String { "woof" }
+}
+
+actor Counter {
+    var value = 0
+    func increment() -> Int {
+        value += 1
+        return value
+    }
+}
+
+enum ParseError: Error { case empty }
+
+func parse(_ s: String) throws(ParseError) -> Int {
+    guard !s.isEmpty else { throw .empty }
+    return s.count
+}
+
+let shapes: [any Shape] = [Circle(r: 1), Circle(r: 2)]
+print(shapes.map { $0.area() }.reduce(0.0, +))
+
+let pets: [Animal] = [Animal(name: "cat"), Dog(name: "rex")]
+for p in pets { print("\(p.name): \(p.speak())") }
+
+let c = Counter()
+_ = await c.increment()
+print(await c.increment())
+
+do {
+    _ = try parse("")
+} catch {
+    print("error: \(error)")
+}
+```
+
+```console
+$ rustyswift run tour.swift
+15.70795
+cat: ...
+rex: woof
+2
+error: empty
+```
+
+What the compiler covers today:
+
+- **Values and ownership**: structs, enums with payloads, tuples, generics with `where` clauses,
+  `borrowing`/`consuming`/`inout` parameters, `copy`/`consume`/`borrow`, and inferred
+  borrowing (see [Differences from Swift](#differences-from-swift)).
+- **Protocols**: associated types, protocol extensions, conditional conformances, `some P` and
+  `any P`, operator functions, subscripts.
+- **Classes**: reference counted (`Rc`), with `deinit`, `weak`/`unowned`, single inheritance,
+  `override`, `super`, Swift's initializer rules, and `as?`/`as!`/`is` between classes
+  ([Classes](docs/book/reference/classes.md)).
+- **Errors**: `throws` and typed `throws(E)`, lowered to Rust's `Result`
+  ([Errors](docs/book/reference/errors.md)).
+- **Concurrency**: `async`/`await`, `Task`, `async let`, task groups, cancellation, actors,
+  `AsyncSequence`, `AsyncStream` and continuations, on a deterministic single-threaded executor
+  ([Concurrency](docs/book/reference/concurrency.md)).
+- **Modules and packages**: multi-file modules, access control, libraries with
+  `.rustyswiftmodule` interfaces, and `rustyswift.toml` packages that depend on other packages
+  and on Cargo crates ([Modules, access control and packages](docs/book/reference/modules.md)).
+- **Rust interop**: Rust std is the standard library, so Rust types, methods and paths are usable
+  directly (`std.collections.BTreeMap`, `s.len()`); crates from crates.io (serde, tokio, …) can
+  be imported, and `@derive(…)` and Rust attribute macros apply to RustySwift types
+  ([Rust interop](docs/book/reference/rust-interop.md)).
+- **Tooling**: the `rustyswift` CLI (`run`, `build`, `test`, `setup`), a language server
+  (`rustyswift lsp`), and a VS Code extension ([Editor setup](#editor-support)).
 
 ## Documentation
 
@@ -145,9 +236,11 @@ to `rustyswift.toml`, then reinstall (see above).
 | `rustyswift build [--release] [-o out] file.swift... [-- rustc flags...]` | Compile an executable (default name: the file's stem, in the current directory). Several files, or a directory, are compiled together as one module. Debug builds use `-g`, `--release` uses `-O`. Anything after `--` goes to rustc. |
 | `rustyswift test [--release] [file-or-dir...]` | Compile and run every `.swift` file under the given paths (default `./tests`). A test passes when it exits with status 0 and, if `name.out` exists next to `name.swift`, its stdout matches that file exactly. There are no `@test` functions yet. |
 | `rustyswift build`, `rustyswift run [args...]`, `rustyswift test` in a package | A directory with a `rustyswift.toml` is a package: its module is `src/`, it can depend on other RustySwift packages (libraries) and on Cargo crates, and it builds into `.build/`. See [Modules, access control and packages](docs/book/reference/modules.md). |
+| `rustyswift run`/`build`/`test` with `--deps <Cargo package>`, `--extern name=path`, `-L dir` | Make Rust crates importable: `--deps` builds a Cargo package's `[dependencies]` with the pinned toolchain; `--extern` and `-L` pass crates you built yourself. See [Rust interop](docs/book/reference/rust-interop.md#using-rust-crates). |
 | `rustyswift setup [--bundle path-or-url] [--force]` | Install the pinned toolchain and the compiler (see above). |
+| `rustyswift lsp` | Run the language server over stdin and stdout (see [Editor support](#editor-support)). |
 | `rustyswift --version` | Print the version, the pinned toolchain and the `rustyswiftc` in use. |
-| `rustyswift <command> --help` | Print the usage and options of `run`, `build`, `test` or `setup` (`-h` too; `--version` works on every command). For `run`, a flag after the program goes to the program. |
+| `rustyswift <command> --help` | Print the usage and options of `run`, `build`, `test`, `setup` or `lsp` (`-h` too; `--version` works on every command). For `run`, a flag after the program goes to the program. |
 
 `rustyswiftc` is the compiler underneath: `rustyswiftc file.swift... -o out [rustc flags...]` (with
 `--crate-type lib`, a library and its `.rustyswiftmodule` interface). You can run
@@ -171,40 +264,98 @@ code. The main differences (the full list, with reasons, is in
   `copy x`, `consume x` and `borrow x` keep their meaning.
 - **`for x in xs` borrows `xs`** when `xs` is used again, and consumes it otherwise (Rust's
   `IntoIterator`).
-- **Classes are `Rc`s, without inheritance.** `struct`, `enum`, `protocol` (a Rust trait) and
-  `extension` (an `impl`) are the main building blocks; a `class` is reference counted, with
-  `deinit`, `weak`/`unowned` and per-property exclusivity checks, and every class is `final`.
+- **Classes are `Rc`s.** `struct`, `enum`, `protocol` (a Rust trait) and `extension` (an
+  `impl`) are the main building blocks; a `class` is reference counted, with `deinit`,
+  `weak`/`unowned` and run-time exclusivity checks on its `var` properties. Single inheritance
+  works (a class with subclasses is a trait object); a few combinations, such as some standard
+  library conformances in a hierarchy, are still errors.
+- **Async code is deterministic.** `async`/`await`, tasks, task groups and actors run on a
+  single-threaded executor in the runtime, so every run prints the same output. `Sendable` is
+  accepted but not checked, and there is no multi-threaded executor yet.
 - **Closures follow Rust.** There are no shared capture boxes. A closure that mutates its captures
   must be stored in a `var`, and escaping closures capture by move.
 - **Errors are `Result`.** `throws(E)` returns `Result<R, E>`; untyped `throws` uses a boxed error.
 - **Overflow traps.** Arithmetic is compiled with overflow checks in every build mode, and numeric
   conversions such as `Int32(x)` trap on loss, as in Swift.
-- **Types map directly onto Rust's**: `Int` is `i64`, `[T]` is `Vec<T>`, `[K: V]` is `HashMap`,
-  `T?` is `Option<T>`, `String` is Rust's `String`. The runtime gives strings Swift's semantics
-  (grapheme-cluster `count`, canonical `==`), but the compiler still lowers `Character` to a
-  Rust `char` (one Unicode scalar) in some places.
+- **Types map directly onto Rust's**: `Int` is `i64`, `UInt` is `usize`, `[T]` is `Vec<T>`,
+  `[K: V]` is `HashMap`, `T?` is `Option<T>`, `String` is Rust's `String`. The runtime gives
+  strings Swift's semantics (grapheme-cluster `count`, canonical `==`).
+- **Rust std instead of Foundation.** There is no Foundation layer; Rust's standard library is
+  the standard library, and Swift names are kept for the core collections and strings.
+- **No runtime type information.** `is`, `as?` and `as!` work only on errors and between
+  classes; there is no `Any` or `Mirror`.
 - **Modules are crates.** Several `.swift` files compile together into one crate; `public`,
   `internal`, `fileprivate`/`private` are `pub`, `pub(crate)` and file-private; a library is an
   `.rlib` that another module `import`s; a `rustyswift.toml` package builds a module and its
   dependencies.
-- **Not supported yet:** class inheritance, custom operators, macros, key paths and
-  `async`/`await`.
+- **Not supported:** custom operators (`infix operator`), Swift macros, key paths, `#if`,
+  property wrappers, result builders and `lazy` properties. The full list, with status, is in
+  [Part 2 of Differences from Swift](docs/book/differences-from-swift.md#part-2-not-implemented-yet).
+
+## Editor support
+
+`rustyswift lsp` is a Language Server Protocol server that ships with the CLI. It reports the
+compiler's own errors and warnings when a file is opened or saved (the whole module for a file in
+a package), and provides the outline, go to definition (also into a library package's sources)
+and hover with the types the compiler inferred.
+
+`editors/vscode` is a VS Code extension with syntax highlighting that starts `rustyswift lsp`. It
+is not on the Marketplace yet; install it from the directory:
+
+```sh
+cd editors/vscode
+npm install
+npx @vscode/vsce package --skip-license
+code --install-extension rustyswift-0.1.0.vsix
+```
+
+Setup for other editors, such as Neovim and Helix, is in [Editor setup](docs/book/editors.md).
 
 ## Project status
 
-RustySwift is an experiment, and an honest outside review ([docs/REVIEW.md](docs/REVIEW.md)) treats it
-as a research prototype. What exists today:
+RustySwift is pre-1.0. What exists today:
 
-- A lexer and parser for a substantial Swift subset, and a lowering to rustc's AST.
-- Rustc's type checker, borrow checker and codegen, with diagnostics rewritten into Swift terms.
-- A small runtime (`rustyswift-rt`) that gives Rust's std types Swift method names.
-- About 25 end-to-end tests (`./tests/run.sh`): programs with expected output, and programs
-  that must fail with specific Swift-worded errors.
+- A lexer and parser for a large Swift subset, and a lowering straight to rustc's AST.
+- Rustc's type checker, borrow checker and codegen, with diagnostics rewritten into Swift terms
+  and spans, debug info and runtime traps that point at the `.swift` source.
+- A runtime (`rustyswift-rt`) that gives Rust's std types Swift's names and semantics, and runs
+  async code.
+- Classes with inheritance, protocols with associated types, typed throws, structured
+  concurrency and actors, multi-file modules, libraries, packages and Rust crate interop.
+- A CLI with one-command setup, a language server and a VS Code extension.
+- The test suites below, which every change must pass before it is merged.
 
-Known gaps include member resolution that falls back to names when a type is unknown (generics,
-protocol values), `Character` lowering, class inheritance, IDE support, and CI
-that runs (the workflows exist). The RustySwift compiler depends on unstable rustc internals, so each version is tied to one
-nightly. The plan to "production ready" is in [docs/ROADMAP.md](docs/ROADMAP.md).
+Known gaps: Swift-verified expected outputs for the conformance corpus (the `.out` files are
+written by hand; [#5](https://github.com/satishbabariya/rustyswift/issues/5)), published release
+binaries ([#8](https://github.com/satishbabariya/rustyswift/issues/8)), a multi-threaded executor
+with `Sendable` checking, a binary module format and a package registry, and the features listed
+under [Differences from Swift](#differences-from-swift). GitHub Actions workflows exist but do not
+currently run, so the suites are run locally. The compiler depends on unstable rustc internals, so
+each version is tied to one nightly ([toolchain bumps](docs/maintainers/toolchain-bump.md)). The
+plan to "production ready" is in [docs/ROADMAP.md](docs/ROADMAP.md).
+[docs/REVIEW.md](docs/REVIEW.md) is an adversarial review written on the first day of the project;
+many of the problems it lists have since been fixed.
+
+## Tests
+
+Build with `cargo build` (`rustup` picks up the pinned nightly from `rust-toolchain.toml`), then
+run the suites from the repository root:
+
+| command | what it checks |
+|---|---|
+| `cargo test -p rustyswift-syntax -p rustyswift-rt -p rustyswiftc -p rustyswift` | unit tests: parser, runtime, diagnostics rewriting, CLI |
+| `./tests/run.sh [filter]` | end to end: about 230 programs in `tests/run/` with expected output, warnings or traps, about 120 programs in `tests/fail/` that must fail with given Swift-worded errors, and the implicit-copies run |
+| `./tests/conformance/run.sh` | about 230 programs that are also valid Swift, compared with Swift's output (known failures in `xfail.txt`) |
+| `./tests/docs/run.sh` | every code sample in `docs/book` compiles and runs (or fails) as the text says |
+| `./tests/modules/run.sh` | multi-file modules, libraries and packages |
+| `./tests/apps/run.sh` | larger apps: multi-file packages of 300 to 800 lines each, with library packages, built from scratch and run |
+| `./tests/interop/run.sh` | Rust crates: serde from crates.io, proc-macro derives, attribute macros, crate paths |
+| `./tests/stdlib/run.sh` | standard-library coverage probes, kept in sync with [stdlib coverage](docs/book/reference/stdlib-coverage.md) |
+| `./tests/lsp/run.sh` | scripted language server sessions |
+| `./editors/vscode/test.sh` | the VS Code extension's manifest, grammar and keyword lists |
+| `./tests/robustness/ice.sh` | no internal compiler error on any program in the repository or the fuzz corpus |
+| `cargo run -p rustyswift-fuzz --profile fuzz -- parse --time 60` | fuzz the lexer and parser |
+| `./tests/bench/run.sh` | benchmarks against hand-written Rust (not a gate; timings are noisy) |
 
 ## Repository layout
 
@@ -212,11 +363,10 @@ nightly. The plan to "production ready" is in [docs/ROADMAP.md](docs/ROADMAP.md)
 |---|---|
 | `crates/rustyswift-syntax` | lexer, parser, AST (no rustc dependency) |
 | `crates/rustyswiftc` | the compiler: rustc driver, declaration index, lowering, diagnostics |
-| `crates/rustyswift-rt` | the runtime library linked into every program |
-| `crates/rustyswift` | the `rustyswift` CLI (stable Rust, no rustc dependency) |
-| `examples/`, `tests/` | example programs and end-to-end tests |
-| `scripts/` | `install.sh`, `package.sh` |
-| `docs/` | design, review, roadmap, research notes |
-
-Build and test from a checkout with `cargo build` and `./tests/run.sh` (`rustup` picks up the
-pinned nightly from `rust-toolchain.toml`).
+| `crates/rustyswift-rt` | the runtime library linked into every program, including the async executor |
+| `crates/rustyswift` | the `rustyswift` CLI and language server (stable Rust, no rustc dependency) |
+| `crates/rustyswift-fuzz` | a dependency-free fuzzer for the front end |
+| `editors/vscode` | the VS Code extension |
+| `examples/`, `tests/` | example programs and the test suites above |
+| `scripts/` | `install.sh`, `package.sh`, `check-rustc-api.sh` |
+| `docs/` | the book, design notes and proposals, roadmap, review, research notes |
