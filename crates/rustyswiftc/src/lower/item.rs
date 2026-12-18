@@ -3522,7 +3522,7 @@ const CORE_FUNCTIONS: &[&str] =
     &["abs", "assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt", "swap", "zip", "Character", "UTF8", "UTF16", "UTF32"];
 /// The ones of [`CORE_FUNCTIONS`] that `rustyswift_core` (the standard library's RustySwift
 /// part, `stdlib/`) defines, not the runtime.
-const CORE_LIBRARY_FUNCTIONS: &[&str] = &["ceil", "floor", "max", "min", "pow", "sqrt"];
+const CORE_LIBRARY_FUNCTIONS: &[&str] = &["assert", "ceil", "fatalError", "floor", "max", "min", "pow", "precondition", "readLine", "sqrt"];
 
 impl<'a> Lcx<'a> {
     /// Rust statements hashing `v` (a reference to a value of Swift type `t`) into `st` the way

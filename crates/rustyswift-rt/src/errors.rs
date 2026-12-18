@@ -158,7 +158,7 @@ impl<E: Error + 'static> CatchDyn<E> for Catch<SwiftError, E> {
 pub fn ts_error_take<E: Error + 'static>(err: Box<dyn Error>) -> E {
     match Catch::<Box<dyn Error>, E>::new(err).ts_catch() {
         Ok(e) => e,
-        Err(_) => crate::functions::fatalError("an error shared by several values cannot be taken out as a type that cannot be copied".to_string()),
+        Err(_) => crate::functions::_trap("Fatal error: an error shared by several values cannot be taken out as a type that cannot be copied"),
     }
 }
 
@@ -175,14 +175,14 @@ pub fn ts_uncatch<E: Into<R>, R>(r: Result<E, R>) -> R {
 pub fn ts_try_top<T, E: Debug>(r: Result<T, E>) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => crate::functions::fatalError(format!("Error raised at top level: {e:?}")),
+        Err(e) => crate::functions::_trap(format!("Fatal error: Error raised at top level: {e:?}")),
     }
 }
 
 /// An error that no `catch` clause matched, in code that cannot throw it further.
 #[track_caller]
 pub fn ts_unhandled<E: Debug>(e: E) -> ! {
-    crate::functions::fatalError(format!("Error raised at top level: {e:?}"))
+    crate::functions::_trap(format!("Fatal error: Error raised at top level: {e:?}"))
 }
 
 /// Swift `Result(catching:)` / `Result { try … }`: runs the throwing closure and keeps its

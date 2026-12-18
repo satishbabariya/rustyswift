@@ -546,38 +546,6 @@ fn free_functions() {
     assert_eq!(zip(vec![1i64, 2, 3], strs(&["a", "b"])), vec![(1, "a".to_string()), (2, "b".to_string())]);
     let xs = vec![1i64, 2];
     assert_eq!(zip(&xs, &xs).ts_count(), 2);
-    assert_eq!(stride__from_to_by(0i64, 10, 3), vec![0, 3, 6, 9]);
-    assert_eq!(stride__from_through_by(0i64, 9, 3), vec![0, 3, 6, 9]);
-    assert_eq!(stride__from_to_by(5i64, 0, -2), vec![5, 3, 1]);
-    assert_eq!(stride__from_through_by(0.0f64, 1.0, 0.5), vec![0.0, 0.5, 1.0]);
-    precondition(true, "fine");
-    ts_precondition_1(true);
-    assert(true, String::from("fine"));
-    ts_assert_1(true);
-}
-
-#[test]
-#[should_panic(expected = "Fatal error: boom")]
-fn fatal_error() {
-    fatalError(String::from("boom"));
-}
-
-#[test]
-#[should_panic(expected = "Fatal error")]
-fn fatal_error_0() {
-    ts_fatalError_0();
-}
-
-#[test]
-#[should_panic(expected = "Precondition failed: neg")]
-fn precondition_fails() {
-    precondition(false, "neg");
-}
-
-#[test]
-fn read_line_signature() {
-    // stdin is not interactive under the test harness; only check the type.
-    let _f: fn() -> Option<String> = readLine;
 }
 
 // ---------------------------------------------------------------- description / print hook
