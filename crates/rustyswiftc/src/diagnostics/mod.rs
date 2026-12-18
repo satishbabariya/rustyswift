@@ -62,18 +62,101 @@ pub fn emitter(opts: &Options, sm: Arc<SourceMap>) -> Box<DynEmitter> {
                 .terminal_url(TerminalUrl::No),
         ),
     };
-    Box::new(SwiftEmitter { inner, sm })
+    let raw = std::env::var_os("RUSTYSWIFT_RUST_DIAGNOSTICS").is_some_and(|v| !v.is_empty() && v != "0");
+    Box::new(SwiftEmitter { inner, sm, raw, held: vec![] })
 }
 
 pub struct SwiftEmitter {
     inner: Box<DynEmitter>,
     sm: Arc<SourceMap>,
+    /// `RUSTYSWIFT_RUST_DIAGNOSTICS=1`: rustc's own wording, for debugging the lowering
+    raw: bool,
+    /// while [`borrow_probe`] is on: the diagnostics held back until the compilation ends
+    held: Vec<DiagInner>,
+}
+
+/// A `String` passed where a Rust function takes `&str`, `&String` or a pattern (#427).
+///
+/// The lowering cannot see a Rust callee's parameter types, so it lowers a `String` argument by
+/// value and records it as a candidate. While the probe is on, the emitter holds back every
+/// diagnostic and looks for rustc's own fix for such an argument: an `E0308`/`E0277` with a
+/// suggestion that inserts `&` before a candidate. If there is one, the held diagnostics are
+/// dropped and the driver lowers and checks the crate again with those arguments borrowed
+/// (`main.rs`); otherwise they are shown as they would have been.
+pub mod borrow_probe {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    pub struct Probe {
+        /// hold diagnostics back: a further lowering may follow
+        pub on: bool,
+        /// candidate arguments: rustc span `(lo, hi)` → rustyswift span
+        pub candidates: HashMap<(u32, u32), rustyswift_syntax::Span>,
+        /// candidates rustc wants borrowed
+        pub hits: HashSet<rustyswift_syntax::Span>,
+    }
+
+    pub static PROBE: Mutex<Option<Probe>> = Mutex::new(None);
+
+    pub fn with<R>(f: impl FnOnce(&mut Probe) -> R) -> R {
+        let mut g = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+        f(g.get_or_insert_with(Probe::default))
+    }
+}
+
+impl SwiftEmitter {
+    /// rustc's fix for a candidate argument is to borrow it (see [`borrow_probe`])
+    fn borrow_fix(diag: &DiagInner, p: &borrow_probe::Probe) -> Option<rustyswift_syntax::Span> {
+        if !diag.code.is_some_and(|c| matches!(c.to_string().as_str(), "E0308" | "E0277")) {
+            return None;
+        }
+        let Suggestions::Enabled(sugs) = &diag.suggestions else { return None };
+        let spans = diag.span.primary_spans();
+        sugs.iter().flat_map(|s| &s.substitutions).find_map(|sub| match sub.parts.as_slice() {
+            [part] if part.snippet == "&" && part.span.lo() == part.span.hi() => spans
+                .iter()
+                .filter(|sp| sp.lo() == part.span.lo())
+                .find_map(|sp| p.candidates.get(&(sp.lo().0, sp.hi().0)).copied()),
+            _ => None,
+        })
+    }
+
+    fn show(&mut self, diag: DiagInner) {
+        if self.raw {
+            self.inner.emit_diagnostic(diag);
+        } else if let Some(diag) = self.swiftify(diag) {
+            self.inner.emit_diagnostic(diag);
+        }
+    }
+}
+
+impl Drop for SwiftEmitter {
+    fn drop(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        if held.is_empty() || borrow_probe::with(|p| !p.hits.is_empty()) {
+            return;
+        }
+        for d in held {
+            self.show(d);
+        }
+    }
 }
 
 impl Emitter for SwiftEmitter {
     fn emit_diagnostic(&mut self, diag: DiagInner) {
-        if let Some(diag) = self.swiftify(diag) {
-            self.inner.emit_diagnostic(diag);
+        let hold = borrow_probe::with(|p| {
+            if p.on
+                && let Some(sp) = Self::borrow_fix(&diag, p)
+            {
+                p.hits.insert(sp);
+            }
+            p.on
+        });
+        if hold {
+            self.held.push(diag);
+        } else {
+            self.show(diag);
         }
     }
     fn emit_artifact_notification(&mut self, path: &std::path::Path, artifact_type: &str) {
@@ -163,6 +246,18 @@ impl SwiftEmitter {
         {
             diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
             diag.children.clear();
+            diag.suggestions = Suggestions::Enabled(vec![]);
+            diag.span = self.rewrite_multispan(&diag.span, &fmt, true);
+            diag.args = args;
+            return Some(diag);
+        }
+        // `s.trim_matches(sep)` with a string pattern: Rust trims both ends only with a pattern
+        // that can be searched from either end (#427)
+        if diag.is_error() && title.contains("DoubleEndedSearcher") && title.contains("StrSearcher") {
+            diag.messages = vec![(DiagMessage::from("`trim_matches` cannot trim a string pattern from both ends"), Style::NoStyle)];
+            diag.children = vec![help(
+                "pass a one-character literal (`\"-\"`), a `Unicode.Scalar` or a function from `Unicode.Scalar` to `Bool`; to trim a string, call `trim_start_matches` and then `trim_end_matches`".into(),
+            )];
             diag.suggestions = Suggestions::Enabled(vec![]);
             diag.span = self.rewrite_multispan(&diag.span, &fmt, true);
             diag.args = args;
@@ -558,7 +653,9 @@ impl SwiftEmitter {
                 .find(|sp| sp.lo() == parts[0].span.lo() && sp.hi() > sp.lo())
                 .and_then(|sp| self.snippet(sp));
             // a Rust function that takes `&T` (`serde_json.to_string(x)`): the call needs a borrow
-            if diag.code.is_some_and(|c| c.to_string() == "E0308") {
+            // (`E0277`: the borrow conforms where the value does not, `s.split(v)` with a
+            // value that is not a `String`)
+            if diag.code.is_some_and(|c| matches!(c.to_string().as_str(), "E0308" | "E0277")) {
                 return Rewritten::Help(match expr {
                     Some(e) => format!("this function takes a borrow: pass `borrow {e}`"),
                     None => "this function takes a borrow: pass `borrow` and the value".into(),

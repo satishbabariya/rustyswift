@@ -412,6 +412,12 @@ pub struct Lcx<'a> {
     pub capture_origins: HashMap<rustyswift_syntax::Span, Vec<(String, rustyswift_syntax::Span)>>,
     /// parameters (name spans) declared `borrowing` by inference (C2, `copies.rs`)
     pub inferred_params: HashSet<rustyswift_syntax::Span>,
+    /// in: arguments of Rust calls that rustc found must be borrowed (a `String` where a `&str`,
+    /// `&String` or pattern is expected): they lower to `&x`, a literal to a `&str` (#427)
+    pub borrow_args: HashSet<rustyswift_syntax::Span>,
+    /// out: the arguments of Rust calls a borrow could fix, for the driver to match against
+    /// rustc's errors (`borrow_args`)
+    pub borrow_candidates: HashSet<rustyswift_syntax::Span>,
     /// the `implicit-copy` lint's level (`-W implicit-copy`, `-D implicit-copy`); `None`: allowed
     pub copy_lint: Option<rustyswift_syntax::diag::Level>,
     /// the lint's first report carries a note on where it comes from
@@ -526,6 +532,8 @@ impl<'a> Lcx<'a> {
             borrowed_fors: HashSet::new(),
             capture_origins: HashMap::new(),
             inferred_params: HashSet::new(),
+            borrow_args: HashSet::new(),
+            borrow_candidates: HashSet::new(),
             copy_lint: None,
             copy_lint_noted: false,
             unneeded_lint: None,

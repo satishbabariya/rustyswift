@@ -205,12 +205,14 @@ Every other method of Rust's `String` and `str` can be called by its Rust name
 its methods and functions such as `std.primitive.char.is_numeric` work as patterns. Rust counts
 bytes: `find` returns a byte offset, not a `String.Index`. A string literal passed to a Rust
 method that takes a pattern (`split`, `find`, `replace`, `starts_with`, `trim_matches`, …) is a
-Rust `&str`; a `String` variable is passed as `borrow sep`.
+Rust `&str`, and a `String` passed to one, or to any Rust method or function that takes a `&str`
+(`push_str`, `HashMap.get`), is lent to it: `s.split(sep)` needs no `borrow`.
 
 ```swift
 let line = "  x=1; y=22 \n"
 print("[" + line.trim() + "]")
-let fields = line.trim().split("; ").map { String($0) }
+let sep = "; "
+let fields = line.trim().split(sep).map { String($0) }
 print(fields, line.find("y"))
 print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
 ```
