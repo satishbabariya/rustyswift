@@ -1,0 +1,7 @@
+long timeout 30s
+timeout 2s
+refused
+bad token }
+other
+retry
+give up

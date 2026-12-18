@@ -287,8 +287,7 @@ impl<'a> Lexer<'a> {
             }
             '\\' => {
                 self.pos += 1;
-                self.err(lo, self.pos, "unexpected `\\` outside of a string literal");
-                TokenKind::Unknown
+                TokenKind::Backslash
             }
             c if c.is_ascii_digit() => self.lex_number(),
             c if is_ident_start(c) => {

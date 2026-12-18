@@ -5703,6 +5703,30 @@ impl<'a> Lcx<'a> {
         }
         let subject_ty = self.type_of(&s.subject);
         let subject_ty = subject_ty.as_ref();
+        // `switch error { case MyError.notFound(let k): … default: … }` over an `Error` value:
+        // the cases are catch clauses, `do { throw error } catch MyError.notFound(let k) { … }`
+        let leaves = |c: &SwitchCase| matches!(c.body.last().map(|st| &st.kind), Some(StmtKind::Return(_) | StmtKind::Throw(_)));
+        if (!as_value || s.cases.iter().all(leaves))
+            && subject_ty.is_some_and(|t| self.is_error_existential(t))
+            && s.cases.iter().flat_map(|c| &c.items).any(|i| self.pattern_error_type(&i.pattern).is_some())
+            && !s.cases.iter().any(|c| c.body.iter().any(|st| matches!(st.kind, StmtKind::Break(_) | StmtKind::Fallthrough)))
+        {
+            let throw = Stmt { kind: StmtKind::Throw(s.subject.clone()), span: s.subject.span };
+            let body = Block { stmts: vec![throw], span: s.subject.span };
+            let mut catches = vec![];
+            for c in &s.cases {
+                let block = Block { stmts: c.body.clone(), span: c.span };
+                if c.items.is_empty() {
+                    catches.push(CatchClause { patterns: vec![], where_clause: None, body: block, span: c.span });
+                    continue;
+                }
+                for i in &c.items {
+                    catches.push(CatchClause { patterns: vec![i.pattern.clone()], where_clause: i.where_clause.clone(), body: block.clone(), span: c.span });
+                }
+            }
+            self.pending_label = label;
+            return self.do_catch(&body, &catches, sp);
+        }
         let pats: Vec<&Pattern> = s.cases.iter().flat_map(|c| c.items.iter().map(|i| &i.pattern)).collect();
         let subject = self.match_subject_for(&s.subject, &pats);
         self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rust_label.clone(), kind: BreakKind::Switch });

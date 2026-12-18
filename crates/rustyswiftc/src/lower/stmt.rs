@@ -657,7 +657,7 @@ impl<'a> Lcx<'a> {
 
     /// do { body } catch P where c { … } catch { … }
     /// → { let __r = 'do: { body; Ok(()) }; match __r { Ok(()) => {}, Err(P) if c => {…}, Err(error) => {…} } }
-    fn do_catch(&mut self, body: &Block, catches: &[CatchClause], sp: rustc_span::Span) -> Box<r::Expr> {
+    pub(super) fn do_catch(&mut self, body: &Block, catches: &[CatchClause], sp: rustc_span::Span) -> Box<r::Expr> {
         let label = self.pending_label.take();
         if catches.is_empty() {
             let b = self.block(body);
@@ -959,7 +959,7 @@ impl<'a> Lcx<'a> {
         Some(out)
     }
 
-    fn pattern_error_type(&self, p: &Pattern) -> Option<String> {
+    pub(super) fn pattern_error_type(&self, p: &Pattern) -> Option<String> {
         match &p.kind {
             PatternKind::Binding { inner, .. } => self.pattern_error_type(inner),
             PatternKind::EnumCase { ty: Some(segs), case, .. } => {

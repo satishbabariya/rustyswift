@@ -261,7 +261,30 @@ print(n is Int)
 dynamic casts (`as?`, `as!`, `is`) are not supported
 ```
 
+## Key paths as functions
+
+A key path where a function is expected is that function (Swift's SE-0249): `\.name` is
+`{ $0.name }`, and `\Person.age` is `{ (p: Person) in p.age }`. A path can go through several
+properties (`\.address.city`).
+
+```swift
+struct Person {
+    var name: String
+    var age: Int
+}
+
+let people = [Person(name: "Ana", age: 31), Person(name: "Bo", age: 25)]
+print(people.map(\.name), people.map(\Person.age).reduce(0, +))
+print(people.contains(where: \.name.isEmpty))
+```
+
+```output
+["Ana", "Bo"] 56
+false
+```
+
+Key paths as values (`KeyPath<Root, Value>`, `x[keyPath: kp]`) are not supported.
+
 ## Not supported
 
-Key paths (`\Type.property`), `#selector`, `await` outside an `async` context, and custom
-operators.
+Key paths as values, `#selector`, `await` outside an `async` context, and custom operators.

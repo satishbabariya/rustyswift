@@ -250,5 +250,12 @@ fn keywords_classified() {
 #[test]
 fn unknown_characters() {
     assert_eq!(diags("a ∞ b"), vec!["unknown character `∞`"]);
-    assert_eq!(diags("a \\ b"), vec!["unexpected `\\` outside of a string literal"]);
+}
+
+#[test]
+fn backslash_starts_a_key_path() {
+    let t = toks("\\.name");
+    assert_eq!(t[0].kind, TokenKind::Backslash);
+    assert_eq!(t[1].kind, TokenKind::Period);
+    assert!(diags("\\.name").is_empty());
 }
