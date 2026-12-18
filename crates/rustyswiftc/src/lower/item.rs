@@ -2703,6 +2703,11 @@ impl<'a> Lcx<'a> {
         // ranges, dictionaries, sets and the program's own collections alike
         let coll_ext = (super::is_collection_protocol(&head) && !self.ix.protocols.contains_key(&head)).then(|| head.clone());
         let seq_ext = seq_ext || coll_ext.is_some();
+        // `extension BinaryInteger` (and the other numeric protocols): an extension trait
+        // implemented for every `__N: ::rustyswift_rt::BinaryInteger`, so it reaches every
+        // primitive number that conforms; `Self` is a generic parameter of that protocol, so a
+        // literal of type `Self` is `ts_int_literal::<Self>(…)`
+        let num_ext = (super::is_numeric_protocol(&head) && !self.ix.protocols.contains_key(&head)).then(|| head.clone());
         let array_ty;
         let x_ty = if seq_ext {
             array_ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Array".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span };
@@ -2739,7 +2744,14 @@ impl<'a> Lcx<'a> {
             .collect();
         let gens = Generics { params: gen_params, where_clause: if subst.is_empty() { x.where_clause.clone() } else { rest }, span: x.ty.span };
         // (with their protocols: `where Element: Numeric` types `0` as an `Element`)
-        self.push_generics(&gens);
+        match &num_ext {
+            Some(proto) => {
+                let bound = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: proto.clone(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span };
+                let self_param = GenericParam { name: Ident { name: "Self".into(), span: x.ty.span }, bounds: vec![bound] };
+                self.push_generics(&Generics { params: vec![self_param], where_clause: x.where_clause.clone(), span: x.ty.span });
+            }
+            None => self.push_generics(&gens),
+        }
         let self_ty = match (&x_ty.kind, implicit.is_empty()) {
             (TypeKind::Path(segs), false) => {
                 let mut segs = segs.clone();
@@ -2765,11 +2777,17 @@ impl<'a> Lcx<'a> {
             self_ty
         };
         let implicit: &[&str] = &free;
-        self.self_types.push(head.clone());
+        self.self_types.push(if num_ext.is_some() { "Self".to_string() } else { head.clone() });
         let saved_foreign = self.foreign_ext_depth.replace(self.self_types.len());
         let saved_head = std::mem::replace(&mut self.foreign_ext_head, type_head_name(&x.ty).unwrap_or_default());
         let mut impl_generics = self.generics(&gens, vec![]);
         let self_ty = match &coll_ext {
+            // `impl<__N: ::rustyswift_rt::BinaryInteger> Ext for __N`
+            None if let Some(proto) = &num_ext => {
+                let bounds = thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", proto], sp), false)];
+                impl_generics.params.push(self.rb.generic_param(self.rb.ident("__N", sp), bounds));
+                self.rb.ty_name("__N", sp)
+            }
             Some(proto) => {
                 // `impl<Element, __C: ::rustyswift_rt::Collection<Element = Element>> Ext<Element> for __C`
                 let elem = match subst.get("Element") {
@@ -2886,7 +2904,12 @@ impl<'a> Lcx<'a> {
                     r::AssocItemKind::Fn(f) => Some((**f).clone()),
                     _ => None,
                 }).collect();
-                out.push(self.rb.trait_(tid, trait_generics, ThinVec::new(), sigs, core_ext, sp));
+                // (`trait Ext: ::rustyswift_rt::BinaryInteger`: `Self` is a sized number in the signatures)
+                let supers = match &num_ext {
+                    Some(proto) => thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", proto], sp), false)],
+                    None => ThinVec::new(),
+                };
+                out.push(self.rb.trait_(tid, trait_generics, supers, sigs, core_ext, sp));
                 let targs: ThinVec<_> = implicit.iter().map(|n| self.rb.ty_name(n, sp)).collect();
                 let seg = self.rb.segment(&tname, sp, Some(targs));
                 let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
