@@ -46,6 +46,12 @@ const IGNORED: &[&str] = &[
     "_implementationOnly",
 ];
 
+/// `@inlinable`, `@inline(__always)`, `@inline(never)`: the attributes a computed property takes,
+/// for its getter and setter.
+pub fn is_inline_attr(a: &Attribute) -> bool {
+    a.path.len() == 1 && (a.name.name == "inlinable" || a.name.name == "inline")
+}
+
 /// Is this attribute handled by rustyswift itself (or ignored), rather than passed to rustc?
 pub fn is_rustyswift_attr(a: &Attribute) -> bool {
     a.path.len() == 1 && (a.name.name == "derive" || IGNORED.contains(&a.name.name.as_str()))

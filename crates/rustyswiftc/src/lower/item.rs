@@ -1579,6 +1579,17 @@ impl<'a> Lcx<'a> {
         let attrs = match &m.kind {
             ItemKind::Func(_) | ItemKind::Init(_) => self.rust_attrs(&m.attrs),
             ItemKind::Var(v) if in_struct && !m.mods.is_static && v.getter.is_none() => r::AttrVec::new(),
+            // a computed property's `@inlinable` / `@inline(…)` go on its getter and its setter
+            ItemKind::Var(v) if v.getter.is_some() => {
+                let (inline, rest): (Vec<Attribute>, Vec<Attribute>) = m.attrs.iter().cloned().partition(super::attr::is_inline_attr);
+                self.reject_rust_attrs(&rest, "this declaration");
+                let attrs = self.rust_attrs(&inline);
+                self.member_into_inner(m, out, kind, in_struct);
+                for a in out.iter_mut().skip(first).filter(|a| matches!(a.kind, r::AssocItemKind::Fn(_))) {
+                    a.attrs.extend(attrs.iter().cloned());
+                }
+                return;
+            }
             _ => {
                 self.reject_rust_attrs(&m.attrs, "this declaration");
                 r::AttrVec::new()
