@@ -151,7 +151,7 @@ pub use lazy_var::LazyVar;
 pub use functions::ts_command_line_arguments;
 pub use numeric_protocols::{
     AdditiveArithmetic, BinaryFloatingPoint, BinaryInteger, FixedWidthInteger, FloatingPoint, Numeric, SignedInteger, SignedNumeric, UnsignedInteger, ts_float_literal,
-    ts_int_literal,
+    ts_int_convert, ts_int_literal,
 };
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
 pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};

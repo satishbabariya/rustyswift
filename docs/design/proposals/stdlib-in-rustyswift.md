@@ -361,6 +361,70 @@ identical too.
 `Int8.min` by -1, zero divisors, generic `T: BinaryInteger` and `T: FloatingPoint` callers,
 NaN, negative zero and `Float`. Its output equals swiftc's.
 
+### 2.6 Generic integer conversions (`numericCast`); the bit counts and integer strides
+
+§5.3's `numericCast`. A conversion `U(x)` between two integer types, where `U` or `x`'s type is a
+generic integer parameter (or `Self` in `extension BinaryInteger`), now lowers to
+`::rustyswift_rt::ts_int_convert::<U, _>(x)`. That is `U(exactly: x)`, or a trap with Swift's
+message (`Not enough bits to represent the passed value`, or `Negative value is not
+representable` for a negative value into an unsigned type). The runtime's `BinaryInteger` now
+has the conversions from any integer as supertraits (`SwiftIntegerInit`, `ExactSource`,
+`TruncSource`), so `T(exactly:)`, `T(truncatingIfNeeded:)` and `T(clamping:)` work on a generic
+`T`, and so do the `ReportingOverflow` operations (`SwiftWrapping`). The conversion between two
+concrete types is unchanged (`ts_convert`), and so is `T(n)` from an `Int`, which the protocol's
+`ConvertFrom<i64>` covers. `Int8(exactly: x)` and `Int(_:radix:)` are now typed as optionals, so
+`return Int8(exactly: x)` from a function returning `Int8?` is no longer wrapped twice.
+
+Rust's compiler intrinsics are the core's `Builtin`. The core is compiled with
+`#![feature(core_intrinsics)]`, and `std.intrinsics.ctpop(self)` is generic over the integer
+types, as Swift's `Builtin.int_ctpop` is. `std`, `core` and `alloc` in an extension of a
+standard type are now the crates, not implicit members of `self`.
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `numericCast(_:)` | `Integers.swift` | (new) |
+| `nonzeroBitCount`, `leadingZeroBitCount` (`extension FixedWidthInteger`, as in Swift), `trailingZeroBitCount` | `Integers.swift` | `numeric.rs`: `SwiftInteger` |
+| the integer `advanced(by:)`, `distance(to:)` | `Integers.swift` | `numeric.rs`: `SwiftInteger` |
+
+`advanced(by:)` of a type narrower than `Int` is `Self(Int(self) &+ n)`: when the sum wraps in
+`Int`, the wrapped value is outside the narrower type's range too, so the conversion traps as
+the true sum would. For a 64-bit type it is `addingReportingOverflow` (or
+`subtractingReportingOverflow` by `n.magnitude` for an unsigned type and a negative `n`).
+`distance(to:)` is `Int(other) &- Int(self)` for a narrower type, which cannot overflow, and a
+checked subtraction otherwise. The traps have Swift's messages: `Not enough bits to represent
+the passed value` and `Distance is not representable in Int`, from `@cold`, `@inline(never)`
+helpers. The runtime's versions computed in `i128` and trapped with `arithmetic overflow`.
+`UInt64(1 << 63).distance(to: 0)` is now `Int.min`, where Swift traps.
+
+What stays in the runtime are the per-type members, as Swift generates them per type:
+`magnitude` (with its `Magnitude` type), `Self.max`, `Self.min`, `Self.bitWidth`, the
+floating-point constants, `squareRoot()`, `rounded()`, `isFinite`, `isInfinite` and `sign`. The
+core cannot write them generically: Rust's floating-point intrinsics are bounded by a private
+trait, and the core cannot implement the runtime's traits for the primitive types (the orphan
+rule). §5.3 records what moving them needs.
+
+**Generated code** (`@inline(never)` functions at `-C opt-level=3`, inputs read at run time;
+instructions, base → new). In the base, each member was a call into the runtime's out-of-line
+function (12 to 20 more instructions per call). In the new build every one is inlined:
+
+| function | base (+ callee) | new |
+|---|---|---|
+| sum of the three bit counts over `[Int]` | 54 | 54 (identical) |
+| `nonzeroBitCount + trailingZeroBitCount` over `[UInt8]` | 30 | 30 (identical) |
+| generic `nonzeroBitCount` on `UInt16`, `Int` | 18, 20 | 18, 20 (identical) |
+| `x.advanced(by: n)` summed over `[Int]` | 37 (+18) | 38, no call (`add`, `jo`) |
+| the same over `[Int8]` | 36 (+19) | 63, no call (unrolled) |
+| the same over `[UInt]` | 37 (+12) | 106, no call (unswitched on the sign of `n`, unrolled 4×: 3 instructions per element) |
+| `a.advanced(by: b)` on `Int` | 7 (+18) | 7 |
+| `distance(to:)` between neighbours of an `[Int]` | 43 (+19) | 26 |
+| `distance(to:)` on `Int16`, `UInt64` | 7 (+4), 7 (+15) | 4, 19 |
+
+**Tests.** `tests/run/stdlib_core_numeric.swift` gained the bit counts (zero, negative values,
+generic `T: FixedWidthInteger`), `advanced(by:)` and `distance(to:)` at the ends of the signed
+and unsigned ranges, `numericCast` both ways and generic `Int(x)`, `T(exactly:)`. Its output
+equals swiftc's. `stdlib_core_advanced_trap.swift`, `stdlib_core_distance_trap.swift` and
+`stdlib_core_numeric_cast_trap.swift` check the traps and their messages.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -482,7 +546,7 @@ above it fills with UTF-8).
 | `set.rs` (Set algebra) | 358 | no | Arguments must accept `[T]`, `Set<T>`, ranges *and* `borrow s` (§5.2). |
 | `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits, and the compiler's UFCS paths (`SequenceView::max(&SeqRef(&s))`) must follow. |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
-| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5). The rest needs `numericCast` (§5.3) or each type's own operations (`count_ones`, `sqrt`, the constants). |
+| `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6). The per-type members (`magnitude`, the constants, `squareRoot()`, `rounded()`) need protocols declared in the core (§5.3). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
 
 ## 5. Language features a full move needs
@@ -511,7 +575,7 @@ Each item was hit in this pilot or in the attempts that preceded it.
    sequence parameter of a function the program declares is passed as
    `ts_borrowed_seq(&xs)` (`xs`'s elements, copied one at a time), so an unconstrained `S` takes
    it too (`tests/run/sequence_borrow_params.swift`). This works in the core and from programs.
-3. **Numeric protocols.** *Done, but for `Strideable` and `numericCast`.* `AdditiveArithmetic`,
+3. **Numeric protocols.** *Done, but for `Strideable`.* `AdditiveArithmetic`,
    `Numeric`, `SignedNumeric`, `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`,
    `UnsignedInteger`, `FloatingPoint` and `BinaryFloatingPoint` were already constraints (the
    runtime's `numeric_protocols` traits). They can now also be extended: `extension BinaryInteger`
@@ -521,12 +585,20 @@ Each item was hit in this pilot or in the attempts that preceded it.
    `T.max`, `T.min` and `T.pi` call the trait's static function, a literal argument of
    `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)` and the floating-point methods has the
    receiver's type, and `truncatingRemainder(dividingBy:)` and the other float methods return it.
-   `tests/run/numeric_protocol_extensions.swift` covers this. Still missing: `Strideable` (with
-   its `Stride`), and `T(x)` between two generic integer types (`numericCast`). A program calling
-   a core member with a `Self` parameter on a generic `T` cannot pass a literal, because the
-   compiler does not read the core's interface yet (step 7). `stride` is written with
-   `T: AdditiveArithmetic & Comparable`, which is what the runtime's version accepted
-   (`stdlib/Stride.swift`, §2.1).
+   `tests/run/numeric_protocol_extensions.swift` covers this. `T(x)` between two generic
+   integer types and `numericCast` are done (§2.6). Still missing: `Strideable` (with its
+   `Stride`). A program calling a core member with a `Self` parameter on a generic `T` cannot
+   pass a literal, because the compiler does not read the core's interface yet (step 7).
+   `stride` is written with `T: AdditiveArithmetic & Comparable`, which is what the runtime's
+   version accepted (`stdlib/Stride.swift`, §2.1).
+   The per-type members (`magnitude`, `Self.max`, the floating-point constants,
+   `squareRoot()`, `rounded()`) and `Strideable` need the same thing: a protocol whose
+   requirements each type implements in the core. Swift's standard library declares
+   `protocol FloatingPoint` with a `squareRoot()` requirement and implements it per type. Here
+   the protocols are the runtime's traits, and the core cannot implement a runtime trait for
+   `f64` (the orphan rule), while generic code reaches only the trait's methods. The fix is for
+   the core to declare the protocols, so that a constraint `T: FloatingPoint` names the core's
+   trait, and for the core's per-type extensions to implement it.
 4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
    `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
@@ -571,9 +643,9 @@ comparison of the moved functions, as in section 3.
    `stride` moved, on `_trap` (§5.7) and the numeric protocols (§5.3). `zip` moved with step 7
    (§2.2); `abs` stays. `swap` moved once §5.6 was done (§2.4).
 3. **Numeric protocols (§5.3).** Then `abs` and the integer and float members of
-   `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5): the members
-   written with the protocols' operators moved. The rest needs `numericCast` or the types' own
-   operations.
+   `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`. *Started* (§2.5, §2.6): the
+   members written with the protocols' operators moved, then `numericCast`, the bit counts and
+   the integer strides. The per-type members need the core to declare the protocols (§5.3).
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.

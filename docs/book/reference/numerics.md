@@ -195,6 +195,21 @@ print(byte)
 Not enough bits to represent the passed value
 ```
 
+The same conversions work in generic code, between any two integer types: `Int(x)` for an
+`x: T`, `T(x)`, `T(exactly:)`, `T(truncatingIfNeeded:)` and `T(clamping:)`, and `numericCast`,
+which converts to the integer type the context asks for:
+
+```swift
+func widen<T: BinaryInteger>(_ xs: [T]) -> [Int] { xs.map { Int($0) } }
+func narrow<T: BinaryInteger>(_ x: T) -> UInt8? { UInt8(exactly: x) }
+let byte: UInt8 = numericCast(Int16(200))
+print(widen([Int8(-3), Int8(4)]), narrow(UInt64(300)) == nil, byte)
+```
+
+```output
+[-3, 4] true 200
+```
+
 `x as T` is reserved for literals and types that are already the same (`3 as Double`); it does not
 convert values.
 
