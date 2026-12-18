@@ -763,7 +763,9 @@ impl<'a> Lcx<'a> {
         // `catch E.bad(let n)`: match the error as an `E`, typed or untyped (#37)
         if let Some(groups) = mixed_groups.or_else(|| if typed && body_err.is_none() { self.catch_error_types(catches) } else { None }) {
             let e = self.gensym("err");
+            let outer = std::mem::replace(&mut self.fcx().catch_untyped, !typed && body_err.is_none());
             let chain = self.catch_chain(&e, catches, &groups, 0, sp);
+            self.fcx().catch_untyped = outer;
             arms.push(self.rb.arm(self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident(&e, false, sp)], sp), None, chain, sp));
             let m = self.rb.match_(self.rb.expr_ident(&r_name, sp), arms, sp);
             let b = self.rb.block(thin_vec![let_r, self.rb.semi(m)], sp);
@@ -791,6 +793,10 @@ impl<'a> Lcx<'a> {
                 let e = self.rb.expr_ident("error", csp);
                 let r = self.rb.addr_of(false, e, csp);
                 b.stmts.insert(0, self.rb.local(self.rb.pat_wild(csp), None, Some(r), None, csp));
+                // an untyped error is an `any Error` value: `let error = SwiftError::from_box(error);`
+                if body_err.is_none() && !typed {
+                    b.stmts.insert(0, self.swift_error_rebind("error", csp));
+                }
                 arms.push(self.rb.arm(pat, guard, self.rb.block_expr(b, None), csp));
                 continue;
             }
@@ -815,7 +821,11 @@ impl<'a> Lcx<'a> {
                                 let d = object(self);
                                 self.rb.method(d, "is_some", psp, ThinVec::new(), psp)
                             }
-                            None => self.method_turbofish(self.rb.expr_ident(&e, psp), "is", t.clone(), ThinVec::new(), psp),
+                            // (through a `SwiftError`: an error caught, stored and thrown again)
+                            None => {
+                                let r_ = this_err_ref(self, &e, psp);
+                                self.method_turbofish(r_, "is", t.clone(), ThinVec::new(), psp)
+                            }
                         };
                         let mut pre = ThinVec::new();
                         if let PatternKind::Cast(inner, _) = &p.kind {
@@ -825,9 +835,12 @@ impl<'a> Lcx<'a> {
                                     self.rb.method(d, "unwrap", psp, ThinVec::new(), psp)
                                 }
                                 None => {
-                                    let dc = self.method_turbofish(self.rb.expr_ident(&e, psp), "downcast", t, ThinVec::new(), psp);
-                                    let un = self.rb.method(dc, "unwrap", psp, ThinVec::new(), psp);
-                                    self.rb.deref(un, psp)
+                                    let mut path = self.rb.global_path(&["rustyswift_rt", "errors", "ts_error_take"], psp);
+                                    path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                                        span: psp,
+                                        args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(t))],
+                                    })));
+                                    self.rb.call(self.rb.expr_path(path), thin_vec![self.rb.expr_ident(&e, psp)], psp)
                                 }
                             };
                             let ip = self.pat_irrefutable(inner, false);
@@ -842,11 +855,18 @@ impl<'a> Lcx<'a> {
                             has_catch_all = true;
                         }
                         let rp = self.pat_refutable(p, None, None);
+                        let mut pre: ThinVec<r::Stmt> = ThinVec::new();
                         if let Some(t) = &body_err {
                             self.bind_pattern(p, Some(t));
+                        } else if !typed && let Some(n) = binding_name(p) {
+                            // `catch let e`: an `any Error` value
+                            let any = Type { kind: TypeKind::Any(vec![crate::index::named_type("Error")]), span: p.span };
+                            self.bind_pattern(p, Some(&any));
+                            pre.push(self.swift_error_rebind(&n, csp));
                         }
                         let pg = self.take_pat_guard(csp);
-                        (rp, pg, self.rebind_in(p, false, &c.where_clause).into_iter().collect())
+                        pre.extend(self.rebind_in(p, false, &c.where_clause));
+                        (rp, pg, pre)
                     }
                 };
                 let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*inner_pat], csp);
@@ -1092,6 +1112,10 @@ impl<'a> Lcx<'a> {
                     let e = self.rb.expr_ident("error", csp);
                     let r = self.rb.addr_of(false, e, csp);
                     b.stmts.insert(0, self.rb.local(self.rb.pat_wild(csp), None, Some(r), None, csp));
+                    // an untyped error is an `any Error` value
+                    if self.fcx().catch_untyped {
+                        b.stmts.insert(0, self.swift_error_rebind("error", csp));
+                    }
                 }
                 self.scope_restore(scope);
                 let mut arms = thin_vec![self.rb.arm(pat, guard.clone(), self.rb.block_expr(b, None), csp)];
@@ -1319,4 +1343,28 @@ fn shareable_fn_type(t: &Type) -> bool {
         }
     }
     matches!(&t.kind, TypeKind::Function { params, effects, .. } if !effects.is_async && params.len() <= 6) && known(t)
+}
+
+/// The name a plain binding pattern binds (`let e`, `e`, `var e`).
+fn binding_name(p: &Pattern) -> Option<String> {
+    match &p.kind {
+        PatternKind::Ident(id) => Some(id.name.clone()),
+        PatternKind::Binding { inner, .. } => binding_name(inner),
+        _ => None,
+    }
+}
+
+/// `::rustyswift_rt::ts_err_ref(&*e)`: the error a thrown box holds.
+fn this_err_ref(cx: &mut super::Lcx<'_>, e: &str, sp: rustc_span::Span) -> Box<r::Expr> {
+    let r_ = cx.rb.addr_of(false, cx.rb.deref(cx.rb.expr_ident(e, sp), sp), sp);
+    cx.rb.call_global(&["rustyswift_rt", "ts_err_ref"], thin_vec![r_], sp)
+}
+
+impl super::Lcx<'_> {
+    /// `let n = ::rustyswift_rt::SwiftError::from_box(n);`: a caught untyped error as an
+    /// `any Error` value.
+    fn swift_error_rebind(&mut self, n: &str, sp: rustc_span::Span) -> r::Stmt {
+        let v = self.rb.call_global(&["rustyswift_rt", "SwiftError", "from_box"], thin_vec![self.rb.expr_ident(n, sp)], sp);
+        self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(v), None, sp)
+    }
 }

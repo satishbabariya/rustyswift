@@ -1,0 +1,5 @@
+ok 1 timeout 3s network other
+ana adopted a dog
+bo adopted a cat
+failed after 9
+failed: false

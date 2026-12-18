@@ -205,6 +205,13 @@ impl<'a> Lcx<'a> {
                 }
                 self.rb.ty_impl(bounds, sp)
             }
+            // `any Error` as a value: a shared, copyable reference to the error
+            TypeKind::Any(ps)
+                if matches!(ps.as_slice(), [p] if matches!(&p.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Error" && s[0].generic_args.is_empty()))
+                    && !self.ix.types.contains("Error") =>
+            {
+                self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "SwiftError"], sp))
+            }
             TypeKind::Any(ps) => {
                 for p in ps {
                     if let TypeKind::Path(segs) = &p.kind

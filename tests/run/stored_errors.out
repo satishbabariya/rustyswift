@@ -1,0 +1,15 @@
+4 ["timeout", "parse 7", "unauthorized kim", "refused 80"]
+last true
+false -1
+true true
+caught timeout
+caught parse 7
+caught unauthorized kim
+caught refused 80
+1 refused 1
+2 item2
+3 refused 3
+4 item4
+3 again: refused 3
+true
+parse 9

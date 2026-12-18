@@ -560,6 +560,15 @@ impl SwiftDescription for dyn std::error::Error {
         self.to_string()
     }
 }
+/// `any Error` as a value (`crate::errors::SwiftError`): the error it holds.
+impl SwiftDescription for crate::errors::SwiftError {
+    fn description(&self) -> String {
+        self.get().to_string()
+    }
+    fn debugDescription(&self) -> String {
+        self.get().to_string()
+    }
+}
 /// `Box<T>` is how `indirect` enum payloads are stored: it is transparent.
 impl<T: SwiftDescription + ?Sized> SwiftDescription for Box<T> {
     fn description(&self) -> String {

@@ -115,6 +115,8 @@ pub struct FnCtx {
     /// unannotated locals holding a Rust closure or a returned `impl FnMut` (`let f = makeAdder(2)`,
     /// `let g = { … }`): stored as a Swift closure value through `ts_shared_fn<N>`
     pub impl_fns: HashSet<String>,
+    /// lowering the clauses of a `do` whose body throws untyped errors (`stmt.rs`, `catch_chain`)
+    pub catch_untyped: bool,
     /// >0 inside any `try`/`try?`/`try!` operand: a `rethrows` call there is not unwrapped
     pub any_try: u32,
     /// `type_of` results for this function's expressions (see `tyenv::TyCache`)

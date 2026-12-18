@@ -82,7 +82,8 @@
 //! [`Character::from`] for values in `Character` slots: see [`compare`] and
 //! `docs/DESIGN.md` ("Unicode strings").
 
-#![allow(non_snake_case)]
+#![allow(non_snake_case, incomplete_features)]
+#![feature(specialization)]
 
 mod util;
 
@@ -128,7 +129,7 @@ pub use class::{
     ts_keep_alive, ts_object_addr, ts_strong,
 };
 pub use errors::{
-    AnyError, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
+    AnyError, SwiftError, ts_err_ref, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
     ts_try_val, ts_uncatch, ts_unhandled,
 };
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};

@@ -3194,7 +3194,7 @@ pub(super) fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
 /// collection, optional or tuple: not `Clone`.
 fn existential_ty(t: &Type, clone_protos: &HashSet<String>) -> bool {
     match &t.kind {
-        TypeKind::Any(ps) => !(ps.len() == 1 && type_head_name(&ps[0]).is_some_and(|n| clone_protos.contains(&n) || n == "AnyObject")),
+        TypeKind::Any(ps) => !(ps.len() == 1 && type_head_name(&ps[0]).is_some_and(|n| clone_protos.contains(&n) || n == "AnyObject" || n == "Error")),
         TypeKind::Array(e) | TypeKind::Optional(e) => existential_ty(e, clone_protos),
         TypeKind::Dictionary(k, v) => existential_ty(k, clone_protos) || existential_ty(v, clone_protos),
         TypeKind::Tuple(ts, _) => ts.iter().any(|t| existential_ty(t, clone_protos)),
