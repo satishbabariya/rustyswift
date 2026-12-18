@@ -62,6 +62,165 @@ pub(crate) struct Parser<'a> {
     last_err_pos: Option<(usize, u32)>,
     /// > 0 while parsing speculatively.
     speculating: u32,
+    /// the custom infix operators the file (and the rest of its module) declares, with their
+    /// precedence and associativity (`infix operator <>: AdditionPrecedence`)
+    custom_ops: std::collections::HashMap<String, (u8, expr::Assoc)>,
+}
+
+/// The `operator` and `precedencegroup` declarations of a token stream.
+#[derive(Clone, Debug, Default)]
+pub struct OperatorDecls {
+    /// infix operator → its precedence group (`None`: `DefaultPrecedence`)
+    infix: Vec<(String, Option<String>)>,
+    /// group → (higherThan, lowerThan, associativity)
+    groups: Vec<(String, Vec<String>, Vec<String>, Option<String>)>,
+}
+
+impl OperatorDecls {
+    /// The declarations among `tokens` (`infix operator <>: AdditionPrecedence`,
+    /// `precedencegroup ExponentPrecedence { higherThan: MultiplicationPrecedence }`).
+    pub fn scan(tokens: &[Token]) -> OperatorDecls {
+        let mut out = OperatorDecls::default();
+        let name_at = |i: usize| match tokens.get(i).map(|t| &t.kind) {
+            Some(TokenKind::Ident { name, .. }) => Some(name.clone()),
+            _ => None,
+        };
+        let mut i = 0;
+        while i < tokens.len() {
+            match &tokens[i].kind {
+                TokenKind::Keyword(Keyword::Operator) if i > 0 && tokens[i - 1].is_contextual("infix") => {
+                    let op = match tokens.get(i + 1).map(|t| &t.kind) {
+                        Some(TokenKind::CustomOp(n, _)) => Some(n.clone()),
+                        Some(TokenKind::Op(o, _)) => Some(o.as_str().to_string()),
+                        _ => None,
+                    };
+                    if let Some(op) = op {
+                        let group = if matches!(tokens.get(i + 2).map(|t| &t.kind), Some(TokenKind::Colon)) { name_at(i + 3) } else { None };
+                        out.infix.push((op, group));
+                    }
+                }
+                TokenKind::Ident { name, .. } if name == "precedencegroup" && matches!(tokens.get(i + 2).map(|t| &t.kind), Some(TokenKind::LBrace)) => {
+                    if let Some(g) = name_at(i + 1) {
+                        let (mut higher, mut lower, mut assoc) = (vec![], vec![], None);
+                        let mut j = i + 3;
+                        while j < tokens.len() && !matches!(tokens[j].kind, TokenKind::RBrace | TokenKind::Eof) {
+                            if let (Some(key), Some(TokenKind::Colon)) = (name_at(j), tokens.get(j + 1).map(|t| &t.kind)) {
+                                let mut k = j + 2;
+                                let mut vals = vec![];
+                                while let Some(v) = name_at(k) {
+                                    vals.push(v);
+                                    if matches!(tokens.get(k + 1).map(|t| &t.kind), Some(TokenKind::Comma)) {
+                                        k += 2;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                match key.as_str() {
+                                    "higherThan" => higher.extend(vals),
+                                    "lowerThan" => lower.extend(vals),
+                                    "associativity" => assoc = vals.into_iter().next(),
+                                    _ => {}
+                                }
+                                j = k + 1;
+                            } else {
+                                j += 1;
+                            }
+                        }
+                        out.groups.push((g, higher, lower, assoc));
+                        i = j;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Adds `other`'s declarations.
+    pub fn extend(&mut self, other: OperatorDecls) {
+        self.infix.extend(other.infix);
+        self.groups.extend(other.groups);
+    }
+
+    /// The declarations as Swift source (a library's interface carries them to its clients).
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for (g, higher, lower, assoc) in &self.groups {
+            out.push_str(&format!("precedencegroup {g} {{"));
+            if !higher.is_empty() {
+                out.push_str(&format!(" higherThan: {}", higher.join(", ")));
+            }
+            if !lower.is_empty() {
+                out.push_str(&format!(" lowerThan: {}", lower.join(", ")));
+            }
+            if let Some(a) = assoc {
+                out.push_str(&format!(" associativity: {a}"));
+            }
+            out.push_str(" }\n");
+        }
+        for (op, g) in &self.infix {
+            match g {
+                Some(g) => out.push_str(&format!("infix operator {op}: {g}\n")),
+                None => out.push_str(&format!("infix operator {op}\n")),
+            }
+        }
+        out
+    }
+
+    /// Is there nothing declared?
+    pub fn is_empty(&self) -> bool {
+        self.infix.is_empty() && self.groups.is_empty()
+    }
+
+    /// Each declared operator's precedence and associativity.
+    fn table(&self) -> std::collections::HashMap<String, (u8, expr::Assoc)> {
+        use expr::Assoc;
+        let mut groups: std::collections::HashMap<String, (u8, Assoc)> = std::collections::HashMap::new();
+        // a group's level: between the groups it is higher and lower than (resolved in rounds,
+        // as groups may name groups declared after them)
+        for _ in 0..8 {
+            for (g, higher, lower, assoc) in &self.groups {
+                let level = |n: &String, groups: &std::collections::HashMap<String, (u8, Assoc)>| expr::standard_group(n).or_else(|| groups.get(n).copied()).map(|(p, _)| p);
+                let hi = higher.iter().filter_map(|n| level(n, &groups)).max();
+                let lo = lower.iter().filter_map(|n| level(n, &groups)).min();
+                let p = match (hi, lo) {
+                    (Some(h), Some(l)) if l > h + 1 => h + (l - h) / 2,
+                    (Some(h), _) => h.saturating_add(5),
+                    (None, Some(l)) => l.saturating_sub(5).max(1),
+                    (None, None) => expr::standard_group("DefaultPrecedence").map_or(25, |(p, _)| p),
+                };
+                let a = match assoc.as_deref() {
+                    Some("left") => Assoc::Left,
+                    Some("right") => Assoc::Right,
+                    _ => Assoc::None,
+                };
+                groups.insert(g.clone(), (p, a));
+            }
+        }
+        self.infix
+            .iter()
+            .map(|(op, g)| {
+                let g = g.as_deref().unwrap_or("DefaultPrecedence");
+                let info = expr::standard_group(g).or_else(|| groups.get(g).copied()).unwrap_or((25, Assoc::None));
+                (op.clone(), info)
+            })
+            .collect()
+    }
+}
+
+thread_local! {
+    /// the operator declarations of the other files of the module being parsed
+    static MODULE_OPERATORS: std::cell::RefCell<OperatorDecls> = std::cell::RefCell::new(OperatorDecls::default());
+}
+
+/// Runs `f` (which parses files of one module) with `decls`, the operator declarations of the
+/// whole module, known to the parser: an operator declared in one file is used in another.
+pub fn with_module_operators<R>(decls: OperatorDecls, f: impl FnOnce() -> R) -> R {
+    let saved = MODULE_OPERATORS.with(|m| std::mem::replace(&mut *m.borrow_mut(), decls));
+    let r = f();
+    MODULE_OPERATORS.with(|m| *m.borrow_mut() = saved);
+    r
 }
 
 #[derive(Clone)]
@@ -92,7 +251,26 @@ impl<'a> Parser<'a> {
             depth: 0,
             last_err_pos: None,
             speculating: 0,
+            custom_ops: std::collections::HashMap::new(),
         }
+        .with_operators()
+    }
+
+    /// Fills `custom_ops` from the file's own operator declarations and the module's.
+    fn with_operators(mut self) -> Self {
+        if !self.toks.iter().any(|t| matches!(t.kind, TokenKind::CustomOp(..))) {
+            return self;
+        }
+        let mut decls = MODULE_OPERATORS.with(|m| m.borrow().clone());
+        decls.extend(OperatorDecls::scan(&self.toks));
+        self.custom_ops = decls.table();
+        self
+    }
+
+    /// A custom infix operator's precedence and associativity (an undeclared one has Swift's
+    /// `DefaultPrecedence`; its use is reported when no function implements it).
+    pub(crate) fn custom_infix(&self, name: &str) -> (u8, expr::Assoc) {
+        self.custom_ops.get(name).copied().unwrap_or_else(|| expr::standard_group("DefaultPrecedence").unwrap_or((25, expr::Assoc::None)))
     }
 
     // ───────────────────────────────────────────────────────── cursor

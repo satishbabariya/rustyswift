@@ -103,17 +103,39 @@ impl Callbacks for RustySwiftCallbacks {
         let mut base = None;
         let mut errors = false;
         let mut parse_diags = vec![];
-        for path in &self.inputs {
-            match module::load(sess, path, base) {
-                Ok((mut u, b, diags)) => {
-                    base = Some(b);
-                    u.is_main = self.inputs.len() == 1 || path.file_name().is_some_and(|n| n == "main.swift");
-                    parse_diags.extend(diags);
-                    units.push(u);
-                }
-                Err(e) => sess.dcx().fatal(e),
+        // a custom operator declared in one file is used in the others: the parser of each file
+        // knows the whole module's `operator` and `precedencegroup` declarations
+        // (and the operators of the libraries it imports, from their interfaces)
+        let mut sources: Vec<String> = self.inputs.iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+        let imported: std::collections::BTreeSet<String> = sources
+            .iter()
+            .flat_map(|s| s.lines())
+            .filter_map(|l| l.trim_start().strip_prefix("import ").map(|m| m.trim().split(['.', ' ']).next().unwrap_or("").to_string()))
+            .collect();
+        for m in imported {
+            if let Some(p) = module::find_interface(sess, &m)
+                && let Ok(text) = std::fs::read_to_string(p)
+            {
+                sources.push(text);
             }
         }
+        if self.inputs.len() == 1 && sources.len() == 1 {
+            sources.clear();
+        }
+        let decls = rustyswift_syntax::operator_decls(sources.iter().map(|s| s.as_str()));
+        rustyswift_syntax::parser::with_module_operators(decls, || {
+            for path in &self.inputs {
+                match module::load(sess, path, base) {
+                    Ok((mut u, b, diags)) => {
+                        base = Some(b);
+                        u.is_main = self.inputs.len() == 1 || path.file_name().is_some_and(|n| n == "main.swift");
+                        parse_diags.extend(diags);
+                        units.push(u);
+                    }
+                    Err(e) => sess.dcx().fatal(e),
+                }
+            }
+        });
         let Some(base) = base else { sess.dcx().fatal("no input files") };
         let rb = rb::Rb { base };
         errors |= emit(sess, &rb, &parse_diags);

@@ -67,6 +67,16 @@ fn is_op_char(c: u8) -> bool {
     matches!(c, b'/' | b'=' | b'-' | b'+' | b'*' | b'%' | b'<' | b'>' | b'!' | b'&' | b'|' | b'^' | b'~' | b'?' | b'.')
 }
 
+/// A Unicode character that Swift allows in an operator (its `operator-head` ranges): math
+/// symbols, arrows, box drawing, `•`, `√`, `×`, `÷` …
+fn is_unicode_op_char(c: char) -> bool {
+    matches!(c as u32,
+        0xA1..=0xA7 | 0xA9 | 0xAB | 0xAC | 0xAE | 0xB0 | 0xB1 | 0xB6 | 0xBB | 0xBF | 0xD7 | 0xF7
+        | 0x2016..=0x2017 | 0x2020..=0x2027 | 0x2030..=0x203E | 0x2041..=0x2053 | 0x2055..=0x205E
+        | 0x2190..=0x23FF | 0x2500..=0x2775 | 0x2794..=0x2BFF | 0x2E00..=0x2E7F | 0x3001..=0x3003
+        | 0x3008..=0x3020 | 0x3030)
+}
+
 fn is_ident_start(c: char) -> bool {
     c == '_' || c.is_alphabetic()
 }
@@ -317,6 +327,26 @@ impl<'a> Lexer<'a> {
                 } else {
                     TokenKind::Ident { name: text.to_string(), escaped: false }
                 }
+            }
+            // a custom operator spelled with Unicode operator characters (`•`, `√`, `∪`, `⊕`)
+            c if is_unicode_op_char(c) => {
+                while let Some(c) = self.peek_char() {
+                    if !(is_unicode_op_char(c) || (c.is_ascii() && is_op_char(c as u8) && c != '.')) {
+                        break;
+                    }
+                    if c == '/' && matches!(self.peek_at(1), Some(b'/' | b'*')) {
+                        break;
+                    }
+                    self.bump_char();
+                }
+                let left_bound = self.is_left_bound(lo);
+                let right_bound = self.is_right_bound(self.pos, left_bound);
+                let fixity = match (left_bound, right_bound) {
+                    (true, false) => Fixity::Postfix,
+                    (false, true) => Fixity::Prefix,
+                    _ => Fixity::Binary,
+                };
+                TokenKind::CustomOp(self.src[lo..self.pos].to_string(), fixity)
             }
             other => {
                 self.bump_char();
@@ -860,6 +890,19 @@ impl<'a> Lexer<'a> {
             return;
         }
 
+        // A custom operator (`<>`, `|>`, `**`): one token, like Swift's maximal munch. Its
+        // declaration and functions give it a meaning (or the parser and the lowering report it).
+        // (a long run is pasted junk or fuzzer output, reported below)
+        if hi - lo <= 4 * Op::MAX_LEN {
+            let right_bound = self.is_right_bound(hi, left_bound);
+            let fixity = match (left_bound, right_bound) {
+                (true, false) => Fixity::Postfix,
+                (false, true) => Fixity::Prefix,
+                _ => Fixity::Binary,
+            };
+            toks.push(Token { kind: TokenKind::CustomOp(text.to_string(), fixity), span: sp(lo, hi), at_line_start, left_bound, right_bound });
+            return;
+        }
         // Unknown operator: report, then split greedily into known operators for recovery.
         // (operator characters are ASCII, so any byte offset is a char boundary)
         let shown = if text.len() > 16 { format!("{}…", &text[..16]) } else { text.to_string() };

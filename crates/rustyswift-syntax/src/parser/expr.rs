@@ -6,21 +6,22 @@ use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::token::{Fixity, Keyword, Op, StrLit, StrSeg, Token, TokenKind};
 
-// Precedence levels (higher binds tighter), from Swift's standard precedence groups.
-const PREC_ASSIGN: u8 = 1;
-const PREC_TERNARY: u8 = 2;
-const PREC_OR: u8 = 3;
-const PREC_AND: u8 = 4;
-const PREC_CMP: u8 = 5;
-const PREC_NIL: u8 = 6;
-const PREC_CAST: u8 = 7;
-const PREC_RANGE: u8 = 8;
-const PREC_ADD: u8 = 9;
-const PREC_MUL: u8 = 10;
-const PREC_SHIFT: u8 = 11;
+// Precedence levels (higher binds tighter), from Swift's standard precedence groups. They are
+// ten apart so that a `precedencegroup` of the program fits between two of them.
+const PREC_ASSIGN: u8 = 10;
+const PREC_TERNARY: u8 = 20;
+const PREC_OR: u8 = 30;
+const PREC_AND: u8 = 40;
+const PREC_CMP: u8 = 50;
+const PREC_NIL: u8 = 60;
+const PREC_CAST: u8 = 70;
+const PREC_RANGE: u8 = 80;
+const PREC_ADD: u8 = 90;
+const PREC_MUL: u8 = 100;
+const PREC_SHIFT: u8 = 110;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Assoc {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Assoc {
     Left,
     Right,
     None,
@@ -32,6 +33,28 @@ enum Infix {
     Assign(AssignOp),
     Ternary,
     Cast,
+    /// a custom operator (its name is the token's)
+    Custom,
+}
+
+/// The precedence of one of Swift's standard precedence groups, by name.
+pub(crate) fn standard_group(name: &str) -> Option<(u8, Assoc)> {
+    Some(match name {
+        "AssignmentPrecedence" => (PREC_ASSIGN, Assoc::Right),
+        "TernaryPrecedence" => (PREC_TERNARY, Assoc::Right),
+        // (Swift's `DefaultPrecedence` is only known to be above the ternary operator)
+        "DefaultPrecedence" => (PREC_TERNARY + 5, Assoc::None),
+        "LogicalDisjunctionPrecedence" => (PREC_OR, Assoc::Left),
+        "LogicalConjunctionPrecedence" => (PREC_AND, Assoc::Left),
+        "ComparisonPrecedence" => (PREC_CMP, Assoc::None),
+        "NilCoalescingPrecedence" => (PREC_NIL, Assoc::Right),
+        "CastingPrecedence" => (PREC_CAST, Assoc::None),
+        "RangeFormationPrecedence" => (PREC_RANGE, Assoc::None),
+        "AdditionPrecedence" => (PREC_ADD, Assoc::Left),
+        "MultiplicationPrecedence" => (PREC_MUL, Assoc::Left),
+        "BitwiseShiftPrecedence" => (PREC_SHIFT, Assoc::None),
+        _ => return None,
+    })
 }
 
 struct InfixInfo {
@@ -109,6 +132,13 @@ pub(crate) fn mk(kind: ExprKind, span: Span) -> Expr {
     Expr { kind, span }
 }
 
+/// A use of a custom operator: a call of its function (`a <> b` is `__op_lt_gt(a, b)`).
+fn operator_call(op: &str, fixity: Fixity, op_span: Span, args: Vec<Expr>, span: Span) -> Expr {
+    let callee = mk(ExprKind::Ident(Ident { name: crate::token::operator_fn_name(op, fixity), span: op_span }, vec![]), op_span);
+    let args = args.into_iter().map(|value| Arg { label: None, span: value.span, value }).collect();
+    mk(ExprKind::Call(Box::new(callee), args), span)
+}
+
 impl<'a> Parser<'a> {
     /// A full expression; clears restrictions.
     pub(crate) fn parse_expr(&mut self) -> Expr {
@@ -172,6 +202,14 @@ impl<'a> Parser<'a> {
         let t = self.tok();
         match &t.kind {
             TokenKind::Keyword(Keyword::As | Keyword::Is) => Some(InfixInfo { kind: Infix::Cast, prec: PREC_CAST, assoc: Assoc::None, misspaced: false }),
+            TokenKind::CustomOp(name, fix) => {
+                let (prec, assoc) = self.custom_infix(name);
+                match fix {
+                    Fixity::Binary => Some(InfixInfo { kind: Infix::Custom, prec, assoc, misspaced: false }),
+                    Fixity::Prefix if !t.at_line_start => Some(InfixInfo { kind: Infix::Custom, prec, assoc, misspaced: true }),
+                    _ => None,
+                }
+            }
             TokenKind::Op(op, fix) => {
                 let (kind, prec, assoc) = binary_op(*op)?;
                 // In conditions `a && let x = y` is a misspelled `,`: stop here.
@@ -225,6 +263,16 @@ impl<'a> Parser<'a> {
                 Infix::Assign(op) => {
                     let rhs = self.parse_binary_nested(info.prec);
                     mk(ExprKind::Assign(op, Box::new(lhs), Box::new(rhs)), lo.to(self.prev_span))
+                }
+                // `a <> b`: a call of the operator's function, `__op_lt_gt(a, b)`
+                Infix::Custom => {
+                    let next_min = if info.assoc == Assoc::Right { info.prec } else { info.prec + 1 };
+                    let rhs = self.parse_binary_nested(next_min);
+                    let name = match &op_tok.kind {
+                        TokenKind::CustomOp(n, _) => n.clone(),
+                        _ => String::new(),
+                    };
+                    operator_call(&name, Fixity::Binary, op_tok.span, vec![lhs, rhs], lo.to(self.prev_span))
                 }
             };
             lhs = self.chain_link(&mut links, lhs);
@@ -371,6 +419,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary_inner(&mut self) -> Expr {
+        // `√x`: a custom prefix operator, `__opp_…(x)`
+        if let TokenKind::CustomOp(name, Fixity::Prefix) = &self.tok().kind {
+            let name = name.clone();
+            let t = self.bump();
+            let operand = self.parse_unary();
+            let span = t.span.to(self.prev_span);
+            return operator_call(&name, Fixity::Prefix, t.span, vec![operand], span);
+        }
         if let TokenKind::Op(op, fix) = self.tok().kind {
             let prefix_ok = matches!(op, Op::Minus | Op::Plus | Op::Bang | Op::Tilde | Op::Amp | Op::HalfOpen | Op::Closed);
             if fix == Fixity::Prefix || (fix == Fixity::Binary && prefix_ok && !self.nth(1).at_line_start && self.can_start_operand(1)) {
@@ -533,6 +589,12 @@ impl<'a> Parser<'a> {
                     self.bump();
                     e = mk(ExprKind::OptionalChain(Box::new(e)), lo.to(self.prev_span));
                 }
+                // `n°`: a custom postfix operator, `__opq_…(n)`
+                TokenKind::CustomOp(name, Fixity::Postfix) => {
+                    let name = name.clone();
+                    self.bump();
+                    e = operator_call(&name, Fixity::Postfix, tok.span, vec![e], lo.to(self.prev_span));
+                }
                 TokenKind::Op(Op::Bang, Fixity::Postfix) => {
                     self.bump();
                     e = mk(ExprKind::ForceUnwrap(Box::new(e)), lo.to(self.prev_span));
@@ -651,6 +713,23 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        // a custom operator as a function value (`reduce(M.empty, <>)`): `{ $0 <> $1 }`
+        if let TokenKind::CustomOp(name, _) = &self.tok().kind
+            && matches!(self.nth(1).kind, TokenKind::Comma | TokenKind::RParen)
+        {
+            let name = name.clone();
+            let sp = self.bump().span;
+            let d = |i: u32| mk(ExprKind::Dollar(i, sp), sp);
+            let body = operator_call(&name, Fixity::Binary, sp, vec![d(0), d(1)], sp);
+            let c = Closure {
+                captures: vec![],
+                params: None,
+                effects: Effects::default(),
+                ret: None,
+                body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span: sp }], span: sp },
+            };
+            return Arg { label, value: mk(ExprKind::Closure(Box::new(c)), sp), span: lo.to(sp) };
+        }
         // operator reference `reduce(0, +)`, `sorted(by: <)`
         if let TokenKind::Op(op, _) = self.tok().kind
             && matches!(self.nth(1).kind, TokenKind::Comma | TokenKind::RParen)

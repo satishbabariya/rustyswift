@@ -1,0 +1,5 @@
+# A library that declares custom operators and their functions (operator functions of a
+# library's types, and free ones).
+[package]
+name = "Vectors"
+type = "lib"

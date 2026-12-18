@@ -1,0 +1,7 @@
+# Uses the custom operators of a library (#custom-operators).
+[package]
+name = "VectorsApp"
+type = "bin"
+
+[dependencies]
+Vectors = { path = "../Vectors" }

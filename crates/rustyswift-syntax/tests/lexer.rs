@@ -124,11 +124,15 @@ fn all_fixed_operators() {
 }
 
 #[test]
-fn unknown_operator_is_reported_and_split() {
+fn custom_operators_are_one_token() {
+    // (as in Swift: a run of operator characters is one operator, declared or not)
     let (t, d) = lex("a +- b");
-    assert_eq!(d.len(), 1);
-    assert_eq!(d[0].message, "`+-` is not a valid operator");
-    assert!(t.iter().any(|t| t.is_op(Op::Plus)) && t.iter().any(|t| t.is_op(Op::Minus)));
+    assert!(d.is_empty());
+    assert_eq!(t[1].kind, TokenKind::CustomOp("+-".into(), Fixity::Binary));
+    let (t, d) = lex("√x • y");
+    assert!(d.is_empty());
+    assert_eq!(t[0].kind, TokenKind::CustomOp("√".into(), Fixity::Prefix));
+    assert_eq!(t[2].kind, TokenKind::CustomOp("•".into(), Fixity::Binary));
 }
 
 #[test]
@@ -249,7 +253,7 @@ fn keywords_classified() {
 
 #[test]
 fn unknown_characters() {
-    assert_eq!(diags("a ∞ b"), vec!["unknown character `∞`"]);
+    assert_eq!(diags("a € b"), vec!["unknown character `€`"]);
 }
 
 #[test]

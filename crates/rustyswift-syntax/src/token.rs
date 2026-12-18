@@ -41,6 +41,10 @@ pub enum TokenKind {
     Char(char),
     /// An operator with its whitespace-derived fixity.
     Op(Op, Fixity),
+    /// A custom operator (`<>`, `|>`, `**`): a run of operator characters that is none of the
+    /// standard ones, with its whitespace-derived fixity. Its meaning comes from an `operator`
+    /// declaration and the operator functions of that name.
+    CustomOp(String, Fixity),
     /// `.` (member access / implicit member)
     Period,
     LParen,
@@ -247,6 +251,7 @@ impl TokenKind {
             TokenKind::Str(_) => "string literal".into(),
             TokenKind::Char(_) => "character literal".into(),
             TokenKind::Op(op, _) => format!("`{}`", op.as_str()),
+            TokenKind::CustomOp(op, _) => format!("`{op}`"),
             TokenKind::Eof => "end of file".into(),
             TokenKind::Unknown => "unknown token".into(),
             other => format!("`{}`", other.punct_str().unwrap_or("?")),
@@ -295,4 +300,70 @@ impl Token {
             _ => None,
         }
     }
+}
+
+/// The identifier an operator function and its uses are named by: `<>` is `__op_lt_gt`, a
+/// prefix `√`-style operator `__opp_…`, a postfix one `__opq_…`.
+pub fn operator_fn_name(op: &str, fixity: Fixity) -> String {
+    let prefix = match fixity {
+        Fixity::Prefix => "__opp",
+        Fixity::Postfix => "__opq",
+        Fixity::Binary => "__op",
+    };
+    let mut out = prefix.to_string();
+    for c in op.chars() {
+        out.push('_');
+        match c {
+            '<' => out.push_str("lt"),
+            '>' => out.push_str("gt"),
+            '=' => out.push_str("eq"),
+            '+' => out.push_str("plus"),
+            '-' => out.push_str("minus"),
+            '*' => out.push_str("star"),
+            '/' => out.push_str("slash"),
+            '%' => out.push_str("pct"),
+            '!' => out.push_str("bang"),
+            '&' => out.push_str("amp"),
+            '|' => out.push_str("bar"),
+            '^' => out.push_str("caret"),
+            '~' => out.push_str("tilde"),
+            '?' => out.push_str("q"),
+            '.' => out.push_str("dot"),
+            c => out.push_str(&format!("u{:x}", c as u32)),
+        }
+    }
+    out
+}
+
+/// The operator an [`operator_fn_name`] names, and its fixity (for diagnostics).
+pub fn operator_of_fn_name(name: &str) -> Option<(String, Fixity)> {
+    let (fixity, rest) = if let Some(r) = name.strip_prefix("__opp_") {
+        (Fixity::Prefix, r)
+    } else if let Some(r) = name.strip_prefix("__opq_") {
+        (Fixity::Postfix, r)
+    } else {
+        (Fixity::Binary, name.strip_prefix("__op_")?)
+    };
+    let mut op = String::new();
+    for part in rest.split('_') {
+        op.push(match part {
+            "lt" => '<',
+            "gt" => '>',
+            "eq" => '=',
+            "plus" => '+',
+            "minus" => '-',
+            "star" => '*',
+            "slash" => '/',
+            "pct" => '%',
+            "bang" => '!',
+            "amp" => '&',
+            "bar" => '|',
+            "caret" => '^',
+            "tilde" => '~',
+            "q" => '?',
+            "dot" => '.',
+            p => char::from_u32(u32::from_str_radix(p.strip_prefix('u')?, 16).ok()?)?,
+        });
+    }
+    Some((op, fixity))
 }

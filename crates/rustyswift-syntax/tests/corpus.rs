@@ -29,7 +29,20 @@ fn corpus_parses_cleanly() {
     let mut failures = String::new();
     for f in &files {
         let src = std::fs::read_to_string(f).unwrap();
-        let (_, diags) = rustyswift_syntax::parse_file(&src);
+        // (a module's files share their custom operators' declarations)
+        // (and a package's path dependencies are libraries whose operators it uses)
+        let swift_in = |d: &Path| -> Vec<String> {
+            std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "swift")).filter_map(|p| std::fs::read_to_string(p).ok()).collect()
+        };
+        let dir = f.parent().unwrap();
+        let mut siblings = swift_in(dir);
+        if let Ok(toml) = std::fs::read_to_string(dir.join("../rustyswift.toml")) {
+            for dep in toml.split("path = \"").skip(1).filter_map(|r| r.split('"').next()) {
+                siblings.extend(swift_in(&dir.join("..").join(dep).join("src")));
+            }
+        }
+        let decls = rustyswift_syntax::operator_decls(siblings.iter().map(|s| s.as_str()));
+        let (_, diags) = rustyswift_syntax::parser::with_module_operators(decls, || rustyswift_syntax::parse_file(&src));
         for d in diags {
             let line = src[..d.span.lo as usize].matches('\n').count() + 1;
             failures += &format!("{}:{line}: {}\n", f.display(), d.message);

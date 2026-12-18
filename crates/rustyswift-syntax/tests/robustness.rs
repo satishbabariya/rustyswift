@@ -142,8 +142,8 @@ fn long_invalid_operator_runs() {
         assert!(errs.len() <= 3, "{unit:?}: {} errors: {:?}", errs.len(), &errs[..errs.len().min(4)]);
         assert!(errs[0].contains("is not a valid operator") && errs[0].len() < 120, "{unit:?}: {:?}", errs[0]);
     }
-    // short runs are still split into known operators for recovery
-    assert!(errors("let v = 1 +-+ 1").iter().any(|e| e.contains("`+-+` is not a valid operator")));
+    // a short run is one custom operator (reported by the compiler when no function implements it)
+    assert!(errors("let v = 1 +-+ 1").is_empty());
 }
 
 /// #86: function types nested past 16 levels are an error (rustc is exponential in them).

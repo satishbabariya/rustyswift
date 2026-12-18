@@ -287,4 +287,5 @@ Key paths as values (`KeyPath<Root, Value>`, `x[keyPath: kp]`) are not supported
 
 ## Not supported
 
-Key paths as values, `#selector`, `await` outside an `async` context, and custom operators.
+Key paths as values, `#selector`, and `await` outside an `async` context. (Custom operators are
+supported: see [Lexical structure](lexical-structure.md#custom-operators).)

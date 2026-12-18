@@ -487,6 +487,10 @@ impl<'a> Lcx<'a> {
     }
 
     fn type_of_unguarded(&self, e: &Expr) -> Option<Type> {
+        // `a <> b` with a static operator function: `V.__op_lt_gt(a, b)`
+        if let Some(call) = self.operator_member_call(e) {
+            return self.type_of(&call);
+        }
         // `a?.b.c`: the whole chain is optional (`T?` stays `T?`, not `T??`)
         // (except while that chain is being lowered: there each step is the unwrapped value, #135)
         if !matches!(e.kind, ExprKind::OptionalChain(_))
@@ -1689,5 +1693,74 @@ fn unborrowed(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Ownership(OwnershipOp::Borrow, x) => x,
         _ => e,
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// A custom operator's use (`a <> b`, parsed as `__op_lt_gt(a, b)`) whose function is a
+    /// static member of an operand's type (`static func <> (a: V, b: V) -> V`, a protocol's
+    /// requirement for `M: Monoid`): the call through that type, `V.__op_lt_gt(a, b)`. `None`
+    /// for a free operator function, which the call reaches as it is.
+    /// `a <>= b` with `func <>= (lhs: inout V, rhs: V)`: Swift passes an operator's `inout`
+    /// operand implicitly, so the call is `__op_lt_gt_eq(&a, b)`.
+    pub fn operator_inout_args(&self, e: &Expr) -> Option<Expr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        let name = match &callee.kind {
+            ExprKind::Ident(id, _) => &id.name,
+            ExprKind::Member(_, id) => &id.name,
+            _ => return None,
+        };
+        if !name.starts_with("__op") || rustyswift_syntax::token::operator_of_fn_name(name).is_none() {
+            return None;
+        }
+        let first = args.first()?;
+        if matches!(first.value.kind, ExprKind::InOut(_)) {
+            return None;
+        }
+        let inout = self.ix.funcs_by_base.get(name).into_iter().flatten().chain(self.ix.methods.values().flatten().filter(|f| f.base == *name)).any(|f| f.modes.first() == Some(&ParamMode::Inout));
+        if !inout {
+            return None;
+        }
+        let mut args = args.clone();
+        let v = args[0].value.clone();
+        args[0].value = Expr { kind: ExprKind::InOut(Box::new(v)), span: args[0].value.span };
+        Some(Expr { kind: ExprKind::Call(callee.clone(), args), span: e.span })
+    }
+
+    pub fn operator_member_call(&self, e: &Expr) -> Option<Expr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        let ExprKind::Ident(id, g) = &callee.kind else { return None };
+        if !g.is_empty() || !id.name.starts_with("__op") || rustyswift_syntax::token::operator_of_fn_name(&id.name).is_none() {
+            return None;
+        }
+        if self.ix.funcs_by_base.contains_key(&id.name) || self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
+            return None;
+        }
+        if !self.ix.methods.values().flatten().any(|f| f.base == id.name) && !self.ix.protocols.values().any(|p| p.methods.iter().any(|m| m == &id.name || m.starts_with(&format!("{}(", id.name)))) {
+            return None;
+        }
+        let owner = args.iter().find_map(|a| {
+            let t = match self.type_of(&a.value) {
+                Some(t) => self.norm_ty(&t),
+                None => match &a.value.kind {
+                    ExprKind::Str(_) => named_type("String"),
+                    ExprKind::Int(_) => named_type("Int"),
+                    ExprKind::Float(_) => named_type("Double"),
+                    _ => return None,
+                },
+            };
+            let name = match &t.kind {
+                TypeKind::Path(segs) if segs.len() == 1 => segs[0].name.name.clone(),
+                TypeKind::SelfType => "Self".to_string(),
+                TypeKind::Array(_) => "Array".to_string(),
+                TypeKind::Dictionary(..) => "Dictionary".to_string(),
+                _ => return None,
+            };
+            Some(name)
+        })?;
+        let sp = callee.span;
+        let owner = Expr { kind: ExprKind::Ident(Ident { name: owner, span: sp }, vec![]), span: sp };
+        let member = Expr { kind: ExprKind::Member(Box::new(owner), id.clone()), span: sp };
+        Some(Expr { kind: ExprKind::Call(Box::new(member), args.clone()), span: e.span })
     }
 }

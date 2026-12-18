@@ -95,6 +95,8 @@ pub struct Modifiers {
     pub is_indirect: bool,
     /// `prefix func -` (operator functions)
     pub is_prefix: bool,
+    /// `postfix func °` (custom operator functions)
+    pub is_postfix: bool,
     /// `final` (a class that cannot be subclassed, or a member that cannot be overridden)
     pub is_final: bool,
     /// `convenience init`

@@ -203,6 +203,13 @@ pub fn interface(units: &[Unit], crate_name: &str, globals: &[String], inferred:
             }
         }
     }
+    // the custom operators the library declares (`infix operator <>: AdditionPrecedence`):
+    // a client parses its uses of them with their precedence
+    let ops = rustyswift_syntax::operator_decls(units.iter().map(|u| u.src.as_str()));
+    if !ops.is_empty() {
+        out.push_str("\n// operators\n");
+        out.push_str(&ops.render());
+    }
     // public global variables, with their types (their initializers stay in the library, #241)
     if !globals.is_empty() {
         out.push_str("\n// global variables\n");
@@ -225,7 +232,7 @@ pub fn interface_path(sess: &Session, crate_name: &str) -> PathBuf {
 }
 
 /// The interface file of an `--extern` crate, if it is a rustyswift library.
-fn find_interface(sess: &Session, name: &str) -> Option<PathBuf> {
+pub fn find_interface(sess: &Session, name: &str) -> Option<PathBuf> {
     let entry = sess.opts.externs.get(name)?;
     let mut cands = vec![];
     if let rustc_session::config::ExternLocation::ExactPaths(paths) = &entry.location {

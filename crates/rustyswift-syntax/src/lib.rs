@@ -32,3 +32,15 @@ pub fn parse_file_at(src: &str, base: u32) -> (ast::File, Vec<Diagnostic>) {
     diags.extend(pdiags);
     (file, diags)
 }
+
+/// The `operator` and `precedencegroup` declarations of several sources (the files of one
+/// module), for [`parser::with_module_operators`].
+pub fn operator_decls<'s>(srcs: impl IntoIterator<Item = &'s str>) -> parser::OperatorDecls {
+    let mut out = parser::OperatorDecls::default();
+    for src in srcs {
+        if src.contains("operator") || src.contains("precedencegroup") {
+            out.extend(parser::OperatorDecls::scan(&lexer::lex(src).0));
+        }
+    }
+    out
+}
