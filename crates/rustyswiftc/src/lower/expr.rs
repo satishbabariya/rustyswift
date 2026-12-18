@@ -3108,6 +3108,12 @@ impl<'a> Lcx<'a> {
                 self.rb.call_global(&["rustyswift_rt", if erased { "ts_erased_type_of" } else { "ts_type_of" }], thin_vec![r], sp)
             }
             ExprKind::Ident(id, gargs) => {
+                // a lifted nested function: its captures go along (`lifted.rs`)
+                if gargs.is_empty()
+                    && let Some((callee2, args2)) = self.lifted_call(id, args)
+                {
+                    return self.call(&callee2, &args2, expected, sp);
+                }
                 if gargs.is_empty()
                     && let Some(k) = self.implicit_member_of(id)
                 {

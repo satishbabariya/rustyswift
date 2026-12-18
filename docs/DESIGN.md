@@ -1124,8 +1124,13 @@ callee's signature types the closure (comparators receive `&T`, which compare as
 
 **Nested functions that capture.** A nested `func` whose body names a local or parameter of the
 enclosing function is lowered as `let name = { (params) -> R in body }`, a closure, and calls go
-through the local-function path. Generic, recursive, variadic, `inout` and default-argument
-functions stay `fn` items.
+through the local-function path. Generic, variadic, `inout` and default-argument functions stay
+`fn` items. A recursive one cannot be a closure, so it is lifted (`lifted.rs`): it stays a nested
+`fn` item that takes each captured variable as one more parameter (`inout` when its body changes
+the variable, `borrowing` otherwise), declares the enclosing scopes' generic parameters again when
+it names one, and every call passes the captures on (`visit(m)` → `visit::<G>(m, borrow g, &seen,
+&out)`). The extra parameters keep the captured names, so the body is lowered unchanged. Functions
+that use `self`, are `async` or capture a function value are not lifted.
 
 **`callAsFunction`.** A call whose callee is not a type or member, and whose value's type is a
 crate type with a `callAsFunction` member (its own or a protocol's), lowers as the method call

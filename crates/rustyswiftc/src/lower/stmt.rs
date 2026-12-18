@@ -402,6 +402,17 @@ impl<'a> Lcx<'a> {
                     let r = self.norm_ty(r);
                     self.fcx().local_fn_rets.insert(f.name.name.clone(), r);
                 }
+                // a recursive one that captures takes its captures as parameters (`lifted.rs`)
+                if let Some((lifted, info)) = self.lift_nested_func(f, item.span) {
+                    self.fcx().lifted_fns.insert(f.name.name.clone(), info);
+                    if let ItemKind::Func(lf) = &lifted.kind
+                        && let Some(func) = self.func(&lifted, lf, FnKind::Free)
+                    {
+                        let it = self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp);
+                        out.push(self.rb.item_stmt(it));
+                    }
+                    return;
+                }
                 // a nested function that uses the enclosing function's locals is a closure (#68)
                 if let Some(c) = self.capturing_nested_func(f, item.span) {
                     self.local_item(&c, out);
@@ -1398,7 +1409,7 @@ impl super::Lcx<'_> {
             if let Some(r) = r
                 && r != "self"
                 && !own.contains(r)
-                && self.type_of(&Expr { kind: ExprKind::Ident(rustyswift_syntax::ast::Ident { name: r.to_string(), span: e.span }, vec![]), span: e.span }).is_some()
+                && self.var_type(r).is_some()
             {
                 found = true;
             }
