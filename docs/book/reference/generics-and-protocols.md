@@ -944,3 +944,31 @@ print([1, 2, 3].total(), [1, 2].describe(), ["a"].describe(), [1.0, 3.0].mean(),
 ```output
 6 2 numbers 1 words 2.0 3
 ```
+
+`Range` and `ClosedRange` are extended the same way. Their generic parameter is `Bound`, which a
+`where` clause constrains or fixes. `isEmpty`, `contains(_:)`, `lowerBound` and `upperBound`
+compare the bounds, so `Bound: Comparable` is enough for them:
+
+```swift
+extension ClosedRange where Bound: Comparable {
+    func clamp(_ x: Bound) -> Bound {
+        x < lowerBound ? lowerBound : (x > upperBound ? upperBound : x)
+    }
+}
+
+extension Range where Bound: Comparable {
+    func overlapsAll(_ other: Range<Bound>) -> Bool {
+        !isEmpty && !other.isEmpty && lowerBound < other.upperBound && other.lowerBound < upperBound
+    }
+}
+
+extension Range where Bound == Int {
+    var width: Int { upperBound - lowerBound }
+}
+
+print((0...100).clamp(142), ("b"..."d").clamp("a"), (0..<5).overlapsAll(4..<9), (3..<10).width)
+```
+
+```output
+100 b true 7
+```
