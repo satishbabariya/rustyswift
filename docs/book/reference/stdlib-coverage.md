@@ -7,7 +7,7 @@ and prints its result. The probe passes when rustyswift compiles it and prints w
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**524 of 524 probes pass.**
+**527 of 527 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -19,9 +19,9 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | String | 92 | 92 |
 | Substring | 10 | 10 |
 | Character | 16 | 16 |
-| Int | 23 | 23 |
+| Int | 25 | 25 |
 | Fixed-width integers | 9 | 9 |
-| Double | 24 | 24 |
+| Double | 25 | 25 |
 | Float | 3 | 3 |
 | Bool | 7 | 7 |
 | Optional | 19 | 19 |
@@ -363,6 +363,8 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `compound assignment` | yes |
 | `Hashable and Comparable` | yes |
 | `random(in:) on a closed range of Int8` | yes |
+| `extension BinaryInteger` | yes |
+| `T.max and T.zero on a generic parameter` | yes |
 
 ## Fixed-width integers
 
@@ -406,6 +408,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `leastNormalMagnitude, ulpOfOne` | yes |
 | `sign of negative zero` | yes |
 | `advanced(by:)` | yes |
+| `extension FloatingPoint` | yes |
 
 ## Float
 

@@ -199,6 +199,35 @@ print(mean([1.0, 2.0, 4.5]), [1, 2, 3].sum(), [0.5, 0.25].sum())
 2.5 6 0.75
 ```
 
+The numeric protocols can also be extended. The members reach every type that conforms, and
+inside them `Self` is that type: a literal is a `Self`, and `Self.zero`, `Self.max` or `Self.pi`
+are the type's. A generic parameter's `T.zero`, `T.max` and `x.isMultiple(of: 2)` work the same
+way:
+
+```swift
+extension BinaryInteger {
+    var isOdd: Bool { !isMultiple(of: 2) }
+    var digitSum: Self {
+        var n = self < 0 ? 0 - self : self
+        var s: Self = 0
+        while n > 0 { s += n % 10; n /= 10 }
+        return s
+    }
+}
+extension FixedWidthInteger {
+    var isMax: Bool { self == Self.max }
+}
+extension FloatingPoint {
+    func halfway(to other: Self) -> Self { (self + other) / 2 }
+}
+func countZeros<T: AdditiveArithmetic>(_ xs: [T]) -> Int { xs.filter { $0 == T.zero }.count }
+print(7.isOdd, UInt8(4).isOdd, 1234.digitSum, Int8.max.isMax, 1.0.halfway(to: 2.0), countZeros([0, 1, 0]))
+```
+
+```output
+true false 10 true 1.5 2
+```
+
 A synthesized `Hashable` also covers stored properties that Rust's derive cannot hash:
 `Double`/`Float` ones hash by their bits, and `Set`/`Dictionary` ones independently of their
 order, as Swift's do.

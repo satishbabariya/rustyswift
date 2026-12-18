@@ -265,10 +265,21 @@ Each item was hit in this pilot or in the attempts that preceded it.
    `a.union(borrow b)` all work. Swift's `S: Sequence where S.Element == Element` lowers to
    `Sequence<Element = T>`, which rejects `&HashSet<T>` (whose items are `&T`). `borrow b` is
    used in the tests. A lowering of `S.Element == Element` to "`T` or `&T`" is needed.
-3. **Numeric protocols.** `AdditiveArithmetic`, `Numeric`, `SignedNumeric`, `BinaryInteger`,
-   `FixedWidthInteger`, `FloatingPoint` and `Strideable` are not in `builtin_protocol`
-   (`lower/ty.rs`), so `stride`, `abs`, `numericCast` and the integer and float APIs cannot be
-   written generically.
+3. **Numeric protocols.** *Done, but for `Strideable` and `numericCast`.* `AdditiveArithmetic`,
+   `Numeric`, `SignedNumeric`, `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`,
+   `UnsignedInteger`, `FloatingPoint` and `BinaryFloatingPoint` were already constraints (the
+   runtime's `numeric_protocols` traits). They can now also be extended: `extension BinaryInteger`
+   is an extension trait with the protocol as its supertrait, implemented for every
+   `__N: ::rustyswift_rt::BinaryInteger`, and `Self` in it is a generic parameter of that protocol
+   (literals are `ts_int_literal::<Self>(…)`). On a generic parameter or `Self`, `T.zero`,
+   `T.max`, `T.min` and `T.pi` call the trait's static function, a literal argument of
+   `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)` and the floating-point methods has the
+   receiver's type, and `truncatingRemainder(dividingBy:)` and the other float methods return it.
+   `tests/run/numeric_protocol_extensions.swift` covers this. Still missing: `Strideable` (with
+   its `Stride`), and `T(x)` between two generic integer types (`numericCast`). A program calling
+   a core member with a `Self` parameter on a generic `T` cannot pass a literal, because the
+   compiler does not read the core's interface yet (step 7). `stride` can be written with
+   `T: AdditiveArithmetic & Comparable`, which is what the runtime's version accepts.
 4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
    `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the

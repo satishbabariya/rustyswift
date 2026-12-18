@@ -74,6 +74,9 @@ const OPTION_SET_METHODS: &[&str] = &[
 /// `FloatingPoint` methods whose number arguments have the receiver's type.
 const FLOAT_ARG_METHODS: &[&str] = &["truncatingRemainder", "remainder", "addingProduct", "advanced", "distance", "isEqual", "isLess", "isLessThanOrEqualTo"];
 
+/// `BinaryInteger` methods whose number arguments have the receiver's type.
+const INT_ARG_METHODS: &[&str] = &["isMultiple", "quotientAndRemainder", "distance"];
+
 /// Standard-library methods whose closure receives one element at a time.
 const ELEMENT_CLOSURE_METHODS: &[&str] = &[
     "map", "compactMap", "flatMap", "filter", "forEach", "first", "contains", "allSatisfy", "firstIndex", "lastIndex", "last",
@@ -1383,7 +1386,7 @@ impl<'a> Lcx<'a> {
     /// - no context → `i64` (Swift's `Int`; rustc would fall back to `i32`).
     /// The numeric protocol a generic parameter `t` conforms to, if any: `Some(true)` for a
     /// floating-point one (`T: FloatingPoint`), `Some(false)` for another (`T: Numeric`).
-    fn generic_numeric(&self, t: &Type) -> Option<bool> {
+    pub(super) fn generic_numeric(&self, t: &Type) -> Option<bool> {
         const FLOAT: [&str; 2] = ["FloatingPoint", "BinaryFloatingPoint"];
         const OTHER: [&str; 7] = ["AdditiveArithmetic", "Numeric", "SignedNumeric", "BinaryInteger", "FixedWidthInteger", "SignedInteger", "UnsignedInteger"];
         let builtin = |p: &&str| !self.ix.protocols.contains_key(*p) && self.generic_conforms(t, p);
@@ -1916,7 +1919,16 @@ impl<'a> Lcx<'a> {
             {
                 return self.rb.expr_global(c, sp);
             }
+            // `T.zero`, `T.max`, `Self.pi` on a generic parameter of a numeric protocol (or
+            // `Self` in `extension BinaryInteger`): the runtime trait's static function
+            let generic_numeric = match &t {
+                TypeRef::Named(n, g) if g.is_empty() && self.is_generic_name(n) => Some(n.clone()),
+                TypeRef::SelfType if self.is_generic_name("Self") => Some("Self".to_string()),
+                _ => None,
+            }
+            .is_some_and(|n| self.generic_numeric(&crate::index::named_type(&n)).is_some());
             let is_call = name.name == "allCases"
+                || generic_numeric
                 || self.ix.computed.contains(&name.name)
                 || matches!(t, TypeRef::Builtin(..))
                 || self.ix.lazy_statics.contains(&(tname.clone(), name.name.clone()));
@@ -3942,8 +3954,25 @@ impl<'a> Lcx<'a> {
                     own
                 }
             }
+            // a number's include those of the program's extensions of the numeric protocols it
+            // conforms to (`extension BinaryInteger`)
+            Callee::Method(Recv::Builtin(owner), _) if is_primitive_numeric(owner) => {
+                let own: Vec<FuncInfo> = self.ix.methods_on(owner, base).into_iter().cloned().collect();
+                if own.is_empty() {
+                    super::numeric_protocols_of(owner).iter().filter(|o| !self.ix.protocols.contains_key(**o)).flat_map(|o| self.ix.methods_on(o, base)).cloned().collect()
+                } else {
+                    own
+                }
+            }
             Callee::Method(Recv::Builtin(owner), _) => self.ix.methods_on(owner, base).into_iter().cloned().collect(),
             Callee::Method(Recv::Unknown, _) => all(self),
+        };
+        // a number's `Self` (a parameter of an `extension BinaryInteger` member) is its type,
+        // also for a generic `T: BinaryInteger`
+        let recv_self = match &callee {
+            Callee::Method(Recv::Builtin(o), Some(t)) if is_primitive_numeric(o) => Some(t.clone()),
+            Callee::Method(_, Some(t)) if self.generic_numeric(t).is_some() => Some(t.clone()),
+            _ => None,
         };
         // the receiver's type arguments, for parameters typed by its type parameters (#391):
         // `bx.put(4)` on a `Box<Double>` passes `4.0`
@@ -3980,11 +4009,11 @@ impl<'a> Lcx<'a> {
                     .iter()
                     .map(|p| {
                         let keys: Vec<String> = owner_map.keys().filter(|k| !f.generics.contains(k)).cloned().collect();
-                        if keys.is_empty() || !super::tyenv::mentions(&p.ty, &keys) {
+                        if (keys.is_empty() || !super::tyenv::mentions(&p.ty, &keys)) && recv_self.is_none() {
                             return p.clone();
                         }
                         let map: std::collections::HashMap<String, Type> = keys.iter().map(|k| (k.clone(), owner_map[k].clone())).collect();
-                        Param { ty: super::tyenv::subst(&p.ty, &map, None), ..p.clone() }
+                        Param { ty: super::tyenv::subst(&p.ty, &map, recv_self.as_ref()), ..p.clone() }
                     })
                     .collect();
                 let inout_roots: Vec<String> = args.iter().filter_map(|a| match &a.value.kind {
@@ -3992,9 +4021,18 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 }).collect();
                 let outer_roots = std::mem::replace(&mut self.call_inout_roots, inout_roots);
-                for (p, m) in substituted.iter().zip(mapping) {
+                for ((p, m), orig) in substituted.iter().zip(mapping).zip(&f.params) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
+                        // a `Self` parameter of an `extension BinaryInteger` member, called on a
+                        // generic `T: BinaryInteger`: the argument is a `T` (a literal too)
+                        ArgMap::Arg(i)
+                            if p.mode == ParamMode::Owned
+                                && matches!(orig.ty.kind, TypeKind::SelfType)
+                                && recv_self.as_ref().is_some_and(|t| self.generic_numeric(t).is_some()) =>
+                        {
+                            self.expr_with(&args[i].value, Some(&p.ty))
+                        }
                         ArgMap::Arg(i) if matches!(args[i].value.kind, ExprKind::Closure(_)) && !gmap.is_empty() && p.mode == ParamMode::Owned => {
                             // type parameters the context does not bind stay for rustc to infer
                             let mut full = gmap.clone();
@@ -4289,6 +4327,17 @@ impl<'a> Lcx<'a> {
                 // `x.truncatingRemainder(dividingBy: 2)`: a floating-point method's number
                 // arguments have the receiver's type
                 Callee::Method(_, Some(t)) if FLOAT_ARG_METHODS.contains(&base) && matches!(self.numeric_of(t), Some("f64" | "f32")) => Some(t.clone()),
+                // `x.isMultiple(of: 2)` with `x: T`, `T: BinaryInteger` (or `Self` in
+                // `extension BinaryInteger`): the literal is a `T`
+                Callee::Method(_, Some(t))
+                    if match self.generic_numeric(t) {
+                        Some(true) => FLOAT_ARG_METHODS.contains(&base),
+                        Some(false) => INT_ARG_METHODS.contains(&base),
+                        None => false,
+                    } =>
+                {
+                    Some(t.clone())
+                }
                 // `Double.random(in: 0..<1)`: a range of the type
                 Callee::Static(owner) if base == "random" && a.label.as_ref().is_some_and(|l| l.name == "in") && is_primitive_numeric(owner) => {
                     let closed = matches!(&a.value.kind, ExprKind::Range(_, _, true) | ExprKind::Binary(BinOp::RangeClosed, ..));

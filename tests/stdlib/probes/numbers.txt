@@ -369,3 +369,29 @@ for _ in 0..<100 {
 print(trues > 0 && trues < 100)
 ---
 true
+
+=== Int | extension BinaryInteger
+extension BinaryInteger {
+    var isOddNumber: Bool { !isMultiple(of: 2) }
+    func clamped(_ lo: Self, _ hi: Self) -> Self { self < lo ? lo : (self > hi ? hi : self) }
+}
+print(7.isOddNumber, UInt8(4).isOddNumber, Int8(90).clamped(0, 50))
+---
+true false 50
+
+=== Double | extension FloatingPoint
+extension FloatingPoint {
+    var isWhole: Bool { truncatingRemainder(dividingBy: 1) == 0 }
+    func halfway(to other: Self) -> Self { (self + other) / 2 }
+}
+let f: Float = 2.5
+print(2.0.isWhole, f.isWhole, 1.0.halfway(to: 2.0))
+---
+true false 1.5
+
+=== Int | T.max and T.zero on a generic parameter
+func largest<T: FixedWidthInteger>(_: T) -> T { T.max }
+func zeros<T: AdditiveArithmetic>(_ xs: [T]) -> Int { xs.filter { $0 == T.zero }.count }
+print(largest(Int8(0)), largest(UInt16(0)), zeros([0, 1, 0]))
+---
+127 65535 2

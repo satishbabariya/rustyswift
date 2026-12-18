@@ -1109,12 +1109,26 @@ impl<'a> Lcx<'a> {
         if let Some(el) = self.generic_seq_elem(&o) {
             return self.method_ret(&mk(TypeKind::Array(Box::new(el))), name, args);
         }
+        // a generic `T: FloatingPoint` (or `Self` in `extension FloatingPoint`): the floating-point
+        // methods that return their receiver's type, and the program's numeric-protocol extensions
+        if let Some(float) = self.generic_numeric(&o) {
+            if float && matches!(name, "squareRoot" | "rounded" | "truncatingRemainder" | "remainder" | "addingProduct") {
+                return Some(o.clone());
+            }
+            let protos: &[&str] = if float { super::numeric_protocols_of("Double") } else { super::numeric_protocols_of("Int") };
+            let f = protos.iter().filter(|p| !self.ix.protocols.contains_key(**p)).find_map(|p| self.method_on(p, name, args))?;
+            return self.ret_of(&f, Some(&o));
+        }
         let owner_name = match self.recv_of(&o) {
             Recv::Crate(n) | Recv::Builtin(n) => n,
             Recv::Unknown => return None,
         };
         if let Some(f) = self.method_on(&owner_name, name, args) {
             return self.ret_of(&f, Some(&o)).or_else(|| self.generic_method_ret(&f, &o, args));
+        }
+        // a member of the program's extension of a numeric protocol the number conforms to
+        if let Some(f) = super::numeric_protocols_of(&owner_name).iter().filter(|p| !self.ix.protocols.contains_key(**p)).find_map(|p| self.method_on(p, name, args)) {
+            return self.ret_of(&f, Some(&o));
         }
         // a method of the program's `extension Sequence` (or a collection protocol) called on an
         // Array, Set, Dictionary or String: its `Element` is the receiver's element
@@ -1237,7 +1251,7 @@ impl<'a> Lcx<'a> {
             (TypeKind::Path(_), "uppercased" | "lowercased") => named_type("String"),
             // floating-point methods that return their receiver's type
             (TypeKind::Path(_), "squareRoot" | "rounded" | "truncatingRemainder" | "remainder" | "addingProduct")
-                if matches!(self.numeric_of(&o), Some("f64" | "f32")) =>
+                if matches!(self.numeric_of(&o), Some("f64" | "f32")) || self.generic_numeric(&o) == Some(true) =>
             {
                 o.clone()
             }
@@ -1272,6 +1286,14 @@ impl<'a> Lcx<'a> {
                 (repeating || args.len() <= 1 && args.iter().all(|a| a.label.is_none())).then(|| self.norm_ty(&t))
             }
             ExprKind::Ident(id, gargs) => {
+                // `truncatingRemainder(dividingBy: 1)` in `extension FloatingPoint`: a method of `Self`
+                if gargs.is_empty()
+                    && self.self_type_name().as_deref() == Some("Self")
+                    && self.generic_numeric(&named_type("Self")).is_some()
+                    && let Some(t) = self.method_ret(&named_type("Self"), &id.name, args)
+                {
+                    return Some(t);
+                }
                 if gargs.is_empty()
                     && let Some(k) = self.implicit_member_of(id)
                 {

@@ -854,6 +854,25 @@ fn bound_names(t: &Type) -> Vec<String> {
 }
 
 /// Swift's collection protocols, which lower to the runtime's traits of the same names (#330).
+/// Swift's numeric protocols, which the runtime declares as traits implemented by the primitive
+/// numbers (`rustyswift_rt::numeric_protocols`).
+pub fn is_numeric_protocol(p: &str) -> bool {
+    matches!(
+        p,
+        "AdditiveArithmetic" | "Numeric" | "SignedNumeric" | "BinaryInteger" | "FixedWidthInteger" | "SignedInteger" | "UnsignedInteger" | "FloatingPoint" | "BinaryFloatingPoint"
+    )
+}
+
+/// The numeric protocols a primitive number conforms to.
+pub fn numeric_protocols_of(ty: &str) -> &'static [&'static str] {
+    match ty {
+        "Double" | "Float" | "Float32" | "Float64" => &["AdditiveArithmetic", "Numeric", "SignedNumeric", "FloatingPoint", "BinaryFloatingPoint"],
+        "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64" => &["AdditiveArithmetic", "Numeric", "BinaryInteger", "FixedWidthInteger", "UnsignedInteger"],
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" => &["AdditiveArithmetic", "Numeric", "SignedNumeric", "BinaryInteger", "FixedWidthInteger", "SignedInteger"],
+        _ => &[],
+    }
+}
+
 pub fn is_collection_protocol(p: &str) -> bool {
     matches!(p, "Collection" | "BidirectionalCollection" | "RandomAccessCollection" | "MutableCollection" | "RangeReplaceableCollection")
 }
