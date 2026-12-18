@@ -47,11 +47,9 @@
 //! `dropFirst`/1 → `ts_dropFirst_1`, `dropLast`/1 → `ts_dropLast_1`,
 //! `removeFirst`/1 → `ts_removeFirst_1`, `removeLast`/1 → `ts_removeLast_1`,
 //! `rounded`/1 → `ts_rounded_1`, `round`/1 → `ts_round_1` (methods), and
-//! `fatalError`/0 → `ts_fatalError_0`, `assert`/1 → `ts_assert_1`,
-//! `precondition`/1 → `ts_precondition_1`, `min`/3 → `ts_min_3`, `min`/4 → `ts_min_4`,
-//! `max`/3 → `ts_max_3`, `max`/4 → `ts_max_4` (free functions; all of them, and `min`, `max`,
-//! `fatalError`, `assert` and `precondition` themselves, are in `rustyswift_core`, the standard
-//! library's RustySwift part, `stdlib/`).
+//! `min`/3 → `ts_min_3`, `min`/4 → `ts_min_4`,
+//! `max`/3 → `ts_max_3`, `max`/4 → `ts_max_4` (free functions; all of them, and `min` and `max`
+//! themselves, are in `rustyswift_core`, the standard library's RustySwift part, `stdlib/`).
 //! Free function calls (`min(a, b)`, `max(a, b)`) are **not** renamed.
 //!
 //! `reverse`, `signum` and Rust-only names are not wrapped: the std inherent
@@ -84,8 +82,10 @@
 //! [`Character::from`] for values in `Character` slots: see [`compare`] and
 //! `docs/DESIGN.md` ("Unicode strings").
 
-#![allow(non_snake_case, incomplete_features)]
-#![feature(specialization)]
+#![allow(non_snake_case, incomplete_features, internal_features)]
+#![feature(specialization, core_intrinsics, rustc_attrs)]
+// `_isDebugAssertConfiguration()` is evaluated in the program that inlines it (`functions.rs`)
+#![rustc_preserve_ub_checks]
 
 mod util;
 

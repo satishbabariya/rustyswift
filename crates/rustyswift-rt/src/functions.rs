@@ -37,11 +37,15 @@ pub fn _strideStep<T: crate::AdditiveArithmetic>(start: T, stride: T, index: i64
     T::ts_stride_step(start, stride, index, current)
 }
 
-/// Swift's `_isDebugAssertConfiguration()`: is `assert` checked? As before `assert` moved to the
-/// core, this is the runtime's own build setting (`cfg!(debug_assertions)`).
+/// Swift's `_isDebugAssertConfiguration()`: is `assert` checked? As in Swift, this is the
+/// *program's* build setting, not this library's: on in a debug build, off with `-O`. It is
+/// rustc's `ub_checks()`, which follows `-C debug-assertions` (on by default at opt-level 0) and
+/// is evaluated in the crate where an `#[inline]` or generic caller is instantiated (the core's
+/// `assert`, inlined into the program). The runtime and the core carry
+/// `#![rustc_preserve_ub_checks]`, so their own optimized builds do not fold it to `false`.
 #[inline]
 pub fn _isDebugAssertConfiguration() -> bool {
-    cfg!(debug_assertions)
+    core::intrinsics::ub_checks()
 }
 
 /// Swift `CommandLine.arguments`: the program's path, then its arguments.

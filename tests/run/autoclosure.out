@@ -1,0 +1,18 @@
+passing check
+failing check
+  evaluated message
+failed: count is 3
+failed: no message
+failed: rusty
+rusty
+7
+  evaluated fallback
+9
+rustyswift
+  evaluated twice
+  evaluated twice
+42
+  evaluated loud
+log: shown 2
+failed: ragged row of 1, expected 2
+2 2

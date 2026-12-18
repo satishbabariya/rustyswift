@@ -1769,7 +1769,7 @@ impl<'a> Lcx<'a> {
         let f = FuncDecl {
             name: Ident { name: format!("ts_set_{}", prop.name), span: prop.span },
             generics: Generics::default(),
-            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, span: prop.span }],
+            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: prop.span }],
             effects: Effects::default(),
             ret: None,
             body: Some(body),
@@ -1823,7 +1823,7 @@ impl<'a> Lcx<'a> {
         if let Some(set) = &s.setter {
             let mut params = s.params.clone();
             let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
-            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, span: set.span });
+            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: set.span });
             let f = FuncDecl {
                 name: Ident { name: format!("ts_subscript_set{n}"), ..kw },
                 generics: s.generics.clone(),
@@ -2531,7 +2531,7 @@ impl<'a> Lcx<'a> {
                         let f = FuncDecl {
                             name: Ident { name: format!("ts_set_{}", id.name), span: id.span },
                             generics: Generics::default(),
-                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, span: id.span }],
+                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span: id.span }],
                             effects: Effects::default(),
                             ret: None,
                             body: default_set.map(|a| a.body),

@@ -314,6 +314,42 @@ stored, and calling it again while it is still running stops the program with an
 `copy` of an `@escaping` parameter (`let first = copy change`) is a second reference to the same
 shared closure, as for a stored one.
 
+## Autoclosures
+
+An `@autoclosure` parameter takes an expression and wraps it in a closure, `() -> T`, so the
+function decides whether, and how often, the expression is evaluated. The caller writes a plain
+argument, not braces. A default value is wrapped the same way. `@autoclosure @escaping` lets the
+function keep the closure:
+
+```swift
+func trace(_ value: Int) -> Int {
+    print("evaluated \(value)")
+    return value
+}
+func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "failed") {
+    if !condition() { print(message()) }
+}
+func or<T>(_ value: T?, _ fallback: @autoclosure () -> T) -> T {
+    if let value { return value }
+    return fallback()
+}
+check(1 < 2, "never built: \(trace(1))")
+check(1 > 2, "built: \(trace(2))")
+print(or(5, trace(3)), or(nil, trace(4)))
+```
+
+```output
+evaluated 2
+built: 2
+evaluated 4
+5 4
+```
+
+A variable passed for an `@autoclosure` parameter is copied when the closure is called, so it is
+neither moved into the closure nor copied unless the function asks for it. The standard
+library's `assert`, `precondition`, `preconditionFailure`, `assertionFailure` and `fatalError` take
+their conditions and messages this way, as in Swift ([errors](errors.md#traps)).
+
 ## Closures that change their captures
 
 A closure that changes a captured variable is a Rust `FnMut`; calling it changes the closure

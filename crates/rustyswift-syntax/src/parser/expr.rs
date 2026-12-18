@@ -1194,7 +1194,8 @@ impl<'a> Parser<'a> {
     /// `inout` / `borrowing` / `consuming` before a parameter type.
     pub(crate) fn parse_param_mode(&mut self) -> ParamMode {
         // `@escaping` / `@Sendable` change nothing here: every stored closure is boxed and `move`
-        while self.at(&TokenKind::At) && (self.nth(1).is_contextual("escaping") || self.nth(1).is_contextual("Sendable")) {
+        // (`@autoclosure` is recorded by the parameter parser)
+        while self.at(&TokenKind::At) && (self.nth(1).is_contextual("escaping") || self.nth(1).is_contextual("Sendable") || self.nth(1).is_contextual("autoclosure")) {
             self.bump();
             self.bump();
         }

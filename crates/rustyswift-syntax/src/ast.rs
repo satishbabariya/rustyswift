@@ -233,6 +233,9 @@ pub struct Param {
     pub variadic: bool,
     /// `@escaping`: a function-typed parameter that may be stored or returned
     pub escaping: bool,
+    /// `@autoclosure`: a call's argument is wrapped in a closure (`() -> T`), so it is
+    /// evaluated only when, and each time, the function calls it
+    pub autoclosure: bool,
     pub span: Span,
 }
 
