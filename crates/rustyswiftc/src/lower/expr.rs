@@ -424,6 +424,18 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        // a lifted nested function as a value (`return fib`): a closure that calls it with its
+        // captures, `{ fib($0) }` (which owns them when it escapes)
+        if let ExprKind::Ident(id, g) = &e.kind
+            && g.is_empty()
+            && let Some(arity) = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name)).map(|l| l.arity)
+            && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name))
+        {
+            let probe: Vec<Arg> = (0..arity).map(|_| Arg { label: None, value: Expr { kind: ExprKind::Nil, span: e.span }, span: e.span }).collect();
+            if matches!(self.lifted_call(id, &probe), Some(super::lifted::LiftedCall::Call(..))) {
+                return self.expr_with_unguarded(&call_wrapper(e, arity), expected);
+            }
+        }
         // a call of a function overloaded by parameter type: the overload its arguments choose (#266)
         if let ExprKind::Call(callee, args) = &e.kind
             && let Some(r) = self.resolve_overload(callee, args, e.span)
@@ -2126,6 +2138,16 @@ impl<'a> Lcx<'a> {
                 self.generic_protocols(&segs[0].name.name)
             }
             TypeKind::Some(ps) => ps.iter().filter_map(crate::index::type_head_name).collect(),
+            // an associated type that a protocol extension's where-clause constrains
+            // (`extension Container where Item: Numeric`)
+            TypeKind::Path(segs)
+                if !self.assoc_bounds.is_empty()
+                    && segs.last().is_some_and(|s| s.generic_args.is_empty())
+                    && (segs.len() == 1 || (segs.len() == 2 && segs[0].name.name == "Self")) =>
+            {
+                let n = &segs[segs.len() - 1].name.name;
+                self.assoc_bounds.iter().filter(|(a, _)| a == n).flat_map(|(_, ps)| ps.iter().cloned()).collect()
+            }
             _ => return false,
         };
         protos.iter().any(|p| p == proto || (self.ix.protocols.contains_key(p) && self.ix.owners_for(p).iter().any(|o| o == proto)))
@@ -3423,7 +3445,13 @@ impl<'a> Lcx<'a> {
                 let ce = expected.filter(|t| self.numeric_of(t).is_some() || self.generic_numeric(t).is_some()).cloned();
                 let saved = std::mem::replace(&mut self.call_expected, ce);
                 self.ref_closure_call = false;
+                self.method_recv_elem = if recv_ty.is_none() && args.iter().any(|a| matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_))) {
+                    self.elem_type(base)
+                } else {
+                    None
+                };
                 let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
+                self.method_recv_elem = None;
                 // `kind()` on `self` in an `extension Sequence` is the extension's own member, not
                 // one of an `extension Array` of the same name (#372)
                 let info = match info {
@@ -4361,6 +4389,7 @@ impl<'a> Lcx<'a> {
     /// (`append`, `contains`, `reduce`'s initial value …); free generic helpers (`max(1, 2)`)
     /// default to `Int`; anything else is left for rustc to infer from the callee's signature.
     fn foreign_args(&mut self, base: &str, args: &[Arg], callee: &Callee) -> ThinVec<PExpr> {
+        let unknown_recv_elem = self.method_recv_elem.take();
         // `ps.sorted(by: <)` over class values whose `<` is an operator function: `{ $0 < $1 }`,
         // which calls the class's operator
         let rewritten: Vec<Arg>;
@@ -4607,7 +4636,33 @@ impl<'a> Lcx<'a> {
                 ref_call = true;
                 r.closure.clone()
             } else if matches!(callee, Callee::Method(..)) {
-                self.fn_value_wrapper(&a.value, None)
+                // `zip(a, b).map(-)`, `pairs.map(combine)`: a two-parameter function over tuple
+                // elements, as `{ combine($0, $1) }` (which destructures each tuple)
+                match &a.value.kind {
+                    ExprKind::OperatorRef(op)
+                        if ELEMENT_CLOSURE_METHODS.contains(&base)
+                            && !matches!(op, BinOp::NilCoalesce | BinOp::RangeHalfOpen | BinOp::RangeClosed | BinOp::Identical | BinOp::NotIdentical) =>
+                    {
+                        Some(operator_closure(*op, a.value.span))
+                    }
+                    // `names.reduce("", +)`: a string's `+` borrows its right operand
+                    ExprKind::OperatorRef(BinOp::Add)
+                        if base == "reduce" && i == 1 && args[0].label.is_none() && self.type_of(&args[0].value).is_some_and(|t| self.is_type_named(&t, "String")) =>
+                    {
+                        Some(operator_closure(BinOp::Add, a.value.span))
+                    }
+                    ExprKind::Ident(..)
+                        if ELEMENT_CLOSURE_METHODS.contains(&base)
+                            && matches!(self.type_of(&a.value).map(|t| t.kind), Some(TypeKind::Function { params, .. }) if params.len() >= 2) =>
+                    {
+                        let n = match self.type_of(&a.value).map(|t| t.kind) {
+                            Some(TypeKind::Function { params, .. }) => params.len(),
+                            _ => 2,
+                        };
+                        Some(call_wrapper(&a.value, n))
+                    }
+                    _ => self.fn_value_wrapper(&a.value, None),
+                }
             } else {
                 None
             };
@@ -4626,12 +4681,15 @@ impl<'a> Lcx<'a> {
                     // (and the program's own collections: `floor.firstIndex { $0?.item.sku == sku }`)
                     _ => self.generic_seq_elem(&self.norm_ty(t)).or_else(|| self.user_seq_elem(&self.norm_ty(t))),
                 },
+                Callee::Method(_, None) => unknown_recv_elem.clone(),
                 _ => None,
             };
             // (and a generic parameter: `xs.map { $0.description }` with `T: CustomStringConvertible`, #306)
             let crate_elem = recv_elem.as_ref().filter(|e| {
                 (!matches!(self.recv_of(e), Recv::Unknown)
                     || matches!(&e.kind, TypeKind::Path(segs) if (1..=2).contains(&segs.len()) && self.is_generic_name(&segs[0].name.name))
+                    // an associated type a protocol extension constrains (`where Item: Numeric`)
+                    || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.assoc_bounds.iter().any(|(a, _)| *a == segs[0].name.name))
                     // stored closures: `fs.map { apply($0, to: 1) }`
                     || matches!(e.kind, TypeKind::Function { .. }))
                     && self.class_of_type(e).is_none()
@@ -4650,6 +4708,26 @@ impl<'a> Lcx<'a> {
                     _ => Vec::new(),
                 },
             };
+            // `pairs.map { $0 + $1 }` over `(String, String)` pairs: each parameter takes one
+            // component's type (a string's `+` borrows its right operand)
+            if self.closure_tuple_param
+                && self.closure_param_hint.is_empty()
+                && let Some(TypeKind::Tuple(ts, _)) = recv_elem.as_ref().map(|e| self.norm_ty(e).kind)
+                && ts.len() >= 2
+            {
+                self.closure_param_hint = ts.into_iter().map(Some).collect();
+            }
+            // `names.reduce("", +)`: the combining function over the initial value's type
+            if base == "reduce"
+                && i == 1
+                && args[0].label.is_none()
+                && self.closure_param_hint.is_empty()
+                && matches!(value.kind, ExprKind::Closure(_))
+                && let Some(t) = self.type_of(&args[0].value)
+                && self.is_type_named(&t, "String")
+            {
+                self.closure_param_hint = vec![Some(t.clone()), recv_elem.clone()];
+            }
             // the combining closure of a `reduce` over stored closures is passed as it is (#163)
             let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
             self.closure_ref_param = lent.map(|r| r.param);

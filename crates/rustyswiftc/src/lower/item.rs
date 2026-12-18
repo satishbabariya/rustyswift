@@ -2757,7 +2757,24 @@ impl<'a> Lcx<'a> {
             // `extension Container where Item: Comparable { func smallest() … }`: a default
             // method whose own where-clause carries the extension's predicates
             let mut lowered = ThinVec::new();
+            let saved_assoc = std::mem::replace(
+                &mut self.assoc_bounds,
+                wc.iter()
+                    .filter_map(|r| match r {
+                        Requirement::Conforms(t, ps) => {
+                            let name = match &t.kind {
+                                TypeKind::Path(segs) if segs.len() == 1 => segs[0].name.name.clone(),
+                                TypeKind::Path(segs) if segs.len() == 2 && segs[0].name.name == "Self" => segs[1].name.name.clone(),
+                                _ => return None,
+                            };
+                            Some((name, ps.iter().filter_map(crate::index::type_head_name).collect()))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            );
             self.member_into(m, &mut lowered, FnKind::TraitItem, false);
+            self.assoc_bounds = saved_assoc;
             if !wc.is_empty() {
                 let mut preds = ThinVec::new();
                 for req in wc.iter() {

@@ -24,7 +24,24 @@ impl<'a> Lcx<'a> {
         let f = self.fcx();
         let scope = DeferScope { blocks: vec![], breakables: f.breakables.len(), dos: f.do_labels.len() };
         f.defers.push(scope);
-        for s in stmts {
+        for (i, s) in stmts.iter().enumerate() {
+            // a nested function the rest of the block returns (`return next`, or `next` as the
+            // last expression): it escapes, so its closure owns what it captures
+            if let StmtKind::Item(item) = &s.kind
+                && let ItemKind::Func(f) = &item.kind
+            {
+                let n = f.name.name.as_str();
+                let is_name = |e: &Expr| matches!(&e.kind, ExprKind::Ident(id, g) if id.name == n && g.is_empty());
+                let rest = &stmts[i + 1..];
+                let returned = rest.iter().any(|r| matches!(&r.kind, StmtKind::Return(Some(e)) if is_name(e)))
+                    || rest.last().is_some_and(|r| matches!(&r.kind, StmtKind::Expr(e) if is_name(e)));
+                if returned {
+                    self.returned_nested_fn = Some(n.to_string());
+                    self.stmt_into(s, out);
+                    self.returned_nested_fn = None;
+                    continue;
+                }
+            }
             self.stmt_into(s, out);
         }
         let scope = self.fcx().defers.pop().unwrap_or_default();
@@ -596,6 +613,14 @@ impl<'a> Lcx<'a> {
                 }
                 // a nested function that uses the enclosing function's locals is a closure (#68)
                 if let Some(c) = self.capturing_nested_func(f, item.span) {
+                    if self.returned_nested_fn.as_deref() == Some(f.name.name.as_str()) {
+                        // `let next = move || …`
+                        self.returned_nested_fn = None;
+                        self.closure_escaping = true;
+                        self.local_item(&c, out);
+                        self.closure_escaping = false;
+                        return;
+                    }
                     self.local_item(&c, out);
                     return;
                 }
