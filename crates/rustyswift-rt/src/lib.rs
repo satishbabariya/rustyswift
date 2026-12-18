@@ -125,7 +125,10 @@ pub use class::{
     ClassError, ts_error_object,
     ts_keep_alive, ts_object_addr, ts_strong,
 };
-pub use errors::{Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_top, ts_uncatch, ts_unhandled};
+pub use errors::{
+    AnyError, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
+    ts_try_val, ts_uncatch, ts_unhandled,
+};
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters, ts_byte_slice};
 pub use describe::{

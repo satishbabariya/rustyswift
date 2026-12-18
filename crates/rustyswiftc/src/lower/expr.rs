@@ -12,6 +12,9 @@ use super::{BreakKind, Breakable, FnCtx, Lcx};
 use crate::index::{FuncInfo, mangle};
 use crate::rb::PExpr;
 
+/// The error slot of a call with a throwing closure (`try_closure_shape`).
+const TRY_SLOT: &str = "__ts_try";
+
 /// Swift method names that collide with inherent Rust std methods of a different shape.
 /// Filled from the runtime crate's rename table.
 pub const METHOD_RENAMES: &[(&str, &str)] = &[
@@ -632,10 +635,38 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Member(base, name) => self.member(base, name, sp),
             ExprKind::Call(callee, args) => {
+                // `try xs.map { try f($0) }`: the closure returns a `Result`, adapted to what the
+                // method expects; the first error stops the calls and is the call's error
+                let try_shape = self.try_closure_shape(callee, args);
+                if let Some((body_lo, shape)) = try_shape {
+                    self.try_closures.insert(body_lo, shape);
+                }
                 self.arg_preludes.push(vec![]);
                 let c = self.call(callee, args, expected, sp);
                 let pre = self.arg_preludes.pop().unwrap_or_default();
-                self.with_arg_prelude(pre, c, sp)
+                let c = self.with_arg_prelude(pre, c, sp);
+                match try_shape {
+                    Some((body_lo, shape)) if !self.try_closures.contains_key(&body_lo) => {
+                        let slot = self.rb.pat_ident(TRY_SLOT, false, sp);
+                        let param = self.rb.param(slot, self.rb.ty_infer(sp), sp);
+                        let f = self.rb.closure(thin_vec![param], None, c, false, sp);
+                        let mut v = self.rb.call_global(&["rustyswift_rt", "ts_try_run"], thin_vec![f], sp);
+                        if shape == "ts_try_val" {
+                            let unwrap = self.rb.expr_global(&["rustyswift_rt", "ts_try_unwrap_all"], sp);
+                            v = self.rb.method(v, "map", sp, thin_vec![unwrap], sp);
+                        }
+                        if self.fns.last().is_some_and(|f| f.known_try > 0) {
+                            v = self.apply_try_inner(v, sp);
+                        }
+                        v
+                    }
+                    Some((body_lo, _)) => {
+                        // (the closure was not lowered as one: leave it to the normal error)
+                        self.try_closures.remove(&body_lo);
+                        c
+                    }
+                    None => c,
+                }
             }
             ExprKind::Subscript(base, args) => self.subscript_get(base, args, sp),
             ExprKind::ForceUnwrap(inner) => {
@@ -2574,8 +2605,8 @@ impl<'a> Lcx<'a> {
     /// `(&::rustyswift_rt::Describe(&(e))).ts_describe()` – Display, else Debug.
     fn describe(&mut self, e: &Expr) -> PExpr {
         let sp = self.sp(e.span);
-        if let Some(labels) = self.tuple_labels_of(e) {
-            return self.describe_labeled(e, &labels, sp);
+        if let Some((labels, wrap)) = self.tuple_labels_of(e) {
+            return self.describe_labeled(e, &labels, wrap, sp);
         }
         self.note_describe_need(e);
         let v = self.expr(e);
@@ -2638,23 +2669,29 @@ impl<'a> Lcx<'a> {
         None
     }
 
-    /// The element labels of `e` when its type is a labeled tuple of 2 to 6 elements.
-    fn tuple_labels_of(&self, e: &Expr) -> Option<Vec<Option<String>>> {
+    /// The element labels of `e` when its type is a labeled tuple of 2 to 6 elements, an array
+    /// of them or an optional one, with the runtime wrapper that prints it (`labeled.rs`).
+    fn tuple_labels_of(&self, e: &Expr) -> Option<(Vec<Option<String>>, &'static str)> {
         let t = self.norm_ty(&self.type_of(e)?);
-        match t.kind {
-            TypeKind::Tuple(ts, ls) if !ls.is_empty() && (2..=6).contains(&ts.len()) => Some(ls),
+        let labeled = |t: &Type| match &self.norm_ty(t).kind {
+            TypeKind::Tuple(ts, ls) if ls.iter().any(Option::is_some) && (2..=6).contains(&ts.len()) => Some(ls.clone()),
             _ => None,
+        };
+        match &t.kind {
+            TypeKind::Array(el) => labeled(el).map(|ls| (ls, "LabeledSeq")),
+            TypeKind::Optional(el) => labeled(el).map(|ls| (ls, "LabeledOpt")),
+            _ => labeled(&t).map(|ls| (ls, "Labeled")),
         }
     }
 
     /// `{ use ::rustyswift_rt::labeled::*; (&Labeled(&["a", "b"], &(e))).ts_labeled() }`:
     /// Swift prints a labeled tuple as `(a: 1, b: 2)`.
-    fn describe_labeled(&mut self, e: &Expr, labels: &[Option<String>], sp: rustc_span::Span) -> PExpr {
+    fn describe_labeled(&mut self, e: &Expr, labels: &[Option<String>], wrap: &str, sp: rustc_span::Span) -> PExpr {
         let v = self.expr(e);
         let ls: ThinVec<PExpr> = labels.iter().map(|l| self.rb.str_lit(l.as_deref().unwrap_or(""), sp)).collect();
         let ls = self.rb.addr_of(false, self.rb.array(ls, sp), sp);
         let v = self.rb.addr_of(false, v, sp);
-        let w = self.rb.call_global(&["rustyswift_rt", "labeled", "Labeled"], thin_vec![ls, v], sp);
+        let w = self.rb.call_global(&["rustyswift_rt", "labeled", wrap], thin_vec![ls, v], sp);
         let w = self.rb.paren(self.rb.addr_of(false, w, sp), sp);
         let call = self.rb.method(w, "ts_labeled", sp, ThinVec::new(), sp);
         let imp = self.rb.item_stmt(self.rb.use_glob(&["rustyswift_rt", "labeled"], sp));
@@ -2673,8 +2710,8 @@ impl<'a> Lcx<'a> {
     /// → `(&::rustyswift_rt::DebugDescribe(&x)).ts_debug_describe()`.
     fn debug_describe(&mut self, e: &Expr) -> PExpr {
         let sp = self.sp(e.span);
-        if let Some(labels) = self.tuple_labels_of(e) {
-            return self.describe_labeled(e, &labels, sp);
+        if let Some((labels, wrap)) = self.tuple_labels_of(e) {
+            return self.describe_labeled(e, &labels, wrap, sp);
         }
         let v = self.expr(e);
         let r = self.rb.addr_of(false, v, sp);
@@ -5204,7 +5241,68 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    /// `try xs.map { try f($0) }`, `try xs.filter { try ok($0) }`, …: a call of a standard
+    /// collection algorithm, inside `try`, whose closure argument throws. The start of the
+    /// closure's body, and the runtime adapter for its result (`rustyswift_rt::ts_try_*`).
+    fn try_closure_shape(&self, callee: &Expr, args: &[Arg]) -> Option<(u32, &'static str)> {
+        if !self.fns.last().is_some_and(|f| f.any_try > 0) {
+            return None;
+        }
+        let ExprKind::Member(_, name) = &callee.kind else { return None };
+        let [a] = args else { return None };
+        let label = a.label.as_ref().map(|l| l.name.as_str());
+        let shape = match (name.name.as_str(), label) {
+            ("map", None) => "ts_try_val",
+            ("compactMap", None) => "ts_try_opt",
+            ("forEach", None) => "ts_try_unit",
+            ("filter" | "allSatisfy", None) => "ts_try_pred_false",
+            ("contains" | "first" | "firstIndex" | "lastIndex", Some("where")) => "ts_try_pred_true",
+            _ => return None,
+        };
+        let ExprKind::Closure(c) = &a.value.kind else { return None };
+        // a user type's own method of that name is a normal call
+        if self.ix.methods_by_base.get(name.name.as_str()).is_some_and(|ms| !ms.is_empty()) {
+            return None;
+        }
+        let mut throws = c.body.stmts.iter().any(super::stmt::stmt_throws);
+        if !throws {
+            super::class::walk_block(&c.body, &mut |e| {
+                if matches!(e.kind, ExprKind::Try(TryKind::Plain, _)) {
+                    throws = true;
+                }
+                !throws
+            });
+        }
+        throws.then_some((c.body.span.lo, shape))
+    }
+
     pub fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
+        let Some(shape) = self.try_closures.remove(&c.body.span.lo) else {
+            return self.closure_inner(c, expected, boxed, sp);
+        };
+        self.closure_force_throws = true;
+        let f = self.closure_inner(c, expected, boxed, sp);
+        // `|a| ts_try_val(&mut *__ts_try, a, f)`: `f`'s `Result` adapted to what the method
+        // expects (the element goes first, so rustc infers `f`'s parameter type)
+        let (adapter, extra): (&str, Option<bool>) = match shape {
+            "ts_try_pred_false" => ("ts_try_pred", Some(false)),
+            "ts_try_pred_true" => ("ts_try_pred", Some(true)),
+            s => (s, None),
+        };
+        let slot = self.rb.expr_ident(TRY_SLOT, sp);
+        let slot = self.rb.deref(slot, sp);
+        let slot = self.rb.addr_of(true, slot, sp);
+        let a = self.gensym("a");
+        let mut args = thin_vec![slot, self.rb.expr_ident(&a, sp), f];
+        if let Some(b) = extra {
+            args.push(self.rb.bool_lit(b, sp));
+        }
+        let call = self.rb.call_global(&["rustyswift_rt", adapter], args, sp);
+        let param = self.rb.param(self.rb.pat_ident(&a, false, sp), self.rb.ty_infer(sp), sp);
+        self.rb.closure(thin_vec![param], None, call, false, sp)
+    }
+
+    fn closure_inner(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         let inout_first = std::mem::take(&mut self.closure_inout_first);
         // a task body (`task.rs`): the body of an `async move` block
         let escaping_async = std::mem::take(&mut self.closure_async);
@@ -6209,6 +6307,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
         return contains_known_throwing(&call, cx);
     }
     let here = match &e.kind {
+        // `xs.map { try f($0) }` (`try_closure_shape`)
+        ExprKind::Call(c, args) if cx.try_closure_shape(c, args).is_some() => true,
         // `Task.sleep`, `Task.checkCancellation()`, a throwing task's `value`, a throwing `async let`
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
         ExprKind::Member(b, n) if n.name == "value" && cx.task_handle_throws(b) == Some(true) => true,

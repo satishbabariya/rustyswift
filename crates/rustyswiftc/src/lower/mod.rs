@@ -241,6 +241,9 @@ pub struct Lcx<'a> {
     pub closure_async: bool,
     /// set with `closure_async`: the body throws (Swift infers it from a `try` in the body)
     pub closure_force_throws: bool,
+    /// throwing closures passed to `map`, `filter`, … (`try xs.map { try f($0) }`): by the
+    /// start of the closure's body, how its result is adapted (`expr.rs`, `try_closure_shape`)
+    pub try_closures: HashMap<u32, &'static str>,
     /// set right before lowering a task group's body: an `async` closure that borrows what it
     /// captures (the group awaits it in place). Consumed by the next closure.
     pub closure_scoped_async: bool,
@@ -462,6 +465,7 @@ impl<'a> Lcx<'a> {
             closure_escaping: false,
             closure_async: false,
             closure_force_throws: false,
+            try_closures: HashMap::new(),
             closure_scoped_async: false,
             actors: HashSet::new(),
             actor_free: HashSet::new(),

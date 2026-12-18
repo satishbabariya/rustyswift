@@ -1121,7 +1121,7 @@ fn is_catch_all(p: &Pattern) -> bool {
 
 
 /// Does a statement (outside closures) contain a `throw`?
-fn stmt_throws(s: &Stmt) -> bool {
+pub(super) fn stmt_throws(s: &Stmt) -> bool {
     let block = |b: &Block| b.stmts.iter().any(stmt_throws);
     match &s.kind {
         StmtKind::Throw(_) => true,
