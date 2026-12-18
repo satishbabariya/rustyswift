@@ -125,6 +125,89 @@ checks Swift's element order afterwards, plus empty, all-in and none-in arrays, 
 Strings. `tests/bench/stdlibcore.swift` (and its Rust baseline) runs the moved functions in hot
 loops. The Rust unit tests of the moved functions were removed from `crates/rustyswift-rt/tests`.
 
+### 2.1 Second step: the free functions (`functions.rs`)
+
+Once the features of section 5 had landed, the next module in §4.2's order moved: the free
+functions that `functions.rs` still held.
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `fatalError(_:)`, `fatalError()`, `precondition(_:_:)`, `precondition(_:)`, `assert(_:_:)`, `assert(_:)` | `Assert.swift` (77 lines) | `functions.rs`: `fatalError`, `ts_fatalError_0`, `precondition`, `ts_precondition_1`, `assert`, `ts_assert_1` |
+| `stride(from:to:by:)`, `stride(from:through:by:)` | `Stride.swift` (48 lines) | `functions.rs`: `stride__from_to_by`, `stride__from_through_by` and their helper |
+| `readLine()` | `InputStream.swift` (18 lines) | `functions.rs`: `readLine` |
+
+`functions.rs` went from 132 to 32 lines. It keeps `_trap` (§5.7), `abs` and `zip`, plus
+`_isDebugAssertConfiguration()` (`cfg!(debug_assertions)`, which RustySwift cannot spell) and
+the `CommandLine.arguments` hook. `abs` and `zip` stay in Rust on purpose:
+
+- `abs` is `SwiftAbs`, which also covers references and unsigned integers and must give `+0.0`
+  for `-0.0`. A core `abs<T: SignedNumeric & Comparable>` would lose the first two.
+- `zip(borrow a, borrow b)` needs the call-site wrap of §5.2, which a core callee does not get
+  until the compiler reads the core's interface (step 7).
+
+How each is written:
+
+- **Traps.** `fatalError` is `_trap("Fatal error: \(message)")`, with `@track_caller`, so the trap
+  is reported at the program's call as before. `precondition` and `assert` are `@inlinable`
+  checks whose failing path is a `@cold`, `@inline(never)`, `@track_caller` helper
+  (`_preconditionFailure`, `_assertionFailure`) that formats the message. `assert` checks only
+  under `_isDebugAssertConfiguration()`, as the runtime's version did. The runtime is built
+  optimized, so `assert` does not fire in programs, before or after this change.
+- **`stride`** is generic over `T: AdditiveArithmetic & Comparable` (§5.3) and returns `[T]`, as
+  the runtime's version did. A zero stride traps with Swift's message.
+- **`readLine`** calls `std.io.stdin().read_line(&line)` through `try?`. `"\r\n"` is one
+  `Character`, so a single `removeLast()` drops either line terminator.
+
+The compiler change is one table: `CORE_LIBRARY_FUNCTIONS` now names `assert`, `fatalError`,
+`precondition` and `readLine`, so a file that imports a std module pins them to the core.
+
+**Generated code.** The comparison builds the same program with `origin/main`'s compiler and
+with this one, at `--release`, each function `@inline(never)`:
+
+- `stride(from:to:by:)` over `Int` and `stride(from:through:by:)` over `Double`, in `for` loops:
+  identical assembly (121 and 115 instructions), apart from addresses.
+- `fatalError("…\(i)")` behind a branch: identical.
+- A loop with `precondition(x < n, "out of range")`: 67 instructions against 80. The check is
+  inlined in both. The failing path is now a call to the out-of-line helper, where the runtime's
+  generic `precondition<M: Display>` inlined a `panic!` with its formatting. The loop body is
+  24 instructions against 23 (one more register move). In both, the message `String` is built
+  on every iteration, because the call lowering evaluates the argument eagerly (Swift's is an
+  autoclosure). That is unchanged and is a lowering issue, not a core one.
+- Benchmark binaries: 7 of 12 are within 16 bytes of `.text` (a different code layout in the
+  runtime crate). `actors` is 688 bytes larger, from the runtime's executor being split
+  differently into codegen units, not from moved code. `stdlibcore` is 864 bytes larger: its new
+  `strides` section uses the moved functions.
+
+**Benchmarks.** `tests/bench/stdlibcore.swift` (and its Rust baseline) gained a `strides` section:
+`stride` up and down with a `precondition` in the loop, and a `Double` stride. Each benchmark was
+built once with each compiler and run 9 rounds, interleaved (base, new, then new, base). Times
+are the best of 9, in seconds:
+
+| benchmark | base | new | new/base |
+|---|---|---|---|
+| actors | 0.186 | 0.187 | 1.00 |
+| binarytrees | 1.479 | 1.610 | 1.09 (rerun of 7 rounds: 1.494 base, 1.463 new) |
+| fannkuch | 1.946 | 1.967 | 1.01 |
+| graph | 0.825 | 0.717 | 0.87 |
+| interpolation | 0.189 | 0.186 | 0.98 |
+| nbody | 0.735 | 0.733 | 1.00 |
+| parser | 0.182 | 0.181 | 1.00 |
+| seqext | 0.039 | 0.039 | 0.99 |
+| sorting | 0.497 | 0.490 | 0.99 |
+| spectralnorm | 0.386 | 0.382 | 0.99 |
+| stdlibcore | 0.553 | 0.551 | 1.00 |
+| wordfreq | 0.390 | 0.397 | 1.02 |
+
+All outputs are equal to each other and to the Rust baselines. `binarytrees` and `graph` do not
+call any moved function and their machine code is unchanged apart from addresses, so their swings
+are noise; an earlier full run had them at 1.01 and 0.95.
+
+**Tests.** `tests/run/stdlib_core_assert_stride.swift` (with a `.in` file for `readLine`,
+including a `\r\n` line, an empty line and a last line without a terminator),
+`stdlib_core_precondition_trap.swift` and `stdlib_core_stride_zero.swift` (the traps and their
+messages). The Rust unit tests of the moved functions were removed from
+`crates/rustyswift-rt/tests/api.rs`.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -238,7 +321,7 @@ above it fills with UTF-8).
 
 | Module | Lines | Ready? | Blocker |
 |---|---|---|---|
-| `functions.rs` (`zip`, `stride`, `readLine`, `precondition`, `assert`, `fatalError`) | 132 | partly | `stride` needs numeric protocols (§5.3). `fatalError` needs `panic!` (§5.7). `readLine` can move now: `@track_caller` already passes through as a Rust attribute. |
+| `functions.rs` (`zip`, `stride`, `readLine`, `precondition`, `assert`, `fatalError`) | 132 | *moved* | Moved in §2.1, except `abs` and `zip`, which stay (see there). |
 | `array.rs` (`append`, `insert(_:at:)`, `remove(at:)`, `removeFirst`/`Last`, `removeAll(where:)`, `reserveCapacity`, `swapAt`, `sort`) | 221 | mostly | Resizing members need `Vec`, not `[Element]`, so they cannot shadow-safely use the `[Element]` rule (§5.5). `sort` uses `sort_by` with a comparator built from `(T, T) -> Bool`; that is fine. |
 | `optional.rs`, `tuple.rs`, `hasher.rs`, `labeled.rs` | 266 | mostly | `extension Optional` works. `Hasher` needs `std.hash` traits. |
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
@@ -288,8 +371,9 @@ Each item was hit in this pilot or in the attempts that preceded it.
    `tests/run/numeric_protocol_extensions.swift` covers this. Still missing: `Strideable` (with
    its `Stride`), and `T(x)` between two generic integer types (`numericCast`). A program calling
    a core member with a `Self` parameter on a generic `T` cannot pass a literal, because the
-   compiler does not read the core's interface yet (step 7). `stride` can be written with
-   `T: AdditiveArithmetic & Comparable`, which is what the runtime's version accepts.
+   compiler does not read the core's interface yet (step 7). `stride` is written with
+   `T: AdditiveArithmetic & Comparable`, which is what the runtime's version accepted
+   (`stdlib/Stride.swift`, §2.1).
 4. **One extension, many receivers.** The runtime implements one Swift API for `[T]`, `Vec<T>`,
    `[T; N]`, `ArraySlice<T>`, `&C`, `Rc<C>` and iterators, through macros and blanket impls.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
@@ -328,9 +412,11 @@ Each step is one PR with the gate, an interleaved benchmark run against `main`, 
 comparison of the moved functions, as in section 3.
 
 1. **This pilot.** The mechanism, plus free functions and one `Array` method.
-2. **Free functions that are ready now:** `readLine`, `zip`, and `swap` (with `inout`). Add a
-   `_trap` intrinsic (§5.7), then move `fatalError`, `precondition` and `assert`.
-3. **Numeric protocols (§5.3).** Then `stride`, `abs`, and the integer and float members of
+2. **Free functions.** *Done* (§2.1): `readLine`, `fatalError`, `precondition`, `assert` and
+   `stride` moved, on `_trap` (§5.7) and the numeric protocols (§5.3). `zip` and `abs` stay
+   until step 7. `swap` (in `lazy.rs`) waits for §5.6: the core's implicit `Clone + 'static`
+   would narrow it.
+3. **Numeric protocols (§5.3).** Then `abs` and the integer and float members of
    `numeric.rs`, as `extension BinaryInteger` / `FloatingPoint`.
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,

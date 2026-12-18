@@ -1,5 +1,5 @@
 // The functions that `stdlib/` defines in RustySwift (docs/design/proposals/stdlib-in-rustyswift.md)
-// in hot loops: min/max/sqrt/floor/ceil, and partition(by:).
+// in hot loops: min/max/sqrt/floor/ceil, partition(by:), and stride with precondition.
 struct Lcg {
     var state: Int
     mutating func next() -> Int {
@@ -42,5 +42,24 @@ func partitions(_ n: Int, _ rounds: Int) {
     print(check)
 }
 
+func strides(_ n: Int, _ rounds: Int) {
+    var total = 0
+    for r in 1...rounds {
+        for i in stride(from: 0, to: n, by: r) {
+            precondition(i < n, "out of range")
+            total = total &+ i
+        }
+        for i in stride(from: n, through: 0, by: -r) {
+            total = total &- i / 2
+        }
+    }
+    var acc = 0.0
+    for x in stride(from: 0.0, through: Double(n), by: 0.5) {
+        acc += x
+    }
+    print(total, acc)
+}
+
 numbers(30_000_000)
 partitions(1_000_000, 200)
+strides(1_000_000, 100)

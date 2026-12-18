@@ -692,10 +692,15 @@ func load(_ path: String) throws(AppError) -> String {
 out of range) stop the program with Swift's message, such as `Fatal error: …` or
 `Precondition failed: …`. Rust reports it with the file and line of the call.
 
+`assert` is checked only when the runtime is built with debug assertions. The runtime that
+`rustyswift` builds is optimized, so `assert` does not stop the program, as in a Swift `-O`
+build. `precondition` is always checked.
+
 `_trap(message)` is the trap underneath them. It stops the program with `message` exactly as
-given. The standard library's RustySwift part uses it, since RustySwift code cannot invoke
-`panic!`. Your own checks can use it too. With `@track_caller` on the function that calls
-`_trap`, the reported location is that function's caller, as for `fatalError`:
+given. The standard library's RustySwift part (`stdlib/Assert.swift`) writes `fatalError`,
+`precondition` and `assert` with it, since RustySwift code cannot invoke `panic!`. Your own
+checks can use it too. With `@track_caller` on the function that calls `_trap`, the reported
+location is that function's caller, as for `fatalError`:
 
 ```swift,trap
 @track_caller

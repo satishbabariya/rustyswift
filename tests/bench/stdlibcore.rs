@@ -1,4 +1,4 @@
-// min/max/sqrt/floor/ceil and a two-ended partition in hot loops.
+// min/max/sqrt/floor/ceil, a two-ended partition and strides in hot loops.
 fn lcg(state: &mut i64) -> i64 {
     *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     (*state >> 33) & 0xffff
@@ -59,7 +59,28 @@ fn partitions(n: usize, rounds: i64) {
     println!("{check}");
 }
 
+fn strides(n: i64, rounds: i64) {
+    let mut total = 0i64;
+    for r in 1..=rounds {
+        for i in (0..n).step_by(r as usize) {
+            assert!(i < n, "out of range");
+            total = total.wrapping_add(i);
+        }
+        for i in (0..=n).rev().step_by(r as usize) {
+            total = total.wrapping_sub(i / 2);
+        }
+    }
+    let mut acc = 0.0f64;
+    let mut x = 0.0f64;
+    while x <= n as f64 {
+        acc += x;
+        x += 0.5;
+    }
+    println!("{total} {acc:?}");
+}
+
 fn main() {
     numbers(30_000_000);
     partitions(1_000_000, 200);
+    strides(1_000_000, 100);
 }
