@@ -154,6 +154,10 @@ struct Resolved {
     /// closure owns its captures and runs once, so it can give them away (#443)
     once_closures: HashSet<Span>,
     once_ctx: HashSet<u32>,
+    /// `for x in self` in the standard library's extensions of `Sequence` and the collection
+    /// protocols: the loop reads the elements by value (`SwiftElements::ts_elems(self)`), so each
+    /// `x` is owned and the loop never borrows (#470). A program's loops are left as they were.
+    owned_elem_fors: HashSet<Span>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,6 +205,13 @@ struct Resolver<'a> {
     generic_names: Vec<String>,
     /// the origin of the bindings being defined (see [`Var::origin`])
     cur_origin: Option<Span>,
+    /// the protocols the file declares (an extension of one is not Swift's)
+    protocols: HashSet<String>,
+    /// the file is the standard library (see [`Resolved::owned_elem_fors`])
+    core: bool,
+    /// the members of the standard library's extension of `Sequence` or a collection protocol
+    /// are being resolved (see [`Resolved::owned_elem_fors`])
+    seq_ext: bool,
 }
 
 /// One function context for pass 2.
@@ -234,6 +245,9 @@ impl<'a> Resolver<'a> {
             inferred,
             generic_names: vec![],
             cur_origin: None,
+            protocols: HashSet::new(),
+            core: false,
+            seq_ext: false,
         }
     }
 
@@ -429,6 +443,10 @@ impl<'a> Resolver<'a> {
     // ── items
 
     fn file(&mut self, file: &'a File) {
+        self.protocols = file.items.iter().filter_map(|i| match &i.kind {
+            ItemKind::Protocol(d) => Some(d.name.name.clone()),
+            _ => None,
+        }).collect();
         // the top-level variables first, so that a function declared before one sees it (and
         // marks it global)
         for item in &file.items {
@@ -558,9 +576,12 @@ impl<'a> Resolver<'a> {
             }
             ItemKind::Extension(d) => {
                 let outer = std::mem::replace(&mut self.cur_type, type_name(&d.ty));
+                let seq = self.core && self.cur_type.as_deref().is_some_and(|n| SEQUENCE_PROTOCOLS.contains(&n) && !self.protocols.contains(n));
+                let outer_seq = std::mem::replace(&mut self.seq_ext, seq);
                 for m in &d.members {
                     self.member(m, true);
                 }
+                self.seq_ext = outer_seq;
                 self.cur_type = outer;
             }
             ItemKind::Deinit(b) => self.func_body(&[], Some(Owner::Borrowed), b, false, item.span),
@@ -704,6 +725,9 @@ impl<'a> Resolver<'a> {
             StmtKind::For { pattern, seq, where_clause, body, .. } => {
                 self.expr(seq);
                 self.push_scope();
+                if self.seq_ext && matches!(seq.kind, ExprKind::SelfValue) {
+                    self.r.owned_elem_fors.insert(seq.span);
+                }
                 let owner = if is_borrow(seq) || self.borrowed_fors.contains(&seq.span) { Owner::Borrowed } else { Owner::Owned };
                 if self.borrowed_fors.contains(&seq.span)
                     && let Some(o) = self.place_origin(seq)
@@ -1306,6 +1330,7 @@ impl Analyzer<'_> {
                 let borrowed = self.borrowed_fors.contains(&seq.span);
                 if !borrowed
                     && !is_borrow(seq)
+                    && !self.r.owned_elem_fors.contains(&seq.span)
                     && let Some(v) = self.path_root(seq)
                     && self.tracked(v)
                     // (a closure's captured value: an async closure's future cannot borrow from
@@ -1785,6 +1810,10 @@ fn is_print(callee: &Expr) -> bool {
     matches!(&callee.kind, ExprKind::Ident(id, _) if id.name == "print" || id.name == "debugPrint")
 }
 
+/// Swift's protocols whose extensions iterate `self` by value (`for x in self`).
+const SEQUENCE_PROTOCOLS: &[&str] =
+    &["Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection", "MutableCollection", "RangeReplaceableCollection"];
+
 /// Every move in `file`, and the captures closures must copy. See the module documentation.
 ///
 /// A `for` loop borrows its sequence when the sequence is used again (or not owned) and the body
@@ -1795,20 +1824,23 @@ fn is_print(callee: &Expr) -> bool {
 /// `inferred`: the parameters (name spans) whose borrow is being inferred (C2). They are declared
 /// `borrowing` in `file`, and are analyzed as borrowed but not explicit: a move of one (or of a
 /// part of it, or of a binding that borrows from it) is a copy, with [`MoveSite::origin`] set.
-pub fn analyze(file: &File, inferred: &HashSet<Span>) -> Analysis {
-    let (first, candidates) = run(file, &HashSet::new(), inferred);
+///
+/// `core`: `file` is the standard library (`stdlib/`), see [`Resolved::owned_elem_fors`].
+pub fn analyze(file: &File, inferred: &HashSet<Span>, core: bool) -> Analysis {
+    let (first, candidates) = run(file, &HashSet::new(), inferred, core);
     let sites: HashMap<Span, MoveKind> = first.moves.iter().map(|m| (m.span, m.kind)).collect();
     let borrowed: HashSet<Span> = candidates.into_iter().filter(|(_, site)| sites.get(site).is_some_and(|k| *k != MoveKind::Last)).map(|(seq, _)| seq).collect();
     if borrowed.is_empty() {
         return first;
     }
-    let (mut a, _) = run(file, &borrowed, inferred);
+    let (mut a, _) = run(file, &borrowed, inferred, core);
     a.borrowed_fors = borrowed;
     a
 }
 
-fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>) -> (Analysis, Vec<(Span, Span)>) {
+fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, core: bool) -> (Analysis, Vec<(Span, Span)>) {
     let mut res = Resolver::new(borrowed_fors, inferred);
+    res.core = core;
     res.file(file);
     let Resolver { mut r, bodies, .. } = res;
     let for_origins = std::mem::take(&mut r.for_origins);
@@ -1889,7 +1921,7 @@ mod tests {
     fn copies(src: &str) -> Vec<String> {
         let (file, diags) = rustyswift_syntax::parse_file(src);
         assert!(diags.is_empty(), "{diags:?}");
-        let a = analyze(&file, &HashSet::new());
+        let a = analyze(&file, &HashSet::new(), false);
         let at = |sp: Span| (src[..sp.lo as usize].matches('\n').count() + 1, &src[sp.lo as usize..sp.hi as usize]);
         let mut out: Vec<(u32, String)> = a
             .moves
@@ -1946,11 +1978,11 @@ mod tests {
         assert!(diags.is_empty(), "{diags:?}");
         let ItemKind::Func(f) = &file.items[0].kind else { panic!() };
         let p = f.params[0].name.as_ref().unwrap().span;
-        let a = analyze(&file, &HashSet::from([p]));
+        let a = analyze(&file, &HashSet::from([p]), false);
         let moved: Vec<(&str, bool)> = a.moves.iter().map(|m| (&src[m.span.lo as usize..m.span.hi as usize], m.origin == Some(p))).collect();
         assert_eq!(moved, [("a", true), ("p", true)]);
         // declared `borrowing`, it is explicit: never copied itself, and nothing names it
-        let a = analyze(&file, &HashSet::new());
+        let a = analyze(&file, &HashSet::new(), false);
         assert!(a.moves.iter().all(|m| m.origin.is_none() && &src[m.span.lo as usize..m.span.hi as usize] != "p"));
     }
 
@@ -2047,7 +2079,7 @@ mod tests {
     fn a_closure_copies_the_captures_used_after_it() {
         let src = "func f(_ s: String, _ t: String) {\n    let g = { take(s); take(t) }\n    print(s)\n    g()\n}\n";
         let (file, _) = rustyswift_syntax::parse_file(src);
-        let caps: Vec<Vec<String>> = analyze(&file, &HashSet::new()).capture_copies.into_values().collect();
+        let caps: Vec<Vec<String>> = analyze(&file, &HashSet::new(), false).capture_copies.into_values().collect();
         assert_eq!(caps, [vec!["s".to_string()]]);
     }
 
@@ -2055,7 +2087,7 @@ mod tests {
     fn arguments_and_properties_are_marked() {
         let src = "struct S {\n    var name: String\n    func f(_ a: String) {\n        take(name)\n        let b = a\n        print(b)\n    }\n}\n";
         let (file, _) = rustyswift_syntax::parse_file(src);
-        let moves = analyze(&file, &HashSet::new()).moves;
+        let moves = analyze(&file, &HashSet::new(), false).moves;
         let at = |text: &str| moves.iter().find(|m| &src[m.span.lo as usize..m.span.hi as usize] == text).map(|m| (m.field, m.arg));
         assert_eq!(at("name"), Some((true, true)));
         assert_eq!(at("a"), Some((false, false)));

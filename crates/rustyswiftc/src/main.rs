@@ -511,7 +511,7 @@ const MAX_INFER_ROUNDS: usize = 4;
 /// `file:line:col: copy `name` (used later | not owned)`, and per `for` loop that would borrow
 /// its sequence, `file:line:col: borrow `xs` (for loop)`, in source order.
 fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::File) {
-    let a = liveness::analyze(file, &Default::default());
+    let a = liveness::analyze(file, &Default::default(), false);
     let mut out: Vec<(rustyswift_syntax::Span, &str, &str)> = a
         .moves
         .iter()

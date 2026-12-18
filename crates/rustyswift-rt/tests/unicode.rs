@@ -429,13 +429,8 @@ fn first_last_and_iteration() {
     s.forEach(|c| seen.push(c.unicodeScalars().len()));
     assert_eq!(seen, vec![2, 2, 1, 5]);
     assert_eq!(s.ts_filter(|c| !c.isASCII()), "🇨🇭e\u{301}👨‍👩‍👧");
-    assert_eq!(s.count__where(|c| c == 'x'), 1);
-    assert!(s.contains__where(|c| c == "\u{E9}"));
-    assert_eq!(s.ts_reduce(0i64, |n, c| n + c.unicodeScalars().len() as i64), 10);
     let sorted = "cab".to_string().sorted();
     assert_eq!(sorted, vec!['a', 'b', 'c']);
-    assert_eq!("ba".to_string().ts_min(), Some(ch("a")));
-    assert_eq!("e\u{301}z".to_string().ts_max(), Some(ch("é")), "NFC order");
 }
 
 #[test]

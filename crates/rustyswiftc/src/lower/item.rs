@@ -2908,6 +2908,12 @@ impl<'a> Lcx<'a> {
         // implemented for every `__C: ::rustyswift_rt::Collection`, so it reaches Arrays, Strings,
         // ranges, dictionaries, sets and the program's own collections alike
         let coll_ext = (super::is_collection_protocol(&head) && !self.ix.protocols.contains_key(&head)).then(|| head.clone());
+        // the standard library's `extension Sequence` (#470): implemented for every receiver of
+        // the runtime's algorithms, `impl<__K, Element, __S: ?Sized +
+        // ::rustyswift_rt::SwiftElements<__K, Element = Element>> Ext<__K, Element> for __S`, so it
+        // replaces their members on Arrays, ranges and iterators, Sets, Dictionaries, Strings, the
+        // program's sequences and the views of generic ones alike
+        let core_seq = seq_ext && !self.with_core;
         let seq_ext = seq_ext || coll_ext.is_some();
         // `extension BinaryInteger` (and the other numeric protocols): an extension trait
         // implemented for every `__N: ::rustyswift_rt::BinaryInteger`, so it reaches every
@@ -2947,6 +2953,11 @@ impl<'a> Lcx<'a> {
                 bounds: match (hashed && i == 0, head == "Result" && *n == "Failure") {
                     (true, _) => vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Hashable".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span }],
                     (_, true) => vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Error".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span }],
+                    // (the standard library's sequence elements may borrow: `xs.iter()`'s are `&T`)
+                    _ if core_seq => vec![Type {
+                        kind: TypeKind::Suppressed(Box::new(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Escapable".into(), span: x.ty.span }, generic_args: vec![] }]), span: x.ty.span })),
+                        span: x.ty.span,
+                    }],
                     _ => vec![],
                 },
             })
@@ -3022,10 +3033,19 @@ impl<'a> Lcx<'a> {
                     None => self.rb.ty_name("Element", sp),
                 };
                 let mut spath = self.rb.global_path(&["rustyswift_rt"], sp);
-                spath.segments.push(self.rb.segment_with_constraints("SequenceView", sp, ThinVec::new(), vec![("Element".into(), elem)]));
-                let bounds = thin_vec![self.rb.trait_bound(spath, false)];
+                let bounds = if core_seq {
+                    let k = self.rb.ty_name("__K", sp);
+                    spath.segments.push(self.rb.segment_with_constraints("SwiftElements", sp, thin_vec![k], vec![("Element".into(), elem)]));
+                    impl_generics.params.insert(0, self.rb.generic_param(self.rb.ident("__K", sp), ThinVec::new()));
+                    let sized = self.rb.global_path(&["std", "marker", "Sized"], sp);
+                    thin_vec![self.rb.trait_bound(sized, true), self.rb.trait_bound(spath, false)]
+                } else {
+                    spath.segments.push(self.rb.segment_with_constraints("SequenceView", sp, ThinVec::new(), vec![("Element".into(), elem)]));
+                    thin_vec![self.rb.trait_bound(spath, false)]
+                };
                 impl_generics.params.push(self.rb.generic_param(self.rb.ident("__S", sp), bounds));
                 self.sequence_self = true;
+                self.core_sequence_self = core_seq;
                 self.rb.ty_name("__S", sp)
             }
             None => self_ty,
@@ -3107,7 +3127,8 @@ impl<'a> Lcx<'a> {
                     continue;
                 }
                 let tid = self.rb.ident(&tname, sp);
-                let trait_params: ThinVec<_> = implicit.iter().map(|n| self.rb.generic_param(self.rb.ident(n, sp), ThinVec::new())).collect();
+                let params: Vec<&str> = if core_seq { std::iter::once("__K").chain(implicit.iter().copied()).collect() } else { implicit.to_vec() };
+                let trait_params: ThinVec<_> = params.iter().map(|n| self.rb.generic_param(self.rb.ident(n, sp), ThinVec::new())).collect();
                 let trait_generics = self.rb.generics(trait_params, ThinVec::new(), sp);
                 let fns: Vec<r::Fn> = sigs.iter().filter_map(|a| match &a.kind {
                     r::AssocItemKind::Fn(f) => Some((**f).clone()),
@@ -3119,7 +3140,7 @@ impl<'a> Lcx<'a> {
                     None => ThinVec::new(),
                 };
                 out.push(self.rb.trait_(tid, trait_generics, supers, sigs, core_ext, sp));
-                let targs: ThinVec<_> = implicit.iter().map(|n| self.rb.ty_name(n, sp)).collect();
+                let targs: ThinVec<_> = params.iter().map(|n| self.rb.ty_name(n, sp)).collect();
                 let seg = self.rb.segment(&tname, sp, Some(targs));
                 let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
                 if twin && let Some(i) = self.twin_probe_impl(&fns, &impl_generics, &tpath, coll_ext.is_some(), &mut out, sp) {
@@ -3130,6 +3151,7 @@ impl<'a> Lcx<'a> {
         }
         self.collection_self = false;
         self.sequence_self = false;
+        self.core_sequence_self = false;
         self.foreign_ext_depth = saved_foreign;
         self.foreign_ext_head = saved_head;
         self.self_types.pop();

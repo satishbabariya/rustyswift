@@ -128,7 +128,7 @@ otherwise "immutable value 'x'".
 | `rustyswift-syntax` | lexer, parser, AST, syntax diagnostics. Pure and unit-testable. | no |
 | `rustyswiftc` | driver, declaration index, lowering to `rustc_ast` | yes (nightly pinned) |
 | `rustyswift-rt` | Swift-named methods (`append`, `count`, `isEmpty`, `map`…) as extension traits over Rust std. The compiler links it with `--extern rustyswift_rt` and injects `use rustyswift_rt::prelude::*`. | no |
-| `rustyswift_core` (`stdlib/*.swift`) | the part of the standard library written in RustySwift (today `min`, `max`, `sqrt`, `pow`, `floor`, `ceil` and `Array.partition(by:)`). Not a Cargo crate: `rustyswiftc` embeds the sources and compiles them with itself on first use, into `<runtime dir>/core-<key>/`; programs get `--extern rustyswift_core` and `use ::rustyswift_core::*`. See [the proposal](design/proposals/stdlib-in-rustyswift.md). | no |
+| `rustyswift_core` (`stdlib/*.swift`) | the part of the standard library written in RustySwift (free functions such as `min`, `max`, `zip` and `stride`, the numeric protocols and their extensions, the `Set` algebra, and the first `Sequence` algorithms). Not a Cargo crate: `rustyswiftc` embeds the sources and compiles them with itself on first use, into `<runtime dir>/core-<key>/`; programs get `--extern rustyswift_core` and `use ::rustyswift_core::*`. See [the proposal](design/proposals/stdlib-in-rustyswift.md). | no |
 | `rustyswift` | the CLI: finds `rustyswiftc` and the toolchain, builds packages, and runs `rustyswift lsp`. Builds with stable Rust; its one dependency is `rustyswift-syntax`. | no |
 
 **Editor support.** `rustyswift lsp` is a Language Server Protocol server in the CLI, designed in
@@ -1391,6 +1391,18 @@ slicing. Autoderef is unchanged: `Vec<T>` has no kind, so `xs.map` resolves on `
 keeps the kind unique: a blanket `SwiftElements<kind::View>` over every `SequenceView` would give
 a range or a Set two kinds (every `Collection` is a `SequenceView`), and `r.map(f)` could not infer
 one.
+
+The standard library's own `extension Sequence` (`stdlib/Sequence.swift`, `Lcx.core_sequence_self`)
+is implemented for every receiver: `impl<__K, Element, __S: ?Sized +
+::rustyswift_rt::SwiftElements<__K, Element = Element>> __CoreExt_…<__K, Element> for __S`, the
+kind a parameter of the trait so that the impl is coherent. A call on an Array, a range, a Set, a
+`SeqRef` or a `ViewRef` infers the kind as it does for the prelude's traits; in its bodies `self`
+is a receiver already (no `ViewRef`), and `for e in self` is `SwiftElements::ts_elems(self)`, by
+value (`liveness`'s `owned_elem_fors`). Such a loop that leaves only by `return` iterates
+internally, `if let ControlFlow::Break(r) = Iterator::try_for_each(&mut it, |e| { …;
+ControlFlow::Continue(()) }) { return r }`, with `return v` in the body lowered as
+`return ControlFlow::Break(v)` (`FnCtx.break_returns`), so it steps a closed range or a Set with
+their own `try_fold`, as `any` and `all` do (#470).
 
 - Implementations: every `Collection` (Arrays, `ArraySlice`, Strings, integer ranges, Sets,
   Dictionaries, the program's own collections, `&C`, `Rc<C>`), `AnySequence`, `AnyIterator`,

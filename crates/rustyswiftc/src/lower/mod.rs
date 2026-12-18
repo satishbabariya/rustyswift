@@ -72,6 +72,9 @@ pub struct FnCtx {
     /// Swift return type (for Optional promotion of `return` values)
     pub ret: Option<Type>,
     pub breakables: Vec<Breakable>,
+    /// lowering the body of a standard-library `for e in self` that iterates internally
+    /// (`try_for_each`, #470): `return v` leaves the closure with `ControlFlow::Break(v)`
+    pub break_returns: bool,
     /// innermost enclosing `do` blocks: (rust label, typed errors) – `try`/`throw` target them
     pub do_labels: Vec<(String, bool)>,
     /// >0 while lowering a `try` operand that contains calls known to throw
@@ -272,6 +275,9 @@ pub struct Lcx<'a> {
     pub collection_self: bool,
     /// lowering the members of an `extension Sequence`: `self` is a `__S: ::rustyswift_rt::SequenceView` (#372)
     pub sequence_self: bool,
+    /// lowering the standard library's (`stdlib/`) `extension Sequence`: `self` is a
+    /// `__S: ::rustyswift_rt::SwiftElements<__K>`, a receiver of any kind (#470)
+    pub core_sequence_self: bool,
     /// `__TsTwinProbe` is declared (#384)
     pub twin_probe_declared: bool,
     /// `self_types.len()` while the members of an extension of a type or protocol declared
@@ -506,6 +512,7 @@ impl<'a> Lcx<'a> {
             async_sequence_bound: false,
             collection_self: false,
             sequence_self: false,
+            core_sequence_self: false,
             twin_probe_declared: false,
             foreign_ext_depth: None,
             foreign_ext_head: String::new(),

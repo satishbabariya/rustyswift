@@ -1,0 +1,94 @@
+// Swift's `Sequence` algorithms, written in RustySwift (the crate `rustyswift_core`;
+// docs/design/proposals/stdlib-in-rustyswift.md §2.13). Swift's own versions are in its stdlib's
+// `SequenceAlgorithms.swift` and `Sequence.swift`.
+//
+// The extension is implemented for every receiver of the runtime's algorithms (#470): Arrays,
+// ranges and other iterators, Sets, Dictionaries, Strings, the program's own sequences, a value
+// of a generic `S: Sequence` and `self` in a program's `extension Sequence`. `for e in self`
+// reads the elements by value, without copying the sequence; a loop that stops early by `return`
+// iterates internally (`try_for_each`), as Rust's `any` does, so a closed range or a Set is stepped
+// as fast as by the runtime's version. An algorithm that carries a value from element to element
+// (`reduce`, `min()`, `count(where:)`) is a `fold` of the elements, `ts_elems()`, for the same
+// reason: a closure cannot give back a value it captured.
+
+extension Sequence {
+    /// Whether some element satisfies `predicate`; it stops at the first that does.
+    @inlinable
+    public func contains(where predicate: (Element) -> Bool) -> Bool {
+        for e in self {
+            if predicate(e) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Whether every element satisfies `predicate`; it stops at the first that does not.
+    @inlinable
+    public func allSatisfy(_ predicate: (Element) -> Bool) -> Bool {
+        for e in self {
+            if !predicate(e) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// The first element that satisfies `predicate`.
+    @inlinable
+    public func first(where predicate: (Element) -> Bool) -> Element? {
+        for e in self {
+            if predicate(e) {
+                return e
+            }
+        }
+        return nil
+    }
+
+    /// The number of elements that satisfy `predicate`.
+    @inlinable
+    public func count(where predicate: (Element) -> Bool) -> Int {
+        ts_elems().fold(0) { (n: Int, e: Element) -> Int in predicate(e) ? n + 1 : n }
+    }
+
+    /// `nextPartialResult(… nextPartialResult(initialResult, e0) …, eN)`.
+    @inlinable
+    public func reduce<T>(_ initialResult: T, _ nextPartialResult: (T, Element) -> T) -> T {
+        ts_elems().fold(consume initialResult, nextPartialResult)
+    }
+
+    /// `updateAccumulatingResult` applied to a copy of `initialResult` and each element in turn.
+    /// (Not `@inlinable`: the runtime's version was not `#[inline]`, and with the hint LLVM
+    /// inlines a `Dictionary` update's closure differently, 4% slower.)
+    public func reduce<T>(into initialResult: T, _ updateAccumulatingResult: (inout T, Element) -> Void) -> T {
+        var acc = initialResult
+        for e in self {
+            updateAccumulatingResult(&acc, e)
+        }
+        return acc
+    }
+}
+
+extension Sequence where Element: Comparable {
+    /// The first of the smallest elements, or `nil` if there are none.
+    @inlinable
+    public func min() -> Element? {
+        ts_elems().fold(nil) { (result: Element?, e: Element) -> Element? in
+            if let m = result {
+                return e < m ? e : m
+            }
+            return e
+        }
+    }
+
+    /// The first of the largest elements, or `nil` if there are none.
+    @inlinable
+    public func max() -> Element? {
+        ts_elems().fold(nil) { (result: Element?, e: Element) -> Element? in
+            if let m = result {
+                return m < e ? e : m
+            }
+            return e
+        }
+    }
+}

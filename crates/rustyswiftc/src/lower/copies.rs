@@ -23,7 +23,7 @@ use crate::liveness::{self, MoveKind};
 impl Lcx<'_> {
     /// Run the liveness analysis over the whole file (`lower_file`).
     pub fn collect_moves(&mut self, file: &File) {
-        let a = liveness::analyze(file, &self.inferred_params);
+        let a = liveness::analyze(file, &self.inferred_params, !self.with_core);
         self.moves = a.moves.into_iter().map(|m| (m.span, m)).collect();
         self.capture_copies = a.capture_copies;
         self.borrowed_fors = a.borrowed_fors;

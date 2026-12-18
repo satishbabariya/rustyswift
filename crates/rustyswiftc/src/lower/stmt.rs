@@ -196,6 +196,16 @@ impl<'a> Lcx<'a> {
                 } else {
                     iter
                 };
+                // the standard library's `for e in self` (`stdlib/Sequence.swift`) that stops
+                // early, and leaves the loop only by `return`, iterates internally, as Rust's
+                // `any`/`all`/`find` do: `try_for_each` steps a closed range or a Set the way their
+                // own `try_fold` does, where a `for` loop calls `next()` (#470)
+                let internal = self.core_sequence_self
+                    && !*is_case
+                    && where_clause.is_none()
+                    && matches!(seq.kind, ExprKind::SelfValue)
+                    && format!("{:?}", body.stmts).contains("Return(")
+                    && only_returns_leave(body);
                 let scope = self.scope_save();
                 let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
                 let pat = if *is_case {
@@ -239,9 +249,32 @@ impl<'a> Lcx<'a> {
                     let skip = self.rb.if_(not, self.rb.block(thin_vec![self.rb.semi(cont)], csp), None, csp);
                     stmts.push(self.rb.semi(skip));
                 }
+                let saved_break = std::mem::replace(&mut self.fcx().break_returns, internal);
                 self.stmts_into(&body.stmts, &mut stmts);
+                self.fcx().break_returns = saved_break;
                 self.fcx().breakables.pop();
                 self.scope_restore(scope);
+                if internal {
+                    // `if let ControlFlow::Break(r) = Iterator::try_for_each(&mut it, |e| { …;
+                    // ControlFlow::Continue(()) }) { return r }`
+                    let unit = self.rb.unit(sp);
+                    let cont = self.rb.call_global(&["std", "ops", "ControlFlow", "Continue"], thin_vec![unit], sp);
+                    stmts.push(self.rb.tail(cont));
+                    let b = self.rb.block(stmts, self.sp(body.span));
+                    let param = self.rb.param(pat, self.rb.ty_infer(sp), sp);
+                    let clo = self.rb.closure(thin_vec![param], None, self.rb.block_expr(b, None), false, sp);
+                    let it = self.rb.addr_of(true, iter, sp);
+                    let call = self.rb.call_global(&["std", "iter", "Iterator", "try_for_each"], thin_vec![it, clo], sp);
+                    let r = self.gensym("r");
+                    let brk = self.rb.pat_tuple_struct(self.rb.global_path(&["std", "ops", "ControlFlow", "Break"], sp), thin_vec![*self.rb.pat_ident(&r, false, sp)], sp);
+                    let cond = self.rb.let_expr(brk, call, sp);
+                    let rv = self.rb.expr_ident(&r, sp);
+                    let ret = self.ret_with_defers(Some(rv), sp);
+                    let then = self.rb.block(thin_vec![self.rb.semi(ret)], sp);
+                    let e = self.rb.if_(cond, then, None, sp);
+                    out.push(self.rb.semi(e));
+                    return;
+                }
                 let b = self.rb.block(stmts, self.sp(body.span));
                 let f = self.rb.for_(pat, iter, b, Some(&rl), sp);
                 out.push(self.rb.semi(f));
@@ -705,6 +738,11 @@ impl<'a> Lcx<'a> {
     }
 
     fn ret_with_defers(&mut self, val: Option<Box<r::Expr>>, sp: rustc_span::Span) -> Box<r::Expr> {
+        if self.fns.last().is_some_and(|f| f.break_returns) {
+            let v = val.unwrap_or_else(|| self.rb.unit(sp));
+            let b = self.rb.call_global(&["std", "ops", "ControlFlow", "Break"], thin_vec![v], sp);
+            return self.rb.ret(Some(b), sp);
+        }
         let defers = self.defer_stmts(|_| true);
         if defers.is_empty() {
             return self.rb.ret(val, sp);
@@ -1617,4 +1655,13 @@ impl super::Lcx<'_> {
         let v = self.rb.call_global(&["rustyswift_rt", "SwiftError", "from_box"], thin_vec![self.rb.expr_ident(n, sp)], sp);
         self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(v), None, sp)
     }
+}
+
+/// Can the body of a loop be the closure of `try_for_each`? It leaves the loop only by `return`
+/// (no `break`, `continue`, `throw`, `try`, `await` or `defer`, at any depth), and it assigns no
+/// variable outright (`acc = f(acc, e)` moves a captured variable, which a closure cannot do;
+/// `n += 1` and `f(&acc, e)` are fine).
+fn only_returns_leave(body: &Block) -> bool {
+    let text = format!("{:?}", body.stmts);
+    !["Break(", "Continue(", "Throw(", "Try(", "Await(", "Defer(", "Fallthrough", "Labeled(", "Assign(Assign,"].iter().any(|k| text.contains(k))
 }

@@ -1112,7 +1112,7 @@ mod shapes {
     }
 
     pub fn totalArea(shapes: &Vec<::std::rc::Rc<dyn Shape>>) -> f64 {
-        (*shapes).ts_reduce(0.0f64, |__0, __1| __0 + __1.area())
+        (*shapes).iter().map(|__1| __1.area()).sum()
     }
 
     pub fn run() {

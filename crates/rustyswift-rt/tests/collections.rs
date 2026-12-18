@@ -73,22 +73,11 @@ fn split() {
 #[test]
 fn reduce_into_and_friends() {
     let xs: Vec<i64> = vec![1, 2, 3, 2];
-    // xs.reduce(into: 0) { $0 += $1 }: the accumulator is `&mut`
-    assert_eq!(xs.reduce__into_(0, |__0, __1| *__0 += __1), 8);
-    let (evens, odds) = xs.reduce__into_((Vec::<i64>::new(), Vec::<i64>::new()), |acc, n| {
-        if n % 2 == 0 { acc.0.ts_append(n) } else { acc.1.ts_append(n) }
-    });
-    assert_eq!((evens, odds), (vec![2, 2], vec![1, 3]));
-    let counts = strs(&["a", "b", "a"]).reduce__into_(HashMap::<String, i64>::new(), |__0, __1| {
-        *__0.entry(__1).or_insert(0) += 1
-    });
-    assert_eq!(counts["a"], 2);
     assert_eq!(xs.enumerated().ts_map(|__0| __0.offset() * __0.element()), vec![0, 2, 6, 6]);
     assert_eq!(vec![vec![1i64], vec![2, 3]].flatMap(|__0| __0), vec![1, 2, 3]);
     assert_eq!(strs(&["1", "x", "3"]).compactMap(|__0| ::rustyswift_rt::ts_convert::<i64, _>(__0)), vec![1, 3]);
     assert_eq!(xs.sorted__by(|__0, __1| __0 > __1), vec![3, 2, 2, 1]);
     assert_eq!(xs.firstIndex__where(|__0| __0 > 1), Some(1));
-    assert!(xs.allSatisfy(|__0| __0 > 0));
     assert_eq!((1..=7).chunks__ofCount(3), vec![vec![1i64, 2, 3], vec![4, 5, 6], vec![7]]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined(), vec![1, 2, 3]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined__separator(vec![0]), vec![1, 2, 0, 3]);
@@ -175,9 +164,6 @@ fn set_sequence() {
     assert_eq!(s.sorted(), strs(&["a", "b"]));
     assert_eq!(s.ts_map(|__0| __0.ts_count()), vec![1, 1]);
     assert_eq!(s.ts_filter(|__0| __0 == "a").ts_count(), 1);
-    assert_eq!(s.ts_min(), Some(String::from("a")));
-    assert!(s.allSatisfy(|__0| __0.ts_count() == 1));
-    assert!(s.contains__where(|__0| __0 == "b"));
     let mut seen = HashSet::<String>::new();
     for w in strs(&["x", "y", "x"]) {
         if !seen.ts_contains(&w) {
@@ -331,7 +317,7 @@ fn result_catching() {
 /// An `extension Sequence where Element == Int` member as the compiler lowers it: the Sequence
 /// algorithms read `self` through `ViewRef` (#470).
 fn total<S: rustyswift_rt::SequenceView<Element = i64>>(s: &S) -> i64 {
-    rustyswift_rt::ViewRef(s).ts_reduce(0, |a, b| a + b)
+    rustyswift_rt::ViewRef(s).ts_map(|x| x).iter().sum()
 }
 
 #[test]
