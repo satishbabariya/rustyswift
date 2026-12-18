@@ -179,6 +179,7 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `AdditiveArithmetic`, `Numeric`, `SignedNumeric` | the runtime's traits of the same names | `+`, `-`, `*`, negation, integer literals and `zero` in generic code |
 | `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the standard library's traits (declared in RustySwift, `stdlib/Numeric.swift`) | also `/`, `%`, comparison, `T.max`, `T.min`, `T.bitWidth`, `T.isSigned`, `magnitude`, `isMultiple(of:)`, the bit counts, `T(x)` and `Int(x)` from any integer, `numericCast` |
 | `FloatingPoint`, `BinaryFloatingPoint` | the standard library's traits (`stdlib/Numeric.swift`) | also `/`, float literals, `squareRoot()`, `round(_:)`, `T(x)`, the constants (`T.pi`, `T.infinity`, `T.ulpOfOne`, …), `magnitude`, `sign` |
+| `Strideable` | the standard library's trait (`stdlib/Numeric.swift`) | `advanced(by:)`, `distance(to:)` and `T.Stride`; the integers (`Stride` is `Int`) and the floating-point types (`Stride` is `Self`) conform, your own types cannot yet |
 
 Generic numeric code uses the numeric protocols as in Swift; the integer types, `Double` and
 `Float` conform:
@@ -226,6 +227,25 @@ print(7.isOdd, UInt8(4).isOdd, 1234.digitSum, Int8.max.isMax, 1.0.halfway(to: 2.
 
 ```output
 true false 10 true 1.5 2
+```
+
+`Strideable` works the same way, and an extension of it can name `Stride`:
+
+```swift
+extension Strideable {
+    func hop(_ n: Stride) -> Self { advanced(by: n).advanced(by: n) }
+}
+func walk<T: Strideable>(_ a: T, by n: T.Stride, _ times: Int) -> [T] {
+    var out: [T] = []
+    var x = a
+    for _ in 0..<times { out.append(x); x = x.advanced(by: n) }
+    return out
+}
+print(walk(1, by: 3, 4), walk(0.5, by: 0.25, 3), 5.hop(3), UInt8(9).distance(to: 2))
+```
+
+```output
+[1, 4, 7, 10] [0.5, 0.75, 1.0] 11 -7
 ```
 
 A protocol of your own can refine one of them, and the standard types can conform to it:

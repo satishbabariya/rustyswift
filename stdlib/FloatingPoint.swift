@@ -21,14 +21,6 @@ extension FloatingPoint {
     @inlinable
     public var isInfinite: Bool { magnitude == Self.infinity }
 
-    /// The value `n` away from this one (`Strideable`): `self + n`.
-    @inlinable
-    public func advanced(by n: Self) -> Self { self + n }
-
-    /// The distance from this value to `other` (`Strideable`): `other - self`.
-    @inlinable
-    public func distance(to other: Self) -> Self { other - self }
-
     /// The square root of this value, rounded to nearest.
     @inlinable
     public func squareRoot() -> Self {

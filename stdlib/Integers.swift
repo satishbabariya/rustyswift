@@ -29,11 +29,11 @@ extension BinaryInteger {
     /// The number of zero bits after the least significant one bit (the bit width for zero).
     public var trailingZeroBitCount: Int { Int(std.intrinsics.cttz(self)) }
 
-    /// The value `n` away from this one (`Strideable`; the stride is an `Int`). Traps, at the
-    /// caller, when the result does not fit.
+    /// The integer types' `advanced(by:)` (`Strideable`, `Numeric.swift`; the stride is an `Int`).
+    /// Traps, at the caller, when the result does not fit.
     @inlinable
     @track_caller
-    public func advanced(by n: Int) -> Self {
+    func _advanced(by n: Int) -> Self {
         // narrower than `Int`: the sum in `Int`, where a wrapped sum is out of this type's range too
         if Self.bitWidth < Int.bitWidth {
             return Self(Int(self) &+ n)
@@ -47,11 +47,11 @@ extension BinaryInteger {
         return result
     }
 
-    /// The distance from this value to `other` (`Strideable`): `other - self`, as an `Int`.
+    /// The integer types' `distance(to:)`: `other - self`, as an `Int`.
     /// Traps, at the caller, when it does not fit.
     @inlinable
     @track_caller
-    public func distance(to other: Self) -> Int {
+    func _distance(to other: Self) -> Int {
         // narrower than `Int`: the difference in `Int` cannot overflow
         if Self.bitWidth < Int.bitWidth {
             return Int(other) &- Int(self)
