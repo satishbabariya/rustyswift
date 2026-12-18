@@ -1203,7 +1203,18 @@ impl<'a> Lcx<'a> {
             && self.seq_elem(&o).is_some()
             && let Some(t) = super::expr::type_of_type_expr(t)
         {
-            return Some(mk(TypeKind::Array(Box::new(self.norm_ty(&t)))));
+            // a failable initializer gives optionals: a number from text, or a crate type's
+            // `init?` taking one unlabeled value
+            let t = self.norm_ty(&t);
+            let tname = crate::index::type_head_name(&t).unwrap_or_default();
+            let from_text = self.seq_elem(&o).is_some_and(|e| self.is_type_named(&e, "String") || self.is_type_named(&e, "Substring") || self.is_type_named(&e, "Character"));
+            let numeric = matches!(tname.as_str(), "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Double" | "Float" | "Bool");
+            let failable_init = self.ix.inits.get(&tname).is_some_and(|v| {
+                let one: Vec<_> = v.iter().filter(|f| f.labels.len() == 1 && f.labels[0].is_none()).collect();
+                !one.is_empty() && one.iter().all(|f| f.failable)
+            });
+            let t = if (numeric && from_text) || failable_init { mk(TypeKind::Optional(Box::new(t))) } else { t };
+            return Some(mk(TypeKind::Array(Box::new(t))));
         }
         // `logs.flatMap { $0.entries }`: an Array, of the closure's elements when they are known
         if let (TypeKind::Array(e), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (&o.kind, args)
