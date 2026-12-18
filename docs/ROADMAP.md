@@ -47,4 +47,5 @@ Measured with `tests/bench/scale.sh` (synthetic modules of ~310 lines per file).
 - [ ] Semantic versions (`version = "^1.2"` over a repository's tags) and a package registry.
 - [ ] Several modules (targets) in one package, like SwiftPM targets, so a big codebase splits into crates that build in parallel and incrementally.
 - [ ] Interface changes that do not change the public API do not rebuild clients (hash the `.rustyswiftmodule`, not the `.rlib`'s timestamp).
+- [x] A scaling gate: `tests/bench/scale.sh --check` fails when 4x the code takes more than 6x the time or memory (today 4.1x / 3.0x).
 - [ ] A real-world-shaped corpus (hundreds of packages, deep dependency graph) built in CI-like conditions, with time and memory budgets that fail the gate when exceeded.

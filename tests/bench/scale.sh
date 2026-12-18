@@ -4,6 +4,8 @@
 # frontend's own passes (`-Z time-passes` prints `rustyswift_*` lines).
 #
 # Usage: tests/bench/scale.sh [files…]   (default: 10 30 100 300)
+#        tests/bench/scale.sh --check     (40 and 160 files; fails when the 4x larger module takes
+#                                          more than 6x the time or memory: a superlinear pass)
 # A module twice as large should take about twice as long; a quadratic pass shows up as a
 # ratio well above the size ratio between rows.
 set -eu
@@ -12,7 +14,10 @@ cargo build -q --release -p rustyswiftc
 RUSTYSWIFTC=$PWD/target/release/rustyswiftc
 OUT=$PWD/tests/bench/out/scale
 mkdir -p "$OUT"
+check=0
+if [[ "${1:-}" == --check ]]; then check=1; shift; set -- 40 160; fi
 sizes=("$@"); [[ ${#sizes[@]} == 0 ]] && sizes=(10 30 100 300)
+times=(); peaks=()
 printf '%-6s %-8s %-9s %-8s %s\n' files lines seconds peak_MB slowest_frontend_pass
 for n in "${sizes[@]}"; do
   dir=$OUT/p$n
@@ -22,7 +27,13 @@ for n in "${sizes[@]}"; do
   "$RUSTYSWIFTC" "$dir" -o "$OUT/p$n.bin" -Z time-passes > "$OUT/p$n.passes" 2>&1 || { cat "$OUT/p$n.passes"; exit 1; }
   end=$(date +%s.%N)
   peak=$(grep -oP 'rss: +\d+MB -> +\K\d+' "$OUT/p$n.passes" | sort -n | tail -1)
-  slow=$(grep rustyswift_ "$OUT/p$n.passes" | sort -k2 -n -r | head -1 | awk '{print $NF" "$2"s"}')
+  slow=$(grep rustyswift_ "$OUT/p$n.passes" | sort -k2 -n -r | head -1 | awk '{sub(";","",$2); print $NF" "$2"s"}')
   printf '%-6s %-8s %-9.1f %-8s %s\n' "$n" "$lines" "$(echo "$end - $start" | bc)" "$peak" "$slow"
   "$OUT/p$n.bin" > /dev/null
+  times+=("$(echo "$end - $start" | bc)"); peaks+=("$peak")
 done
+if [[ $check == 1 ]]; then
+  t=$(echo "${times[1]} / ${times[0]}" | bc -l); m=$(echo "${peaks[1]} / ${peaks[0]}" | bc -l)
+  printf -- '---- scale: 4x the code took %.1fx the time and %.1fx the memory\n' "$t" "$m"
+  if (( $(echo "$t > 6 || $m > 6" | bc) )); then echo "FAIL: superlinear compile time or memory"; exit 1; fi
+fi
