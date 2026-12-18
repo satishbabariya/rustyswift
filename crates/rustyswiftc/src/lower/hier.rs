@@ -1249,8 +1249,15 @@ impl<'a> Lcx<'a> {
             let span = p.span;
             let id = Ident { name: p.name.clone(), span };
             let body = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span }), id.clone()), span };
-            let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body), span }], span };
-            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter: None, will_set: None, did_set: None, settable: false };
+            let getter = Block { stmts: vec![Stmt { kind: StmtKind::Expr(body.clone()), span }], span };
+            // and for a `{ get set }` requirement, a setter body `__C__ts_set_p` writing the field
+            let settable = p.kind == crate::index::PropKind::Var && hier_protos.iter().any(|q| self.ix.protocols.get(q).is_some_and(|pi| pi.settable.contains(&p.name)));
+            let setter = settable.then(|| {
+                let value = Expr { kind: ExprKind::Ident(Ident { name: "newValue".into(), span }, vec![]), span };
+                let assign = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(body), Box::new(value)), span };
+                Accessor { param: None, span, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(assign), span }], span } }
+            });
+            let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span }, ty: Some(pty), init: None, getter: Some(getter), setter, will_set: None, did_set: None, settable: false };
             let item = Item { attrs: vec![], vis: it.vis, mods: Default::default(), kind: ItemKind::Var(var), span };
             let mut tmp = ThinVec::new();
             self.member_into(&item, &mut tmp, FnKind::Method, false);
@@ -1777,10 +1784,12 @@ impl<'a> Lcx<'a> {
             settable.sort();
             let mut setter_src = String::new();
             for (s, ty) in &settable {
-                let owner = up.iter().rev().find(|y| self.ix.type_members.get(*y).is_some_and(|ms| ms.contains_key(s)));
-                let call = match owner {
-                    Some(y) if self.is_dispatch_class(y) => format!("{y}__Class::ts_set_{s}(self, newValue)"),
-                    _ => format!("Self::ts_set_{s}(self, newValue)"),
+                // the nearest class of the chain with a setter body (an override's, else the
+                // declaring class's computed setter or stored-field writer)
+                let body_owner = up.iter().find(|y| self.hier_class(y).is_some_and(|h| h.bodies.contains(&format!("ts_set_{s}"))));
+                let call = match body_owner {
+                    Some(y) => format!("self.__{y}__ts_set_{s}(newValue)"),
+                    None => format!("Self::ts_set_{s}(self, newValue)"),
                 };
                 setter_src.push_str(&format!(
                     "fn __ts_set_ref_{s}(&self, newValue: {ty}) {{ {call} }} fn ts_set_{s}(&mut self, newValue: {ty}) {{ {p}::__ts_set_ref_{s}(self, newValue) }} "

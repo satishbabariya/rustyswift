@@ -272,7 +272,7 @@ impl<'a> Lcx<'a> {
     fn as_member(&self, e: &Expr) -> Option<(Expr, Ident)> {
         match &e.kind {
             // a global cell is a property of the globals (#220)
-            ExprKind::Ident(id, g) if g.is_empty() && self.global_cell(&id.name).is_some() => {
+            ExprKind::Ident(id, g) if g.is_empty() && (self.global_cell(&id.name).is_some() || self.qualified_extern_cell(id)) => {
                 let ExprKind::Member(b, n) = self.cell_member(id).kind else { unreachable!() };
                 Some((*b, n))
             }
@@ -459,7 +459,7 @@ impl<'a> Lcx<'a> {
 
     /// A global `let` (#220): stored in a cell like a `var`, but not assignable.
     fn is_global_let(&self, root: &ClassRoot) -> bool {
-        root.class.is_empty() && self.global_lets.contains(&root.prop.name)
+        root.class.is_empty() && self.global_is_let(&root.name)
     }
 
     fn prop_label(class: &str, prop: &str) -> String {

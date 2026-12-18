@@ -61,7 +61,7 @@ for path in glob.glob(f'{src}/**/*.rs', recursive=True):
 contextual = set(re.findall(r'contextual\w*\(\s*"(\w+)"', parser))
 for arr in re.findall(r'const (?:CONTEXTUAL|UNSUPPORTED)_MODIFIERS: &\[&str\] = &\[(.*?)\];', parser, re.S):
     contextual |= set(re.findall(r'"(\w+)"', arr))
-ATTRIBUTE_ONLY = {'escaping', 'unknown', 'Sendable'}   # `@escaping`, `@unknown default`, `@Sendable`
+ATTRIBUTE_ONLY = {'escaping', 'unknown', 'Sendable', 'autoclosure'}   # `@escaping`, `@unknown default`, `@Sendable`, `@autoclosure`
 contextual -= ATTRIBUTE_ONLY
 
 def compare(what, grammar_words, compiler_words, origin):
