@@ -280,6 +280,12 @@ impl<'a> Lcx<'a> {
 
     fn local_item(&mut self, item: &Item, out: &mut ThinVec<r::Stmt>) {
         let sp = self.sp(item.span);
+        if let Some(lsp) = item.mods.lazy
+            && !matches!(item.kind, ItemKind::Var(_))
+        {
+            self.err(lsp, "`lazy` may only be used on `var`");
+            return;
+        }
         match &item.kind {
             ItemKind::Var(v) => {
                 if v.getter.is_some() {

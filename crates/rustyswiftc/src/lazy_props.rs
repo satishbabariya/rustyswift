@@ -40,7 +40,15 @@ pub fn desugar(units: &mut [Unit], externals: &mut [Unit]) -> Vec<Diagnostic> {
                 ItemKind::Struct(d) | ItemKind::Class(d) => &mut d.members,
                 ItemKind::Enum(d) => &mut d.members,
                 ItemKind::Extension(d) => &mut d.members,
-                ItemKind::Protocol(_) => continue,
+                // a requirement cannot be `lazy`
+                ItemKind::Protocol(d) => {
+                    for m in &d.members {
+                        if let Some(sp) = m.mods.lazy {
+                            diags.push(Diagnostic::error(sp, "'lazy' cannot be used on a protocol requirement").with_suggestion(sp, "", "remove it"));
+                        }
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if !members.iter().any(|m| m.mods.lazy.is_some()) {
