@@ -73,4 +73,5 @@ def main():
             open(os.path.join(out_dir, name), "w", encoding="utf-8").write(plain)
 
 
-main()
+if __name__ == "__main__":
+    main()

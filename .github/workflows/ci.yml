@@ -67,3 +67,40 @@ jobs:
             tests/out/fuzz
             tests/out/robustness
           if-no-files-found: ignore
+  swift-verify:
+    # Optional: checks the conformance programs' and stdlib probes' expected outputs against
+    # real Swift (tests/conformance/swift-verify.sh). A separate job, so `test` does not
+    # depend on it and a Swift download problem does not block a PR.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      SWIFT_VERSION: 6.4.4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: swift-cache
+        with:
+          path: ~/swift
+          key: swift-${{ env.SWIFT_VERSION }}-ubuntu24.04
+      - name: Install Swift ${{ env.SWIFT_VERSION }} (download.swift.org)
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        run: |
+          v=$SWIFT_VERSION
+          url=https://download.swift.org/swift-$v-release/ubuntu2404/swift-$v-RELEASE/swift-$v-RELEASE-ubuntu24.04.tar.gz
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o swift.tar.gz "$url"
+          curl -fsSL --retry 3 -o swift.tar.gz.sig "$url.sig"
+          # verify the signature with the keys swift.org publishes
+          curl -fsSL --retry 3 --compressed -o all-keys.asc https://swift.org/keys/all-keys.asc
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 -p "$GNUPGHOME"
+          gpg --batch --quiet --import all-keys.asc
+          gpg --batch --verify swift.tar.gz.sig swift.tar.gz
+          mkdir -p ~/swift
+          tar xzf swift.tar.gz -C ~/swift --strip-components=1
+      - name: Check the expected outputs against Swift
+        run: |
+          export SWIFTC=~/swift/usr/bin/swiftc
+          "$SWIFTC" --version
+          ./tests/conformance/swift-verify.sh

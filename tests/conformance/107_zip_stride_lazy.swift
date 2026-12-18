@@ -3,7 +3,7 @@
 let a = [1, 2, 3, 4]
 let b = ["one", "two", "three"]
 print(Array(zip(a, b)).map { "\($0.0)-\($0.1)" })
-print(zip(a, a.dropFirst()).map { $1 - $0 }, zip(a, b).count)
+print(zip(a, a.dropFirst()).map { $1 - $0 }, Array(zip(a, b)).count)
 print(Array(stride(from: 0, to: 10, by: 3)), Array(stride(from: 10, through: 0, by: -5)))
 print(Array(stride(from: 1.0, through: 2.0, by: 0.25)))
 var evaluated: [Int] = []
