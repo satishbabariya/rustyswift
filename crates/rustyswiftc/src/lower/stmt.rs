@@ -1195,7 +1195,7 @@ fn shielded_regions(b: &Block, out: &mut Vec<rustyswift_syntax::Span>) {
 }
 
 fn shielded_stmt(s: &Stmt, out: &mut Vec<rustyswift_syntax::Span>) {
-    let mut exprs = |e: &Expr, out: &mut Vec<rustyswift_syntax::Span>| {
+    let exprs = |e: &Expr, out: &mut Vec<rustyswift_syntax::Span>| {
         super::class::walk_expr(e, &mut |x| {
             match &x.kind {
                 ExprKind::Closure(c) => out.push(c.body.span),
