@@ -180,5 +180,5 @@ pub fn ceil(x: f64) -> f64 {
 
 /// Swift `CommandLine.arguments`: the program's path, then its arguments.
 pub fn ts_command_line_arguments() -> Vec<String> {
-    std::env::args().collect()
+    std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect()
 }

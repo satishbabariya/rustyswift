@@ -41,3 +41,13 @@ var sq = Square(n: 3)
 print(sq)
 _ = sq.area
 print(sq)
+
+// a class's lazy property is computed once, in its object
+final class Cache {
+    var n = 2
+    lazy var square: Int = { print("computing"); return n * n }()
+}
+let cache = Cache()
+print(cache.square, cache.square)
+cache.square = 10
+print(cache.square)

@@ -286,6 +286,10 @@ impl<'a> Lcx<'a> {
                     self.err(item.span, "local computed variables are not supported; use a function");
                     return;
                 }
+                if let Some(lsp) = item.mods.lazy {
+                    self.err(lsp, "`lazy` is only supported on a stored property of a struct or class");
+                    return;
+                }
                 if item.mods.is_async {
                     self.async_let(item, v, out);
                     return;
@@ -939,12 +943,24 @@ impl<'a> Lcx<'a> {
         if body.stmts.iter().any(stmt_throws) {
             return true;
         }
+        // errors a nested `do` with a catch-all handles, or a closure's, do not reach here
+        let mut shields = vec![];
+        shielded_regions(body, &mut shields);
+        let inside = |sp: rustyswift_syntax::Span| shields.iter().any(|s: &rustyswift_syntax::Span| s.lo <= sp.lo && sp.hi <= s.hi);
         !super::class::walk_block(body, &mut |e| {
             let ExprKind::Try(TryKind::Plain, inner) = &e.kind else { return true };
+            if inside(e.span) {
+                return true;
+            }
             super::class::walk_expr(inner, &mut |x| {
                 let ExprKind::Call(c, args) = &x.kind else { return true };
                 let fs = self.callee_candidates(c, args);
-                !(!fs.is_empty() && fs.iter().all(|f| f.throws && f.throws_ty.is_none() && !f.rethrows))
+                if fs.is_empty() {
+                    // a standard-library algorithm (`forEach`, `map`) rethrows its closure's
+                    // errors, which are untyped
+                    return !args.iter().any(|a| matches!(&a.value.kind, ExprKind::Closure(cl) if closure_throws(&cl.body)));
+                }
+                !fs.iter().all(|f| f.throws && f.throws_ty.is_none() && !f.rethrows)
             })
         })
     }
@@ -1170,6 +1186,67 @@ fn is_catch_all(p: &Pattern) -> bool {
 
 
 /// Does a statement (outside closures) contain a `throw`?
+/// The parts of `b` whose errors do not escape it: the bodies of `do` statements with a
+/// catch-all clause, and closures.
+fn shielded_regions(b: &Block, out: &mut Vec<rustyswift_syntax::Span>) {
+    for s in &b.stmts {
+        shielded_stmt(s, out);
+    }
+}
+
+fn shielded_stmt(s: &Stmt, out: &mut Vec<rustyswift_syntax::Span>) {
+    let mut exprs = |e: &Expr, out: &mut Vec<rustyswift_syntax::Span>| {
+        super::class::walk_expr(e, &mut |x| {
+            match &x.kind {
+                ExprKind::Closure(c) => out.push(c.body.span),
+                ExprKind::If(i) => {
+                    shielded_regions(&i.then_block, out);
+                    if let Some(ElseBranch::Block(b)) = &i.else_branch {
+                        shielded_regions(b, out);
+                    }
+                }
+                ExprKind::Switch(sw) => {
+                    for c in &sw.cases {
+                        c.body.iter().for_each(|s| shielded_stmt(s, out));
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+    };
+    match &s.kind {
+        StmtKind::Do { body, catches } => {
+            if catches.iter().any(|c| c.where_clause.is_none() && (c.patterns.is_empty() || c.patterns.iter().all(is_catch_all))) {
+                out.push(body.span);
+            }
+            shielded_regions(body, out);
+            catches.iter().for_each(|c| shielded_regions(&c.body, out));
+        }
+        StmtKind::Guard { else_block: b, .. } | StmtKind::While { body: b, .. } | StmtKind::Repeat { body: b, .. } | StmtKind::For { body: b, .. } | StmtKind::Defer(b) => {
+            shielded_regions(b, out)
+        }
+        StmtKind::Labeled(_, s) => shielded_stmt(s, out),
+        StmtKind::Item(it) => match &it.kind {
+            ItemKind::Stmt(s) => shielded_stmt(s, out),
+            ItemKind::Var(v) => {
+                if let Some(e) = &v.init {
+                    exprs(e, out)
+                }
+            }
+            _ => {}
+        },
+        StmtKind::Expr(e) | StmtKind::Throw(e) => exprs(e, out),
+        StmtKind::Return(Some(e)) => exprs(e, out),
+        _ => {}
+    }
+}
+
+/// Can a closure body throw (a `throw`, or a `try` outside its own nested closures)?
+fn closure_throws(b: &Block) -> bool {
+    b.stmts.iter().any(stmt_throws) || !super::class::walk_block(b, &mut |e| !matches!(e.kind, ExprKind::Try(TryKind::Plain, _)))
+}
+
 pub(super) fn stmt_throws(s: &Stmt) -> bool {
     let block = |b: &Block| b.stmts.iter().any(stmt_throws);
     match &s.kind {
@@ -1177,7 +1254,11 @@ pub(super) fn stmt_throws(s: &Stmt) -> bool {
         StmtKind::Item(it) => matches!(&it.kind, ItemKind::Stmt(s) if stmt_throws(s)),
         StmtKind::Guard { else_block, .. } => block(else_block),
         StmtKind::While { body, .. } | StmtKind::Repeat { body, .. } | StmtKind::For { body, .. } | StmtKind::Defer(body) => block(body),
-        StmtKind::Do { body, catches } => block(body) || catches.iter().any(|c| block(&c.body)),
+        // (a catch-all clause handles what the body throws)
+        StmtKind::Do { body, catches } => {
+            let catch_all = catches.iter().any(|c| c.where_clause.is_none() && (c.patterns.is_empty() || c.patterns.iter().all(is_catch_all)));
+            (!catch_all && block(body)) || catches.iter().any(|c| block(&c.body))
+        }
         StmtKind::Labeled(_, s) => stmt_throws(s),
         StmtKind::Expr(e) => expr_throws(e),
         _ => false,

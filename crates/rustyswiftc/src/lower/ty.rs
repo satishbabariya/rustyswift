@@ -471,7 +471,8 @@ impl<'a> Lcx<'a> {
             }
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let name = &segs[0].name.name;
-                if let Some(paths) = builtin_protocol(name) {
+                // (a program's own protocol of a Swift protocol's name is the program's)
+                if let Some(paths) = builtin_protocol(name).filter(|_| !self.ix.protocols.contains_key(name)) {
                     for segs in paths.iter() {
                         let s: Vec<&str> = segs[1..].to_vec();
                         let path = self.rb.global_path(&s, sp);

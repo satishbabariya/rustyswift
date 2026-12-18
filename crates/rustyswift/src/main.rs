@@ -81,16 +81,7 @@ ENVIRONMENT:
 ";
 
 fn main() -> ExitCode {
-    let mut args: Vec<OsString> = env::args_os().skip(1).collect();
-    // `--locked` (build, run, test): the lock file must not change (`git.rs`)
-    if matches!(args.first().and_then(|a| a.to_str()), Some("build" | "run" | "test")) {
-        let run = args[0] == "run";
-        let end = args.iter().skip(1).position(|a| a == "--" || (run && Path::new(a).extension().is_some_and(|e| e == "swift"))).map_or(args.len(), |p| p + 1);
-        if let Some(i) = args[1..end].iter().position(|a| a == "--locked") {
-            args.remove(i + 1);
-            git::set_mode(git::Mode::Locked);
-        }
-    }
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
     let result = match args.first().and_then(|a| a.to_str()) {
         None | Some("-h" | "--help" | "help") => {
             print!("{HELP}");
@@ -377,6 +368,8 @@ fn run(args: &[OsString]) -> Result<ExitCode, String> {
         }
         match a.to_str() {
             Some("--release" | "-O") => release = true,
+            // the lock file must not change (`git.rs`)
+            Some("--locked") => git::set_mode(git::Mode::Locked),
             Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
             Some("--") => {
                 i = args.len() - it.len();
@@ -621,6 +614,8 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--release" | "-O") => release = true,
+            // the lock file must not change (`git.rs`)
+            Some("--locked") => git::set_mode(git::Mode::Locked),
             Some("-o") => out = Some(PathBuf::from(it.next().ok_or(format!("`-o` needs a value\n{USAGE}"))?)),
             Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
             Some("--") => {
@@ -690,6 +685,8 @@ fn test(args: &[OsString]) -> Result<ExitCode, String> {
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--release" | "-O") => release = true,
+            // the lock file must not change (`git.rs`)
+            Some("--locked") => git::set_mode(git::Mode::Locked),
             Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
             _ if crates.take(a, &mut it).map_err(|e| format!("{e}\n{USAGE}"))? => {}
             Some(s) if s.starts_with('-') => return Err(format!("unexpected argument `{s}`\n{USAGE}")),

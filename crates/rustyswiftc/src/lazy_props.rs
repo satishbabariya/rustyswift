@@ -5,10 +5,10 @@
 //! first time:
 //!
 //! ```swift
-//! var __lazy_depth: __TsLazy<Int> = __TsLazy()
+//! var __lazy·depth: __TsLazy<Int> = __TsLazy()
 //! var depth: Int {
-//!     get { self.__lazy_depth.ts_lazy_get { expr } }
-//!     set { self.__lazy_depth = __TsLazy(newValue) }
+//!     get { self.__lazy·depth.ts_lazy_get { expr } }
+//!     set { self.__lazy·depth = __TsLazy(newValue) }
 //! }
 //! ```
 //!
@@ -23,10 +23,13 @@ use crate::module::Unit;
 /// The storage type's name in the rewritten AST (`lower::ty` maps it to `rustyswift_rt::LazyVar`).
 pub const STORAGE: &str = "__TsLazy";
 
-/// The storage property of `lazy var name`.
+/// The storage property of `lazy var name`: a name source code cannot spell (`·`), so it
+/// collides with no member.
 pub fn storage_name(name: &str) -> String {
-    format!("__lazy_{name}")
+    format!("{STORAGE_PREFIX}{name}")
 }
+
+pub const STORAGE_PREFIX: &str = "__lazy·";
 
 pub fn desugar(units: &mut [Unit], externals: &mut [Unit]) -> Vec<Diagnostic> {
     let mut diags = vec![];

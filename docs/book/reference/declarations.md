@@ -799,9 +799,11 @@ print(ledger)
 - `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
   [Classes](classes.md).
 - `lazy var` is a stored property of a struct or class computed by its initializer when it is
-  first read (the initializer can use `self`). Its type is the annotation, or the type of a
-  literal or an initializer call (`lazy var cache = Cache()`). A struct's lazy property can also
-  be read through a `let`, unlike in Swift.
+  first read (the initializer can use `self`). Its type is the annotation, or the type of an
+  integer, floating-point, string or Boolean literal, or of an initializer call
+  (`lazy var cache = Cache()`); any other initializer needs an annotation
+  (`lazy var xs: [Int] = [1, 2]`). A struct's lazy property can also be read through a `let`,
+  unlike in Swift. A local variable cannot be `lazy`.
 - `open` is the access level above `public`, for a class that other modules can subclass and
   for the members they can override; see [Classes](classes.md#open-and-other-modules).
 - `import` brings a Rust crate's names into scope (`import serde`, `import serde_json.to_string`);

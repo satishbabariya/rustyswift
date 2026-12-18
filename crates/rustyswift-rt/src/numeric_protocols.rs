@@ -66,7 +66,10 @@ pub trait BinaryFloatingPoint: FloatingPoint {}
 macro_rules! signed_ints {
     ($($t:ty)*) => {$(
         impl AdditiveArithmetic for $t {
-            fn ts_from_int_literal(v: i128) -> Self { v as $t }
+            fn ts_from_int_literal(v: i128) -> Self {
+                // Swift rejects a literal its type cannot hold; here the type is a generic's
+                <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
+            }
         }
         impl Numeric for $t {}
         impl SignedNumeric for $t {}
@@ -75,12 +78,15 @@ macro_rules! signed_ints {
         impl SignedInteger for $t {}
     )*};
 }
-signed_ints!(i8 i16 i32 i64);
+signed_ints!(i8 i16 i32 i64 isize);
 
 macro_rules! unsigned_ints {
     ($($t:ty)*) => {$(
         impl AdditiveArithmetic for $t {
-            fn ts_from_int_literal(v: i128) -> Self { v as $t }
+            fn ts_from_int_literal(v: i128) -> Self {
+                // Swift rejects a literal its type cannot hold; here the type is a generic's
+                <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
+            }
         }
         impl Numeric for $t {}
         impl BinaryInteger for $t {}
@@ -88,7 +94,7 @@ macro_rules! unsigned_ints {
         impl UnsignedInteger for $t {}
     )*};
 }
-unsigned_ints!(u8 u16 u32 u64);
+unsigned_ints!(u8 u16 u32 u64 usize);
 
 macro_rules! floats {
     ($($t:ty)*) => {$(

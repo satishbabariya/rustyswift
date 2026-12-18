@@ -382,7 +382,7 @@ impl<'a> Lcx<'a> {
             ExprKind::Ownership(_, i) => self.elem_type(i),
             ExprKind::Member(b, n) if n.name == "indices" && self.type_of(b).is_some() => Some(named_type("Int")),
             // `zip(a, b)`: pairs of their elements
-            ExprKind::Call(f, args) if matches!(&f.kind, ExprKind::Ident(id, _) if id.name == "zip") && args.len() == 2 && args.iter().all(|a| a.label.is_none()) => {
+            ExprKind::Call(f, args) if matches!(&f.kind, ExprKind::Ident(id, _) if id.name == "zip") && !self.ix.funcs_by_base.contains_key("zip") && args.len() == 2 && args.iter().all(|a| a.label.is_none()) => {
                 let (a, b) = (self.elem_type(&args[0].value)?, self.elem_type(&args[1].value)?);
                 Some(Type { kind: TypeKind::Tuple(vec![a, b], vec![None, None]), span: seq.span })
             }

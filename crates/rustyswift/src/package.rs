@@ -162,6 +162,10 @@ impl Manifest {
         };
         let mut deps = vec![];
         for (dname, v) in t.get("dependencies").into_iter().flatten() {
+            // (the name becomes a path component of the checkout)
+            if !is_module_name(dname) {
+                return Err(format!("{}: the dependency name `{dname}` must be a module name (letters, digits and `_`)", file.display()));
+            }
             let Value::Inline(m) = v else {
                 return Err(format!("{}: dependency `{dname}` must be `{{ path = \"…\" }}` or `{{ git = \"…\", tag = \"…\" }}`", file.display()));
             };
@@ -172,11 +176,20 @@ impl Manifest {
             }
             let src = match (m.get("path"), m.get("git")) {
                 (Some(path), None) => {
+                    if let Some(k) = ["tag", "branch", "rev", "version"].into_iter().find(|k| m.contains_key(*k)) {
+                        return Err(format!("{}: dependency `{dname}`: `{k}` needs a `git` dependency; a `path` dependency builds the directory as it is", file.display()));
+                    }
                     let d = dir.join(path);
                     Source::Path(d.canonicalize().unwrap_or(d))
                 }
                 (None, Some(url)) => {
                     use crate::git::Reference;
+                    if crate::git::has_credentials(url) {
+                        return Err(format!(
+                            "{}: dependency `{dname}`: the git URL holds credentials, which would be printed and written to the lock file; remove them and let git supply them (a credential helper or an SSH key)",
+                            file.display()
+                        ));
+                    }
                     let refs: Vec<Reference> = [
                         m.get("tag").map(|t| Reference::Tag(t.clone())),
                         m.get("branch").map(|b| Reference::Branch(b.clone())),

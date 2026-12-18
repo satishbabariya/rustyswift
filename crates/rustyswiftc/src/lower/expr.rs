@@ -677,6 +677,27 @@ impl<'a> Lcx<'a> {
                 }
             }
             ExprKind::Member(base, name) => self.member(base, name, sp),
+            // a class's `lazy var` (`lazy_props.rs`): its storage is initialized in its cell,
+            // `self.__lazy·x.read("C.__lazy·x", |__l| __l.ts_lazy_get(init))`, not in a copy
+            ExprKind::Call(callee, args)
+                if let ExprKind::Member(store, m) = &callee.kind
+                    && m.name == "ts_lazy_get"
+                    && let ExprKind::Member(obj, pname) = &store.kind
+                    && pname.name.starts_with(crate::lazy_props::STORAGE_PREFIX)
+                    && let [a] = args.as_slice()
+                    && let Some((class, prop)) = self.class_prop_of(obj, &pname.name)
+                    && !class.is_empty() =>
+            {
+                let nsp = self.sp(pname.span);
+                let recv = self.class_recv(obj);
+                let field = self.class_field(recv, &class, &prop.name, nsp, sp);
+                let init = self.expr(&a.value);
+                let body = self.rb.method(self.rb.expr_ident("__l", sp), "ts_lazy_get", sp, thin_vec![init], sp);
+                let param = self.rb.param(self.rb.pat_ident("__l", false, sp), self.rb.ty_infer(sp), sp);
+                let f = self.rb.closure(thin_vec![param], None, body, false, sp);
+                let at = self.rb.str_lit(&format!("{class}.{}", prop.name), sp);
+                self.rb.method(field, "read", sp, thin_vec![at, f], sp)
+            }
             // Foundation's string methods were removed (#427): name the Rust replacement
             ExprKind::Call(callee, args)
                 if let ExprKind::Member(_, name) = &callee.kind
@@ -1354,10 +1375,11 @@ impl<'a> Lcx<'a> {
     fn generic_numeric(&self, t: &Type) -> Option<bool> {
         const FLOAT: [&str; 2] = ["FloatingPoint", "BinaryFloatingPoint"];
         const OTHER: [&str; 7] = ["AdditiveArithmetic", "Numeric", "SignedNumeric", "BinaryInteger", "FixedWidthInteger", "SignedInteger", "UnsignedInteger"];
-        if FLOAT.iter().any(|p| self.generic_conforms(t, p)) {
+        let builtin = |p: &&str| !self.ix.protocols.contains_key(*p) && self.generic_conforms(t, p);
+        if FLOAT.iter().any(builtin) {
             return Some(true);
         }
-        OTHER.iter().any(|p| self.generic_conforms(t, p)).then_some(false)
+        OTHER.iter().any(builtin).then_some(false)
     }
 
     /// A literal of a generic numeric type: `::rustyswift_rt::ts_int_literal::<T>(5)`.

@@ -100,13 +100,17 @@ pub struct Resolver {
 }
 
 /// The version requirements of a `version=…` reference key, one per comma-separated part.
+/// The requirements of a `version=` key: one per package that asked, separated by `;`
+/// (`version=^1.2; >=1.0, <3`), each kept whole so that its own pre-release rule applies.
 fn version_parts(key: &str) -> Option<Vec<String>> {
-    Some(key.strip_prefix("version=")?.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+    Some(key.strip_prefix("version=")?.split(';').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
 }
 
 /// Does a resolution for reference `have` also satisfy reference `want`?
+/// `have` may list several references that name its commit, separated by ` | `
+/// (`tag=v1 | tag=v1.0`): two packages that asked for the same commit differently.
 fn covers(have: &str, want: &str) -> bool {
-    have == want || matches!((version_parts(have), version_parts(want)), (Some(h), Some(w)) if w.iter().all(|p| h.contains(p)))
+    have.split(" | ").any(|have| have == want || matches!((version_parts(have), version_parts(want)), (Some(h), Some(w)) if w.iter().all(|p| h.contains(p))))
 }
 
 impl Resolver {
@@ -144,7 +148,7 @@ impl Resolver {
                         parts.push(p);
                     }
                 }
-                let both = parts.join(", ");
+                let both = parts.join("; ");
                 let rev = match self.old.get(name).filter(|l| l.url == url && covers(&l.reference, &format!("version={both}")) && self.mode != Mode::Update) {
                     Some(l) => l.rev.clone(),
                     None if self.mode == Mode::Locked => {
@@ -159,10 +163,16 @@ impl Resolver {
                 self.restart = true;
                 return checkout(name, &url, &rev);
             }
+            if self.mode == Mode::Locked {
+                return Err(format!("{} needs an update for `{name}` ({url} {reference}), and `--locked` was given", self.lock_path.display()));
+            }
             let rev = resolve_rev(&url, &src.reference)?;
             if rev != prev.rev {
                 return Err(format!("`{name}` is required at {} and at {reference}, which are different commits", prev.reference));
             }
+            // both references are recorded, so a `--locked` build needs neither
+            let pin = Locked { reference: format!("{} | {reference}", prev.reference), ..prev };
+            self.new.insert(name.to_string(), pin);
             return checkout(name, &url, &rev);
         }
         if let Some(pin) = self.pins.get(name).filter(|p| p.url == url && covers(&p.reference, &reference)).cloned() {
@@ -200,7 +210,12 @@ impl Resolver {
         for (name, l) in &self.new {
             text.push_str(&format!("{name} = {{ git = {}, ref = {}, rev = {} }}\n", quote(&l.url), quote(&l.reference), quote(&l.rev)));
         }
-        std::fs::write(&self.lock_path, text).map_err(|e| format!("cannot write {}: {e}", self.lock_path.display()))
+        // written beside it and renamed over it, so a concurrent build reads the old file or the new one
+        let tmp = self.lock_path.with_extension(format!("lock.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &self.lock_path)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot write {}: {e}", self.lock_path.display())
+        })
     }
 }
 
@@ -216,7 +231,15 @@ fn parse_lock(text: &str, path: &Path) -> Result<BTreeMap<String, Locked>, Strin
             return Err(format!("{}: `{name}` must be an inline table", path.display()));
         };
         let field = |k: &str| m.get(k).cloned().ok_or_else(|| format!("{}: `{name}` needs `{k}`", path.display()));
-        out.insert(name.clone(), Locked { url: field("git")?, reference: field("ref")?, rev: field("rev")? });
+        // (the name and the commit become path components of the checkout)
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("{}: `{name}` is not a dependency name", path.display()));
+        }
+        let rev = field("rev")?;
+        if !is_full_sha(&rev) {
+            return Err(format!("{}: `{name}`: `{rev}` is not a full commit id", path.display()));
+        }
+        out.insert(name.clone(), Locked { url: field("git")?, reference: field("ref")?, rev });
     }
     Ok(out)
 }
@@ -242,6 +265,15 @@ fn git(args: &[&str], dir: Option<&Path>) -> Result<String, String> {
         return Err(format!("`git {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Does `url` carry credentials (`https://token@host/…`, `ssh://user:password@host/…`)? An SSH
+/// user name alone (`git@host:…`, `ssh://git@host/…`) is not one.
+pub fn has_credentials(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((user, _)) = authority.rsplit_once('@') else { return false };
+    user.contains(':') || !scheme.eq_ignore_ascii_case("ssh") && !scheme.eq_ignore_ascii_case("git+ssh")
 }
 
 fn is_full_sha(s: &str) -> bool {
@@ -424,12 +456,13 @@ impl Version {
     }
 }
 
-/// `^1.2` (the default: `1.2` means `^1.2`), `~1.2.3`, `=1.2.3`, `>=1.2, <2`, `*`.
+/// `^1.2` (the default: `1.2` means `^1.2`), `~1.2.3`, `=1.2.3`, `>=1.2, <2`, `*`; several
+/// packages' requirements joined by `;` must all hold.
 #[derive(Debug)]
 struct VersionReq {
     text: String,
-    /// every comparator must hold
-    all: Vec<(Op, Version, usize)>,
+    /// every comparator of every group must hold; a group is one package's requirement
+    groups: Vec<Vec<(Op, Version, usize)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -445,8 +478,16 @@ enum Op {
 
 impl VersionReq {
     fn parse(text: &str) -> Result<VersionReq, String> {
+        let mut groups = vec![];
+        for group in text.split(';') {
+            groups.push(Self::parse_group(group, text)?);
+        }
+        Ok(VersionReq { text: text.to_string(), groups })
+    }
+
+    fn parse_group(group: &str, text: &str) -> Result<Vec<(Op, Version, usize)>, String> {
         let mut all = vec![];
-        for part in text.split(',').map(str::trim).filter(|p| !p.is_empty() && *p != "*") {
+        for part in group.split(',').map(str::trim).filter(|p| !p.is_empty() && *p != "*") {
             let (op, rest) = [(">=", Op::Ge), ("<=", Op::Le), (">", Op::Gt), ("<", Op::Lt), ("=", Op::Exact), ("^", Op::Caret), ("~", Op::Tilde)]
                 .iter()
                 .find_map(|(p, op)| part.strip_prefix(p).map(|r| (*op, r.trim())))
@@ -455,37 +496,36 @@ impl VersionReq {
             let v = Version::parse(rest).ok_or_else(|| format!("`{text}` is not a version requirement (such as \"^1.2\")"))?;
             all.push((op, v, rest.split('-').next().unwrap_or(rest).split('.').count()));
         }
-        Ok(VersionReq { text: text.to_string(), all })
+        Ok(all)
     }
 
     fn matches(&self, v: &Version) -> bool {
+        self.groups.iter().all(|all| Self::group_matches(all, v))
+    }
+
+    fn group_matches(all: &[(Op, Version, usize)], v: &Version) -> bool {
         // a pre-release matches only a requirement that names one
-        if v.pre.is_some() && !self.all.iter().any(|(_, r, _)| r.pre.is_some() && (r.major, r.minor, r.patch) == (v.major, v.minor, v.patch)) {
+        if v.pre.is_some() && !all.iter().any(|(_, r, _)| r.pre.is_some() && (r.major, r.minor, r.patch) == (v.major, v.minor, v.patch)) {
             return false;
         }
-        self.all.iter().all(|(op, r, parts)| {
-            let upper = |v: &Version, bump: &Version| *v < *bump;
-            match op {
-                Op::Exact => *v == *r || (*parts < 3 && v.major == r.major && (*parts < 2 || v.minor == r.minor)),
-                Op::Ge => *v >= *r,
-                Op::Gt => *v > *r,
-                Op::Le => *v <= *r,
-                Op::Lt => *v < *r,
-                Op::Tilde => {
-                    let bump = if *parts == 1 { Version { major: r.major + 1, minor: 0, patch: 0, pre: None } } else { Version { major: r.major, minor: r.minor + 1, patch: 0, pre: None } };
-                    *v >= *r && upper(v, &bump)
-                }
-                Op::Caret => {
-                    // the left-most non-zero part may not change
-                    let bump = if r.major > 0 || *parts == 1 {
-                        Version { major: r.major + 1, minor: 0, patch: 0, pre: None }
+        // (the upper bounds compare the fixed parts, never `major + 1`, which may overflow)
+        all.iter().all(|(op, r, parts)| match op {
+            Op::Exact => *v == *r || (*parts < 3 && v.major == r.major && (*parts < 2 || v.minor == r.minor)),
+            Op::Ge => *v >= *r,
+            Op::Gt => *v > *r,
+            Op::Le => *v <= *r,
+            Op::Lt => *v < *r,
+            Op::Tilde => *v >= *r && v.major == r.major && (*parts == 1 || v.minor == r.minor),
+            // the left-most non-zero part may not change
+            Op::Caret => {
+                *v >= *r
+                    && if r.major > 0 || *parts == 1 {
+                        v.major == r.major
                     } else if r.minor > 0 || *parts == 2 {
-                        Version { major: 0, minor: r.minor + 1, patch: 0, pre: None }
+                        v.major == 0 && v.minor == r.minor
                     } else {
-                        Version { major: 0, minor: 0, patch: r.patch + 1, pre: None }
-                    };
-                    *v >= *r && upper(v, &bump)
-                }
+                        v.major == 0 && v.minor == 0 && v.patch == r.patch
+                    }
             }
         })
     }
@@ -508,23 +548,43 @@ mod tests {
         assert!(Version::parse("1.0.0-alpha").unwrap() < Version::parse("1.0.0").unwrap());
         assert!(Version::parse("1.0.0-alpha.2").unwrap() < Version::parse("1.0.0-alpha.10").unwrap());
         assert!(VersionReq::parse("one").is_err());
+        assert!(m("^18446744073709551615.0.0", "18446744073709551615.2.0"));
+        assert!(m("~1.2", "1.2.7") && !m("~1.2", "1.3.0") && m("~1", "1.9.0"));
+        // each package's requirement keeps its own pre-release rule
+        assert!(!m(">=1.0, <3; =2.0.0-beta.1", "2.0.0-beta.1"));
+        assert!(m(">=1.0, <3; ^2.0", "2.1.0"));
     }
 
     use super::*;
 
     #[test]
     fn merged_requirements_cover_their_parts() {
-        assert!(covers("version=^1.2, ^1.4", "version=^1.4"));
+        assert!(covers("version=^1.2; ^1.4", "version=^1.4"));
+        assert!(!covers("version=^1.2, ^1.4", "version=^1.4"));
         assert!(covers("tag=v1", "tag=v1"));
         assert!(!covers("version=^1.2", "version=^1.4"));
         assert!(!covers("tag=v1", "version=^1"));
+        assert!(covers("tag=v1 | tag=v1.0", "tag=v1.0") && covers("tag=v1 | version=^1.2", "version=^1.2"));
     }
 
     #[test]
     fn reads_its_own_lock_file() {
-        let text = "[git]\nJson = { git = \"https://x/json.git\", ref = \"tag=v1\", rev = \"abc\" }\n";
+        let text = "[git]\nJson = { git = \"https://x/json.git\", ref = \"tag=v1\", rev = \"0123456789abcdef0123456789abcdef01234567\" }\n";
         let l = parse_lock(text, Path::new("rustyswift.lock")).unwrap();
-        assert_eq!(l["Json"], Locked { url: "https://x/json.git".into(), reference: "tag=v1".into(), rev: "abc".into() });
+        assert_eq!(l["Json"], Locked { url: "https://x/json.git".into(), reference: "tag=v1".into(), rev: "0123456789abcdef0123456789abcdef01234567".into() });
+        assert!(parse_lock("[git]\nJson = { git = \"x\", ref = \"tag=v1\", rev = \"../../x\" }\n", Path::new("l")).is_err());
+        assert!(parse_lock("[git]\n\"../x\" = { git = \"x\", ref = \"tag=v1\", rev = \"0123456789abcdef0123456789abcdef01234567\" }\n", Path::new("l")).is_err());
+    }
+
+    #[test]
+    fn credentials_in_urls() {
+        assert!(has_credentials("https://token@github.com/a/b.git"));
+        assert!(has_credentials("https://user:pw@github.com/a/b.git"));
+        assert!(has_credentials("ssh://git:pw@host/a.git"));
+        assert!(!has_credentials("ssh://git@host/a.git"));
+        assert!(!has_credentials("git@github.com:a/b.git"));
+        assert!(!has_credentials("https://github.com/a/b.git"));
+        assert!(!has_credentials("https://github.com/a/b@c.git"));
     }
 
     #[test]

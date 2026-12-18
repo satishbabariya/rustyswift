@@ -324,7 +324,7 @@ impl<'a> Lcx<'a> {
                     let fe = self.rb.field(self.rb.expr_ident("self", sp), &f, sp, sp);
                     let r = self.rb.addr_of(false, fe, sp);
                     // a `lazy var`'s storage prints under Swift's name for it
-                    let label = match f.strip_prefix("__lazy_") {
+                    let label = match f.strip_prefix(crate::lazy_props::STORAGE_PREFIX) {
                         Some(n) => format!("$__lazy_storage_$_{n}"),
                         None => f.to_string(),
                     };

@@ -330,7 +330,12 @@ impl Lcx<'_> {
         }
         let types = &self.sess.opts.crate_types;
         let wants_bin = types.is_empty() || types.iter().any(|t| format!("{t:?}") == "Executable");
-        let has_top_code = file.items.iter().any(|i| matches!(i.kind, ItemKind::Stmt(_)));
+        // (a variable's initializer is top-level code too: `var n = initial()` runs in order)
+        let has_top_code = file.items.iter().any(|i| match &i.kind {
+            ItemKind::Stmt(_) => true,
+            ItemKind::Var(v) => v.init.is_some() && !i.mods.is_static,
+            _ => false,
+        });
         let mut fields = String::new();
         let mut inits = String::new();
         let mut sp0 = None;
