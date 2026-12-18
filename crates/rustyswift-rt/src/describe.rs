@@ -836,10 +836,10 @@ pub struct ErasedMetatype(&'static str);
 
 impl SwiftDescription for ErasedMetatype {
     fn description(&self) -> String {
-        swift_type_name(self.0)
+        swift_type_name(self.0, false)
     }
     fn debugDescription(&self) -> String {
-        swift_type_name(self.0)
+        swift_type_name(self.0, true)
     }
 }
 
@@ -849,33 +849,49 @@ pub fn ts_erased_type_of<T: ?Sized>(_: &T) -> ErasedMetatype {
 }
 
 /// `main::Stack<i64>` → `Stack<Int>`; `alloc::rc::Rc<main::Dog>` → `Dog` (a class reference).
-fn swift_type_name(rust: &str) -> String {
+/// The Rust path tells the program's types (kept by name, `main.Stack` when `qualified`) from
+/// the standard ones and the runtime's wrappers, so a user type named `Box` or `Vec` is itself.
+fn swift_type_name(rust: &str, qualified: bool) -> String {
     let mut out = String::new();
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
         if word.is_empty() {
             return;
         }
-        let last = word.rsplit("::").next().unwrap_or(word);
-        out.push_str(match last {
-            "i64" | "isize" => "Int",
-            "i32" => "Int32",
-            "i16" => "Int16",
-            "i8" => "Int8",
-            "u64" | "usize" => "UInt",
-            "u32" => "UInt32",
-            "u16" => "UInt16",
-            "u8" => "UInt8",
-            "f64" => "Double",
-            "f32" => "Float",
-            "bool" => "Bool",
-            "char" => "Character",
-            "Vec" => "Array",
-            "HashMap" | "IndexMap" => "Dictionary",
-            "HashSet" | "IndexSet" => "Set",
-            "Rc" | "Box" | "Field" => "\u{0}",
-            other => other,
-        });
+        let last = word.rsplit("::").next().unwrap_or(word).to_string();
+        let std_name = |n: &str| if qualified { format!("Swift.{n}") } else { n.to_string() };
+        let name = if !word.contains("::") {
+            match last.as_str() {
+                "i64" | "isize" => std_name("Int"),
+                "i32" => std_name("Int32"),
+                "i16" => std_name("Int16"),
+                "i8" => std_name("Int8"),
+                "usize" => std_name("UInt"),
+                "u64" => std_name("UInt64"),
+                "u32" => std_name("UInt32"),
+                "u16" => std_name("UInt16"),
+                "u8" => std_name("UInt8"),
+                "f64" => std_name("Double"),
+                "f32" => std_name("Float"),
+                "bool" => std_name("Bool"),
+                "char" => std_name("Character"),
+                "str" => std_name("String"),
+                other => other.to_string(),
+            }
+        } else {
+            let root = word.split("::").next().unwrap_or("");
+            match (root, last.as_str()) {
+                ("alloc", "Rc" | "Box") | ("rustyswift_rt", "Field") => "\u{0}".to_string(),
+                ("alloc", "Vec") => std_name("Array"),
+                ("core" | "std", "Option") => std_name("Optional"),
+                ("std" | "indexmap", "HashMap" | "IndexMap") => std_name("Dictionary"),
+                ("std" | "indexmap", "HashSet" | "IndexSet") => std_name("Set"),
+                ("alloc" | "core" | "std" | "rustyswift_rt", n) => std_name(n),
+                (_, n) if qualified => format!("{MODULE_NAME}.{n}"),
+                (_, n) => n.to_string(),
+            }
+        };
+        out.push_str(&name);
         word.clear();
     };
     for c in rust.chars() {
@@ -917,9 +933,14 @@ mod erased_type_name_tests {
 
     #[test]
     fn swift_spelling() {
-        assert_eq!(swift_type_name("main::Circle"), "Circle");
-        assert_eq!(swift_type_name("main::Stack<i64>"), "Stack<Int>");
-        assert_eq!(swift_type_name("alloc::rc::Rc<main::Dog>"), "Dog");
-        assert_eq!(swift_type_name("main::Pair<alloc::vec::Vec<f64>, bool>"), "Pair<Array<Double>, Bool>");
+        assert_eq!(swift_type_name("main::Circle", false), "Circle");
+        assert_eq!(swift_type_name("main::Stack<i64>", false), "Stack<Int>");
+        assert_eq!(swift_type_name("alloc::rc::Rc<main::Dog>", false), "Dog");
+        assert_eq!(swift_type_name("main::Pair<alloc::vec::Vec<f64>, bool>", false), "Pair<Array<Double>, Bool>");
+        // the program's own `Box`, `Field` and `Vec` are not the runtime's
+        assert_eq!(swift_type_name("main::Box<core::option::Option<i64>>", false), "Box<Optional<Int>>");
+        assert_eq!(swift_type_name("main::Field", false), "Field");
+        assert_eq!(swift_type_name("main::Vec<u64, usize>", false), "Vec<UInt64, UInt>");
+        assert_eq!(swift_type_name("main::Stack<i64>", true), "main.Stack<Swift.Int>");
     }
 }

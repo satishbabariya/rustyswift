@@ -1255,7 +1255,11 @@ impl<'a> Lcx<'a> {
         for (i, (pty, pname)) in trait_impls.iter().enumerate() {
             let mut assoc = ThinVec::new();
             for m in routed.remove(&i).unwrap_or_default() {
+                // a stored property's generated witness (its setter assigns the property, which
+                // runs its observers: `setter_fn`)
+                self.witness_member = witnesses.iter().any(|(_, w)| std::ptr::eq(w, m));
                 self.member_into(m, &mut assoc, FnKind::Method, false);
+                self.witness_member = false;
             }
             for m in self.shadowing_members(pname, &name.name, &all_members) {
                 self.member_into(&m, &mut assoc, FnKind::Method, false);
@@ -1773,7 +1777,9 @@ impl<'a> Lcx<'a> {
         let mut si = m.clone();
         // an object's setter writes through its cells: `&self` (#235)
         si.mods = Modifiers { is_mutating: !self.in_class_type(), ..Default::default() };
-        let saved = self.observing.replace(prop.name.clone());
+        // (the generated witness of a stored property is not its observer: its `self.x = v`
+        // goes through the observed setter)
+        let saved = if self.witness_member { self.observing.take() } else { self.observing.replace(prop.name.clone()) };
         let func = self.func(&si, &f, kind);
         self.observing = saved;
         if let Some(func) = func {

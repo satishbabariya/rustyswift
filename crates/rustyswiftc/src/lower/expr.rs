@@ -5146,6 +5146,11 @@ impl<'a> Lcx<'a> {
                 p.segments.push(r::PathSegment::from_ident(self.rb.ident(if rrc { "ts_rrc_empty" } else { "new" }, csp)));
                 self.rb.call(self.rb.expr_path(p), ThinVec::new(), sp)
             }
+            // `Optional(2)`: the value typed as itself (a literal is an `Int`)
+            [a] if a.label.is_none() && tname == "Optional" => {
+                let v = self.expr(&a.value);
+                self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp)
+            }
             [a] if a.label.is_none() => {
                 let v = self.expr_with(&a.value, Some(&infer_ty()));
                 let mut p = self.type_ref_path(t, csp);

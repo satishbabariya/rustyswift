@@ -1,0 +1,7 @@
+Box<Int>
+Box<Optional<Int>>
+Box<UInt64>
+Box<UInt>
+Field Vec
+Box<Int> Field
+Optional<Int>

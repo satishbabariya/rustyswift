@@ -227,6 +227,8 @@ pub struct Lcx<'a> {
     pub unboxed_fn: bool,
     /// the property whose observers are being lowered: assigning it there is a plain store
     pub observing: Option<String>,
+    /// lowering a stored property's generated protocol witness (`item.rs`)
+    pub witness_member: bool,
     /// Guards produced by text literal patterns (`case "+"`), taken by the pattern's user.
     pub pat_guards: Vec<Box<rustc_ast::Expr>>,
     /// Nesting depth of `pat_refutable` (1 = a whole pattern).
@@ -484,6 +486,7 @@ impl<'a> Lcx<'a> {
             pending_label: None,
             unboxed_fn: false,
             observing: None,
+            witness_member: false,
             pat_guards: Vec::new(),
             pat_depth: 0,
             ty_overlay: Default::default(),
