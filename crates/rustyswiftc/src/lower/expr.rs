@@ -453,6 +453,19 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
         let expected = norm.as_ref();
+        // `let y: Double? = Optional(2)`: the wrapped value typed as the expected payload
+        if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
+            && let ExprKind::Call(callee, args) = &e.kind
+            && let ExprKind::Ident(id, g) = &callee.kind
+            && id.name == "Optional"
+            && g.is_empty()
+            && let [a] = &args[..]
+            && a.label.is_none()
+        {
+            let inner = (**inner).clone();
+            let v = self.expr_with(&a.value, Some(&inner));
+            return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
+        }
         if !matches!(e.kind, ExprKind::OptionalChain(_)) && chain_spine_has_optional(e) && !self.chain_tops.contains(&(e.span.lo, e.span.hi)) {
             return self.optional_chain(e, sp);
         }

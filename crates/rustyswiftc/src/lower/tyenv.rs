@@ -806,6 +806,7 @@ impl<'a> Lcx<'a> {
                     ("Int16" | "UInt16", "magnitude") => named_type("UInt16"),
                     ("Int8" | "UInt8", "magnitude") => named_type("UInt8"),
                     ("UInt", "magnitude") => named_type("UInt"),
+                    (_, "hashValue") => named_type("Int"),
                     _ => self.ix.property_type(n, name)?.clone(),
                 }
             }
