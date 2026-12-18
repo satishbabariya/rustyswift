@@ -862,9 +862,11 @@ impl<'a> Lcx<'a> {
         }
         v.push(self.rb.attr_list(self.sess, "allow", &["incomplete_features"], true, sp));
         // the standard library's RustySwift part: `_isDebugAssertConfiguration()` in its `assert`
-        // is evaluated in the program that inlines it (rustyswift_rt::functions)
+        // is evaluated in the program that inlines it (rustyswift_rt::functions), and Rust's
+        // compiler intrinsics are its `Builtin` (`std.intrinsics.ctpop(self)`, as Swift's
+        // standard library calls `Builtin.int_ctpop`)
         if !self.with_core {
-            v.push(self.rb.attr_list(self.sess, "feature", &["rustc_attrs"], true, sp));
+            v.push(self.rb.attr_list(self.sess, "feature", &["rustc_attrs", "core_intrinsics"], true, sp));
             v.push(self.rb.attr_list(self.sess, "allow", &["internal_features"], true, sp));
             v.push(self.rb.attr_word(self.sess, "rustc_preserve_ub_checks", true, sp));
         }

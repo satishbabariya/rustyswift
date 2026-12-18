@@ -10,18 +10,8 @@ pub trait SwiftInteger: Sized {
     fn ts_max() -> Self;
     /// Swift `Int.min`, a static property lowered as `i64::ts_min()` (renamed: collides with `Ord::min`).
     fn ts_min() -> Self;
-    /// Swift `nonzeroBitCount` (the number of one bits).
-    fn nonzeroBitCount(&self) -> i64;
-    /// Swift `leadingZeroBitCount`.
-    fn leadingZeroBitCount(&self) -> i64;
-    /// Swift `trailingZeroBitCount` (the bit width for zero).
-    fn trailingZeroBitCount(&self) -> i64;
     /// Swift `Int.bitWidth`, a static property lowered as `i64::bitWidth()`.
     fn bitWidth() -> i64;
-    /// Swift `advanced(by:)` (`Strideable`; the stride is an `Int`). Traps on overflow.
-    fn advanced__by(&self, n: i64) -> Self;
-    /// Swift `distance(to:)` (`Strideable`): `other - self`, as an `Int`. Traps on overflow.
-    fn distance__to(&self, other: Self) -> i64;
 }
 
 macro_rules! int_impls {
@@ -31,22 +21,12 @@ macro_rules! int_impls {
             fn magnitude(&self) -> $m {
                 self.unsigned_abs()
             }
+            #[inline]
             fn ts_max() -> $t { <$t>::MAX }
+            #[inline]
             fn ts_min() -> $t { <$t>::MIN }
-            fn nonzeroBitCount(&self) -> i64 { self.count_ones() as i64 }
-            fn leadingZeroBitCount(&self) -> i64 { self.leading_zeros() as i64 }
-            fn trailingZeroBitCount(&self) -> i64 { self.trailing_zeros() as i64 }
+            #[inline]
             fn bitWidth() -> i64 { <$t>::BITS as i64 }
-            #[track_caller]
-            fn advanced__by(&self, n: i64) -> $t {
-                (*self as i128).checked_add(n as i128).and_then(|v| <$t>::try_from(v).ok())
-                    .unwrap_or_else(|| panic!("Fatal error: arithmetic overflow"))
-            }
-            #[track_caller]
-            fn distance__to(&self, other: $t) -> i64 {
-                (other as i128).checked_sub(*self as i128).and_then(|v| i64::try_from(v).ok())
-                    .unwrap_or_else(|| panic!("Fatal error: arithmetic overflow"))
-            }
         }
     )*};
 }
@@ -262,6 +242,7 @@ pub trait ExactSource: Copy {
 macro_rules! exact_source_int {
     ($($t:ty),*) => {$(
         impl ExactSource for $t {
+            #[inline]
             fn ts_exact_int(self) -> Option<i128> { i128::try_from(self).ok() }
             fn ts_exact_f64(self) -> (f64, bool) {
                 let f = self as f64;
@@ -319,7 +300,7 @@ pub trait TruncSource: Copy {
     fn ts_bits(self) -> i128;
 }
 macro_rules! trunc_source {
-    ($($t:ty),*) => {$( impl TruncSource for $t { fn ts_bits(self) -> i128 { self as i128 } } )*};
+    ($($t:ty),*) => {$( impl TruncSource for $t { #[inline] fn ts_bits(self) -> i128 { self as i128 } } )*};
 }
 trunc_source!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 
@@ -334,6 +315,7 @@ fn check_radix(radix: i64) -> u32 {
 macro_rules! int_init_impls {
     ($($t:ty),*) => {$(
         impl SwiftIntegerInit for $t {
+            #[inline]
             fn init__exactly<S: ExactSource>(source: S) -> Option<$t> {
                 source.ts_exact_int().and_then(|v| <$t>::try_from(v).ok())
             }
@@ -342,9 +324,11 @@ macro_rules! int_init_impls {
                 let radix = check_radix(radix);
                 text.with_str(|s| crate::convert::parse_radix::<$t>(s, radix))
             }
+            #[inline]
             fn init__truncatingIfNeeded<S: TruncSource>(source: S) -> $t {
                 source.ts_bits() as $t
             }
+            #[inline]
             fn init__clamping<S: ExactSource>(source: S) -> $t {
                 match source.ts_exact_int() {
                     Some(v) => <$t>::try_from(v).unwrap_or(if v < 0 { <$t>::MIN } else { <$t>::MAX }),

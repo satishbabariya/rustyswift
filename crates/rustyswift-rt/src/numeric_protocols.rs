@@ -31,8 +31,10 @@ pub trait Numeric: AdditiveArithmetic + Mul<Output = Self> + MulAssign {}
 /// Swift `SignedNumeric`: `Numeric` with negation.
 pub trait SignedNumeric: Numeric + Neg<Output = Self> {}
 
-/// Swift `BinaryInteger`: integer division, remainder and comparison, and the integer
-/// members (`isMultiple(of:)`, …).
+/// Swift `BinaryInteger`: integer division, remainder and comparison, the per-type members
+/// (`magnitude`, `Self.max`, …) and the conversions from any integer (`T(exactly:)`,
+/// `T(truncatingIfNeeded:)`, `T(clamping:)`, and `T(x)` through [`ts_int_convert`]). The
+/// members written with these are the core's `extension BinaryInteger` (`stdlib/Integers.swift`).
 pub trait BinaryInteger:
     Numeric
     + Ord
@@ -43,6 +45,10 @@ pub trait BinaryInteger:
     + Rem<Output = Self>
     + RemAssign
     + crate::numeric::SwiftInteger
+    + crate::numeric::SwiftIntegerInit
+    + crate::numeric::ExactSource
+    + crate::numeric::TruncSource
+    + crate::numeric::SwiftWrapping
     + ConvertFrom<i64, Output = Self>
     + ConvertFrom<f64, Output = Self>
 {
@@ -153,6 +159,27 @@ mod tests {
 #[inline]
 pub fn ts_int_literal<T: AdditiveArithmetic>(v: i128) -> T {
     T::ts_from_int_literal(v)
+}
+
+/// `U(x)` where `x` or `U` is a generic integer (`numericCast`): the value, trapping as Swift
+/// does when `U` cannot hold it. Both concrete, the conversion is `ts_convert`.
+#[track_caller]
+#[inline]
+pub fn ts_int_convert<U: crate::numeric::SwiftIntegerInit, S: crate::numeric::ExactSource>(x: S) -> U {
+    match U::init__exactly(x) {
+        Some(v) => v,
+        None => int_convert_failed::<U, S>(x),
+    }
+}
+
+#[track_caller]
+#[cold]
+#[inline(never)]
+fn int_convert_failed<U: crate::numeric::SwiftIntegerInit, S: crate::numeric::ExactSource>(x: S) -> ! {
+    if x.ts_exact_int().is_some_and(|v| v < 0) && U::init__exactly(-1i64).is_none() {
+        crate::functions::_trap("Fatal error: Negative value is not representable")
+    }
+    crate::functions::_trap("Fatal error: Not enough bits to represent the passed value")
 }
 
 /// A floating-point literal of a generic floating-point type.

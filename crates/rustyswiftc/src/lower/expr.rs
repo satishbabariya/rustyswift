@@ -722,8 +722,11 @@ impl<'a> Lcx<'a> {
                     && self.is_generic_name(&id.name)
                     && self.generic_numeric(&crate::index::named_type(&id.name)).is_some() =>
             {
-                let v = self.expr(&a.value);
                 let t = crate::index::named_type(&id.name);
+                if let Some(c) = self.generic_int_convert(&t, &a.value, false, sp) {
+                    return c;
+                }
+                let v = self.expr(&a.value);
                 let ty = self.ty(&t, TyPos::Other);
                 let infer = self.rb.ty_infer(sp);
                 let mut path = self.rb.global_path(&["rustyswift_rt", "ts_convert"], sp);
@@ -1393,6 +1396,41 @@ impl<'a> Lcx<'a> {
         OTHER.iter().any(builtin).then_some(false)
     }
 
+    /// A generic parameter (or `Self`) constrained to one of Swift's integer protocols, which
+    /// convert from any integer (`T(exactly:)`, `ts_int_convert`).
+    pub(super) fn generic_integer(&self, t: &Type) -> bool {
+        const INT: [&str; 4] = ["BinaryInteger", "FixedWidthInteger", "SignedInteger", "UnsignedInteger"];
+        INT.iter().any(|p| !self.ix.protocols.contains_key(*p) && self.generic_conforms(t, p))
+    }
+
+    /// `U(x)` between integers where `U` or `x`'s type is a generic integer (`numericCast`):
+    /// `::rustyswift_rt::ts_int_convert::<U, _>(x)`, which needs no `ConvertFrom` pair. `None`
+    /// when the conversion is not one (a concrete pair, an `Int` into a generic `U`, which the
+    /// protocol's `ConvertFrom<i64>` covers unless `from_int`, or a non-integer).
+    fn generic_int_convert(&mut self, target: &Type, arg: &Expr, from_int: bool, sp: rustc_span::Span) -> Option<PExpr> {
+        let is_int = |n: &str| super::tyenv::numeric_rust(n).is_some_and(|r| r.starts_with(['i', 'u']));
+        let target_generic = self.generic_integer(target);
+        let target_int = target_generic || matches!(&target.kind, TypeKind::Path(s) if s.len() == 1 && is_int(&s[0].name.name));
+        if !target_int || is_literalish(arg) {
+            return None;
+        }
+        let src = self.type_of(arg).map(|t| self.norm_ty(&t))?;
+        let src_ok = self.generic_integer(&src)
+            || (target_generic && matches!(&src.kind, TypeKind::Path(s) if s.len() == 1 && is_int(&s[0].name.name) && (from_int || super::tyenv::numeric_rust(&s[0].name.name) != Some("i64"))));
+        if !src_ok {
+            return None;
+        }
+        let v = self.expr(&arg);
+        let ty = self.ty(target, TyPos::Other);
+        let infer = self.rb.ty_infer(sp);
+        let mut path = self.rb.global_path(&["rustyswift_rt", "ts_int_convert"], sp);
+        path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+            span: sp,
+            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty)), r::AngleBracketedArg::Arg(r::GenericArg::Type(infer))],
+        })));
+        Some(self.rb.call(self.rb.expr_path(path), thin_vec![v], sp))
+    }
+
     /// A literal of a generic numeric type: `::rustyswift_rt::ts_int_literal::<T>(5)`.
     fn generic_literal(&mut self, f: &str, t: &Type, lit: PExpr, sp: rustc_span::Span) -> PExpr {
         let mut path = self.rb.global_path(&["rustyswift_rt", f], sp);
@@ -1637,7 +1675,9 @@ impl<'a> Lcx<'a> {
             let std_seq = self.ix.conformances.get(ty).is_some_and(|ps| {
                 ps.iter().any(|p| (p == "Sequence" || super::is_collection_protocol(p)) && !self.ix.protocols.contains_key(p))
             });
+            // (`std`, `core` and `alloc` are the crates: `std.intrinsics.ctpop(self)`)
             let unresolved = !self.ix.funcs_by_base.contains_key(name)
+                && !matches!(name, "std" | "core" | "alloc")
                 && !self.ix.types.contains(name)
                 && !self.is_generic_name(name)
                 && !name.starts_with(|c: char| c.is_uppercase())
@@ -4974,6 +5014,22 @@ impl<'a> Lcx<'a> {
     fn construct(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
         let csp = self.sp(callee_span);
         let tname = self.type_ref_name(t);
+        // `Int(x)`, `Self(x)` from or to a generic integer (`numericCast`)
+        if let [a] = args
+            && a.label.is_none()
+        {
+            // `Self(n)` in `extension BinaryInteger`, from an `Int` too
+            let target = match t {
+                TypeRef::Builtin(b, g) | TypeRef::Named(b, g) if g.is_empty() => Some((crate::index::named_type(b), false)),
+                TypeRef::SelfType if self.is_generic_name("Self") => Some((crate::index::named_type("Self"), true)),
+                _ => None,
+            };
+            if let Some((target, from_int)) = target
+                && let Some(c) = self.generic_int_convert(&target, &a.value, from_int, sp)
+            {
+                return c;
+            }
+        }
         // primitive conversions
         if let TypeRef::Builtin(b, _) = t {
             match (b.as_str(), args) {

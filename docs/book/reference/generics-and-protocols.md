@@ -177,7 +177,7 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `Error` | `Debug + Display + std::error::Error` | can be thrown |
 | `CaseIterable` (enums) | — | `allCases` |
 | `AdditiveArithmetic`, `Numeric`, `SignedNumeric` | the runtime's traits of the same names | `+`, `-`, `*`, negation, integer literals and `zero` in generic code |
-| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the runtime's traits | also `/`, `%`, comparison, `isMultiple(of:)`, `T(x)` |
+| `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the runtime's traits | also `/`, `%`, comparison, `isMultiple(of:)`, the bit counts, `T(x)` and `Int(x)` from any integer, `numericCast` |
 | `FloatingPoint`, `BinaryFloatingPoint` | the runtime's traits | also `/`, float literals, `squareRoot()`, `T(x)` |
 
 Generic numeric code uses the numeric protocols as in Swift; the integer types, `Double` and
