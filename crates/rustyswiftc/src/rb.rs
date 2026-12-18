@@ -677,6 +677,11 @@ impl Rb {
             sp,
         )
     }
+    /// `#[name]` (outer) or `#![name]` (inner)
+    pub fn attr_word(&self, sess: &rustc_session::Session, name: &str, inner: bool, sp: Span) -> Attribute {
+        let item = AttrItem { unsafety: Safety::Default, path: self.path(&[name], sp), args: AttrArgs::Empty, span: sp };
+        rustc_ast::attr::mk_attr_from_item(&sess.psess.attr_id_generator, item, None, if inner { AttrStyle::Inner } else { AttrStyle::Outer }, sp)
+    }
 }
 
 /// Escape a decoded string so it is valid as the *source text* of a Rust string literal

@@ -54,9 +54,6 @@ pub const ARITY_RENAMES: &[(&str, usize, &str)] = &[
 ];
 pub const FREE_ARITY_RENAMES: &[(&str, usize, &str)] =
     &[
-        ("fatalError", 0, "ts_fatalError_0"),
-        ("assert", 1, "ts_assert_1"),
-        ("precondition", 1, "ts_precondition_1"),
         ("min", 3, "ts_min_3"),
         ("min", 4, "ts_min_4"),
         ("max", 3, "ts_max_3"),
@@ -4028,13 +4025,29 @@ impl<'a> Lcx<'a> {
                 // a function of the standard library's RustySwift part: its arguments are lowered
                 // as a runtime function's were, unless its declaration changes how one is passed
                 // (`borrow xs` for a sequence parameter)
+                // (`borrow xs` for a sequence parameter, an `@autoclosure` parameter)
                 if core_call
                     && mapping.iter().all(|m| matches!(m, ArgMap::Arg(_)))
                     && !args.iter().any(|a| matches!(a.value.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)))
+                    && !f.params.iter().any(|p| p.autoclosure)
                 {
                     let lowered = self.foreign_args(base, args, &callee);
                     return (f.mangled.clone(), lowered, Some(f.clone()));
                 }
+                // an argument for an `@autoclosure` parameter is a closure that evaluates it
+                let wrapped: Vec<Arg>;
+                let args: &[Arg] = if f.params.iter().any(|p| p.autoclosure) {
+                    let mut w = args.to_vec();
+                    for (p, m) in f.params.iter().zip(&mapping) {
+                        if let (true, ArgMap::Arg(i)) = (p.autoclosure, m) {
+                            w[*i].value = autoclosure(&args[*i].value);
+                        }
+                    }
+                    wrapped = w;
+                    &wrapped
+                } else {
+                    args
+                };
                 // (a method's parameter types may also mention its owner's type parameters, which the
                 // receiver binds: only a free function's are bound from its arguments)
                 let bind_args: &[Arg] = if matches!(callee, Callee::Free) { args } else { &[] };
@@ -4121,6 +4134,13 @@ impl<'a> Lcx<'a> {
                         ArgMap::Arg(i) => self.arg_for_param(&args[i], p),
                         ArgMap::Default => {
                             let d = p.default.as_ref().expect("default");
+                            let closed;
+                            let d = if p.autoclosure {
+                                closed = autoclosure(d);
+                                &closed
+                            } else {
+                                d
+                            };
                             let v = self.expr_unboxed(d, Some(&p.ty));
                             // a `borrowing` parameter's default is a borrow of a temporary
                             if p.mode == ParamMode::Borrowing {
@@ -5848,7 +5868,12 @@ impl<'a> Lcx<'a> {
         }
         let shared_async_fns = self.fns.last().map(|f| f.shared_async_fns.clone()).unwrap_or_default();
         let vars_fn: std::collections::HashSet<String> = nested_caps.iter().filter(|n| vars.get(*n).is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))).cloned().collect();
+        // a non-escaping closure in a struct's `init` reads the fields being initialized, which
+        // are the init's locals (`precondition(cols > 0)` takes an autoclosure); a `return` in
+        // the closure returns from the closure, so a body with one keeps a plain context
+        let init = if escapes || boxed || super::item::count_returns(&c.body.stmts) > 0 { None } else { self.fns.last().filter(|f| f.class_init.is_none()).and_then(|f| f.init.clone()) };
         self.fns.push(FnCtx {
+            init,
             self_ref,
             class_self,
             ref_captures,
@@ -7900,4 +7925,17 @@ fn is_plain_number_literal(e: &Expr) -> bool {
         ExprKind::Unary(UnOp::Neg, b) | ExprKind::Paren(b) => is_plain_number_literal(b),
         _ => false,
     }
+}
+
+/// `{ e }`: the closure that an argument for an `@autoclosure` parameter becomes. A variable (or
+/// a property of one) is copied when the closure is called, not moved into it: the closure may be
+/// called more than once, and the argument stays the caller's (`fatalError(why)`).
+fn autoclosure(e: &Expr) -> Expr {
+    let value = if plain_place(e) && !matches!(e.kind, ExprKind::SelfValue) {
+        Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(e.clone())), span: e.span }
+    } else {
+        e.clone()
+    };
+    let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(value), span: e.span }], span: e.span };
+    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
 }

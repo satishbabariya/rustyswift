@@ -1,77 +1,72 @@
-// `fatalError`, `precondition` and `assert`, written in RustySwift (the crate `rustyswift_core`;
-// docs/design/proposals/stdlib-in-rustyswift.md). Swift's own versions are in its stdlib's
-// `Assert.swift`. Each traps through `_trap`, the runtime's `panic!`, with Swift's message; with
-// `@track_caller`, the trap is reported at the program's call. The checks are `@inlinable`, so
-// a check that holds costs a comparison at the call; the message is formatted out of line.
+// `fatalError`, `precondition`, `preconditionFailure`, `assert` and `assertionFailure`, written in
+// RustySwift (the crate `rustyswift_core`; docs/design/proposals/stdlib-in-rustyswift.md). Swift's
+// own versions are in its stdlib's `Assert.swift`. Each traps through `_trap`, the runtime's
+// `panic!`, with Swift's message; with `@track_caller`, the trap is reported at the program's
+// call.
 //
-// The arities without a message have the Rust names the call lowering gives them
-// (`FREE_ARITY_RENAMES` in rustyswiftc): `fatalError()` is `ts_fatalError_0`.
+// The conditions and messages are `@autoclosure`s, as in Swift: a message is built only when the
+// check fails, and `assert`'s condition is not evaluated at all where asserts are off. The checks
+// are `@inlinable`, so a check that holds costs a comparison at the call; the message is
+// formatted out of line.
+//
+// `assert` and `assertionFailure` follow the program's build, as in Swift: they are checked in a
+// debug build and removed in an optimized one (`-O`, `--release`). `_isDebugAssertConfiguration()`
+// is evaluated where the check is inlined, in the program, not when this library is built.
 
-/// Stops the program with `Fatal error: <message>`.
+/// Stops the program with `Fatal error: <message>` (`Fatal error` when the message is empty).
 @track_caller
-public func fatalError(_ message: String) -> Never {
-    _trap("Fatal error: \(message)")
-}
-
-/// Stops the program with `Fatal error`.
-@track_caller
-@_silgen_name("ts_fatalError_0")
-public func fatalError() -> Never {
-    _trap("Fatal error")
+public func fatalError(_ message: @autoclosure () -> String = String()) -> Never {
+    _fatalErrorMessage("Fatal error", message())
 }
 
 /// Stops the program with `Precondition failed: <message>` unless `condition` holds; checked in
-/// every build. The message is evaluated first (Swift's is an autoclosure).
+/// every build.
 @inlinable
 @track_caller
-public func precondition(_ condition: Bool, _ message: String) {
-    if !condition {
-        _preconditionFailure(message)
+public func precondition(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = String()) {
+    if !condition() {
+        _fatalErrorMessage("Precondition failed", message())
     }
 }
 
-/// Stops the program with `Precondition failed` unless `condition` holds.
+/// Stops the program with `Fatal error: <message>`; in every build.
 @inlinable
 @track_caller
-@_silgen_name("ts_precondition_1")
-public func precondition(_ condition: Bool) {
-    if !condition {
-        _trap("Precondition failed")
+public func preconditionFailure(_ message: @autoclosure () -> String = String()) -> Never {
+    _fatalErrorMessage("Fatal error", message())
+}
+
+/// Stops the program with `Assertion failed: <message>` unless `condition` holds; checked only in
+/// a debug build of the program.
+@inlinable
+@track_caller
+public func assert(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = String()) {
+    if _isDebugAssertConfiguration() {
+        if !condition() {
+            _fatalErrorMessage("Assertion failed", message())
+        }
     }
 }
 
-/// Stops the program with `Assertion failed: <message>` unless `condition` holds; checked only
-/// in builds with debug assertions, as the runtime's version was.
+/// Stops the program with `Fatal error: <message>` in a debug build of the program; does nothing in
+/// an optimized one.
 @inlinable
 @track_caller
-public func assert(_ condition: Bool, _ message: String) {
-    if _isDebugAssertConfiguration() && !condition {
-        _assertionFailure(message)
+public func assertionFailure(_ message: @autoclosure () -> String = String()) {
+    if _isDebugAssertConfiguration() {
+        _fatalErrorMessage("Fatal error", message())
     }
 }
 
-/// Stops the program with `Assertion failed` unless `condition` holds (debug assertions only).
-@inlinable
-@track_caller
-@_silgen_name("ts_assert_1")
-public func assert(_ condition: Bool) {
-    if _isDebugAssertConfiguration() && !condition {
-        _trap("Assertion failed")
-    }
-}
-
-// The failing paths, out of line so that an inlined check stays small at its call.
+// The failing path, out of line so that an inlined check stays small at its call: `<prefix>: <message>`,
+// or the prefix alone for an empty message.
 
 @track_caller
 @inline(never)
 @cold
-func _preconditionFailure(_ message: String) -> Never {
-    _trap("Precondition failed: \(message)")
-}
-
-@track_caller
-@inline(never)
-@cold
-func _assertionFailure(_ message: String) -> Never {
-    _trap("Assertion failed: \(message)")
+func _fatalErrorMessage(_ prefix: String, _ message: String) -> Never {
+    if message.isEmpty {
+        _trap(prefix)
+    }
+    _trap("\(prefix): \(message)")
 }

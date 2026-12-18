@@ -152,7 +152,8 @@ How each is written:
   checks whose failing path is a `@cold`, `@inline(never)`, `@track_caller` helper
   (`_preconditionFailure`, `_assertionFailure`) that formats the message. `assert` checks only
   under `_isDebugAssertConfiguration()`, as the runtime's version did. The runtime is built
-  optimized, so `assert` does not fire in programs, before or after this change.
+  optimized, so `assert` does not fire in programs, before or after this change. (§2.3 makes
+  `assert` follow the program's build.)
 - **`stride`** is generic over `T: AdditiveArithmetic & Comparable` (§5.3) and returns `[T]`, as
   the runtime's version did. A zero stride traps with Swift's message. Each step is the runtime's
   `_strideStep` (Swift's `Strideable._step`): an integer stride ends where the next value would
@@ -176,7 +177,7 @@ with this one, at `--release`, each function `@inline(never)`:
   generic `precondition<M: Display>` inlined a `panic!` with its formatting. The loop body is
   24 instructions against 23 (one more register move). In both, the message `String` is built
   on every iteration, because the call lowering evaluates the argument eagerly (Swift's is an
-  autoclosure). That is unchanged and is a lowering issue, not a core one.
+  autoclosure). That is unchanged and is a lowering issue, not a core one. (§2.3 fixes it.)
 - Benchmark binaries: 7 of 12 are within 16 bytes of `.text` (a different code layout in the
   runtime crate). `actors` is 688 bytes larger, from the runtime's executor being split
   differently into codegen units, not from moved code. `stdlibcore` is 864 bytes larger: its new
@@ -248,6 +249,54 @@ from the core's MIR instead of the runtime's). No benchmark calls `zip`.
 **Tests.** `tests/run/stdlib_core_zip.swift`: arrays, `borrow` arguments (the arrays stay
 usable and the pairs hold values), unbounded ranges, Strings, `indices`, `stride` and
 `dropFirst()`. Its output equals swiftc's for the same program without `borrow`.
+
+### 2.3 `@autoclosure`, and `assert` in the program's build
+
+The checks of `Assert.swift` now take their conditions and messages as `@autoclosure`s, as Swift's
+do, and `assert` follows the build of the program instead of the runtime's.
+
+- **`@autoclosure`** is a parameter attribute, for programs as for the core. A call wraps the
+  argument (or the default value) in a closure, `{ e }`, and lowers it as a closure argument of
+  the function type `() -> T`. A plain variable or property argument is `copy`'d inside the
+  closure, so it is not moved into it (`fatalError(why)`). A call of a core function with an
+  `@autoclosure` parameter is resolved through the core's interface (§2.2). That is why this
+  needed step 7 first.
+- **One declaration per check.** `fatalError`, `precondition` and `assert` have a default
+  message (`String()`), so `ts_fatalError_0`, `ts_precondition_1` and `ts_assert_1` (and their
+  `FREE_ARITY_RENAMES`) are gone. An empty message prints the prefix alone (`Fatal error`), as in
+  Swift. `preconditionFailure` and `assertionFailure` are new.
+- **`assert` follows the program.** `_isDebugAssertConfiguration()` is rustc's
+  `core::intrinsics::ub_checks()`. That follows `-C debug-assertions` (on at opt-level 0, off
+  with `-O`), and it is evaluated where a generic or `#[inline]` caller is instantiated: the
+  program, which inlines the core's `@inlinable` `assert`. The runtime and the core are built
+  with `#![rustc_preserve_ub_checks]`, so their own optimized builds do not fold it away. In a
+  debug build, `assert` and `assertionFailure` are checked. With `-O` (`rustyswift build
+  --release`), they are removed, and neither their conditions nor their messages are evaluated.
+  `precondition`, `preconditionFailure` and `fatalError` are checked in every build and keep
+  their messages, which Swift drops under `-O`.
+
+**Generated code** (`-C opt-level=3`, `@inline(never)` functions, instructions, base → new):
+
+| function | debug assertions on | off |
+|---|---|---|
+| a loop with `precondition(i < xs.count, "index \(i) out of range")` | 204 → 81 | 151 → 66 |
+| `precondition(x > 0)` then `assert(x < 100, "too big: \(x)")` | 146 → 95 | 100 → 27 |
+| `if x < 0 { fatalError("negative \(x)") }` | 54 → 9 | 53 → 9 |
+
+The message is built only on the failing path, inside the closure, which is no longer inlined
+into the caller's hot path. In the base, the message `String` was built on every iteration.
+
+**Benchmarks** (best of 9, interleaved): `stdlibcore`, whose `strides` section has a
+`precondition` with an interpolated message in its loop, goes from 0.571 s to 0.513 s (0.90).
+The other eleven are within noise (0.93 to 1.03), with `.text` within 64 bytes, except
+`stdlibcore`'s (240 bytes larger).
+
+**Tests.** `tests/run/autoclosure.swift` covers program-declared `@autoclosure` parameters
+(lazy, repeated and generic, a default value, a method). Its output equals swiftc's.
+`stdlib_core_assert_lazy.swift` checks that a message is not built when its check holds, and
+that `assert` fires in a debug build. `stdlib_core_assert_release.swift` (`-O`) checks that
+`assert` and `assertionFailure` are removed. `stdlib_core_assertion_failure.swift` and
+`stdlib_core_precondition_failure.swift` cover the two new functions.
 
 ### 2.4 Suppressed conformances on generic parameters; `swap`
 
