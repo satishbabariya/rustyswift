@@ -824,6 +824,27 @@ impl<T: SwiftDescription> SwiftDescription for Metatype<T> {
     }
 }
 
+impl<T: ?Sized> Default for Metatype<T> {
+    fn default() -> Self {
+        Metatype(std::marker::PhantomData)
+    }
+}
+impl<T: ?Sized> std::fmt::Debug for Metatype<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&swift_type_name(std::any::type_name::<T>(), false))
+    }
+}
+
+/// `T.self`: the metatype value of `T` (`print(Int.self)` shows `Int`).
+pub fn ts_metatype<T: ?Sized>() -> Metatype<T> {
+    Metatype(std::marker::PhantomData)
+}
+
+/// `Self.self` where `Self` is not known to be [`SwiftDescription`] (a protocol extension).
+pub fn ts_erased_metatype<T: ?Sized>() -> ErasedMetatype {
+    ErasedMetatype(std::any::type_name::<T>())
+}
+
 /// Swift `type(of:)`: `::rustyswift_rt::ts_type_of(&x)`.
 pub fn ts_type_of<T: SwiftDescription>(_: &T) -> Metatype<T> {
     Metatype(std::marker::PhantomData)

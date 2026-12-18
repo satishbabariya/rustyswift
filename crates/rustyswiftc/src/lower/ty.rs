@@ -126,7 +126,24 @@ impl<'a> Lcx<'a> {
             && seg.generic_args.is_empty()
             && self.self_type_name().as_deref() == Some(seg.name.name.as_str())
             && !self.is_generic_name(&seg.name.name)
-            && let Some(params) = self.ix.classes.get(&seg.name.name).map(|c| c.generic_params.clone()).filter(|p| !p.is_empty())
+            && let Some(params) = self
+                .ix
+                .classes
+                .get(&seg.name.name)
+                .map(|c| c.generic_params.clone())
+                .or_else(|| self.ix.structs.get(&seg.name.name).map(|s| s.generic_params.clone()))
+                // `extension Array { static var empty: Array { [] } }`: `Array<Element>`
+                .or_else(|| {
+                    (!self.ix.types.contains(&seg.name.name))
+                        .then(|| match seg.name.name.as_str() {
+                            "Array" | "Set" => Some(vec!["Element".to_string()]),
+                            "Dictionary" => Some(vec!["Key".to_string(), "Value".to_string()]),
+                            "Optional" => Some(vec!["Wrapped".to_string()]),
+                            _ => None,
+                        })
+                        .flatten()
+                })
+                .filter(|p| !p.is_empty())
         {
             let generic_args = params.iter().map(|p| crate::index::named_type(p)).collect();
             let t = Type { kind: TypeKind::Path(vec![PathSegment { name: seg.name.clone(), generic_args }]), span: t.span };
@@ -142,6 +159,16 @@ impl<'a> Lcx<'a> {
             if matches!(n.kind, TypeKind::Function { .. }) {
                 return self.ty(&Type { span: t.span, ..n }, pos);
             }
+        }
+        // `T.Type`, `Int.Type`: a metatype, `::rustyswift_rt::Metatype<T>` (a unit value)
+        if let TypeKind::Path(segs) = &t.kind
+            && segs.len() >= 2
+            && segs.last().is_some_and(|s| s.name.name == "Type" && s.generic_args.is_empty())
+            && !self.ix.types.contains("Type")
+        {
+            let inner = Type { kind: TypeKind::Path(segs[..segs.len() - 1].to_vec()), span: t.span };
+            let inner = self.ty(&inner, TyPos::Other);
+            return self.rb.ty_global_generic(&["rustyswift_rt", "Metatype"], thin_vec::thin_vec![inner], sp);
         }
         match &t.kind {
             TypeKind::Path(segs) => self.ty_path_segs(segs, sp),
