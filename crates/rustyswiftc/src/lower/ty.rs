@@ -209,8 +209,8 @@ impl<'a> Lcx<'a> {
                 for p in ps {
                     if let TypeKind::Path(segs) = &p.kind
                         && let [seg] = segs.as_slice()
-                        && (self.async_protocols.contains(&seg.name.name)
-                            || (matches!(seg.name.name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") && !self.ix.protocols.contains_key(&seg.name.name)))
+                        && matches!(seg.name.name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol")
+                        && !self.ix.protocols.contains_key(&seg.name.name)
                     {
                         self.diags.push(
                             rustyswift_syntax::Diagnostic::error(p.span, format!("a protocol with 'async' requirements cannot be used as 'any {}' yet", seg.name.name))

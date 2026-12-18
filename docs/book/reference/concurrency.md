@@ -281,8 +281,9 @@ an actor with a task the way you share any class reference, with `copy`.
 ## Async protocol requirements and function parameters
 
 A protocol can require `async` methods. Structs, classes and actors conform with `async`
-methods, and generic code calls them with `await`. A protocol with an `async` requirement
-cannot be used as `any P` yet; use a generic parameter or `some P`.
+methods, and generic code and `any P` values call them with `await`. Used as `any P`, an
+`async` requirement's parameters cannot be `borrowing` or `inout` (its future may borrow only
+the value it is called on).
 
 A parameter of `async` function type is called with `await`. A closure passed to it can
 `await` and can update the variables it captures, as a non-escaping closure can. Async function

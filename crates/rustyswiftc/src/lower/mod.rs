@@ -252,8 +252,6 @@ pub struct Lcx<'a> {
     pub actor_free: HashSet<(String, String)>,
     /// actor isolation errors already reported (by span)
     pub actor_reported: HashSet<(u32, u32)>,
-    /// protocols with an `async` requirement (no `any P` yet)
-    pub async_protocols: HashSet<String>,
     /// protocol → a requirement of it that is generic or returns `some` (not usable as `any P`, #360)
     pub generic_protocols: HashMap<String, String>,
     /// an `AsyncSequence`/`AsyncIteratorProtocol` constraint was lowered: the file imports
@@ -475,7 +473,6 @@ impl<'a> Lcx<'a> {
             actors: HashSet::new(),
             actor_free: HashSet::new(),
             actor_reported: HashSet::new(),
-            async_protocols: HashSet::new(),
             generic_protocols: HashMap::new(),
             async_sequence_bound: false,
             collection_self: false,
@@ -632,14 +629,6 @@ impl<'a> Lcx<'a> {
             self.collect_moves(file);
         }
         (self.actors, self.actor_free) = actor::collect(file);
-        self.async_protocols = file
-            .items
-            .iter()
-            .filter_map(|it| match &it.kind {
-                ItemKind::Protocol(p) if p.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.effects.is_async)) => Some(p.name.name.clone()),
-                _ => None,
-            })
-            .collect();
         self.generic_protocols = file
             .items
             .iter()

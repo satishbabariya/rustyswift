@@ -2323,7 +2323,12 @@ impl<'a> Lcx<'a> {
             let k = self.expr_with(&args[0].value, kt.as_ref());
             // reading `d[k, default: v]` does not consume `k`, like `d[k]` (#259)
             let k = self.foreign_copy(&args[0].value, k);
-            let dv = self.expr(d);
+            // the default is a value of the dictionary (`dist[n, default: .max]`)
+            let vt = self.type_of(base).map(|t| self.norm_ty(&t)).and_then(|t| match t.kind {
+                TypeKind::Dictionary(_, v) => Some(*v),
+                _ => None,
+            });
+            let dv = self.expr_with(d, vt.as_ref());
             return self.rb.call_global(&["rustyswift_rt", "SubscriptDefault", "ts_get_default"], thin_vec![br, k, dv], sp);
         }
         if let Some(info) = self.user_subscript(base, args).filter(|i| i.direct) {

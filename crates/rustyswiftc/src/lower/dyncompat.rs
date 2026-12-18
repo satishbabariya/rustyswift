@@ -19,6 +19,11 @@
 //!
 //! The erased types implement `FnMut`, so a body that calls `f(x)` or passes `f` on needs no
 //! change.
+//!
+//! An `async` method of a protocol is erased the same way: `__dyn_m` returns
+//! `Pin<Box<dyn Future<Output = R> + '_>>` (its body in `Box::pin(async move { … })`), and
+//! `T__Ext::m` is `async`, awaiting it. Its future can borrow `self` only, so its other
+//! parameters must hold no borrow.
 
 use std::collections::{HashMap, HashSet};
 
@@ -70,17 +75,37 @@ fn closure_bounds(t: &r::Ty) -> Option<(String, bool)> {
     (fns.len() == 1).then(|| (fns.remove(0), is_static))
 }
 
-/// Can this method be erased: no generics of its own, not `async`, and every `impl` type in its
-/// signature a closure? `None` when it needs no erasure.
-fn erasure(f: &r::Fn) -> Option<Result<(Vec<Erase>, Option<String>), ()>> {
+/// How a method is erased: its parameters, its boxed closure result (`impl FnMut() -> R` →
+/// `Box<dyn FnMut() -> R + '_>`), and for an `async` method the output of its boxed future.
+type Erasure = (Vec<Erase>, Option<String>, Option<String>);
+
+/// Can this method be erased: no generics of its own, every `impl` type in its signature a
+/// closure, and, when `async` (allowed by `allow_async`), a `&self` method whose future can
+/// borrow only `self`? `None` when it needs no erasure.
+fn erasure(f: &r::Fn, allow_async: bool) -> Option<Result<Erasure, ()>> {
     let impl_ty = |t: &r::Ty| matches!(t.kind, r::TyKind::ImplTrait(..)) || matches!(&t.kind, r::TyKind::Ref(_, m, _) if matches!(m.kind, r::TyKind::ImplTrait(..)));
     let ret_impl = matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if impl_ty(t));
-    if !f.sig.decl.inputs.iter().any(|p| impl_ty(&p.ty)) && !ret_impl {
+    let is_async = f.sig.header.coroutine_marker.is_some();
+    if !is_async && !f.sig.decl.inputs.iter().any(|p| impl_ty(&p.ty)) && !ret_impl {
         return None;
     }
-    if !f.generics.params.is_empty() || f.sig.header.coroutine_marker.is_some() {
+    if !f.generics.params.is_empty() || (is_async && !allow_async) {
         return Some(Err(()));
     }
+    let future = if is_async {
+        // `async fn m(&self, x: Int) -> R` → `fn __dyn_m(&self, x: Int) -> Pin<Box<dyn Future<Output = R> + '_>>`:
+        // the future may borrow `self`, and nothing else
+        let self_ref = f.sig.decl.inputs.first().is_some_and(|p| p.is_self() && matches!(p.ty.kind, r::TyKind::Ref(..)));
+        if ret_impl || !self_ref || f.sig.decl.inputs.iter().skip(1).any(|p| pprust::ty_to_string(&p.ty).contains('&')) {
+            return Some(Err(()));
+        }
+        Some(match &f.sig.decl.output {
+            r::FnRetTy::Ty(t) => pprust::ty_to_string(t),
+            r::FnRetTy::Default(_) => "()".to_string(),
+        })
+    } else {
+        None
+    };
     let mut params = vec![];
     for p in &f.sig.decl.inputs {
         if !impl_ty(&p.ty) {
@@ -88,9 +113,10 @@ fn erasure(f: &r::Fn) -> Option<Result<(Vec<Erase>, Option<String>), ()>> {
             continue;
         }
         match closure_bounds(&p.ty) {
-            Some((b, false)) => params.push(Erase::Borrowed(b)),
+            // (a borrowed closure cannot be kept by a future)
+            Some((b, false)) if !is_async => params.push(Erase::Borrowed(b)),
             Some((b, true)) => params.push(Erase::Boxed(b)),
-            None => return Some(Err(())),
+            _ => return Some(Err(())),
         }
     }
     let ret = match &f.sig.decl.output {
@@ -100,13 +126,13 @@ fn erasure(f: &r::Fn) -> Option<Result<(Vec<Erase>, Option<String>), ()>> {
         },
         _ => None,
     };
-    Some(Ok((params, ret)))
+    Some(Ok((params, ret, future)))
 }
 
 /// Can the method be a member of a trait object once erased (no generics, not `async`, no
 /// `impl` type but closures)?
 pub fn erasable(f: &r::Fn) -> bool {
-    f.generics.params.is_empty() && f.sig.header.coroutine_marker.is_none() && !matches!(erasure(f), Some(Err(())))
+    f.generics.params.is_empty() && f.sig.header.coroutine_marker.is_none() && !matches!(erasure(f, false), Some(Err(())))
 }
 
 /// The name a parameter binds (`f`, `mut f`, `#[allow(…)] f`).
@@ -180,7 +206,7 @@ impl Lcx<'_> {
 
     /// The erased signature of `f` (renamed `__dyn_<name>`), with `body` (if any) wrapped so its
     /// result is boxed.
-    fn erased_fn(&self, f: &r::Fn, params: &[Erase], ret: &Option<String>) -> Box<r::Fn> {
+    fn erased_fn(&self, f: &r::Fn, params: &[Erase], ret: &Option<String>, future: &Option<String>) -> Box<r::Fn> {
         let mut g = Box::new(f.clone());
         let sp = f.ident.span;
         g.ident = rustc_span::Ident::from_str_and_span(&format!("__dyn_{}", f.ident.name), sp);
@@ -207,6 +233,20 @@ impl Lcx<'_> {
                 let clo = self.rb.closure(ThinVec::new(), None, inner, false, bsp);
                 let call = self.rb.call(self.rb.paren(clo, bsp), ThinVec::new(), bsp);
                 let boxed = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec::thin_vec![call], bsp);
+                g.body = Some(self.rb.block_of_expr(boxed));
+            }
+        }
+        // `async`: `{ Box::pin(async move { body }) }`, a boxed future
+        if let Some(out) = future {
+            g.sig.header.coroutine_marker = None;
+            let sp = f.sig.span;
+            if let Some(t) = self.parse_ty_text(&format!("::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = {out}> + '_>>"), sp) {
+                g.sig.decl.output = r::FnRetTy::Ty(t);
+            }
+            if let Some(body) = &g.body {
+                let bsp = body.span;
+                let fut = self.rb.async_block(body.clone(), true, bsp);
+                let boxed = self.rb.call_global(&["std", "boxed", "Box", "pin"], thin_vec::thin_vec![fut], bsp);
                 g.body = Some(self.rb.block_of_expr(boxed));
             }
         }
@@ -244,7 +284,8 @@ impl Lcx<'_> {
         if !f.sig.decl.inputs.first().is_some_and(|p| p.is_self()) {
             return None;
         }
-        Some(format!("{head} {{ self.__dyn_{}({}) }}", f.ident.name, args.join(", ")))
+        let wait = if f.sig.header.coroutine_marker.is_some() { ".await" } else { "" };
+        Some(format!("{head} {{ self.__dyn_{}({}){wait} }}", f.ident.name, args.join(", ")))
     }
 
     /// The requirements of the imported libraries' protocols, as trait method signatures:
@@ -323,7 +364,7 @@ impl Lcx<'_> {
             need.extend(more);
         }
         // erase the traits' methods; trait → erased method name → its erasure
-        let mut erased: HashMap<String, HashMap<String, (Vec<Erase>, Option<String>)>> = HashMap::new();
+        let mut erased: HashMap<String, HashMap<String, Erasure>> = HashMap::new();
         // a library's dispatch traits, which the library erased (its classes are `dyn` there):
         // the impls of a subclass in this crate follow
         let mut extern_sigs: Vec<(String, Box<r::Fn>)> = vec![];
@@ -333,10 +374,10 @@ impl Lcx<'_> {
         // and its public protocols, which a library always erases (#380)
         extern_sigs.extend(self.extern_protocol_sigs());
         for (t, f) in &extern_sigs {
-            if let Some(Ok((params, ret))) = erasure(f)
+            if let Some(Ok(e)) = erasure(f, !t.ends_with("__Class"))
                 && f.sig.decl.inputs.first().is_some_and(|p| p.is_self())
             {
-                erased.entry(t.clone()).or_default().insert(f.ident.name.to_string(), (params, ret));
+                erased.entry(t.clone()).or_default().insert(f.ident.name.to_string(), e);
             }
         }
         if need.is_empty() && erased.is_empty() {
@@ -358,8 +399,9 @@ impl Lcx<'_> {
                     kept.push(a);
                     continue;
                 };
-                match erasure(f) {
-                    Some(Ok((params, ret))) => {
+                // (a class hierarchy's `async` methods have their own boxed-future slots, `hier.rs`)
+                match erasure(f, !tname.ends_with("__Class")) {
+                    Some(Ok((params, ret, future))) => {
                         let Some(src) = self.ext_forwarder(&a, f, &params) else {
                             kept.push(a);
                             continue;
@@ -368,18 +410,23 @@ impl Lcx<'_> {
                         sig.body = None;
                         sigs.push(fn_text(&a, sig, true));
                         fwd.push(src);
-                        let g = self.erased_fn(f, &params, &ret);
+                        let g = self.erased_fn(f, &params, &ret, &future);
                         let mut b = a.clone();
                         b.kind = r::AssocItemKind::Fn(g);
                         kept.push(b);
-                        erased.entry(tname.clone()).or_default().insert(f.ident.name.to_string(), (params, ret));
+                        erased.entry(tname.clone()).or_default().insert(f.ident.name.to_string(), (params, ret, future));
                     }
                     Some(Err(())) if !tname.ends_with("__Class") && used.contains(&tname) => {
                         // (a class hierarchy's members are checked where they are lowered)
                         let m = f.ident.name.to_string();
+                        let what = if f.sig.header.coroutine_marker.is_some() && f.generics.params.is_empty() {
+                            "is `async` with a `borrowing` or `inout` parameter (or a non-escaping closure one)"
+                        } else {
+                            "is generic, `async` or returns `some` type"
+                        };
                         self.sess.dcx().span_err(
                             a.span,
-                            format!("protocol '{tname}' is used as a type (`any {tname}`), and its member '{m}' is generic, `async` or returns `some` type, which rustyswift does not support there yet"),
+                            format!("protocol '{tname}' is used as a type (`any {tname}`), and its member '{m}' {what}, which rustyswift does not support there yet"),
                         );
                         kept.push(a)
                     }
@@ -414,8 +461,8 @@ impl Lcx<'_> {
             let Some(ms) = erased.get(&tname) else { continue };
             for a in im.items.iter_mut() {
                 let r::AssocItemKind::Fn(f) = &a.kind else { continue };
-                let Some((params, ret)) = ms.get(f.ident.name.as_str()) else { continue };
-                let g = self.erased_fn(f, params, ret);
+                let Some((params, ret, future)) = ms.get(f.ident.name.as_str()) else { continue };
+                let g = self.erased_fn(f, params, ret, future);
                 a.kind = r::AssocItemKind::Fn(g);
             }
         }

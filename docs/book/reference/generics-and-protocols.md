@@ -732,8 +732,9 @@ for s in borrow shapes {
 
 Requirements may take closures (`@escaping` or not) and return them, as in a visitor or a
 callback API. A closure read from a function-typed property requirement (`let a = listener.accepts`)
-can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) or an `async` one cannot
-be used as `any P` yet; use a generic parameter or `some P` there.
+can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) cannot
+be used as `any P` yet; use a generic parameter or `some P` there. A protocol with `async`
+requirements can (see [Concurrency](concurrency.md#async-protocol-requirements-and-function-parameters)).
 
 ```swift
 protocol Visitor {
