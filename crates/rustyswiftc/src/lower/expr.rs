@@ -3708,7 +3708,8 @@ impl<'a> Lcx<'a> {
         if self.observing.as_deref() == Some(name.name.as_str()) && matches!(base.kind, ExprKind::SelfValue) {
             return None;
         }
-        if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some()) {
+        // (in an initializer, only once `self` is a value: phase 2, `init_phase2_start`)
+        if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some() && f.init_value.is_none()) {
             return None;
         }
         if self.type_ref_of(&base).is_some() {
@@ -6046,8 +6047,11 @@ impl<'a> Lcx<'a> {
         // are the init's locals (`precondition(cols > 0)` takes an autoclosure); a `return` in
         // the closure returns from the closure, so a body with one keeps a plain context
         let init = if escapes || boxed || super::item::count_returns(&c.body.stmts) > 0 { None } else { self.fns.last().filter(|f| f.class_init.is_none()).and_then(|f| f.init.clone()) };
+        // (and in an initializer's phase 2, `self` is the value being built)
+        let init_value = init.as_ref().and_then(|_| self.fns.last().and_then(|f| f.init_value.clone()));
         self.fns.push(FnCtx {
             init,
+            init_value,
             self_ref,
             class_self,
             ref_captures,

@@ -1,0 +1,6 @@
+made Counter(5, [2, 5])
+5 [2, 5]
+Counter(10, [10])
+Optional(Counter(7, [7])) nil nil
+grid of 2
+[6, 8]

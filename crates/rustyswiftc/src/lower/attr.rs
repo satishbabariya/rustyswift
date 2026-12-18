@@ -41,6 +41,7 @@ const IGNORED: &[&str] = &[
     "unknown",
     "warn_unqualified_access",
     "dynamicMemberLookup",
+    "propertyWrapper",
     "_spi",
     "_implementationOnly",
 ];

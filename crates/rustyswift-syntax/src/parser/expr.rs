@@ -587,7 +587,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `( args )` for a call; current token is `(`.
-    fn parse_call_args(&mut self) -> Vec<Arg> {
+    pub(crate) fn parse_call_args(&mut self) -> Vec<Arg> {
         let open = self.bump().span;
         self.parse_arg_list(TokenKind::RParen, open)
     }

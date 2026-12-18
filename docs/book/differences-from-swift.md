@@ -462,7 +462,8 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| macros, key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), `#if`, property wrappers, result builders | not planned for v1 | |
+| macros, key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), `#if`, result builders | not planned for v1 | |
+| a property wrapper's `projectedValue` (`$x`), and wrappers on locals, globals and `static` properties (wrappers on instance properties of structs and classes work) | not yet | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `String(format:)` | removed; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |
