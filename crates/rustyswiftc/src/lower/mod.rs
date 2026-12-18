@@ -160,6 +160,10 @@ pub struct FnCtx {
     pub async_lets: HashMap<String, bool>,
     /// recursive nested functions lifted to take their captures as parameters (`lifted.rs`)
     pub lifted_fns: HashMap<String, lifted::Lifted>,
+    /// which declaration a local name is bound to: a number per `bind_var`, saved and restored
+    /// with the scope (a lifted function's call checks that its captures are not shadowed)
+    pub binding_gen: HashMap<String, u32>,
+    pub gen_counter: u32,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).

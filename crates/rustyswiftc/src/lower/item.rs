@@ -1212,17 +1212,25 @@ impl<'a> Lcx<'a> {
         if let Some((fields, floats)) = float_hash {
             let mut n = 0;
             let body: String = fields.iter().map(|(f, _, t)| self.hash_code(t.as_ref(), &format!("(&self.{f})"), "state", &mut n)).collect();
-            let eq = if floats { "impl ::std::cmp::Eq for __TsSelf {}" } else { "" };
-            let src = format!("{eq} impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
+            let src = format!("impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
             // every type parameter is `Hash`, as a derive makes it (a conditional conformance,
-            // `extension Bag: Hashable where T: Hashable`, has no other bound here)
-            let mut hg = g.clone();
-            for p in &generics.params {
-                let hash = self.rb.trait_bound(self.rb.global_path(&["std", "hash", "Hash"], sp), false);
-                let pred = self.rb.where_bound(self.rb.ty_name(&p.name.name, sp), thin_vec![hash], sp);
-                hg.where_clause.predicates.push(pred);
-            }
+            // `extension Bag: Hashable where T: Hashable`, has no other bound here); `Eq`
+            // needs the derived `PartialEq`, which bounds each parameter by `PartialEq`
+            let bounded = |this: &mut Self, tr: [&str; 3]| {
+                let mut hg = g.clone();
+                for p in &generics.params {
+                    let b = this.rb.trait_bound(this.rb.global_path(&tr, sp), false);
+                    let pred = this.rb.where_bound(this.rb.ty_name(&p.name.name, sp), thin_vec![b], sp);
+                    hg.where_clause.predicates.push(pred);
+                }
+                hg
+            };
+            let hg = bounded(self, ["std", "hash", "Hash"]);
             out.extend(self.glue_impl(&src, &hg, &self_ty, |_, _| {}, sp));
+            if floats {
+                let eg = bounded(self, ["std", "cmp", "PartialEq"]);
+                out.extend(self.glue_impl("impl ::std::cmp::Eq for __TsSelf {}", &eg, &self_ty, |_, _| {}, sp));
+            }
         }
         if display_from_description {
             out.push(self.display_impl(&desc_g, &self_ty, true, sp));
@@ -2389,13 +2397,19 @@ impl<'a> Lcx<'a> {
                     if v.settable && !m.mods.is_static {
                         let mut sm = m.clone();
                         sm.mods.is_mutating = true;
+                        // a protocol extension's setter is the default
+                        let default_set = match member_key(m).and_then(|k| defaults.get(&k).copied()).map(|d| &d.kind) {
+                            Some(ItemKind::Var(dv)) => dv.setter.clone(),
+                            _ => None,
+                        };
+                        let pname = default_set.as_ref().and_then(|a| a.param.clone()).unwrap_or(Ident { name: "newValue".into(), span: id.span });
                         let f = FuncDecl {
                             name: Ident { name: format!("ts_set_{}", id.name), span: id.span },
                             generics: Generics::default(),
-                            params: vec![Param { label: None, name: Some(Ident { name: "newValue".into(), span: id.span }), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, span: id.span }],
+                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, span: id.span }],
                             effects: Effects::default(),
                             ret: None,
-                            body: None,
+                            body: default_set.map(|a| a.body),
                         };
                         if let Some(func) = self.func(&sm, &f, FnKind::TraitItem) {
                             forward.push(func.clone());

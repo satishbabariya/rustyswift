@@ -320,6 +320,8 @@ impl<'a> Lcx<'a> {
     pub fn bind_var(&mut self, name: &str, ty: Option<Type>) {
         self.ty_cache_clear();
         if let Some(f) = self.fns.last_mut() {
+            f.gen_counter += 1;
+            f.binding_gen.insert(name.to_string(), f.gen_counter);
             match ty {
                 Some(t) if !matches!(t.kind, TypeKind::Infer) => {
                     f.vars.insert(name.to_string(), t);
@@ -352,7 +354,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn scope_save(&self) -> ScopeSave {
-        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone() }).unwrap_or_default()
+        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone() }).unwrap_or_default()
     }
 
     /// Leaving a scope: its variable types go, and a `[weak x]` capture that an `if let x`
@@ -362,6 +364,7 @@ impl<'a> Lcx<'a> {
         if let Some(f) = self.fns.last_mut() {
             f.vars = saved.vars;
             f.ref_captures = saved.ref_captures;
+            f.binding_gen = saved.binding_gen;
         }
     }
 
@@ -664,8 +667,11 @@ impl<'a> Lcx<'a> {
             }
             op if is_shift(op) => if is_literalish(l) { Some(named_type("Int")) } else { self.type_of(l) },
             _ => {
-                let lt = if is_literalish(l) { None } else { self.type_of(l) };
-                let rt = if is_literalish(r) { None } else { self.type_of(r) };
+                // (an operand of unknown type, such as a reduce accumulator being inferred,
+                // takes the other's)
+                let known = |t: Option<Type>| t.filter(|t| !matches!(t.kind, TypeKind::Infer));
+                let lt = if is_literalish(l) { None } else { known(self.type_of(l)) };
+                let rt = if is_literalish(r) { None } else { known(self.type_of(r)) };
                 lt.or(rt).or_else(|| {
                     if !(is_literalish(l) && is_literalish(r)) {
                         None
@@ -1009,12 +1015,17 @@ impl<'a> Lcx<'a> {
         }
         let [stmt] = c.body.stmts.as_slice() else { return None };
         let (StmtKind::Expr(e) | StmtKind::Return(Some(e))) = &stmt.kind else { return None };
-        let name = match &c.params {
-            Some(ps) if ps.len() == 2 => ps[1].name.as_ref()?.name.clone(),
+        let (acc, name) = match &c.params {
+            Some(ps) if ps.len() == 2 => (ps[0].name.as_ref().map(|n| n.name.clone()), ps[1].name.as_ref()?.name.clone()),
             Some(_) => return None,
-            None => "__dollar1".to_string(),
+            None => (Some("__dollar0".to_string()), "__dollar1".to_string()),
         };
-        self.ty_overlay.borrow_mut().push(HashMap::from([(name, elem.clone())]));
+        // the accumulator's type is what is being found: an outer variable of its name is not it
+        let mut m = HashMap::from([(name, elem.clone())]);
+        if let Some(a) = acc {
+            m.insert(a, Type { kind: TypeKind::Infer, span: rustyswift_syntax::Span::DUMMY });
+        }
+        self.ty_overlay.borrow_mut().push(m);
         let t = self.type_of(e);
         self.ty_overlay.borrow_mut().pop();
         t.filter(|t| !matches!(t.kind, TypeKind::Infer))
@@ -1605,6 +1616,7 @@ impl<'a> Lcx<'a> {
 pub struct ScopeSave {
     vars: HashMap<String, Type>,
     ref_captures: HashMap<String, super::RefOwnership>,
+    binding_gen: HashMap<String, u32>,
 }
 
 fn ty_has_no_args(t: &Type) -> bool {

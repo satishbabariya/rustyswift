@@ -119,6 +119,10 @@ if [[ -z "$filter" || "targets" == *"$filter"* ]]; then
   target_case overlap 'A = { path = "src/A" }' "overlap"
   target_case overlap-targets $'A = { path = "Shared" }\nB = { path = "Shared/Nested" }' "overlap"
   target_case same-name 'T = { path = "A" }' "is already the name of the package"
+  target_case outside 'A = { path = "../Elsewhere" }' "outside the package directory"
+  mkdir -p "$OUT/elsewhere"; ln -sfn "$OUT/elsewhere" "$T/Link"
+  target_case outside-link 'A = { path = "Link" }' "outside the package directory"
+  rm -f "$T/Link"
   target_case bad-key 'A = { deps = "B", kind = "lib" }' "unknown key \`kind\`"
   # a dependency with a target of the same name as one of ours
   mkdir -p "$T/Dep/src" "$T/Dep/A"; echo 'public let d = 1' > "$T/Dep/src/d.swift"; echo 'public let a = 2' > "$T/Dep/A/a.swift"

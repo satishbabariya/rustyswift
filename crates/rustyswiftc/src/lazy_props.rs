@@ -5,10 +5,10 @@
 //! first time:
 //!
 //! ```swift
-//! var __lazy·depth: __TsLazy<Int> = __TsLazy()
+//! var __lazy·depth: __TsLazy·<Int> = __TsLazy·()
 //! var depth: Int {
 //!     get { self.__lazy·depth.ts_lazy_get { expr } }
-//!     set { self.__lazy·depth = __TsLazy(newValue) }
+//!     set { self.__lazy·depth = __TsLazy·(newValue) }
 //! }
 //! ```
 //!
@@ -21,7 +21,8 @@ use rustyswift_syntax::ast::*;
 use crate::module::Unit;
 
 /// The storage type's name in the rewritten AST (`lower::ty` maps it to `rustyswift_rt::LazyVar`).
-pub const STORAGE: &str = "__TsLazy";
+/// (`·`: a name source code cannot spell, like the storage property's)
+pub const STORAGE: &str = "__TsLazy·";
 
 /// The storage property of `lazy var name`: a name source code cannot spell (`·`), so it
 /// collides with no member.

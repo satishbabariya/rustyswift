@@ -942,7 +942,7 @@ impl<'a> Lcx<'a> {
                 let cur = self.expr(l);
                 let cur = self.rb.method(cur, "clone", sp, ThinVec::new(), sp);
                 let mut st = thin_vec![self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(cur), None, sp)];
-                let text = *op == AssignOp::Add && (self.is_type_named(&lt, "String") || self.is_string_operand(rhs));
+                let text = *op == AssignOp::Add && (self.is_type_named(&lt, "String") || self.is_string_operand(rhs) && self.maybe_text(&lt));
                 let list = *op == AssignOp::Add && matches!(self.norm_ty(&lt).kind, TypeKind::Array(_));
                 if list {
                     // `xs += ys` → `ts_concat_assign(&mut __v, ys)`
@@ -3109,10 +3109,18 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Ident(id, gargs) => {
                 // a lifted nested function: its captures go along (`lifted.rs`)
-                if gargs.is_empty()
-                    && let Some((callee2, args2)) = self.lifted_call(id, args)
-                {
-                    return self.call(&callee2, &args2, expected, sp);
+                if gargs.is_empty() {
+                    match self.lifted_call(id, args) {
+                        Some(super::lifted::LiftedCall::Call(callee2, args2)) => return self.call(&callee2, &args2, expected, sp),
+                        Some(super::lifted::LiftedCall::Shadowed(n)) => {
+                            self.err(
+                                id.span,
+                                format!("`{}` uses the outer `{n}`, which a local `{n}` shadows here; rustyswift passes it to the nested function by name, so rename one of them", id.name),
+                            );
+                            return self.rb.err_expr(sp);
+                        }
+                        None => {}
+                    }
                 }
                 if gargs.is_empty()
                     && let Some(k) = self.implicit_member_of(id)
@@ -3625,7 +3633,12 @@ impl<'a> Lcx<'a> {
         let ok = match self.type_of(&base).map(|t| self.recv_of(&t)) {
             // (a concrete type's own stored property witnessing a `{ get set }` requirement
             // stays a field: only the protocol itself, `Self` in its extension, goes through it)
-            Some(Recv::Crate(n)) => self.ix.owners_for(&n).iter().any(|o| (o == &n || !self.ix.protocols.contains_key(o)) && self.ix.setters.get(o).is_some_and(|s| s.contains(&name.name))),
+            // (a type without its own property of the name uses its protocol extension's)
+            Some(Recv::Crate(n)) => {
+                let owners = self.ix.owners_for(&n);
+                let own = owners.iter().any(|o| !self.ix.protocols.contains_key(o) && self.ix.member_types.get(o).is_some_and(|m| m.contains_key(&name.name)));
+                owners.iter().any(|o| (o == &n || !self.ix.protocols.contains_key(o) || !own) && self.ix.setters.get(o).is_some_and(|s| s.contains(&name.name)))
+            }
             Some(Recv::Builtin(_)) => false,
             _ => self.ix.setter_names.contains(&name.name),
         };
@@ -5514,10 +5527,15 @@ impl<'a> Lcx<'a> {
         let ExprKind::Member(recv, name) = &callee.kind else { return None };
         let [a] = args else { return None };
         let label = a.label.as_ref().map(|l| l.name.as_str());
-        // the receiver's own method, or an Optional's `map` (no collection adapter fits it)
+        // a method the program declares (on the receiver's type, an extension of it or of a
+        // protocol it conforms to) is a normal call, and so is an Optional's `map` (no
+        // collection adapter fits it); a crate `Sequence`'s inherited algorithms are adapted
         let optional = match self.type_of(recv).map(|t| self.norm_ty(&t)) {
             Some(t) if matches!(t.kind, TypeKind::Optional(_)) => true,
-            Some(t) if matches!(self.recv_of(&t), Recv::Crate(_)) => return None,
+            Some(t) => match self.recv_of(&t) {
+                Recv::Crate(n) | Recv::Builtin(n) if !self.ix.methods_on(&n, &name.name).is_empty() => return None,
+                _ => false,
+            },
             _ => false,
         };
         let shape = match (name.name.as_str(), label) {

@@ -1130,7 +1130,11 @@ through the local-function path. Generic, variadic, `inout` and default-argument
 the variable, `borrowing` otherwise), declares the enclosing scopes' generic parameters again when
 it names one, and every call passes the captures on (`visit(m)` → `visit::<G>(m, borrow g, &seen,
 &out)`). The extra parameters keep the captured names, so the body is lowered unchanged. Functions
-that use `self`, are `async` or capture a function value are not lifted.
+that use `self`, are `async` or capture a function value are not lifted. A call passes the captures
+by name, so it checks that each still means the captured declaration (`FnCtx::binding_gen`, a
+number per binding, saved and restored with the scope): a local of the function's own name declared
+later is called instead, and a local that shadows a capture at the call is an error. A nested
+function or closure that calls a lifted one captures what it passes on.
 
 **`callAsFunction`.** A call whose callee is not a type or member, and whose value's type is a
 crate type with a `callAsFunction` member (its own or a protocol's), lowers as the method call

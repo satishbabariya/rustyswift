@@ -943,7 +943,7 @@ impl<'a> Lcx<'a> {
                 }
             }
             w.sig.decl.inputs[0] = self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Mut), fsp);
-            let callee = self.rb.expr_path(self.rb.path(&["Self", &hidden], fsp));
+            let callee = self.rb.expr_path(self.rb.path(&[pname, &hidden], fsp));
             w.body = Some(self.rb.block_of_expr(self.rb.call(callee, args, fsp)));
             extra.push(self.rb.assoc(r::AssocItemKind::Fn(w), false, fsp));
         }

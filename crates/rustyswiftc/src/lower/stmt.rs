@@ -362,7 +362,17 @@ impl<'a> Lcx<'a> {
                 let var_ty = var_ty.or(fn_literal_annot.clone());
                 let impl_fn = annot.is_none() && v.init.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Closure(_)) || self.impl_fn_value(e));
                 let mut init = match &fn_literal_annot {
-                    Some(t) => v.init.as_ref().map(|e| self.expr_unboxed(e, Some(t))),
+                    // (the declared result type stays on the closure, which an unboxed closure
+                    // otherwise leaves to inference)
+                    Some(t) => v.init.as_ref().map(|e| match (&e.kind, &self.norm_ty(t).kind) {
+                        (ExprKind::Closure(c), TypeKind::Function { ret, effects, .. }) if c.ret.is_none() && effects.throws.is_none() && !effects.is_async && !is_void(Some(ret)) => {
+                            let mut c = (**c).clone();
+                            c.ret = Some((**ret).clone());
+                            let e = Expr { kind: ExprKind::Closure(Box::new(c)), span: e.span };
+                            self.expr_unboxed(&e, Some(t))
+                        }
+                        _ => self.expr_unboxed(e, Some(t)),
+                    }),
                     None => v.init.as_ref().map(|e| self.expr_expect(e, annot)),
                 };
                 // `var x: T?` with no initializer starts as `nil`, as in Swift (#271)
@@ -1271,27 +1281,48 @@ fn shielded_regions(b: &Block, out: &mut Vec<rustyswift_syntax::Span>) {
     }
 }
 
-fn shielded_stmt(s: &Stmt, out: &mut Vec<rustyswift_syntax::Span>) {
-    let exprs = |e: &Expr, out: &mut Vec<rustyswift_syntax::Span>| {
-        super::class::walk_expr(e, &mut |x| {
-            match &x.kind {
-                ExprKind::Closure(c) => out.push(c.body.span),
-                ExprKind::If(i) => {
-                    shielded_regions(&i.then_block, out);
-                    if let Some(ElseBranch::Block(b)) = &i.else_branch {
-                        shielded_regions(b, out);
+/// The shielded parts of an expression. An `if`, `switch` or closure is scanned whole by its
+/// own case, so the walk passes over its subtree (scanning it twice would be exponential in
+/// the nesting depth).
+fn shielded_expr(e: &Expr, out: &mut Vec<rustyswift_syntax::Span>) {
+    let mut done: Option<rustyswift_syntax::Span> = None;
+    super::class::walk_expr(e, &mut |x| {
+        if done.is_some_and(|d| d.lo <= x.span.lo && x.span.hi <= d.hi) {
+            return true;
+        }
+        match &x.kind {
+            ExprKind::Closure(c) => out.push(c.body.span),
+            ExprKind::If(i) => {
+                for c in &i.conds {
+                    match c {
+                        Condition::Expr(e) | Condition::OptionalBinding { init: Some(e), .. } => shielded_expr(e, out),
+                        Condition::Case { init, .. } => shielded_expr(init, out),
+                        _ => {}
                     }
                 }
-                ExprKind::Switch(sw) => {
-                    for c in &sw.cases {
-                        c.body.iter().for_each(|s| shielded_stmt(s, out));
-                    }
+                shielded_regions(&i.then_block, out);
+                match &i.else_branch {
+                    Some(ElseBranch::Block(b)) => shielded_regions(b, out),
+                    Some(ElseBranch::If(e)) => shielded_expr(e, out),
+                    None => {}
                 }
-                _ => {}
             }
-            true
-        });
-    };
+            ExprKind::Switch(sw) => {
+                shielded_expr(&sw.subject, out);
+                for c in &sw.cases {
+                    c.items.iter().filter_map(|i| i.where_clause.as_ref()).for_each(|w| shielded_expr(w, out));
+                    c.body.iter().for_each(|s| shielded_stmt(s, out));
+                }
+            }
+            _ => return true,
+        }
+        done = Some(x.span);
+        true
+    });
+}
+
+fn shielded_stmt(s: &Stmt, out: &mut Vec<rustyswift_syntax::Span>) {
+    let exprs = shielded_expr;
     match &s.kind {
         StmtKind::Do { body, catches } => {
             if catches.iter().any(|c| c.where_clause.is_none() && (c.patterns.is_empty() || c.patterns.iter().all(is_catch_all))) {
@@ -1394,16 +1425,23 @@ impl super::Lcx<'_> {
                 _ => None,
             }
         }
+        // (a nested closure's parameters are its own too; a change it makes to a capture is
+        // one the outer closure makes)
+        super::class::walk_block(&c.body, &mut |e| {
+            if let ExprKind::Closure(n) = &e.kind {
+                own.extend(n.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())));
+            }
+            true
+        });
+        let mutating = |m: &str| super::expr::MUTATING_BUILTINS.contains(&m) || self.ix.methods.values().flatten().any(|f| f.base == m && f.mutating);
         let mut found = false;
         super::class::walk_block(&c.body, &mut |e| {
             let r = match &e.kind {
                 ExprKind::Assign(_, l, _) | ExprKind::InOut(l) => root(l),
                 ExprKind::Call(f, _) => match &f.kind {
-                    ExprKind::Member(b, m) if super::expr::MUTATING_BUILTINS.contains(&m.name.as_str()) => root(b),
+                    ExprKind::Member(b, m) if mutating(&m.name) => root(b),
                     _ => None,
                 },
-                // a nested closure is its own scope
-                ExprKind::Closure(_) => return false,
                 _ => None,
             };
             if let Some(r) = r
