@@ -455,6 +455,26 @@ impl Lcx<'_> {
     }
 
     /// Is `name`, here, a global cell (not shadowed by a local or parameter)?
+    /// Is `id` written `Lib.name` for a global of library `Lib`?
+    pub fn qualified_extern_cell(&self, id: &Ident) -> bool {
+        self.qualifier.get(&id.span.lo).is_some_and(|q| self.extern_cell_types.contains_key(&(q.clone(), id.name.clone())))
+    }
+
+    /// Is global `name` (written at `id`, maybe as `Lib.name`) a `let`?
+    pub fn global_is_let(&self, id: &Ident) -> bool {
+        if let Some(q) = self.qualifier.get(&id.span.lo)
+            && self.extern_cell_types.contains_key(&(q.clone(), id.name.clone()))
+        {
+            return self.extern_lets.contains(&(q.clone(), id.name.clone()));
+        }
+        if self.global_lets.contains(&id.name) {
+            return true;
+        }
+        // an unqualified library global: the library whose cell the name reaches
+        let krate = self.cell_base.get(&id.name).and_then(|b| b.strip_prefix(CELLS));
+        krate.is_some_and(|k| self.extern_lets.contains(&(k.to_string(), id.name.clone())))
+    }
+
     pub fn global_cell(&self, name: &str) -> Option<&crate::index::ClassProp> {
         let p = self.global_cells.get(name)?;
         // a member of the enclosing type (`self.name`) shadows a global too
@@ -465,7 +485,11 @@ impl Lcx<'_> {
     /// (reads, `modify`, `inout`, mutating calls) applies unchanged.
     pub fn cell_member(&self, id: &Ident) -> Expr {
         // a library's public global lives in the library's static (#241)
-        let base_name = self.cell_base.get(&id.name).cloned().unwrap_or_else(|| self.cells_static());
+        // (`Lib.name`: that library's, whichever library declared the name last)
+        let base_name = match self.qualifier.get(&id.span.lo) {
+            Some(q) if self.extern_cell_types.contains_key(&(q.clone(), id.name.clone())) => format!("{CELLS}{q}"),
+            _ => self.cell_base.get(&id.name).cloned().unwrap_or_else(|| self.cells_static()),
+        };
         let base = Expr { kind: ExprKind::Ident(Ident { name: base_name, span: id.span.shrink_to_lo() }, vec![]), span: id.span.shrink_to_lo() };
         Expr { kind: ExprKind::Member(Box::new(base), id.clone()), span: id.span }
     }
@@ -565,8 +589,9 @@ impl Lcx<'_> {
                 // (a static whose type the interface does not show is left out: an error here would
                 // stop clients that never use it)
                 let Some(ty) = ty else { return };
+                // (by library: two libraries may export a `var` and a `let` of one name)
                 if v.is_let {
-                    this.global_lets.insert(field.clone());
+                    this.extern_lets.insert((krate.clone(), field.clone()));
                 }
                 if owner.is_none() {
                     this.extern_cell_types.insert((krate.clone(), field.clone()), ty.clone());

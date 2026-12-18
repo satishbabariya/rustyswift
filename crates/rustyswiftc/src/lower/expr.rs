@@ -1739,6 +1739,11 @@ impl<'a> Lcx<'a> {
             return v;
         }
         let name = id.name.as_str();
+        // `Lib.name`: the library's global, whatever local or member shares its name
+        if gargs.is_empty() && self.qualified_extern_cell(id) {
+            let m = self.cell_member(id);
+            return self.expr(&m);
+        }
         // a class init's parameter moved into a property: read the property
         if gargs.is_empty()
             && let Some(p) = self.fns.last().and_then(|f| f.init_moved.get(name)).cloned()
@@ -2198,7 +2203,7 @@ impl<'a> Lcx<'a> {
                 self.rb.paren(i, sp)
             }
             // a global cell (#220): as a class property, `__tsG.x`
-            ExprKind::Ident(id, ga) if ga.is_empty() && self.global_cell(&id.name).is_some() => {
+            ExprKind::Ident(id, ga) if ga.is_empty() && (self.global_cell(&id.name).is_some() || self.qualified_extern_cell(id)) => {
                 let m = self.cell_member(id);
                 self.place(&m, mutable)
             }

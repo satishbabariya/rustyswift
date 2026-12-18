@@ -395,6 +395,8 @@ pub struct Lcx<'a> {
     pub owned_binds: HashSet<u32>,
     /// the global cells declared with `let` (assigning them is an error)
     pub global_lets: HashSet<String>,
+    /// the `let` globals of imported libraries, by library
+    pub extern_lets: HashSet<(String, String)>,
     /// global cells of an imported library: the library's static (`__tsG_Lib`) (#241)
     pub cell_base: HashMap<String, String>,
     /// `static var`s: (type, name) → cell field (#241)
@@ -549,6 +551,7 @@ impl<'a> Lcx<'a> {
             owned_binds: HashSet::new(),
             overloads: Default::default(),
             global_lets: HashSet::new(),
+            extern_lets: HashSet::new(),
             generic_decls: HashMap::new(),
             cell_base: HashMap::new(),
             static_cells: HashMap::new(),
