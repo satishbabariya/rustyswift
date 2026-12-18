@@ -66,3 +66,29 @@ a.deposit(5)
 a.deposit(1)
 a.stars = 9
 print(a.balance, a.stars, a.history)
+
+// a projected value: `$name` is the wrapper's `projectedValue`
+@propertyWrapper
+struct Validated<Value> {
+    private var value: Value
+    private(set) var projectedValue: Bool = true
+    let check: (Value) -> Bool
+    init(wrappedValue: Value, _ check: @escaping (Value) -> Bool) {
+        self.check = check
+        value = wrappedValue
+        projectedValue = check(wrappedValue)
+    }
+    var wrappedValue: Value {
+        get { value }
+        set { value = newValue; projectedValue = check(newValue) }
+    }
+}
+struct Form {
+    @Validated({ $0.count >= 3 }) var name: String = "al"
+    @Validated({ $0 > 0 }) var age: Int = 5
+    func report() -> String { "\(name) \($name) \(age) \($age)" }
+}
+var f = Form()
+print(f.report())
+f.name = "alice"; f.age = -1
+print(f.$name, f.$age, f.report())

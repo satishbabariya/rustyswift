@@ -453,6 +453,12 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(e.span);
         let norm = expected.map(|t| self.norm_ty(t));
         let expected = norm.as_ref();
+        // `let m: Money = 5` with `Money: ExpressibleByIntegerLiteral`: `Money(integerLiteral: 5)`
+        if let Some(t) = expected
+            && let Some(call) = self.literal_init(e, t)
+        {
+            return self.expr_with_unguarded(&call, expected);
+        }
         // `let y: Double? = Optional(2)`: the wrapped value typed as the expected payload
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
             && let ExprKind::Call(callee, args) = &e.kind
@@ -673,6 +679,17 @@ impl<'a> Lcx<'a> {
                     && let Some(c) = builtin_constant(&seg.name.name, &name.name)
                 {
                     return self.rb.expr_global(c, sp);
+                }
+                // `.zero` where a generic `T: AdditiveArithmetic` is expected: `T.zero`
+                if let Some(t) = expected.map(|t| self.norm_ty(t))
+                    && let TypeKind::Path(segs) = &t.kind
+                    && let [seg] = segs.as_slice()
+                    && seg.generic_args.is_empty()
+                    && self.is_generic_name(&seg.name.name)
+                {
+                    let ty = Expr { kind: ExprKind::Ident(seg.name.clone(), vec![]), span: e.span.shrink_to_lo() };
+                    let m = Expr { kind: ExprKind::Member(Box::new(ty), name.clone()), span: e.span };
+                    return self.expr_with(&m, expected);
                 }
                 if let Some(v) = self.implicit_static(expected, name, None, e.span) {
                     return v;
@@ -1255,6 +1272,17 @@ impl<'a> Lcx<'a> {
                 let et = match (et, inferred.as_ref().map(|t| &t.kind)) {
                     (None, Some(TypeKind::Array(t))) => Some(&**t),
                     (et, _) => et,
+                };
+                // an element type that names nothing here (a callee's own type parameter: `[T]`
+                // in `f([1.5, 2])` for `f<T>(_: [T])`): the literal's own element type
+                let unknown = |t: &Type| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty() && {
+                    let n = &s[0].name.name;
+                    !self.ix.types.contains(n) && !self.is_generic_name(n) && super::ty::builtin_type(n).is_none() && !self.ix.protocols.contains_key(n) && !self.ix.typealiases.contains(n) && super::ty::builtin_protocol(n).is_none() && !matches!(n.as_str(), "Any" | "AnyObject" | "Self")
+                });
+                let own = if et.is_some_and(unknown) { self.type_of(e) } else { None };
+                let et = match own.as_ref().map(|t| &t.kind) {
+                    Some(TypeKind::Array(t)) => Some(&**t),
+                    _ => et,
                 };
                 // an annotated `Set<T>` (or a Dictionary, for `[]`) builds that collection
                 let coll: &[&str] = match expected.map(|t| &t.kind) {
@@ -4930,6 +4958,12 @@ impl<'a> Lcx<'a> {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
         let expect = if generic { None } else { Some(&p.ty) };
+        // `pay(5)` with `pay(_ x: Money)`, `Money: ExpressibleByIntegerLiteral`
+        if let Some(t) = expect
+            && let Some(call) = self.literal_init(&a.value, &self.norm_ty(t))
+        {
+            return self.arg_for_param(&Arg { value: call, ..a.clone() }, p);
+        }
         match p.mode {
             ParamMode::Inout => match &a.value.kind {
                 ExprKind::InOut(_) => self.expr(&a.value),
@@ -5690,6 +5724,52 @@ impl<'a> Lcx<'a> {
             TryKind::Optional => self.rb.method(v, "ok", sp, ThinVec::new(), sp),
             TryKind::Force => self.rb.method(v, "unwrap", sp, ThinVec::new(), sp),
         }
+    }
+
+    /// A literal where a type of the program's own that conforms to an `ExpressibleBy…Literal`
+    /// protocol is expected: the call of its literal initializer (`Money(integerLiteral: 5)`,
+    /// `Path(stringLiteral: "a/b")`, `Bag(arrayLiteral: 1, 2)`).
+    fn literal_init(&self, e: &Expr, t: &Type) -> Option<Expr> {
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let n = &seg.name.name;
+        if !(self.ix.structs.contains_key(n) || self.ix.enums.contains_key(n) || self.ix.classes.contains_key(n)) {
+            return None;
+        }
+        let inits = self.ix.inits.get(n)?;
+        let has = |l: &str| inits.iter().any(|f| f.labels.first().and_then(|x| x.as_deref()) == Some(l));
+        let sp = e.span;
+        let is_num = |x: &Expr| matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_));
+        let (label, args): (&str, Vec<Expr>) = match &e.kind {
+            ExprKind::Int(_) if has("integerLiteral") => ("integerLiteral", vec![e.clone()]),
+            ExprKind::Int(_) | ExprKind::Float(_) if has("floatLiteral") => ("floatLiteral", vec![e.clone()]),
+            ExprKind::Unary(_, x) if is_num(x) && matches!(x.kind, ExprKind::Int(_)) && has("integerLiteral") => ("integerLiteral", vec![e.clone()]),
+            ExprKind::Unary(_, x) if is_num(x) && has("floatLiteral") => ("floatLiteral", vec![e.clone()]),
+            ExprKind::Str(parts) if parts.iter().all(|p| matches!(p, StrPart::Lit(_))) => {
+                let l = ["stringLiteral", "extendedGraphemeClusterLiteral", "unicodeScalarLiteral"].into_iter().find(|l| has(l))?;
+                (l, vec![e.clone()])
+            }
+            ExprKind::Bool(_) if has("booleanLiteral") => ("booleanLiteral", vec![e.clone()]),
+            ExprKind::Array(xs) if !xs.is_empty() && has("arrayLiteral") => ("arrayLiteral", xs.clone()),
+            ExprKind::Dictionary(kvs) if !kvs.is_empty() && has("dictionaryLiteral") => (
+                "dictionaryLiteral",
+                kvs.iter().map(|(k, v)| Expr { kind: ExprKind::Tuple(vec![Arg { label: None, value: k.clone(), span: k.span }, Arg { label: None, value: v.clone(), span: v.span }]), span: k.span.to(v.span) }).collect(),
+            ),
+            _ => return None,
+        };
+        // (`-5`, not `~5`)
+        if let ExprKind::Unary(op, _) = &e.kind
+            && !matches!(op, UnOp::Neg)
+        {
+            return None;
+        }
+        let callee = Expr { kind: ExprKind::Ident(seg.name.clone(), seg.generic_args.clone()), span: sp };
+        let args = args
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| Arg { label: (i == 0).then(|| Ident { name: label.to_string(), span: v.span }), span: v.span, value: v })
+            .collect();
+        Some(Expr { kind: ExprKind::Call(Box::new(callee), args), span: sp })
     }
 
     /// `e` with `try` put on each `r.get()` of a `Result` value inside it; `None` when it has none.
