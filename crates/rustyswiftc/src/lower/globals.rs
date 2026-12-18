@@ -176,7 +176,13 @@ impl Lcx<'_> {
         };
         // (a declaration that also binds the name uses the global if a use comes first:
         // `count += 1; if let count = …`, but not `func at(_ c: Int) { … c … }`)
-        let used = |n: &str| dumps.iter().any(|(ty, d)| !shadows(*ty, n) && used_before_bound(d, n));
+        // (each dump is searched only for the names it mentions as identifiers: searching every
+        // dump for every candidate was quadratic in the module)
+        let mentioned: Vec<HashSet<&str>> = dumps.iter().map(|(_, d)| dump_idents(d)).collect();
+        let used = |n: &str| {
+            let e = escaped(n);
+            dumps.iter().zip(&mentioned).any(|((ty, d), m)| m.contains(e.as_str()) && !shadows(*ty, n) && used_before_bound(d, n))
+        };
         let cand_names: HashSet<&str> = cands.iter().map(|(id, _)| id.name.as_str()).collect();
         // the wanted set: used by a declaration, plus what their initializers need
         let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name) || public.contains(&id.name)).map(|(id, _)| id.name.clone()).collect();
@@ -740,6 +746,26 @@ impl Lcx<'_> {
 /// Span { … } }, [])`), and is it bound (a pattern `Ident(Ident { … })`, or a parameter or closure
 /// parameter `name: Some(Ident { name: "n", … })`)?
 /// Does `n` occur as an expression in the dump before any binding of `n` (see [`ident_uses`])?
+/// `n` as a debug dump spells it (between the quotes).
+fn escaped(n: &str) -> String {
+    let q = format!("{n:?}");
+    q[1..q.len() - 1].to_string()
+}
+
+/// The names a debug dump mentions as identifiers (`Ident(Ident { name: "x", …`).
+fn dump_idents(dump: &str) -> HashSet<&str> {
+    const KEY: &str = "Ident(Ident { name: \"";
+    let mut out = HashSet::new();
+    let mut rest = dump;
+    while let Some(i) = rest.find(KEY) {
+        rest = &rest[i + KEY.len()..];
+        if let Some(j) = rest.find('"') {
+            out.insert(&rest[..j]);
+        }
+    }
+    out
+}
+
 fn used_before_bound(dump: &str, n: &str) -> bool {
     let key = format!("Ident(Ident {{ name: {n:?}, span: Span {{");
     let param = format!("name: Some(Ident {{ name: {n:?},");

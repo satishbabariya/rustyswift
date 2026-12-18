@@ -39,4 +39,13 @@ if [[ $check == 1 ]]; then
   t=$(echo "${times[1]} / ${times[0]}" | bc -l); m=$(echo "${peaks[1]} / ${peaks[0]}" | bc -l)
   printf -- '---- scale: 4x the code took %.1fx the time and %.1fx the memory\n' "$t" "$m"
   if (( $(echo "$t > 6 || $m > 6" | bc) )); then echo "FAIL: superlinear compile time or memory"; exit 1; fi
+  # the frontend's own passes, each alone: a quadratic pass shows here long before it
+  # dominates the total (rustc's passes are most of the time at these sizes)
+  for pass in rustyswift_parse rustyswift_lower; do
+    a=$(awk -v p="$pass" '$NF == p {sub(";","",$2); print $2}' "$OUT/p40.passes")
+    b=$(awk -v p="$pass" '$NF == p {sub(";","",$2); print $2}' "$OUT/p160.passes")
+    r=$(echo "$b / ($a + 0.05)" | bc -l)
+    printf -- '---- %s: %.2fs -> %.2fs (%.1fx)\n' "$pass" "$a" "$b" "$r"
+    if (( $(echo "$r > 7" | bc) )); then echo "FAIL: superlinear $pass"; exit 1; fi
+  done
 fi
