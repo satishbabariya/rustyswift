@@ -599,6 +599,61 @@ used again afterwards) and over `self` in `extension Set` and `extension Array`,
 `insert`. Both outputs equal swiftc's for the same programs without `borrow`. The runtime's
 `set_algebra` unit test was removed.
 
+### 2.9 One element source for the runtime's sequence algorithms (#470, stage 1)
+
+The first stage of §5.4: the runtime's receiver traits share one element source, with no change
+to what programs compile to. Before, five traits each declared `type Element` and `ts_elems()`
+and expanded `seq_core!` (`SwiftSequence` for `[T]`, `SwiftIteratorSequence` for every cloneable
+iterator, `SwiftSetSequence`, `SwiftDictionarySequence`, and `SwiftString` for `str`), and two of
+them also expanded `seq_search!` and `seq_array_like!`. One trait cannot be implemented directly
+for all of those receivers: a blanket impl over `I: Iterator + Clone` beside an impl for `HashSet`
+or `str` is refused by coherence, since std could make either an iterator.
+
+**Design.** The trait takes the receiver's kind as a type parameter:
+
+```rust
+pub trait SwiftElements<K> {
+    type Element;
+    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
+    fn ts_first_element(&self) -> Option<Self::Element> { … }   // `first`, `last`, `dropLast()`:
+    fn ts_last_element(&self) -> Option<Self::Element> { … }    // the reads a receiver may do
+    fn ts_all_but_last(&self) -> Vec<Self::Element> { … }       // more directly
+}
+pub trait SwiftSequence<K>: SwiftElements<K> { seq_core!(); }
+impl<K, S: SwiftElements<K> + ?Sized> SwiftSequence<K> for S {}
+pub trait SwiftArrayLike<K>: SwiftElements<K> { seq_search!(); seq_array_like!(); }
+impl<K: kind::ArrayLike, S: SwiftElements<K> + ?Sized> SwiftArrayLike<K> for S {}
+```
+
+`kind::Slice` (`[T]`), `kind::Iter` (every cloneable iterator), `kind::Set`, `kind::Dictionary`,
+`kind::Text` (`str`) and `kind::Custom` (the program's own sequences and `AnySequence`) are
+uninhabited markers, so their impls do not overlap. A call `xs.map(f)` infers the kind, because a
+receiver has exactly one; autoderef is unchanged, since `Vec<T>` has no kind and `xs.map`
+resolves on `[T]` as before. `SwiftArrayLike` is for the array-like kinds only, so Sets, Strings
+and Dictionaries keep their own `contains`, `filter` and slicing (no E0034). The overrides the old
+impls had (`[T]`'s `last` and `dropLast()`, `str`'s `first`) are the three hooks. Left as they
+are: `SwiftIteratorSequence` (now only an iterator's `count` and `isEmpty`), `SwiftString` (the
+String API, with `SwiftElements<kind::Text, Element = Character>` as its supertrait) and
+`SequenceView`, the by-path view behind `extension Sequence`, which still expands the three macros
+(it reads the same hooks). The compiler changes only the glue for the program's sequences
+(`SwiftElements<kind::Custom>` in place of `SwiftSequence`).
+
+**Generated code.** Identical: every benchmark binary built by this compiler has the same
+instruction sequence as one built by the previous step's (all 12, `objdump` opcodes compared), and
+`sorting`, `seqext` and `wordfreq` are also instruction for instruction main's.
+
+**Benchmarks** (best of 7, interleaved; same machine code, so these are noise): actors 1.04,
+binarytrees 1.05, fannkuch 0.99, graph 1.02, interpolation 1.01, nbody 0.99, parser 1.00,
+seqext 0.93, sorting 0.97, spectralnorm 1.00, stdlibcore 0.99, wordfreq 0.99.
+
+**What is left of §5.4** (the next stages): `SequenceView` and `SeqRef` become `SwiftElements`
+of a view kind, so that the core's `extension Sequence` can be implemented for every
+`S: SwiftElements<K>` and the compiler's by-path calls (`SequenceView::ts_map(&SeqRef(&s), f)`,
+`TwinProbe`) collapse into plain method calls; that needs the core's extension trait to carry the
+kind parameter, and `Collection`'s blanket `SequenceView` impl to move off `Vec<T>` so that
+autoderef still picks `[T]`. Then `seq_core!`, `seq_search!` and `seq_array_like!` move into
+`stdlib/Sequence.swift`, one PR each.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -780,7 +835,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    `extension Sequence` covers the `SequenceView` types, but the compiler also calls the
    runtime's own traits by path (`SequenceView`, `SwiftSequence`, `SwiftSetSequence`, …). Moving
    the algorithms needs one Rust trait per Swift protocol that both the core and the call
-   lowering use. That is a compiler refactor before it is a port.
+   lowering use. That is a compiler refactor before it is a port. Its first stage, one element
+   source for the runtime's concrete receivers, is done (§2.9).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
    back E0034 when a program declares the same member. The fix is for the compiler to rename the
@@ -832,7 +888,8 @@ comparison of the moved functions, as in section 3.
 7. **Read the core's interface in the compiler.** *Done for free functions* (§2.2). Load `librustyswift_core.rustyswiftmodule` like
    an `import`. The labels, return types and `throws` of core functions then come from the
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
-8. **The collection algorithms (§5.4).** Unify the receiver traits, then move `seq_core!`,
+8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
+   share one element source, §2.9; `SequenceView` remains), then move `seq_core!`,
    `seq_search!` and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.

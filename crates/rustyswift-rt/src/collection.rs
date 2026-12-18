@@ -690,7 +690,7 @@ impl Collection for String {
         crate::subscript::SubscriptGet::ts_get(self, i)
     }
     fn ts_elems(&self) -> impl Iterator<Item = Character> + '_ {
-        crate::string::SwiftString::ts_elems(self.as_str())
+        crate::sequence::SwiftElements::<crate::sequence::kind::Text>::ts_elems(self.as_str())
     }
     fn ts_count(&self) -> i64 {
         crate::string::SwiftString::ts_count(self.as_str())

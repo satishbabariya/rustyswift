@@ -28,8 +28,9 @@ pub(crate) fn partial<T: PartialOrd>(a: &T, b: &T) -> Ordering {
     a.partial_cmp(b).unwrap_or(Ordering::Equal)
 }
 
-/// Methods shared by every Swift sequence (arrays, iterators, strings, dictionaries).
-/// Expanded inside a trait that has `type Element` and `fn ts_elems(&self)`.
+/// Methods shared by every Swift sequence (arrays, iterators, strings, dictionaries), expanded in
+/// [`SwiftSequence`] and [`SequenceView`]. Expanded inside a trait that has `type Element`,
+/// `fn ts_elems(&self)` and `fn ts_first_element(&self)`.
 macro_rules! seq_core {
     () => {
         /// Swift `forEach(_:)`.
@@ -141,7 +142,7 @@ macro_rules! seq_core {
         }
         /// Swift `first` (renamed: collides with slice `first()`, which returns `Option<&T>`).
         fn ts_first(&self) -> Option<Self::Element> {
-            self.ts_elems().next()
+            self.ts_first_element()
         }
         /// Swift `makeIterator()`: an iterator over a copy of the elements, whose `next()`
         /// returns each in turn and then `nil`.
@@ -335,7 +336,7 @@ macro_rules! seq_array_like {
         }
         /// Swift `dropLast()`.
         fn dropLast(&self) -> Vec<Self::Element> {
-            self.ts_dropLast_1(1)
+            self.ts_all_but_last()
         }
         /// Swift `dropLast(_:)` (arity overload: the compiler renames 1-argument `dropLast`).
         #[track_caller]
@@ -424,7 +425,7 @@ macro_rules! seq_array_like {
         }
         /// Swift `last` (renamed: collides with slice `last()` and `Iterator::last`).
         fn ts_last(&self) -> Option<Self::Element> {
-            self.ts_elems().last()
+            self.ts_last_element()
         }
         /// Swift `lastIndex(where:)`.
         fn lastIndex__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<i64> {
@@ -439,7 +440,6 @@ macro_rules! seq_array_like {
     };
 }
 
-pub(crate) use seq_core;
 
 /// Swift's `split`: pieces between elements matching `is_sep`, at most
 /// `max_splits` splits, empty pieces dropped when `omit_empty`.
@@ -684,40 +684,99 @@ impl<T> SwiftCollection for [T] {
     }
 }
 
-/// Swift `Sequence`/`Collection` algorithms on arrays. Implemented for `[T]`
-/// (`T: Clone`), so it covers `Vec<T>`, `[T; N]` and slices through autoderef.
-pub trait SwiftSequence {
+/// The kinds of receiver the runtime's sequence algorithms reach, one per impl of
+/// [`SwiftElements`]: the kind is a type parameter so that a slice, every cloneable iterator, a
+/// `Set`, a `Dictionary` and a `String` can each have their own impl of the one trait, which
+/// Rust's coherence rules would refuse with a blanket impl over iterators beside them (#470).
+/// Method calls infer it (`xs.ts_map(f)`): a receiver has one kind.
+pub mod kind {
+    /// `[T]` (so `Vec<T>`, `[T; N]` and slices by autoderef).
+    pub enum Slice {}
+    /// Every cloneable Rust iterator: Swift ranges, `xs.iter()`, `s.chars()`.
+    pub enum Iter {}
+    /// `HashSet` (Swift `Set`).
+    pub enum Set {}
+    /// `HashMap` (Swift `Dictionary`), as `(key, value)` pairs.
+    pub enum Dictionary {}
+    /// `str` (so `String`), as `Character`s.
+    pub enum Text {}
+    /// The program's own sequences (the compiler's impl) and `AnySequence`.
+    pub enum Custom {}
+    /// The kinds that also get the element searches and the Array-returning slicing algorithms
+    /// ([`SwiftArrayLike`]); Sets, Dictionaries and Strings have their own versions.
+    pub trait ArrayLike {}
+    impl ArrayLike for Slice {}
+    impl ArrayLike for Iter {}
+    impl ArrayLike for Custom {}
+}
+
+/// A Swift sequence's elements, by value: the one source every runtime sequence algorithm reads
+/// (#470). `K` is the receiver's [`kind`].
+pub trait SwiftElements<K> {
     /// Swift `Element`.
     type Element;
-    /// Cloned elements, in order. Every algorithm is built on this.
+    /// The elements, in order, by value (copies of a collection's, the remaining ones of an
+    /// iterator, which is cloned so that it stays usable).
     fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
+    /// The first element (Swift `first`); a receiver may read it more directly.
+    fn ts_first_element(&self) -> Option<Self::Element> {
+        self.ts_elems().next()
+    }
+    /// The last element (Swift `last`).
+    fn ts_last_element(&self) -> Option<Self::Element> {
+        self.ts_elems().last()
+    }
+    /// Every element but the last (Swift `dropLast()`).
+    fn ts_all_but_last(&self) -> Vec<Self::Element> {
+        let mut v: Vec<_> = self.ts_elems().collect();
+        v.truncate(v.len().saturating_sub(1));
+        v
+    }
+}
+
+/// Swift `Sequence` algorithms (`map`, `forEach`, `reduce`, `sorted`, `min`, `first`, …) on every
+/// receiver: arrays, iterators and ranges, Sets, Dictionaries, Strings and the program's own
+/// sequences, through [`SwiftElements`].
+pub trait SwiftSequence<K>: SwiftElements<K> {
     seq_core!();
+}
+impl<K, S: SwiftElements<K> + ?Sized> SwiftSequence<K> for S {}
+
+/// Element-equality searches and Array-returning slicing algorithms (`contains`, `filter`,
+/// `prefix`, `dropFirst`, `reversed`, `last`, …) on arrays, iterators and the program's own
+/// sequences ([`kind::ArrayLike`]).
+pub trait SwiftArrayLike<K>: SwiftElements<K> {
     seq_search!();
     seq_array_like!();
 }
+impl<K: kind::ArrayLike, S: SwiftElements<K> + ?Sized> SwiftArrayLike<K> for S {}
 
-impl<T: Clone> SwiftSequence for [T] {
+impl<T: Clone> SwiftElements<kind::Slice> for [T] {
     type Element = T;
     fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
         self.iter().cloned()
     }
-    fn ts_last(&self) -> Option<T> {
+    fn ts_last_element(&self) -> Option<T> {
         self.last().cloned()
     }
-    fn dropLast(&self) -> Vec<T> {
+    fn ts_all_but_last(&self) -> Vec<T> {
         self[..self.len().saturating_sub(1)].to_vec()
     }
 }
 
-/// Swift sequence algorithms on any cloneable Rust iterator. This covers Swift
-/// ranges (`0..<n` → `Range<i64>`, `1...n` → `RangeInclusive<i64>`) and Rust
-/// iterators like `xs.iter()` or `s.chars()`. The receiver is `&self`: the
-/// iterator is cloned, so a range stays usable after `r.map { … }`.
-pub trait SwiftIteratorSequence {
-    /// Swift `Element`.
-    type Element;
-    /// The remaining elements (a clone of the iterator).
-    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
+/// Every cloneable Rust iterator is a sequence of its remaining elements. This covers Swift
+/// ranges (`0..<n` → `Range<i64>`, `1...n` → `RangeInclusive<i64>`) and Rust iterators like
+/// `xs.iter()` or `s.chars()`. The receiver is `&self`: the iterator is cloned, so a range stays
+/// usable after `r.map { … }`.
+impl<I: Iterator + Clone> SwiftElements<kind::Iter> for I {
+    type Element = I::Item;
+    fn ts_elems(&self) -> impl Iterator<Item = I::Item> + '_ {
+        self.clone()
+    }
+}
+
+/// `count` and `isEmpty` on a cloneable iterator (a range: O(1)).
+pub trait SwiftIteratorSequence: SwiftElements<kind::Iter> {
     /// Swift `count` (renamed: collides with `Iterator::count`). O(1) for ranges.
     fn ts_count(&self) -> i64 {
         let it = self.ts_elems();
@@ -730,22 +789,13 @@ pub trait SwiftIteratorSequence {
     fn isEmpty(&self) -> bool {
         self.ts_elems().next().is_none()
     }
-    seq_core!();
-    seq_search!();
-    seq_array_like!();
 }
-
-impl<I: Iterator + Clone> SwiftIteratorSequence for I {
-    type Element = I::Item;
-    fn ts_elems(&self) -> impl Iterator<Item = I::Item> + '_ {
-        self.clone()
-    }
-}
+impl<I: Iterator + Clone> SwiftIteratorSequence for I {}
 
 /// A sequence type of the program (`struct Countdown: Sequence`): the compiler implements this
-/// marker with [`SwiftSequence`], so the runtime can add the algorithms that arrays get from
-/// other traits (`joined(separator:)`) without overlapping them (#359).
-pub trait UserSequence: SwiftSequence {}
+/// marker with `SwiftElements<kind::Custom>`, so the runtime can add the algorithms that arrays
+/// get from other traits (`joined(separator:)`) without overlapping them (#359).
+pub trait UserSequence: SwiftElements<kind::Custom> {}
 
 /// Swift `Range`/`ClosedRange` bounds: `r.lowerBound`, `r.upperBound` (properties are
 /// zero-argument methods). The partial ranges have only the bound they store.
@@ -1182,7 +1232,7 @@ impl<T> ToSwiftArray for AnySequence<T> {
         (self.0)().collect()
     }
 }
-impl<T> SwiftSequence for AnySequence<T> {
+impl<T> SwiftElements<kind::Custom> for AnySequence<T> {
     type Element = T;
     fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
         (self.0)()
@@ -1292,6 +1342,20 @@ pub trait SequenceView {
     type Element: Clone + 'static;
     /// The elements, in order, by value.
     fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
+    /// The first element (see [`SwiftElements::ts_first_element`]).
+    fn ts_first_element(&self) -> Option<Self::Element> {
+        self.ts_elems().next()
+    }
+    /// The last element.
+    fn ts_last_element(&self) -> Option<Self::Element> {
+        self.ts_elems().last()
+    }
+    /// Every element but the last.
+    fn ts_all_but_last(&self) -> Vec<Self::Element> {
+        let mut v: Vec<_> = self.ts_elems().collect();
+        v.truncate(v.len().saturating_sub(1));
+        v
+    }
     /// Swift `underestimatedCount` (`0` unless the sequence knows its length).
     fn underestimatedCount(&self) -> i64 {
         self.ts_elems().size_hint().0 as i64

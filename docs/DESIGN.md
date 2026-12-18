@@ -1374,6 +1374,18 @@ algorithms (`seq_core!`, `seq_search!`, `seq_array_like!`, plus `lazy`, `joined`
 `underestimatedCount`) are provided methods. It is not in the prelude, so concrete receivers keep
 the prelude traits; inside the bodies, calls on `self` resolve through the `__S` bound.
 
+The prelude's sequence algorithms on concrete receivers (#470) read one element source,
+`SwiftElements<K>` (`type Element`, `ts_elems(&self)`, and the `first`/`last`/`dropLast()` reads
+a receiver may do more directly). `K` is a kind marker (`kind::Slice` for `[T]`, `kind::Iter` for
+every cloneable iterator, `kind::Set`, `kind::Dictionary`, `kind::Text` for `str`,
+`kind::Custom` for the program's sequences and `AnySequence`): a blanket impl over iterators beside
+impls for `HashSet` or `str` is refused by coherence (std could make them iterators), but impls of
+`SwiftElements<kind::Iter>` and `SwiftElements<kind::Set>` do not overlap, and a method call
+infers the kind because a receiver has one. `SwiftSequence<K>` (`seq_core!`) is implemented for
+every `SwiftElements<K>`, and `SwiftArrayLike<K>` (`seq_search!`, `seq_array_like!`) for the
+array-like kinds, so Sets, Dictionaries and Strings keep their own `contains`, `filter` and
+slicing. Autoderef is unchanged: `Vec<T>` has no kind, so `xs.map` resolves on `[T]` as before.
+
 - Implementations: every `Collection` (Arrays, `ArraySlice`, Strings, integer ranges, Sets,
   Dictionaries, the program's own collections, `&C`, `Rc<C>`), `AnySequence`, `AnyIterator`,
   `RangeFrom`, `Lazy` (reading it consumes it, as `for … in` does), `ClassSeq`, and each of the
@@ -1486,11 +1498,12 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
   for `&Self` (`for x in borrow s`, and what the algorithms read). A `consuming` or `mutating`
   `makeIterator()` is called on a copy for `&Self`. A type that declares both protocols is its own
   iterator; it is an `IntoIterator` already, and `&Self` iterates a copy.
-- `ToSwiftArray` (`Array(s)`, `Set(s)`) and `SequenceView` (`extension Sequence` members); `SwiftSequence`, the
-  array algorithms on `ts_elems()` (`map`, `filter`, `reduce`, `contains`, `first(where:)`,
-  `sorted()`, `min()`, `enumerated()`, `prefix`, …), plus the marker `UserSequence`, which adds
+- `ToSwiftArray` (`Array(s)`, `Set(s)`) and `SequenceView` (`extension Sequence` members);
+  `SwiftElements<kind::Custom>`, whose `ts_elems()` gives it the runtime's algorithms
+  (`SwiftSequence`: `map`, `reduce`, `first(where:)`, `sorted()`, `min()`, `enumerated()`, …;
+  `SwiftArrayLike`: `filter`, `contains`, `prefix`, …), plus the marker `UserSequence`, which adds
   `joined(separator:)` without overlapping the arrays' impl. A type that is its own iterator gets
-  the algorithms from `SwiftIteratorSequence` (every cloneable iterator); `lazy` comes from
+  the algorithms as every cloneable iterator does (`SwiftElements<kind::Iter>`); `lazy` comes from
   `SwiftLazy` (every cloneable `IntoIterator`), and `zip` takes any `IntoIterator`.
 - A missing or mistyped `next()`/`makeIterator()` is an error naming the protocol.
 - A class implements the impls on its storage `C`, plus `SwiftClassSequence`
@@ -1958,7 +1971,7 @@ owned `Vec<T>` copied out of the base, plus `start`, the base index of the first
 slice keeps its base's indices (`xs[2...].startIndex == 2`). Slices come from `xs[r]` read as a
 value (every range kind), `dropFirst`, `dropLast`, `prefix(_:)`, `suffix(_:)` (through
 `SwiftSliceOps`, implemented for `Vec<T>` and `ArraySlice<T>` so method resolution finds it before
-the `SwiftSequence` methods of `[T]`), and `slice[r]`. It derefs to `Vec<T>`, so every Array method
+the `SwiftArrayLike` methods of `[T]`), and `slice[r]`. It derefs to `Vec<T>`, so every Array method
 that does not involve indices works; inherent methods take precedence for the index-based ones
 (`startIndex`, `index(after:)`, `firstIndex(of:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst`,
 `popFirst`, …), and `Subscript`/`SubscriptGet`/`SubscriptSet` take absolute indices. It iterates,
