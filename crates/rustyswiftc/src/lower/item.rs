@@ -3276,7 +3276,7 @@ pub fn count_returns(stmts: &[Stmt]) -> usize {
 impl Lcx<'_> {
     /// The parameters of a generic type that its inherent methods may print (#233): those without
     /// a `CustomStringConvertible` constraint, with the protocols they are constrained to.
-    fn describe_type_params(&self, g: &Generics) -> Option<HashMap<String, Vec<String>>> {
+    pub(super) fn describe_type_params(&self, g: &Generics) -> Option<HashMap<String, Vec<String>>> {
         let mut own: HashMap<String, Vec<String>> = HashMap::new();
         for p in &g.params {
             own.insert(p.name.name.clone(), p.bounds.iter().map(super::expr::path_key).collect());

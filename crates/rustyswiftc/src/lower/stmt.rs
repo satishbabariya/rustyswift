@@ -681,6 +681,19 @@ impl<'a> Lcx<'a> {
         // the same `E`: the `do` throws `E`, and `error` is an `E` (#131)
         let body_err = if !casts && !typed && catches.iter().all(|c| c.patterns.iter().all(is_catch_all)) { self.do_body_error_type(body) } else { None };
         let typed = typed || body_err.is_some();
+        // Swift: in a function that does not throw, a `do` whose clauses may not catch every
+        // error is an error (only a `throws(E)` body whose cases are all caught is complete;
+        // top-level code may throw)
+        if !catches.iter().any(|c| (c.patterns.is_empty() || c.patterns.iter().any(is_catch_all)) && c.where_clause.is_none())
+            && self.fns.last().is_some_and(|f| !f.throws && !f.top_level && f.do_labels.is_empty())
+            && self.body_throws_untyped(body)
+        {
+            self.err_with_note(
+                body.span,
+                "errors thrown from here are not handled because the enclosing catch is not exhaustive",
+                "add a catch-all `catch { … }` clause, or mark the function `throws`",
+            );
+        }
         let dl = self.gensym("do").trim_start_matches('_').to_string();
         self.fcx().do_labels.push((dl.clone(), typed));
         let mut stmts = ThinVec::new();
@@ -865,6 +878,12 @@ impl<'a> Lcx<'a> {
                     }
                 };
                 arms.push(self.rb.arm(pat, None, body, sp));
+            } else if self.fns.last().is_some_and(|f| f.top_level) {
+                // top-level code: an error no clause catches stops the program, as in Swift
+                let e = self.gensym("e");
+                let pat = self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident(&e, false, sp)], sp);
+                let body = self.rb.call_global(&["rustyswift_rt", "ts_unhandled"], thin_vec![self.rb.expr_ident(&e, sp)], sp);
+                arms.push(self.rb.arm(pat, None, body, sp));
             }
         }
         let m = self.rb.match_(self.rb.expr_ident(&r_name, sp), arms, sp);
@@ -914,6 +933,36 @@ impl<'a> Lcx<'a> {
 
     /// What the crate function or method a call resolves to throws: `Ok(None)` for nothing,
     /// `Ok(Some(E))` for `throws(E)`, `Err(())` for untyped `throws`, `rethrows` or an unknown callee.
+    /// Does the `do` body certainly throw `any Error`: a `throw`, or a `try` of a crate function
+    /// declared with an untyped `throws`?
+    fn body_throws_untyped(&self, body: &Block) -> bool {
+        if body.stmts.iter().any(stmt_throws) {
+            return true;
+        }
+        !super::class::walk_block(body, &mut |e| {
+            let ExprKind::Try(TryKind::Plain, inner) = &e.kind else { return true };
+            super::class::walk_expr(inner, &mut |x| {
+                let ExprKind::Call(c, args) = &x.kind else { return true };
+                let fs = self.callee_candidates(c, args);
+                !(!fs.is_empty() && fs.iter().all(|f| f.throws && f.throws_ty.is_none() && !f.rethrows))
+            })
+        })
+    }
+
+    fn callee_candidates(&self, callee: &Expr, args: &[Arg]) -> Vec<crate::index::FuncInfo> {
+        match &callee.kind {
+            ExprKind::Ident(id, _) => {
+                let free: Vec<crate::index::FuncInfo> = self.ix.candidates(&id.name, false).into_iter().cloned().collect();
+                if free.is_empty() { self.ix.candidates(&id.name, true).into_iter().cloned().collect() } else { free }
+            }
+            ExprKind::Member(base, name) => match self.type_of(base).map(|t| self.recv_of(&t)) {
+                Some(super::tyenv::Recv::Crate(n)) => self.method_on(&n, &name.name, args).into_iter().collect(),
+                _ => self.ix.candidates(&name.name, true).into_iter().cloned().collect(),
+            },
+            _ => vec![],
+        }
+    }
+
     fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
         let fs: Vec<crate::index::FuncInfo> = match &callee.kind {
             ExprKind::Ident(id, _) => {

@@ -1557,6 +1557,13 @@ impl<'a> Lcx<'a> {
                 format!("stored property '{}' has no initial value; add an `init` that assigns it", missing.first().copied().unwrap_or("?")),
             );
         }
+        // a method that prints one of the class's type parameters gets a `SwiftDescription`
+        // bound for it, as a generic struct's does (#233)
+        self.inherent_type_params = self.describe_type_params(&s.generics).map(|own| {
+            let names: HashSet<String> = own.keys().cloned().collect();
+            let by_method = super::describe::describe_methods(&names, &inherent);
+            (own, by_method)
+        });
         for m in &inherent {
             let msp = self.sp(m.span);
             match &m.kind {
@@ -1568,6 +1575,7 @@ impl<'a> Lcx<'a> {
                 _ => self.member_into(m, &mut assoc, FnKind::Method, false),
             }
         }
+        self.inherent_type_params = None;
         // `static func ==`: its body function (`Point::ts_op_eq`); `class_eq_impls` adds the
         // `PartialEq` impl
         let mut eq_items = ThinVec::new();

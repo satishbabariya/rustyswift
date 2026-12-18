@@ -194,6 +194,25 @@ errors thrown here are not handled
 mark the enclosing function `throws`, or wrap the call in `do { … } catch { … }`
 ```
 
+So is a `do` whose clauses may not catch every error, in a function that does not throw (at top
+level, an error no clause catches stops the program):
+
+```swift,fail
+enum E: Error { case a, b }
+func f() throws { throw E.a }
+func g() {
+    do {
+        try f()
+    } catch E.a {
+        print("a")
+    }
+}
+```
+
+```error
+errors thrown from here are not handled because the enclosing catch is not exhaustive
+```
+
 `try` covers everything to its right, so `try! a() == b` and `try? a() + b()` apply to both calls:
 
 ```swift

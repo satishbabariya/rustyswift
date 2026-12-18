@@ -1,0 +1,11 @@
+error: duplicate: A1
+order 1: 20.0
+order 2 failed: not found: stock for B2
+order 3 failed: not found: Z9
+paid 1
+["Widget=6", "Gadget=2"]
+["[audit] order 1 total 20.0"] ["insert A1", "insert B2", "update A1", "update B2"]
+["Gadget"]
+3
+q
+r
