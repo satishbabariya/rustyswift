@@ -688,13 +688,33 @@ func load(_ path: String) throws(AppError) -> String {
 
 ## Traps
 
-`fatalError`, `precondition`, `assert` and the runtime checks (overflow, `x!` on `nil`, an index
-out of range) stop the program with Swift's message, such as `Fatal error: …` or
-`Precondition failed: …`. Rust reports it with the file and line of the call.
+`fatalError`, `precondition`, `preconditionFailure`, `assert`, `assertionFailure` and the runtime
+checks (overflow, `x!` on `nil`, an index out of range) stop the program with Swift's message, such
+as `Fatal error: …`, `Precondition failed: …` or `Assertion failed: …`. Rust reports it with the
+file and line of the call.
 
-`assert` is checked only when the runtime is built with debug assertions. The runtime that
-`rustyswift` builds is optimized, so `assert` does not stop the program, as in a Swift `-O`
-build. `precondition` is always checked.
+Their conditions and messages are `@autoclosure`s ([closures](closures.md#autoclosures)), as in
+Swift: a message is built only when its check fails, so
+`precondition(i < n, "index \(i) out of range")` costs a comparison when it holds.
+
+`assert` and `assertionFailure` follow the build of *your program*, as in Swift. In a debug build
+(the default of `rustyswiftc` and `rustyswift build`), they are checked. In an optimized build
+(`-O`, `rustyswift build --release`), they are removed: neither the condition nor the message is
+evaluated. `precondition`, `preconditionFailure` and `fatalError` are checked in every build. Swift
+drops their messages under `-O`; RustySwift keeps them.
+
+```swift,trap
+func average(_ xs: [Double]) -> Double {
+    assert(!xs.isEmpty, "average of no values")
+    return xs.reduce(0, +) / Double(xs.count)
+}
+print(average([1, 2, 3]))
+print(average([]))
+```
+
+```trap
+Assertion failed: average of no values
+```
 
 `_trap(message)` is the trap underneath them. It stops the program with `message` exactly as
 given. The standard library's RustySwift part (`stdlib/Assert.swift`) writes `fatalError`,

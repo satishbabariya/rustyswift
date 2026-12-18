@@ -113,6 +113,7 @@ impl Lcx<'_> {
                 default: None,
                 variadic: false,
                 escaping: false,
+                autoclosure: false,
                 span,
             });
         }

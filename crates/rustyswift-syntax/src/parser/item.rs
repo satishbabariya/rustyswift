@@ -864,10 +864,15 @@ impl<'a> Parser<'a> {
             return None;
         }
         // `@escaping` is recorded: the parameter may be stored, so it must own its captures
+        // and so is `@autoclosure`: a call's argument is wrapped in a closure
         let mut escaping = false;
+        let mut autoclosure = false;
         let mut i = 0;
-        while matches!(self.nth(i).kind, TokenKind::At) && (self.nth(i + 1).is_contextual("escaping") || self.nth(i + 1).is_contextual("Sendable")) {
+        while matches!(self.nth(i).kind, TokenKind::At)
+            && (self.nth(i + 1).is_contextual("escaping") || self.nth(i + 1).is_contextual("Sendable") || self.nth(i + 1).is_contextual("autoclosure"))
+        {
             escaping |= self.nth(i + 1).is_contextual("escaping");
+            autoclosure |= self.nth(i + 1).is_contextual("autoclosure");
             i += 2;
         }
         let mode = self.parse_param_mode();
@@ -882,7 +887,7 @@ impl<'a> Parser<'a> {
             ty = Type { kind: TypeKind::Array(Box::new(ty)), span };
         }
         let default = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-        Some(Param { label, name, mode, ty, default, variadic, escaping, span: lo.to(self.prev_span) })
+        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, span: lo.to(self.prev_span) })
     }
 
     /// Optional `<T: P & Q, U>`.
