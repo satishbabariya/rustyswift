@@ -336,6 +336,6 @@ library's declaration (`tests/modules/packages/UnitsApp`).
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary
   module format, no versioning, and no resilience: rebuild the clients when a library changes.
-- Packages come from local paths and git repositories; there is no registry. Each git dependency
-  resolves on its own: two packages that need different versions of one library fail to build
-  instead of sharing a version both allow.
+- Packages come from local paths and git repositories; there is no registry. One version of each
+  package is used in a build: when two packages require one by version (`^1.0` and `~1.0.0`), it
+  is the newest version both allow, and requirements that no version meets are an error.

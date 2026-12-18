@@ -279,7 +279,17 @@ pub fn plan(
     let mut done: HashSet<PathBuf> = HashSet::new();
     let mut stack: Vec<PathBuf> = vec![];
     let mut git = crate::git::Resolver::new(&root.dir)?;
-    visit(root, &out_dir, cargo_flags, &mut git, &mut steps, &mut done, &mut stack)?;
+    // two packages' version requirements on one git dependency merge into one, which can change
+    // a commit an earlier part of the graph used: plan again until nothing changes
+    for _ in 0..16 {
+        git.begin_pass();
+        steps.clear();
+        done.clear();
+        visit(root, &out_dir, cargo_flags, &mut git, &mut steps, &mut done, &mut stack)?;
+        if !git.restart {
+            break;
+        }
+    }
     git.finish()?;
     Ok(steps)
 }

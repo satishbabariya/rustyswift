@@ -93,6 +93,20 @@ pub struct Resolver {
     old: BTreeMap<String, Locked>,
     new: BTreeMap<String, Locked>,
     mode: Mode,
+    /// version requirements merged from several packages: kept across passes
+    pins: BTreeMap<String, Locked>,
+    /// a pin changed: the plan must be made again with it (`package::plan`)
+    pub restart: bool,
+}
+
+/// The version requirements of a `version=…` reference key, one per comma-separated part.
+fn version_parts(key: &str) -> Option<Vec<String>> {
+    Some(key.strip_prefix("version=")?.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+}
+
+/// Does a resolution for reference `have` also satisfy reference `want`?
+fn covers(have: &str, want: &str) -> bool {
+    have == want || matches!((version_parts(have), version_parts(want)), (Some(h), Some(w)) if w.iter().all(|p| h.contains(p)))
 }
 
 impl Resolver {
@@ -102,29 +116,69 @@ impl Resolver {
             Ok(text) => parse_lock(&text, &lock_path)?,
             Err(_) => BTreeMap::new(),
         };
-        Ok(Resolver { lock_path, old, new: BTreeMap::new(), mode: mode() })
+        Ok(Resolver { lock_path, old, new: BTreeMap::new(), mode: mode(), pins: BTreeMap::new(), restart: false })
+    }
+
+    /// Start a pass over the dependency graph (again, after a `restart`).
+    pub fn begin_pass(&mut self) {
+        self.new.clear();
+        self.restart = false;
     }
 
     /// The checkout of dependency `name` from `src` (`base`: the manifest's directory, for a
-    /// relative `git` path).
+    /// relative `git` path). Two packages that require one dependency by version share the
+    /// newest version both allow.
     pub fn resolve(&mut self, name: &str, src: &GitSource, base: &Path) -> Result<PathBuf, String> {
         let url = normalize_url(&src.url, base);
         let reference = src.reference.key();
-        if let Some(prev) = self.new.get(name) {
+        if let Some(prev) = self.new.get(name).cloned() {
             if prev.url != url {
                 return Err(format!("two packages depend on `{name}` from different repositories: {} and {url}", prev.url));
             }
-            return checkout(name, &url, &prev.rev);
+            if covers(&prev.reference, &reference) {
+                return checkout(name, &url, &prev.rev);
+            }
+            if let (Some(mut parts), Some(more)) = (version_parts(&prev.reference), version_parts(&reference)) {
+                for p in more {
+                    if !parts.contains(&p) {
+                        parts.push(p);
+                    }
+                }
+                let both = parts.join(", ");
+                let rev = match self.old.get(name).filter(|l| l.url == url && covers(&l.reference, &format!("version={both}")) && self.mode != Mode::Update) {
+                    Some(l) => l.rev.clone(),
+                    None if self.mode == Mode::Locked => {
+                        return Err(format!("{} needs an update for `{name}` ({url} version {both}), and `--locked` was given", self.lock_path.display()));
+                    }
+                    None => resolve_rev(&url, &Reference::Version(both.clone()))
+                        .map_err(|_| format!("no version of `{name}` satisfies every requirement on it: {both}"))?,
+                };
+                let pin = Locked { url: url.clone(), reference: format!("version={both}"), rev: rev.clone() };
+                self.pins.insert(name.to_string(), pin.clone());
+                self.new.insert(name.to_string(), pin);
+                self.restart = true;
+                return checkout(name, &url, &rev);
+            }
+            let rev = resolve_rev(&url, &src.reference)?;
+            if rev != prev.rev {
+                return Err(format!("`{name}` is required at {} and at {reference}, which are different commits", prev.reference));
+            }
+            return checkout(name, &url, &rev);
         }
-        let locked = self.old.get(name).filter(|l| l.url == url && l.reference == reference && self.mode != Mode::Update).cloned();
-        let rev = match locked {
-            Some(l) => l.rev,
+        if let Some(pin) = self.pins.get(name).filter(|p| p.url == url && covers(&p.reference, &reference)).cloned() {
+            self.new.insert(name.to_string(), pin.clone());
+            return checkout(name, &url, &pin.rev);
+        }
+        let locked = self.old.get(name).filter(|l| l.url == url && covers(&l.reference, &reference) && self.mode != Mode::Update).cloned();
+        let (reference, rev) = match locked {
+            Some(l) => (l.reference, l.rev),
             None if self.mode == Mode::Locked => {
                 return Err(format!("{} needs an update for `{name}` ({url} {reference}), and `--locked` was given", self.lock_path.display()));
             }
             None => {
                 eprintln!("    Updating {name} ({url} {reference})");
-                resolve_rev(&url, &src.reference)?
+                let rev = resolve_rev(&url, &src.reference)?;
+                (reference, rev)
             }
         };
         self.new.insert(name.to_string(), Locked { url: url.clone(), reference, rev: rev.clone() });
@@ -457,6 +511,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn merged_requirements_cover_their_parts() {
+        assert!(covers("version=^1.2, ^1.4", "version=^1.4"));
+        assert!(covers("tag=v1", "tag=v1"));
+        assert!(!covers("version=^1.2", "version=^1.4"));
+        assert!(!covers("tag=v1", "version=^1"));
+    }
 
     #[test]
     fn reads_its_own_lock_file() {

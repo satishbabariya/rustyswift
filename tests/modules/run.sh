@@ -142,6 +142,16 @@ if [[ -z "$filter" || "git" == *"$filter"* ]]; then
   git_case version-caret 2000 "$RUSTYSWIFT" run
   manifest 'version = ">=1.0, <3"'
   git_case version-range 14 "$RUSTYSWIFT" run
+  # two requirements on one dependency share the newest version both allow: ^1.0 alone picks
+  # v1.1.0, with Mid's ~1.0.0 it is v1.0
+  mkdir -p "$G/mid/src"
+  printf '[package]\nname = "Mid"\ntype = "lib"\n\n[dependencies]\nMetric = { git = "../repo", version = "~1.0.0" }\n' > "$G/mid/rustyswift.toml"
+  printf 'import Metric\npublic func mid() -> Int { Metric.convert(1) }\n' > "$G/mid/src/mid.swift"
+  printf '[package]\nname = "GitApp"\n\n[dependencies]\nMetric = { git = "../repo", version = "^1.0" }\nMid = { path = "../mid" }\n' > "$G/app/rustyswift.toml"
+  printf 'import Metric\nimport Mid\nprint(Metric.convert(2), mid())\n' > "$G/app/src/main.swift"
+  git_case version-unified "200 100" "$RUSTYSWIFT" run
+  git_case version-unified-locked "200 100" "$RUSTYSWIFT" run --locked
+  printf 'import Metric\nprint(Metric.convert(2))\n' > "$G/app/src/main.swift"
   manifest 'version = "^3"'
   if (cd "$G/app" && "$RUSTYSWIFT" build) > /dev/null 2> "$G/nover.stderr" || ! grep -q "no tag that matches" "$G/nover.stderr"; then
     echo "FAIL (git) no matching version: $(cat "$G/nover.stderr")"; bad git/no-version
