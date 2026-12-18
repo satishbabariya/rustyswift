@@ -273,7 +273,13 @@ print(a.union(borrow b).count, a.isSubset(of: borrow b), a.isDisjoint(with: borr
 
 An array literal builds a set where a `Set` is expected, and `Set(seq)` builds one from any
 sequence. Set algebra methods take their argument as a borrow or as a sequence; write `borrow b`
-to keep `b`.
+to keep `b`. They read a borrowed argument in place and copy only the elements they add to the
+result, so `a.union(borrow b)` of two `Set<String>`s copies the strings of `b` that `a` does not
+hold, and `a.isSuperset(of: borrow b)` copies none. The algebra is written in RustySwift, in the
+standard library's `Set.swift`.
+
+`s.insert(x)` as a statement, where its result is not used, inserts `x` without copying it to
+return `memberAfterInsert`.
 
 ## Your own types as elements and keys
 

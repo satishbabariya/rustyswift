@@ -260,6 +260,31 @@ print(total(borrow primes), total(1...4), joined(borrow words), words.count)
 10 10 pear.fig. 2
 ```
 
+`for w in words` over such a parameter gives each element as a value, so it copies the elements
+of a `borrow xs` argument as it reads them. `for w in borrow words` reads each one in place
+instead: `w` is a borrow of the element, as in any `for … in borrow` loop, and it is copied only
+where the body keeps it (appends it, stores it, returns it). A function that only looks at most
+elements, such as a search or a set operation, then copies none of the ones it skips. The same
+holds for `for e in borrow self` in an `extension Set` or `extension Array`, whose elements are of
+the generic type `Element`:
+
+```swift
+func keepLong<S: Sequence>(_ words: S, _ seen: Set<String>) -> [String] where S.Element == String {
+    var out: [String] = []
+    for w in borrow words where w.count > 2 {
+        if seen.contains(w) { continue }  // read in place
+        out.append(w)                     // copied: the array keeps it
+    }
+    return out
+}
+let pool = ["ox", "pear", "fig", "banana"]
+print(keepLong(borrow pool, ["fig"]), pool.count)
+```
+
+```output
+["pear", "banana"] 4
+```
+
 ### Your own sequences
 
 A type that declares `IteratorProtocol` with a `mutating func next() -> Element?` is an iterator,

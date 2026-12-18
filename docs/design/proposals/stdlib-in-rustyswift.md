@@ -459,6 +459,146 @@ callers, every rounding rule, negative remainders, NaN and the infinities, and t
 `formSquareRoot()` and `formTruncatingRemainder(dividingBy:)`. Its output equals swiftc's. The
 runtime's unit tests now exercise the remaining requirements.
 
+### 2.8 Borrowed iteration of sequence parameters; the `Set` algebra (`Set.swift`)
+
+Step 6 of §6 (#482). A sequence parameter `S: Sequence where S.Element == X` is seen through
+`SeqOf` (§5.2), which yields owned `X`s: a `borrow xs` argument's elements were each copied as
+they were read. In core code that only looks at most of them (a set operation checks `contains`
+first) that was one `String` allocation per element read, where the runtime's
+`S::Item: Borrow<T>` version copied only what it kept. Moving the `Set` algebra was blocked on
+it: `a.union(borrow b)` of `Set<String>` went from 283 to 476 instructions.
+
+**Borrowed iteration.** RustySwift already spells "read the elements in place": `for x in borrow
+s`, whose `x` is a borrow, copied where it is moved. It now also covers the two cases it could
+not:
+
+- **A sequence parameter** (`SeqOf`): the loop takes the parameter's own items, `X`s or `&X`s,
+  and binds `x` to each one read in place,
+  `for __it in SeqOf::ts_items(s) { let x = ElementOf::<X>::ts_element(&__it); … }`.
+  `ElementOf` (the `X`-or-`&X` trait of §5.2) gains `ts_element(&self) -> &X`. A `borrow xs`
+  argument's elements are therefore never copied as they are read; an owned argument's are
+  moved into the loop and read in place too. A parameter used again after the loop is copied
+  for it, as `for x in s` copies it (the liveness analysis treats the loop as a move of a
+  generic parameter).
+- **A Set or an Array of a generic element** (`for e in borrow self` in `extension Set`): the
+  `Unref` rebinding that gives a `Copyable` element by value cannot apply to a generic `Element`,
+  so `e` was a `&Element` that every use copied.
+
+  In both cases each bound name is now a borrow used as `(*x)`, as a `borrowing` parameter is,
+  so a use that only reads it (a comparison, a member, `contains`) does not copy it.
+- `s.contains(x)` and `s.remove(x)` on a Set (`contains` on an Array) lend such a borrowed `x`
+  (`ts_contains(&(*x))`) rather than copy it: the runtime takes any `Borrow` of the element.
+  That applies to `borrowing` parameters of programs too (`func f(_ x: borrowing String)
+  { s.contains(x) }`).
+- `s.insert(x)` on a Set as a statement, whose `(inserted, memberAfterInsert)` result is not
+  used, is `ts_insert_discarded(x)` (`HashSet::insert`). `ts_insert` looked the element up, then
+  inserted a copy of it to return the original. This applies to every program.
+- `Set(s)` of a sequence parameter is `ts_sequence_set(s)`, which moves the elements `s` owns.
+
+Swift's SE-0377 `borrowing` is a parameter modifier; issue #482 also floated a `for borrowing x`
+spelling. The existing `for x in borrow s` already means "the elements, in place", so the
+feature extends it rather than adding syntax.
+
+| Moved | RustySwift (`stdlib/`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `union(_:)`, `intersection(_:)`, `subtracting(_:)`, `symmetricDifference(_:)` | `Set.swift` | `set.rs`: `SwiftSet` |
+| `formUnion(_:)`, `formIntersection(_:)`, `subtract(_:)`, `formSymmetricDifference(_:)` | `Set.swift` | `set.rs`: `SwiftSet` |
+| `isSubset(of:)`, `isStrictSubset(of:)`, `isSuperset(of:)`, `isStrictSuperset(of:)`, `isDisjoint(with:)` | `Set.swift` | `set.rs`: `SwiftSet`, `collect_set` |
+
+Each is `extension Set` with `<S: Sequence>(_ other: S) where S.Element == Element`, as in
+Swift. `union` and `intersection` keep the call lowering's names (`ts_union`,
+`ts_intersection`) through `@_silgen_name`. `formUnion` is
+`for e in borrow other { if !contains(e) { insert(e) } }`: an element is copied only when it is
+inserted. `formIntersection` is `retain` over `Set(other)`. The operations that return a new set
+repeat their mutating twin's loop instead of calling it: a sequence parameter passed on to another
+sequence parameter is a `SeqOf`, a sequence of copies.
+
+**Generated code** (`-C opt-level=3`, 20 `@inline(never)` functions, inputs read at run time).
+"Own" is the function's instructions, "with callees" adds every function it calls, transitively,
+that is compiled into the program (the set operations' instances and `hashbrown`'s), each once.
+"Executed" is the instructions run by the call, counted by callgrind over sets of 3,000 elements,
+new / base:
+
+| function | own | with callees | executed (n = 3000) |
+|---|---|---|---|
+| `a.union(borrow b)`, `Set<Int>` | 107 → 107 | 1056 → 1056 | 0.998 |
+| `a.union(xs)`, `[Int]` | 95 → 163 | 1146 → 1112 | 1.000 |
+| `a.intersection(borrow b)`, `Set<Int>` | 165 → 195 | 1278 → 1308 | 1.005 |
+| `a.subtracting(borrow xs)`, `[Int]` | 115 → 111 | 431 → 427 | 0.995 |
+| `a.symmetricDifference(borrow b)`, `Set<Int>` | 172 → 180 | 1373 → 1381 | 1.000 |
+| `a.formUnion(xs)`, `[Int]` | 67 → 132 | 1018 → 981 | 1.000 |
+| `a.formIntersection(borrow b)`, `Set<Int>` | 207 → 207 | 1224 → 1224 | 1.001 |
+| `a.subtract(xs)`, `[Int]` | 159 → 159 | 387 → 387 | 1.000 |
+| `a.formSymmetricDifference(borrow xs)`, `[Int]` | 195 → 167 | 1056 → 1095 | 0.998 |
+| `a.isSubset(of: borrow b)`, `Set<Int>` | 115 → 126 | 1132 → 1143 | 1.000 |
+| `a.isSuperset(of: borrow xs)`, `[Int]` | 78 → 78 | 306 → 306 | 1.000 |
+| `a.isDisjoint(with: n...(n + 100))` | 132 → 92 | 360 → 320 | 1.024 |
+| `a.isStrictSuperset(of: borrow b)`, `Set<Int>` | 120 → 132 | 1137 → 1149 | 1.000 |
+| `a.union(borrow b)`, `Set<String>` | 136 → 136 | 1410 → 1410 | 0.999 |
+| `a.formUnion(borrow ws)`, `[String]` | 95 → 95 | 1023 → 1023 | 0.999 |
+| `a.intersection(borrow b)`, `Set<String>` | 230 → 250 | 1322 → 1342 | 1.000 |
+| `a.subtract(borrow b)`, `Set<String>` | 166 → 166 | 400 → 400 | 0.999 |
+| `a.isSuperset(of: borrow b)`, `Set<String>` | 123 → 123 | 357 → 357 | 0.429 |
+| `a.isDisjoint(with: borrow ws)`, `[String]` | 94 → 94 | 328 → 328 | 1.000 |
+| `a.isSubset(of: borrow b)`, `Set<String>` | 174 → 186 | 1266 → 1278 | 1.000 |
+| total | 2745 → 2899 | 18010 → 18027 | |
+
+The program's lowered code is identical; only the callees changed. Every `Set<String>` operation
+with a `borrow` argument that the runtime wrote as a loop (`union`, `formUnion`, `subtract`,
+`isSuperset`, `isDisjoint`) is identical to `main` with its callees: no element is copied as it
+is read. The executed counts are within 0.5% of `main`'s everywhere but two calls that stop
+early: `isSuperset(of:)` of Strings, whose count depends on the hash seed, and
+`isDisjoint(with: n...m)`, 2.4% more, because Rust's `for` over a closed range steps less
+efficiently than the `all` (`RangeInclusive::try_fold`) the runtime used.
+
+Statically, a program's function is larger where the runtime's out-of-line instance is now
+inlined into it (`union` and `formUnion` of an Array: 95 → 163 and 67 → 132 own, but 1,146 →
+1,112 and 1,018 → 981 with callees). With callees, the six operations that build `Set(other)`
+first are 8 to 39 instructions larger (at most 3.7%, `formSymmetricDifference`): `Set(other)` is
+`HashSet::from_iter`, instantiated with the parameter's iterator set up in the caller, where the
+runtime's `collect_set` was a single call. The run time of those calls is unchanged (the
+"executed" column). Over the twenty functions the total with callees is 18,010 → 18,027 (+0.1%).
+
+A first version iterated `SeqOf` with `next()` only, and the sets it collected took up to 47%
+more instructions to build (`HashSet::from_iter` drives its source with `fold`, which a
+`HashSet`'s iterator implements group by group). `SeqOfIter` now forwards `fold` to the inner
+iterator, which helps every `Array(s)`, `Set(s)` and `for_each` over a sequence parameter.
+
+**Benchmarks.** `tests/bench/stdlibcore.swift` (and its Rust baseline) gained a `sets` section:
+`union`, `intersection`, `symmetricDifference`, `subtracting`, `formUnion`, `subtract`,
+`isSubset`, `isSuperset` and `isDisjoint` over `Set<Int>` and `Set<String>` with `borrow`
+arguments. Best of 9 rounds, interleaved (base, new, then new, base), in seconds:
+
+| benchmark | base | new | new/base |
+|---|---|---|---|
+| actors | 0.186 | 0.187 | 1.00 |
+| binarytrees | 1.483 | 1.371 | 0.92 (rerun: 1.433, 1.383, 0.96) |
+| fannkuch | 1.925 | 1.940 | 1.01 |
+| graph | 0.758 | 0.759 | 1.00 |
+| interpolation | 0.183 | 0.182 | 0.99 |
+| nbody | 0.734 | 0.733 | 1.00 |
+| parser | 0.182 | 0.183 | 1.00 |
+| seqext | 0.040 | 0.041 | 1.02 (rerun: 0.99) |
+| sorting | 0.450 | 0.449 | 1.00 |
+| spectralnorm | 0.384 | 0.384 | 1.00 |
+| stdlibcore | 0.901 | 0.852 | 0.95 (rerun: 0.851, 0.848, 1.00) |
+| wordfreq | 0.401 | 0.398 | 0.99 |
+
+All outputs are equal to each other and to the Rust baselines. `binarytrees` calls nothing that
+changed. The machine is shared, so wall times swing by up to 10% between runs (`graph` measured
+1.06 to 1.16 in earlier runs, bimodally in the base). Instructions executed, by callgrind, are
+the steadier figure: `stdlibcore` runs 8,564M → 8,427M (−1.6%, its `sets` section), and `graph`,
+whose only change is `visited.insert(x)` as a statement (`ts_insert_discarded`), 1,631M → 1,621M
+(−0.6%).
+
+**Tests.** `tests/run/stdlib_core_set.swift`: all thirteen operations with Arrays, Sets, ranges,
+literals and `borrow` arguments, over Ints and Strings, with duplicates, empty sets, and generic
+callers. `tests/run/borrowed_sequence_loops.swift`: `for x in borrow s` over sequence parameters
+(owned, borrowed, a Set; with `where`, labeled `break`/`continue`, tuple patterns, a parameter
+used again afterwards) and over `self` in `extension Set` and `extension Array`, plus a discarded
+`insert`. Both outputs equal swiftc's for the same programs without `borrow`. The runtime's
+`set_algebra` unit test was removed.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -577,7 +717,7 @@ above it fills with UTF-8).
 | `optional.rs`, `tuple.rs`, `hasher.rs`, `labeled.rs` | 266 | mostly | `extension Optional` works. `Hasher` needs `std.hash` traits. |
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
-| `set.rs` (Set algebra) | 358 | no | Arguments must accept `[T]`, `Set<T>`, ranges *and* `borrow s` (§5.2). |
+| `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
 | `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits, and the compiler's UFCS paths (`SequenceView::max(&SeqRef(&s))`) must follow. |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). The per-type members (`magnitude`, the constants, `formSquareRoot()`, `round(_:)`) need protocols declared in the core (§5.3). |
@@ -609,6 +749,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    sequence parameter of a function the program declares is passed as
    `ts_borrowed_seq(&xs)` (`xs`'s elements, copied one at a time), so an unconstrained `S` takes
    it too (`tests/run/sequence_borrow_params.swift`). This works in the core and from programs.
+   `for x in borrow s` over such a parameter reads its elements in place, so a `borrow xs`
+   argument's elements are copied only where the loop keeps them (§2.8).
 3. **Numeric protocols.** *Done, but for `Strideable`.* `AdditiveArithmetic`,
    `Numeric`, `SignedNumeric`, `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`,
    `UnsignedInteger`, `FloatingPoint` and `BinaryFloatingPoint` were already constraints (the
@@ -685,7 +827,8 @@ comparison of the moved functions, as in section 3.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.
 6. **Borrowing sequence parameters (§5.2).** Then the `Set` algebra and the `Dictionary`
-   initializers.
+   initializers. *The `Set` algebra moved* (§2.8), on `for x in borrow s` over sequence
+   parameters. The `Dictionary` initializers remain.
 7. **Read the core's interface in the compiler.** *Done for free functions* (§2.2). Load `librustyswift_core.rustyswiftmodule` like
    an `import`. The labels, return types and `throws` of core functions then come from the
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.

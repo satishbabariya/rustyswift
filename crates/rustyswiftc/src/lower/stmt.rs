@@ -67,6 +67,7 @@ impl<'a> Lcx<'a> {
                     ExprKind::Switch(sw) => self.switch(sw, false, None, None, self.sp(e.span)),
                     _ => self.expr(e),
                 };
+                let v = self.discarded_set_insert(e, v);
                 out.push(self.rb.semi(v));
             }
             StmtKind::Return(v) => {
@@ -128,6 +129,13 @@ impl<'a> Lcx<'a> {
                     && let Some(w) = self.for_await(label, pattern, seq, where_clause.as_ref(), body, s.span)
                 {
                     self.stmt_into(&w, out);
+                    return;
+                }
+                if !*is_case
+                    && !*is_await
+                    && let Some((x, seq_of)) = self.borrowed_generic_elems(seq)
+                {
+                    self.for_borrowed_generic(label, pattern, seq, &x, seq_of, where_clause.as_ref(), body, sp, out);
                     return;
                 }
                 // under implicit copies, a loop over a sequence that is used again (and that the
@@ -269,6 +277,130 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+    }
+
+    /// `s.insert(x)` on a Set as a statement: its result, `(inserted, memberAfterInsert)`, is not
+    /// used, so it is `ts_insert_discarded(x)` (Rust's `HashSet::insert`), which neither looks the
+    /// element up twice nor copies it to return it.
+    fn discarded_set_insert(&self, e: &Expr, v: Box<r::Expr>) -> Box<r::Expr> {
+        let ExprKind::Call(f, args) = &e.kind else { return v };
+        if !matches!(args.as_slice(), [a] if a.label.is_none()) {
+            return v;
+        }
+        let recv = match &f.kind {
+            ExprKind::Member(b, n) if n.name == "insert" => self.type_of(b),
+            ExprKind::Ident(n, g) if n.name == "insert" && g.is_empty() => self.type_of(&Expr { kind: ExprKind::SelfValue, span: f.span }),
+            _ => None,
+        };
+        if !recv.is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(ps) if ps.len() == 1 && ps[0].name.name == "Set")) {
+            return v;
+        }
+        let mut v = v;
+        if let r::ExprKind::MethodCall(m) = &mut v.kind
+            && m.seg.ident.name.as_str() == "ts_insert"
+            && m.args.len() == 1
+        {
+            m.seg.ident = self.rb.ident("ts_insert_discarded", m.seg.ident.span);
+        }
+        v
+    }
+
+    /// `for x in borrow s` whose elements are of a generic type `X`: `(X, true)` when `s` is a
+    /// sequence parameter seen through `SeqOf` (`S: Sequence where S.Element == X`,
+    /// docs/design/proposals/stdlib-in-rustyswift.md §5.2), `(X, false)` when it is a place whose
+    /// element is a generic parameter (`for e in borrow self` in `extension Set`).
+    fn borrowed_generic_elems(&self, seq: &Expr) -> Option<(Type, bool)> {
+        let ExprKind::Ownership(OwnershipOp::Borrow, inner) = &seq.kind else { return None };
+        if let ExprKind::Ident(_, ga) = &inner.kind
+            && ga.is_empty()
+            && let Some(t) = self.type_of(inner)
+            && let TypeKind::Path(segs) = &t.kind
+            && let [s] = segs.as_slice()
+            && s.generic_args.is_empty()
+            && let Some((_, x)) = self.seq_elem_subst.iter().rev().find(|(n, _)| *n == s.name.name)
+        {
+            return Some((x.clone(), true));
+        }
+        if !matches!(inner.kind, ExprKind::Ident(..) | ExprKind::SelfValue | ExprKind::Member(..)) || self.is_generic_collection(inner) {
+            return None;
+        }
+        let t = self.norm_ty(&self.type_of(inner)?);
+        let x = match &t.kind {
+            TypeKind::Array(e) => (**e).clone(),
+            TypeKind::Path(ps) if ps.len() == 1 && ps[0].name.name == "Set" && ps[0].generic_args.len() == 1 => ps[0].generic_args[0].clone(),
+            // `self` in `extension Set` / `extension Array`
+            TypeKind::Path(ps) if matches!(inner.kind, ExprKind::SelfValue) && ps.len() == 1 && matches!(ps[0].name.name.as_str(), "Set" | "Array") && ps[0].generic_args.is_empty() => {
+                crate::index::named_type("Element")
+            }
+            _ => return None,
+        };
+        let xn = self.norm_ty(&x);
+        (matches!(&xn.kind, TypeKind::Path(ps) if ps.len() == 1 && ps[0].generic_args.is_empty() && self.is_generic_name(&ps[0].name.name)) && !self.is_class_ref(&xn)).then_some((x, false))
+    }
+
+    /// `for x in borrow s` over elements of a generic type `X` (see
+    /// [`Self::borrowed_generic_elems`]). Each bound name is a borrow of the element, used as
+    /// `(*x)`, as a `borrowing` parameter is, so an element is copied only where the body keeps
+    /// it. A sequence parameter's own items, `X`s or `&X`s, are each read in place:
+    /// `for __it in SeqOf::ts_items(s) { let x = ElementOf::<X>::ts_element(&__it); … }`, so a
+    /// `borrow xs` argument's elements are not copied as they are read. A Set or an Array is
+    /// iterated by reference: `for __it in ForIn::new(&s).ts_iter() { let x = __it; … }`.
+    #[allow(clippy::too_many_arguments)]
+    fn for_borrowed_generic(&mut self, label: &Option<Ident>, pattern: &Pattern, seq: &Expr, x: &Type, seq_of: bool, where_clause: Option<&Expr>, body: &Block, sp: rustc_span::Span, out: &mut ThinVec<r::Stmt>) {
+        let ExprKind::Ownership(_, inner) = &seq.kind else { return };
+        let label = label.as_ref().map(|l| l.name.clone()).or_else(|| self.pending_label.take());
+        let rl = self.loop_label(label.as_deref());
+        let isp = self.sp(seq.span);
+        let iter = if seq_of {
+            let s = self.expr(inner);
+            self.rb.call_global(&["rustyswift_rt", "SeqOf", "ts_items"], thin_vec![s], isp)
+        } else {
+            let s = self.expr(seq);
+            self.for_in_iter(s)
+        };
+        let scope = self.scope_save();
+        let mut stmts: ThinVec<r::Stmt> = ThinVec::new();
+        let it = self.gensym("it");
+        let p = self.pat_irrefutable(pattern, false);
+        self.unshadow(pattern);
+        self.bind_pattern(pattern, Some(x));
+        // each name is a borrow, used as `(*x)`, as a `borrowing` parameter is
+        let names = super::expr::bound_names(pattern);
+        let outer: Vec<String> = names.iter().filter(|n| self.fns.last().is_some_and(|f| f.deref_names.contains(*n))).cloned().collect();
+        self.fcx().deref_names.extend(names.iter().cloned());
+        let item = self.rb.expr_ident(&it, isp);
+        let init = if seq_of {
+            let xt = self.ty(x, TyPos::Other);
+            let mut path = self.rb.global_path(&["rustyswift_rt"], isp);
+            path.segments.push(self.rb.segment("ElementOf", isp, Some(thin_vec![xt])));
+            path.segments.push(self.rb.segment("ts_element", isp, None));
+            let item = self.rb.addr_of(false, item, isp);
+            self.rb.call(self.rb.expr_path(path), thin_vec![item], isp)
+        } else {
+            item
+        };
+        stmts.push(self.rb.local(p, None, Some(init), None, isp));
+        self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
+        if let Some(w) = where_clause {
+            let c = self.expr(w);
+            let csp = c.span;
+            let not = self.rb.not(c, csp);
+            let cont = self.rb.continue_(Some(&rl), csp);
+            let skip = self.rb.if_(not, self.rb.block(thin_vec![self.rb.semi(cont)], csp), None, csp);
+            stmts.push(self.rb.semi(skip));
+        }
+        self.stmts_into(&body.stmts, &mut stmts);
+        self.fcx().breakables.pop();
+        self.scope_restore(scope);
+        let f = self.fcx();
+        for n in &names {
+            f.deref_names.remove(n);
+        }
+        f.deref_names.extend(outer);
+        let b = self.rb.block(stmts, self.sp(body.span));
+        let pat = self.rb.pat_ident(&it, false, isp);
+        let f = self.rb.for_(pat, iter, b, Some(&rl), sp);
+        out.push(self.rb.semi(f));
     }
 
     fn loop_label(&mut self, swift: Option<&str>) -> String {

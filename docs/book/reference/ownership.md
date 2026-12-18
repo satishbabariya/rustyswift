@@ -462,7 +462,10 @@ bob
 ```
 
 `for x in borrow xs` (or `xs.iter()`) says it explicitly. A `Copyable` element (an `Int`, for
-example) is copied out of the borrow, so you can use it as a plain value.
+example) is copied out of the borrow, so you can use it as a plain value. Over a generic sequence
+parameter (`S: Sequence where S.Element == T`), `for x in borrow s` reads the elements in place
+too, even when the caller passed `borrow xs`; see
+[standard protocols](generics-and-protocols.md#standard-protocols).
 
 ## Pattern bindings
 
