@@ -131,11 +131,8 @@ fn free_functions() {
     assert_eq!(abs(3u8), 3u8);
     // `min`, `max` and `pow` are in `stdlib/` (RustySwift): tests/run/stdlib_core_functions.swift
     assert_eq!((-7i64).signum(), -1);
-    assert!(12i64.isMultiple__of(4));
-    assert!(!12i64.isMultiple__of(5));
-    assert!(0i64.isMultiple__of(0));
-    assert_eq!(7i64.quotientAndRemainder__dividingBy(2).quotient(), 3);
-    assert_eq!(7i64.quotientAndRemainder__dividingBy(2).remainder(), 1);
+    // `isMultiple(of:)` and `quotientAndRemainder(dividingBy:)` are in `stdlib/` (RustySwift):
+    // tests/run/stdlib_core_numeric.swift
 }
 
 #[test]

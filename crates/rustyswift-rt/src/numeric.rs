@@ -4,12 +4,8 @@
 pub trait SwiftInteger: Sized {
     /// Swift `Magnitude` (the unsigned type of the same width).
     type Magnitude;
-    /// Swift `isMultiple(of:)` (`x.isMultiple(of: 0)` is true only for 0).
-    fn isMultiple__of(&self, other: Self) -> bool;
     /// Swift `magnitude`.
     fn magnitude(&self) -> Self::Magnitude;
-    /// Swift `quotientAndRemainder(dividingBy:)`.
-    fn quotientAndRemainder__dividingBy(&self, other: Self) -> (Self, Self);
     /// Swift `Int.max`, a static property lowered as `i64::ts_max()` (renamed: collides with `Ord::max`).
     fn ts_max() -> Self;
     /// Swift `Int.min`, a static property lowered as `i64::ts_min()` (renamed: collides with `Ord::min`).
@@ -32,15 +28,8 @@ macro_rules! int_impls {
     ($($t:ty => $m:ty),*) => {$(
         impl SwiftInteger for $t {
             type Magnitude = $m;
-            fn isMultiple__of(&self, other: $t) -> bool {
-                if other == 0 { *self == 0 } else { self.wrapping_rem(other) == 0 }
-            }
             fn magnitude(&self) -> $m {
                 self.unsigned_abs()
-            }
-            #[track_caller]
-            fn quotientAndRemainder__dividingBy(&self, other: $t) -> ($t, $t) {
-                (*self / other, *self % other)
             }
             fn ts_max() -> $t { <$t>::MAX }
             fn ts_min() -> $t { <$t>::MIN }
@@ -82,14 +71,10 @@ pub trait SwiftFloatingPoint: Sized {
     fn squareRoot(&self) -> Self;
     /// Swift `rounded()` (to nearest, ties away from zero).
     fn rounded(&self) -> Self;
-    /// Swift `isNaN`.
-    fn isNaN(&self) -> bool;
     /// Swift `isInfinite`.
     fn isInfinite(&self) -> bool;
     /// Swift `isFinite`.
     fn isFinite(&self) -> bool;
-    /// Swift `isZero`.
-    fn isZero(&self) -> bool;
     /// Swift `magnitude` (absolute value).
     fn magnitude(&self) -> Self;
     /// Swift `truncatingRemainder(dividingBy:)` (Rust `%`).
@@ -110,10 +95,6 @@ pub trait SwiftFloatingPoint: Sized {
     fn ulpOfOne() -> Self;
     /// Swift `sign`: `.minus` when the sign bit is set (also for `-0.0` and negative NaNs).
     fn sign(&self) -> FloatingPointSign;
-    /// Swift `advanced(by:)` (`Strideable`): `self + n`.
-    fn advanced__by(&self, n: Self) -> Self;
-    /// Swift `distance(to:)` (`Strideable`): `other - self`.
-    fn distance__to(&self, other: Self) -> Self;
 }
 
 /// Swift `FloatingPointSign`, the type of `x.sign`. The compiler resolves `.plus` and `.minus`
@@ -142,10 +123,8 @@ macro_rules! float_impls {
         impl SwiftFloatingPoint for $t {
             fn squareRoot(&self) -> $t { self.sqrt() }
             fn rounded(&self) -> $t { self.round() }
-            fn isNaN(&self) -> bool { self.is_nan() }
             fn isInfinite(&self) -> bool { self.is_infinite() }
             fn isFinite(&self) -> bool { self.is_finite() }
-            fn isZero(&self) -> bool { *self == 0.0 }
             fn magnitude(&self) -> $t { self.abs() }
             fn truncatingRemainder__dividingBy(&self, other: $t) -> $t { *self % other }
             fn pi() -> $t { $pi }
@@ -158,8 +137,6 @@ macro_rules! float_impls {
             fn sign(&self) -> FloatingPointSign {
                 if self.is_sign_negative() { FloatingPointSign::minus } else { FloatingPointSign::plus }
             }
-            fn advanced__by(&self, n: $t) -> $t { *self + n }
-            fn distance__to(&self, other: $t) -> $t { other - *self }
         }
     )*};
 }

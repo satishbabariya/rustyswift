@@ -515,13 +515,10 @@ fn optionals_and_results() {
 #[test]
 fn numbers() {
     let x: i64 = -7;
-    assert!(10i64.isMultiple__of(5));
-    assert!(!x.isMultiple__of(2));
-    assert!(0i64.isMultiple__of(0));
-    assert!(!3i64.isMultiple__of(0));
+    // `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN` and `isZero` are in
+    // `stdlib/` (RustySwift): tests/run/stdlib_core_numeric.swift
     assert_eq!(x.magnitude(), 7u64);
     assert_eq!(x.signum(), -1); // native, same as Swift
-    assert_eq!(x.quotientAndRemainder__dividingBy(2), (-3, -1));
     assert_eq!(i64::ts_max(), i64::MAX);
     assert_eq!(i64::ts_min(), i64::MIN);
     assert_eq!(u8::ts_max(), 255);
@@ -529,10 +526,8 @@ fn numbers() {
     assert_eq!(16.0f64.squareRoot(), 4.0);
     assert_eq!(2.5f64.rounded(), 3.0);
     assert_eq!((-2.5f64).rounded(), -3.0);
-    assert!(f64::nan().isNaN());
     assert!(f64::infinity().isInfinite());
     assert!(d.isFinite());
-    assert!(0.0f64.isZero());
     assert_eq!((-1.5f64).magnitude(), 1.5);
     assert_eq!(7.5f64.truncatingRemainder__dividingBy(2.0), 1.5);
     assert!((f64::pi() - std::f64::consts::PI).abs() < 1e-12);
@@ -657,11 +652,11 @@ fn prelude_brings_no_ambiguity() {
     let _ = (o.ts_map(|__0| __0 + 1), o.flatMap(|__0| Some(__0)), o.map(|__0| __0), o.description(), o.is_some());
 
     let i: i64 = 4;
-    let _ = (i.isMultiple__of(2), i.magnitude(), i.signum(), i.description(), i64::ts_max(), i.abs(), abs(i));
+    let _ = (i.magnitude(), i.signum(), i.description(), i64::ts_max(), i.abs(), abs(i));
     let _ = (i.max(3), i.min(3)); // Ord::max/min still callable on numbers
 
     let f: f64 = 2.0;
-    let _ = (f.squareRoot(), f.rounded(), f.isNaN(), f.magnitude(), f.description(), f64::pi(), abs(f));
+    let _ = (f.squareRoot(), f.rounded(), f.magnitude(), f.description(), f64::pi(), abs(f));
 
     let c: char = 'a';
     let _ = (c.isNumber(), c.isLetter(), c.isWhitespace(), c.isUppercase(), c.isLowercase());

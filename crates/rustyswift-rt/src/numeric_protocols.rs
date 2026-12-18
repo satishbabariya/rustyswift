@@ -72,6 +72,7 @@ pub trait BinaryFloatingPoint: FloatingPoint {}
 macro_rules! signed_ints {
     ($($t:ty)*) => {$(
         impl AdditiveArithmetic for $t {
+            #[inline]
             fn ts_from_int_literal(v: i128) -> Self {
                 // Swift rejects a literal its type cannot hold; here the type is a generic's
                 <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
@@ -93,6 +94,7 @@ signed_ints!(i8 i16 i32 i64 isize);
 macro_rules! unsigned_ints {
     ($($t:ty)*) => {$(
         impl AdditiveArithmetic for $t {
+            #[inline]
             fn ts_from_int_literal(v: i128) -> Self {
                 // Swift rejects a literal its type cannot hold; here the type is a generic's
                 <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
@@ -113,6 +115,7 @@ unsigned_ints!(u8 u16 u32 u64 usize);
 macro_rules! floats {
     ($($t:ty)*) => {$(
         impl AdditiveArithmetic for $t {
+            #[inline]
             fn ts_from_int_literal(v: i128) -> Self { v as $t }
             #[inline]
             fn ts_stride_step(start: Self, stride: Self, index: i64, _current: Self) -> Option<Self> {
@@ -122,6 +125,7 @@ macro_rules! floats {
         impl Numeric for $t {}
         impl SignedNumeric for $t {}
         impl FloatingPoint for $t {
+            #[inline]
             fn ts_from_float_literal(v: f64) -> Self { v as $t }
         }
         impl BinaryFloatingPoint for $t {}
@@ -146,6 +150,7 @@ mod tests {
 }
 
 /// An integer literal of a generic numeric type: `ts_int_literal::<T>(0)`.
+#[inline]
 pub fn ts_int_literal<T: AdditiveArithmetic>(v: i128) -> T {
     T::ts_from_int_literal(v)
 }
