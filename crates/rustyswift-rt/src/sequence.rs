@@ -29,7 +29,7 @@ pub(crate) fn partial<T: PartialOrd>(a: &T, b: &T) -> Ordering {
 }
 
 /// Methods shared by every Swift sequence (arrays, iterators, strings, dictionaries), expanded in
-/// [`SwiftSequence`] and [`SequenceView`]. Expanded inside a trait that has `type Element`,
+/// [`SwiftSequence`]. Expanded inside a trait that has `type Element`,
 /// `fn ts_elems(&self)` and `fn ts_first_element(&self)`.
 macro_rules! seq_core {
     () => {
@@ -702,12 +702,17 @@ pub mod kind {
     pub enum Text {}
     /// The program's own sequences (the compiler's impl) and `AnySequence`.
     pub enum Custom {}
+    /// A sequence seen through a [`SequenceView`](super::SequenceView): a value of a generic
+    /// `S: Sequence` ([`SeqRef`](super::SeqRef)) or `self` in an `extension Sequence`
+    /// ([`ViewRef`](super::ViewRef)).
+    pub enum View {}
     /// The kinds that also get the element searches and the Array-returning slicing algorithms
     /// ([`SwiftArrayLike`]); Sets, Dictionaries and Strings have their own versions.
     pub trait ArrayLike {}
     impl ArrayLike for Slice {}
     impl ArrayLike for Iter {}
     impl ArrayLike for Custom {}
+    impl ArrayLike for View {}
 }
 
 /// A Swift sequence's elements, by value: the one source every runtime sequence algorithm reads
@@ -1395,9 +1400,6 @@ pub trait SequenceView {
             out
         })
     }
-    seq_core!();
-    seq_search!();
-    seq_array_like!();
 }
 
 /// Every collection is a sequence (Arrays, `ArraySlice`, Strings, ranges of integers, Sets,
@@ -1453,6 +1455,39 @@ where
     type Element = S::Item;
     fn ts_elems(&self) -> impl Iterator<Item = S::Item> + '_ {
         self.0.clone().into_iter()
+    }
+}
+
+/// The Sequence algorithms on a value of a generic `S: Sequence`: `s.map(f)` is
+/// `SeqRef(&s).ts_map(f)`, through [`SwiftSequence`] like every other receiver (#470).
+impl<S: IntoIterator + Clone> SwiftElements<kind::View> for SeqRef<'_, S> {
+    type Element = S::Item;
+    fn ts_elems(&self) -> impl Iterator<Item = S::Item> + '_ {
+        self.0.clone().into_iter()
+    }
+}
+
+/// `self` in an `extension Sequence` (a `__S: SequenceView`), as a receiver of the Sequence
+/// algorithms: `map(f)` in such a member is `ViewRef(self).ts_map(f)` (#470).
+pub struct ViewRef<'a, S: ?Sized>(pub &'a S);
+
+impl<S: SequenceView + ?Sized> SwiftElements<kind::View> for ViewRef<'_, S> {
+    type Element = S::Element;
+    #[inline]
+    fn ts_elems(&self) -> impl Iterator<Item = S::Element> + '_ {
+        self.0.ts_elems()
+    }
+    #[inline]
+    fn ts_first_element(&self) -> Option<S::Element> {
+        self.0.ts_first_element()
+    }
+    #[inline]
+    fn ts_last_element(&self) -> Option<S::Element> {
+        self.0.ts_last_element()
+    }
+    #[inline]
+    fn ts_all_but_last(&self) -> Vec<S::Element> {
+        self.0.ts_all_but_last()
     }
 }
 

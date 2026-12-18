@@ -328,9 +328,10 @@ fn result_catching() {
 
 // ---------------------------------------------------------------- SequenceView (#372)
 
-/// An `extension Sequence where Element == Int` member as the compiler lowers it.
+/// An `extension Sequence where Element == Int` member as the compiler lowers it: the Sequence
+/// algorithms read `self` through `ViewRef` (#470).
 fn total<S: rustyswift_rt::SequenceView<Element = i64>>(s: &S) -> i64 {
-    rustyswift_rt::SequenceView::ts_reduce(s, 0, |a, b| a + b)
+    rustyswift_rt::ViewRef(s).ts_reduce(0, |a, b| a + b)
 }
 
 #[test]
@@ -342,6 +343,8 @@ fn sequence_view_reaches_every_sequence() {
     assert_eq!(total(&rustyswift_rt::AnySequence::new(vec![1, 2, 3])), 6);
     assert_eq!(total(&rustyswift_rt::AnyIterator::new(vec![1, 2, 3].into_iter())), 6);
     assert_eq!(total(&rustyswift_rt::SeqRef(&vec![1, 2, 3])), 6);
+    // a value of a generic `S: Sequence`
+    assert_eq!(rustyswift_rt::SeqRef(&vec![1i64, 2, 3]).ts_map(|x| x * 2), vec![2, 4, 6]);
     let lazy = vec![1, 2, 3].lazy().ts_map(|x| x * 10);
     assert_eq!(total(&lazy), 60);
     let m: HashMap<i64, i64> = HashMap::from([(1, 10)]);
