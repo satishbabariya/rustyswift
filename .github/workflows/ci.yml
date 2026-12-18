@@ -48,6 +48,8 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin main
           tests/lowering/same_as_base.sh FETCH_HEAD
+      - name: Compile-time scaling (4x the code may take at most 6x the time and memory)
+        run: ./tests/bench/scale.sh --check
       - name: Conformance corpus
         if: hashFiles('tests/conformance/run.sh') != ''
         run: ./tests/conformance/run.sh
