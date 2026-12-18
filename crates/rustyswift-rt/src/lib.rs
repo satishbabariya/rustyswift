@@ -192,7 +192,7 @@ pub mod prelude {
         SwiftDictionarySequence as _,
     };
     pub use crate::functions::{
-        abs, assert, fatalError, precondition, readLine, stride__from_through_by, stride__from_to_by, ts_assert_1,
+        _trap, abs, assert, fatalError, precondition, readLine, stride__from_through_by, stride__from_to_by, ts_assert_1,
         ts_fatalError_0, ts_precondition_1, zip,
     };
     pub use crate::numeric::{

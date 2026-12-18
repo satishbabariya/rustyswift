@@ -305,9 +305,13 @@ Each item was hit in this pilot or in the attempts that preceded it.
 6. **Implicit `Clone + 'static` on generic parameters.** The rule is right for user code, but too
    strong for library functions that Rust code may call with references (§3.5). An opt-out in
    core mode, or a `~Copyable`-style spelling, would restore the old bounds.
-7. **Traps.** `fatalError`, `precondition` and index traps print Swift's message through
+7. **Traps.** *Done.* `fatalError`, `precondition` and index traps print Swift's message through
    `panic!`, with `#[track_caller]`. RustySwift can write `@track_caller` but cannot invoke a
-   macro. A `Swift._trap(message)` intrinsic, or a call to a runtime function, would do.
+   macro. `_trap(message)` (`rustyswift_rt::_trap`, `#[track_caller]`, `#[cold]`, `-> !`) stops
+   the program with `message` as given, so the core writes
+   `@track_caller public func fatalError(_ message: String) -> Never { _trap("Fatal error: \(message)") }`,
+   and the trap is reported at the program's call (`tests/run/trap_intrinsic.swift`; the book's
+   errors.md, "Traps").
 8. **Variadic parameters** (`min(_:_:_:_ rest: T...)`). The compiler lowers fixed arities
    (`FREE_ARITY_RENAMES`) instead. `@_silgen_name` binds them, but `min(a, b, c, d, e)` is still
    unsupported, here and before.

@@ -686,6 +686,31 @@ func load(_ path: String) throws(AppError) -> String {
 `?` couldn't convert the error to `AppError`
 ```
 
+## Traps
+
+`fatalError`, `precondition`, `assert` and the runtime checks (overflow, `x!` on `nil`, an index
+out of range) stop the program with Swift's message, such as `Fatal error: …` or
+`Precondition failed: …`. Rust reports it with the file and line of the call.
+
+`_trap(message)` is the trap underneath them. It stops the program with `message` exactly as
+given. The standard library's RustySwift part uses it, since RustySwift code cannot invoke
+`panic!`. Your own checks can use it too. With `@track_caller` on the function that calls
+`_trap`, the reported location is that function's caller, as for `fatalError`:
+
+```swift,trap
+@track_caller
+func require(_ ok: Bool, _ why: String) {
+    if !ok { _trap("Requirement failed: \(why)") }
+}
+let stock = 3
+require(stock >= 0, "stock is never negative")
+require(stock > 5, "only \(stock) left")
+```
+
+```trap
+Requirement failed: only 3 left
+```
+
 ## Not supported
 
 - A trap (`fatalError`, an overflow, `x!` on `nil`, an index out of range) is not an error: it
