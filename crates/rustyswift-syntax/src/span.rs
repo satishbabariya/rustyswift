@@ -22,4 +22,8 @@ impl Span {
     pub fn shrink_to_hi(self) -> Span {
         Span { lo: self.hi, hi: self.hi }
     }
+    /// The span `by` bytes later.
+    pub fn shifted(self, by: u32) -> Span {
+        Span { lo: self.lo + by, hi: self.hi + by }
+    }
 }

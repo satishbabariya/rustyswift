@@ -19,6 +19,21 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     (tokens, lx.diags)
 }
 
+/// Move every token's span (an interpolation's tokens too) `by` bytes later.
+pub fn shift_tokens(tokens: &mut [Token], by: u32) {
+    for t in tokens {
+        t.span = t.span.shifted(by);
+        if let TokenKind::Str(lit) = &mut t.kind {
+            for seg in &mut lit.segments {
+                if let crate::token::StrSeg::Interp { tokens, span } = seg {
+                    *span = span.shifted(by);
+                    shift_tokens(tokens, by);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     File,

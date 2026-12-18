@@ -70,16 +70,9 @@ pub fn sources_in(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 }
 
 /// Parse `src` as if it started at byte `lo` of a larger text, so its spans are offsets from the
-/// module's base. The parser reads tokens back out of its source by span, so it gets a text with
-/// `lo` newlines in front.
+/// module's base (in time linear in the file alone).
 pub fn parse_at(src: &str, lo: u32) -> (File, Vec<rustyswift_syntax::Diagnostic>) {
-    if lo == 0 {
-        return rustyswift_syntax::parse_file(src);
-    }
-    let mut padded = String::with_capacity(lo as usize + src.len());
-    padded.extend(std::iter::repeat_n('\n', lo as usize));
-    padded.push_str(src);
-    rustyswift_syntax::parse_file(&padded)
+    rustyswift_syntax::parse_file_at(src, lo)
 }
 
 /// Load a file into the source map and parse it at its offset from `base`.
