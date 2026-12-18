@@ -536,8 +536,8 @@ impl<'a> Lcx<'a> {
     ///   reference (`for x in borrow countdown`), so it passes where `S: Sequence` is required;
     ///   a type that is its own iterator is an `IntoIterator` already;
     /// - a sequence also gets `ToSwiftArray` (`Array(countdown)`, `extension Sequence` members)
-    ///   and the runtime's algorithms (`SwiftSequence`; a type that is its own iterator has
-    ///   `SwiftIteratorSequence`, as every cloneable iterator does).
+    ///   and the runtime's algorithms (`SwiftElements<kind::Custom>`; a type that is its own iterator has
+    ///   `SwiftElements<kind::Iter>`, as every cloneable iterator does).
     ///
     /// A class implements them on its storage; the runtime forwards `Rc<C>` for `for`-in, the
     /// algorithms and `Array(_:)`.
@@ -586,7 +586,7 @@ impl<'a> Lcx<'a> {
             }
             let src = "impl ::rustyswift_rt::SwiftClassSequence for __TsSelf { type Iter = ::rustyswift_rt::ClassIter<Self>; \
                        fn ts_class_iter(this: &::std::rc::Rc<Self>) -> Self::Iter { ::rustyswift_rt::ClassIter(::std::rc::Rc::clone(this)) } } \
-                       impl ::rustyswift_rt::sequence::SwiftSequence for __TsSelf { type Element = <Self as ::std::iter::Iterator>::Item; \
+                       impl ::rustyswift_rt::sequence::SwiftElements<::rustyswift_rt::sequence::kind::Custom> for __TsSelf { type Element = <Self as ::std::iter::Iterator>::Item; \
                        fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::from_fn(move || ::rustyswift_rt::SwiftClassIterator::ts_next(self)) } } \
                        impl ::rustyswift_rt::sequence::UserSequence for __TsSelf {} \
                        impl ::rustyswift_rt::ToSwiftArray for __TsSelf { type Element = <Self as ::std::iter::Iterator>::Item; \
@@ -633,7 +633,7 @@ impl<'a> Lcx<'a> {
                     }
                 }, sp));
                 // the algorithms iterate `&self`
-                let src = "impl ::rustyswift_rt::sequence::SwiftSequence for __TsSelf { type Element = <Self as ::std::iter::IntoIterator>::Item; \
+                let src = "impl ::rustyswift_rt::sequence::SwiftElements<::rustyswift_rt::sequence::kind::Custom> for __TsSelf { type Element = <Self as ::std::iter::IntoIterator>::Item; \
                            fn ts_elems(&self) -> impl ::std::iter::Iterator<Item = Self::Element> + '_ { ::std::iter::IntoIterator::into_iter(self) } } \
                            impl ::rustyswift_rt::sequence::UserSequence for __TsSelf {}";
                 out.extend(self.glue_impl(src, g, self_ty, |_, _| {}, sp));

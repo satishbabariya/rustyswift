@@ -190,7 +190,6 @@ pub mod prelude {
     pub use crate::errors::{CatchDyn as _, CatchSame as _, ErrorCastClone as _, ErrorCastRef as _};
     pub use crate::dictionary::{
         SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,
-        SwiftDictionarySequence as _,
     };
     pub use crate::functions::{_isDebugAssertConfiguration, _strideStep, _trap, abs};
     pub use crate::numeric::{
@@ -205,11 +204,11 @@ pub mod prelude {
     pub use crate::unref::{OwnedKeep as _, OwnedRef as _, UnrefCopy as _, UnrefKeep as _};
     pub use crate::slice::SwiftSliceOps as _;
     pub use crate::sequence::{
-        SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
+        SwiftArrayLike as _, SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
         SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _,
     };
     pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next};
-    pub use crate::set::{SwiftOptionSet as _, SwiftSet as _, SwiftSetSequence as _};
+    pub use crate::set::{SwiftOptionSet as _, SwiftSet as _};
     pub use crate::string::{
         ForInObject as _, ForInSeq as _, ForInText as _, SwiftJoined as _, SwiftString as _, SwiftStringDecoding as _,
         SwiftStringIndex as _, SwiftStringMut as _, UTF16, UTF32, UTF8,

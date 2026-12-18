@@ -8,13 +8,13 @@
 //! written in RustySwift, in the core's `stdlib/Set.swift`
 //! (docs/design/proposals/stdlib-in-rustyswift.md §2.8).
 //! Sequence algorithms (`map`, `sorted`, `forEach`, `min`, `reduce`, …) come
-//! from [`SwiftSetSequence`]; iteration order is hash order, as in Swift.
+//! from [`SwiftSequence`](crate::sequence::SwiftSequence); iteration order is hash order, as in
+//! Swift.
 
 use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use crate::sequence::seq_core;
 
 /// Swift `Set` API on `HashSet<T>`.
 pub trait SwiftSet {
@@ -92,18 +92,10 @@ impl<T: Eq + Hash + Clone> SwiftSet for HashSet<T> {
     }
 }
 
-/// Swift `Sequence` algorithms over a Set's elements (cloned, hash order):
-/// `ts_map`, `forEach`, `sorted`, `sorted(by:)`, `min`/`max`, `reduce`,
-/// `contains(where:)`, `allSatisfy`, `first`, …
-pub trait SwiftSetSequence {
-    /// Swift `Element`.
-    type Element;
-    /// Cloned elements, in hash order.
-    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
-    seq_core!();
-}
-
-impl<T: Clone> SwiftSetSequence for HashSet<T> {
+/// A Set's elements (cloned, hash order) for the Swift `Sequence` algorithms
+/// ([`SwiftSequence`](crate::sequence::SwiftSequence)): `ts_map`, `forEach`, `sorted`,
+/// `sorted(by:)`, `min`/`max`, `reduce`, `contains(where:)`, `allSatisfy`, `first`, …
+impl<T: Clone> crate::sequence::SwiftElements<crate::sequence::kind::Set> for HashSet<T> {
     type Element = T;
     fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
         self.iter().cloned()

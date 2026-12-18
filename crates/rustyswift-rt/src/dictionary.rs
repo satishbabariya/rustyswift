@@ -4,7 +4,6 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::sequence::seq_core;
 
 /// Swift `Dictionary` API on `HashMap<K, V>`.
 pub trait SwiftDictionary {
@@ -105,19 +104,11 @@ impl<K: Eq + Hash, V> SwiftDictionary for HashMap<K, V> {
     }
 }
 
-/// Swift `Sequence` algorithms over a Dictionary's `(key, value)` elements
-/// (cloned): `ts_map`, `forEach`, `sorted(by:)`, `max(by:)`, `first`,
-/// `contains(where:)`, `reduce`, … Use `.key`/`.value` (→ `key()`/`value()`,
-/// see [`SwiftPair`](crate::tuple::SwiftPair)) or `.0`/`.1` in closures.
-pub trait SwiftDictionarySequence {
-    /// Swift `Element` (`(key: K, value: V)` → `(K, V)`).
-    type Element;
-    /// Cloned `(key, value)` pairs, in hash order.
-    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
-    seq_core!();
-}
-
-impl<K: Clone, V: Clone> SwiftDictionarySequence for HashMap<K, V> {
+/// A Dictionary's `(key, value)` elements (cloned, hash order) for the Swift `Sequence`
+/// algorithms ([`SwiftSequence`](crate::sequence::SwiftSequence)): `ts_map`, `forEach`,
+/// `sorted(by:)`, `max(by:)`, `first`, `contains(where:)`, `reduce`, … Use `.key`/`.value`
+/// (→ `key()`/`value()`, see [`SwiftPair`](crate::tuple::SwiftPair)) or `.0`/`.1` in closures.
+impl<K: Clone, V: Clone> crate::sequence::SwiftElements<crate::sequence::kind::Dictionary> for HashMap<K, V> {
     type Element = (K, V);
     fn ts_elems(&self) -> impl Iterator<Item = (K, V)> + '_ {
         self.iter().map(|(k, v)| (k.clone(), v.clone()))

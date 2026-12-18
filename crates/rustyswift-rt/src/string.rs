@@ -14,7 +14,6 @@
 //! takes byte-level fast paths that give identical answers.
 
 use crate::character::Character;
-use crate::sequence::seq_core;
 use crate::unicode::{self, Graphemes};
 use crate::util;
 
@@ -258,14 +257,10 @@ fn split_clusters(s: &str, mut is_sep: impl FnMut(Character) -> bool, max_splits
 }
 
 /// Swift `String` read-only API, implemented for `str`, so also for `String`
-/// (through autoderef). Includes the shared sequence algorithms over
-/// [`Character`] elements: `ts_map`, `forEach`, `enumerated`, `sorted`, …
-pub trait SwiftString {
-    /// Swift `Element` ([`Character`]).
-    type Element;
-    /// The characters (extended grapheme clusters), in order.
-    fn ts_elems(&self) -> impl Iterator<Item = Self::Element> + '_;
-    seq_core!();
+/// (through autoderef). The shared sequence algorithms over its [`Character`] elements
+/// (`ts_map`, `forEach`, `enumerated`, `sorted`, …) come from
+/// [`SwiftSequence`](crate::sequence::SwiftSequence).
+pub trait SwiftString: crate::sequence::SwiftElements<crate::sequence::kind::Text, Element = Character> {
 
     /// Swift `count` (renamed): the number of `Character`s (grapheme clusters).
     fn ts_count(&self) -> i64;
@@ -352,14 +347,18 @@ pub trait SwiftString {
     fn decomposedStringWithCanonicalMapping(&self) -> String;
 }
 
-impl SwiftString for str {
+/// The characters (extended grapheme clusters), in order.
+impl crate::sequence::SwiftElements<crate::sequence::kind::Text> for str {
     type Element = Character;
     fn ts_elems(&self) -> impl Iterator<Item = Character> + '_ {
         Characters::new(self)
     }
-    fn ts_first(&self) -> Option<Character> {
+    fn ts_first_element(&self) -> Option<Character> {
         Graphemes::new(self).next().map(Character::from_cluster)
     }
+}
+
+impl SwiftString for str {
     fn ts_count(&self) -> i64 {
         util::int(unicode::grapheme_count(self))
     }
