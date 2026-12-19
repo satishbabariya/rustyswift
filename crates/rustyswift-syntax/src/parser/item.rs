@@ -754,7 +754,7 @@ impl<'a> Parser<'a> {
     /// `subscript(params) -> T { get { … } set(v) { … } }` or `subscript(params) -> T { body }`
     fn parse_subscript(&mut self, ctx: DeclCtx) -> SubscriptDecl {
         let kw_span = self.bump().span;
-        let generics = self.parse_generic_params_opt(kw_span);
+        let mut generics = self.parse_generic_params_opt(kw_span);
         let mut params = self.parse_params();
         // subscript parameters have no argument label unless one is written separately
         for p in &mut params {
@@ -770,6 +770,10 @@ impl<'a> Parser<'a> {
             self.error_expected();
             Type { kind: TypeKind::Infer, span: self.prev_span }
         };
+        // `subscript(i: Int) -> First where First == Second { … }`
+        if self.at_kw(Keyword::Where) {
+            generics.where_clause.extend(self.parse_where_clause());
+        }
         let mut acc = Accessors::default();
         if self.at(&TokenKind::LBrace) {
             self.fn_names.push(function_name("subscript", &params));

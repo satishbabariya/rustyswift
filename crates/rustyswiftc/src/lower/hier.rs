@@ -1090,7 +1090,7 @@ impl<'a> Lcx<'a> {
         let mut witnesses: Vec<Box<r::Fn>> = vec![];
         let mut static_wits: Vec<(Box<r::Fn>, String)> = vec![];
         if has_conditional {
-            self.err(name.span, format!("conditional extensions of a class in a hierarchy are not supported in rustyswift yet {IN_PROGRESS}"));
+            self.err(name.span, format!("conditional extensions of a class in a hierarchy, and its members with a same-type `where` clause on the class's parameters (`func f() where T == Int`), are not supported in rustyswift yet {IN_PROGRESS}"));
         }
 
         // the fields: `C__Fields` for a dispatch class, plain fields for a leaf

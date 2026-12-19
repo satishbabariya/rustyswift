@@ -238,6 +238,9 @@ pub struct Lcx<'a> {
     pub observing: Option<String>,
     /// lowering a stored property's generated protocol witness (`item.rs`)
     pub witness_member: bool,
+    /// the type parameters a same-type extension being lowered fixes (`extension Pair where
+    /// Second == First`): an initializer's field locals use them for the declared field types
+    pub ext_subst: HashMap<String, rustyswift_syntax::ast::Type>,
     /// Guards produced by text literal patterns (`case "+"`), taken by the pattern's user.
     pub pat_guards: Vec<Box<rustc_ast::Expr>>,
     /// Nesting depth of `pat_refutable` (1 = a whole pattern).
@@ -546,6 +549,7 @@ impl<'a> Lcx<'a> {
             unboxed_fn: false,
             observing: None,
             witness_member: false,
+            ext_subst: HashMap::default(),
             pat_guards: Vec::new(),
             pat_depth: 0,
             ty_overlay: Default::default(),

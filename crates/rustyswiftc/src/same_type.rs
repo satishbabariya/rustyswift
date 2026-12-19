@@ -188,7 +188,14 @@ fn extension(it: &mut Item, params: &HashMap<String, Vec<String>>) {
         return;
     }
     let map: HashMap<String, String> = subst.iter().filter_map(|(k, t)| simple(t).map(|n| (k.clone(), n.to_string()))).collect();
-    crate::file_private::substitute_in(&mut x.members, &mut rest, &map, &subst);
+    // the bare name of a generic type is the type with its parameters (`-> Pair` is
+    // `Pair<First, First>` in `extension Pair where Second == First`)
+    let mut types = subst.clone();
+    if params.get(&head).is_some_and(|p| !p.is_empty()) {
+        let args = names.iter().map(|n| subst.get(n).cloned().unwrap_or_else(|| path_ty(n, sp))).collect();
+        types.insert(head.clone(), Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: head.clone(), span: sp }, generic_args: args }]), span: sp });
+    }
+    crate::file_private::substitute_in(&mut x.members, &mut rest, &map, &types);
     // the same-type requirements stay first, unchanged, for the lowering
     let mut reqs: Vec<Requirement> = x
         .where_clause

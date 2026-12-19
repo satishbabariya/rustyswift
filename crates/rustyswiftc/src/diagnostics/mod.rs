@@ -323,6 +323,18 @@ impl SwiftEmitter {
             .iter()
             .map(|c| c.messages.iter().map(|(m, _)| fmt(m)).collect::<String>())
             .find_map(|m| m.strip_prefix("expected a closure taking ").map(str::to_string));
+        // the children's text before the Rust-only ones are dropped: a member's unmet `where`
+        // clause is read from them (`member_requirement`)
+        let child_texts: Vec<String> = diag.children.iter().map(|c| rewrite_message(&c.messages.iter().map(|(m, _)| fmt(m)).collect::<String>())).collect();
+        // (the extension a "`__Ext_Array_1` defines an item `total`" note points at)
+        let ext_snippet = diag
+            .children
+            .iter()
+            .zip(&child_texts)
+            .find(|(_, t)| t.contains(" defines an item `"))
+            .and_then(|(c, _)| c.span.primary_span())
+            .and_then(|sp| self.local(sp))
+            .and_then(|sp| self.snippet(sp));
         let mut children = Vec::with_capacity(diag.children.len());
         for child in std::mem::take(&mut diag.children) {
             let msg = child.messages.iter().map(|(m, _)| fmt(m)).collect::<String>();
@@ -376,8 +388,22 @@ impl SwiftEmitter {
             children = vec![help("a closure's `$n` must match the parameters of its function type: `$1` is the second parameter".to_string())];
             kept.clear();
         }
+        // a member whose `where` clause the instantiation does not meet, in Swift's words:
+        // "instance method `same()` requires the types `Int` and `String` be equivalent"
+        if diag.is_error()
+            && (runtime_trait_error(&title).is_none() || title.contains("protocol `SubscriptGet"))
+            && let Some(msg) = self.member_requirement(&title, &child_texts, ext_snippet.as_deref(), &diag)
+        {
+            diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            for sp in diag.span.primary_spans() {
+                span.push_primary_span(*sp);
+            }
+            diag.span = span;
+            children.retain(|c| c.level == Sublevel::Help && c.messages.iter().any(|(m, _)| fmt(m).contains("does not conform to protocol")));
+            kept.clear();
         // the runtime's helper traits, in Swift's words (#317)
-        if let Some((msg, label, note)) = runtime_trait_error(&title) {
+        } else if let Some((msg, label, note)) = runtime_trait_error(&title) {
             diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
             let mut span = MultiSpan::new();
             for sp in diag.span.primary_spans() {
@@ -471,6 +497,164 @@ impl SwiftEmitter {
         Some(diag)
     }
 
+    /// A call to a member whose `where` clause this instantiation does not meet (rustc's "no
+    /// method named `same` found for `Pair<Int, String>`" with "the method was found for
+    /// `Pair<First, First>`", or an unmet bound of the method), as Swift says it: "instance
+    /// method `same()` requires the types `Int` and `String` be equivalent", "instance method
+    /// `d()` requires that `NE` conform to `Equatable`".
+    fn member_requirement(&self, title: &str, children: &[String], ext_snippet: Option<&str>, diag: &DiagInner) -> Option<String> {
+        let primary = diag.span.primary_span()?;
+        let local = self.local(primary)?;
+        let code = |s: &str| s.split('`').nth(1).map(str::to_string);
+        // the type whose generic arguments the call has: from the title
+        let actual = title.split(" found for type `").nth(1).or_else(|| title.split(" exists for type `").nth(1)).and_then(|r| r.split('`').next());
+        // "no method named `m` found for type `T<A, B>`" + "… was found for `T<P, P>`"
+        let (kind, name) = if let Some(rest) = title.strip_prefix("no method named `") {
+            ("instance method", rest.split('`').next()?.to_string())
+        } else if let Some(rest) = title.strip_prefix("no function or associated item named `").or_else(|| title.strip_prefix("no associated function or constant named `")) {
+            let n = rest.split('`').next()?.to_string();
+            (if n == "init" || n.starts_with("init(") { "initializer" } else { "static method" }, n)
+        } else if let Some(rest) = title.strip_prefix("the method `")
+            && title.contains("but its trait bounds were not satisfied")
+        {
+            ("instance method", rest.split('`').next()?.to_string())
+        } else {
+            ("", String::new())
+        };
+        let full = |n: &str| self.call_name(n, local);
+        if !kind.is_empty() {
+            let actual = actual?;
+            // a same-type requirement: the instantiation the member is implemented for
+            if let Some(found) = children.iter().find_map(|c| c.split(" was found for").nth(1).and_then(code)) {
+                let params = self.type_params_of(diag, actual)?;
+                let (a, b) = unmet_same_type(&found, actual, &params)?;
+                return Some(format!("{kind} `{}` requires the types `{a}` and `{b}` be equivalent", full(&name)));
+            }
+            // a member of an extension of a standard type (an extension trait): its same-type
+            // requirement, read from the extension's source
+            if let Some(src) = ext_snippet
+                && let Some((h, args)) = split_type_args(actual)
+                && let Some((a, b)) = std_same_type(src, &name, &h, &args)
+            {
+                return Some(format!("{kind} `{}` requires the types `{a}` and `{b}` be equivalent", full(&name)));
+            }
+            // a conformance requirement: "the following trait bounds were not satisfied: `NE: Hashable`"
+            if let Some(bound) = children.iter().find(|c| c.contains("bounds were not satisfied")).and_then(|c| code(c.split("satisfied").nth(1)?))
+                && let Some((ty, proto)) = bound.split_once(": ")
+            {
+                return Some(format!("{kind} `{}` requires that `{ty}` conform to `{proto}`", full(&name)));
+            }
+            return None;
+        }
+        // an unmet bound of a method's own `where` clause (E0277, "required by a bound in
+        // `Pair::<First, Second>::d`") or of a subscript in a constrained extension
+        if let Some(path) = children.iter().find_map(|c| c.strip_prefix("required by a bound in ").and_then(code))
+            && let Some((_, m)) = path.rsplit_once("::").or_else(|| path.rsplit_once('.'))
+        {
+            let conform = children.iter().chain(std::iter::once(&title.to_string())).find_map(|c| {
+                let rest = c.split("type `").nth(1)?;
+                let (ty, rest) = rest.split_once('`')?;
+                let proto = rest.strip_prefix(" does not conform to protocol `")?.split('`').next()?;
+                Some((ty.to_string(), proto.to_string()))
+            })?;
+            let m = text::demangle(m);
+            let kind = if m == "init" || m.starts_with("init(") {
+                "initializer"
+            } else if self.sm.span_to_prev_source(local).is_ok_and(|b| b.trim_end().ends_with('.')) {
+                "instance method"
+            } else {
+                return None;
+            };
+            return Some(format!("{kind} `{}` requires that `{}` conform to `{}`", self.call_name(&m, local), conform.0, conform.1));
+        }
+        // `q[0]` where the subscript is implemented for `Pair<First, First>` only: "the trait
+        // `SubscriptGet<_>` is not implemented for `Pair<_, String>` but trait
+        // `SubscriptGet<Int>` is implemented for `Pair<_, Int>`"
+        if title.contains("does not conform to protocol `SubscriptGet") {
+            let c = children.iter().find(|c| c.contains("but trait `Subscript"))?;
+            let not_for = c.split("type `").nth(1)?.split('`').next()?;
+            let is_for = c.split("is implemented for `").nth(1)?.split('`').next()?;
+            let (h1, _) = split_type_args(not_for)?;
+            let (h2, _) = split_type_args(is_for)?;
+            if h1 != h2 {
+                return None;
+            }
+            let e = children.iter().find_map(|c| c.strip_prefix("for that trait implementation, expected `"))?;
+            let (want, rest) = e.split_once('`')?;
+            let got = rest.strip_prefix(", found `")?.split('`').next()?;
+            return Some(format!("subscript requires the types `{want}` and `{got}` be equivalent"));
+        }
+        None
+    }
+
+    /// `same` called as `p.same()` → `same()`, `f(1, y: 2)` → `f(_:y:)`: the member's name with
+    /// the argument labels of the call at `name_span`.
+    fn call_name(&self, name: &str, name_span: Span) -> String {
+        if name.contains('(') {
+            return name.to_string();
+        }
+        let sf = self.sm.lookup_source_file(name_span.hi());
+        let Some(src) = sf.src.as_deref() else { return name.to_string() };
+        let off = (name_span.hi() - sf.start_pos).0 as usize;
+        let rest = src.get(off..).unwrap_or("").trim_start();
+        // `Pair<Int, String>(both: 1)`: the span is the type; the arguments follow it
+        let Some(args) = rest.strip_prefix('(') else { return name.to_string() };
+        let mut depth = 0usize;
+        let mut labels = vec![];
+        let mut cur = String::new();
+        for ch in args.chars() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => {
+                    if !cur.trim().is_empty() {
+                        labels.push(std::mem::take(&mut cur));
+                    }
+                    break;
+                }
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    labels.push(std::mem::take(&mut cur));
+                    continue;
+                }
+                _ => {}
+            }
+            cur.push(ch);
+        }
+        let labels: String = labels
+            .iter()
+            .map(|a| {
+                let a = a.trim_start();
+                let id: String = a.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                let after = a[id.len()..].trim_start();
+                if !id.is_empty() && after.starts_with(':') && !after.starts_with("::") { format!("{id}:") } else { "_:".to_string() }
+            })
+            .collect();
+        format!("{name}({labels})")
+    }
+
+    /// The generic parameter names of the type `ty` (`Pair<Int, String>` → `[First, Second]`),
+    /// read from its declaration, which a label of `diag` points at ("method `same` not found
+    /// for this struct"); the standard types' from their declarations in Swift.
+    fn type_params_of(&self, diag: &DiagInner, ty: &str) -> Option<Vec<String>> {
+        let (head, _) = split_type_args(ty)?;
+        let std = match head.as_str() {
+            "Array" | "Set" => Some(vec!["Element".to_string()]),
+            "Dictionary" => Some(vec!["Key".to_string(), "Value".to_string()]),
+            "Optional" => Some(vec!["Wrapped".to_string()]),
+            _ => None,
+        };
+        if std.is_some() {
+            return std;
+        }
+        for (sp, _) in diag.span.span_labels_raw() {
+            let Some(text) = self.local(*sp).and_then(|l| self.snippet(l)) else { continue };
+            let Some(rest) = text.split_whitespace().skip_while(|w| !matches!(*w, "struct" | "class" | "enum")).nth(1).map(|_| text.as_str()) else { continue };
+            let Some(after) = rest.split_once(&format!("{head}<")).map(|(_, a)| a) else { continue };
+            let inner = after.split('>').next()?;
+            return Some(inner.split(',').map(|p| p.split(':').next().unwrap_or("").trim().to_string()).collect());
+        }
+        None
+    }
     /// `"\(x)"` / `print(x)` on a generic `T` fails inside the runtime's autoref-specialised
     /// `Describe<T>` wrapper; say what the user has to do instead.
     fn interpolation_error(&self, diag: &mut DiagInner, fmt: &dyn Fn(&DiagMessage) -> String) -> Option<DiagInner> {
@@ -851,6 +1035,91 @@ fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> 
             "the elements are not `String`s".to_string(),
             Some("map the elements to strings first: `.map { String($0) }`".to_string()),
         ));
+    }
+    None
+}
+
+/// `Pair<Int, [String]>` → (`Pair`, [`Int`, `[String]`]); `[Int]` → (`Array`, [`Int`]).
+fn split_type_args(ty: &str) -> Option<(String, Vec<String>)> {
+    if let Some(inner) = ty.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        return Some(match top_level_split(inner, ':').as_slice() {
+            [k, v] => ("Dictionary".into(), vec![k.clone(), v.clone()]),
+            _ => ("Array".into(), vec![inner.to_string()]),
+        });
+    }
+    let (head, rest) = ty.split_once('<')?;
+    let inner = rest.strip_suffix('>')?;
+    Some((head.to_string(), top_level_split(inner, ',')))
+}
+
+fn top_level_split(s: &str, sep: char) -> Vec<String> {
+    let mut out = vec![];
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for ch in s.chars() {
+        match ch {
+            '<' | '[' | '(' => depth += 1,
+            '>' | ']' | ')' => depth -= 1,
+            c if c == sep && depth == 0 => {
+                out.push(cur.trim().to_string());
+                cur.clear();
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(ch);
+    }
+    out.push(cur.trim().to_string());
+    out
+}
+
+/// `extension Array { func total() -> Int where Element == Int { … } }` (or the requirement on
+/// the extension) called on a `[String]`: (`String`, `Int`).
+fn std_same_type(src: &str, member: &str, head: &str, args: &[String]) -> Option<(String, String)> {
+    let params: &[&str] = match head {
+        "Array" | "Set" => &["Element"],
+        "Dictionary" => &["Key", "Value"],
+        "Optional" => &["Wrapped"],
+        _ => return None,
+    };
+    let head_where = src.split('{').next().unwrap_or("");
+    let decl = src.match_indices(&format!("func {member}")).map(|(i, _)| &src[i + 5 + member.len()..]).find(|r| r.starts_with(|c: char| !c.is_alphanumeric() && c != '_'));
+    let sig = decl.map(|d| d.split('{').next().unwrap_or("")).unwrap_or("");
+    for clause in [sig, head_where] {
+        let Some((_, reqs)) = clause.split_once(" where ") else { continue };
+        for r in top_level_split(reqs, ',') {
+            let Some((l, rr)) = r.split_once("==") else { continue };
+            let (l, rr) = (l.trim(), rr.trim());
+            let (p, want) = if params.contains(&l) { (l, rr) } else if params.contains(&rr) { (rr, l) } else { continue };
+            let got = &args[params.iter().position(|q| *q == p)?];
+            if got != want {
+                return Some((got.clone(), want.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// The first two types a same-type requirement wants equal: `found` is the instantiation a
+/// member is implemented for (`Pair<First, First>`, `Pair<Int, Second>`), `actual` the
+/// receiver's (`Pair<Int, String>`), `params` the type's parameter names.
+fn unmet_same_type(found: &str, actual: &str, params: &[String]) -> Option<(String, String)> {
+    let (h1, want) = split_type_args(found)?;
+    let (h2, got) = split_type_args(actual)?;
+    if h1 != h2 || want.len() != got.len() {
+        return None;
+    }
+    let mut bound: Vec<(&str, &str)> = vec![];
+    for (w, g) in want.iter().zip(&got) {
+        if params.iter().any(|p| p == w) {
+            match bound.iter().find(|(p, _)| p == w) {
+                Some((_, prev)) if prev != g => return Some((prev.to_string(), g.clone())),
+                Some(_) => {}
+                None => bound.push((w, g)),
+            }
+        } else if w != g {
+            return Some((g.clone(), w.clone()));
+        }
     }
     None
 }

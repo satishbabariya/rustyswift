@@ -1799,20 +1799,47 @@ impl<'a> Lcx<'a> {
         }
         for (x, xd) in &conditional {
             let xsp = self.sp(x.span);
-            let mut cg = self.generics(&s.generics, xd.where_clause.iter().collect());
+            // `extension Box where T == Int` (`same_type.rs` put `Int` in the members): the
+            // members are for that instantiation only, `impl Box<i64>`, as for a struct
+            let names: Vec<String> = s.generics.params.iter().map(|p| p.name.name.clone()).collect();
+            let (subst, rest) = crate::same_type::ext_substitution(&names, &xd.where_clause);
+            let (mut cg, cself_ty) = if subst.is_empty() {
+                (self.generics(&s.generics, xd.where_clause.iter().collect()), self_ty.clone())
+            } else {
+                let kept = Generics { params: s.generics.params.iter().filter(|p| !subst.contains_key(&p.name.name)).cloned().collect(), where_clause: vec![], span: s.generics.span };
+                let cg = self.generics(&kept, rest.iter().collect());
+                let args: ThinVec<_> = s
+                    .generics
+                    .params
+                    .iter()
+                    .map(|p| match subst.get(&p.name.name) {
+                        Some(t) => self.ty(t, TyPos::Other),
+                        None => self.rb.ty_name(&p.name.name, self.sp(p.name.span)),
+                    })
+                    .collect();
+                (cg, self.rb.ty_path(self.rb.path_from_segments(thin_vec![self.rb.segment(&name.name, nsp, Some(args))], nsp)))
+            };
             for p in cg.params.iter_mut() {
                 let lsp = p.ident.span;
                 p.bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, lsp) }));
             }
+            self.push_generics(&Generics { params: s.generics.params.clone(), where_clause: xd.where_clause.clone(), span: s.generics.span });
             let mut a = ThinVec::new();
             for m in &xd.members {
                 self.member_into(m, &mut a, FnKind::Method, false);
             }
             if xd.inherits.iter().any(|t| type_head_name(t).as_deref() == Some("CustomStringConvertible")) {
                 let src = "impl ::rustyswift_rt::TsConditionalDescription for __TsSelf { fn ts_conditional_description(&self) -> ::std::string::String { Self::description(self) } }";
-                out.extend(self.glue_impl(src, &cg, &self_ty, |_, _| {}, xsp));
+                out.extend(self.glue_impl(src, &cg, &cself_ty, |_, _| {}, xsp));
             }
-            out.push(self.rb.impl_(cg, None, self_ty.clone(), a, xsp));
+            out.push(self.rb.impl_(cg.clone(), None, cself_ty.clone(), a, xsp));
+            // `b[i]` reaches the subscript through `SubscriptGet` under the requirements too
+            for m in &xd.members {
+                if let ItemKind::Subscript(sd) = &m.kind {
+                    self.subscript_impls(m, sd, &cg, &cself_ty, &mut out);
+                }
+            }
+            self.generic_names.pop();
         }
         // `g[r, c]` on an object: the accessors take `&self` (the fields are cells); the runtime
         // traits are implemented for the storage and, for assignments through a shared
