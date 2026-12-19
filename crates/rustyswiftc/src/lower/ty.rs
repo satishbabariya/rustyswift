@@ -190,6 +190,10 @@ impl<'a> Lcx<'a> {
             && segs.last().is_some_and(|s| s.name.name == "Type" && s.generic_args.is_empty())
             && !self.ix.types.contains("Type")
         {
+            // of a class with a metatype: `ClassType<dyn C__Meta>` (`meta.rs`)
+            if let Some(c) = self.metatype_class(t) {
+                return self.meta_value_ty(&c, sp);
+            }
             let inner = Type { kind: TypeKind::Path(segs[..segs.len() - 1].to_vec()), span: t.span };
             let inner = self.ty(&inner, TyPos::Other);
             return self.rb.ty_global_generic(&["rustyswift_rt", "Metatype"], thin_vec::thin_vec![inner], sp);

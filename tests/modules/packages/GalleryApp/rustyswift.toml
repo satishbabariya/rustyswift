@@ -1,0 +1,8 @@
+# Overriding a library's type members (`open class func`, `open class var`) in subclasses of
+# its open classes, and dispatch through metatypes across the modules.
+[package]
+name = "GalleryApp"
+type = "bin"
+
+[dependencies]
+Gallery = { path = "../Gallery" }

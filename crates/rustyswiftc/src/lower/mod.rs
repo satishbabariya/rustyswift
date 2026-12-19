@@ -26,6 +26,7 @@ pub use globals::type_source;
 pub use dyncompat::EXT_SUFFIX;
 mod infer;
 mod item;
+mod meta;
 pub(crate) mod macros;
 pub(crate) mod lifted;
 mod overload;
@@ -374,6 +375,9 @@ pub struct Lcx<'a> {
     pub class_hashers: HashSet<String>,
     /// lowering the `self.m(…)` a `super.m(…)` was rewritten to (`hier.rs`, `super_member`)
     pub super_call: bool,
+    /// lowering a type member of class `C` that has a metatype (`meta.rs`): `Self` is the
+    /// metatype the member was called on, its parameter `__meta`
+    pub meta_self: Option<String>,
     /// the type arguments written on the type of a static call or construction about to be
     /// resolved (`Box<Double>(value: 1)`, `Box<Double>.make(1)`), for its arguments' types (#391)
     pub static_owner_args: Option<Vec<Type>>,
@@ -589,6 +593,7 @@ impl<'a> Lcx<'a> {
             lowered_classes: vec![],
             class_hashers: HashSet::default(),
             super_call: false,
+            meta_self: None,
             static_owner_args: None,
             object_cast_protos: HashSet::default(),
             chain_labels: vec![],

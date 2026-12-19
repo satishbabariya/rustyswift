@@ -703,6 +703,10 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Ident(id, gargs) => self.ident_expr(id, gargs, sp),
             ExprKind::SelfValue => {
+                // in a type member of a class with a metatype: the metatype (`meta.rs`)
+                if self.meta_self.is_some() {
+                    return self.meta_value(&super::meta::MetaRecv::Meta, sp);
+                }
                 if let Some(v) = self.class_self_expr(e.span, sp) {
                     return v;
                 }
@@ -1082,12 +1086,18 @@ impl<'a> Lcx<'a> {
                 st.push(self.rb.semi(set));
                 self.rb.block_expr(self.rb.block(st, sp), None)
             }
-            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() || self.static_setter_target(l).is_some() => {
+            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() || self.static_setter_target(l).is_some() || self.meta_setter(l).is_some() => {
                 // a property with a setter or observers: `base.ts_set_x(v)`;
                 // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
                 // (a `static` one: `T::ts_set_x(v)`)
+                let meta_name = match &l.kind {
+                    ExprKind::Member(_, n) | ExprKind::Ident(n, _) => Some(n.clone()),
+                    _ => None,
+                };
                 let (base, name, owner) = match self.static_setter_target(l) {
                     Some((owner, name)) => (Expr { kind: ExprKind::SelfType, span: name.span }, name, Some(owner)),
+                    // `t.x = v` with `t: Base.Type` (`meta.rs`)
+                    None if let Some(n) = meta_name.filter(|_| self.meta_setter(l).is_some()) => (Expr { kind: ExprKind::SelfType, span: n.span }, n, Some(String::new())),
                     None => {
                         let (b, n) = self.setter_target(l).expect("setter");
                         (b, n, None)
@@ -1099,7 +1109,13 @@ impl<'a> Lcx<'a> {
                 let by_ref = owner.is_none() && self.class_protocol_receiver(&base, &name.name);
                 let setter = if by_ref { format!("__ts_set_ref_{}", name.name) } else { format!("ts_set_{}", name.name) };
                 let nsp = self.sp(name.span);
+                // of a class with a metatype: its setter, through the metatype (`meta.rs`)
+                let meta_set = owner.as_ref().and_then(|_| self.meta_setter(l));
                 let set = |this: &mut Self, v: PExpr| match &owner {
+                    Some(_) if let Some((callee, recv)) = &meta_set => {
+                        let r_ = this.meta_recv_expr(recv, nsp);
+                        this.rb.call(callee.clone(), thin_vec![r_, v], sp)
+                    }
                     Some(o) => {
                         let f = this.rb.expr_path(this.rb.path(&[o.as_str(), setter.as_str()], nsp));
                         this.rb.call(f, thin_vec![v], sp)
@@ -1292,6 +1308,8 @@ impl<'a> Lcx<'a> {
                 .filter(|o| self.numeric_of(o).is_some());
                 // `c ? Dog() : Cat()`: both branches upcast to the common superclass
                 let join_ty = if expected.is_none() { self.class_join_of(&[t, f]).map(|j| crate::index::named_type(&j)) } else { None };
+                // `c ? Toggle.self : Button.self`: both upcast to the common superclass's metatype
+                let join_ty = join_ty.or_else(|| if expected.is_none() { self.metatype_join(t, f) } else { None });
                 let expected = opt_ty.as_ref().or(char_ty.as_ref()).or(num_ty.as_ref()).or(join_ty.as_ref()).or(expected);
                 let c = self.expr(c);
                 let t = self.expr_with(t, expected);
@@ -1942,6 +1960,7 @@ impl<'a> Lcx<'a> {
             // a static member inherited from a superclass: `Base.make()`
             K::StaticMethod | K::StaticVar
                 if let Some(c) = self.self_types.last()
+                    && !(self.meta_self.is_some() && self.static_cell(c, name).is_none() && self.ix.hierarchy.ancestors(c).iter().all(|a| self.static_cell(a, name).is_none()))
                     && !self.ix.type_members.get(c).is_some_and(|m| m.contains_key(name))
                     && let Some(a) = self.ix.hierarchy.ancestors(c).into_iter().find(|a| self.ix.type_members.get(a).is_some_and(|m| m.contains_key(name))) =>
             {
@@ -2079,6 +2098,10 @@ impl<'a> Lcx<'a> {
 
     fn member(&mut self, base: &Expr, name: &Ident, sp: rustc_span::Span) -> PExpr {
         if let Some(v) = self.task_member(base, name, sp) {
+            return v;
+        }
+        // a computed type property (or `.self`) of a class with a metatype (`meta.rs`)
+        if let Some(v) = self.meta_type_read(base, name, sp) {
             return v;
         }
         // `node.description` on a class hierarchy: the class trait's member, by its path, since
@@ -3564,6 +3587,13 @@ impl<'a> Lcx<'a> {
                 let erased = matches!(args[0].value.kind, ExprKind::SelfValue) && self.self_type_name().is_some_and(|n| self.ix.protocols.contains_key(&n));
                 // a class reference: its dynamic class (`Puppy` in an `[Animal]`)
                 let object = !erased && self.type_of(&args[0].value).is_some_and(|t| self.class_of_type(&t).is_some());
+                // of a class with a metatype: the metatype, `ClassType(obj.__meta_C())` (`meta.rs`)
+                if object
+                    && let Some(c) = self.type_of(&args[0].value).and_then(|t| self.class_of_type(&t)).filter(|c| self.is_meta_class(c))
+                {
+                    let recv = self.object_recv(args[0].value.clone(), &c);
+                    return self.meta_value(&recv, sp);
+                }
                 let v = self.place(&args[0].value, false);
                 let vsp = v.span;
                 let r = self.rb.addr_of(false, v, vsp);
@@ -3687,7 +3717,17 @@ impl<'a> Lcx<'a> {
                 let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
                 if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
             }
-            ExprKind::SelfType => self.construct(&TypeRef::SelfType, args, callee.span, sp),
+            ExprKind::SelfType => {
+                // `Self(…)` in a member of a class with a metatype: the dynamic class's
+                // `required init` (`meta.rs`)
+                if !self.ix.hierarchy.meta.is_empty()
+                    && let Some((x, recv)) = self.meta_base(callee)
+                    && let Some(v) = self.meta_init_call(&x, &recv, args, callee.span, sp)
+                {
+                    return v;
+                }
+                self.construct(&TypeRef::SelfType, args, callee.span, sp)
+            }
             ExprKind::ImplicitMember(name) => {
                 // `.failure(NetError.timeout)` against `Result<T, any Error>`: the payload is lowered
                 // against the expected type, so it is boxed (#130)
@@ -3710,6 +3750,10 @@ impl<'a> Lcx<'a> {
                 self.rb.call(f, a, sp)
             }
             ExprKind::Member(base, name) => {
+                // a type member of a class with a metatype: through the metatype (`meta.rs`)
+                if let Some(v) = self.meta_type_call(base, name, args, callee.span, sp) {
+                    return v;
+                }
                 if let Some(t) = self.type_ref_of(base) {
                     let tname = self.type_ref_name(&t);
                     if self.ix.enums.contains_key(&tname) && self.ix.case_in(&tname, &name.name).is_some() {
@@ -4495,7 +4539,7 @@ impl<'a> Lcx<'a> {
     /// A call of a crate function or method whose arguments match none of its declarations by
     /// label or count: Swift's wording (`missing argument label 'x:' in call`) instead of the
     /// "cannot find function" rustc would give for the unmatched mangled name (#327).
-    fn label_mismatch(&mut self, base: &str, args: &[Arg], callee: &Callee, sp: rustc_span::Span) {
+    pub(super) fn label_mismatch(&mut self, base: &str, args: &[Arg], callee: &Callee, sp: rustc_span::Span) {
         let cands: Vec<FuncInfo> = match callee {
             Callee::Free => {
                 if SWIFT_FREE_FUNCTIONS.contains(&base)
@@ -4590,7 +4634,7 @@ impl<'a> Lcx<'a> {
     /// those of protocols it conforms to). A builtin receiver only sees crate extensions of
     /// that builtin. An unknown receiver (generic, protocol-typed, not in the environment)
     /// sees every crate method with that name, as before.
-    fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
+    pub(super) fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
         let call_labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         // (every type's method of this name: only the ones the arguments can match are copied,
         // as the loop below takes the first of those; a large program has many same-named
@@ -5855,7 +5899,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// `T(args)`: memberwise init, explicit init, primitive conversion, or std constructor.
-    fn construct(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
+    pub(super) fn construct(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
         let csp = self.sp(callee_span);
         let tname = self.type_ref_name(t);
         // `Int(x)`, `Self(x)` from or to a generic integer (`numericCast`)
@@ -6397,7 +6441,7 @@ impl<'a> Lcx<'a> {
         self.rb.await_(c, sp)
     }
 
-    fn in_known_try(&self) -> bool {
+    pub(super) fn in_known_try(&self) -> bool {
         self.fns.last().is_some_and(|f| f.known_try > 0)
     }
 

@@ -1,0 +1,7 @@
+# A library's `public` (not `open`) type members cannot be overridden in another module.
+[package]
+name = "BadGalleryApp"
+type = "bin"
+
+[dependencies]
+Gallery = { path = "../Gallery" }
