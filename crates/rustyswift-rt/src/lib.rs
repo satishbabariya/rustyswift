@@ -102,6 +102,7 @@ pub mod errors;
 pub mod functions;
 pub mod global;
 pub mod hasher;
+pub mod key_path;
 pub mod labeled;
 pub mod numeric;
 pub mod numeric_protocols;
@@ -167,6 +168,7 @@ pub use task::{AsyncIteratorProtocol, AsyncSequence};
 pub use global::Global;
 pub use hasher::{HashFloat, HashUnordered, Hasher, ts_hash_map_by, ts_hash_set_by};
 pub use set::SwiftOptionSet;
+pub use key_path::{KeyPath, KeyPathKind};
 pub use subscript::{MutableSubscript, Subscript, SubscriptDefault, SubscriptGet, SubscriptSet};
 
 /// Everything a rustyswift crate needs in scope: every extension trait (imported

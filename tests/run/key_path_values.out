@@ -1,0 +1,4 @@
+\Inventory.counts["apple"] \Inventory.shelves[1][0] \Inventory.total \Store.name \Store.inventory.counts["apple"]
+10 [["a"], ["b", "c", "d"]] 10
+2 true false
+corner \Store.self

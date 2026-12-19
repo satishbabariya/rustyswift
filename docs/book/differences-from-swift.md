@@ -502,6 +502,29 @@ with these differences:
   `::` stay rustc's `--deny`. A package manifest has no build settings, so a package's
   conditions come from the command line (`rustyswift build -D NAME`), for the root module only.
 
+### Key paths
+
+Key paths work as functions and as values (`KeyPath`, `WritableKeyPath`,
+`ReferenceWritableKeyPath`, `x[keyPath:]`, `appending(path:)`: see
+[Expressions](reference/expressions.md#key-paths)), with these differences:
+
+- `PartialKeyPath` and `AnyKeyPath` are not supported: they read a value as `Any`.
+- A key path's `description` is `\Root.components` for every path (`\Dog.tricks`,
+  `\[Int].[0]`, `\Person.scores["math"]`). Swift prints that for stored properties of structs,
+  tuples and `.self`, but `<computed 0x… (Type)>` for class properties, computed properties and
+  subscripts. `type(of:)` of a key path prints `_`.
+- Two key paths are equal (and hash alike) when their root types and components are, as written,
+  with a subscript's arguments compared by their `debugDescription`. `==` compares key paths of
+  the same `Root` and `Value` types.
+- Writing through a key path replaces the whole value: a change below it
+  (`p[keyPath: kp].append(x)`, `p[keyPath: kp] += 1`) reads the value, changes it and writes it
+  back, as for a computed property with a setter.
+- A key path literal passed as an argument where the parameter's type is not known to be a key
+  path (a generic `T`, a Rust function) is a function, as when a function is expected.
+- Whether a literal is writable is decided from what the compiler knows of each component; a
+  component it cannot see (a member of a Rust type, a protocol requirement) makes the path
+  read-only.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
@@ -527,7 +550,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| macro declarations (Rust macros can be called, `#vec(…)`), key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works) | not planned for v1 | |
+| macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |
 | a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |
 | `willSet`/`didSet` on a property with a wrapper; a capture list naming a wrapped local (`{ [count] in … }`); a property wrapper with more than one generic parameter (wrappers on properties, statics, locals and globals work: [Property wrappers](reference/declarations.md#property-wrappers)) | not yet | |
 | `defer` running on a trap | not planned: a trap stops the program | |

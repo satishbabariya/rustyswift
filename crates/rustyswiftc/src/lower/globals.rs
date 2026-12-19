@@ -752,7 +752,7 @@ impl Lcx<'_> {
             .iter()
             .map(|p| ClosureParam { name: p.name.clone(), mode: p.mode, ty: Some(p.ty.clone()), span: p.ty.span })
             .collect();
-        let closure = Closure { captures: vec![], params: Some(cparams), effects: f.effects.clone(), ret: f.ret.clone(), body: body.clone() };
+        let closure = Closure { key_path: None, captures: vec![], params: Some(cparams), effects: f.effects.clone(), ret: f.ret.clone(), body: body.clone() };
         let init = Expr { kind: ExprKind::Closure(Box::new(closure)), span };
         let v = VarDecl {
             is_let: true,

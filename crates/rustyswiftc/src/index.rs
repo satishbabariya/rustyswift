@@ -81,6 +81,8 @@ pub struct StructInfo {
     /// an `init` is declared in the struct's body (otherwise only in extensions, which keep
     /// the memberwise initializer, as in Swift)
     pub body_init: bool,
+    /// the stored properties declared with `let` (a key path to one is read-only)
+    pub let_fields: Vec<String>,
 }
 
 /// How a class's stored property is stored (`docs/design/classes.md`, "Stored properties").
@@ -554,6 +556,9 @@ impl Index {
                             }
                             for (n, ty) in names {
                                 self.stored_fields.insert(n.clone());
+                                if v.is_let {
+                                    info.let_fields.push(n.clone());
+                                }
                                 info.fields.push((n, ty));
                             }
                         }

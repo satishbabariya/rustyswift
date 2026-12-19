@@ -1230,7 +1230,7 @@ impl<'a> Lcx<'a> {
                     let args = names.iter().map(|n| Arg { label: None, value: Expr { kind: ExprKind::Ident(n.clone(), vec![]), span: sp }, span: sp }).collect();
                     let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(f, vec![]), span: sp }), args), span: sp };
                     let cparams = names.into_iter().map(|n| ClosureParam { name: Some(n), mode: ParamMode::Owned, ty: None, span: sp }).collect();
-                    let c = Closure { captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
+                    let c = Closure { key_path: None, captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
                     let clo = Expr { kind: ExprKind::Closure(Box::new(c)), span: sp };
                     vec![Stmt { kind: StmtKind::Item(Box::new(bind)), span: sp }, Stmt { kind: StmtKind::Return(Some(clo)), span: sp }]
                 } else {

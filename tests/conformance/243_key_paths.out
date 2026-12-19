@@ -1,0 +1,35 @@
+Ana 31 Oslo
+Anna 32 Oslo!
+32 Ana
+64
+40
+Oslo! none
+Rome 100
+2
+3
+[1, 20, 3] 9 4
+[100, 20, 3, 4] ["north"] Bergen 120
+[5, 60, 7, 8] 4
+1 20
+[[1, 2], [30, 4]]
+123 Ana 4
+3 Dee Rexy 4
+["Rexy", "Tom"]
+10
+[3.0, 4.0]
+40
+["Bo", "Ana", "Cy"]
+[31, 25, 40]
+[Optional("Oslo"), nil, Optional("Bern")]
+[18, 18, 18]
+Name Cy
+Initial C
+[31, 62, 0]
+30 60
+Bob 99 25
+true false false
+true
+2
+age double
+\Person.name \Person.address?.city? \Person.address!.zip \Team.lead.name
+["Ana", "Bo", "Cy"] ["Oslo", "Bern"] [31, 25, 40]

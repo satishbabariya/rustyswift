@@ -578,6 +578,12 @@ impl<'a> Lcx<'a> {
         match &e.kind {
             ExprKind::Subscript(b, args) => {
                 let b2 = self.hoist_indices(b, st);
+                // `x[keyPath: \.a]`: the key path, made once (with `x`'s type as its root)
+                if let Some(k) = super::key_path::key_path_arg(args) {
+                    let k2 = self.hoist_key_path(&b2, k, st);
+                    let a = Arg { value: k2, ..args[0].clone() };
+                    return mk(ExprKind::Subscript(Box::new(b2), vec![a]), e.span);
+                }
                 let args2 = args
                     .iter()
                     .map(|a| {
