@@ -64,8 +64,14 @@ pub(crate) struct Parser<'a> {
     speculating: u32,
     /// the custom infix operators the file (and the rest of its module) declares, with their
     /// precedence and associativity (`infix operator <>: AdditionPrecedence`)
-    custom_ops: std::collections::HashMap<String, (u8, expr::Assoc)>,
+    custom_ops: std::collections::HashMap<String, (expr::Prec, expr::Assoc)>,
 }
+
+/// How far above (or below) its only bound a `precedencegroup` is placed.
+const GROUP_STEP: expr::Prec = 1_000;
+/// The highest level a group gets (a long `higherThan` chain stops here, well below
+/// `Prec::MAX`, so the parser's `prec + 1` never overflows).
+const MAX_LEVEL: expr::Prec = 1_000_000_000;
 
 /// The `operator` and `precedencegroup` declarations of a token stream.
 #[derive(Clone, Debug, Default)]
@@ -147,12 +153,12 @@ impl OperatorDecls {
     pub fn render(&self) -> String {
         let mut out = String::new();
         for (g, higher, lower, assoc) in &self.groups {
-            out.push_str(&format!("precedencegroup {g} {{"));
+            out.push_str(&format!("precedencegroup {} {{", escaped(g)));
             if !higher.is_empty() {
-                out.push_str(&format!(" higherThan: {}", higher.join(", ")));
+                out.push_str(&format!(" higherThan: {}", higher.iter().map(|n| escaped(n)).collect::<Vec<_>>().join(", ")));
             }
             if !lower.is_empty() {
-                out.push_str(&format!(" lowerThan: {}", lower.join(", ")));
+                out.push_str(&format!(" lowerThan: {}", lower.iter().map(|n| escaped(n)).collect::<Vec<_>>().join(", ")));
             }
             if let Some(a) = assoc {
                 out.push_str(&format!(" associativity: {a}"));
@@ -161,7 +167,7 @@ impl OperatorDecls {
         }
         for (op, g) in &self.infix {
             match g {
-                Some(g) => out.push_str(&format!("infix operator {op}: {g}\n")),
+                Some(g) => out.push_str(&format!("infix operator {op}: {}\n", escaped(g))),
                 None => out.push_str(&format!("infix operator {op}\n")),
             }
         }
@@ -174,39 +180,54 @@ impl OperatorDecls {
     }
 
     /// Each declared operator's precedence and associativity.
-    fn table(&self) -> std::collections::HashMap<String, (u8, expr::Assoc)> {
+    fn table(&self) -> std::collections::HashMap<String, (expr::Prec, expr::Assoc)> {
         use expr::Assoc;
-        let mut groups: std::collections::HashMap<String, (u8, Assoc)> = std::collections::HashMap::new();
-        // a group's level: between the groups it is higher and lower than (resolved in rounds,
-        // as groups may name groups declared after them)
-        for _ in 0..8 {
+        let mut groups: std::collections::HashMap<String, (expr::Prec, Assoc)> = std::collections::HashMap::new();
+        // a group's level: between the groups it is higher and lower than. Groups may name
+        // groups declared after them, so levels are recomputed until none changes (a chain of
+        // n groups settles in n rounds; the cap only guards against a cycle).
+        for _ in 0..=self.groups.len() + 1 {
+            let mut changed = false;
             for (g, higher, lower, assoc) in &self.groups {
-                let level = |n: &String, groups: &std::collections::HashMap<String, (u8, Assoc)>| expr::standard_group(n).or_else(|| groups.get(n).copied()).map(|(p, _)| p);
+                let level = |n: &String, groups: &std::collections::HashMap<String, (expr::Prec, Assoc)>| expr::standard_group(n).or_else(|| groups.get(n).copied()).map(|(p, _)| p);
                 let hi = higher.iter().filter_map(|n| level(n, &groups)).max();
                 let lo = lower.iter().filter_map(|n| level(n, &groups)).min();
                 let p = match (hi, lo) {
-                    (Some(h), Some(l)) if l > h + 1 => h + (l - h) / 2,
-                    (Some(h), _) => h.saturating_add(5),
-                    (None, Some(l)) => l.saturating_sub(5).max(1),
-                    (None, None) => expr::standard_group("DefaultPrecedence").map_or(25, |(p, _)| p),
+                    // between the two: the middle of the gap, so groups declared between it and
+                    // either bound still fit
+                    (Some(h), Some(l)) if l > h => h + (l - h) / 2,
+                    (Some(h), _) => h.saturating_add(GROUP_STEP).min(MAX_LEVEL),
+                    (None, Some(l)) => l.saturating_sub(GROUP_STEP).max(1),
+                    (None, None) => expr::standard_group("DefaultPrecedence").map_or(25_000, |(p, _)| p),
                 };
                 let a = match assoc.as_deref() {
                     Some("left") => Assoc::Left,
                     Some("right") => Assoc::Right,
                     _ => Assoc::None,
                 };
-                groups.insert(g.clone(), (p, a));
+                if groups.get(g) != Some(&(p, a)) {
+                    groups.insert(g.clone(), (p, a));
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         self.infix
             .iter()
             .map(|(op, g)| {
                 let g = g.as_deref().unwrap_or("DefaultPrecedence");
-                let info = expr::standard_group(g).or_else(|| groups.get(g).copied()).unwrap_or((25, Assoc::None));
+                let info = expr::standard_group(g).or_else(|| groups.get(g).copied()).unwrap_or((25_000, Assoc::None));
                 (op.clone(), info)
             })
             .collect()
     }
+}
+
+/// A name as Swift source: in backticks when it is a keyword (`precedencegroup `class``).
+fn escaped(name: &str) -> String {
+    if crate::token::Keyword::from_text(name).is_some() { format!("`{name}`") } else { name.to_string() }
 }
 
 thread_local! {
@@ -269,8 +290,8 @@ impl<'a> Parser<'a> {
 
     /// A custom infix operator's precedence and associativity (an undeclared one has Swift's
     /// `DefaultPrecedence`; its use is reported when no function implements it).
-    pub(crate) fn custom_infix(&self, name: &str) -> (u8, expr::Assoc) {
-        self.custom_ops.get(name).copied().unwrap_or_else(|| expr::standard_group("DefaultPrecedence").unwrap_or((25, expr::Assoc::None)))
+    pub(crate) fn custom_infix(&self, name: &str) -> (expr::Prec, expr::Assoc) {
+        self.custom_ops.get(name).copied().unwrap_or_else(|| expr::standard_group("DefaultPrecedence").unwrap_or((25_000, expr::Assoc::None)))
     }
 
     // ───────────────────────────────────────────────────────── cursor

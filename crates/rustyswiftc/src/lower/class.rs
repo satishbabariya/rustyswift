@@ -1007,7 +1007,11 @@ impl<'a> Lcx<'a> {
         let it = self.type_of(inner).map(|t| self.norm_ty(&t));
         if let Some(TypeKind::Optional(wrapped)) = it.as_ref().map(|t| &t.kind) {
             // `find(name) as? Box` on an optional class value: nil stays nil (false for `is`)
-            if kind == CastKind::As || self.class_of_type(wrapped).is_none() {
+            // the wrapped value: a class, or an existential (`[String: Acc]` lookups, `Acc?`)
+            // that may hold one
+            let w = self.norm_ty(wrapped);
+            let holds_class = self.class_of_type(wrapped).is_some() || self.is_class_existential(&w) || self.plain_existential(&w).is_some();
+            if kind == CastKind::As || !holds_class {
                 return None;
             }
             let wrapped = (**wrapped).clone();
@@ -1122,7 +1126,12 @@ impl<'a> Lcx<'a> {
     /// `opt as? T` / `opt is T` / `opt as! T` with `opt: C?`:
     /// `match &opt { Some(__c) => { let __c = Clone::clone(__c); <__c as? T> }, None => None }`.
     fn optional_class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, wrapped: &Type, target: &str, sp: rustc_span::Span) -> PExpr {
-        let v = self.place(inner, false);
+        // a dictionary lookup's place is the stored value, not the optional the lookup gives
+        let mut bare = inner;
+        while let ExprKind::Paren(e) = &bare.kind {
+            bare = e;
+        }
+        let v = if matches!(bare.kind, ExprKind::Subscript(..)) { self.expr(inner) } else { self.place(inner, false) };
         let subject = self.rb.addr_of(false, v, sp);
         let tmp = self.gensym("c");
         let scope = self.scope_save();

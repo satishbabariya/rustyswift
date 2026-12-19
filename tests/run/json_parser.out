@@ -1,0 +1,4 @@
+{"name":"rusty","tags":["a","b"],"n":3,"pi":3.5,"ok":true,"none":null}
+["a","b"] 3 true
+2
+unexpected x 6

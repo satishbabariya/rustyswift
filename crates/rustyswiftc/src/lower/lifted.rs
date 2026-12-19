@@ -204,7 +204,7 @@ fn mutated_roots(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
 }
 
 /// What a body changes itself (not counting the functions nested in it).
-fn changed_in(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
+pub(super) fn changed_in(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
     fn root(e: &Expr) -> Option<&str> {
         match &e.kind {
             ExprKind::Ident(id, _) => Some(&id.name),

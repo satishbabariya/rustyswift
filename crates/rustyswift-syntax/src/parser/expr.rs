@@ -7,18 +7,20 @@ use crate::span::Span;
 use crate::token::{Fixity, Keyword, Op, StrLit, StrSeg, Token, TokenKind};
 
 // Precedence levels (higher binds tighter), from Swift's standard precedence groups. They are
-// ten apart so that a `precedencegroup` of the program fits between two of them.
-const PREC_ASSIGN: u8 = 10;
-const PREC_TERNARY: u8 = 20;
-const PREC_OR: u8 = 30;
-const PREC_AND: u8 = 40;
-const PREC_CMP: u8 = 50;
-const PREC_NIL: u8 = 60;
-const PREC_CAST: u8 = 70;
-const PREC_RANGE: u8 = 80;
-const PREC_ADD: u8 = 90;
-const PREC_MUL: u8 = 100;
-const PREC_SHIFT: u8 = 110;
+// ten thousand apart so that chains of a program's `precedencegroup`s fit between two of them
+// (`OperatorDecls::table` halves the gap for each group declared between two others).
+pub(crate) type Prec = u32;
+const PREC_ASSIGN: Prec = 10_000;
+const PREC_TERNARY: Prec = 20_000;
+const PREC_OR: Prec = 30_000;
+const PREC_AND: Prec = 40_000;
+const PREC_CMP: Prec = 50_000;
+const PREC_NIL: Prec = 60_000;
+const PREC_CAST: Prec = 70_000;
+const PREC_RANGE: Prec = 80_000;
+const PREC_ADD: Prec = 90_000;
+const PREC_MUL: Prec = 100_000;
+const PREC_SHIFT: Prec = 110_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Assoc {
@@ -38,12 +40,12 @@ enum Infix {
 }
 
 /// The precedence of one of Swift's standard precedence groups, by name.
-pub(crate) fn standard_group(name: &str) -> Option<(u8, Assoc)> {
+pub(crate) fn standard_group(name: &str) -> Option<(Prec, Assoc)> {
     Some(match name {
         "AssignmentPrecedence" => (PREC_ASSIGN, Assoc::Right),
         "TernaryPrecedence" => (PREC_TERNARY, Assoc::Right),
         // (Swift's `DefaultPrecedence` is only known to be above the ternary operator)
-        "DefaultPrecedence" => (PREC_TERNARY + 5, Assoc::None),
+        "DefaultPrecedence" => (PREC_TERNARY + 5_000, Assoc::None),
         "LogicalDisjunctionPrecedence" => (PREC_OR, Assoc::Left),
         "LogicalConjunctionPrecedence" => (PREC_AND, Assoc::Left),
         "ComparisonPrecedence" => (PREC_CMP, Assoc::None),
@@ -59,14 +61,14 @@ pub(crate) fn standard_group(name: &str) -> Option<(u8, Assoc)> {
 
 struct InfixInfo {
     kind: Infix,
-    prec: u8,
+    prec: Prec,
     assoc: Assoc,
     /// The operator is lexed as prefix/postfix because of asymmetric whitespace.
     misspaced: bool,
 }
 
 /// Binary meaning of an operator token.
-fn binary_op(op: Op) -> Option<(Infix, u8, Assoc)> {
+fn binary_op(op: Op) -> Option<(Infix, Prec, Assoc)> {
     use Assoc::*;
     use Infix::*;
     Some(match op {
@@ -118,7 +120,7 @@ fn binary_op(op: Op) -> Option<(Infix, u8, Assoc)> {
     })
 }
 
-fn group_name(prec: u8) -> &'static str {
+fn group_name(prec: Prec) -> &'static str {
     match prec {
         PREC_CMP => "comparison operators",
         PREC_RANGE => "range operators",
@@ -190,7 +192,7 @@ impl<'a> Parser<'a> {
             | TokenKind::Str(_)
             | TokenKind::Char(_) => true,
             TokenKind::Keyword(k) => matches!(k, Keyword::SelfValue | Keyword::Super | Keyword::SelfType | Keyword::True | Keyword::False | Keyword::Nil | Keyword::Try),
-            TokenKind::Op(_, Fixity::Prefix) => true,
+            TokenKind::Op(_, Fixity::Prefix) | TokenKind::CustomOp(_, Fixity::Prefix) => true,
             // `consume (x)` is a keyword + operand, `consume(x)` is a call
             TokenKind::LParen | TokenKind::LBracket => !next.left_bound,
             _ => false,
@@ -234,9 +236,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn parse_binary(&mut self, min: u8) -> Expr {
+    pub(crate) fn parse_binary(&mut self, min: Prec) -> Expr {
         let mut lhs = self.parse_prefixed(min);
-        let mut last_nonassoc: Option<(u8, Span)> = None;
+        let mut last_nonassoc: Option<(Prec, Span)> = None;
         let mut links = 0;
         while let Some(info) = self.peek_infix() {
             if info.prec < min {
@@ -283,7 +285,7 @@ impl<'a> Parser<'a> {
     /// `parse_binary` for an operand that nests (a right operand, a ternary branch, the
     /// operand of `try`/`await`): right-associative chains (`a ?? b ?? …`, `a = b = …`,
     /// `c ? x : c ? y : …`) and prefix runs (`try try …`) count against `MAX_DEPTH`.
-    fn parse_binary_nested(&mut self, min: u8) -> Expr {
+    fn parse_binary_nested(&mut self, min: Prec) -> Expr {
         self.nested(|p| p.parse_binary(min), |sp| mk(ExprKind::Error, sp))
     }
 
@@ -309,7 +311,7 @@ impl<'a> Parser<'a> {
     }
 
     #[inline(never)]
-    fn parse_ternary_rest(&mut self, cond: Expr, q: Span, prec: u8) -> Expr {
+    fn parse_ternary_rest(&mut self, cond: Expr, q: Span, prec: Prec) -> Expr {
         let lo = cond.span;
         let mid = Box::new(self.with_ntc(false, |p| p.parse_binary_nested(0)));
         let rhs = if self.check(TokenKind::Colon) {
@@ -335,7 +337,7 @@ impl<'a> Parser<'a> {
 
     #[cold]
     #[inline(never)]
-    fn err_chained(&mut self, prec: u8, prev_sp: Span) {
+    fn err_chained(&mut self, prec: Prec, prev_sp: Span) {
         let span = self.span();
         let d = Diagnostic::error(span, format!("{} cannot be chained", group_name(prec)))
             .with_label(prev_sp, "first operator")
@@ -365,7 +367,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `try`, `await`, `consume`/`copy`/`borrow`, then a unary expression.
-    fn parse_prefixed(&mut self, min: u8) -> Expr {
+    fn parse_prefixed(&mut self, min: Prec) -> Expr {
         let lo = self.span();
         if self.at_kw(Keyword::Try) {
             self.bump();
@@ -1025,6 +1027,8 @@ impl<'a> Parser<'a> {
 
     fn parse_interpolation(&mut self, tokens: Vec<Token>, span: Span) -> Expr {
         let mut sub = Parser::new(self.src, self.base, tokens);
+        // (the enclosing file's operators: `"\(2 <> 3 + 4)"` groups as it does outside)
+        sub.custom_ops = self.custom_ops.clone();
         sub.depth = self.depth;
         sub.prev_span = Span::new(span.lo, span.lo + 2);
         if sub.at_eof() {

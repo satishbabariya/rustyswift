@@ -360,7 +360,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn scope_save(&self) -> ScopeSave {
-        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone(), lifted_fns: f.lifted_fns.clone() }).unwrap_or_default()
+        self.fns.last().map(|f| ScopeSave { vars: f.vars.clone(), ref_captures: f.ref_captures.clone(), binding_gen: f.binding_gen.clone(), lifted_fns: f.lifted_fns.clone(), deref_names: f.deref_names.clone() }).unwrap_or_default()
     }
 
     /// Leaving a scope: its variable types go, and a `[weak x]` capture that an `if let x`
@@ -372,6 +372,7 @@ impl<'a> Lcx<'a> {
             f.ref_captures = saved.ref_captures;
             f.binding_gen = saved.binding_gen;
             f.lifted_fns = saved.lifted_fns;
+            f.deref_names.extend(saved.deref_names);
         }
     }
 
@@ -1706,6 +1707,9 @@ pub struct ScopeSave {
     ref_captures: HashMap<String, super::RefOwnership>,
     binding_gen: HashMap<String, u32>,
     lifted_fns: HashMap<String, super::lifted::Lifted>,
+    /// names reached through a reference (`inout` parameters, captured cells): a binding of the
+    /// same name inside the scope hides one only until the scope ends
+    deref_names: std::collections::HashSet<String>,
 }
 
 fn ty_has_no_args(t: &Type) -> bool {
@@ -1732,11 +1736,92 @@ impl<'a> Lcx<'a> {
     /// for a free operator function, which the call reaches as it is.
     /// `a <>= b` with `func <>= (lhs: inout V, rhs: V)`: Swift passes an operator's `inout`
     /// operand implicitly, so the call is `__op_lt_gt_eq(&a, b)`.
+    /// The implementations of the operator function `name` (`__op_lt_gt`): the free functions,
+    /// then each type's static ones, with their parameter types and modes. Overloads renamed
+    /// apart (`func ** (Int, Int)` and `func ** (Double, Double)`) count under their shared name.
+    pub fn operator_impls(&self, name: &str) -> Vec<OperatorImpl> {
+        let mut out = vec![];
+        let free_renamed: Vec<&str> = self.overloads.iter().filter(|(k, _)| k.0.is_none() && k.2 == name).flat_map(|(_, cs)| cs.iter().map(|c| c.name.as_str())).collect();
+        for n in std::iter::once(name).chain(free_renamed) {
+            for f in self.ix.funcs_by_base.get(n).into_iter().flatten() {
+                out.push(OperatorImpl { owner: None, params: f.param_types.clone(), modes: f.modes.clone(), generics: f.generics.clone() });
+            }
+        }
+        let member_renamed: Vec<(&str, &str)> = self.overloads.iter().filter(|(k, _)| k.0.is_some() && k.2 == name).flat_map(|(k, cs)| cs.iter().map(move |c| (k.0.as_deref().unwrap_or(""), c.name.as_str()))).collect();
+        let bases = std::iter::once((None, name)).chain(member_renamed.iter().map(|(o, n)| (Some(*o), *n)));
+        for (only, n) in bases {
+            for (owner, f) in self.ix.methods_by_base.get(n).into_iter().flatten() {
+                if f.is_static && only.is_none_or(|o| o == owner) {
+                    out.push(OperatorImpl { owner: Some(owner.clone()), params: f.param_types.clone(), modes: f.modes.clone(), generics: f.generics.clone() });
+                }
+            }
+        }
+        out
+    }
+
+    /// The type an operator's operand has, for choosing an implementation (a literal: its
+    /// default type).
+    fn operand_type(&self, v: &Expr) -> Option<Type> {
+        match self.type_of(v) {
+            Some(t) => Some(self.norm_ty(&t)),
+            None => match &v.kind {
+                ExprKind::Str(_) => Some(named_type("String")),
+                ExprKind::Int(_) => Some(named_type("Int")),
+                ExprKind::Float(_) => Some(named_type("Double")),
+                _ => None,
+            },
+        }
+    }
+
+    /// Can an operand go to a parameter of type `p` of `imp`? (Lenient: an operand whose type is
+    /// not known, or a generic parameter, fits; an integer literal fits any number type.)
+    fn operand_fits(&self, v: &Expr, p: &Type, imp: &OperatorImpl) -> bool {
+        let head = |t: &Type| match &t.kind {
+            TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
+            TypeKind::Array(_) => Some("Array".into()),
+            TypeKind::Dictionary(..) => Some("Dictionary".into()),
+            TypeKind::Optional(_) => Some("Optional".into()),
+            _ => None,
+        };
+        let Some(ph) = head(p) else { return true };
+        if imp.generics.contains(&ph) || ph == "Self" || !self.ix.types.contains(&ph) && builtin_type(&ph).is_none() && !matches!(ph.as_str(), "Array" | "Dictionary" | "Optional" | "Set") {
+            return true;
+        }
+        // `2 <> x`: an integer literal is any number type's
+        if matches!(v.kind, ExprKind::Int(_)) && (matches!(ph.as_str(), "Double" | "Float" | "Float32" | "Float64") || ph.starts_with("Int") || ph.starts_with("UInt")) {
+            return true;
+        }
+        match self.operand_type(v).as_ref().and_then(head) {
+            Some(ah) => ah == ph,
+            None => true,
+        }
+    }
+
+    /// The implementations of a call of the operator function `name` that its operands fit.
+    fn fitting_operator_impls(&self, name: &str, args: &[Arg]) -> Vec<OperatorImpl> {
+        self.operator_impls(name)
+            .into_iter()
+            .filter(|imp| imp.params.len() == args.len() && args.iter().zip(&imp.params).all(|(a, p)| {
+                let v = match &a.value.kind {
+                    ExprKind::InOut(v) => &**v,
+                    _ => &a.value,
+                };
+                self.operand_fits(v, p, imp)
+            }))
+            .collect()
+    }
+
+    /// `a <> b` where the implementation it calls takes its first parameter `inout`:
+    /// `__op_lt_gt(&a, b)` (the implementation the operands select decides, not any function
+    /// of the name).
     pub fn operator_inout_args(&self, e: &Expr) -> Option<Expr> {
         let ExprKind::Call(callee, args) = &e.kind else { return None };
-        let name = match &callee.kind {
-            ExprKind::Ident(id, _) => &id.name,
-            ExprKind::Member(_, id) => &id.name,
+        let (owner, name) = match &callee.kind {
+            ExprKind::Ident(id, _) => (None, &id.name),
+            ExprKind::Member(o, id) => match &o.kind {
+                ExprKind::Ident(oid, _) => (Some(oid.name.clone()), &id.name),
+                _ => return None,
+            },
             _ => return None,
         };
         if !name.starts_with("__op") || rustyswift_syntax::token::operator_of_fn_name(name).is_none() {
@@ -1746,7 +1831,8 @@ impl<'a> Lcx<'a> {
         if matches!(first.value.kind, ExprKind::InOut(_)) {
             return None;
         }
-        let inout = self.ix.funcs_by_base.get(name).into_iter().flatten().chain(self.ix.methods.values().flatten().filter(|f| f.base == *name)).any(|f| f.modes.first() == Some(&ParamMode::Inout));
+        let fits = self.fitting_operator_impls(name, args);
+        let inout = fits.iter().filter(|i| i.owner == owner).any(|i| i.modes.first() == Some(&ParamMode::Inout));
         if !inout {
             return None;
         }
@@ -1756,40 +1842,66 @@ impl<'a> Lcx<'a> {
         Some(Expr { kind: ExprKind::Call(callee.clone(), args), span: e.span })
     }
 
+    /// Does any function, static method or protocol requirement implement the operator function
+    /// `name`?
+    pub fn operator_implemented(&self, name: &str) -> bool {
+        !self.operator_impls(name).is_empty()
+            || self.ix.methods_by_base.contains_key(name)
+            || self.ix.protocols.values().any(|p| p.methods.iter().any(|m| m == name || m.starts_with(&format!("{name}("))))
+    }
+
+    /// `a <> b` with `<>` a static method of an operand's type (or a protocol requirement):
+    /// `T.__op_lt_gt(a, b)`, with `T` the type whose implementation the operands fit (and its
+    /// generic arguments: `Box<Double>.__op_lt_gt(b, 2)`). `None` when a free function fits.
     pub fn operator_member_call(&self, e: &Expr) -> Option<Expr> {
         let ExprKind::Call(callee, args) = &e.kind else { return None };
         let ExprKind::Ident(id, g) = &callee.kind else { return None };
         if !g.is_empty() || !id.name.starts_with("__op") || rustyswift_syntax::token::operator_of_fn_name(&id.name).is_none() {
             return None;
         }
-        if self.ix.funcs_by_base.contains_key(&id.name) || self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
+        if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
             return None;
         }
-        if !self.ix.methods.values().flatten().any(|f| f.base == id.name) && !self.ix.protocols.values().any(|p| p.methods.iter().any(|m| m == &id.name || m.starts_with(&format!("{}(", id.name)))) {
+        let fits = self.fitting_operator_impls(&id.name, args);
+        if fits.iter().any(|i| i.owner.is_none()) {
             return None;
         }
+        let has_free = self.operator_impls(&id.name).iter().any(|i| i.owner.is_none());
+        let has_member = self.ix.methods_by_base.contains_key(&id.name) || self.operator_impls(&id.name).iter().any(|i| i.owner.is_some());
+        let requirement = self.ix.protocols.values().any(|p| p.methods.iter().any(|m| m == &id.name || m.starts_with(&format!("{}(", id.name))));
+        if !has_member && !requirement || has_free && fits.is_empty() && !requirement {
+            return None;
+        }
+        // each operand's type, in order: the first whose type has a fitting implementation
+        // (or, for a protocol requirement, the first with a named type)
         let owner = args.iter().find_map(|a| {
-            let t = match self.type_of(&a.value) {
-                Some(t) => self.norm_ty(&t),
-                None => match &a.value.kind {
-                    ExprKind::Str(_) => named_type("String"),
-                    ExprKind::Int(_) => named_type("Int"),
-                    ExprKind::Float(_) => named_type("Double"),
-                    _ => return None,
-                },
-            };
-            let name = match &t.kind {
-                TypeKind::Path(segs) if segs.len() == 1 => segs[0].name.name.clone(),
-                TypeKind::SelfType => "Self".to_string(),
-                TypeKind::Array(_) => "Array".to_string(),
-                TypeKind::Dictionary(..) => "Dictionary".to_string(),
+            let t = self.operand_type(&a.value)?;
+            let (name, gargs) = match &t.kind {
+                TypeKind::Path(segs) if segs.len() == 1 => (segs[0].name.name.clone(), segs[0].generic_args.clone()),
+                TypeKind::SelfType => ("Self".to_string(), vec![]),
+                TypeKind::Array(e) => ("Array".to_string(), vec![(**e).clone()]),
+                TypeKind::Dictionary(k, v) => ("Dictionary".to_string(), vec![(**k).clone(), (**v).clone()]),
                 _ => return None,
             };
-            Some(name)
+            // (a generic parameter `M: Monoid` or an existential reaches the requirement)
+            let ok = fits.iter().any(|i| i.owner.as_deref() == Some(name.as_str()))
+                || requirement && (fits.is_empty() || self.is_generic_name(&name) || self.ix.protocols.contains_key(&name))
+                || name == "Self";
+            ok.then_some((name, gargs))
         })?;
         let sp = callee.span;
-        let owner = Expr { kind: ExprKind::Ident(Ident { name: owner, span: sp }, vec![]), span: sp };
+        let owner = Expr { kind: ExprKind::Ident(Ident { name: owner.0, span: sp }, owner.1), span: sp };
         let member = Expr { kind: ExprKind::Member(Box::new(owner), id.clone()), span: sp };
         Some(Expr { kind: ExprKind::Call(Box::new(member), args.clone()), span: e.span })
     }
+}
+
+/// One implementation of an operator function: a free function (`owner: None`) or a type's
+/// static method.
+#[derive(Clone, Debug)]
+pub struct OperatorImpl {
+    pub owner: Option<String>,
+    pub params: Vec<Type>,
+    pub modes: Vec<ParamMode>,
+    pub generics: Vec<String>,
 }

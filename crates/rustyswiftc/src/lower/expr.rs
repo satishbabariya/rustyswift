@@ -431,12 +431,31 @@ impl<'a> Lcx<'a> {
         if let Some(call) = self.operator_inout_args(e) {
             return self.expr_with_unguarded(&call, expected);
         }
+        // `String.init` (`Character.init`, `Array.init`…) as a function value: `{ String($0) }`
+        if let ExprKind::Member(base, name) = &e.kind
+            && name.name == "init"
+            && let ExprKind::Ident(t, g) = &base.kind
+            && g.is_empty()
+            && matches!(t.name.as_str(), "String" | "Character" | "Substring" | "Array" | "Set")
+            && !self.ix.types.contains(&t.name)
+        {
+            let sp = e.span;
+            let d = Expr { kind: ExprKind::Dollar(0, sp), span: sp };
+            let call = Expr { kind: ExprKind::Call(base.clone(), vec![Arg { label: None, value: d, span: sp }]), span: sp };
+            let c = Closure {
+                captures: vec![],
+                params: None,
+                effects: Effects::default(),
+                ret: None,
+                body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp },
+            };
+            return self.expr_with_unguarded(&Expr { kind: ExprKind::Closure(Box::new(c)), span: sp }, expected);
+        }
         // a custom operator that no function implements
         if let ExprKind::Call(callee, _) = &e.kind
             && let ExprKind::Ident(id, _) = &callee.kind
             && let Some((op, fixity)) = id.name.strip_prefix("__op").and(rustyswift_syntax::token::operator_of_fn_name(&id.name))
-            && !self.ix.funcs_by_base.contains_key(&id.name)
-            && !self.ix.methods.values().flatten().any(|f| f.base == id.name)
+            && !self.operator_implemented(&id.name)
             && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name))
         {
             let kind = match fixity {
@@ -1003,11 +1022,14 @@ impl<'a> Lcx<'a> {
                 // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
                 let (base, name) = self.setter_target(l).expect("setter");
                 let lt = self.type_of(l).unwrap_or_else(infer_ty);
-                let setter = format!("ts_set_{}", name.name);
+                // through a class-constrained protocol value (`a.balance -= x` with `a: any
+                // Account`, `balance -= x` in its extension): the object's `&self` setter
+                let by_ref = self.class_protocol_receiver(&base, &name.name);
+                let setter = if by_ref { format!("__ts_set_ref_{}", name.name) } else { format!("ts_set_{}", name.name) };
                 let nsp = self.sp(name.span);
                 if *op == AssignOp::Assign {
                     let v = self.expr_with(rhs, Some(&lt));
-                    let b = self.place(&base, true);
+                    let b = self.place(&base, !by_ref);
                     return self.rb.method(b, &setter, nsp, thin_vec![v], sp);
                 }
                 let nv = self.gensym("v");
@@ -1034,7 +1056,7 @@ impl<'a> Lcx<'a> {
                     };
                     st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
                 }
-                let b = self.place(&base, true);
+                let b = self.place(&base, !by_ref);
                 st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
                 self.rb.block_expr(self.rb.block(st, sp), None)
             }
@@ -3844,6 +3866,29 @@ impl<'a> Lcx<'a> {
     }
 
     /// An assignment target that goes through a setter: `(base, property)`.
+    /// Whether a property set through `base` goes through a class-constrained protocol: `base`
+    /// is an `any P` (or `P?` unwrapped) of a protocol whose conformers are all classes, or
+    /// `self` in such a protocol's extension. Its setter is the object's `__ts_set_ref_x(&self)`.
+    pub(super) fn class_protocol_receiver(&self, base: &Expr, prop: &str) -> bool {
+        let proto = if matches!(base.kind, ExprKind::SelfValue) {
+            self.self_types.last().filter(|n| self.ix.class_protocols.contains(*n)).cloned()
+        } else {
+            self.type_of(base).map(|t| self.norm_ty(&t)).filter(|t| self.is_class_existential(t)).and_then(|t| {
+                let inner = match t.kind {
+                    TypeKind::Any(ps) if ps.len() == 1 => ps[0].clone(),
+                    _ => t,
+                };
+                match inner.kind {
+                    TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
+                    _ => None,
+                }
+            })
+        };
+        // only a `{ get set }` requirement has the hidden setter (a computed property that a
+        // protocol extension adds has its `ts_set_x` alone)
+        proto.is_some_and(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop))))
+    }
+
     pub(super) fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
         let (base, name) = match &l.kind {
             ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
@@ -4528,7 +4573,9 @@ impl<'a> Lcx<'a> {
                     if self.class_of_type(&e).is_some()
                         || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty())
                         || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(ts, _) if ts.iter().any(|t| self.class_of_type(t).is_some() || matches!(self.norm_ty(t).kind, TypeKind::Any(_))))
-                        || matches!(self.norm_ty(&e).kind, TypeKind::Any(_)) =>
+                        || matches!(self.norm_ty(&e).kind, TypeKind::Any(_))
+                        // `[P]` of a class-constrained protocol `P`: `xs.sorted { $0.id < $1.id }`
+                        || self.is_class_existential(&self.norm_ty(&e)) =>
                 {
                     Some(*e)
                 }
@@ -6301,6 +6348,46 @@ impl<'a> Lcx<'a> {
         let init = if escapes || boxed || super::item::count_returns(&c.body.stmts) > 0 { None } else { self.fns.last().filter(|f| f.class_init.is_none()).and_then(|f| f.init.clone()) };
         // (and in an initializer's phase 2, `self` is the value being built)
         let init_value = init.as_ref().and_then(|_| self.fns.last().and_then(|f| f.init_value.clone()));
+        // a stored closure (`Rc<dyn Fn>`) that changes a variable it captures
+        // (`fs.append { total += i; return total }`): the variable lives in a `RefCell` the
+        // closure owns, and the body reaches it through a borrow, `*total`
+        let mut parent_deref = parent_deref;
+        let mut cell_caps: Vec<String> = vec![];
+        if boxed && !is_async {
+            let own: std::collections::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
+            // the captures the body changes, statement by statement: once a top-level `var rx`
+            // declares the name, later changes are the body's own (`{ var rx = 0; rx += 1 }`);
+            // a change before it, or inside a nested scope, counts as the capture's
+            let mut changed: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut shadowed: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for st in &c.body.stmts {
+                let one = Block { stmts: vec![st.clone()], span: st.span };
+                changed.extend(super::lifted::changed_in(&one, self).into_iter().filter(|n| !shadowed.contains(n)));
+                if let StmtKind::Item(it) = &st.kind
+                    && let ItemKind::Var(v) = &it.kind
+                {
+                    shadowed.extend(bound_names(&v.pattern));
+                }
+            }
+            let parent = self.fns.last();
+            let mut names: Vec<String> = changed
+                .into_iter()
+                .filter(|n| n != "self" && !own.contains(n.as_str()))
+                .filter(|n| parent.is_some_and(|f| f.locals.contains(n) && !f.deref_names.contains(n) && !f.fn_params.contains(n)))
+                .filter(|n| !self.fns.last().and_then(|f| f.vars.get(n)).is_some_and(|t| self.class_of_type(t).is_some()))
+                .filter(|n| !nested_caps.contains(n))
+                .collect();
+            names.sort();
+            for n in names {
+                let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
+                let r = self.rb.addr_of(false, v, sp);
+                let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+                let cell = self.rb.call_global(&["std", "cell", "RefCell", "new"], thin_vec![cl], sp);
+                capture_pre.push(self.rb.local(self.rb.pat_ident(&format!("__cell_{n}"), false, sp), None, Some(cell), None, sp));
+                parent_deref.insert(n.clone());
+                cell_caps.push(n);
+            }
+        }
         self.fns.push(FnCtx {
             init,
             init_value,
@@ -6333,6 +6420,22 @@ impl<'a> Lcx<'a> {
         };
         let dollar = self.fns.last().and_then(|f| f.dollar_max);
         self.fns.pop();
+        // `let mut __g_total = __cell_total.borrow_mut(); let total = &mut *__g_total;`
+        let body = if cell_caps.is_empty() {
+            body
+        } else {
+            let mut st = ThinVec::new();
+            for n in &cell_caps {
+                let cell = self.rb.expr_ident(&format!("__cell_{n}"), sp);
+                let g = self.rb.method(cell, "borrow_mut", sp, ThinVec::new(), sp);
+                st.push(self.rb.local(self.rb.pat_ident(&format!("__g_{n}"), true, sp), None, Some(g), None, sp));
+                let d = self.rb.deref(self.rb.expr_ident(&format!("__g_{n}"), sp), sp);
+                let r = self.rb.addr_of(true, d, sp);
+                st.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(r), None, sp));
+            }
+            st.push(self.rb.tail(body));
+            self.rb.block_expr(self.rb.block(st, sp), None)
+        };
         // a capture-list entry is captured even when the body never names it (`{ [r] in 42 }`
         // keeps `r` alive as long as the closure, #109): `let _ = &r;` makes the `move` closure own it
         let body = if capture_pre.is_empty() {

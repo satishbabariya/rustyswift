@@ -107,11 +107,7 @@ impl Callbacks for RustySwiftCallbacks {
         // knows the whole module's `operator` and `precedencegroup` declarations
         // (and the operators of the libraries it imports, from their interfaces)
         let mut sources: Vec<String> = self.inputs.iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
-        let imported: std::collections::BTreeSet<String> = sources
-            .iter()
-            .flat_map(|s| s.lines())
-            .filter_map(|l| l.trim_start().strip_prefix("import ").map(|m| m.trim().split(['.', ' ']).next().unwrap_or("").to_string()))
-            .collect();
+        let imported: std::collections::BTreeSet<String> = sources.iter().flat_map(|s| rustyswift_syntax::imported_modules(s)).collect();
         for m in imported {
             if let Some(p) = module::find_interface(sess, &m)
                 && let Ok(text) = std::fs::read_to_string(p)
