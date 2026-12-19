@@ -1,0 +1,9 @@
+true false
+Optional(1) true true
+hi success("hi")
+success("A")
+6 true
+true false
+true true
+Optional("one") nil true
+"/tmp" "/a" [104, 105] [1, 2, 3] Point(x: 1, y: 2) n
