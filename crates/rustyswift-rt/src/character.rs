@@ -495,3 +495,32 @@ scalar_init_failable!(u16, u32, u64, i64);
 pub fn ts_unicode_scalar<T: UnicodeScalarInit>(v: T) -> T::Out {
     v.ts_unicode_scalar()
 }
+
+/// A Swift predicate over `Character`s as a Rust `str` pattern (`FnMut(char) -> bool`):
+/// `s.find { $0.isNumber }`, `s.trim_matches { $0 == "," }` (#427). Rust's `str` searches one
+/// Unicode scalar at a time; each one is the `Character` the predicate sees. Taking the closure
+/// through a bound lets rustc type its parameter.
+#[inline(always)]
+pub fn char_pattern<F: FnMut(Character) -> bool>(f: F) -> CharPattern<F> {
+    CharPattern(f)
+}
+
+/// [`char_pattern`]'s predicate: a `FnMut(char) -> bool`, so a `str` pattern, and `Clone` when
+/// the closure is (which `s.matches { … }.count()` needs).
+#[derive(Clone, Copy)]
+pub struct CharPattern<F>(F);
+
+impl<F: FnMut(Character) -> bool> FnOnce<(char,)> for CharPattern<F> {
+    type Output = bool;
+    #[inline(always)]
+    extern "rust-call" fn call_once(mut self, (c,): (char,)) -> bool {
+        (self.0)(Character::from_char(c))
+    }
+}
+
+impl<F: FnMut(Character) -> bool> FnMut<(char,)> for CharPattern<F> {
+    #[inline(always)]
+    extern "rust-call" fn call_mut(&mut self, (c,): (char,)) -> bool {
+        (self.0)(Character::from_char(c))
+    }
+}

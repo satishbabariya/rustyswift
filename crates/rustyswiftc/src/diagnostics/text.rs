@@ -178,7 +178,11 @@ fn rewrite_prose(s: &str) -> String {
     // "the trait bound `T: P` is not satisfied"
     if let Some(rest) = s.strip_prefix("the trait bound `")
         && let Some(bound) = rest.strip_suffix("` is not satisfied")
-        && let Some((ty, proto)) = bound.split_once(": ")
+        // (a closure's name has `: ` in it: `{closure@main.swift:2:14: 2:35}`)
+        && let Some((ty, proto)) = match bound.strip_prefix("{closure@").and_then(|r| r.split_once("}: ")) {
+            Some((at, proto)) => Some((&bound[..at.len() + "{closure@".len() + 1], proto)),
+            None => bound.split_once(": "),
+        }
     {
         return format!("type `{ty}` does not conform to protocol `{proto}`");
     }
@@ -1151,6 +1155,10 @@ mod tests {
         assert_eq!(rewrite_message("cannot borrow `xs` as mutable, as it is not declared as mutable"), "cannot mutate `xs`: it is a `let` constant");
         assert_eq!(rewrite_message("cannot assign to `self.n`, which is behind a `&` reference"), "cannot assign to `self.n`: `self` is immutable");
         assert_eq!(rewrite_message("the trait bound `Sq: Shape` is not satisfied"), "type `Sq` does not conform to protocol `Shape`");
+        assert_eq!(
+            rewrite_message("the trait bound `{closure@main.swift:2:14: 2:35}: Pattern` is not satisfied"),
+            "type `{closure@main.swift:2:14: 2:35}` does not conform to protocol `Pattern`"
+        );
         // `Eq` alone is `Hashable`'s half; a type of the program named `Eq` keeps its name (#402)
         assert_eq!(rewrite_message("the trait bound `std::rc::Rc<Pl>: std::cmp::Eq` is not satisfied"), "type `Pl` does not conform to protocol `Hashable`");
         assert_eq!(rewrite_message("the trait bound `Eq: std::cmp::Eq` is not satisfied"), "type `Eq` does not conform to protocol `Hashable`");

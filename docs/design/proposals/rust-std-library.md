@@ -242,7 +242,11 @@ here are not handled".
    takes a reference ([decision note](../decisions/427-lent-values.md)); a `&mut T` parameter
    takes a Swift `inout` argument, `&buf`.
 4. **Rust closures as patterns.** `s.trim_matches { $0 == "," }` does not type as a Rust
-   `FnMut(char) -> bool`; a named function or `std.primitive.char.is_…` does.
+   `FnMut(char) -> bool` on its own: its parameter is a Swift `Character`. Done: a closure over one
+   `Character` passed to a `str` pattern method (`s.find { $0.isNumber }`,
+   `s.trim_matches { $0 == "," }`) is adapted to one, each Unicode scalar becoming the `Character`
+   it sees ([decision note](../decisions/427-str-closure-patterns.md)); `s.split { … }` with only a
+   closure stays Swift's `split(whereSeparator:)`.
 5. **Printing.** Done for std's error types: a `Result` holding one prints `success(7)` /
    `failure(<Debug form>)` (`SwiftDescription` impls in `rustyswift_rt::describe`). Other Rust
    types without a Swift description still print with `Debug` as a whole.

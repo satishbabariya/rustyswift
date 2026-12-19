@@ -1,0 +1,17 @@
+Optional(6) Optional(14)
+key=42; x , y
+a-b-- --a-b
+Optional(3)
+Optional(8)
+["  key=42", " x ", " y-- "]
+Optional(6) 7
+["  key", "42; x , y-- "]
+__key=42;_x , y-- 
+  key=##; x , y-- 
+2
+Optional(2) Optional(0)
+Optional(("  key=42; x , y-", " "))
+true false
+Optional(" key=42; x , y-- ")
+Optional(5) Optional(5)
+["a", "b", "c"]
