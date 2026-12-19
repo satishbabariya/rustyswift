@@ -38,10 +38,9 @@ extension FloatingPoint {
         return r
     }
 
-    /// This value rounded to an integral value by `rule`. (`@_silgen_name`: the call lowering
-    /// names the one-argument `rounded` so.)
+    /// This value rounded to an integral value by `rule`. (Its Rust name is `ts_rounded_1`, the
+    /// call lowering's name for the one-argument `rounded`.)
     @inlinable
-    @_silgen_name("ts_rounded_1")
     public func rounded(_ rule: FloatingPointRoundingRule) -> Self {
         var r = self
         r.round(rule)
@@ -56,10 +55,9 @@ extension FloatingPoint {
         return r
     }
 
-    /// Rounds this value to the nearest integral value; halfway cases away from zero. (Named
-    /// `ts_round`: Rust's inherent `f64::round` returns a value instead.)
+    /// Rounds this value to the nearest integral value; halfway cases away from zero. (Its Rust
+    /// name is `ts_round`, by arity: Rust's inherent `f64::round` returns a value instead.)
     @inlinable
-    @_silgen_name("ts_round")
     public mutating func round() {
         self.round(.toNearestOrAwayFromZero)
     }

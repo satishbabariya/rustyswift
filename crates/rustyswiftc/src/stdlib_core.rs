@@ -126,6 +126,9 @@ fn build(parent: &Path, rt_dir: &Path) -> Result<PathBuf, String> {
 /// same name: `@_silgen_name("ts_max") static var max: Self { get }` in `protocol BinaryInteger`,
 /// and the same attribute on `static var max: Int` in `extension Int: BinaryInteger`. Returns the
 /// diagnostics for one anywhere else, or outside the core.
+///
+/// Without the attribute, a method or requirement of the core that the call lowering renames by
+/// its number of arguments (`ARITY_RENAMES`: `dropFirst(_:)` is `ts_dropFirst_1`) takes that name.
 pub fn apply_silgen_names(file: &mut rustyswift_syntax::ast::File, core: bool) -> Vec<rustyswift_syntax::Diagnostic> {
     let mut diags = vec![];
     apply_silgen_names_in(&mut file.items, core, true, &mut diags);
@@ -157,7 +160,20 @@ fn apply_silgen_names_in(items: &mut [rustyswift_syntax::ast::Item], core: bool,
             }
             _ => {}
         }
-        let Some(i) = it.attrs.iter().position(|a| a.path.len() == 1 && a.name.name == "_silgen_name") else { continue };
+        let Some(i) = it.attrs.iter().position(|a| a.path.len() == 1 && a.name.name == "_silgen_name") else {
+            // an arity overload of an extension's method or a protocol's requirement takes the
+            // name the call lowering gives it (`dropFirst(_:)` is `ts_dropFirst_1`), so that
+            // `dropFirst()` and `dropFirst(_:)` can both be declared (#470)
+            if core
+                && !top
+                && let ItemKind::Func(f) = &mut it.kind
+                && let mangled = crate::index::mangle(&f.name.name, &crate::index::param_labels(&f.params))
+                && let Some((_, _, r)) = crate::lower::ARITY_RENAMES.iter().find(|(n, a, _)| *n == mangled && *a == f.params.len())
+            {
+                f.name.name = r.to_string();
+            }
+            continue;
+        };
         let a = it.attrs.remove(i);
         let name = match a.meta.as_deref() {
             Some([AttrArg::Lit(l)]) => match &l.kind {
