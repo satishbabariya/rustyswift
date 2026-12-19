@@ -1403,6 +1403,55 @@ output equals swiftc's. The runtime's unit tests lose their asserts of `starts(w
 **What is left of `seq_search!`**: `split(separator:)` with `maxSplits` and
 `omittingEmptySubsequences`.
 
+### 2.22 `split` (`Sequence.swift`; #470, stage 3)
+
+The last of `seq_search!`, `split(separator:)`, moves with `seq_array_like!`'s
+`split(whereSeparator:)`. Each has four forms, by the arguments a call names (`maxSplits` and
+`omittingEmptySubsequences` default to `Int.max` and `true` in Swift). The core declares each
+form as an overload, as the runtime did, because a call to the core's `extension Sequence` is
+resolved by its labels (`split__separator_maxSplits`).
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `split(separator:maxSplits:omittingEmptySubsequences:)` (`where Element: Equatable`, `@_arrayLike`) | a loop that appends each element to `piece`, or `result.append(consume piece); piece = []` at a separator | `split__separator…` (4, `seq_search!`) |
+| `split(maxSplits:omittingEmptySubsequences:whereSeparator:)` (`@_arrayLike`) | the same loop, with `isSeparator(e)` | `split__…whereSeparator` (4, `seq_array_like!`) |
+
+- The three shorter forms of each call the full one. A negative `maxSplits` stops the program
+  with `Fatal error: Must take zero or more splits` (`fatalError`, `@track_caller`), at the
+  program's call, as before (`tests/run/stdlib_core_split_trap.swift`).
+- `consume piece` and `consume e` move the piece into the result and the element into the piece
+  (without them, the implicit copies would copy both).
+- **A closure parameter passed on** to another of the standard library's algorithms
+  (`split(whereSeparator: isSeparator)` → `split(maxSplits:…whereSeparator: isSeparator)`) moves
+  into it. A program's lowering lends it as `&mut dyn FnMut` (#129), which would make each call
+  of the predicate indirect.
+- The pieces stay Arrays, as the runtime's were (Swift's are `ArraySlice`s).
+- `seq_search!` is now empty, and is removed. `SwiftArrayLike` expands `seq_array_like!` alone.
+  `String` keeps its own `split`s, which return `String`s.
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s. A
+`-C opt-level=3` program splitting 3000-element sequences, 300 times each (instructions executed,
+callgrind), `main` → this change:
+
+| Function | Executed | Ratio |
+|---|---|---|
+| `splitRange`, `splitWhereStrings` | same | 1.000 |
+| `splitInts` (`split(separator: 0)`) | 101,098,032 → 101,368,932 | 1.003 |
+| `splitIntsMax` (`maxSplits: 100, omittingEmptySubsequences: false`) | 57,974,276 → 59,091,776 | 1.019 |
+| `splitStrings`, `splitClosedSep` | −554,100, −907,500 | 0.999, 0.972 |
+| `splitWhereInts` | 211,856,460 → 212,024,460 | 1.001 |
+| the whole program | 1,826,385,100 → 1,826,479,888 | 1.000 |
+
+**Tests.** `tests/run/stdlib_core_split.swift` splits Arrays of `Int` and `String`, ranges, a slice
+and the program's sequences, by an element and by a closure (and a function value), in every
+form, with leading, trailing and adjacent separators, through a generic function and the
+program's own `extension Sequence`. Its output equals swiftc's. The runtime's unit tests lose
+their asserts of the Array forms.
+
+**What is left of `seq_array_like!`**: `filter`, `reversed()`, `prefix(_:)`, `suffix(_:)`,
+`dropFirst`, `dropLast`, `prefix(while:)`, `drop(while:)`, `chunks(ofCount:)`, `last(where:)`,
+`last` and `lastIndex(where:)`.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -1522,7 +1571,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and seven of `seq_search!`, on `@_arrayLike` and `borrowing` elements (§2.20, §2.21). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and all of `seq_search!` with `split(whereSeparator:)`, on `@_arrayLike` and `borrowing` elements (§2.20, §2.21, §2.22). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1589,7 +1638,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
    of generic sequences read that source too (§2.12). The core's `extension Sequence` is now
    implemented for every receiver, with the kind as a parameter of its trait, and twenty-two
-   algorithms are written in it (§2.13, §2.18, §2.19, §2.20, §2.21). An `@_arrayLike` extension is
+   algorithms and `split`'s eight forms are written in it (§2.13, §2.18, §2.19, §2.20, §2.21,
+   §2.22). An `@_arrayLike` extension is
    implemented for the array-like kinds only (§2.20).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
@@ -1645,7 +1695,7 @@ comparison of the moved functions, as in section 3.
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
    share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18, §2.19),
-   `seq_search!` (*begun*, §2.20, §2.21) and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
+   `seq_search!` (*done*, §2.20–§2.22) and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
 10. **What stays.** The hooks, the object model, the executor and the tables (§4.1) remain the

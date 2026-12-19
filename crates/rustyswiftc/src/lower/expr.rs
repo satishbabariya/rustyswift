@@ -564,6 +564,18 @@ impl<'a> Lcx<'a> {
             let c = self.rb.cast(b, ty, sp);
             return self.rb.paren(c, sp);
         }
+        // the standard library's `extension Sequence` passing its closure parameter on to another
+        // of its algorithms (`split(whereSeparator:)` to `split(maxSplits:…)`): the closure moves
+        // into it, so the call is not through `dyn` (#470)
+        if unboxed
+            && self.core_sequence_self
+            && let Some(Type { kind: TypeKind::Function { .. }, .. }) = expected
+            && let ExprKind::Ident(id, g) = &e.kind
+            && g.is_empty()
+            && self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name))
+        {
+            return self.rb.expr_ident(&id.name, sp);
+        }
         // a function-typed parameter passed on to a crate function: lend it as
         // `(&mut f as &mut dyn FnMut(A) -> B)`, so it can be passed again (`apply(apply(xs, f), f)`,
         // #129) and a recursive function instantiates once

@@ -62,14 +62,6 @@ fn prefix_drop_while() {
 
 #[test]
 fn split() {
-    let xs: Vec<i64> = vec![1, 2, 3, 2];
-    assert_eq!(xs.split__separator(2).ts_count(), 2);
-    assert_eq!(xs.split__separator(2), vec![vec![1], vec![3]]);
-    assert_eq!(xs.split__separator_omittingEmptySubsequences(2, false), vec![vec![1], vec![3], vec![]]);
-    assert_eq!(vec![0i64, 0, 1, 0].split__separator(0), vec![vec![1]]);
-    assert_eq!(vec![0i64, 0, 1, 0].split__separator_omittingEmptySubsequences(0, false), vec![vec![], vec![], vec![1], vec![]]);
-    assert_eq!(vec![1i64, 0, 2, 0, 3].split__separator_maxSplits(0, 1), vec![vec![1], vec![2, 0, 3]]);
-    assert_eq!(xs.split__whereSeparator(|__0| __0 % 2 == 0), vec![vec![1], vec![3]]);
     let text = String::from("a b\nc  d");
     assert_eq!(text.split__whereSeparator(|__0| __0 == " " || __0 == "\n"), strs(&["a", "b", "c", "d"]));
     assert_eq!(String::from("a b").split__whereSeparator(|__0| __0 == " ").ts_count(), 2);

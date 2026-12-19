@@ -263,3 +263,97 @@ extension Sequence where Element: Comparable {
         return ot.next() != nil
     }
 }
+
+// `split`: the pieces between separators, as Arrays (Swift's are `ArraySlice`s). Each form is its
+// own overload, as a call names the arguments it gives (#470).
+@_arrayLike
+extension Sequence where Element: Equatable {
+    /// The pieces between the elements equal to `separator`, at most `maxSplits + 1` of them;
+    /// empty pieces are left out if `omittingEmptySubsequences`.
+    @track_caller
+    public func split(separator: borrowing Element, maxSplits: Int, omittingEmptySubsequences: Bool) -> [[Element]] {
+        if maxSplits < 0 {
+            fatalError("Must take zero or more splits")
+        }
+        var result: [[Element]] = []
+        var piece: [Element] = []
+        var splits = 0
+        for e in self {
+            if splits < maxSplits && e == separator {
+                if !omittingEmptySubsequences || !piece.isEmpty {
+                    result.append(consume piece)
+                    piece = []
+                    splits += 1
+                }
+            } else {
+                piece.append(consume e)
+            }
+        }
+        if !omittingEmptySubsequences || !piece.isEmpty {
+            result.append(consume piece)
+        }
+        return result
+    }
+
+    /// The pieces between the elements equal to `separator`, empty pieces left out.
+    public func split(separator: borrowing Element) -> [[Element]] {
+        split(separator: separator, maxSplits: Int.max, omittingEmptySubsequences: true)
+    }
+
+    /// `split(separator:)`, at most `maxSplits + 1` pieces.
+    @track_caller
+    public func split(separator: borrowing Element, maxSplits: Int) -> [[Element]] {
+        split(separator: separator, maxSplits: maxSplits, omittingEmptySubsequences: true)
+    }
+
+    /// `split(separator:)`, keeping empty pieces unless `omittingEmptySubsequences`.
+    public func split(separator: borrowing Element, omittingEmptySubsequences: Bool) -> [[Element]] {
+        split(separator: separator, maxSplits: Int.max, omittingEmptySubsequences: omittingEmptySubsequences)
+    }
+}
+
+@_arrayLike
+extension Sequence {
+    /// The pieces between the elements that satisfy `isSeparator`, at most `maxSplits + 1` of
+    /// them; empty pieces are left out if `omittingEmptySubsequences`.
+    @track_caller
+    public func split(maxSplits: Int, omittingEmptySubsequences: Bool, whereSeparator isSeparator: (Element) -> Bool) -> [[Element]] {
+        if maxSplits < 0 {
+            fatalError("Must take zero or more splits")
+        }
+        var result: [[Element]] = []
+        var piece: [Element] = []
+        var splits = 0
+        for e in self {
+            if splits < maxSplits && isSeparator(e) {
+                if !omittingEmptySubsequences || !piece.isEmpty {
+                    result.append(consume piece)
+                    piece = []
+                    splits += 1
+                }
+            } else {
+                piece.append(consume e)
+            }
+        }
+        if !omittingEmptySubsequences || !piece.isEmpty {
+            result.append(consume piece)
+        }
+        return result
+    }
+
+    /// The pieces between the elements that satisfy `isSeparator`, empty pieces left out.
+    public func split(whereSeparator isSeparator: (Element) -> Bool) -> [[Element]] {
+        split(maxSplits: Int.max, omittingEmptySubsequences: true, whereSeparator: isSeparator)
+    }
+
+    /// `split(whereSeparator:)`, at most `maxSplits + 1` pieces.
+    @track_caller
+    public func split(maxSplits: Int, whereSeparator isSeparator: (Element) -> Bool) -> [[Element]] {
+        split(maxSplits: maxSplits, omittingEmptySubsequences: true, whereSeparator: isSeparator)
+    }
+
+    /// `split(whereSeparator:)`, keeping empty pieces unless `omittingEmptySubsequences`.
+    public func split(omittingEmptySubsequences: Bool, whereSeparator isSeparator: (Element) -> Bool) -> [[Element]] {
+        split(maxSplits: Int.max, omittingEmptySubsequences: omittingEmptySubsequences, whereSeparator: isSeparator)
+    }
+}
