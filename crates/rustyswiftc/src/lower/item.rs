@@ -512,7 +512,10 @@ impl<'a> Lcx<'a> {
             }
             self.describe_needs.push((own, pre));
         }
-        let class_description = is_description && self.self_types.last().is_some_and(|c| self.is_class(c));
+        // a class's methods cannot carry bounds on the class's own parameters (the `Class` trait
+        // impls call them): a value of one prints through `ts_describe_any`
+        let in_class = kind == FnKind::Method && self.self_types.last().is_some_and(|c| self.is_class(c));
+        let class_description = in_class && (is_description || !track);
         let saved_any = std::mem::replace(&mut self.describe_any, class_description);
         let body = f.body.as_ref().map(|b| {
             self.fns.push(FnCtx {
