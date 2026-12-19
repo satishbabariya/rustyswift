@@ -134,9 +134,8 @@ impl<'a> Lcx<'a> {
             }
             PatternKind::Range { lo, hi, closed }
                 if expected.is_some_and(|t| self.is_type_named(t, "String"))
-                    && lo.is_some()
-                    && hi.is_some()
-                    && [lo, hi].iter().all(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_)))) =>
+                    && (lo.is_some() || hi.is_some())
+                    && [lo, hi].iter().all(|b| b.as_ref().is_none_or(|e| matches!(e.kind, ExprKind::Str(_)))) =>
             {
                 // a range of strings matches a String subject by (canonical) comparison
                 let lo = lo.as_ref().map(|e| self.literal_for_pattern(e));
@@ -146,7 +145,7 @@ impl<'a> Lcx<'a> {
                 self.text_pattern(range, sp)
             }
             PatternKind::Range { lo, hi, closed }
-                if lo.is_some() && hi.is_some() && [lo, hi].iter().all(|b| b.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)))) =>
+                if (lo.is_some() || hi.is_some()) && [lo, hi].iter().all(|b| b.as_ref().is_none_or(|e| matches!(e.kind, ExprKind::Str(_) | ExprKind::Char(_)))) =>
             {
                 // `"a"..."z"` on a `Character`: a range of one-scalar literals, matched like `~=`
                 // (a `Character` is not a Rust primitive, so it has no range patterns)

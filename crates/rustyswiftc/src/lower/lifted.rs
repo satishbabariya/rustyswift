@@ -109,10 +109,12 @@ impl Lcx<'_> {
         let mut new_params: Vec<Param> = f.params.iter().map(|p| Param { default: None, ..p.clone() }).collect();
         for n in &names {
             let t = self.var_type(n).map(|t| self.norm_ty(&t))?;
-            if matches!(t.kind, TypeKind::Function { .. } | TypeKind::Infer) || self.fcx_ref().fn_params.contains(n) {
+            if matches!(t.kind, TypeKind::Infer) {
                 return None;
             }
-            let mode = if mutated.contains(n) { ParamMode::Inout } else { ParamMode::Borrowing };
+            // a function value is lent as `inout` (calling a Rust closure needs `&mut`)
+            let is_fn = matches!(t.kind, TypeKind::Function { .. }) || self.fcx_ref().fn_params.contains(n);
+            let mode = if mutated.contains(n) || is_fn { ParamMode::Inout } else { ParamMode::Borrowing };
             caps.push((n.clone(), mode));
             new_params.push(Param {
                 label: None,
