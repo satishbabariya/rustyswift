@@ -614,7 +614,8 @@ const PARALLEL_FRONTEND_BYTES: u64 = 256 * 1024;
 /// available cores (at most 8) when the sources pass [`PARALLEL_FRONTEND_BYTES`]. None when the
 /// command line sets `-Z threads` itself.
 fn frontend_threads(inputs: &[PathBuf], args: &[String]) -> Option<usize> {
-    if args.iter().any(|a| a.contains("threads=")) {
+    let explicit = args.iter().enumerate().any(|(i, a)| a.starts_with("-Zthreads=") || (a == "-Z" && args.get(i + 1).is_some_and(|v| v.starts_with("threads="))));
+    if explicit {
         return None;
     }
     if let Some(n) = std::env::var("RUSTYSWIFT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
