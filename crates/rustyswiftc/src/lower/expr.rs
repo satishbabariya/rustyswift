@@ -1299,6 +1299,7 @@ impl<'a> Lcx<'a> {
                     self.rb.cast(p, t, sp)
                 }
                 _ if let Some(v) = self.class_cast(inner, *kind, ty, sp) => v,
+                _ if let Some(v) = self.error_downcast(inner, *kind, ty, sp) => v,
                 _ if let Some(v) = self.existential_downcast(inner, *kind, ty, sp) => v,
                 _ if let Some(v) = self.array_downcast(inner, *kind, ty, sp) => v,
                 _ => {
@@ -4278,6 +4279,37 @@ impl<'a> Lcx<'a> {
                 let c = self.rb.method(r_, "cloned", sp, ThinVec::new(), sp);
                 if kind == CastKind::AsForce {
                     let msg = self.rb.str_lit(&format!("Could not cast value to '{tname}'"), sp);
+                    self.rb.method(c, "expect", sp, thin_vec![msg], sp)
+                } else {
+                    c
+                }
+            }
+        })
+    }
+
+    /// `error as? MyError`, `as!`, `is` with `error: any Error` (a caught error, an `Error`
+    /// variable or payload): the error it holds, downcast (`ts_err_ref` looks through a
+    /// `SwiftError` that wraps another). The result is a copy, as in Swift.
+    fn error_downcast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if !self.type_of(inner).is_some_and(|t| self.is_error_existential(&t)) {
+            return None;
+        }
+        let target = self.norm_ty(ty);
+        let n = crate::index::type_head_name(&target)?;
+        if self.ix.protocols.contains_key(n.as_str()) || self.class_of_type(&target).is_some() || self.is_generic_name(&n) {
+            return None;
+        }
+        let v = if is_place_like(inner) { self.place(inner, false) } else { self.expr(inner) };
+        let r_ = self.rb.addr_of(false, self.rb.deref(v, sp), sp);
+        let e = self.rb.call_global(&["rustyswift_rt", "ts_err_ref"], thin_vec![r_], sp);
+        let t = self.ty(&target, TyPos::Other);
+        Some(match kind {
+            CastKind::Is => self.rb.method_seg(e, self.rb.segment("is", sp, Some(thin_vec![t])), ThinVec::new(), sp),
+            _ => {
+                let d = self.rb.method_seg(e, self.rb.segment("downcast_ref", sp, Some(thin_vec![t])), ThinVec::new(), sp);
+                let c = self.rb.method(d, "cloned", sp, ThinVec::new(), sp);
+                if kind == CastKind::AsForce {
+                    let msg = self.rb.str_lit(&format!("Could not cast value to '{n}'"), sp);
                     self.rb.method(c, "expect", sp, thin_vec![msg], sp)
                 } else {
                     c

@@ -1025,9 +1025,18 @@ impl<'a> Lcx<'a> {
             b
         };
         let gp = self.rb.generic_param(self.rb.ident("__T", nsp), tb);
-        let g = self.rb.generics(thin_vec![gp], ThinVec::new(), nsp);
+        let mut g = self.rb.generics(thin_vec![gp], ThinVec::new(), nsp);
         let t = self.rb.ty_name("__T", nsp);
         let self_ty = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![t], nsp);
+        // a protocol refining `CustomStringConvertible` requires `Display` and
+        // `SwiftDescription`, which a reference has when its object does (a `Sized` one)
+        if self.ix.owners_for(&name.name).iter().any(|p| p == "CustomStringConvertible") {
+            let bounds = thin_vec![
+                self.rb.trait_bound(self.rb.global_path(&["std", "fmt", "Display"], nsp), false),
+                self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftDescription"], nsp), false)
+            ];
+            g.where_clause.predicates.push(self.rb.where_bound(self_ty.clone(), bounds, nsp));
+        }
         let path = self.rb.path(&[&name.name], nsp);
         self.rb.impl_(g, Some(path), self_ty, items, sp)
     }
@@ -1586,8 +1595,18 @@ impl<'a> Lcx<'a> {
         };
         class_items.push(self.rb.assoc(r::AssocItemKind::Const(Box::new(c)), false, nsp));
         let cond_custom = conditional.iter().any(|(_, xd)| xd.inherits.iter().any(|t| type_head_name(t).as_deref() == Some("CustomStringConvertible")));
+        // `description` from a protocol extension (`extension Named { var description … }`)
+        let desc_via = if custom { self.description_protocol(&conformances, &all_members) } else { None };
+        // a program protocol refining `CustomStringConvertible`: its trait requires
+        // `SwiftDescription` of the storage too
+        let via_protocol = conformances.iter().filter_map(|c| type_head_name(c)).any(|n| {
+            n != "CustomStringConvertible" && self.ix.protocols.contains_key(&n) && self.ix.owners_for(&n).iter().any(|p| p == "CustomStringConvertible")
+        });
         let desc_body = if custom {
-            Some(self.rb.method(self.rb.expr_ident("self", nsp), "description", nsp, ThinVec::new(), nsp))
+            Some(match &desc_via {
+                Some(p) => self.rb.call(self.rb.expr_path(self.rb.path(&[p.as_str(), "description"], nsp)), thin_vec![self.rb.expr_ident("self", nsp)], nsp),
+                None => self.rb.method(self.rb.expr_ident("self", nsp), "description", nsp, ThinVec::new(), nsp),
+            })
         } else if !s.generics.params.is_empty() {
             // `module.Box<Swift.Int>`
             let name_expr = self.rb.expr_path(self.rb.path(&["Self", "NAME"], nsp));
@@ -1843,7 +1862,15 @@ impl<'a> Lcx<'a> {
         let async_impls = self.async_conformance_impls(&conformances, &all_members, &g, &self_ty, sp);
         out.extend(async_impls);
         if custom {
+            self.display_via = desc_via.clone();
             out.push(self.display_impl(&g, &self_ty, true, sp));
+            if via_protocol {
+                let src = format!(
+                    "impl ::rustyswift_rt::SwiftDescription for __TsSelf {{ fn ts_type_name(__n: &mut ::rustyswift_rt::TypeName) {{ __n.name({:?}); }} fn description(&self) -> ::std::string::String {{ ::std::string::ToString::to_string(self) }} }}",
+                    crate::file_private::source_name(&name.name)
+                );
+                out.extend(self.glue_impl(&src, &g, &self_ty, |_, _| {}, sp));
+            }
         }
         out.push(self.class_debug_impl(&g, &self_ty, sp));
         // deinit → Drop

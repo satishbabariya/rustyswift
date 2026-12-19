@@ -1407,6 +1407,7 @@ impl<'a> Lcx<'a> {
             }
         }
         if display_from_description {
+            self.display_via = self.description_protocol(&conformances, &all_members);
             out.push(self.display_impl(&desc_g, &self_ty, true, sp));
         }
         // Swift-format printing (`Point(x: 1, y: 2)`, `circle(radius: 2.0)`)
@@ -1626,14 +1627,57 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// The program's protocol whose extension gives a conforming type its `description`, when
+    /// the type declares none (`extension Named { var description: String { … } }`): the
+    /// generated `Display` calls `<Self as Named>::description`, since `Self::description` would
+    /// also name `SwiftDescription::description`.
+    pub(super) fn description_protocol(&self, conformances: &[&Type], members: &[&Item]) -> Option<String> {
+        let own = members.iter().any(|m| match &m.kind {
+            ItemKind::Var(v) => matches!(&v.pattern.kind, PatternKind::Ident(i) if i.name == "description"),
+            _ => false,
+        });
+        if own {
+            return None;
+        }
+        let mut found = vec![];
+        for c in conformances {
+            let Some(n) = type_head_name(c) else { continue };
+            for p in self.ix.owners_for(&n) {
+                if let Some(info) = self.ix.protocols.get(&p)
+                    && info.ext_only.contains("description")
+                    && !found.contains(&p)
+                {
+                    found.push(p);
+                }
+            }
+        }
+        if found.len() == 1 { found.pop() } else { None }
+    }
+
     pub(super) fn display_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, from_description: bool, sp: rustc_span::Span) -> Box<r::Item> {
+        let via = self.display_via.take();
         let f_param = {
             let fmt_ty = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Formatter"], sp));
             let ty = self.rb.ty_ref(true, fmt_ty, sp);
             self.rb.param(self.rb.pat_ident("__f", false, sp), ty, sp)
         };
         let body_expr = if from_description {
-            let desc = self.rb.call(self.rb.expr_path(self.rb.path(&["Self", "description"], sp)), thin_vec![self.rb.expr_ident("self", sp)], sp);
+            let path = match &via {
+                // `<Self as Named>::description`
+                Some(p) => {
+                    let mut path = self.rb.path(&["description"], sp);
+                    let me = self.rb.ty_path(self.rb.path(&["Self"], sp));
+                    let tr = self.rb.path(&[p.as_str()], sp);
+                    let n = tr.segments.len();
+                    let mut segs = tr.segments;
+                    segs.extend(path.segments.drain(..));
+                    let full = r::Path { segments: segs, span: sp };
+                    let q = r::QSelf { ty: me, path_span: sp, position: n };
+                    self.rb.expr(r::ExprKind::Path(Some(Box::new(q)), full), sp)
+                }
+                None => self.rb.expr_path(self.rb.path(&["Self", "description"], sp)),
+            };
+            let desc = self.rb.call(path, thin_vec![self.rb.expr_ident("self", sp)], sp);
             let r = self.rb.addr_of(false, desc, sp);
             self.rb.call_global(&["std", "fmt", "Formatter", "write_str"], thin_vec![self.rb.expr_ident("__f", sp), r], sp)
         } else {

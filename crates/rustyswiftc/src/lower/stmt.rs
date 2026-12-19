@@ -1081,7 +1081,8 @@ impl<'a> Lcx<'a> {
         // `catch E.bad(let n)`: match the error as an `E`, typed or untyped (#37)
         if let Some(groups) = mixed_groups.or_else(|| if typed && body_err.is_none() { self.catch_error_types(catches) } else { None }) {
             let e = self.gensym("err");
-            let outer = std::mem::replace(&mut self.fcx().catch_untyped, !typed && body_err.is_none());
+            let untyped = body_err.is_none() && (!typed || self.body_throws_untyped(body));
+            let outer = std::mem::replace(&mut self.fcx().catch_untyped, untyped);
             let chain = self.catch_chain(&e, catches, &groups, 0, sp);
             self.fcx().catch_untyped = outer;
             arms.push(self.rb.arm(self.rb.pat_tuple_struct(err_path(), thin_vec![*self.rb.pat_ident(&e, false, sp)], sp), None, chain, sp));
@@ -1420,6 +1421,10 @@ impl<'a> Lcx<'a> {
                 let pat = match c.patterns.first() {
                     None => {
                         self.fcx().locals.insert("error".into());
+                        if self.fcx().catch_untyped {
+                            let any = Type { kind: TypeKind::Any(vec![crate::index::named_type("Error")]), span: c.span };
+                            self.bind_var("error", Some(any));
+                        }
                         self.rb.pat_ident("error", false, csp)
                     }
                     Some(p) => self.pat_refutable(p, None, None),
