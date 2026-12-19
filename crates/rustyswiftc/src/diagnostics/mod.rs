@@ -529,6 +529,10 @@ impl SwiftEmitter {
         let parts = &subst.parts;
         let one = |span: Span, snippet: String| Substitution { parts: vec![SubstitutionPart { span, snippet }] };
         let joined: String = parts.iter().map(|p| p.snippet.as_str()).collect();
+        // lifetimes (`&'static self`, `+ '_`) have no Swift spelling
+        if joined.contains("'static") || joined.contains("'_") || joined.contains("'a") {
+            return Rewritten::Drop;
+        }
 
         // `let mut x` → `var x`
         if parts.len() == 1 && parts[0].snippet == "mut " {

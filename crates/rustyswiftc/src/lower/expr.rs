@@ -1300,6 +1300,7 @@ impl<'a> Lcx<'a> {
                 }
                 _ if let Some(v) = self.class_cast(inner, *kind, ty, sp) => v,
                 _ if let Some(v) = self.existential_downcast(inner, *kind, ty, sp) => v,
+                _ if let Some(v) = self.array_downcast(inner, *kind, ty, sp) => v,
                 _ => {
                     self.err(e.span, "dynamic casts (`as?`, `as!`, `is`) are not supported: rustyswift has no runtime type information");
                     self.rb.err_expr(sp)
@@ -3097,6 +3098,47 @@ impl<'a> Lcx<'a> {
         self.note_describe_need(e);
         let v = self.expr(e);
         self.describe_value(v, sp)
+    }
+
+    /// `nodes as! [City]`, `as? [City]`, `is [City]` with `nodes: [any Node]` (or a superclass's
+    /// Array): each element cast as its own `as!` / `as?` / `is` would be. `as?` gives `nil`
+    /// unless every element casts.
+    fn array_downcast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let TypeKind::Array(target) = &self.norm_cow(ty).kind else { return None };
+        let target = (**target).clone();
+        let src = self.type_of(inner).map(|t| self.norm_ty(&t))?;
+        let TypeKind::Array(_) = src.kind else { return None };
+        let at = ty.span;
+        let el = Expr { kind: ExprKind::Cast(Box::new(Expr { kind: ExprKind::Dollar(0, at), span: at }), kind, target), span: at };
+        let clo = Closure {
+            captures: vec![],
+            params: None,
+            effects: Default::default(),
+            ret: None,
+            body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(el), span: at }], span: at },
+        };
+        let method = if kind == CastKind::Is { "allSatisfy" } else { "map" };
+        let call = Expr {
+            kind: ExprKind::Call(
+                Box::new(Expr { kind: ExprKind::Member(Box::new(inner.clone()), Ident { name: method.into(), span: at }), span: at }),
+                vec![Arg { label: None, value: Expr { kind: ExprKind::Closure(Box::new(clo)), span: at }, span: at }],
+            ),
+            span: at,
+        };
+        let v = self.expr(&call);
+        if kind != CastKind::AsOptional {
+            return Some(v);
+        }
+        // `[T?]` → `Option<[T]>`
+        let it = self.rb.call_global(&["std", "iter", "IntoIterator", "into_iter"], thin_vec![v], sp);
+        let mut vec = self.rb.global_path(&["std", "vec"], sp);
+        vec.segments.push(self.rb.segment("Vec", sp, Some(thin_vec![self.rb.ty_infer(sp)])));
+        let mut opt = self.rb.global_path(&["std", "option"], sp);
+        opt.segments.push(self.rb.segment("Option", sp, Some(thin_vec![self.rb.ty_path(vec)])));
+        let opt = self.rb.ty_path(opt);
+        let mut path = self.rb.global_path(&["std", "iter", "Iterator"], sp);
+        path.segments.push(self.rb.segment("collect", sp, Some(thin_vec![opt])));
+        Some(self.rb.call(self.rb.expr_path(path), thin_vec![it], sp))
     }
 
     /// Is the type whose member is being lowered a struct or an enum (a value `self`)?

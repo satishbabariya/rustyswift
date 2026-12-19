@@ -1573,6 +1573,18 @@ impl<'a> Lcx<'a> {
                     && matches!(args, [Arg { value: Expr { kind: ExprKind::Closure(_), .. }, .. }])
                     && !self.ix.methods.contains_key(&name.name)
                     && matches!(&base.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Member(_, m) if RUST_ITERATOR_METHODS.contains(&m.name.as_str()) && !self.ix.methods.contains_key(&m.name)));
+                // `(0..<n).map { … }`: a range's algorithms are a sequence's, with Array results
+                let mut range = base;
+                while let ExprKind::Paren(i) = &range.kind {
+                    range = i;
+                }
+                if matches!(range.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..))
+                    && matches!(name.name.as_str(), "map" | "compactMap" | "flatMap" | "filter" | "reversed" | "sorted" | "shuffled")
+                    && let Some(el) = self.elem_type(range)
+                    && let Some(t) = self.method_ret(&mk(TypeKind::Array(Box::new(el))), &name.name, args)
+                {
+                    return Some(t);
+                }
                 let Some(bt) = self.type_of(base) else {
                     if iter_algorithm {
                         return Some(mk(TypeKind::Array(Box::new(infer_ty()))));
