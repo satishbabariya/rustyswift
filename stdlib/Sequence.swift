@@ -133,6 +133,56 @@ extension Sequence {
         }
         return acc
     }
+
+    /// Whether `self` and `other` have equivalent elements, in the same order: the pairs are
+    /// compared in order until one is not equivalent.
+    public func elementsEqual<OtherSequence: Sequence>(_ other: OtherSequence, by areEquivalent: (Element, OtherSequence.Element) -> Bool) -> Bool {
+        var it = makeIterator()
+        var ot = other.makeIterator()
+        while let e = it.next() {
+            guard let o = ot.next() else {
+                return false
+            }
+            if !areEquivalent(e, o) {
+                return false
+            }
+        }
+        return ot.next() == nil
+    }
+
+    /// Whether the first elements of `self` are equivalent to the elements of `possiblePrefix`.
+    public func starts<PossiblePrefix: Sequence>(with possiblePrefix: PossiblePrefix, by areEquivalent: (Element, PossiblePrefix.Element) -> Bool) -> Bool {
+        var it = makeIterator()
+        var pt = possiblePrefix.makeIterator()
+        while let p = pt.next() {
+            guard let e = it.next() else {
+                return false
+            }
+            if !areEquivalent(e, p) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Whether `self` orders before `other` by `areInIncreasingOrder`: the first pair that is
+    /// ordered either way decides, and a proper prefix precedes.
+    public func lexicographicallyPrecedes<OtherSequence: Sequence>(_ other: OtherSequence, by areInIncreasingOrder: (Element, Element) -> Bool) -> Bool where OtherSequence.Element == Element {
+        var it = makeIterator()
+        var ot = other.makeIterator()
+        while let e = it.next() {
+            guard let o = ot.next() else {
+                return false
+            }
+            if areInIncreasingOrder(e, o) {
+                return true
+            }
+            if areInIncreasingOrder(o, e) {
+                return false
+            }
+        }
+        return ot.next() != nil
+    }
 }
 
 extension Sequence where Element: Comparable {

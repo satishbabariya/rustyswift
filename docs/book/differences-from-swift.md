@@ -112,6 +112,13 @@ can be printed. Swift requires them to be `Sendable` instead. A `catch GraphErro
 on an untyped `throws` needs the type arguments to be known from the clause. With typed throws they
 always are.
 
+A `rethrows` algorithm of the standard library (`sorted(by:)`, `reduce`, `split(whereSeparator:)`, …)
+is compiled twice, once for a closure that throws and once for one that does not; the call picks
+one by its closure. **Why:** a closure that throws returns a `Result`, so it has a different type
+from one that does not, and the plain algorithm stays as fast as before. A String's
+`split(maxSplits:…)` and `split(omittingEmptySubsequences:…)`, and a Substring's
+`split`, `prefix(while:)` and `drop(while:)`, take only a closure that does not throw.
+
 ### `Int` is always 64 bits; `UInt` is word-sized
 
 `Int` is `i64` on every target. Swift's `Int` is pointer-sized, which is 64 bits on every platform
@@ -507,7 +514,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 |---|---|---|
 | `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
-| throwing closures passed to `sorted(by:)`, `reduce` and other standard-library methods (`map`, `filter`, `compactMap`, `forEach`, `allSatisfy`, `contains(where:)`, `first(where:)` work) | not decided | |
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |

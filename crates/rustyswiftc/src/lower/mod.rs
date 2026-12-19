@@ -70,6 +70,8 @@ pub enum BreakKind {
 /// Per-function lowering state.
 #[derive(Default)]
 pub struct FnCtx {
+    /// a comparator closure's parameters, `&T`s (`expr_with` copies one passed as a `T`)
+    pub comparator_params: HashSet<String>,
     pub throws: bool,
     /// `throws(E)`: `E`
     pub throws_ty: Option<Type>,
@@ -351,6 +353,9 @@ pub struct Lcx<'a> {
     /// set right before lowering a closure whose first parameter is `&mut` (`reduce(into:)`'s
     /// accumulator): its uses are lowered as `(*acc)`. Consumed by the next closure.
     pub closure_inout_first: bool,
+    /// set right before lowering a comparator closure (`sorted { … }`, whose parameters rustc
+    /// types `&T`). Consumed by the next closure.
+    pub closure_comparator: bool,
     /// the next closure's element parameter is lent (`&T`, uses lowered as `(*x)`): see
     /// `element_ref.rs`. Consumed by the next closure.
     pub closure_ref_param: Option<String>,
@@ -584,6 +589,7 @@ impl<'a> Lcx<'a> {
             core_hidden: Vec::new(),
             call_expected: None,
             closure_inout_first: false,
+            closure_comparator: false,
             closure_ref_param: None,
             ref_closure_call: false,
             op_fn_names: HashMap::default(),

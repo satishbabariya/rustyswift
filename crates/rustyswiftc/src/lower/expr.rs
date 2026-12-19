@@ -15,6 +15,36 @@ use crate::rb::PExpr;
 /// The error slot of a call with a throwing closure (`try_closure_shape`).
 const TRY_SLOT: &str = "__ts_try";
 
+/// The `try_closures` mark of a throwing closure passed to an algorithm's throwing twin
+/// (`rethrows_twin`): lowered as a throwing closure, with no adapter.
+const RETHROWS_SHAPE: &str = "rethrows";
+
+/// The standard library's `rethrows` algorithms that have a throwing twin in the core
+/// (`stdlib/Rethrows.swift`, `ts_rethrows_<name>`): the name, the labels of the arguments (the
+/// closure's may also be a trailing closure's, unlabeled), and which argument is the closure.
+const RETHROWS_TWINS: &[(&str, &[Option<&str>], usize)] = &[
+    ("sorted", &[Some("by")], 0),
+    ("sort", &[Some("by")], 0),
+    ("min", &[Some("by")], 0),
+    ("max", &[Some("by")], 0),
+    ("reduce", &[None, None], 1),
+    ("reduce", &[Some("into"), None], 1),
+    ("count", &[Some("where")], 0),
+    ("flatMap", &[None], 0),
+    ("drop", &[Some("while")], 0),
+    ("prefix", &[Some("while")], 0),
+    ("split", &[Some("whereSeparator")], 0),
+    ("split", &[Some("maxSplits"), Some("whereSeparator")], 1),
+    ("split", &[Some("omittingEmptySubsequences"), Some("whereSeparator")], 1),
+    ("split", &[Some("maxSplits"), Some("omittingEmptySubsequences"), Some("whereSeparator")], 2),
+    ("last", &[Some("where")], 0),
+    ("lastIndex", &[Some("where")], 0),
+    ("elementsEqual", &[None, Some("by")], 1),
+    ("starts", &[Some("with"), Some("by")], 1),
+    ("lexicographicallyPrecedes", &[None, Some("by")], 1),
+    ("partition", &[Some("by")], 0),
+];
+
 /// Swift method names that collide with inherent Rust std methods of a different shape.
 /// Filled from the runtime crate's rename table.
 pub const METHOD_RENAMES: &[(&str, &str)] = &[
@@ -903,6 +933,39 @@ impl<'a> Lcx<'a> {
             {
                 let v = self.expr(b);
                 self.rb.call_global(&["std", "iter", "IntoIterator", "into_iter"], thin_vec![v], sp)
+            }
+            // `try xs.sorted { try key($0) < key($1) }`: the algorithm's throwing twin in the
+            // core, `ts_rethrows_sorted(by:)` (`stdlib/Rethrows.swift`), with the closure as a
+            // throwing one
+            ExprKind::Call(callee, args) if let Some((twin, twin_args, body_lo)) = self.rethrows_twin(callee, args) => {
+                if let Some(lo) = body_lo {
+                    self.try_closures.insert(lo, RETHROWS_SHAPE);
+                }
+                let call = Expr { kind: ExprKind::Call(Box::new(twin), twin_args), span: e.span };
+                let v = self.expr_with(&call, expected);
+                if let Some(lo) = body_lo {
+                    self.try_closures.remove(&lo);
+                }
+                // (the call is a known throwing one to the enclosing `try`, so its error is
+                // taken here: `try xs.min { … }!`)
+                if self.in_known_try() { self.apply_try_inner(v, sp) } else { v }
+            }
+            // `xs.sorted { try key($0) < key($1) }` with no `try`: the call throws as Swift's
+            // `rethrows` one does, so it needs one (as Swift says)
+            ExprKind::Call(callee, args)
+                if !self.fns.last().is_some_and(|f| f.any_try > 0)
+                    && (self.rethrows_twin_any(callee, args).is_some() || self.try_closure_shape_any(callee, args).is_some()) =>
+            {
+                let name = match &callee.kind {
+                    ExprKind::Member(_, n) => n.name.clone(),
+                    _ => String::new(),
+                };
+                self.diags.push(
+                    rustyswift_syntax::Diagnostic::error(self.tsp(sp), "call can throw but is not marked with 'try'")
+                        .with_note(format!("call is to 'rethrows' method `{name}`, but its closure argument can throw: write `try` before the call")),
+                );
+                let t = Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(e.clone())), span: e.span };
+                self.expr_with(&t, expected)
             }
             ExprKind::Call(callee, args) => {
                 // `try xs.map { try f($0) }`: the closure returns a `Result`, adapted to what the
@@ -5397,7 +5460,13 @@ impl<'a> Lcx<'a> {
                 self.closure_param_hint = vec![Some(crate::index::named_type("Character"))];
             }
             self.closure_ref_param = lent.map(|r| r.param);
+            // a comparator closure (`sorted { … }`): rustc gives it `&T`s
+            self.closure_comparator = matches!(callee, Callee::Method(..))
+                && matches!(base, "sorted" | "sort" | "min" | "max")
+                && (a.label.as_ref().is_some_and(|l| l.name == "by") || (a.label.is_none() && i + 1 == args.len()))
+                && matches!(value.kind, ExprKind::Closure(_));
             let v = if fn_reduce { self.expr_unboxed(value, ctx.as_ref()) } else { self.expr_with(value, ctx.as_ref()) };
+            self.closure_comparator = false;
             self.closure_ref_param = None;
             self.closure_param_hint = Vec::new();
             let v = if char_pred {
@@ -5737,6 +5806,22 @@ impl<'a> Lcx<'a> {
             && let Some(call) = self.literal_init(&a.value, &self.norm_cow(t))
         {
             return self.arg_for_param(&Arg { value: call, ..a.clone() }, p);
+        }
+        // a comparator closure's parameter (`sorted { key($0) < key($1) }`: rustc gives it a
+        // `&T`) passed for a parameter of a concrete type: a copy of the value, as Swift passes it
+        if let Some(t) = expect
+            && matches!(p.mode, ParamMode::Owned | ParamMode::Consuming)
+            && let Some(name) = match &a.value.kind {
+                ExprKind::Ident(id, g) if g.is_empty() => Some(id.name.clone()),
+                ExprKind::Dollar(n, _) => Some(format!("__dollar{n}")),
+                _ => None,
+            }
+            && self.fns.last().is_some_and(|f| f.comparator_params.contains(&name))
+            && !is_infer(Some(t))
+            && !matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == rustyswift_syntax::ast::BORROWING_TYPE)
+        {
+            let v = self.expr_with(&a.value, None);
+            return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![v], sp);
         }
         match p.mode {
             ParamMode::Inout => match &a.value.kind {
@@ -6516,7 +6601,15 @@ impl<'a> Lcx<'a> {
         let v = self.expr_with(inner, expected);
         match kind {
             TryKind::Plain => self.apply_try_inner(v, sp),
-            TryKind::Optional => self.rb.method(v, "ok", sp, ThinVec::new(), sp),
+            TryKind::Optional => {
+                let ok = self.rb.method(v, "ok", sp, ThinVec::new(), sp);
+                // `try? f()` of an optional is that optional, not a double one (SE-0230)
+                if self.type_of(inner).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_))) {
+                    self.rb.method(ok, "flatten", sp, ThinVec::new(), sp)
+                } else {
+                    ok
+                }
+            }
             TryKind::Force => self.rb.method(v, "unwrap", sp, ThinVec::new(), sp),
         }
     }
@@ -6741,6 +6834,11 @@ impl<'a> Lcx<'a> {
         if !self.fns.last().is_some_and(|f| f.any_try > 0) {
             return None;
         }
+        self.try_closure_shape_any(callee, args)
+    }
+
+    /// `try_closure_shape`, inside `try` or not.
+    fn try_closure_shape_any(&self, callee: &Expr, args: &[Arg]) -> Option<(u32, &'static str)> {
         let ExprKind::Member(recv, name) = &callee.kind else { return None };
         let [a] = args else { return None };
         let label = a.label.as_ref().map(|l| l.name.as_str());
@@ -6758,12 +6856,16 @@ impl<'a> Lcx<'a> {
         let shape = match (name.name.as_str(), label) {
             // an Optional's `map`: `Option<Option<U>>`, flattened after the run
             ("map", None) if optional => "ts_try_val_opt",
+            // an Optional's `flatMap`: the closure's optional, `None` after an error
+            ("flatMap", None) if optional => "ts_try_opt",
             _ if optional => return None,
             ("map", None) => "ts_try_val",
             ("compactMap", None) => "ts_try_opt",
             ("forEach", None) => "ts_try_unit",
             ("filter" | "allSatisfy", None) => "ts_try_pred_false",
-            ("contains" | "first" | "firstIndex" | "lastIndex", Some("where")) => "ts_try_pred_true",
+            // (after an error no element is removed)
+            ("removeAll", Some("where") | None) => "ts_try_pred_false",
+            ("contains" | "first" | "firstIndex", Some("where") | None) => "ts_try_pred_true",
             _ => return None,
         };
         let ExprKind::Closure(c) = &a.value.kind else { return None };
@@ -6771,16 +6873,71 @@ impl<'a> Lcx<'a> {
         if self.type_of(recv).is_none() && self.ix.methods_by_base.get(name.name.as_str()).is_some_and(|ms| !ms.is_empty()) {
             return None;
         }
-        let mut throws = c.body.stmts.iter().any(super::stmt::stmt_throws);
-        if !throws {
-            super::class::walk_block(&c.body, &mut |e| {
-                if matches!(e.kind, ExprKind::Try(TryKind::Plain, _)) {
-                    throws = true;
-                }
-                !throws
-            });
+        closure_throws(c).then_some((c.body.span.lo, shape))
+    }
+
+    /// `try xs.sorted(by: { try … })`: a call, inside `try`, of a standard algorithm that has a
+    /// throwing twin (`RETHROWS_TWINS`), whose closure argument throws. The call of the twin
+    /// (`xs.ts_rethrows_sorted(by: …)`) and the start of the closure's body.
+    fn rethrows_twin(&self, callee: &Expr, args: &[Arg]) -> Option<(Expr, Vec<Arg>, Option<u32>)> {
+        if !self.fns.last().is_some_and(|f| f.any_try > 0) {
+            return None;
         }
-        throws.then_some((c.body.span.lo, shape))
+        self.rethrows_twin_any(callee, args)
+    }
+
+    /// `rethrows_twin`, inside `try` or not.
+    fn rethrows_twin_any(&self, callee: &Expr, args: &[Arg]) -> Option<(Expr, Vec<Arg>, Option<u32>)> {
+        let ExprKind::Member(recv, name) = &callee.kind else { return None };
+        let labels: Vec<Option<&str>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.as_str())).collect();
+        let &(_, want, at) = RETHROWS_TWINS.iter().find(|(n, ls, at)| {
+            *n == name.name && ls.len() == labels.len() && ls.iter().zip(&labels).enumerate().all(|(i, (want, got))| want == got || (i == *at && got.is_none()))
+        })?;
+        // the closure: a literal, or a function or a local of a throwing function type
+        // (`sorted(by: less)`)
+        let body_lo = match &args[at].value.kind {
+            ExprKind::Closure(c) if closure_throws(c) => Some(c.body.span.lo),
+            ExprKind::Closure(_) => return None,
+            ExprKind::Ident(id, _) if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {
+                if !matches!(self.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some()) {
+                    return None;
+                }
+                None
+            }
+            ExprKind::Ident(id, _) if !self.ix.candidates(&id.name, false).is_empty() && self.ix.candidates(&id.name, false).iter().all(|f| f.throws) => None,
+            _ => return None,
+        };
+        // a method the program declares, on the receiver's type or (when it is not known) on
+        // any type, is a normal call; and an Optional has none of these algorithms
+        let recv_ty = self.type_of(recv).map(|t| self.norm_ty(&t));
+        match &recv_ty {
+            Some(t) if matches!(t.kind, TypeKind::Optional(_)) => return None,
+            Some(t) => match self.recv_of(t) {
+                Recv::Crate(n) | Recv::Builtin(n) if !self.ix.methods_on(&n, &name.name).is_empty() => return None,
+                _ => {}
+            },
+            None if self.ix.methods_by_base.get(name.name.as_str()).is_some_and(|ms| !ms.is_empty()) => return None,
+            None => {}
+        }
+        // a String's pieces are Strings: its own twins (`ts_rethrows_string_split`); the forms
+        // of `split` with more arguments, and a Substring's, have none
+        let text = |n: &str| matches!(&recv_ty, Some(Type { kind: TypeKind::Path(segs), .. }) if segs.len() == 1 && segs[0].name.name == n);
+        let twin = if text("String") && (matches!(name.name.as_str(), "prefix" | "drop") || name.name == "split" && args.len() == 1) {
+            format!("ts_rethrows_string_{}", name.name)
+        } else if (text("String") || text("Substring")) && matches!(name.name.as_str(), "prefix" | "drop" | "split") {
+            return None;
+        } else {
+            format!("ts_rethrows_{}", name.name)
+        };
+        let twin = Ident { name: twin, span: name.span };
+        // a trailing closure gets its parameter's label (`sorted { … }` is `sorted(by:)`)
+        let mut args = args.to_vec();
+        if args[at].label.is_none()
+            && let Some(l) = want[at]
+        {
+            args[at].label = Some(Ident { name: l.to_string(), span: args[at].value.span.shrink_to_lo() });
+        }
+        Some((Expr { kind: ExprKind::Member(recv.clone(), twin), span: callee.span }, args, body_lo))
     }
 
     pub fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
@@ -6795,6 +6952,10 @@ impl<'a> Lcx<'a> {
         let Some(shape) = self.try_closures.remove(&c.body.span.lo) else {
             return self.closure_inner(c, expected, boxed, sp);
         };
+        if shape == RETHROWS_SHAPE {
+            self.closure_force_throws = true;
+            return self.closure_inner(c, expected, boxed, sp);
+        }
         self.closure_force_throws = true;
         let f = self.closure_inner(c, expected, boxed, sp);
         // `|a| ts_try_val(&mut *__ts_try, a, f)`: `f`'s `Result` adapted to what the method
@@ -6828,6 +6989,15 @@ impl<'a> Lcx<'a> {
                 .map(|(i, _)| i)
                 .collect(),
             _ => vec![],
+        };
+        // a comparator's parameters are `&T`s (`expr_with` copies one passed as a `T`)
+        let comparator_params: crate::fx::HashSet<String> = if std::mem::take(&mut self.closure_comparator) {
+            match &c.params {
+                Some(ps) => ps.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect(),
+                None => (0..2).map(|i| format!("__dollar{i}")).collect(),
+            }
+        } else {
+            Default::default()
         };
         if std::mem::take(&mut self.closure_inout_first) && !inout_positions.contains(&0) {
             inout_positions.push(0);
@@ -6994,6 +7164,7 @@ impl<'a> Lcx<'a> {
             throws: closure_throws,
             ret: ret_swift.clone(),
             deref_names: parent_deref,
+            comparator_params,
             locals,
             vars,
             is_static: parent_static,
@@ -7862,6 +8033,7 @@ fn trailing_closure_label(base: &str, labels: &[Option<String>]) -> Option<&'sta
         ("first" | "last" | "firstIndex" | "lastIndex" | "contains" | "removeAll" | "count", []) => "where",
         ("prefix" | "drop", []) => "while",
         ("split", []) => "whereSeparator",
+        ("elementsEqual" | "lexicographicallyPrecedes", [None]) | ("starts", [Some("with")]) => "by",
         ("merge" | "merging", [None]) => "uniquingKeysWith",
         ("init", [None]) => "uniquingKeysWith",
         ("init", [Some("grouping")]) => "by",
@@ -8072,6 +8244,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
     let here = match &e.kind {
         // `xs.map { try f($0) }` (`try_closure_shape`)
         ExprKind::Call(c, args) if cx.try_closure_shape(c, args).is_some() => true,
+        // `xs.sorted { try k($0) < k($1) }`: the call goes to the throwing twin (`rethrows_twin`)
+        ExprKind::Call(c, args) if cx.rethrows_twin(c, args).is_some() => true,
         // `Task.sleep`, `Task.checkCancellation()`, a throwing task's `value`, a throwing `async let`
         ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, n) if matches!(&b.kind, ExprKind::Ident(t, _) if t.name == "Task") && matches!(n.name.as_str(), "sleep" | "checkCancellation")) && !cx.ix.types.contains("Task") => true,
         ExprKind::Member(b, n) if n.name == "value" && cx.task_handle_throws(b) == Some(true) => true,
@@ -9228,4 +9402,39 @@ impl rustc_ast::mut_visit::MutVisitor for SelfCopy {
         }
         rustc_ast::mut_visit::walk_expr(self, e)
     }
+}
+
+/// Does the closure's body throw (a `throw`, or a `try` that is not `try?`/`try!`)?
+fn closure_throws(c: &Closure) -> bool {
+    if c.effects.throws.is_some() || c.body.stmts.iter().any(super::stmt::stmt_throws) {
+        return true;
+    }
+    // a `try` of its own: not one in a closure inside it (`{ s in Result { try parse(s) } }`),
+    // nor one in a `do` with a catch-all clause
+    let mut throws = false;
+    let mut inner: Vec<rustyswift_syntax::Span> = vec![];
+    for st in &c.body.stmts {
+        let st = match &st.kind {
+            StmtKind::Do { body, catches } if catches.iter().any(|k| k.where_clause.is_none() && (k.patterns.is_empty() || k.patterns.iter().all(super::stmt::is_catch_all))) => {
+                if catches.iter().any(|k| !super::class::walk_block(&k.body, &mut |e| !matches!(e.kind, ExprKind::Try(TryKind::Plain, _)))) {
+                    return true;
+                }
+                let _ = body;
+                continue;
+            }
+            _ => st,
+        };
+        super::class::walk_stmt(st, &mut |e| {
+            match &e.kind {
+                ExprKind::Closure(k) => inner.push(k.body.span),
+                ExprKind::Try(TryKind::Plain, _) if !inner.iter().any(|sp| sp.lo <= e.span.lo && e.span.hi <= sp.hi) => throws = true,
+                _ => {}
+            }
+            !throws
+        });
+        if throws {
+            return true;
+        }
+    }
+    false
 }
