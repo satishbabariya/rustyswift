@@ -27,8 +27,8 @@ echo "---- $n packages x $files files, $lines lines"
 printf '%-34s %-9s %s\n' build seconds peak_MB
 build "clean"
 build "no-op"
-# (an implementation change: a constant a function body reads, the signatures unchanged)
-edit() { sed -i 's/^let base0 = 0$/let base0 = 1/' "$OUT/P$1/src/f0.swift"; grep -q '^let base0 = 1$' "$OUT/P$1/src/f0.swift"; }
+# (an implementation change: a statement in a function body, the signatures unchanged)
+edit() { sed -i "s/^    runs0 += 1$/    runs0 += 2/" "$OUT/P$1/src/f0.swift"; grep -q "^    runs0 += 2$" "$OUT/P$1/src/f0.swift"; }
 edit 0; build "P0 implementation changed"
 m=$((n / 2)); edit "$m"; build "P$m implementation changed"
 "$OUT/App/.build/debug/App" > /dev/null
