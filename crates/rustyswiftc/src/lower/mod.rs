@@ -258,6 +258,8 @@ pub struct Lcx<'a> {
     pub returned_nested_fn: Option<String>,
     /// the nested function being declared, when the rest of its block only calls it
     pub call_only_nested_fn: Option<String>,
+    /// lowering a parameter's type (`ty.rs`: a nested `some P` is allowed)
+    pub in_param_ty: bool,
     /// set right before lowering a closure argument of an `@escaping` parameter: the closure is
     /// `move`. Consumed by the next closure.
     pub closure_escaping: bool,
@@ -524,6 +526,7 @@ impl<'a> Lcx<'a> {
             assoc_bounds: Vec::new(),
             returned_nested_fn: None,
             call_only_nested_fn: None,
+            in_param_ty: false,
             closure_escaping: false,
             closure_async: false,
             closure_force_throws: false,

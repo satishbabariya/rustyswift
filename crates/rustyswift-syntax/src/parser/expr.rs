@@ -429,6 +429,11 @@ impl<'a> Parser<'a> {
             let span = t.span.to(self.prev_span);
             return operator_call(&name, Fixity::Prefix, t.span, vec![operand], span);
         }
+        // `xs[...]`: the unbounded range, as a whole subscript argument
+        if matches!(self.tok().kind, TokenKind::Op(Op::Closed, _)) && self.nth(1).kind == TokenKind::RBracket {
+            let t = self.bump();
+            return mk(ExprKind::Range(None, None, true), t.span);
+        }
         if let TokenKind::Op(op, fix) = self.tok().kind {
             let prefix_ok = matches!(op, Op::Minus | Op::Plus | Op::Bang | Op::Tilde | Op::Amp | Op::HalfOpen | Op::Closed);
             if fix == Fixity::Prefix || (fix == Fixity::Binary && prefix_ok && !self.nth(1).at_line_start && self.can_start_operand(1)) {

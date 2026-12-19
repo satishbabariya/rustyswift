@@ -123,6 +123,14 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
 
 impl<'a> Lcx<'a> {
     pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
+        // inside a parameter's type, `some P` may be nested (`_ xs: [some Animal]` is
+        // `Vec<impl Animal>`, an argument-position `impl Trait`, as in Swift)
+        if pos == TyPos::Param && !self.in_param_ty {
+            self.in_param_ty = true;
+            let out = self.ty(t, pos);
+            self.in_param_ty = false;
+            return out;
+        }
         let sp = self.sp(t.span);
         // `S.Element` of a `SequenceOf` parameter is its fixed element type
         if let TypeKind::Path(segs) = &t.kind
@@ -262,7 +270,7 @@ impl<'a> Lcx<'a> {
                 if !seq_param {
                     bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
                 }
-                if pos == TyPos::Other {
+                if pos == TyPos::Other && !self.in_param_ty {
                     self.err(t.span, "`some` types are only supported in parameter and return position");
                 }
                 self.rb.ty_impl(bounds, sp)

@@ -1,0 +1,7 @@
+3 ["will 1->2", "did 1->2", "will 2->10", "did 2->3"]
+negative scale -2.0
+radius 1.0 -> 4.0
+["c>c2", "c2>c3"] circle r=4.0 c3x-2.0
+negative scale -4.0
+["circle r=4.0 c3x-4.0", "sqx2.0"]
+14
