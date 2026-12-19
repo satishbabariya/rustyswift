@@ -138,6 +138,17 @@ fn apply_silgen_names_in(items: &mut [rustyswift_syntax::ast::Item], core: bool,
         match &mut it.kind {
             ItemKind::Extension(e) if top => {
                 apply_silgen_names_in(&mut e.members, core, false, diags);
+                // `@_arrayLike extension Sequence`: the standard library's extension for the
+                // array-like receivers only (`lower::item::foreign_extension`, #470)
+                if let Some(i) = it.attrs.iter().position(|a| a.path.len() == 1 && a.name.name == "_arrayLike") {
+                    let seq = matches!(&e.ty.kind, rustyswift_syntax::ast::TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Sequence");
+                    if !core {
+                        diags.push(rustyswift_syntax::Diagnostic::error(it.attrs[i].span, "`@_arrayLike` is only for the standard library"));
+                        it.attrs.remove(i);
+                    } else if !seq {
+                        diags.push(rustyswift_syntax::Diagnostic::error(it.attrs[i].span, "`@_arrayLike` goes on an `extension Sequence`"));
+                    }
+                }
                 continue;
             }
             ItemKind::Protocol(p) if top => {

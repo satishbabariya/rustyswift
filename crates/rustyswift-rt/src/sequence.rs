@@ -60,44 +60,6 @@ macro_rules! seq_core {
 /// Element-equality searches (arrays and iterators, not strings or dictionaries).
 macro_rules! seq_search {
     () => {
-        /// Swift `contains(_:)` (renamed: collides with slice/range `contains(&T)`).
-        /// Accepts `T` or `&T` (`borrow x`).
-        fn ts_contains<Q: Borrow<Self::Element>>(&self, x: Q) -> bool
-        where
-            Self::Element: PartialEq,
-        {
-            let x = x.borrow();
-            self.ts_elems().any(|e| &e == x)
-        }
-        /// Swift `firstIndex(of:)`.
-        fn firstIndex__of<Q: Borrow<Self::Element>>(&self, x: Q) -> Option<i64>
-        where
-            Self::Element: PartialEq,
-        {
-            let x = x.borrow();
-            self.ts_elems().position(|e| &e == x).map(|i| i as i64)
-        }
-        /// Swift `index(of:)` (deprecated alias of `firstIndex(of:)`).
-        fn index__of<Q: Borrow<Self::Element>>(&self, x: Q) -> Option<i64>
-        where
-            Self::Element: PartialEq,
-        {
-            self.firstIndex__of(x)
-        }
-        /// Swift `lastIndex(of:)`.
-        fn lastIndex__of<Q: Borrow<Self::Element>>(&self, x: Q) -> Option<i64>
-        where
-            Self::Element: PartialEq,
-        {
-            let x = x.borrow();
-            let mut last = None;
-            for (i, e) in self.ts_elems().enumerate() {
-                if &e == x {
-                    last = Some(i as i64);
-                }
-            }
-            last
-        }
         /// Swift `starts(with:)`. Accepts any sequence of `T` or `&T`.
         fn starts__with<S>(&self, prefix: S) -> bool
         where

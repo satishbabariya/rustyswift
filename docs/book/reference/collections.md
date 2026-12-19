@@ -193,7 +193,9 @@ and `first` are written in RustySwift, in the standard library's `Sequence.swift
 sequences and a value of a generic `S: Sequence`. A method of the same name in your own extension
 of a type (`extension Array where Element == Int`) is called instead. `contains(where:)`,
 `allSatisfy` and `first(where:)` stop at the first element that decides the result, and `min()` and `max()` return
-the first of equal elements, as Swift's do.
+the first of equal elements, as Swift's do. `contains(_:)`, `firstIndex(of:)` and `lastIndex(of:)`
+are written there too, for arrays, slices, ranges and your own sequences; a `Set` and a `String`
+keep their own `contains`.
 
 `+` concatenates two arrays without consuming them, and `+=` appends:
 

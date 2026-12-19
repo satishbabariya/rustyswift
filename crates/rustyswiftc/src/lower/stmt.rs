@@ -311,7 +311,11 @@ impl<'a> Lcx<'a> {
                     p
                 };
                 self.fcx().breakables.push(Breakable { swift_label: label, rust_label: rl.clone(), kind: BreakKind::Loop });
-                stmts.extend(self.rebind_in(pattern, false, where_clause));
+                // (the standard library's `for e in self` is given each element by value already:
+                // `SwiftElements::ts_elems`)
+                if !(self.core_sequence_self && !*is_case && matches!(seq.kind, ExprKind::SelfValue) && matches!(pattern.kind, PatternKind::Ident(_))) {
+                    stmts.extend(self.rebind_in(pattern, false, where_clause));
+                }
                 if let Some(w) = where_clause {
                     let c = self.expr(w);
                     let csp = c.span;

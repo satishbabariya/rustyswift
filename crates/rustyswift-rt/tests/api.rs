@@ -61,13 +61,6 @@ fn array_algorithms() {
     assert_eq!(xs.flatMap(|__0| vec![__0, __0]).ts_count(), 10);
     assert_eq!(xs.enumerated()[1], (1, 2));
     assert_eq!(xs.lastIndex__where(|__0| __0 < 3), Some(1));
-    assert!(xs.ts_contains(3));
-    assert!(!xs.ts_contains(9));
-    let three = 3i64;
-    assert!(xs.ts_contains(&three)); // `borrow three`
-    assert_eq!(xs.firstIndex__of(4), Some(3));
-    assert_eq!(xs.index__of(9), None);
-    assert_eq!(xs.lastIndex__of(1), Some(0));
     assert!(xs.starts__with(vec![1, 2]));
     assert!(!xs.starts__with(vec![2]));
     assert!(xs.elementsEqual(vec![1, 2, 3, 4, 5]));
@@ -180,16 +173,16 @@ fn joined() {
 
 #[test]
 fn borrowed_and_array_receivers() {
-    fn takes_borrow(xs: &Vec<i64>) -> (i64, Vec<i64>, bool) {
-        (xs.ts_count(), xs.ts_map(|__0| __0 + 1), xs.ts_contains(2))
+    fn takes_borrow(xs: &Vec<i64>) -> (i64, Vec<i64>) {
+        (xs.ts_count(), xs.ts_map(|__0| __0 + 1))
     }
-    assert_eq!(takes_borrow(&vec![1, 2]), (2, vec![2, 3], true));
+    assert_eq!(takes_borrow(&vec![1, 2]), (2, vec![2, 3]));
     let arr = [5i64, 6, 7];
     assert_eq!(arr.ts_count(), 3);
     assert_eq!(arr.ts_filter(|__0| __0 > 5), vec![6, 7]);
     let xs = vec![1i64, 2, 3, 4];
     let slice: &[i64] = &xs[1..3];
-    assert!(slice.ts_contains(3));
+    assert_eq!(slice.ts_count(), 2);
 }
 
 // ---------------------------------------------------------------- ranges / iterators
@@ -200,8 +193,6 @@ fn ranges() {
     assert_eq!(r.ts_map(|__0| __0 * __0), vec![0, 1, 4, 9, 16]);
     assert_eq!(r.ts_count(), 5); // r still usable
     assert_eq!((1i64..=5).ts_filter(|__0| __0 % 2 == 0), vec![2, 4]);
-    assert!((0i64..10).ts_contains(9));
-    assert!(!(0i64..10).ts_contains(10));
     assert_eq!((0i64..10).ts_last(), Some(9));
     assert_eq!((0i64..3).reversed(), vec![2, 1, 0]);
     assert_eq!((0i64..3).enumerated(), vec![(0, 0), (1, 1), (2, 2)]);
@@ -569,9 +560,8 @@ fn describe_in_generic_context() {
 fn prelude_brings_no_ambiguity() {
     let mut v: Vec<i64> = vec![1, 2, 3];
     let _ = (v.ts_count(), v.isEmpty(), v.ts_last()); 
-    let _ = (v.ts_contains(1), v.ts_map(|__0| __0), v.ts_filter(|__0| __0 > 1));
+    let _ = (v.ts_map(|__0| __0), v.ts_filter(|__0| __0 > 1));
     let _ = (v.reversed(), v.enumerated(), v.prefix(1), v.suffix(1), v.dropFirst(), v.dropLast());
-    let _ = (v.firstIndex__of(1));
     let _ = (v.description(), v.ts_capacity(), v.indices(), v.compactMap(|__0| Some(__0)), v.flatMap(|__0| vec![__0]));
     v.ts_append(4);
     v.append__contentsOf(vec![5]);
@@ -614,7 +604,7 @@ fn prelude_brings_no_ambiguity() {
     let _ = (c.wholeNumberValue(), c.uppercased(), c.lowercased(), c.description());
 
     let r = 0i64..3;
-    let _ = (r.ts_count(), r.isEmpty(), r.ts_map(|__0| __0), r.ts_filter(|__0| __0 > 0), r.ts_contains(1));
+    let _ = (r.ts_count(), r.isEmpty(), r.ts_map(|__0| __0), r.ts_filter(|__0| __0 > 0));
     let _ = r.ts_last();
     let ri = 0i64..=3;
     let _ = (ri.ts_count(), ri.ts_map(|__0| __0), ri.reversed());

@@ -540,6 +540,19 @@ impl<'a> Lcx<'a> {
             });
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
+            // the standard library's `borrowing` parameters (`impl Borrow<T>`, `lower_params`)
+            // are read as `&T`: `let x: &T = ::core::borrow::Borrow::borrow(&x);`
+            if self.core_sequence_self {
+                for p in f.params.iter().filter(|p| p.mode == ParamMode::Borrowing) {
+                    let Some(pn) = &p.name else { continue };
+                    let bsp = body.span;
+                    let t = self.ty(&p.ty, TyPos::Param);
+                    let t = self.rb.ty_ref(false, t, bsp);
+                    let arg = self.rb.addr_of(false, self.rb.expr_ident(&pn.name, bsp), bsp);
+                    let v = self.rb.call_global(&["core", "borrow", "Borrow", "borrow"], thin_vec![arg], bsp);
+                    body.stmts.insert(0, self.rb.local(self.rb.pat_ident(&pn.name, false, bsp), Some(t), Some(v), None, bsp));
+                }
+            }
             // a `SequenceOf<X>` parameter is seen as a sequence of `X`s:
             // `let xs = ::rustyswift_rt::SeqOf::<_, X>::new(xs);`
             for (n, x) in &seq_of {
@@ -721,6 +734,16 @@ impl<'a> Lcx<'a> {
                 bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
             }
             let ty = match p.mode {
+                // the standard library's `extension Sequence`: `borrowing Element` is
+                // `impl ::core::borrow::Borrow<Element>`, so a call passes an element or a borrow
+                // of one (`xs.contains(x)`, `xs.contains(borrow x)`), as the runtime's
+                // `Q: Borrow<Element>` took either; the body reads it through `&Element`
+                // (`func`, #470)
+                ParamMode::Borrowing if self.core_sequence_self => {
+                    let mut path = self.rb.global_path(&["core", "borrow"], psp);
+                    path.segments.push(self.rb.segment("Borrow", psp, Some(thin_vec![ty])));
+                    self.rb.ty_impl(thin_vec![self.rb.trait_bound(path, false)], psp)
+                }
                 ParamMode::Borrowing => self.rb.ty_ref(false, ty, psp),
                 ParamMode::Inout => self.rb.ty_ref(true, ty, psp),
                 ParamMode::Owned | ParamMode::Consuming => ty,
@@ -3240,7 +3263,15 @@ impl<'a> Lcx<'a> {
                 let bounds = if core_seq {
                     let k = self.rb.ty_name("__K", sp);
                     spath.segments.push(self.rb.segment_with_constraints("SwiftElements", sp, thin_vec![k], vec![("Element".into(), elem)]));
-                    impl_generics.params.insert(0, self.rb.generic_param(self.rb.ident("__K", sp), ThinVec::new()));
+                    // `@_arrayLike extension Sequence`: only the array-like receivers
+                    // (`__K: ::rustyswift_rt::sequence::kind::ArrayLike`); Sets, Dictionaries and
+                    // Strings keep their own `contains`, `filter` and slicing (#470)
+                    let kb = if it.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "_arrayLike") {
+                        thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "sequence", "kind", "ArrayLike"], sp), false)]
+                    } else {
+                        ThinVec::new()
+                    };
+                    impl_generics.params.insert(0, self.rb.generic_param(self.rb.ident("__K", sp), kb));
                     let sized = self.rb.global_path(&["std", "marker", "Sized"], sp);
                     thin_vec![self.rb.trait_bound(sized, true), self.rb.trait_bound(spath, false)]
                 } else {
