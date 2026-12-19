@@ -54,8 +54,6 @@ fn array_properties() {
 fn array_algorithms() {
     let xs = vec![1i64, 2, 3, 4, 5];
     assert_eq!(xs.ts_map(|__0| __0 * 2), vec![2, 4, 6, 8, 10]);
-    assert_eq!(xs.ts_filter(|__0| __0 > 2), vec![3, 4, 5]);
-    assert_eq!(xs.ts_filter(|__0| __0 % 2 == 0), vec![2, 4]);
     assert_eq!(xs.compactMap(|__0| if __0 % 2 == 1 { Some(__0) } else { None }), vec![1, 3, 5]);
     assert_eq!(xs.flatMap(|__0| vec![__0, __0]).ts_count(), 10);
     assert_eq!(xs.enumerated()[1], (1, 2));
@@ -96,7 +94,6 @@ fn closures_take_owned_clones() {
     ];
     // `{ $0.name }` moves out of the clone: fine.
     assert_eq!(people.ts_map(|__0| __0.name), strs(&["Ann", "Bo"]));
-    assert_eq!(people.ts_filter(|__0| __0.age > 25).ts_count(), 1);
     assert_eq!(people.ts_map(|__0| __0.name)[1], "Bo");
     assert_eq!(people.ts_count(), 2);
 }
@@ -173,7 +170,6 @@ fn borrowed_and_array_receivers() {
     assert_eq!(takes_borrow(&vec![1, 2]), (2, vec![2, 3]));
     let arr = [5i64, 6, 7];
     assert_eq!(arr.ts_count(), 3);
-    assert_eq!(arr.ts_filter(|__0| __0 > 5), vec![6, 7]);
     let xs = vec![1i64, 2, 3, 4];
     let slice: &[i64] = &xs[1..3];
     assert_eq!(slice.ts_count(), 2);
@@ -186,7 +182,6 @@ fn ranges() {
     let r = 0i64..5;
     assert_eq!(r.ts_map(|__0| __0 * __0), vec![0, 1, 4, 9, 16]);
     assert_eq!(r.ts_count(), 5); // r still usable
-    assert_eq!((1i64..=5).ts_filter(|__0| __0 % 2 == 0), vec![2, 4]);
     assert_eq!((0i64..3).enumerated(), vec![(0, 0), (1, 1), (2, 2)]);
     assert!((0i64..0).isEmpty());
     assert_eq!((1i64..=3).ts_count(), 3);
@@ -221,7 +216,6 @@ fn strings() {
     assert_eq!(s.ts_dropFirst_1(7), "World");
     assert_eq!(s.ts_dropLast_1(7), "Hello");
     assert_eq!(s.ts_filter(|__0| __0.isUppercase()), "HW");
-    assert_eq!(s.ts_map(|__0| __0.isLetter()).ts_filter(|__0| __0).ts_count(), 10);
     assert_eq!(s.firstIndex__of('o'), Some(4));
     assert_eq!(s.enumerated()[1], (1, Character::from('e')));
     assert_eq!(sorted("cab".to_string().ts_map(|__0| __0)), vec!['a', 'b', 'c']);
@@ -552,7 +546,7 @@ fn describe_in_generic_context() {
 fn prelude_brings_no_ambiguity() {
     let mut v: Vec<i64> = vec![1, 2, 3];
     let _ = (v.ts_count(), v.isEmpty()); 
-    let _ = (v.ts_map(|__0| __0), v.ts_filter(|__0| __0 > 1));
+    let _ = v.ts_map(|__0| __0);
     let _ = (v.enumerated(), v.prefix(1), v.suffix(1), v.dropFirst(), v.dropLast());
     let _ = (v.description(), v.ts_capacity(), v.indices(), v.compactMap(|__0| Some(__0)), v.flatMap(|__0| vec![__0]));
     v.ts_append(4);
@@ -596,7 +590,7 @@ fn prelude_brings_no_ambiguity() {
     let _ = (c.wholeNumberValue(), c.uppercased(), c.lowercased(), c.description());
 
     let r = 0i64..3;
-    let _ = (r.ts_count(), r.isEmpty(), r.ts_map(|__0| __0), r.ts_filter(|__0| __0 > 0));
+    let _ = (r.ts_count(), r.isEmpty(), r.ts_map(|__0| __0));
     let ri = 0i64..=3;
     let _ = (ri.ts_count(), ri.ts_map(|__0| __0));
     // native Rust iterator use is unaffected

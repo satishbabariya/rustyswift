@@ -330,7 +330,7 @@ slice_of_slice!(Range<i64>, RangeInclusive<i64>, RangeFrom<i64>, RangeTo<i64>, R
 /// Swift's slicing methods on an Array and on a slice: `dropFirst`, `dropLast`, `prefix`,
 /// `suffix` return an `ArraySlice` that keeps the base's indices. Implemented for `Vec<T>`
 /// and `ArraySlice<T>` (not `[T]`), so method resolution finds them before the
-/// `SwiftArrayLike` methods of `[T]`, which return Arrays.
+/// standard library's `@_arrayLike extension Sequence` methods of `[T]`, which return Arrays.
 pub trait SwiftSliceOps {
     /// Swift `Element`.
     type Element;

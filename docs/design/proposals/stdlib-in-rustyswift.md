@@ -1603,7 +1603,76 @@ range, the program's sequences, through generic functions and the program's own
 on an Array, ranges, a `Set`, a `Dictionary`, a `String`, a generic `S` and `self`. Its output
 equals swiftc's. The runtime's unit test of `SequenceView::underestimatedCount` reads the hook.
 
-**What is left of `seq_array_like!`**: `filter`.
+**What is left of `seq_array_like!`**: `filter` (§2.25).
+
+### 2.25 `filter` (`Sequence.swift`; #470, stage 4)
+
+The last member of `seq_array_like!` moves into an `@_arrayLike extension Sequence`:
+
+```swift
+public func filter(_ isIncluded: (Element) -> Bool) -> [Element] {
+    var result: [Element] = []
+    var it = makeIterator()
+    search: while let first = it.next() {
+        var e = first
+        while !isIncluded(e) {
+            if rustyswift_rt.errors.ts_try_stopped() {
+                break search
+            }
+            guard let next = it.next() else {
+                break search
+            }
+            e = next
+        }
+        result.append(consume e)
+    }
+    return result
+}
+```
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` |
+|---|---|---|
+| `filter(_:)` (array-like receivers) | the loop above | `ts_filter` (`seq_array_like!`) |
+
+- **Stopping after a throw.** The runtime read `ts_until_stopped(ts_elems())`: once a throwing
+  predicate's wrapper records an error, the next element is not taken. The wrapper of a throwing
+  `filter` predicate answers `false` (`ts_try_pred_false`), so the check is needed on the path of
+  the elements left out only, and the core makes it there. A `filter` over `1...` whose predicate
+  throws ends (tested).
+- **The shape of the loop.** The inner loop looks for the next element to keep, as Rust's
+  `Iterator::find` inside the runtime's `Filter` adaptor did. LLVM then keeps the search tight: it
+  reads the stop flag once before the search (nothing in it can set the flag) and leaves it out
+  of the search loop. A single loop with the same check (`for e in self { if isIncluded(e) {
+  append } else if ts_try_stopped() { break } }`) tested the flag for every element left out and
+  ran 7–10% more instructions on Arrays and ranges of `Int`; with the check at the top of the
+  loop, 12%.
+- **No reservation.** `filter` reserves nothing, as neither Swift's `filter` nor the runtime's did
+  (a `Filter` adaptor's size hint is 0): reserving `underestimatedCount` would hold memory for every
+  element left out, and on an Array of `Int`s it ran 12% more instructions than the runtime.
+- `filter` stays an Array on every array-like receiver. A `Set`'s, a `Dictionary`'s and a
+  `String`'s own `filter` are unchanged, and so is an Array's borrowing form, `ts_filter_ref`, for
+  a closure that only reads its element (`element_ref.rs`), which is what `sorting` calls.
+- `seq_array_like!` is now empty, and is removed with the trait that expanded it,
+  `SwiftArrayLike`. The array-like kinds (`kind::ArrayLike`) remain the bound of the core's
+  `@_arrayLike` extensions.
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s: their
+`filter`s are a `String`'s (`wordfreq`) and the borrowing form (`sorting`). Each function was
+measured in a program of its own (300 calls on 3000-element sequences, keeping a third; callgrind,
+inclusive), `main` → this change:
+
+| Function | Executed | Ratio |
+|---|---|---|
+| `filterInts`, `filterIntsFn` (a function value), `filterRange`, `filterClosed` | 12,435,022 → 12,429,022, the same, 12,141,324 → 12,139,522, 16,946,426 → 16,939,528 | 1.000 |
+| `filterStringsFn` (`words.filter(isLong)`) | 727,200,447 → 720,138,444 | 0.990 |
+| `filterCustom` (the program's sequence) | 12,434,121 → 10,637,422 | 0.856 |
+| `genericFilter`, `genericFilterStrings` (`S: Sequence`) | 20,364,233 → 19,456,134, 719,337,299 → 710,495,993 | 0.955, 0.988 |
+
+**Tests.** `tests/run/stdlib_core_filter.swift` filters Arrays of `Int`, `String` and a struct,
+a slice, ranges, a stride, the program's sequences, through a generic function and the program's
+own `extension Sequence`, with a closure, a function value, a closure with side effects, and a
+throwing predicate over an endless range and over the program's sequence. Its output equals
+swiftc's. The runtime's unit tests lose their asserts of `ts_filter` on array-like receivers.
 
 ## 3. Results
 
@@ -1724,7 +1793,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and all of `seq_search!` and of `seq_array_like!` but `filter`, on `@_arrayLike` and `borrowing` elements (§2.20–§2.24). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and all of `seq_search!` and `seq_array_like!`, on `@_arrayLike` and `borrowing` elements (§2.20–§2.25). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1847,7 +1916,7 @@ comparison of the moved functions, as in section 3.
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
    share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18, §2.19),
-   `seq_search!` (*done*, §2.20–§2.22) and `seq_array_like!` (*begun*, §2.22–§2.24) into `extension Sequence`/`Collection`, one macro at a
+   `seq_search!` (*done*, §2.20–§2.22) and `seq_array_like!` (*done*, §2.22–§2.25) into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
 10. **What stays.** The hooks, the object model, the executor and the tables (§4.1) remain the
