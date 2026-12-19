@@ -357,3 +357,90 @@ extension Sequence {
         split(maxSplits: Int.max, omittingEmptySubsequences: omittingEmptySubsequences, whereSeparator: isSeparator)
     }
 }
+
+// The array-like slices and searches from the end, as Arrays (#470).
+@_arrayLike
+extension Sequence {
+    /// The last element.
+    public var last: Element? { ts_last_element() }
+
+    /// The last element that satisfies `predicate`.
+    public func last(where predicate: (Element) -> Bool) -> Element? {
+        var result: Element? = nil
+        for e in self {
+            if predicate(e) {
+                result = consume e
+            }
+        }
+        return result
+    }
+
+    /// The offset of the last element that satisfies `predicate`.
+    public func lastIndex(where predicate: (Element) -> Bool) -> Int? {
+        var result: Int? = nil
+        var i = 0
+        for e in self {
+            if predicate(e) {
+                result = i
+            }
+            i += 1
+        }
+        return result
+    }
+
+    /// The longest prefix whose elements satisfy `predicate`.
+    public func prefix(while predicate: (Element) -> Bool) -> [Element] {
+        var result: [Element] = []
+        for e in self {
+            if !predicate(e) {
+                break
+            }
+            result.append(consume e)
+        }
+        return result
+    }
+
+    /// The elements after the longest prefix whose elements satisfy `predicate`.
+    public func drop(while predicate: (Element) -> Bool) -> [Element] {
+        var it = makeIterator()
+        while let e = it.next() {
+            if !predicate(e) {
+                var result = [e]
+                while let rest = it.next() {
+                    result.append(rest)
+                }
+                return result
+            }
+        }
+        return []
+    }
+
+    /// The elements in reverse order.
+    public func reversed() -> [Element] {
+        var result = Array(self)
+        result.reverse()
+        return result
+    }
+
+    /// swift-algorithms' `chunks(ofCount:)`: consecutive Arrays of `size` elements (the last may
+    /// be shorter).
+    @track_caller
+    public func chunks(ofCount size: Int) -> [[Element]] {
+        if size <= 0 {
+            fatalError("chunks(ofCount:) needs a count greater than 0")
+        }
+        var result: [[Element]] = []
+        var chunk: [Element] = []
+        for e in self {
+            chunk.append(consume e)
+            if chunk.count == size {
+                result.append(consume chunk)
+                chunk = []
+            }
+        }
+        if !chunk.isEmpty {
+            result.append(consume chunk)
+        }
+        return result
+    }
+}

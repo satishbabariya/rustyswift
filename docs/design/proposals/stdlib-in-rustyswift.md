@@ -1452,6 +1452,59 @@ their asserts of the Array forms.
 `dropFirst`, `dropLast`, `prefix(while:)`, `drop(while:)`, `chunks(ofCount:)`, `last(where:)`,
 `last` and `lastIndex(where:)`.
 
+### 2.23 Searches from the end, `prefix(while:)`, `drop(while:)`, `reversed()`, `chunks(ofCount:)` (`Sequence.swift`; #470, stage 3)
+
+Seven members of `seq_array_like!` move into an `@_arrayLike extension Sequence`. They are loops
+over `self` (or over its iterator) that build an Array or keep one element:
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` (`seq_array_like!`) |
+|---|---|---|
+| `last` | `ts_last_element()` (the receiver's hook, §2.9) | `ts_last` |
+| `last(where:)` | `for e in self { if predicate(e) { result = consume e } }` | `last__where` |
+| `lastIndex(where:)` | the offset of the last match, as `firstIndex(where:)` (§2.18) | `lastIndex__where` |
+| `prefix(while:)` | `for e in self { if !predicate(e) { break }; result.append(consume e) }` | `prefix__while` |
+| `drop(while:)` | `while let e = it.next() { if !predicate(e) { var result = [e]; while let rest = it.next() { result.append(rest) }; return result } }; return []` | `drop__while` |
+| `reversed()` | `var result = Array(self); result.reverse(); return result` | `reversed` |
+| `chunks(ofCount:)` (swift-algorithms) | appends to `chunk`, which moves into the result when full | `chunks__ofCount` |
+
+- `chunks(ofCount:)` with a count that is not positive stops the program with the runtime's
+  message, at the program's call (`fatalError`, `@track_caller`;
+  `tests/run/stdlib_core_chunks_trap.swift`).
+- `drop(while:)` stops asking the predicate after the first element it rejects, through the
+  iterator (`makeIterator()`, §2.21), not through a flag tested on each element, as the
+  runtime's `skip_while` did.
+- `prefix(while:)` leaves its loop by `break`, so it iterates externally. A `return result` from
+  the loop would make it internal (§2.13), but the closure cannot give back the Array it captured.
+- `last`, `last(where:)` and `lastIndex(where:)` stay on every array-like sequence (Swift declares
+  them on `BidirectionalCollection`), as the runtime's were.
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s. The
+algorithms allocate, so in one program the instructions they execute depend on where earlier
+allocations left the heap: `prefix(while:)` over a range ran 2.1× in a program that also called
+the other algorithms, and 0.89× alone. Each function was measured in a program of its own (300
+calls on 3000-element sequences, callgrind, inclusive), `main` → this change:
+
+| Function | Executed | Ratio |
+|---|---|---|
+| `lastInts`, `lastWhereInts`, `lastIndexWhereInts`, `reversedInts`, `reversedStrings`, `reversedRange` | same | 1.000 |
+| `lastWhereStrings`, `lastIndexWhereStrings` | −6,218,100, −9,903,000 | 0.986, 0.965 |
+| `prefixWhileInts`, `prefixWhileStrings`, `prefixWhileRange` | 14,714,339 → 14,699,339, 178,572,602 → 171,961,202, 13,207,739 → 11,695,439 | 0.999, 0.963, 0.886 |
+| `dropWhileInts` | 12,991,439 → 13,109,199 | 1.009 |
+| `dropWhileStrings` | 467,718,055 → 433,810,083 | 0.928 |
+| `chunksInts`, `chunksStrings` | 144,327,738 → 95,878,029, 484,868,567 → 352,048,978 | 0.664, 0.726 |
+
+`chunks(ofCount:)` no longer looks up the last chunk for each element (`out.last_mut()`).
+
+**Tests.** `tests/run/stdlib_core_slices.swift` calls each member on Arrays of `Int`, `String` and
+a struct, ranges, slices and the program's sequences, with a closure and a function value,
+through generic functions and the program's own `extension Sequence`. Its output equals swiftc's
+(on a `BidirectionalCollection` for the generic `last(where:)`, without `chunks(ofCount:)`, which
+Swift's standard library does not have). The runtime's unit tests lose their asserts of the
+seven members.
+
+**What is left of `seq_array_like!`**: `filter`, `prefix(_:)`, `suffix(_:)`, `dropFirst` and
+`dropLast`.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -1571,7 +1624,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and all of `seq_search!` with `split(whereSeparator:)`, on `@_arrayLike` and `borrowing` elements (§2.20, §2.21, §2.22). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and all of `seq_search!` with most of `seq_array_like!`, on `@_arrayLike` and `borrowing` elements (§2.20–§2.23). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1637,9 +1690,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    lowering use. That is a compiler refactor before it is a port. Its first stage, one element
    source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
    of generic sequences read that source too (§2.12). The core's `extension Sequence` is now
-   implemented for every receiver, with the kind as a parameter of its trait, and twenty-two
-   algorithms and `split`'s eight forms are written in it (§2.13, §2.18, §2.19, §2.20, §2.21,
-   §2.22). An `@_arrayLike` extension is
+   implemented for every receiver, with the kind as a parameter of its trait, and twenty-nine
+   algorithms and `split`'s eight forms are written in it (§2.13, §2.18–§2.23). An `@_arrayLike` extension is
    implemented for the array-like kinds only (§2.20).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
@@ -1695,7 +1747,7 @@ comparison of the moved functions, as in section 3.
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
    share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18, §2.19),
-   `seq_search!` (*done*, §2.20–§2.22) and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
+   `seq_search!` (*done*, §2.20–§2.22) and `seq_array_like!` (*begun*, §2.22, §2.23) into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
 10. **What stays.** The hooks, the object model, the executor and the tables (§4.1) remain the

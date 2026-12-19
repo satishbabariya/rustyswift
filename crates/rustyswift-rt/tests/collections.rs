@@ -31,7 +31,6 @@ fn array_init() {
     assert_eq!(::rustyswift_rt::ts_array(&*::rustyswift_rt::Subscript::ts_at(&xs, 1..=2)), vec![2, 3]);
     assert_eq!(::rustyswift_rt::ts_array(&(1..=3)), vec![1i64, 2, 3]);
     assert_eq!(::rustyswift_rt::ts_array(&(0..3)), vec![0i64, 1, 2]);
-    assert_eq!(::rustyswift_rt::ts_array(&xs.reversed()), vec![2, 3, 2, 1]);
     assert_eq!(::rustyswift_rt::ts_array(&String::from("ab")), vec![::rustyswift_rt::Character::from_char('a'), ::rustyswift_rt::Character::from_char('b')]);
     let mut sorted = ::rustyswift_rt::ts_array(&::rustyswift_rt::ts_set(&xs));
     sorted.ts_sort();
@@ -49,15 +48,9 @@ fn array_init() {
 
 #[test]
 fn prefix_drop_while() {
-    let xs: Vec<i64> = vec![1, 2, 3, 2];
-    assert_eq!(xs.prefix__while(|__0| __0 < 3), vec![1, 2]);
-    assert_eq!(xs.drop__while(|__0| __0 < 3), vec![3, 2]);
-    assert_eq!(xs.prefix__while(|__0| __0 > 5), Vec::<i64>::new());
-    assert_eq!((1..10).prefix__while(|__0| __0 * __0 < 20), vec![1i64, 2, 3, 4]);
     let s = String::from("aab");
     assert_eq!(s.prefix__while(|__0| __0 == "a"), "aa");
     assert_eq!(s.drop__while(|__0| __0 == "a"), "b");
-    assert_eq!(xs.last__where(|__0| __0 < 3), Some(2));
 }
 
 #[test]
@@ -75,16 +68,9 @@ fn reduce_into_and_friends() {
     assert_eq!(xs.enumerated().ts_map(|__0| __0.offset() * __0.element()), vec![0, 2, 6, 6]);
     assert_eq!(vec![vec![1i64], vec![2, 3]].flatMap(|__0| __0), vec![1, 2, 3]);
     assert_eq!(strs(&["1", "x", "3"]).compactMap(|__0| ::rustyswift_rt::ts_convert::<i64, _>(__0)), vec![1, 3]);
-    assert_eq!((1..=7).chunks__ofCount(3), vec![vec![1i64, 2, 3], vec![4, 5, 6], vec![7]]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined(), vec![1, 2, 3]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined__separator(vec![0]), vec![1, 2, 0, 3]);
     assert_eq!(strs(&["a", "b"]).joined__separator("-"), "a-b");
-}
-
-#[test]
-#[should_panic(expected = "count greater than 0")]
-fn chunks_zero_traps() {
-    let _ = vec![1i64].chunks__ofCount(0);
 }
 
 // ---------------------------------------------------------------- Dictionary
