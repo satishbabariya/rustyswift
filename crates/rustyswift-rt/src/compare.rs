@@ -234,6 +234,21 @@ impl<P: Text, V: Text + ?Sized> SwiftPattern<V> for Range<P> {
         ts_cmp(&self.start, value).is_le() && ts_cmp(value, &self.end).is_lt()
     }
 }
+impl<P: Text, V: Text + ?Sized> SwiftPattern<V> for std::ops::RangeFrom<P> {
+    fn ts_matches(&self, value: &V) -> bool {
+        ts_cmp(&self.start, value).is_le()
+    }
+}
+impl<P: Text, V: Text + ?Sized> SwiftPattern<V> for std::ops::RangeTo<P> {
+    fn ts_matches(&self, value: &V) -> bool {
+        ts_cmp(value, &self.end).is_lt()
+    }
+}
+impl<P: Text, V: Text + ?Sized> SwiftPattern<V> for std::ops::RangeToInclusive<P> {
+    fn ts_matches(&self, value: &V) -> bool {
+        ts_cmp(value, &self.end).is_le()
+    }
+}
 
 // ───────────────────────────────────────────── canonical keys
 
