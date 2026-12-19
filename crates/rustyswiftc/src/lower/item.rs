@@ -1364,7 +1364,7 @@ impl<'a> Lcx<'a> {
                 self.member_into(&m, &mut assoc, FnKind::Method, false);
             }
             // an associated type without a `typealias` is inferred from the witnesses (#54)
-            self.push_inferred_assoc_types(pname, &all_members, &mut assoc);
+            self.push_inferred_assoc_types(&name.name, pname, &all_members, &mut assoc);
             let psp = self.sp(pty.span);
             let path = match &pty.kind {
                 TypeKind::Path(segs) => self.type_path(segs, psp),
@@ -1578,7 +1578,7 @@ impl<'a> Lcx<'a> {
 
     /// The associated types of `pname`: a member `typealias`, else inferred from the witnesses
     /// (#54): `type ID = String;` for `let id: String`.
-    pub(super) fn push_inferred_assoc_types(&mut self, pname: &str, all_members: &[&Item], assoc: &mut ThinVec<Box<r::AssocItem>>) {
+    pub(super) fn push_inferred_assoc_types(&mut self, tname: &str, pname: &str, all_members: &[&Item], assoc: &mut ThinVec<Box<r::AssocItem>>) {
         // `typealias Element = Int` inside the type satisfies an associatedtype
         if let Some(pinfo) = self.protocol_info(pname) {
             for m in all_members {
@@ -1608,8 +1608,11 @@ impl<'a> Lcx<'a> {
             let aliased: HashSet<String> = all_members.iter().filter_map(|m| if let ItemKind::TypeAlias(t) = &m.kind { Some(t.name.name.clone()) } else { None }).collect();
             let mut assocs: Vec<&String> = pinfo.assoc_types.iter().filter(|a| !aliased.contains(*a)).collect();
             assocs.sort();
+            // (or from a refining protocol's requirement the type also conforms to:
+            // `protocol Child: Parent { subscript(i: Int) -> Element { get } }`)
+            let refining: Vec<String> = self.ix.owners_for(tname).into_iter().filter(|q| q != pname && q != tname && self.ix.owners_for(q).iter().any(|o| o == pname)).collect();
             for a in assocs {
-                if let Some(t) = self.infer_assoc_type(pname, a, all_members) {
+                if let Some(t) = self.infer_assoc_type(pname, a, all_members).or_else(|| refining.iter().find_map(|q| self.infer_assoc_type(q, a, all_members))) {
                     let tsp = self.sp(t.span);
                     let ty = self.ty(&t, TyPos::Other);
                     let item = self.rb.assoc(
@@ -2938,7 +2941,16 @@ impl<'a> Lcx<'a> {
                     let idx = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys, msp) };
                     let mut idx = idx;
                     let mut ret = self.ty(&s.ret, TyPos::Other);
-                    let mut qualify = SelfAssocQualifier { trait_path: self.rb.path(&[&p.name.name], msp), rb: &self.rb };
+                    // (each by the protocol declaring it: an inherited one is `<Self as Parent>::Element`)
+                    let mut declaring: Vec<(String, String)> = vec![];
+                    for o in self.ix.owners_for(&p.name.name) {
+                        for a in self.ix.protocols.get(&o).map(|i| i.assoc_types.iter().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+                            if !declaring.iter().any(|(n, _)| *n == a) {
+                                declaring.push((a, o.clone()));
+                            }
+                        }
+                    }
+                    let mut qualify = SelfAssocQualifier { declaring, span: msp, rb: &self.rb };
                     r::mut_visit::MutVisitor::visit_ty(&mut qualify, &mut idx);
                     r::mut_visit::MutVisitor::visit_ty(&mut qualify, &mut ret);
                     let mut get = self.rb.global_path(&["rustyswift_rt", "SubscriptGet"], msp);
@@ -3045,7 +3057,8 @@ impl<'a> Lcx<'a> {
             out.extend(glue);
         }
         // `any P` (`Box<dyn P>`) is subscripted through its object (#206)
-        let has_assoc = self.ix.protocols.get(&p.name.name).is_some_and(|i| !i.assoc_types.is_empty());
+        // (an inherited associated type counts: `protocol Child: Parent` has no `dyn Child`)
+        let has_assoc = self.ix.owners_for(&p.name.name).iter().any(|o| self.ix.protocols.get(o).is_some_and(|i| !i.assoc_types.is_empty()));
         if !class_proto && !has_assoc {
             for (idx, ret, settable, msp) in existential_subs {
                 let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&p.name.name], msp), false)], msp);
@@ -3820,9 +3833,11 @@ impl<'a> Lcx<'a> {
     }
 }
 
-/// Rewrites `Self::X` to `<Self as P>::X`.
+/// Rewrites `Self::X` to `<Self as P>::X`, `P` the protocol declaring `X`.
 struct SelfAssocQualifier<'a> {
-    trait_path: r::Path,
+    /// associated type → the protocol declaring it
+    declaring: Vec<(String, String)>,
+    span: rustc_span::Span,
     rb: &'a crate::rb::Rb,
 }
 
@@ -3832,10 +3847,10 @@ impl r::mut_visit::MutVisitor for SelfAssocQualifier<'_> {
             && p.segments.len() == 2
             && p.segments[0].ident.name.as_str() == "Self"
             && p.segments[1].args.is_none()
+            && let Some((assoc, proto)) = self.declaring.iter().find(|(n, _)| p.segments[1].ident.name.as_str() == n)
         {
-            let assoc = p.segments[1].ident.name.to_string();
             let sp = t.span;
-            *t = *self.rb.ty_qpath(self.rb.ty_name("Self", sp), self.trait_path.clone(), &assoc, sp);
+            *t = *self.rb.ty_qpath(self.rb.ty_name("Self", sp), self.rb.path(&[proto], self.span), assoc, sp);
             return;
         }
         r::mut_visit::walk_ty(self, t);

@@ -1105,7 +1105,7 @@ impl<'a> Lcx<'a> {
             let mut cps = vec![];
             for (k, fp) in fps.iter().enumerate() {
                 let declared = c.params.as_ref().and_then(|ps| ps.get(k)).and_then(|cp| cp.ty.as_ref()).map(|t| self.norm_ty(t));
-                let t = declared.or_else(|| Some(subst(fp, &map, None)).filter(|t| !mentions(t, &f.generics)));
+                let t = declared.or_else(|| Some(subst(fp, &map, None)).filter(|t| !names_any(t, &f.generics)));
                 let Some(t) = t else { break };
                 cps.push(t);
             }
