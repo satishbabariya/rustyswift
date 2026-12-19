@@ -1,0 +1,10 @@
+parsed 6 of 7
+api..... 3 error
+db...... 2 error
+worker.. 1 info
+20 ERROR <db:error> timeout afte
+21 ERROR <api:error> upstream fai
+15 WARNING <api:warning> slow request
+["done", "timeout"]
+debug=1,info=2,warning=1,error=2
+[812]

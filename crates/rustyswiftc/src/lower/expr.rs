@@ -2973,7 +2973,7 @@ impl<'a> Lcx<'a> {
     }
 
     fn is_string_operand(&self, e: &Expr) -> bool {
-        matches!(e.kind, ExprKind::Str(_)) || self.type_of(e).is_some_and(|t| self.is_type_named(&t, "String"))
+        matches!(e.kind, ExprKind::Str(_)) || self.type_of(e).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring"))
     }
 
     // ───────────────────────────────────────────── strings & print

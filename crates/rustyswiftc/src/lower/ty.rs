@@ -68,6 +68,22 @@ pub fn is_primitive_numeric(name: &str) -> bool {
     )
 }
 
+/// The protocols of an `any A & B` (flattening `A & B`), without the auto ones (`Sendable`),
+/// sorted: the name of their hidden composite trait.
+pub fn composed_protocols(ps: &[Type]) -> Vec<String> {
+    let mut out = vec![];
+    for p in ps {
+        match &p.kind {
+            TypeKind::Composition(inner) => out.extend(composed_protocols(inner)),
+            TypeKind::Path(segs) if let [seg] = segs.as_slice() && seg.generic_args.is_empty() && !matches!(seg.name.name.as_str(), "Sendable" | "AnyObject") => out.push(seg.name.name.clone()),
+            _ => return vec![],
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Swift standard protocol → Rust trait path(s) when used as a bound.
 pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]> {
     Some(match name {
@@ -281,6 +297,18 @@ impl<'a> Lcx<'a> {
                     }
                 }
                 let bounds = self.bounds(ps);
+                // `any Shape & Scalable`: a trait object has one non-auto trait, so a hidden
+                // trait refines them all (`any_composition_items`)
+                let protos = composed_protocols(ps);
+                if protos.len() > 1 {
+                    let name = format!("__TsAny_{}", protos.join("_"));
+                    self.any_compositions.insert(name.clone(), ps.clone());
+                    let auto: ThinVec<r::GenericBound> = bounds.into_iter().filter(|b| matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync")))).collect();
+                    let mut bs = thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&name], sp), false)];
+                    bs.extend(auto);
+                    let dynt = self.rb.ty_dyn(bs, sp);
+                    return self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp);
+                }
                 let dynt = self.rb.ty_dyn(bounds, sp);
                 self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
             }
