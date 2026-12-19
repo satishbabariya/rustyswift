@@ -1,0 +1,19 @@
+Animal says ... on 4 legs
+......!...
+Animal #1: Animal says ... on 4 legs
+... x4 Animal
+Bird says tweet on 2 legs
+tweettweet!tweet
+Bird #2: Bird says tweet on 2 legs
+tweet x2 Bird
+Parrot! Parrot says hello tweet on 2 legs
+hello tweethello tweet!hello tweet
+Parrot #3: Parrot! Parrot says hello tweet on 2 legs
+hello tweet x2 Parrot
+Dog says woof on 4 legs
+woofwoof!woof
+Dog #4: Dog says woof on 4 legs
+woof x4 Dog
+hello tweet Parrot! Parrot says hello tweet on 2 legs
+fetching: woof 4
+Parrot #5: Parrot! Parrot says hello tweet on 2 legs 5

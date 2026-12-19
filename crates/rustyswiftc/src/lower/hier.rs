@@ -71,6 +71,10 @@ pub struct HierClass {
     /// (`static_protocol`): the requirement's signature, and the method that dispatches it (a
     /// slot, an entry or a body); the `impl P for X`s call it
     static_wits: Vec<(Box<r::Fn>, String)>,
+    /// the metatype (`lower/meta.rs`): the slots this class adds to its `C__Meta` (its new
+    /// overridable type members), the type members it declares a body for (`C::__C__m`), by
+    /// Rust name, and the slots of its `required` initializers with each one's Rust name
+    pub meta: super::meta::MetaClass,
 }
 
 /// The note on an error for a shape of class inheritance that rustyswift does not implement yet.
@@ -681,7 +685,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// The superclasses of `c`, root first.
-    fn root_first(&self, c: &str) -> Vec<String> {
+    pub(super) fn root_first(&self, c: &str) -> Vec<String> {
         let mut v = self.ix.hierarchy.ancestors(c);
         v.reverse();
         v
@@ -746,6 +750,16 @@ impl<'a> Lcx<'a> {
         }
         if let Some(v) = self.hier_array_upcast(e, expected, false, sp) {
             return Some(v);
+        }
+        // a metatype (`Sub.self` where a `Base.Type` is expected): `(v) as ClassType<dyn
+        // Base__Meta>` (`meta.rs`)
+        if let Some(target) = self.metatype_class(expected)
+            && (matches!(&e.kind, ExprKind::Member(_, n) if n.name == "self") || self.type_of(e).is_some_and(|t| self.metatype_class(&t).is_some_and(|c| c != target)))
+        {
+            let v = self.expr_with(e, None);
+            let p = self.rb.paren(v, sp);
+            let t = self.meta_value_ty(&target, sp);
+            return Some(self.rb.cast(p, t, sp));
         }
         let (target_ty, opt) = match self.norm_ty(expected).kind {
             TypeKind::Optional(i) => (*i, true),
@@ -895,6 +909,12 @@ impl<'a> Lcx<'a> {
     /// `super.m(…)` / `super.p` in a member of a subclass: the call (or read) on `self`, of the
     /// body of the nearest superclass that declares the member (`self.__Animal__m(…)`).
     pub fn super_member(&mut self, e: &Expr, expected: Option<&Type>) -> Option<PExpr> {
+        // in a type member of a class with a metatype: the superclass's body (`meta.rs`)
+        if self.meta_self.is_some()
+            && let Some(v) = self.meta_super(e)
+        {
+            return Some(v);
+        }
         if let ExprKind::Assign(op, l, rhs) = &e.kind
             && let ExprKind::Member(b, n) = &l.kind
             && matches!(b.kind, ExprKind::Super)
@@ -1128,13 +1148,15 @@ impl<'a> Lcx<'a> {
         let mut ext_items: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         if dispatch {
             let src = format!(
-                "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields{params_text}; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class{params_text}>; }}"
+                "trait __T {{ fn __f_{cname}(&self) -> &{cname}__Fields{params_text}; fn __self_{cname}(&self) -> ::std::rc::Rc<dyn {cname}__Class{params_text}>; {} }}",
+                self.meta_accessor_decl(&cname)
             );
             if let Some(r::ItemKind::Trait(t)) = crate::tokens::parse_items(&self.sess.psess, &src, nsp).pop().map(|i| i.kind) {
                 trait_items.extend(t.items);
             }
         }
         let has_init = all_members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
+        let mut meta = super::meta::MetaClass::default();
         for m in all_members {
             let msp = self.sp(m.span);
             let is_override = m.mods.subclassing_mod("override").is_some();
@@ -1175,6 +1197,14 @@ impl<'a> Lcx<'a> {
                     if dispatch { trait_items.push(a) } else { inherent.push(a) }
                 }
                 ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd, (&generics_text, &params_text))),
+                // a type member of a class with a metatype: a body taking the metatype, and a
+                // slot of `C__Meta` if overridable (`meta.rs`)
+                _ if m.mods.is_static
+                    && self.is_meta_member_item(&cname, m)
+                    && !chain_protos.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| super::item::member_key(m).is_some_and(|k| pi.is_witness(&k)))) =>
+                {
+                    self.meta_member(&cname, m, public, true, &mut inherent, &mut meta)
+                }
                 _ if m.mods.is_static => {
                     let key = super::item::member_key(m).unwrap_or_default();
                     if chain_protos.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(&key))) {
@@ -1388,10 +1418,13 @@ impl<'a> Lcx<'a> {
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, nsp));
             }
         }
+        if self.ix.hierarchy.meta.contains(&cname) {
+            out.extend(self.meta_items(&cname, dispatch, public, all_members, &mut meta, nsp));
+        }
         if !inherent.is_empty() {
             out.push(self.rb.impl_(g, None, self_ty, inherent, sp));
         }
-        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets, static_wits }));
+        self.hier.push((cname, HierClass { kind, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span: name.span, generics_text, params_text, generics: g_lowered, extern_sigs: vec![], slot_members, rets, static_wits, meta }));
         out
     }
 
@@ -1607,6 +1640,8 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // (a class with a metatype: its type members' slots and bodies, `meta.rs`)
+        let meta = self.extern_meta(c, &members);
         self.generic_names.pop();
         self.self_types.pop();
         self.diags.truncate(diags);
@@ -1614,7 +1649,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Class(s) => s.name.span,
             _ => decl.span,
         };
-        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets, static_wits })
+        Some(HierClass { kind: ClassKind::Dispatch, slots, bodies, witnesses, custom_description, has_deinit, sp, name_span, generics_text, params_text, generics: g, extern_sigs: sigs, slot_members, rets, static_wits, meta })
     }
 
     /// The trait impls of every concrete class of the crate's hierarchies, and their `Drop`.
@@ -1645,7 +1680,8 @@ impl<'a> Lcx<'a> {
             for d in &chain {
                 let a = self.args_text(x, d, sp);
                 let src = format!(
-                    "impl{g} {d}__Class{a} for {x}{p} {{ fn __f_{d}(&self) -> &{d}__Fields{a} {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class{a}> {{ self.__rustyswift_self.get() }} }}"
+                    "impl{g} {d}__Class{a} for {x}{p} {{ fn __f_{d}(&self) -> &{d}__Fields{a} {{ &self.__f_{d} }} fn __self_{d}(&self) -> ::std::rc::Rc<dyn {d}__Class{a}> {{ self.__rustyswift_self.get() }} {} }}",
+                    self.meta_accessor_impl(d, &format!("&{x}__Type"))
                 );
                 let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { continue };
                 let (slots, members) = self.hier_class(d).map(|h| (h.slots.clone(), h.slot_members.clone())).unwrap_or_default();
@@ -1681,6 +1717,7 @@ impl<'a> Lcx<'a> {
                 let src = format!("impl{g} ::std::ops::Drop for {x}{p} {{ fn drop(&mut self) {{ {} }} }}", deinits.join(" "));
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }
+            out.extend(self.meta_impls(x, &up, sp));
             out.extend(self.hier_class_impl(x, kind, &up, sp));
             out.extend(self.hier_protocol_impls(x, kind, &up, sp));
             if kind == ClassKind::Dispatch {
@@ -1989,7 +2026,8 @@ impl<'a> Lcx<'a> {
         let (g, p) = self.gp(c);
         let more = g.strip_prefix('<').and_then(|t| t.strip_suffix('>')).map(|t| format!(", {t}")).unwrap_or_default();
         let src = format!(
-            "impl<__X: ?::std::marker::Sized + {c}__Class{p}{more}> {c}__Class{p} for ::std::rc::Rc<__X>{wh} {{ fn __f_{c}(&self) -> &{c}__Fields{p} {{ {c}__Class::__f_{c}(&**self) }} fn __self_{c}(&self) -> ::std::rc::Rc<dyn {c}__Class{p}> {{ {c}__Class::__self_{c}(&**self) }} }}"
+            "impl<__X: ?::std::marker::Sized + {c}__Class{p}{more}> {c}__Class{p} for ::std::rc::Rc<__X>{wh} {{ fn __f_{c}(&self) -> &{c}__Fields{p} {{ {c}__Class::__f_{c}(&**self) }} fn __self_{c}(&self) -> ::std::rc::Rc<dyn {c}__Class{p}> {{ {c}__Class::__self_{c}(&**self) }} {} }}",
+            self.meta_accessor_impl(c, &format!("{c}__Class::__meta_{c}(&**self)"))
         );
         let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() else { return ThinVec::new() };
         let slots = self.hier_class(c).map(|h| h.slots.clone()).unwrap_or_default();
@@ -2005,7 +2043,7 @@ impl<'a> Lcx<'a> {
         thin_vec![imp]
     }
 
-    fn hier_class(&self, c: &str) -> Option<&HierClass> {
+    pub(super) fn hier_class(&self, c: &str) -> Option<&HierClass> {
         self.hier.iter().chain(self.hier_extern.iter()).find(|(n, _)| n == c).map(|(_, h)| h)
     }
 

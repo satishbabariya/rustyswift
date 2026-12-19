@@ -141,7 +141,11 @@ Any other integer literal passed to a Rust function is an `Int`, so `Mutex.new(0
   copy, as in Swift.
 
 There is no `Any` and no `Mirror`;
-`type(of: x)` is the static type of `x` (printing it prints the type's name).
+`type(of: x)` is the static type of `x` (printing it prints the type's name), except for a class
+object, whose `type(of:)` is its dynamic class. The metatypes of a class hierarchy with
+overridable type members (`class func`, `class var`, `required init`) are values that dispatch
+on the class (`let t: Shape.Type = Triangle.self; t.describe()`); see
+[Classes](reference/classes.md#type-members-and-metatypes).
 
 **Why:** Rust values carry no type metadata. Generics are compiled per type, and `any P` is a trait
 object with a vtable for `P` only.
@@ -267,8 +271,12 @@ explicitly. Class objects are not `Sendable`.
 Single inheritance works for the common cases: a superclass, `override` of methods, properties
 and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules, casts
 (`as?`, `as!`, `is`), inherited protocol conformances, `T: Base` constraints, `deinit` chains,
-generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`) and subclasses of a
-library's `open` classes, generic ones included.
+generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`), subclasses of a
+library's `open` classes, generic ones included, and overridden `class func` and `class var`
+members dispatched through metatypes (`type(of: obj).make()`, `Self.make()`, `t.init()` with
+`t: Base.Type`). Overriding a generic or `async` `class func`, or a `class` member of a generic
+class, is an error for now, and a type member declared in an extension calls the others
+statically.
 These are errors for now: a hierarchy's conformances to the standard library protocols other
 than `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable` and
 the description protocols (those work, generic classes included), or to protocols with associated types or

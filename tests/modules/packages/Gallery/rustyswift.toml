@@ -1,0 +1,5 @@
+# A library's `open class func` / `open class var` and `required init`, overridden and called
+# through metatypes in other modules.
+[package]
+name = "Gallery"
+type = "lib"

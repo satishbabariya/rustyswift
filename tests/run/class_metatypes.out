@@ -1,0 +1,9 @@
+widget
+button ["button0", "button1"]
+toggle ["TOGGLE0", "TOGGLE1", "TOGGLE2"]
+b Button button
+t Toggle toggle
+w Widget widget
+class_metatypes.Toggle
+found toggle
+["widget", "toggle"]

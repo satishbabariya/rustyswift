@@ -705,8 +705,8 @@ target: 20 -> 21
 - The class that declares a stored property sets it directly in its own designated
   initializers: a subclass's observers do not run there, as in Swift.
 - Static members are inherited: `LoggingThermostat.make()` calls `Thermostat`'s
-  `static func make()`. Overriding a `class func` or `class var` is an error (RustySwift has no
-  metatypes to dispatch on).
+  `static func make()`. `class func` and `class var` members can be overridden: see
+  [Type members and metatypes](#type-members-and-metatypes).
 - Changing part of an overridden property in place (`items.append(x)`, `items[i] = v`) goes
   through its getter and setter, so the overriding observers run, as in Swift.
 
@@ -787,6 +787,75 @@ print(ib.value + 1, Tagged(value: "s", tag: "t").get(), ib.get())
 2 s 10
 ```
 
+### Type members and metatypes
+
+A `class func` or a computed `class var` can be overridden in a subclass with `override class`,
+and `super.m()` in the override calls the superclass's. The call goes to the class it is made
+on, also when it is made inside an inherited type member: `Self.m()`, `self.m()` and a bare `m()`
+in a `class func` or `static func` call the override of the class the member was called on, as
+in Swift. A metatype value (`Shape.Type`, `Triangle.self`, `type(of: shape)`) dispatches the
+same way, and constructs an object through a `required init`:
+
+```swift
+class Shape {
+    required init() {}
+    class var sides: Int { 0 }
+    class func name() -> String { "shape" }
+    class func describe() -> String { "\(name()) with \(sides) sides" }
+}
+
+class Triangle: Shape {
+    override class var sides: Int { 3 }
+    override class func name() -> String { "triangle" }
+}
+
+final class RightTriangle: Triangle {
+    override class func name() -> String { "right " + super.name() }
+}
+
+print(RightTriangle.describe())
+let shapes: [Shape] = [Shape(), Triangle(), RightTriangle()]
+for s in shapes {
+    print(type(of: s), type(of: s).sides)
+}
+let kind: Shape.Type = Triangle.self
+let made = kind.init()
+print(type(of: made), kind.describe())
+```
+
+```output
+right triangle with 3 sides
+Shape 0
+Triangle 3
+RightTriangle 3
+Triangle triangle with 3 sides
+```
+
+- `Self.m()` in an instance method, and `type(of: obj).m()`, call the object's class's `m`.
+  `Self()` and `self.init()` in a class method construct the class it was called on.
+- A `class var` with a setter can be overridden with one; `Triangle.count = 3`, `t.count += 1`
+  and a bare `count = 3` in a type member call the setter of the class named.
+- `static` members are `final`, and so are `final class` ones, as in Swift: overriding one is an
+  error (`cannot override static method`, `class method overrides a 'final' class method`).
+  `override static func` overrides a `class func` and is final from there on.
+- Metatypes are values: a `Shape.Type` can be stored, passed, returned, put in an Array or a
+  Dictionary, compared with `==` and printed. `Triangle.self` converts to `Shape.Type` where
+  that type is expected, and `c ? Triangle.self : RightTriangle.self` is a `Triangle.Type`.
+- Constructing through a metatype needs a `required init`, as in Swift; for now not a failable
+  or throwing one.
+- An `open class func` or `open class var` of a library can be overridden by another module's
+  subclass, and the library's code that calls it through `Self` or a metatype calls the
+  override.
+
+These are errors or differ for now:
+- overriding a generic or `async` `class func`, and overriding a `class` member in a hierarchy
+  of generic classes, are errors (calling them works, statically);
+- a type member declared in an extension of the class calls the others statically: there,
+  `Self` is the class that the extension extends, not the class the member was called on;
+- a call through a metatype needs the metatype's class to be known: in
+  `types.map { $0.init() }`, annotate the closure's parameter
+  (`types.map { (t: Shape.Type) in t.init() }`).
+
 ### `open` and other modules
 
 As in Swift, `open` is the access level above `public`: an `open class` can be subclassed in
@@ -806,8 +875,9 @@ as a subclass in the same module would. An `open var` that is a stored property 
 overridable storage, so that a client can override it with observers or accessors. See
 [Modules](modules.md#subclassing-across-modules).
 
-Class inheritance follows its [design](../../design/proposals/class-inheritance.md), which also
-lists what RustySwift leaves out on purpose: metatypes and overridden `class` members. A method
+Class inheritance follows its [design](../../design/proposals/class-inheritance.md); overridden
+`class` members and metatypes are described in [the classes design](../../design/classes.md),
+section 14. A method
 override can narrow its return type, as in Swift (`override func copy() -> Dog` where the base
 returns `Animal`, or `Dog` where it returns `Animal?`); a call on a `Dog` returns a `Dog`. A
 subscript or property override cannot narrow its type yet. These shapes are errors for now, each one saying so:
@@ -919,7 +989,9 @@ body, so a method can call other methods on the same object.
 
 ## How this differs from Swift
 
-- Inheritance has no metatypes and no overridden `class` members, and a few shapes are still errors; see [Inheritance](#inheritance).
+- A few shapes of inheritance are still errors, and a type member declared in an extension
+  dispatches statically; see [Inheritance](#inheritance) and
+  [Type members and metatypes](#type-members-and-metatypes).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
 - In a class that has a superclass or subclasses, a method's `-> Self` result has the declaring

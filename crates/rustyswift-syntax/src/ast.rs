@@ -90,7 +90,10 @@ pub enum Visibility {
 
 #[derive(Clone, Debug, Default)]
 pub struct Modifiers {
+    /// `static` or `class` (a type member)
     pub is_static: bool,
+    /// `class func` / `class var`: a type member that subclasses can override (`is_static` too)
+    pub is_class: bool,
     pub is_mutating: bool,
     /// `consuming func` (receiver taken by value)
     pub is_consuming: bool,

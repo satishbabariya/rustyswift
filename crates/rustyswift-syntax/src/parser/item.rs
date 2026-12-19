@@ -284,6 +284,7 @@ impl<'a> Parser<'a> {
             if t.is_kw(Keyword::Class) && matches!(self.nth(1).kind, TokenKind::Keyword(Keyword::Func | Keyword::Var | Keyword::Let | Keyword::Subscript)) {
                 self.bump();
                 mods.is_static = true;
+                mods.is_class = true;
                 continue;
             }
             if self.is_contextual_modifier_at(0) {

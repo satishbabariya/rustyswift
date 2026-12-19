@@ -48,6 +48,15 @@ pub struct Hierarchy {
     /// class → the type arguments of its superclass (`class IntBox: Box<Int>` → `[Int]`), in
     /// terms of its own type parameters
     pub super_args: HashMap<String, Vec<Type>>,
+    /// the classes of the hierarchies with overridable type members (a `class func`, a
+    /// computed `class var` or a `required init`), which get metatypes (`lower/meta.rs`)
+    pub meta: HashSet<String>,
+    /// a class of `meta` → the Rust names of its computed type members (functions by their
+    /// mangled name, a property's getter by its name and its setter as `ts_set_<name>`), each
+    /// with whether it is a new overridable member (a slot of the class's metatype trait)
+    pub meta_members: HashMap<String, Vec<(String, bool)>>,
+    /// a class of `meta` → the mangled names of its `required` initializers
+    pub meta_inits: HashMap<String, Vec<String>>,
 }
 
 impl Hierarchy {
@@ -79,7 +88,78 @@ impl Hierarchy {
                 h.superclass.insert(name, sup);
             }
         }
+        h.meta = h.meta_classes(items);
+        for it in items {
+            let ItemKind::Class(s) = &it.kind else { continue };
+            if !h.meta.contains(&s.name.name) {
+                continue;
+            }
+            let mut members = vec![];
+            let mut inits = vec![];
+            for m in &s.members {
+                let slot = m.mods.is_class && !m.mods.is_final && m.mods.subclassing_mod("override").is_none();
+                match &m.kind {
+                    ItemKind::Func(f) if m.mods.is_static => {
+                        let slot = slot && f.generics.params.is_empty() && !f.effects.is_async;
+                        members.push((crate::index::mangle(&f.name.name, &crate::index::param_labels(&f.params)), slot));
+                    }
+                    ItemKind::Var(v) if m.mods.is_static && v.getter.is_some() => {
+                        if let PatternKind::Ident(id) = &v.pattern.kind {
+                            members.push((id.name.clone(), slot));
+                            if v.setter.is_some() {
+                                members.push((format!("ts_set_{}", id.name), slot));
+                            }
+                        }
+                    }
+                    ItemKind::Init(i) if m.mods.subclassing_mod("required").is_some() && !i.failable && i.effects.throws.is_none() && !i.effects.is_async && i.generics.params.is_empty() => {
+                        inits.push(crate::index::init_mangled(i));
+                    }
+                    _ => {}
+                }
+            }
+            h.meta_members.insert(s.name.name.clone(), members);
+            h.meta_inits.insert(s.name.name.clone(), inits);
+        }
         h
+    }
+
+    /// The classes of the non-generic hierarchies (a dispatch root and its subclasses) in
+    /// which a class declares a `class func`, a computed `class var` that is not `final`, or a
+    /// `required init`, and of those with an `open` root.
+    fn meta_classes(&self, items: &[Item]) -> HashSet<String> {
+        let dynamic = |m: &Item| match &m.kind {
+            ItemKind::Func(f) => m.mods.is_class && !m.mods.is_final && f.generics.params.is_empty() && !f.effects.is_async,
+            ItemKind::Var(v) => m.mods.is_class && !m.mods.is_final && v.getter.is_some(),
+            ItemKind::Init(_) => m.mods.subclassing_mod("required").is_some(),
+            _ => false,
+        };
+        let has: HashSet<&str> = items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::Class(s) if s.members.iter().any(dynamic) => Some(s.name.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut out = HashSet::default();
+        for it in items {
+            let ItemKind::Class(s) = &it.kind else { continue };
+            let root = &s.name.name;
+            if self.superclass.contains_key(root) || self.kind(root) != ClassKind::Dispatch {
+                continue;
+            }
+            let mut tree = vec![root.clone()];
+            let mut i = 0;
+            while i < tree.len() {
+                tree.extend(self.subclasses.get(&tree[i]).cloned().unwrap_or_default());
+                i += 1;
+            }
+            // (an `open` root always: a library and its clients see the same metatypes, whatever
+            // classes either one adds)
+            if (self.open_classes.contains(root) || tree.iter().any(|c| has.contains(c.as_str()))) && !tree.iter().any(|c| self.generics.contains_key(c)) {
+                out.extend(tree);
+            }
+        }
+        out
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -170,6 +250,8 @@ struct Member {
     param_tys: Vec<Type>,
     ret_ty: Option<Type>,
     is_static: bool,
+    /// a `class` type member (overridable unless `final`)
+    is_class: bool,
     is_final: bool,
     /// declared in an extension of the class
     in_extension: bool,
@@ -178,6 +260,9 @@ struct Member {
     /// a property that can be assigned (a stored `var`, or a computed one with a setter)
     settable: bool,
     convenience: bool,
+    /// a generic or `async` function
+    generic: bool,
+    is_async: bool,
     span: Span,
     mods: Modifiers,
 }
@@ -185,8 +270,11 @@ struct Member {
 impl Member {
     fn describe(&self) -> &'static str {
         match self.kind {
+            MemberKind::Method if self.is_class => "class method",
             MemberKind::Method if self.is_static => "static method",
             MemberKind::Method => "instance method",
+            MemberKind::Property if self.is_class => "class property",
+            MemberKind::Property if self.is_static => "static property",
             MemberKind::Property => "property",
             MemberKind::Init => "initializer",
             MemberKind::Subscript => "subscript",
@@ -215,6 +303,17 @@ impl Member {
         m
     }
 
+    /// Why this `class` member cannot be overridden by rustyswift: generic or `async`.
+    fn not_overridable_type_member(&self) -> Option<&'static str> {
+        if self.generic {
+            Some("generic")
+        } else if self.is_async {
+            Some("`async`")
+        } else {
+            None
+        }
+    }
+
     /// The same declaration as `other` for overriding: kind, name, labels and parameter types.
     fn same_slot(&self, other: &Member) -> bool {
         self.kind == other.kind && self.name == other.name && (self.kind == MemberKind::Property || (self.labels == other.labels && self.params == other.params))
@@ -233,11 +332,14 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
             param_tys: params.iter().map(|p| p.ty.clone()).collect(),
             ret_ty: None,
             is_static: m.mods.is_static,
+            is_class: m.mods.is_class,
             is_final: m.mods.is_final,
             in_extension,
             stored: false,
             settable: false,
             convenience: m.mods.is_convenience,
+            generic: false,
+            is_async: false,
             span: m.span,
             mods: m.mods.clone(),
         };
@@ -246,6 +348,8 @@ fn members_of(items: &[Item], in_extension: bool) -> Vec<Member> {
                 let mut x = base(MemberKind::Method, f.name.name.clone(), &f.params, Some(f.ret.as_ref().map_or("()".to_string(), type_text)));
                 x.ret_ty = f.ret.clone();
                 x.span = f.name.span;
+                x.generic = !f.generics.params.is_empty();
+                x.is_async = f.effects.is_async;
                 out.push(x);
             }
             ItemKind::Init(i) => {
@@ -478,7 +582,7 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
             let Some(sp) = m.mods.subclassing_mod("open") else { continue };
             if matches!(&m.kind, ItemKind::Var(v) if v.is_let) && class {
                 diags.push(Diagnostic::error(sp, "'let' properties are implicitly 'final'; use 'public' instead of 'open'"));
-            } else if !class || m.mods.is_static || m.mods.is_final || !matches!(m.kind, ItemKind::Func(_) | ItemKind::Var(_) | ItemKind::Subscript(_)) {
+            } else if !class || (m.mods.is_static && !m.mods.is_class) || m.mods.is_final || !matches!(m.kind, ItemKind::Func(_) | ItemKind::Var(_) | ItemKind::Subscript(_)) {
                 diags.push(Diagnostic::error(sp, NOT_OPEN));
             }
         }
@@ -574,8 +678,25 @@ fn check_members(class: &str, h: &Hierarchy, members: &HashMap<String, Vec<Membe
             continue;
         }
         if m.is_static {
-            diags.push(Diagnostic::error(osp, format!("overriding the static or `class` member `{}` is not supported in rustyswift", m.signature())).with_note("rustyswift has no metatypes, which `class` members dispatch on"));
-            continue;
+            // `static` is `final class`: Swift's error
+            if !base.is_class {
+                let what = if m.kind == MemberKind::Property { "property" } else { "method" };
+                diags.push(Diagnostic::error(osp, format!("cannot override static {what}")).with_label(base.span, "overridden declaration is here"));
+                continue;
+            }
+            // a generic class's: no metatype (`Hierarchy::meta`)
+            if !h.meta.contains(class) {
+                diags.push(Diagnostic::error(osp, format!("overriding the {} `{}` in a generic class hierarchy is not supported in rustyswift yet", base.describe(), m.signature())));
+                continue;
+            }
+            // a generic or `async` `class func`: not in the metatype's trait (`lower/meta.rs`)
+            if let Some(why) = base.not_overridable_type_member() {
+                diags.push(
+                    Diagnostic::error(osp, format!("overriding the {} `class func` `{}` is not supported in rustyswift yet", why, m.signature()))
+                        .with_note("a generic or `async` class method is called statically; make it `static`, or an instance method"),
+                );
+                continue;
+            }
         }
         match m.kind {
             MemberKind::Property => {
@@ -1018,9 +1139,12 @@ pub fn redirect_statics(file: &mut File) {
             },
             _ => continue,
         };
+        // (the computed type members of a class of a hierarchy with metatypes are found by the
+        // lowering, which keeps the type they are called on: `lower/meta.rs`)
+        let meta = h.meta.contains(&name) && matches!(it.kind, ItemKind::Class(_));
         let set = own.entry(name).or_default();
         for m in members_of(members, false) {
-            if m.is_static && m.kind != MemberKind::Init {
+            if m.is_static && m.kind != MemberKind::Init && !(meta && !m.stored) {
                 set.insert(m.name);
             }
         }

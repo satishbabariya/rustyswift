@@ -775,6 +775,17 @@ impl<'a> Lcx<'a> {
     }
 
     fn member_expr_type(&self, base: &Expr, name: &Ident) -> Option<Type> {
+        // a computed type property (or `.self`) of a class with a metatype (`meta.rs`)
+        if !self.ix.hierarchy.meta.is_empty()
+            && let Some((x, _)) = self.meta_base(base)
+        {
+            if name.name == "self" {
+                return Some(super::meta::metatype_of(&x));
+            }
+            if let Some(t) = std::iter::once(x.clone()).chain(self.ix.hierarchy.ancestors(&x)).find_map(|c| self.ix.property_type(&c, &name.name).cloned()) {
+                return Some(self.norm_ty(&t));
+            }
+        }
         if let Some(t) = self.type_ref_of(base) {
             let tname = match &t {
                 TypeRef::Named(n, _) | TypeRef::Builtin(n, _) => n.clone(),
@@ -1478,6 +1489,31 @@ impl<'a> Lcx<'a> {
             let last = path.len() - 1;
             let segs = path.into_iter().enumerate().map(|(i, name)| PathSegment { name, generic_args: if i == last { gargs.clone() } else { vec![] } }).collect();
             return Some(Type { kind: TypeKind::Path(segs), span: callee.span });
+        }
+        // a type member of a class with a metatype, through its metatype (`meta.rs`)
+        if !self.ix.hierarchy.meta.is_empty() {
+            if let ExprKind::Ident(id, g) = &callee.kind
+                && id.name == "type"
+                && g.is_empty()
+                && !self.ix.funcs_by_base.contains_key("type")
+                && let [a] = args
+                && a.label.as_ref().is_some_and(|l| l.name == "of")
+                && let Some(c) = self.type_of(&a.value).and_then(|t| self.class_of_type(&t)).filter(|c| self.is_meta_class(c))
+            {
+                return Some(super::meta::metatype_of(&c));
+            }
+            if let ExprKind::Member(base, name) = &callee.kind
+                && let Some((x, _)) = self.meta_base(base)
+            {
+                if name.name == "init" {
+                    return Some(named_type(&x));
+                }
+                if let Some(y) = self.static_declarer(&x, &name.name)
+                    && let Some(f) = self.method_on(&y, &name.name, args)
+                {
+                    return self.ret_of(&f, Some(&named_type(&x)));
+                }
+            }
         }
         match &callee.kind {
             // `[Int]()`, `[String: Int]()`, `[Int](seq)`

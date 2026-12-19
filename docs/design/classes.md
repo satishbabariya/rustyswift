@@ -146,7 +146,7 @@ For `class C: P1, P2 { … }`, a class without a superclass or subclasses (secti
   Call sites keep method syntax, `obj.m(args)`, which autoderefs from `Rc<C>`, `&Rc<C>` or `&C`.
 - `var p: T { get }` → `pub fn p(&self) -> T'`. Setters and observers belong to issue #6. Their class form is `fn __set_p(&self, newValue: T')`, and `obj.p = v` → `obj.__set_p(v)`.
 - `mutating func` in a class → error (Swift's): "'mutating' is not valid on instance methods in classes".
-- `static func` / `class func` → an associated function without a receiver. `class func` is a `static func`: overriding one is not supported (proposal, section 11).
+- `static func` / `class func` → an associated function without a receiver. In a hierarchy with metatypes (section 14), a type member is a body taking the metatype it is called on, and an overridable one a slot of the class's metatype trait ([decision note](decisions/346-class-member-overrides.md)).
 - **Name clashes through `Rc`:** trait methods implemented for `Rc<T>` and in scope are found
   *before* the autoderef reaches the storage. The names are `clone`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`,
   `cmp`, `partial_cmp`, `hash`, `fmt`, `as_ref`, `borrow`, `into`, `try_into`, `to_string`, `type_id`,
@@ -492,6 +492,7 @@ differs from it:
 - [`Comparable`](decisions/346-class-comparable.md);
 - [protocols adopted through inherited members](decisions/378-adopt-inherited-member.md);
 - [covariant overrides](decisions/350-covariant-overrides.md);
+- [overridden `class func` / `class var`, metatypes and `required init` through them](decisions/346-class-member-overrides.md);
 - [generic and `async` methods](decisions/346-generic-async-methods.md);
 - [the lowering-identity check](decisions/346-inheritance-lowering-check.md).
 
@@ -524,6 +525,13 @@ overrides a slot to call its own body. A property of an ancestor is
 - Overridden computed properties, stored properties overridden with observers or accessors
   (made virtual), subscripts and `final` members are supported. Statics are reached through the
   chain.
+- **Type members.** A hierarchy with an overridable type member (`class func`, computed
+  `class var`, `required init`) or an `open` root has metatypes: `trait C__Meta` per class, a
+  unit `C__Type` per class implementing its chain's traits, and `C.Type` as
+  `ClassType<dyn C__Meta>`. A type member's body takes the metatype it was called on, so
+  `Self.m()` in an inherited member reaches the subclass's override; `type(of: obj)`,
+  `Self` in an instance method, `t.init()` and `super.m()` work as in Swift
+  ([decision note](decisions/346-class-member-overrides.md)).
 
 **Values.**
 - An upcast is Rust's unsizing coercion, `(v) as Rc<dyn Animal__Class>`, at every coercion
@@ -740,7 +748,7 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    `deinit`s in the middle of the loop (#394). A variable is iterated by a copy, so its objects
    live as long as it does. Any other sequence is held by the loop until it ends
    (`ts_keep_alive`), as Swift's iterator holds the collection's buffer.
-4. **Inheritance** (section 14) has the differences listed in section 11 of the proposal: no overridden `class` members or metatypes, no covariant subscript or property overrides, and the shapes that are still errors.
+4. **Inheritance** (section 14) has the differences listed in section 11 of the proposal (no covariant subscript or property overrides, and the shapes that are still errors), except that overridden `class` members and the metatypes of hierarchies with them are now supported ([decision note](decisions/346-class-member-overrides.md)); a type member declared in an extension dispatches statically.
 5. **Exclusivity is always checked dynamically.** Swift diagnoses some conflicts at compile time
    (local variables, struct properties). For class properties both check at run time. RustySwift's
    message names `Class.property` and the access kinds instead of an address.

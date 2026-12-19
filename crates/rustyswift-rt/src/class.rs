@@ -64,6 +64,54 @@ pub trait Class: 'static {
     }
 }
 
+/// The metatype object of a class whose hierarchy has overridable type members (`class func`,
+/// `class var`, `required init`): every class `C` of the hierarchy has a unit struct `C__Type`
+/// that implements the hierarchy's metatype traits (`trait C__Meta`), whose methods are the
+/// type members, dispatched on the class the value stands for.
+pub trait ClassMeta: 'static {
+    /// [`Class::NAME`] of the class this metatype stands for.
+    fn ts_class_name(&self) -> &'static str;
+}
+
+/// A Swift metatype value of such a class (`Base.Type`, `Sub.self`, `type(of: obj)`):
+/// `ClassType<dyn Base__Meta>`. It coerces like the reference it holds
+/// (`ClassType<Sub__Type>` to `ClassType<dyn Base__Meta>`), and calls on it dispatch through the
+/// trait object (`t.0.make()`).
+pub struct ClassType<M: ?Sized + 'static>(pub &'static M);
+
+impl<M: ?Sized> Clone for ClassType<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<M: ?Sized> Copy for ClassType<M> {}
+impl<M: ?Sized + std::marker::Unsize<N>, N: ?Sized> std::ops::CoerceUnsized<ClassType<N>> for ClassType<M> {}
+impl<M: ?Sized> std::ops::Deref for ClassType<M> {
+    type Target = M;
+    fn deref(&self) -> &M {
+        self.0
+    }
+}
+impl<M: ?Sized + ClassMeta, N: ?Sized + ClassMeta> PartialEq<ClassType<N>> for ClassType<M> {
+    fn eq(&self, other: &ClassType<N>) -> bool {
+        self.0.ts_class_name() == other.0.ts_class_name()
+    }
+}
+impl<M: ?Sized + ClassMeta> std::fmt::Debug for ClassType<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.ts_class_name())
+    }
+}
+impl<M: ?Sized + ClassMeta> crate::SwiftDescription for ClassType<M> {
+    fn description(&self) -> String {
+        let n = self.0.ts_class_name();
+        n.split_once('.').map_or(n, |(_, name)| name).to_string()
+    }
+    fn debugDescription(&self) -> String {
+        self.0.ts_class_name().to_string()
+    }
+}
+
 /// The dyn-compatible view of a class object: every [`Class`] implements it.
 ///
 /// `AnyObject` used as a type is `Rc<dyn ClassObject>`. A class-constrained protocol
