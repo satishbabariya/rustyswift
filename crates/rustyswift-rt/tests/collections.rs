@@ -77,7 +77,6 @@ fn reduce_into_and_friends() {
     assert_eq!(vec![vec![1i64], vec![2, 3]].flatMap(|__0| __0), vec![1, 2, 3]);
     assert_eq!(strs(&["1", "x", "3"]).compactMap(|__0| ::rustyswift_rt::ts_convert::<i64, _>(__0)), vec![1, 3]);
     assert_eq!(xs.sorted__by(|__0, __1| __0 > __1), vec![3, 2, 2, 1]);
-    assert_eq!(xs.firstIndex__where(|__0| __0 > 1), Some(1));
     assert_eq!((1..=7).chunks__ofCount(3), vec![vec![1i64, 2, 3], vec![4, 5, 6], vec![7]]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined(), vec![1, 2, 3]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined__separator(vec![0]), vec![1, 2, 0, 3]);

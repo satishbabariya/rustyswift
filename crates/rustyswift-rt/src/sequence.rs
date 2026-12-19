@@ -33,11 +33,6 @@ pub(crate) fn partial<T: PartialOrd>(a: &T, b: &T) -> Ordering {
 /// `fn ts_elems(&self)` and `fn ts_first_element(&self)`.
 macro_rules! seq_core {
     () => {
-        /// Swift `forEach(_:)`.
-        fn forEach<F: FnMut(Self::Element)>(&self, f: F) {
-            // (an iterator is not advanced past an element whose closure threw)
-            $crate::errors::ts_until_stopped(self.ts_elems()).for_each(f)
-        }
         /// Swift `map(_:)` (renamed: collides with `Iterator::map`). Returns an Array.
         fn ts_map<U, F: FnMut(Self::Element) -> U>(&self, f: F) -> Vec<U> {
             $crate::errors::ts_until_stopped(self.ts_elems()).map(f).collect()
@@ -53,10 +48,6 @@ macro_rules! seq_core {
         /// Swift `enumerated()`, giving `(offset, element)` pairs (`.offset`/`.element` via [`SwiftPair`](crate::tuple::SwiftPair)).
         fn enumerated(&self) -> Vec<(i64, Self::Element)> {
             self.ts_elems().enumerate().map(|(i, e)| (i as i64, e)).collect()
-        }
-        /// Swift `firstIndex(where:)`.
-        fn firstIndex__where<F: FnMut(Self::Element) -> bool>(&self, f: F) -> Option<i64> {
-            self.ts_elems().position(f).map(|i| i as i64)
         }
         /// Swift `min(by:)`. The closure is `areInIncreasingOrder(&a, &b)`.
         fn min__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element> {
@@ -86,10 +77,6 @@ macro_rules! seq_core {
             let mut v: Vec<_> = self.ts_elems().collect();
             v.sort_by(|a, b| $crate::sequence::ordering_from(&mut f, a, b));
             v
-        }
-        /// Swift `first` (renamed: collides with slice `first()`, which returns `Option<&T>`).
-        fn ts_first(&self) -> Option<Self::Element> {
-            self.ts_first_element()
         }
         /// Swift `makeIterator()`: an iterator over a copy of the elements, whose `next()`
         /// returns each in turn and then `nil`.

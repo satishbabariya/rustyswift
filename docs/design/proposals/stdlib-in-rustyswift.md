@@ -1151,6 +1151,58 @@ and `min()`, generic functions over `T: Strideable`, integer overflow at the end
 float strides, and `where T.Stride == Int` / `== Double` through `Strideable` and
 `BinaryInteger`.
 
+### 2.18 `forEach`, `firstIndex(where:)` and `first` (`Sequence.swift`; #470, stage 2)
+
+Three more members of `seq_core!` move into the core's `extension Sequence` (§2.13):
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` (`seq_core!`) |
+|---|---|---|
+| `forEach(_:)` | `for e in self { body(e); if rustyswift_rt.errors.ts_try_stopped() { return } }` | `forEach` |
+| `firstIndex(where:)` | `var i = 0; for e in self { if predicate(e) { return i }; i += 1 }; return nil` | `firstIndex__where` |
+| `first` | `ts_first_element()` (the receiver's hook, §2.9) | `ts_first` |
+
+- **Stopping after a throw.** The runtime's `forEach` read `ts_until_stopped(ts_elems())`: once a
+  throwing closure's wrapper records an error, the next element is not taken, so a `forEach` over
+  an endless sequence ends. The core says the same after each call to `body`. To name the check,
+  the standard library may now use the runtime as a crate, as it uses `std`
+  (`rustyswift_rt.errors.ts_try_stopped()`); a program still may not (`is_extern_crate`,
+  `implicit_member`).
+- Both loops leave only by `return`, so they iterate internally (`try_for_each`, §2.13).
+  `firstIndex(where:)`'s `i += 1` is a compound assignment, which a closure may do.
+- `firstIndex(where:)` stays an offset, on every sequence, as the runtime's was. Swift declares it
+  on `Collection`, where it returns an `Index`; that difference is unchanged.
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s. A
+`-C opt-level=3` program calling each member on Arrays of `Int` and `String`, half-open and closed
+ranges, a `Set`, a `Dictionary`, a `String` and a generic `S: Sequence` (`n = 3000`), the
+function's own instructions (static) and those it executes, by callgrind, `main` → this change:
+
+| Function | Static | Executed | Ratio |
+|---|---|---|---|
+| `forEachInts` | 46 → 50 | 5,275 → 5,275 | 1.000 |
+| `forEachStrings` | 73 → 64 | 902,788 → 902,785 | 1.000 |
+| `forEachRange`, `forEachClosed`, `forEachSet`, `forEachDict`, `forEachText` | same | same, −13, −6 | 1.000 |
+| `firstIndexInts`, `firstIndexRange`, `firstIndexClosed` | same | same, same, +1 | 1.000 |
+| `firstIndexStrings` | same | 612,326 → 618,326 | 1.010 |
+| `firstIndexSet` (no match) | same | 43,795 → 46,799 | 1.069 |
+| `firstInts`, `firstStrings`, `firstSet`, `firstText`, `firstRange` | same | same | 1.000 |
+| `genericForEach`, `genericFirstIndex` (`S: Sequence`) | — | +5, +4 | 1.000 |
+
+`firstIndex(where:)` on a `Set` that has no match executes one more instruction per element, and
+on an Array of `String`s two: the runtime's `position` carries the offset in `try_fold`'s
+accumulator, and the loop keeps the captured `i` in the closure's environment.
+
+**Tests.** `tests/run/stdlib_core_sequence.swift` gains each member on every kind of receiver,
+through a generic function and in the program's own extensions, and a throwing `forEach` over an
+endless sequence of the program's and over `1...`. Its output equals swiftc's. The runtime's unit
+tests lose their asserts of the three members.
+
+**What is left of `seq_core!`**: `map`, `compactMap`, `flatMap`, `enumerated`, `min(by:)`,
+`max(by:)`, `sorted()`, `sorted(by:)` and `makeIterator`. The comparator forms take
+`areInIncreasingOrder` as `(&Element, &Element) -> Bool`, so that sorting does not copy elements;
+the core cannot declare a closure parameter that borrows (`(borrowing Element, borrowing
+Element) -> Bool`) yet. The ones that build an Array are discussed in §2.13.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -1270,7 +1322,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and the first eight algorithms of `seq_core!` moved (§2.13). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and eleven algorithms of `seq_core!` moved (§2.13, §2.18). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1336,8 +1388,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    lowering use. That is a compiler refactor before it is a port. Its first stage, one element
    source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
    of generic sequences read that source too (§2.12). The core's `extension Sequence` is now
-   implemented for every receiver, with the kind as a parameter of its trait, and the first
-   eight algorithms are written in it (§2.13).
+   implemented for every receiver, with the kind as a parameter of its trait, and eleven
+   algorithms are written in it (§2.13, §2.18).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
    back E0034 when a program declares the same member. The fix is for the compiler to rename the
@@ -1391,7 +1443,7 @@ comparison of the moved functions, as in section 3.
    an `import`. The labels, return types and `throws` of core functions then come from the
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
-   share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13),
+   share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18),
    `seq_search!` and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
