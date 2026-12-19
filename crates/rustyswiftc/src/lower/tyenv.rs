@@ -813,6 +813,11 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 };
             }
+            // `T.bus` with `T: HasBus`: the protocol's static requirement (when its type does not
+            // depend on the conformer)
+            if self.is_generic_name(&tname) {
+                return self.generic_protocols(&tname).iter().find_map(|p| self.ix.property_type(p, &name.name)).filter(|t| !mentions(t, &[]) && !super::mentions_self(t)).map(|t| self.norm_ty(t));
+            }
             return self.ix.property_type(&tname, &name.name).filter(|t| !mentions(t, &[])).map(|t| self.norm_ty(t));
         }
         // a local initialized from a labeled tuple literal: `t.a` is element `i` of its type,

@@ -14,3 +14,9 @@ Holder.bus.n += 1
 Holder.bus.n += 1
 Holder.count += 3
 print(Holder.bus.n, Holder.count)
+final class Tank { var n = 0 }
+protocol HasTank { static var bus: Tank { get } }
+struct Depot: HasTank { static let bus = Tank() }
+func use<T: HasTank>(_ t: T.Type) { T.bus.n += 1 }
+use(Depot.self); use(Depot.self)
+print(Depot.bus.n)

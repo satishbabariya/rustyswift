@@ -1895,6 +1895,27 @@ impl<'a> Lcx<'a> {
                     let owner = self.self_type_name().unwrap_or_default();
                     // a `static var` is a global cell (#241), declared with the module's globals
                     if self.static_cell(&owner, &id.name).is_some() {
+                        // a shared `static let` (`static let bus = Pool()`) also has a getter
+                        // reading its cell, for a protocol's `static var bus: Pool { get }`
+                        if v.is_let
+                            && let Some(ty) = v.ty.clone().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)))
+                        {
+                            let span = id.span;
+                            let read = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfType, span }), id.clone()), span };
+                            let f = FuncDecl {
+                                name: id.clone(),
+                                generics: Generics::default(),
+                                params: vec![],
+                                effects: Effects::default(),
+                                ret: Some(ty),
+                                body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Return(Some(read)), span }], span }),
+                            };
+                            let mut si = m.clone();
+                            si.mods = Modifiers { is_static: true, ..Default::default() };
+                            if let Some(func) = self.func(&si, &f, kind) {
+                                out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
+                            }
+                        }
                         return;
                     }
                     if self.ix.lazy_statics.contains(&(owner, id.name.clone())) {
