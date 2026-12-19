@@ -409,7 +409,9 @@ impl<'a> Parser<'a> {
                 if ctx != DeclCtx::Class {
                     self.error(tok.span, "deinitializers may only be declared within a class");
                 }
+                self.fn_names.push("deinit".into());
                 let body = self.parse_block();
+                self.fn_names.pop();
                 vec![item(self, ItemKind::Deinit(body), attrs, mods)]
             }
             TokenKind::Keyword(Keyword::Enum) => {
@@ -587,7 +589,13 @@ impl<'a> Parser<'a> {
                     let sp = self.span();
                     self.error(sp, "computed properties must be declared with `var`");
                 }
+                let name = match &pattern.kind {
+                    PatternKind::Ident(id) => id.name.clone(),
+                    _ => String::new(),
+                };
+                self.fn_names.push(name);
                 acc = self.parse_accessor_block(ctx);
+                self.fn_names.pop();
                 if init.is_some() && (acc.getter.is_some() || acc.setter.is_some()) {
                     self.error(pattern.span, "a property with an initial value cannot have `get`/`set` accessors");
                 }
@@ -741,7 +749,9 @@ impl<'a> Parser<'a> {
         };
         let mut acc = Accessors::default();
         if self.at(&TokenKind::LBrace) {
+            self.fn_names.push(function_name("subscript", &params));
             acc = self.parse_accessor_block(ctx);
+            self.fn_names.pop();
         } else if ctx != DeclCtx::Protocol {
             self.check(TokenKind::LBrace);
             self.error_expected();
@@ -782,7 +792,10 @@ impl<'a> Parser<'a> {
             generics.where_clause = self.parse_where_clause();
         }
         let body = if self.at(&TokenKind::LBrace) {
-            Some(self.parse_block())
+            self.fn_names.push(function_name(&name.name, &params));
+            let b = self.parse_block();
+            self.fn_names.pop();
+            Some(b)
         } else {
             self.record("`{`");
             None
@@ -812,7 +825,9 @@ impl<'a> Parser<'a> {
         if self.at_kw(Keyword::Where) {
             generics.where_clause = self.parse_where_clause();
         }
+        self.fn_names.push(function_name("init", &params));
         let body = if self.at(&TokenKind::LBrace) { Some(self.parse_block()) } else { None };
+        self.fn_names.pop();
         InitDecl { failable, generics, params, effects, body, kw_span, rust_base: None }
     }
 
@@ -1155,4 +1170,10 @@ struct Accessors {
     did_set: Option<Accessor>,
     /// a protocol requirement's `{ get set }`
     settable: bool,
+}
+
+/// A declaration's name as Swift's `#function` spells it: `greet(name:_:)`, `init()`.
+fn function_name(base: &str, params: &[Param]) -> String {
+    let labels: String = params.iter().map(|p| format!("{}:", p.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
+    format!("{base}({labels})")
 }

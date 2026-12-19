@@ -613,8 +613,23 @@ pub enum ExprKind {
     Switch(Box<SwitchExpr>),
     /// `a..<`, `...b` style one-sided ranges: (lo, hi, closed)
     Range(Option<Box<Expr>>, Option<Box<Expr>>, bool),
+    /// `#name`, `#path.name` (#427): a Rust macro, called as the callee of a `Call`
+    /// (`#vec(1, 2)`, `#serde_json.json(x)`), or one of Swift's own forms (`#line`, `#function`)
+    Macro(MacroName),
+    /// `case <pattern>`, an argument of a Rust macro that takes a pattern (`#matches(x, case .a)`)
+    CasePattern(Box<Pattern>),
     /// placeholder produced after a syntax error
     Error,
+}
+
+/// The name after `#` (#427).
+#[derive(Clone, Debug)]
+pub struct MacroName {
+    /// `#std.vec`: `std`, `vec`
+    pub path: Vec<Ident>,
+    /// `#function`: the enclosing declaration's name as Swift spells it (`greet(name:)`), `None`
+    /// at top level
+    pub function: Option<String>,
 }
 
 #[derive(Clone, Debug)]

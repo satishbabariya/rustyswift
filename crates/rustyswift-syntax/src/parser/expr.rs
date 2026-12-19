@@ -742,6 +742,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        // `case <pattern>`: a Rust macro's pattern argument (`#matches(x, case .some(1))`, #427)
+        if label.is_none() && self.at_kw(Keyword::Case) {
+            self.bump();
+            let pat = self.parse_pattern();
+            let span = lo.to(self.prev_span);
+            return Arg { label, value: mk(ExprKind::CasePattern(Box::new(pat)), span), span };
+        }
         // a custom operator as a function value (`reduce(M.empty, <>)`): `{ $0 <> $1 }`
         if let TokenKind::CustomOp(name, _) = &self.tok().kind
             && matches!(self.nth(1).kind, TokenKind::Comma | TokenKind::RParen)
@@ -846,6 +853,7 @@ impl<'a> Parser<'a> {
                 mk(ExprKind::Dollar(*n, lo), lo)
             }
             TokenKind::Backslash => self.parse_key_path(),
+            TokenKind::Hash => self.parse_pound(),
             TokenKind::Underscore => {
                 self.bump();
                 mk(ExprKind::Discard, lo)
@@ -893,6 +901,75 @@ impl<'a> Parser<'a> {
                 mk(ExprKind::Error, lo.shrink_to_lo())
             }
         }
+    }
+
+    /// `#name`, `#path.name` (#427): a Rust macro's name (the call's `(…)` is parsed as for any
+    /// callee) or one of Swift's own forms (`#line`, `#function`). `#if` is an error here.
+    fn parse_pound(&mut self) -> Expr {
+        let hash = self.bump().span;
+        if self.span().lo != hash.hi || !self.at_name_like() {
+            self.error(hash, "expected a macro name directly after `#`, such as `#vec(1, 2)`");
+            return mk(ExprKind::Error, hash);
+        }
+        let first = self.bump_name();
+        if matches!(first.name.as_str(), "if" | "elseif" | "else" | "endif") {
+            self.error(
+                hash.to(first.span),
+                format!("conditional compilation (`#{}`) is not supported; a declaration can take `@cfg(…)`", first.name),
+            );
+            // skip the whole `#if … #endif`, so its branches are not reported too
+            let mut depth = i32::from(first.name == "if");
+            while !self.at_eof() && depth > 0 {
+                if self.at(&TokenKind::Hash) && self.span().hi == self.nth(1).span.lo {
+                    match self.nth(1).ident_name().or(match self.nth(1).kind {
+                        TokenKind::Keyword(k) => Some(k.as_str()),
+                        _ => None,
+                    }) {
+                        Some("if") => depth += 1,
+                        Some("endif") => depth -= 1,
+                        _ => {}
+                    }
+                }
+                self.bump();
+            }
+            if !self.at_eof() && depth == 0 && first.name == "if" {
+                self.bump(); // `endif`
+            }
+            return mk(ExprKind::Error, hash.to(self.prev_span));
+        }
+        // `#available(macOS 10.15, *)`: its arguments are not expressions
+        if matches!(first.name.as_str(), "available" | "unavailable") {
+            self.error(
+                hash.to(first.span),
+                format!("`#{}` is not available in RustySwift: it checks an Apple platform version, and RustySwift has none", first.name),
+            );
+            if self.at(&TokenKind::LParen) {
+                let mut depth = 0;
+                loop {
+                    match self.tok().kind {
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => depth -= 1,
+                        TokenKind::Eof => break,
+                        _ => {}
+                    }
+                    self.bump();
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            return mk(ExprKind::Error, hash.to(self.prev_span));
+        }
+        let mut path = vec![first];
+        // a path is a Rust macro's: Swift's own forms are single names (`#line.description`)
+        if !SWIFT_POUND_FORMS.contains(&path[0].name.as_str()) {
+            while self.at(&TokenKind::Period) && self.span().lo == self.prev_span.hi && matches!(self.nth(1).kind, TokenKind::Ident { .. } | TokenKind::Keyword(_)) {
+                self.bump();
+                path.push(self.bump_name());
+            }
+        }
+        let function = (path.len() == 1 && path[0].name == "function").then(|| self.fn_names.last().cloned()).flatten();
+        mk(ExprKind::Macro(MacroName { path, function }), hash.to(self.prev_span))
     }
 
     /// Speculatively parse `<T, U>` after an identifier in expression position. Accepted
@@ -1054,6 +1131,7 @@ impl<'a> Parser<'a> {
 
     fn parse_interpolation(&mut self, tokens: Vec<Token>, span: Span) -> Expr {
         let mut sub = Parser::new(self.src, self.base, tokens);
+        sub.fn_names = self.fn_names.clone();
         // (the enclosing file's operators: `"\(2 <> 3 + 4)"` groups as it does outside)
         sub.custom_ops = self.custom_ops.clone();
         sub.depth = self.depth;
@@ -1415,3 +1493,10 @@ fn init_callee(e: Expr) -> Expr {
         kind => Expr { kind, span: e.span },
     }
 }
+
+/// The `#` forms that are Swift's own, not a Rust macro (#427).
+pub const SWIFT_POUND_FORMS: &[&str] = &[
+    "line", "column", "file", "filePath", "fileID", "function", "dsohandle", "warning", "error", "available", "unavailable",
+    "selector", "keyPath", "colorLiteral", "imageLiteral", "fileLiteral", "Preview", "externalMacro", "isolation",
+    "sourceLocation", "expect", "require",
+];

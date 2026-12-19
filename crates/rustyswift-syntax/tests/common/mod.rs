@@ -419,6 +419,14 @@ pub fn expr(e: &Expr) -> String {
             lo.as_ref().map(|e| expr(e)).unwrap_or("_".into()),
             hi.as_ref().map(|e| expr(e)).unwrap_or("_".into())
         ),
+        ExprKind::Macro(m) => {
+            let path = m.path.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(".");
+            match &m.function {
+                Some(f) => format!("#{path}[{f}]"),
+                None => format!("#{path}"),
+            }
+        }
+        ExprKind::CasePattern(p) => format!("(case {})", pat(p)),
         ExprKind::Error => "<error>".into(),
     }
 }

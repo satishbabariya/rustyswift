@@ -972,6 +972,8 @@ impl<'a> Resolver<'a> {
             | ExprKind::Discard
             | ExprKind::ImplicitMember(_)
             | ExprKind::OperatorRef(_)
+            | ExprKind::Macro(_)
+            | ExprKind::CasePattern(_)
             | ExprKind::Error => {}
         }
     }
@@ -1735,6 +1737,8 @@ impl Analyzer<'_> {
             | ExprKind::Discard
             | ExprKind::ImplicitMember(_)
             | ExprKind::OperatorRef(_)
+            | ExprKind::Macro(_)
+            | ExprKind::CasePattern(_)
             | ExprKind::Error => live,
         }
     }

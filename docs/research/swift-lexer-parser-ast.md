@@ -1017,7 +1017,8 @@ suffix        = "." ( ident [generic_args] | int_lit )       ; may start a new l
               | POSTFIX_Q                                     ; optional chain
               | POSTFIX_BANG ;                                ; force unwrap
 args          = arg { "," arg } [","] ;
-arg           = [ ident ":" ] expr ;
+arg           = [ ident ":" ] expr
+              | "case" pattern ;                              ; a Rust macro's pattern argument (#427)
 trailing_closure = closure { ident ":" closure } ;
 primary       = int_lit | float_lit | string_lit | char_lit | "true" | "false" | "nil"
               | ident [generic_args] | "self" | "Self" | dollar_ident | "_"
@@ -1025,7 +1026,13 @@ primary       = int_lit | float_lit | string_lit | char_lit | "true" | "false" |
               | "(" [ arg { "," arg } ] ")"                  ; paren / tuple
               | "[" [ expr { "," expr } [","] ] "]"          ; array
               | "[" ( ":" | expr ":" expr { "," expr ":" expr } [","] ) "]"  ; dict
-              | closure | if_expr | switch_expr ;
+              | closure | if_expr | switch_expr
+              | pound ;
+pound         = "#" NOWS ident { NOWS "." ident } ;          ; #427: a Rust macro called with
+                                                             ; "(" args ")" (`#vec(1, 2)`,
+                                                             ; `#std.vec(1)`), or Swift's own
+                                                             ; `#line`, `#function`, … (one name);
+                                                             ; `#if`, `#available(…)` are errors
 closure       = "{" [ closure_sig "in" ] stmts "}" ;
 closure_sig   = [ "[" capture { "," capture } "]" ]
                 ( ident { "," ident } | "(" [ cparam { "," cparam } ] ")" )

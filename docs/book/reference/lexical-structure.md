@@ -249,4 +249,6 @@ An attribute starts with `@`. RustySwift understands:
 
 - Single-quoted character literals (`'x'`) are a RustySwift addition.
 - Hexadecimal floating-point literals and the overflow operators (`&+`) are not supported.
-- `#if` compiler directives and `#selector`/`#keyPath`-style expressions do not exist.
+- `#if` compiler directives, `#available` and `#selector`/`#keyPath`-style expressions do not
+  exist. `#name(…)` calls a Rust macro ([Rust macros](rust-interop.md#rust-macros)); `#line`,
+  `#column`, `#file`, `#fileID`, `#filePath`, `#function`, `#warning` and `#error` are Swift's.

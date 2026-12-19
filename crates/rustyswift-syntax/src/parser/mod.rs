@@ -14,6 +14,8 @@ mod pat;
 mod stmt;
 mod ty;
 
+pub use expr::SWIFT_POUND_FORMS;
+
 use crate::ast::{File, Ident, Item, ItemKind, StmtKind};
 use crate::diag::Diagnostic;
 use crate::lexer::fixity_for;
@@ -65,6 +67,8 @@ pub(crate) struct Parser<'a> {
     /// the custom infix operators the file (and the rest of its module) declares, with their
     /// precedence and associativity (`infix operator <>: AdditionPrecedence`)
     custom_ops: std::collections::HashMap<String, (expr::Prec, expr::Assoc)>,
+    /// the enclosing declarations' names as Swift's `#function` spells them (`greet(name:)`)
+    pub(crate) fn_names: Vec<String>,
 }
 
 /// How far above (or below) its only bound a `precedencegroup` is placed.
@@ -273,6 +277,7 @@ impl<'a> Parser<'a> {
             last_err_pos: None,
             speculating: 0,
             custom_ops: std::collections::HashMap::new(),
+            fn_names: Vec::new(),
         }
         .with_operators()
     }

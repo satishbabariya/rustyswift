@@ -638,6 +638,8 @@ impl Renamer<'_> {
             | ExprKind::Discard
             | ExprKind::ImplicitMember(_)
             | ExprKind::OperatorRef(_)
+            | ExprKind::Macro(_)
+            | ExprKind::CasePattern(_)
             | ExprKind::Error => {}
             ExprKind::Str(parts) => {
                 for p in parts {

@@ -29,6 +29,9 @@
           "include": "#attributes"
         },
         {
+          "include": "#macros"
+        },
+        {
           "include": "#escaped-identifier"
         },
         {
@@ -216,6 +219,15 @@
       "captures": {
         "0": {
           "name": "storage.type.attribute.rustyswift"
+        }
+      }
+    },
+    "macros": {
+      "comment": "`#vec(…)`, `#serde_json.json(…)`: a Rust macro; `#line`, `#function`: Swift's own forms",
+      "match": "(#)([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+      "captures": {
+        "0": {
+          "name": "entity.name.function.macro.rustyswift"
         }
       }
     },

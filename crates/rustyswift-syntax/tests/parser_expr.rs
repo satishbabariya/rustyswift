@@ -140,6 +140,25 @@ fn calls_with_labels() {
 }
 
 #[test]
+fn rust_macros_and_pound_forms() {
+    // `#name(…)` and `#path.name(…)` are calls of a macro name (#427)
+    assert_eq!(ex("#vec(1, 2)"), "(call #vec 1 2)");
+    assert_eq!(ex("#std.vec(1)"), "(call #std.vec 1)");
+    assert_eq!(ex("#serde_json.json(x).to_string()"), "(call (. (call #serde_json.json x) to_string))");
+    assert_eq!(ex("#format(\"{a}\", a: x)"), "(call #format \"{a}\" a: x)");
+    assert_eq!(ex("#matches(x, case .some(1))"), "(call #matches x (case (.some (lit 1))))");
+    // Swift's own forms are single names: `#line.description` is a member of `#line`
+    assert_eq!(ex("#line"), "#line");
+    assert_eq!(ex("#line.description"), "(. #line description)");
+    assert_eq!(sexp("func greet(name: String, _ n: Int) -> String { #function }"), "(func greet ([name name: String] [_ n: Int]) -> String {#function[greet(name:_:)]})");
+    assert_eq!(sexp("struct S { init(a: Int) { _ = #function } }").contains("#function[init(a:)]"), true);
+    assert_eq!(sexp("func f() { _ = \"\\(#function)\" }").contains("#function[f()]"), true);
+    assert!(errors("# vec(1)")[0].contains("expected a macro name directly after `#`"));
+    assert!(errors("#if DEBUG\nf()\n#else\ng()\n#endif\nh()").len() == 1);
+    assert!(errors("if #available(macOS 10.15, *) { f() }")[0].contains("`#available` is not available"));
+}
+
+#[test]
 fn newline_rules() {
     // `(` on a new line is not a call
     assert_eq!(sexp("a\n(b)"), "a\n(paren b)");

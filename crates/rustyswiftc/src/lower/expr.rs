@@ -633,6 +633,13 @@ impl<'a> Lcx<'a> {
         }
         match &e.kind {
             ExprKind::Int(t) => self.int_lit(t, expected, sp),
+            // `#vec(1, 2)`, `#line` (#427)
+            ExprKind::Call(callee, args) if let ExprKind::Macro(m) = &callee.kind => self.rust_macro_call(m, args, callee.span, sp),
+            ExprKind::Macro(m) => match self.pound_literal(m, e.span, sp) {
+                Some(lit) => self.expr_with(&lit, expected),
+                None => self.rb.err_expr(sp),
+            },
+            ExprKind::CasePattern(_) => self.stray_case_pattern(e.span, sp),
             ExprKind::Specialize(..) => match self.specialized_crate_path(e, sp) {
                 Some((p, _)) => self.rb.expr_path(p),
                 None => self.rb.err_expr(sp),
