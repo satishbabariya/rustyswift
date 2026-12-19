@@ -685,6 +685,25 @@ impl<'a> Lcx<'a> {
         vec![]
     }
 
+    /// The index that declares protocol `p`: the program's (with the imported libraries'), else
+    /// the core's (`Strideable`), whose requirements a program's conforming type then witnesses.
+    pub fn protocol_index(&self, p: &str) -> Option<&'a crate::index::Index> {
+        if self.ix.protocols.contains_key(p) {
+            return Some(self.ix);
+        }
+        self.ix.core.as_deref().filter(|c| c.protocols.contains_key(p))
+    }
+
+    /// The declaration of protocol `p`, the program's or the core's (`protocol_index`).
+    pub fn protocol_info(&self, p: &str) -> Option<&'a crate::index::ProtocolInfo> {
+        self.protocol_index(p)?.protocols.get(p)
+    }
+
+    /// Whether `p` is a protocol of the core's that refines `q` (`Strideable` refines `Comparable`).
+    pub fn core_protocol_refines(&self, p: &str, q: &str) -> bool {
+        !self.ix.protocols.contains_key(p) && self.ix.core.as_deref().is_some_and(|c| c.protocols.contains_key(p) && c.owners_for(p).iter().any(|o| o == q))
+    }
+
     /// The protocols a function's where-clause constrains `T.A` to (`where T.Magnitude: P`),
     /// for the generic parameter `t` in scope.
     pub fn generic_assoc_protocols(&self, t: &str, a: &str) -> Vec<String> {
