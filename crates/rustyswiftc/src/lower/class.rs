@@ -1824,7 +1824,7 @@ impl<'a> Lcx<'a> {
             // object, so this one is never called.
             if self.clone_protos.contains(pname) {
                 let src = format!(
-                    "impl __TsClone_{pname} for __TsSelf {{ fn __ts_clone_{pname}(&self) -> ::std::boxed::Box<dyn {pname}> where Self: 'static {{ ::std::unreachable!() }} }}"
+                    "impl __TsClone_{pname} for __TsSelf {{ fn __ts_clone_{pname}(&self) -> ::std::boxed::Box<dyn {pname}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{pname}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}"
                 );
                 for mut glue in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
                     if let r::ItemKind::Impl(imp) = &mut glue.kind {

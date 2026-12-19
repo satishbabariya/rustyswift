@@ -1242,6 +1242,7 @@ impl<'a> Lcx<'a> {
                     self.rb.cast(p, t, sp)
                 }
                 _ if let Some(v) = self.class_cast(inner, *kind, ty, sp) => v,
+                _ if let Some(v) = self.existential_downcast(inner, *kind, ty, sp) => v,
                 _ => {
                     self.err(e.span, "dynamic casts (`as?`, `as!`, `is`) are not supported: rustyswift has no runtime type information");
                     self.rb.err_expr(sp)
@@ -4103,6 +4104,41 @@ impl<'a> Lcx<'a> {
             }
         }
         if found.len() == 1 { found.pop().map(|(_, a, b)| (a, b)) } else { None }
+    }
+
+    /// `e as? Click`, `e as! Click`, `e is Click` where `e: any Event` and `Click` is a struct
+    /// or enum: a downcast through the object's `Any` (`__ts_as_any_Event`, from the hidden copy
+    /// trait every conformer of a copyable existential has). The result is a copy, as in Swift.
+    fn existential_downcast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let target = self.norm_ty(ty);
+        let tname = crate::index::type_head_name(&target)?;
+        if !(self.ix.structs.contains_key(&tname) || self.ix.enums.contains_key(&tname)) || self.ix.protocols.contains_key(&tname) {
+            return None;
+        }
+        let proto = match self.type_of(inner).map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Any(ps)) if ps.len() == 1 => crate::index::type_head_name(&ps[0])?,
+            Some(TypeKind::Path(segs)) if segs.len() == 1 && self.ix.protocols.contains_key(&segs[0].name.name) => segs[0].name.name.clone(),
+            _ => return None,
+        };
+        if !self.clone_protos.contains(&proto) {
+            return None;
+        }
+        let v = if is_place_like(inner) { self.place(inner, false) } else { self.expr(inner) };
+        let any = self.rb.method(v, &format!("__ts_as_any_{proto}"), sp, ThinVec::new(), sp);
+        let t = self.ty(&target, TyPos::Other);
+        Some(match kind {
+            CastKind::Is => self.rb.method_seg(any, self.rb.segment("is", sp, Some(thin_vec![t])), ThinVec::new(), sp),
+            _ => {
+                let r_ = self.rb.method_seg(any, self.rb.segment("downcast_ref", sp, Some(thin_vec![t])), ThinVec::new(), sp);
+                let c = self.rb.method(r_, "cloned", sp, ThinVec::new(), sp);
+                if kind == CastKind::AsForce {
+                    let msg = self.rb.str_lit(&format!("Could not cast value to '{tname}'"), sp);
+                    self.rb.method(c, "expect", sp, thin_vec![msg], sp)
+                } else {
+                    c
+                }
+            }
+        })
     }
 
     /// Is `base.name` a stored property of function type (called as `(base.name)(…)`)?

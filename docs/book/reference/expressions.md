@@ -249,8 +249,37 @@ parentheses. See [Closures](closures.md).
 
 `x as T` is only for numeric conversions between literal-compatible types (`3 as Double`). Use
 `Int(x)`, `Double(x)` and friends to convert values; they check the range. `is`, `as?` and `as!`
-work only from a class existential (`any P` for a class-constrained `P`, or `AnyObject`) to a
-class; see [Classes](classes.md#casts). Other values carry no runtime type information:
+work in two cases:
+
+- From a class existential (`any P` for a class-constrained `P`, or `AnyObject`) to a class; see
+  [Classes](classes.md#casts).
+- From any other `any P` to a struct, enum or class that conforms to `P`. A struct or enum value
+  comes out as a copy.
+
+```swift
+protocol Event { var t: Int { get } }
+struct Click: Event { let t: Int; let x: Int }
+struct Key: Event { let t: Int; let code: String }
+let events: [any Event] = [Click(t: 1, x: 5), Key(t: 2, code: "q")]
+for e in events {
+    switch e {
+    case let c as Click: print("click at", c.x)
+    case is Key: print("a key")
+    default: break
+    }
+}
+for case let k as Key in events { print(k.code) }
+print(events.compactMap { $0 as? Click }.count)
+```
+
+```output
+click at 5
+a key
+q
+1
+```
+
+Other values carry no runtime type information:
 
 ```swift,fail
 let n = 3

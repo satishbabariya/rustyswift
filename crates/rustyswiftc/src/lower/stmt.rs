@@ -153,6 +153,41 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.semi(l));
             }
             StmtKind::For { label, is_case, is_await, pattern, seq, where_clause, body } => {
+                // `for case let k as Key in events { … }` →
+                // `for __e in events { guard let k = __e as? Key[, where] else { continue }; … }`
+                if *is_case
+                    && let Some((is_let, name, t)) = match &pattern.kind {
+                        PatternKind::Cast(inner, t) => match &inner.kind {
+                            PatternKind::Binding { is_let, inner } => Some((*is_let, (**inner).clone(), t.clone())),
+                            _ => Some((true, (**inner).clone(), t.clone())),
+                        },
+                        PatternKind::Binding { is_let, inner } => match &inner.kind {
+                            PatternKind::Cast(n, t) => Some((*is_let, (**n).clone(), t.clone())),
+                            _ => None,
+                        },
+                        PatternKind::Is(t) => Some((true, Pattern { kind: PatternKind::Wildcard, span: pattern.span }, t.clone())),
+                        _ => None,
+                    }
+                {
+                    let psp = pattern.span;
+                    let el = Ident { name: self.gensym("cast_el"), span: psp };
+                    let el_e = Expr { kind: ExprKind::Ident(el.clone(), vec![]), span: psp };
+                    let mut conds = if matches!(name.kind, PatternKind::Wildcard) {
+                        vec![Condition::Expr(Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::Is, t), span: psp })]
+                    } else {
+                        let init = Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::AsOptional, t), span: psp };
+                        vec![Condition::OptionalBinding { is_let, pattern: name, ty: None, init: Some(init), span: psp }]
+                    };
+                    conds.extend(where_clause.iter().cloned().map(Condition::Expr));
+                    let cont = Stmt { kind: StmtKind::Continue(None), span: psp };
+                    let guard = Stmt { kind: StmtKind::Guard { conds, else_block: Block { stmts: vec![cont], span: psp } }, span: psp };
+                    let mut stmts = vec![guard];
+                    stmts.extend(body.stmts.iter().cloned());
+                    let pat = Pattern { kind: PatternKind::Ident(el), span: psp };
+                    let f = StmtKind::For { label: label.clone(), is_case: false, is_await: *is_await, pattern: pat, seq: seq.clone(), where_clause: None, body: Block { stmts, span: body.span } };
+                    self.stmt_into(&Stmt { kind: f, span: s.span }, out);
+                    return;
+                }
                 if !*is_case
                     && *is_await
                     && let Some(w) = self.for_await(label, pattern, seq, where_clause.as_ref(), body, s.span)

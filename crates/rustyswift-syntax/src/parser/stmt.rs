@@ -212,6 +212,12 @@ impl<'a> Parser<'a> {
             }
             let is_case = self.eat_kw(Keyword::Case);
             let mut pattern = if is_case { self.parse_pattern() } else { self.parse_irrefutable_pattern() };
+            // `for case let k as Key in events`
+            if is_case && self.eat_kw(Keyword::As) {
+                let ty = self.parse_type();
+                let span = pattern.span.to(ty.span);
+                pattern = Pattern { kind: PatternKind::Cast(Box::new(pattern), ty), span };
+            }
             if self.eat(TokenKind::Colon) {
                 let ty = self.parse_type();
                 let span = pattern.span.to(ty.span);
