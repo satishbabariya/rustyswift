@@ -9,6 +9,12 @@
 /// Rewrite a whole diagnostic message: code spans (`` `…` ``) get [`rewrite_code`],
 /// then Rust-specific prose is rephrased.
 pub fn rewrite_message(msg: &str) -> String {
+    // "cannot find macro `nosuch` in this scope": called as `#nosuch(…)` (#427)
+    if let Some(rest) = msg.strip_prefix("cannot find macro `")
+        && let Some((name, tail)) = rest.split_once('`')
+    {
+        return format!("cannot find Rust macro `#{name}`{tail}");
+    }
     // `&str` reads as `String` (a string literal's type), which makes "expected `&str`, found
     // `String`" say "expected `String`, found `String`": there, a `&str` is a borrowed string
     let fixed;
@@ -1082,6 +1088,7 @@ mod tests {
         assert_eq!(rewrite_message("expected `&str`, found `i64`"), "expected `String`, found `Int`");
         // a missing type is named as written, not as the core type it stands for (#427)
         assert_eq!(rewrite_message("cannot find type `HashMap` in this scope"), "cannot find type `HashMap` in this scope");
+        assert_eq!(rewrite_message("cannot find macro `nosuch` in this scope"), "cannot find Rust macro `#nosuch` in this scope");
         assert_eq!(rewrite_message("use of undeclared type `HashMap`"), "use of undeclared type `HashMap`");
         // `&&` in an example is a logical operator, not two references (#427)
         assert_eq!(

@@ -251,8 +251,12 @@ here are not handled".
    `failure(<Debug form>)` (`SwiftDescription` impls in `rustyswift_rt::describe`). Other Rust
    types without a Swift description still print with `Debug` as a whole.
 6. **Formatting.** Done: `"\(x, format: ".2")"` and `String(x, format: ".2")` take Rust's format
-   spec and lower to `format!` ([decision note](../decisions/427-format-spec.md)). Other Rust
-   macros (`write!`, `vec!`) remain unavailable.
+   spec and lower to `format!` ([decision note](../decisions/427-format-spec.md)). Done for every
+   Rust expression and statement macro: `#name(args)` and `#path.name(args)`, Swift's
+   freestanding-macro syntax, call one (`#vec(1, 2)`, `#writeln(&out, "{}", x)`,
+   `#assert_eq(a, b)`, `#matches(x, case .some(1))`, `#env("HOME")`, `#serde_json.json(p)`), with
+   each argument a Swift expression lowered to the tokens of its Rust expression
+   ([decision note](../decisions/427-rust-macros.md)).
 
 ## 5. Implementation plan
 
@@ -270,6 +274,8 @@ Each step is one PR and keeps the gate green.
    the migration table of section 3.
 5. **Errors from std calls in Swift words**: gap 1 of section 4 (the `From` error), and `borrow`
    help for gap 3.
-6. **Rust macros** used as expressions (`format!`), which unblocks removing `String(format:)`.
+6. **Rust macros** (done). `"\(x, format: ".2")"` lowers to `format!`, which unblocked removing
+   `String(format:)`; `#name(args)` calls any expression or statement macro
+   ([decision note](../decisions/427-rust-macros.md)).
 7. **Removal** (done). Delete `rustyswift_rt::foundation`, `lower/foundation.rs`, the `CharacterSet`
    typing in `lower/tyenv.rs`, and `foundation.md`, once no test, app, example or doc uses them.

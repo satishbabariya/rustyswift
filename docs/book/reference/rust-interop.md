@@ -357,6 +357,92 @@ error[E0277]: type `Secret` does not conform to protocol `serde.Serialize`
    | |_^ unsatisfied protocol requirement
 ```
 
+## Rust macros
+
+A Rust macro is called with Swift's macro syntax: `#` directly followed by its name, then its
+arguments in parentheses. `#name(…)` calls a macro in scope (all of std's: `vec`, `format`,
+`write`, `writeln`, `println`, `assert_eq`, `matches`, `env`, `concat`, `include_str`, …);
+`#path.name(…)` calls one by its path, as `#std.vec(…)` or a crate's `#serde_json.json(…)`. rustc
+expands the macro, so it is Rust's `vec![…]` or `writeln!(…)` exactly.
+
+```swift
+import std.fmt.Write
+
+let v = #vec(10, 20, 30)
+#assert_eq(v.count, 3)
+var out = String()
+_ = #writeln(&out, "{:>5}|{:<5}|", v[0], "ab")
+_ = #write(out, "{:?}", v)
+print(out)
+let name = "World"
+#println("Hello, {name}! {n:03}", n: v.count)
+print(#format("{:.2}", 3.14159), #matches(v.first, case .some(1...10)))
+print(#concat("rusty", "swift", 1), #line)
+```
+
+```output
+   10|ab   |
+[10, 20, 30]
+Hello, World! 003
+3.14 true
+rustyswift1 12
+```
+
+Each argument is a Swift expression, typed and lowered as it would be anywhere else, and the
+macro gets the tokens of the Rust expression it became:
+
+- A string literal is a Rust string literal (`&str`), as written: format strings, `#env("HOME")`,
+  `#include_str("data.txt")`, `#concat("a", "b")`.
+- Other literals keep Swift's default types: `#vec(1, 2, 3)` is an `[Int]`.
+- A label is Rust's named argument: `#format("{a}-{b}", a: x, b: y)` is
+  `format!("{a}-{b}", a = x, b = y)`. A format string can also name a variable, `"{name}"`.
+- A variable or a property is passed as the place, not a copy: the macro borrows it
+  (`#assert_eq(s, "x")`, `#write(out, …)`) or moves it (`#vec(s)`) by Rust's rules; `copy s` passes
+  a copy, and `&out` a mutable borrow.
+- `case <pattern>` is a Swift pattern, for a macro that takes one: `#matches(x, case .some(1...9))`.
+
+`write!` and `writeln!` return Rust's `fmt::Result`, which rustc warns about when it is unused;
+`_ =` discards it, and `try` passes it on in a throwing function. Writing to a `String` needs
+`import std.fmt.Write`, as in Rust.
+
+A crate's exported macros are called by path, or by name after an `import`:
+
+```swift,ignore
+import serde
+import serde_json.json
+
+@derive(Serialize)
+struct Point {
+    var x: Int
+    var y: Int
+}
+
+let v = #serde_json.json(Point(x: 1, y: 2))
+print(v.to_string(), #json([1, 2, 3]))
+```
+
+```text
+{"x":1,"y":2} [1,2,3]
+```
+
+Swift's own forms are not Rust macros and keep their meaning: `#line`, `#column`, `#file`,
+`#filePath`, `#fileID` and `#function` are the source position and the enclosing declaration's
+name (`greet(name:)`), `#warning("…")` and `#error("…")` report at compile time. Rust's `line!()` is
+`#std.line()`. `#if`, `#available`, `#selector`, `#keyPath`, `#Preview` and the other Swift forms
+that need Apple's platforms or Swift's macro plugins are errors. A RustySwift program cannot
+declare a macro, and an item macro (`macro_rules!`, `thread_local!`) cannot be called: a macro's
+arguments are Swift expressions. `vec![x; n]` is `Array(repeating: x, count: n)`.
+
+A macro that does not exist is rustc's error, in Swift spelling:
+
+```swift,fail
+#nosuch(1)
+```
+
+```error
+cannot find Rust macro `#nosuch` in this scope
+```
+
 ## Attributes
 
 An attribute that is not one of Swift's own is passed to Rust as an attribute, with its arguments
@@ -433,6 +519,6 @@ members of public types, are visible outside the crate (see
 
 - A package registry: crates come from a Cargo package passed with `--deps` (or named in a
   package's `rustyswift.toml`).
-- Rust macros (`vec!`, `format!`), lifetimes, `unsafe`, and raw pointers.
+- Lifetimes, `unsafe`, and raw pointers; declaring a macro, and calling an item macro.
 - Automatic mutable borrows for Rust functions that take `&mut T`: pass the argument `inout`, `&x`.
 - Rust attributes on classes, extensions, protocols and type aliases.

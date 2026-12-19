@@ -32,7 +32,12 @@ use rustc_session::parse::ParseSess;
 use rustc_span::{FileName, Span};
 
 /// Fill `tokens` on every struct, enum and union in the crate (and on their outer attributes).
+/// First, the lowering's Rust macro placeholders become `MacCall`s ([`Macros`]).
 pub fn fill(psess: &ParseSess, krate: &mut ast::Crate) {
+    let mut m = Macros { psess };
+    for item in krate.items.iter_mut() {
+        m.visit_item(item);
+    }
     let mut f = Filler { psess };
     for item in krate.items.iter_mut() {
         f.visit_item(item);
@@ -41,6 +46,103 @@ pub fn fill(psess: &ParseSess, krate: &mut ast::Crate) {
 
 struct Filler<'a> {
     psess: &'a ParseSess,
+}
+
+/// Rust macros called from RustySwift (#427, `lower/macros.rs`): the lowering emits
+/// `__rustyswift_macro(path, args…)` with each argument a lowered expression (`name = value` for a
+/// labeled one, `let P = guard` for a `case` pattern, `_` for no guard), so the passes after it
+/// rewrite their paths as any other. Here each becomes `path!(args…)`, innermost first: every
+/// argument is printed, lexed and re-parsed, and its tokens take the spans of the lowered nodes
+/// they came from (as an item's do for a derive). A placeholder that is a whole statement
+/// (`#writeln(…);`) becomes a statement macro.
+struct Macros<'a> {
+    psess: &'a ParseSess,
+}
+
+fn is_macro_placeholder(e: &ast::Expr) -> bool {
+    matches!(&e.kind, ast::ExprKind::Call(f, _) if matches!(&f.kind, ast::ExprKind::Path(None, p)
+        if p.segments.len() == 1 && p.segments[0].ident.name.as_str() == crate::lower::macros::MACRO_PLACEHOLDER))
+}
+
+impl Macros<'_> {
+    fn mac_call(&self, e: &ast::Expr) -> Box<ast::MacCall> {
+        let ast::ExprKind::Call(_, args) = &e.kind else { unreachable!() };
+        let ast::ExprKind::Path(None, path) = &args[0].kind else { unreachable!() };
+        let mut tts: Vec<TokenTree> = vec![];
+        for (i, a) in args[1..].iter().enumerate() {
+            if i > 0 {
+                tts.push(TokenTree::token_alone(TokenKind::Comma, a.span));
+            }
+            match &a.kind {
+                ast::ExprKind::Let(pat, guard, ..) => {
+                    let src = pprust::pat_to_string(pat);
+                    tts.extend(lex(self.psess, &src, Some(pat.span)).unwrap_or_default().iter().cloned());
+                    if !matches!(guard.kind, ast::ExprKind::Underscore) {
+                        tts.push(TokenTree::token_alone(TokenKind::Ident(rustc_span::kw::If, rustc_ast::token::IdentKind::Normal), guard.span));
+                        tts.extend(expr_tokens(self.psess, guard).iter().cloned());
+                    }
+                }
+                _ => tts.extend(expr_tokens(self.psess, a).iter().cloned()),
+            }
+        }
+        Box::new(ast::MacCall {
+            path: path.clone(),
+            args: Box::new(ast::DelimArgs { dspan: DelimSpan::from_single(e.span), delim: rustc_ast::token::Delimiter::Parenthesis, tokens: TokenStream::new(tts) }),
+        })
+    }
+}
+
+impl MutVisitor for Macros<'_> {
+    fn visit_expr(&mut self, e: &mut ast::Expr) {
+        mut_visit::walk_expr(self, e);
+        if is_macro_placeholder(e) {
+            e.kind = ast::ExprKind::MacCall(self.mac_call(e));
+        }
+    }
+
+    fn visit_block(&mut self, b: &mut ast::Block) {
+        for s in b.stmts.iter_mut() {
+            if let ast::StmtKind::Semi(e) = &mut s.kind
+                && is_macro_placeholder(e)
+            {
+                mut_visit::walk_expr(self, e);
+                let mac = self.mac_call(e);
+                s.kind = ast::StmtKind::MacCall(Box::new(ast::MacCallStmt { mac, style: ast::MacStmtStyle::Semicolon, attrs: Default::default(), tokens: None }));
+            }
+        }
+        mut_visit::walk_block(self, b);
+    }
+}
+
+/// The token stream of a lowered expression, spanned into the rustyswift source (all at the
+/// expression's span if the printed text does not re-parse to the same shape).
+fn expr_tokens(psess: &ParseSess, e: &ast::Expr) -> TokenStream {
+    let src = pprust::expr_to_string(e);
+    let fallback = || lex(psess, &src, Some(e.span)).unwrap_or_default();
+    let Some(stream) = lex(psess, &src, None) else { return fallback() };
+    let mut parser = Parser::new(psess, stream.clone(), None);
+    let reparsed = match parser.parse_expr() {
+        Ok(x) if parser.token.kind == TokenKind::Eof => x,
+        Ok(_) => return fallback(),
+        Err(diag) => {
+            diag.cancel();
+            return fallback();
+        }
+    };
+    let mut lowered = Nodes(vec![]);
+    lowered.visit_expr(e);
+    let mut printed = Nodes(vec![]);
+    printed.visit_expr(&reparsed);
+    if lowered.0.len() != printed.0.len() || lowered.0.iter().zip(&printed.0).any(|(a, b)| a.0 != b.0) {
+        return fallback();
+    }
+    let mut map: Vec<(Span, Span)> = vec![(reparsed.span, e.span)];
+    for ((_, orig), (_, fake)) in lowered.0.iter().zip(&printed.0) {
+        if !orig.is_dummy() && !fake.is_dummy() {
+            map.push((*fake, *orig));
+        }
+    }
+    respan(&stream, &map, e.span)
 }
 
 /// Does the item carry an attribute that may be a macro (anything but the lowering's `allow`s)?

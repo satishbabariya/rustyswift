@@ -104,6 +104,27 @@ print("[\("Ada", format: ">width$")][\(2.25, format: "<width$.digits$")]")
 [     Ada][2.2     ]
 ```
 
+Rust's formatting macros can be called directly too ([Rust macros](rust-interop.md#rust-macros)):
+`#format` returns a `String`, and `#write`/`#writeln` append to one (with
+`import std.fmt.Write`). Their format string is Rust's, `{}` placeholders included:
+
+```swift
+import std.fmt.Write
+
+var report = String()
+for (item, qty) in [("apples", 3), ("kiwis", 12)] {
+    _ = #writeln(&report, "{item:<8}{qty:>4}")
+}
+print(report, terminator: "")
+print(#format("{:08.3}|{:+}|{:#b}", 3.14159, 7, 5))
+```
+
+```output
+apples     3
+kiwis     12
+0003.142|+7|0b101
+```
+
 ## Counting and Unicode
 
 `count` is the number of grapheme clusters. A flag, a family emoji, or an `e` followed by a

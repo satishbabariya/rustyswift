@@ -577,6 +577,9 @@ impl<'a> Lcx<'a> {
             ExprKind::Int(_) => named_type("Int"),
             ExprKind::Float(_) => named_type("Double"),
             ExprKind::Str(_) => named_type("String"),
+            // Swift's `#line`, `#file`, … (#427)
+            ExprKind::Macro(m) if m.path.len() == 1 && matches!(m.path[0].name.as_str(), "line" | "column") => named_type("Int"),
+            ExprKind::Macro(m) if m.path.len() == 1 && matches!(m.path[0].name.as_str(), "file" | "filePath" | "fileID" | "function") => named_type("String"),
             ExprKind::Char(_) => named_type("Character"),
             ExprKind::Bool(_) => named_type("Bool"),
             ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.ref_captures.get(&id.name) == Some(&RefOwnership::Weak)) => {
