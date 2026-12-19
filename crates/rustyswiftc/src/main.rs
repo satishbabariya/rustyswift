@@ -148,16 +148,32 @@ impl Callbacks for RustySwiftCallbacks {
         // free functions resolve like calls of the program's own (`Index::core_funcs`, proposal §6
         // step 7), and its protocols' requirements type a generic parameter's members (`Index::core`)
         let mut core_unit = None;
+        let mut core_shared: Vec<String> = vec![];
+        let mut core_hidden: Vec<(String, String)> = vec![];
         let core_index = match &self.core_interface {
             Some(p) => match module::load(sess, p, Some(base)) {
                 Ok((mut u, _, d)) if !d.iter().any(|d| d.level == rustyswift_syntax::diag::Level::Error) => {
                     let _ = stdlib_core::apply_silgen_names(&mut u.file, true);
-                    let own: std::collections::HashSet<String> = units.iter().flat_map(|u| &u.file.items).filter_map(|it| match &it.kind {
+                    // (not when the program, or a library it imports, declares a type of that name)
+                    let mut own = module::declared_types(&units);
+                    // a library's own declaration of the name is imported by name, over the
+                    // core's glob (`use ::Keys::Identifiable;`)
+                    for x in &externals {
+                        let stem = x.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                        let krate = stem.strip_prefix("lib").unwrap_or(stem).to_string();
+                        for n in module::declared_types(std::slice::from_ref(x)) {
+                            if stdlib_core::SHARED_PROTOCOLS.contains(&n.as_str()) && !own.contains(&n) {
+                                core_hidden.push((krate.clone(), n.clone()));
+                            }
+                        }
+                        own.extend(module::declared_types(std::slice::from_ref(x)));
+                    }
+                    let mut shared = u.clone();
+                    shared.file.items.retain(|it| matches!(&it.kind, rustyswift_syntax::ast::ItemKind::Protocol(p) if stdlib_core::SHARED_PROTOCOLS.contains(&p.name.name.as_str()) && !own.contains(&p.name.name)));
+                    core_shared = shared.file.items.iter().filter_map(|it| match &it.kind {
                         rustyswift_syntax::ast::ItemKind::Protocol(p) => Some(p.name.name.clone()),
                         _ => None,
                     }).collect();
-                    let mut shared = u.clone();
-                    shared.file.items.retain(|it| matches!(&it.kind, rustyswift_syntax::ast::ItemKind::Protocol(p) if stdlib_core::SHARED_PROTOCOLS.contains(&p.name.name.as_str()) && !own.contains(&p.name.name)));
                     core_unit = (!shared.file.items.is_empty()).then_some(shared);
                     Some(std::rc::Rc::new(index::Index::build(&u.file)))
                 }
@@ -311,6 +327,8 @@ impl Callbacks for RustySwiftCallbacks {
                 lcx.main_file = Some((main.lo, main.hi()));
             }
             lcx.extern_items = extern_items.clone();
+            lcx.core_shared_protocols = core_shared.iter().cloned().collect();
+            lcx.core_hidden = core_hidden.clone();
             lcx.library = lib_only;
             lcx.implicit_copies = implicit_copies;
             lcx.extern_crates = extern_crates.clone();

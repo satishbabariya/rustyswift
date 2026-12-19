@@ -3012,9 +3012,26 @@ impl<'a> Lcx<'a> {
         if let Some((labels, wrap)) = self.tuple_labels_of(e) {
             return self.describe_labeled(e, &labels, wrap, sp);
         }
+        if self.describe_any && self.param_rooted(e) {
+            let v = self.expr(e);
+            let r = self.rb.addr_of(false, v, sp);
+            return self.rb.call_global(&["rustyswift_rt", "ts_describe_any"], thin_vec![r], sp);
+        }
         self.note_describe_need(e);
         let v = self.expr(e);
         self.describe_value(v, sp)
+    }
+
+    /// Is `e`'s type rooted in a type parameter the enclosing function tracks for printing?
+    fn param_rooted(&self, e: &Expr) -> bool {
+        let Some((own, _)) = self.describe_needs.last() else {
+            // (a conditional extension's members: a bare type parameter)
+            return self.type_of(e).and_then(|t| crate::index::type_head_name(&t)).is_some_and(|n| self.is_generic_name(n.as_str()));
+        };
+        let Some(t) = self.type_of(e).or_else(|| self.assoc_member_type(e, own)) else { return false };
+        let mut found = Vec::new();
+        collect_param_rooted(&t, own, &mut found);
+        !found.is_empty()
     }
 
     /// Swift prints any value; Rust needs a bound. When `e`'s type is a generic parameter of

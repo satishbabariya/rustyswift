@@ -987,3 +987,52 @@ impl SwiftDescription for ClassMetatype {
 pub fn ts_object_type_of<T: ?Sized + crate::class::ClassObject>(x: &T) -> ClassMetatype {
     ClassMetatype(x.ts_class_name())
 }
+
+/// Any value's description, for a value of a type parameter that has no `SwiftDescription`
+/// bound (a generic class's `description`, whose `Class::ts_description` cannot carry one):
+/// its `SwiftDescription` when the instantiated type has one, else its type name.
+#[doc(hidden)]
+pub fn ts_describe_any<T: ?Sized>(v: &T) -> String {
+    <T as DescribeAny>::ts_describe_any(v)
+}
+
+trait DescribeAny {
+    fn ts_describe_any(&self) -> String;
+}
+impl<T: ?Sized> DescribeAny for T {
+    default fn ts_describe_any(&self) -> String {
+        crate::swift_type_name::<T>()
+    }
+}
+impl<T: ?Sized + SwiftDescription> DescribeAny for T {
+    fn ts_describe_any(&self) -> String {
+        self.description()
+    }
+}
+
+/// A class's conditional `CustomStringConvertible` (`extension Cache: CustomStringConvertible
+/// where Value: …`): implemented for the instantiations that meet the predicates.
+#[doc(hidden)]
+pub trait TsConditionalDescription {
+    fn ts_conditional_description(&self) -> String;
+}
+
+/// The object's `description` when its instantiation conforms (see [`TsConditionalDescription`]).
+#[doc(hidden)]
+pub fn ts_conditional_description<T: ?Sized>(v: &T) -> Option<String> {
+    <T as ConditionalProbe>::ts_probe(v)
+}
+
+trait ConditionalProbe {
+    fn ts_probe(&self) -> Option<String>;
+}
+impl<T: ?Sized> ConditionalProbe for T {
+    default fn ts_probe(&self) -> Option<String> {
+        None
+    }
+}
+impl<T: ?Sized + TsConditionalDescription> ConditionalProbe for T {
+    fn ts_probe(&self) -> Option<String> {
+        Some(self.ts_conditional_description())
+    }
+}

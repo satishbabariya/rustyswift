@@ -1,0 +1,4 @@
+# A library that declares its own protocol named `Identifiable` (not the standard one).
+[package]
+name = "Keys"
+type = "lib"

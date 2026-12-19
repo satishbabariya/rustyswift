@@ -1,0 +1,8 @@
+(1 + (2 * 3)) = 7.0
+sqrt(((x * x) + (y * y))) = 5.0
+(2 ^ (3 ^ 2)) = 512.0
+(max(x, y, 10) / 4) = 2.5
+parse error: missing ) at 6
+(z + 1) = undefined
+(1 / 0) = undefined
+parse error: $ at 2

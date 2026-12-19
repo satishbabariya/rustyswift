@@ -323,6 +323,13 @@ pub struct Lcx<'a> {
     /// its generated `Display` and `SwiftDescription` impls get the same `SwiftDescription`
     /// bounds as the getter
     pub description_bounds: Vec<rustyswift_syntax::ast::Type>,
+    /// lowering a generic class's `description`: a value of a type parameter prints through
+    /// `ts_describe_any` (the `Class` impl that calls it cannot carry a bound)
+    pub describe_any: bool,
+    /// the core's protocols this program sees like a library's (`stdlib_core::SHARED_PROTOCOLS`)
+    pub core_shared_protocols: HashSet<String>,
+    /// (library, name): a library's own declaration of a name the core's glob also exports
+    pub core_hidden: Vec<(String, String)>,
     /// the expected type of the method call whose arguments are being lowered (types
     /// `reduce`'s initial value: `items.reduce(0) { … }` returning `Double`)
     pub call_expected: Option<Type>,
@@ -537,6 +544,9 @@ impl<'a> Lcx<'a> {
             describe_params: HashMap::new(),
             inherent_type_params: None,
             description_bounds: Vec::new(),
+            describe_any: false,
+            core_shared_protocols: HashSet::new(),
+            core_hidden: Vec::new(),
             call_expected: None,
             closure_inout_first: false,
             closure_ref_param: None,
@@ -698,6 +708,12 @@ impl<'a> Lcx<'a> {
             let mut core = self.rb.use_glob(&["rustyswift_core"], sp.shrink_to_lo());
             core.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, sp.shrink_to_lo()));
             items.push(core);
+            for (krate, n) in self.core_hidden.clone() {
+                let lo = sp.shrink_to_lo();
+                let mut u = self.rb.use_simple(self.rb.global_path(&[&krate, &n], lo), lo);
+                u.attrs.push(self.rb.attr_list(self.sess, "allow", &["unused_imports"], false, lo));
+                items.push(u);
+            }
         }
         self.async_sequence_bound = false;
 
@@ -950,7 +966,7 @@ impl Lcx<'_> {
     /// A protocol the core declares that the program's types conform to like a library's
     /// (`stdlib_core::SHARED_PROTOCOLS`), not one of the program's or a library's own.
     pub fn is_core_shared_protocol(&self, name: &str) -> bool {
-        crate::stdlib_core::SHARED_PROTOCOLS.contains(&name) && self.ix.external.contains(name) && self.ix.protocols.contains_key(name)
+        self.core_shared_protocols.contains(name)
     }
 
     /// The trait a numeric protocol lowers to: the core's (`::rustyswift_core::FloatingPoint`, or
