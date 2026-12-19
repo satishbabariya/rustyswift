@@ -197,8 +197,8 @@ the first of equal elements, as Swift's do. `contains(_:)`, `firstIndex(of:)` an
 are written there too, for arrays, slices, ranges and your own sequences (a `Set` and a `String`
 keep their own `contains`), and so are `starts(with:)`, `elementsEqual(_:)`,
 `lexicographicallyPrecedes(_:)`, `split`, `last`, `last(where:)`, `lastIndex(where:)`,
-`prefix(while:)`, `drop(while:)`, `reversed()`, `chunks(ofCount:)`, `prefix(_:)`, `suffix(_:)`,
-`dropFirst` and `dropLast` (an Array's own `prefix(_:)`, `suffix(_:)`, `dropFirst`
+`prefix(while:)`, `drop(while:)`, `reversed()`, `chunks(ofCount:)`, `filter`, `prefix(_:)`,
+`suffix(_:)`, `dropFirst` and `dropLast` (an Array's own `prefix(_:)`, `suffix(_:)`, `dropFirst`
 and `dropLast` return an `ArraySlice`, and a `String`'s return a `String`).
 `underestimatedCount` is the count of an array, a range, a set, a dictionary and a string, and 0
 for your own sequences and for a value of a generic `S: Sequence` whose elements are not plain

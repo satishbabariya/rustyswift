@@ -205,7 +205,7 @@ pub mod prelude {
     pub use crate::unref::{OwnedKeep as _, OwnedRef as _, UnrefCopy as _, UnrefKeep as _};
     pub use crate::slice::SwiftSliceOps as _;
     pub use crate::sequence::{
-        SwiftArrayLike as _, SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
+        SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
         SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _,
     };
     pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next};

@@ -57,22 +57,6 @@ macro_rules! seq_core {
     };
 }
 
-/// `filter`, the last of the array-like algorithms in Rust (the others are the standard library's
-/// `@_arrayLike extension Sequence`, `stdlib/Sequence.swift`; strings have String-returning
-/// versions).
-macro_rules! seq_array_like {
-    () => {
-        /// Swift `filter(_:)` (renamed: collides with `Iterator::filter`/`Option::filter`). Returns an Array.
-        fn ts_filter<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element>
-        where
-            Self::Element: Clone,
-        {
-            $crate::errors::ts_until_stopped(self.ts_elems()).filter(|e| f(e.clone())).collect()
-        }
-    };
-}
-
-
 /// Swift's `split`: pieces between elements matching `is_sep`, at most
 /// `max_splits` splits, empty pieces dropped when `omit_empty`.
 #[track_caller]
@@ -339,8 +323,8 @@ pub mod kind {
     /// ([`ViewRef`](super::ViewRef)).
     pub enum View {}
     /// The kinds that also get the element searches and the Array-returning slicing algorithms
-    /// ([`SwiftArrayLike`] and the standard library's `@_arrayLike extension Sequence`,
-    /// `stdlib/Sequence.swift`); Sets, Dictionaries and Strings have their own versions.
+    /// (the standard library's `@_arrayLike extension Sequence`, `stdlib/Sequence.swift`); Sets,
+    /// Dictionaries and Strings have their own versions.
     pub trait ArrayLike {}
     impl ArrayLike for Slice {}
     impl ArrayLike for Iter {}
@@ -391,14 +375,6 @@ pub trait SwiftSequence<K>: SwiftElements<K> {
     seq_core!();
 }
 impl<K, S: SwiftElements<K> + ?Sized> SwiftSequence<K> for S {}
-
-/// `filter` on arrays, iterators and the program's own sequences ([`kind::ArrayLike`]). The other
-/// array-like algorithms (`contains(_:)`, `split`, `prefix`, `dropFirst`, `reversed`, `last`, …)
-/// are the standard library's `@_arrayLike extension Sequence` (`stdlib/Sequence.swift`).
-pub trait SwiftArrayLike<K>: SwiftElements<K> {
-    seq_array_like!();
-}
-impl<K: kind::ArrayLike, S: SwiftElements<K> + ?Sized> SwiftArrayLike<K> for S {}
 
 impl<T: Clone> SwiftElements<kind::Slice> for [T] {
     type Element = T;

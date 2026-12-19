@@ -228,10 +228,10 @@ fn cmp_dispatch_covers_text_and_falls_back() {
     assert!(Cmp(&Some(1i64), &Some(1i64)).ts_eq());
     assert!(Cmp(&"a", &"b").ts_lt(), "&str literals are text");
     let xs: Vec<i64> = vec![1, 2, 2];
-    assert_eq!(xs.ts_filter(|x| Cmp(&x, &2).ts_eq()).ts_count(), 2);
+    assert_eq!(xs.iter().filter(|x| Cmp(*x, &2).ts_eq()).count(), 2);
     // inside a closure over string elements
     let words = vec![String::from("caf\u{E9}"), String::from("tea")];
-    assert_eq!(words.ts_filter(|w| Cmp(&w, &String::from("cafe\u{301}")).ts_eq()).ts_count(), 1);
+    assert_eq!(words.iter().filter(|w| Cmp(*w, &String::from("cafe\u{301}")).ts_eq()).count(), 1);
 }
 
 #[test]

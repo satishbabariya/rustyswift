@@ -451,14 +451,39 @@ extension Sequence {
     }
 }
 
-// The Array-returning slices from either end (#470). They allocate as the runtime's versions did:
-// `prefix(_:)` appends the receiver's iterator bounded to `maxLength` (the runtime's
+// `filter` and the Array-returning slices from either end (#470). They allocate as the runtime's
+// versions did: `prefix(_:)` appends the receiver's iterator bounded to `maxLength` (the runtime's
 // `ts_prefix_iterator`, Rust's `Take`), and `dropFirst(_:)` the rest of the receiver's iterator;
 // `append(contentsOf:)` reserves the size hint once and fills an Array or a range's elements
 // without a check an element. `suffix(_:)` and `dropLast(_:)` copy the receiver (`Array(self)`)
-// and shorten the copy.
+// and shorten the copy. `filter` reserves nothing, as neither Swift's nor the runtime's did: the
+// receiver's count would hold memory for the elements it leaves out.
 @_arrayLike
 extension Sequence {
+    /// The elements that satisfy `isIncluded`, in order. When `isIncluded` throws, the caller's
+    /// wrapper records the error and answers `false`, and the loop stops (`ts_try_stopped()`), so
+    /// the next element is not taken. The inner loop looks for the next element to keep, as
+    /// Rust's `Iterator::find` does: the check is on the path of the elements left out only, and
+    /// LLVM keeps the search as tight as the runtime's `filter` adaptor.
+    public func filter(_ isIncluded: (Element) -> Bool) -> [Element] {
+        var result: [Element] = []
+        var it = makeIterator()
+        search: while let first = it.next() {
+            var e = first
+            while !isIncluded(e) {
+                if rustyswift_rt.errors.ts_try_stopped() {
+                    break search
+                }
+                guard let next = it.next() else {
+                    break search
+                }
+                e = next
+            }
+            result.append(consume e)
+        }
+        return result
+    }
+
     /// The first `maxLength` elements, or all of them if there are fewer.
     @track_caller
     public func prefix(_ maxLength: Int) -> [Element] {
