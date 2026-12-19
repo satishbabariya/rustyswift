@@ -855,6 +855,7 @@ impl<'a> Lcx<'a> {
         let mut is_error = false;
         let mut case_iterable = false;
         let mut option_set = false;
+        let mut numeric_level = 0u8;
         let mut trait_impls: Vec<(&Type, String)> = vec![]; // crate or foreign traits to impl
         // `struct Pool: ~Copyable`: a type that holds a value that cannot be copied (a std
         // `Receiver`, a `JoinHandle`) is not `Clone` (#427)
@@ -903,6 +904,18 @@ impl<'a> Lcx<'a> {
                 "CustomDebugStringConvertible" | "Sendable" | "Codable" | "Encodable" | "Decodable" | "Identifiable" | "AsyncSequence" | "AsyncIteratorProtocol"
                     if !self.ix.protocols.contains_key(&cname) => {}
                 "RandomNumberGenerator" if !self.ix.protocols.contains_key("RandomNumberGenerator") => {}
+                // the runtime's numeric traits (`numeric_conformance_impls`): plain data, compared
+                // by value
+                "AdditiveArithmetic" | "Numeric" | "SignedNumeric" if !self.ix.protocols.contains_key(&cname) => {
+                    numeric_level = numeric_level.max(match cname.as_str() {
+                        "AdditiveArithmetic" => 1,
+                        "Numeric" => 2,
+                        _ => 3,
+                    });
+                    for d in ["PartialEq", "Clone", "Copy"] {
+                        add(d, &mut derives);
+                    }
+                }
                 p if super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p) => {}
                 "Sequence" | "IteratorProtocol" if !self.ix.protocols.contains_key(&cname) => {}
                 _ => trait_impls.push((c, cname)),
@@ -1395,6 +1408,14 @@ impl<'a> Lcx<'a> {
             }
             None => false,
         };
+        if numeric_level > 0 {
+            if !display_from_description && !is_error {
+                // the runtime's numeric traits print their values
+                out.push(if described { self.error_display_impl(&desc_g, &self_ty, sp) } else { self.display_impl(&desc_g, &self_ty, false, sp) });
+            }
+            let impls = self.numeric_conformance_impls(&name.name, numeric_level, &op_members, &g, &self_ty, it.span, sp);
+            out.extend(impls);
+        }
         if option_set {
             match self.option_set_impl(&n, &members.iter().collect::<Vec<_>>(), &g, &self_ty, sp) {
                 Some(i) => out.push(i),
@@ -1483,6 +1504,52 @@ impl<'a> Lcx<'a> {
     }
 
     /// `impl Display for T` using `description` (or Debug when `from_description` is false).
+    /// `struct Money: AdditiveArithmetic` (`Numeric`, `SignedNumeric`): the runtime's traits, so
+    /// generic code over `T: AdditiveArithmetic` takes the type. `zero` is `Default`; `+=` and
+    /// `-=` (`*=`) come from `+` and `-` (`*`) unless the type writes them.
+    #[allow(clippy::too_many_arguments)]
+    fn numeric_conformance_impls(&mut self, tname: &str, level: u8, ops: &[&Item], g: &r::Generics, self_ty: &Box<r::Ty>, span: rustyswift_syntax::Span, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let has = |op: &str| ops.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == op && !m.mods.is_prefix));
+        let mut need: Vec<&str> = vec!["+", "-"];
+        if level >= 2 {
+            need.push("*");
+        }
+        let missing: Vec<&str> = need.iter().copied().filter(|o| !has(o)).collect();
+        if !missing.is_empty() {
+            self.err(span, format!("type '{tname}' does not conform to protocol '{}': it needs `static func {}`", ["", "AdditiveArithmetic", "Numeric", "SignedNumeric"][level as usize], missing.join("`, `static func ")));
+            return vec![];
+        }
+        if level >= 3 && !ops.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == "-" && m.mods.is_prefix)) {
+            self.err(span, format!("type '{tname}' does not conform to protocol 'SignedNumeric': it needs `static prefix func -`"));
+            return vec![];
+        }
+        let has_zero = self.ix.member_types.get(tname).is_some_and(|m| m.contains_key("zero"));
+        let zero_call = self.ix.computed_on.contains(&(tname.to_string(), "zero".to_string())) || self.ix.lazy_statics.contains(&(tname.to_string(), "zero".to_string()));
+        let zero = if zero_call { "Self::zero()" } else { "Self::zero" };
+        if !has_zero {
+            self.err(span, format!("type '{tname}' does not conform to protocol 'AdditiveArithmetic': it needs `static var zero: {tname}`"));
+            return vec![];
+        }
+        let mut src = format!(
+            "impl ::rustyswift_rt::AdditiveArithmetic for __TsSelf {{ \
+               fn ts_from_int_literal(v: i128) -> Self {{ ::std::panic!(\"no integer literal of type {tname} ({{v}})\") }} \
+               fn ts_stride_step(_s: Self, stride: Self, _i: i64, current: Self) -> ::std::option::Option<Self> {{ ::std::option::Option::Some(current + stride) }} }} \
+             impl ::std::default::Default for __TsSelf {{ fn default() -> Self {{ {zero} }} }}"
+        );
+        for (op, tr, m, bin) in [("+=", "AddAssign", "add_assign", "+"), ("-=", "SubAssign", "sub_assign", "-"), ("*=", "MulAssign", "mul_assign", "*")] {
+            if (bin != "*" || level >= 2) && !has(op) {
+                src.push_str(&format!(" impl ::std::ops::{tr} for __TsSelf {{ fn {m}(&mut self, rhs: Self) {{ *self = *self {bin} rhs; }} }}"));
+            }
+        }
+        if level >= 2 {
+            src.push_str(" impl ::rustyswift_rt::Numeric for __TsSelf {}");
+        }
+        if level >= 3 {
+            src.push_str(" impl ::rustyswift_rt::SignedNumeric for __TsSelf {}");
+        }
+        self.glue_impl(&src, g, self_ty, |_, _| {}, sp)
+    }
+
     pub(super) fn display_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, from_description: bool, sp: rustc_span::Span) -> Box<r::Item> {
         let f_param = {
             let fmt_ty = self.rb.ty_path(self.rb.global_path(&["std", "fmt", "Formatter"], sp));

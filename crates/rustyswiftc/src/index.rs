@@ -216,6 +216,8 @@ pub struct Index {
     pub stored_fields: HashSet<String>,
     /// computed property names (structs, enums, extensions, protocols)
     pub computed: HashSet<String>,
+    /// `(owner, name)` of each computed property (and protocol property requirement)
+    pub computed_on: HashSet<(String, String)>,
     /// `(type, name)` of static stored properties whose initializer is not a Rust constant
     /// expression (`static let names = ["a"]`): lowered to an associated function `names()`
     pub lazy_statics: HashSet<(String, String)>,
@@ -455,6 +457,7 @@ impl Index {
                     if v.getter.is_some() || (v.init.is_none() && v.ty.is_some() && self.protocols.contains_key(owner.unwrap_or(""))) {
                         if let PatternKind::Ident(id) = &v.pattern.kind {
                             self.computed.insert(id.name.clone());
+                            self.computed_on.insert((owner.unwrap_or_default().to_string(), id.name.clone()));
                         }
                     }
                 }
@@ -619,6 +622,7 @@ impl Index {
                                     self.setter_names.insert(id.name.clone());
                                 }
                                 self.computed.insert(id.name.clone());
+                                self.computed_on.insert((name.clone(), id.name.clone()));
                             }
                         }
                         ItemKind::AssociatedType(a) => {

@@ -2099,7 +2099,10 @@ impl<'a> Lcx<'a> {
             .is_some_and(|n| self.generic_numeric(&crate::index::named_type(&n)).is_some());
             let is_call = name.name == "allCases"
                 || generic_numeric
-                || self.ix.computed.contains(&name.name)
+                // (a computed property of that type, or of another, unless the type has its own
+                // stored `static let` of that name)
+                || self.ix.computed_on.contains(&(tname.clone(), name.name.clone()))
+                || (self.ix.computed.contains(&name.name) && !self.ix.member_types.get(&tname).is_some_and(|m| m.contains_key(&name.name)))
                 || matches!(t, TypeRef::Builtin(..))
                 || self.ix.lazy_statics.contains(&(tname.clone(), name.name.clone()));
             let mname = if is_call { rename_method(&name.name) } else { name.name.as_str() };
