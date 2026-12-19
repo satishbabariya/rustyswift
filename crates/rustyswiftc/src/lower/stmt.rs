@@ -41,6 +41,18 @@ impl<'a> Lcx<'a> {
                     self.returned_nested_fn = None;
                     continue;
                 }
+                // one the rest of the block only calls (never uses as a value) can be lifted
+                // even when it does not call itself: one that changes a variable the block also
+                // uses takes it `inout` (`func flush() { out.append(buf); buf = "" }`)
+                let dump = format!("{rest:?}");
+                let named = dump.matches(&format!("Ident(Ident {{ name: {n:?}, span:")).count();
+                let called = dump.matches(&format!("Call(Expr {{ kind: Ident(Ident {{ name: {n:?}, span:")).count();
+                if named == called {
+                    self.call_only_nested_fn = Some(n.to_string());
+                    self.stmt_into(s, out);
+                    self.call_only_nested_fn = None;
+                    continue;
+                }
             }
             self.stmt_into(s, out);
         }

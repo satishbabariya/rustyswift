@@ -342,6 +342,42 @@ impl<'a> Lcx<'a> {
         self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp)
     }
 
+    /// Is this path an associated type of a generic parameter, of `Self`, or (bare, in a
+    /// protocol or its extension) of the protocol?
+    pub(super) fn is_assoc_projection(&self, segs: &[PathSegment]) -> bool {
+        if segs.iter().any(|s| !s.generic_args.is_empty()) {
+            return false;
+        }
+        match segs {
+            [one] => {
+                !self.is_generic_name(&one.name.name)
+                    && !self.ix.types.contains(&one.name.name)
+                    && self.self_type_name().is_some_and(|owner| {
+                        self.ix.protocols.contains_key(&owner)
+                            && self.ix.owners_for(&owner).iter().any(|p| self.ix.protocols.get(p).is_some_and(|i| i.assoc_types.contains(&one.name.name)))
+                    })
+            }
+            [first, ..] => self.is_generic_name(&first.name.name) || first.name.name == "Self",
+            [] => false,
+        }
+    }
+
+    fn nested_assoc_ty(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Option<Box<r::Ty>> {
+        let (last, prefix) = segs.split_last()?;
+        if prefix.is_empty() || !last.generic_args.is_empty() || !self.is_assoc_projection(prefix) || (prefix.len() == 1 && self.is_generic_name(&prefix[0].name.name)) || (prefix.len() == 1 && prefix[0].name.name == "Self") {
+            return None;
+        }
+        let mut owners = self.ix.protocols.iter().filter(|(_, i)| i.assoc_types.contains(&last.name.name)).map(|(n, _)| n.clone());
+        let proto = owners.next()?;
+        if owners.next().is_some() {
+            return None;
+        }
+        let base = self.ty_path_segs(prefix, sp);
+        let pseg = PathSegment { name: Ident { name: proto, span: last.name.span }, generic_args: vec![] };
+        let tpath = self.type_path(&[pseg], sp);
+        Some(self.rb.ty_qpath(base, tpath, &last.name.name, sp))
+    }
+
     fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
         // `inout T`, a parameter of a function type: `&mut T`
         if let [seg] = segs
@@ -445,6 +481,12 @@ impl<'a> Lcx<'a> {
             && let [e] = seg.generic_args.as_slice()
         {
             self.check_hashable(e);
+        }
+        // an associated type of an associated type (`C.Element.ID`, `Item.ID` in a protocol
+        // whose `Item: Identifiable`): `<C::Element as Identifiable>::ID`, since Rust's
+        // `C::Element::ID` is ambiguous. The protocol is the one declaring that name.
+        if let Some(t) = self.nested_assoc_ty(segs, sp) {
+            return t;
         }
         let path = self.type_path(segs, sp);
         if segs.len() == 1 && segs[0].name.name == "Void" && segs[0].generic_args.is_empty() {
