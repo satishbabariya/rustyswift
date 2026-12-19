@@ -9,6 +9,16 @@ use super::ty::TyPos;
 use super::{BreakKind, Breakable, DeferScope, Lcx};
 
 impl<'a> Lcx<'a> {
+    /// `guard let x = it.next()` in the standard library's `extension Sequence`: its iterators
+    /// (`SwiftElements::ts_elems`, a sequence parameter's `into_iter`) give elements by value, so
+    /// `x` is not rebound through `Unref` (#470)
+    fn core_owned_next(&self, pattern: &Pattern, init: Option<&Expr>) -> bool {
+        self.core_sequence_self
+            && matches!(pattern.kind, PatternKind::Ident(_))
+            && init.is_some_and(|i| matches!(&i.kind, ExprKind::Call(c, a) if a.is_empty()
+                && matches!(&c.kind, ExprKind::Member(b, n) if n.name == "next" && matches!(b.kind, ExprKind::Ident(..)))))
+    }
+
     pub fn block(&mut self, b: &Block) -> Box<r::Block> {
         let scope = self.scope_save();
         let mut stmts = ThinVec::new();
@@ -934,6 +944,7 @@ impl<'a> Lcx<'a> {
                         && self.guard_let_self(else_block, out, self.sp(*span)) => {}
                 Condition::OptionalBinding { is_let, pattern, ty, init, span } => {
                     let csp = self.sp(*span);
+                    let owned = *is_let && self.core_owned_next(pattern, init.as_ref());
                     let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
                     let init = match init {
                         Some(i) => self.expr(i),
@@ -951,7 +962,9 @@ impl<'a> Lcx<'a> {
                     self.unshadow(pattern);
                     self.bind_pattern(pattern, bound_ty.as_ref());
                     out.push(self.rb.local(p, None, Some(init), Some(els), csp));
-                    out.extend(self.rebind_in(pattern, !*is_let, &others));
+                    if !owned {
+                        out.extend(self.rebind_in(pattern, !*is_let, &others));
+                    }
                 }
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);

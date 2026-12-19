@@ -847,6 +847,35 @@ impl<'a> Lcx<'a> {
                 let call = Expr { kind: ExprKind::Call(callee.clone(), args), span: e.span };
                 self.expr_with(&call, expected)
             }
+            // the standard library's `makeIterator()` of `self` (a loop over another sequence
+            // in step with it): its elements by value, `SwiftElements::ts_elems(self)` (#470)
+            ExprKind::Call(callee, args)
+                if self.core_sequence_self
+                    && args.is_empty()
+                    && match &callee.kind {
+                        ExprKind::Ident(id, targs) => id.name == "makeIterator" && targs.is_empty(),
+                        ExprKind::Member(b, id) => id.name == "makeIterator" && matches!(b.kind, ExprKind::SelfValue),
+                        _ => false,
+                    } =>
+            {
+                let s = self.rb.expr_ident("self", sp);
+                self.rb.call_global(&["rustyswift_rt", "SwiftElements", "ts_elems"], thin_vec![s], sp)
+            }
+            // and of a sequence parameter (`SeqOf`, owned): its elements, by value
+            // (`IntoIterator::into_iter(other)`)
+            ExprKind::Call(callee, args)
+                if self.core_sequence_self
+                    && args.is_empty()
+                    && let ExprKind::Member(b, id) = &callee.kind
+                    && id.name == "makeIterator"
+                    && matches!(b.kind, ExprKind::Ident(..))
+                    && self.type_of(b).is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
+                        && segs[0].generic_args.is_empty()
+                        && self.seq_elem_subst.iter().any(|(n, _)| *n == segs[0].name.name))) =>
+            {
+                let v = self.expr(b);
+                self.rb.call_global(&["std", "iter", "IntoIterator", "into_iter"], thin_vec![v], sp)
+            }
             ExprKind::Call(callee, args) => {
                 // `try xs.map { try f($0) }`: the closure returns a `Result`, adapted to what the
                 // method expects; the first error stops the calls and is the call's error

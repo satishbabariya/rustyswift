@@ -206,3 +206,60 @@ extension Sequence where Element: Equatable {
         return result
     }
 }
+
+// The comparisons with another sequence step through both: `makeIterator()` is the receiver's
+// elements (`SwiftElements::ts_elems`) and the other sequence's, by value (#470).
+@_arrayLike
+extension Sequence where Element: Equatable {
+    /// Whether the first elements of `self` are those of `possiblePrefix`.
+    public func starts<PossiblePrefix: Sequence & ~Copyable>(with possiblePrefix: PossiblePrefix) -> Bool where PossiblePrefix.Element == Element {
+        var it = makeIterator()
+        var pt = possiblePrefix.makeIterator()
+        while let p = pt.next() {
+            guard let e = it.next() else {
+                return false
+            }
+            if e != p {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Whether `self` and `other` have equal elements, in the same order.
+    public func elementsEqual<OtherSequence: Sequence & ~Copyable>(_ other: OtherSequence) -> Bool where OtherSequence.Element == Element {
+        var it = makeIterator()
+        var ot = other.makeIterator()
+        while let e = it.next() {
+            guard let o = ot.next() else {
+                return false
+            }
+            if e != o {
+                return false
+            }
+        }
+        return ot.next() == nil
+    }
+}
+
+@_arrayLike
+extension Sequence where Element: Comparable {
+    /// Whether `self` orders before `other`: the first unequal pair decides, and a proper prefix
+    /// precedes.
+    public func lexicographicallyPrecedes<OtherSequence: Sequence & ~Copyable>(_ other: OtherSequence) -> Bool where OtherSequence.Element == Element {
+        var it = makeIterator()
+        var ot = other.makeIterator()
+        while let e = it.next() {
+            guard let o = ot.next() else {
+                return false
+            }
+            if e < o {
+                return true
+            }
+            if o < e {
+                return false
+            }
+        }
+        return ot.next() != nil
+    }
+}

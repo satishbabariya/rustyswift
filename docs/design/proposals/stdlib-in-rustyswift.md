@@ -1349,6 +1349,60 @@ the four members.
 **What is left of `seq_search!`**: `starts(with:)`, `elementsEqual(_:)`,
 `lexicographicallyPrecedes(_:)` and `split(separator:maxSplits:omittingEmptySubsequences:)`.
 
+### 2.21 The comparisons with another sequence (`Sequence.swift`; #470, stage 3)
+
+`starts(with:)`, `elementsEqual(_:)` and `lexicographicallyPrecedes(_:)` move out of
+`seq_search!`, into `@_arrayLike` extensions (§2.20):
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` (`seq_search!`) |
+|---|---|---|
+| `starts(with:)` | `while let p = pt.next() { guard let e = it.next() else { return false }; if e != p { return false } }; return true` | `starts__with` |
+| `elementsEqual(_:)` | `while let e = it.next() { guard let o = ot.next() … if e != o { return false } }; return ot.next() == nil` | `elementsEqual` |
+| `lexicographicallyPrecedes(_:)` (`where Element: Comparable`) | the same steps; `e < o` decides `true`, `o < e` `false`; a proper prefix precedes | `lexicographicallyPrecedes` |
+
+Each steps through two sequences at once, so it needs iterators. Three small rules, all for the
+standard library only, keep them what the runtime's were:
+
+- **`makeIterator()`.** On the receiver, it is `SwiftElements::ts_elems(self)`, the elements by
+  value (the runtime's `makeIterator()` collects them into an Array first). On a sequence
+  parameter (`SeqOf`), it is `IntoIterator::into_iter(other)`, which takes the parameter (a
+  `SeqRef(&other)` copied it).
+- **`S: Sequence & ~Copyable`.** The runtime took any `IntoIterator` whose items are `T` or `&T`,
+  such as a lazy sequence (`xs.starts(with: ys.lazy.map { … })`), which is read once and cannot
+  be copied. A sequence parameter lowers to `SequenceOf<T>`, which requires `Clone` (§5.2). In the
+  standard library, a parameter declared `~Copyable` (which Swift itself refuses on a `Sequence`)
+  lowers to the new `SequenceOnce<T>`, `SequenceOf<T>` without `Clone`. `SeqOf` takes either.
+  In a program, the old lowering stays.
+- **`guard let e = it.next()`** binds an element by value, so it is not rebound through `Unref`
+  (as `for e in self`, §2.20).
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s. A
+`-C opt-level=3` program comparing 3000-element sequences, 300 times each (instructions executed,
+callgrind), `main` → this change:
+
+| Function | Executed | Ratio |
+|---|---|---|
+| `eqInts`, `startsInts`, `eqGeneric` (`[Int]` and `ClosedRange`) | same | 1.000 |
+| `eqStrings` | 795,347,474 → 791,742,974 | 0.995 |
+| `eqRange` (an Array and a `Range`) | 7,201,800 → 3,242,100 | 0.450 |
+| `startsStrings` | 327,228,493 → 328,580,293 | 1.004 |
+| `startsRange` | 8,815,992 → 6,117,492 | 0.694 |
+| `precInts`, `precClosed` | 22,762,751 → 16,462,751, 22,756,913 → 16,157,213 | 0.723, 0.710 |
+| `precStrings` | 840,588,721 → 834,283,621 | 0.993 |
+
+The runtime matched the pair `(it.next(), ot.next())` in one `loop`; the `while let` loop lets
+LLVM unroll an `Int` comparison with a range. `starts(with:)` over `String`s runs 0.4% more: the
+runtime's `all` walked the prefix with `try_fold`.
+
+**Tests.** `tests/run/stdlib_core_search.swift` gains the three members on Arrays, ranges, a
+stride, a lazy sequence, the program's sequences and structs, through generic functions and the
+program's own `extension Sequence`, at each kind of end (equal, a proper prefix, empty). Its
+output equals swiftc's. The runtime's unit tests lose their asserts of `starts(with:)` and
+`elementsEqual(_:)`.
+
+**What is left of `seq_search!`**: `split(separator:)` with `maxSplits` and
+`omittingEmptySubsequences`.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -1468,7 +1522,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and four of `seq_search!`, on `@_arrayLike` and `borrowing` elements (§2.20). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and seven of `seq_search!`, on `@_arrayLike` and `borrowing` elements (§2.20, §2.21). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1534,8 +1588,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    lowering use. That is a compiler refactor before it is a port. Its first stage, one element
    source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
    of generic sequences read that source too (§2.12). The core's `extension Sequence` is now
-   implemented for every receiver, with the kind as a parameter of its trait, and nineteen
-   algorithms are written in it (§2.13, §2.18, §2.19, §2.20). An `@_arrayLike` extension is
+   implemented for every receiver, with the kind as a parameter of its trait, and twenty-two
+   algorithms are written in it (§2.13, §2.18, §2.19, §2.20, §2.21). An `@_arrayLike` extension is
    implemented for the array-like kinds only (§2.20).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
@@ -1591,7 +1645,7 @@ comparison of the moved functions, as in section 3.
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
    share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18, §2.19),
-   `seq_search!` (*begun*, §2.20) and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
+   `seq_search!` (*begun*, §2.20, §2.21) and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
 10. **What stays.** The hooks, the object model, the executor and the tables (§4.1) remain the

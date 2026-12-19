@@ -60,16 +60,6 @@ macro_rules! seq_core {
 /// Element-equality searches (arrays and iterators, not strings or dictionaries).
 macro_rules! seq_search {
     () => {
-        /// Swift `starts(with:)`. Accepts any sequence of `T` or `&T`.
-        fn starts__with<S>(&self, prefix: S) -> bool
-        where
-            S: IntoIterator,
-            S::Item: Borrow<Self::Element>,
-            Self::Element: PartialEq,
-        {
-            let mut it = self.ts_elems();
-            prefix.into_iter().all(|p| it.next().is_some_and(|e| &e == p.borrow()))
-        }
         /// Swift `split(separator:)` on an array: the pieces between separators,
         /// empty pieces omitted. Returns an Array of Arrays.
         fn split__separator<Q: Borrow<Self::Element>>(&self, separator: Q) -> Vec<Vec<Self::Element>>
@@ -113,49 +103,6 @@ macro_rules! seq_search {
         {
             let sep = separator.borrow();
             $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, maxSplits, omittingEmptySubsequences)
-        }
-        /// Swift `lexicographicallyPrecedes(_:)`: the first unequal pair decides; a proper
-        /// prefix precedes.
-        fn lexicographicallyPrecedes<S>(&self, other: S) -> bool
-        where
-            S: IntoIterator,
-            S::Item: Borrow<Self::Element>,
-            Self::Element: PartialOrd,
-        {
-            let mut it = self.ts_elems();
-            let mut ot = other.into_iter();
-            loop {
-                match (it.next(), ot.next()) {
-                    (_, None) => return false,
-                    (None, Some(_)) => return true,
-                    (Some(a), Some(b)) => {
-                        let b = b.borrow();
-                        if &a < b {
-                            return true;
-                        }
-                        if b < &a {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        /// Swift `elementsEqual(_:)`.
-        fn elementsEqual<S>(&self, other: S) -> bool
-        where
-            S: IntoIterator,
-            S::Item: Borrow<Self::Element>,
-            Self::Element: PartialEq,
-        {
-            let mut it = self.ts_elems();
-            let mut ot = other.into_iter();
-            loop {
-                match (it.next(), ot.next()) {
-                    (None, None) => return true,
-                    (Some(a), Some(b)) if &a == b.borrow() => {}
-                    _ => return false,
-                }
-            }
         }
     };
 }
@@ -894,6 +841,11 @@ where
 pub trait SequenceOf<T>: IntoIterator<Item: ElementOf<T>> + Clone {}
 impl<T, S: IntoIterator<Item: ElementOf<T>> + Clone> SequenceOf<T> for S {}
 
+/// A sequence parameter that the function reads once (`S: Sequence & ~Copyable where
+/// S.Element == T`): a [`SequenceOf<T>`] that need not be copyable, such as a lazy sequence.
+pub trait SequenceOnce<T>: IntoIterator<Item: ElementOf<T>> {}
+impl<T, S: IntoIterator<Item: ElementOf<T>>> SequenceOnce<T> for S {}
+
 /// An element of a [`SequenceOf<T>`]: a `T` (moved) or a `&T` (copied).
 pub trait ElementOf<T> {
     /// The element as a `T`.
@@ -923,9 +875,10 @@ impl<T: Clone> ElementOf<T> for &T {
     }
 }
 
-/// A [`SequenceOf<T>`] parameter as the function body sees it: a sequence of `T`s.
+/// A [`SequenceOf<T>`] (or [`SequenceOnce<T>`]) parameter as the function body sees it: a
+/// sequence of `T`s.
 pub struct SeqOf<S, T>(S, std::marker::PhantomData<fn() -> T>);
-impl<S: SequenceOf<T>, T> SeqOf<S, T> {
+impl<S: SequenceOnce<T>, T> SeqOf<S, T> {
     /// `let xs = SeqOf::<_, T>::new(xs)` at the start of the function.
     #[inline(always)]
     pub fn new(s: S) -> Self {
@@ -946,7 +899,7 @@ impl<S: Clone, T> Clone for SeqOf<S, T> {
         SeqOf(self.0.clone(), std::marker::PhantomData)
     }
 }
-impl<S: SequenceOf<T>, T> IntoIterator for SeqOf<S, T> {
+impl<S: SequenceOnce<T>, T> IntoIterator for SeqOf<S, T> {
     type Item = T;
     type IntoIter = SeqOfIter<S::IntoIter, T>;
     #[inline(always)]
