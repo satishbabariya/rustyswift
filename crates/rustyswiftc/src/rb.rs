@@ -79,6 +79,14 @@ impl Rb {
         let sp = path.span;
         self.expr(ExprKind::Path(None, path), sp)
     }
+    /// `<ty as trait_path>::item`
+    pub fn expr_qpath(&self, ty: Box<Ty>, trait_path: Path, item: &str, sp: Span) -> PExpr {
+        let position = trait_path.segments.len();
+        let mut path = trait_path;
+        path.segments.push(PathSegment::from_ident(self.ident(item, sp)));
+        let qself = Box::new(QSelf { ty, path_span: sp, position });
+        self.expr(ExprKind::Path(Some(qself), path), sp)
+    }
     pub fn expr_ident(&self, name: &str, sp: Span) -> PExpr {
         self.expr_path(self.path(&[name], sp))
     }

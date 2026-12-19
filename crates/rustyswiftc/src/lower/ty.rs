@@ -776,6 +776,14 @@ impl<'a> Lcx<'a> {
             if let Some(info) = self.ix.protocols.get(p) {
                 return info.assoc_types.contains(x).then(|| self.rb.path(&[p.as_str()], sp));
             }
+            // a numeric protocol the core declares (`where T.Stride == Int` with `T: Strideable`,
+            // or `T: BinaryInteger`, which refines it): the core's trait that declares `x`
+            if super::is_core_numeric_protocol(p)
+                && let Some(c) = self.ix.core.as_deref()
+                && let Some(o) = c.owners_for(p).into_iter().find(|o| super::is_core_numeric_protocol(o) && c.protocols.get(o).is_some_and(|i| i.assoc_types.contains(x)))
+            {
+                return Some(self.numeric_trait_path(&o, sp));
+            }
             match (p.as_str(), x) {
                 ("AsyncSequence" | "AsyncIteratorProtocol", "Element") if !self.ix.types.contains(p) => Some(self.rb.global_path(&["rustyswift_rt", p], sp)),
                 ("Sequence", "Element") => Some(self.rb.global_path(&["rustyswift_rt", "Sequence"], sp)),

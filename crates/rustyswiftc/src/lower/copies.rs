@@ -240,6 +240,11 @@ impl Lcx<'_> {
                 _ => {}
             }
         }
+        // the core's protocols' requirements too: a program's `Day: Strideable` witnesses
+        // `distance(to:)`, which takes `Self` by value (#481)
+        for p in self.ix.core.iter().flat_map(|c| c.protocols.values()) {
+            reqs.extend(p.methods.iter().filter(|k| p.is_witness(k)).map(|k| k.split("__").next().unwrap_or(k).to_string()));
+        }
         let mut values = crate::fx::HashSet::default();
         fn_values(file, &mut values);
         let mut out = crate::fx::HashSet::default();

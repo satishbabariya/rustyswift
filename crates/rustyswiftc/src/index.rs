@@ -174,6 +174,9 @@ pub struct ProtocolInfo {
     /// dispatches them statically, so a conforming type's member of the same name does not
     /// replace them (#104)
     pub ext_only: HashSet<String>,
+    /// associated types the protocol's `where` clause fixes (`BinaryInteger`'s
+    /// `where Stride == Int`): name → type (`Self` for the conforming type)
+    pub same_types: HashMap<String, Type>,
 }
 
 impl ProtocolInfo {
@@ -608,6 +611,15 @@ impl Index {
                 }
                 self.conforms(&name, &p.inherits);
                 let mut info = ProtocolInfo { primary: p.primary.iter().map(|i| i.name.clone()).collect(), ..Default::default() };
+                for r in &p.where_clause {
+                    if let Requirement::SameType(a, t) = r
+                        && let TypeKind::Path(segs) = &a.kind
+                        && let Some(last) = segs.last()
+                        && (segs.len() == 1 || (segs.len() == 2 && segs[0].name.name == "Self"))
+                    {
+                        info.same_types.insert(last.name.name.clone(), t.clone());
+                    }
+                }
                 for m in &p.members {
                     match &m.kind {
                         ItemKind::Func(f) => {

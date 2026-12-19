@@ -47,6 +47,19 @@ extension BinaryInteger {
         return result
     }
 
+    /// The integer types' stride step (`Strideable._step`, `Numeric.swift`): `advanced(by:)`, or
+    /// `nil` where the result does not fit, so that a stride ends there instead of trapping.
+    @inlinable
+    func _advancedIfRepresentable(by n: Int) -> Self? {
+        if Self.bitWidth < Int.bitWidth {
+            return Self(exactly: Int(self) &+ n)
+        }
+        let (result, overflow) = Self.min != Self.zero || n >= 0
+            ? self.addingReportingOverflow(Self(n))
+            : self.subtractingReportingOverflow(Self(n.magnitude))
+        return overflow ? nil : result
+    }
+
     /// The integer types' `distance(to:)`: `other - self`, as an `Int`.
     /// Traps, at the caller, when it does not fit.
     @inlinable

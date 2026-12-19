@@ -5,8 +5,8 @@
 //! `min`, `max` (and `ts_min_3`, `ts_min_4`, `ts_max_3`, `ts_max_4`), `sqrt`, `pow`, `floor`,
 //! `ceil`, `fatalError`, `precondition`, `assert`, `stride`, `readLine` and `zip` are written in
 //! RustySwift: `stdlib/*.swift`, the crate `rustyswift_core`
-//! (docs/design/proposals/stdlib-in-rustyswift.md). What stays here is `_trap` (their `panic!`),
-//! `_strideStep`, and `abs` (over references and unsigned integers too).
+//! (docs/design/proposals/stdlib-in-rustyswift.md). What stays here is `_trap` (their `panic!`)
+//! and `abs` (over references and unsigned integers too).
 
 use std::fmt::Display;
 
@@ -30,12 +30,6 @@ pub fn _trap<M: Display>(message: M) -> ! {
     panic!("{message}")
 }
 
-/// The value after `current` in a stride from `start`, `index` steps in; `None` when an integer
-/// stride would overflow (Swift's `Strideable._step`). Used by the core's `stride`.
-#[inline]
-pub fn _strideStep<T: crate::AdditiveArithmetic>(start: T, stride: T, index: i64, current: T) -> Option<T> {
-    T::ts_stride_step(start, stride, index, current)
-}
 
 /// Swift's `_isDebugAssertConfiguration()`: is `assert` checked? As in Swift, this is the
 /// *program's* build setting, not this library's: on in a debug build, off with `-O`. It is

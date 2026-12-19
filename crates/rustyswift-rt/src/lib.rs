@@ -191,7 +191,7 @@ pub mod prelude {
     pub use crate::dictionary::{
         SwiftDictionary as _, SwiftDictionaryGrouping as _, SwiftDictionaryInit as _, SwiftDictionaryMerge as _,
     };
-    pub use crate::functions::{_isDebugAssertConfiguration, _strideStep, _trap, abs};
+    pub use crate::functions::{_isDebugAssertConfiguration, _trap, abs};
     pub use crate::numeric::{
         FloatingPointRoundingRule, FloatingPointSign, SwiftAbs as _, SwiftFloatInit as _, SwiftIntegerInit as _,
         SwiftStringRadix as _, SwiftWrapping as _,
