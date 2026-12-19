@@ -1024,7 +1024,7 @@ impl<'a> Lcx<'a> {
                 let lt = self.type_of(l).unwrap_or_else(infer_ty);
                 // through a class-constrained protocol value (`a.balance -= x` with `a: any
                 // Account`, `balance -= x` in its extension): the object's `&self` setter
-                let by_ref = self.class_protocol_receiver(&base);
+                let by_ref = self.class_protocol_receiver(&base, &name.name);
                 let setter = if by_ref { format!("__ts_set_ref_{}", name.name) } else { format!("ts_set_{}", name.name) };
                 let nsp = self.sp(name.span);
                 if *op == AssignOp::Assign {
@@ -3869,11 +3869,24 @@ impl<'a> Lcx<'a> {
     /// Whether a property set through `base` goes through a class-constrained protocol: `base`
     /// is an `any P` (or `P?` unwrapped) of a protocol whose conformers are all classes, or
     /// `self` in such a protocol's extension. Its setter is the object's `__ts_set_ref_x(&self)`.
-    pub(super) fn class_protocol_receiver(&self, base: &Expr) -> bool {
-        if matches!(base.kind, ExprKind::SelfValue) {
-            return self.self_types.last().is_some_and(|n| self.ix.class_protocols.contains(n));
-        }
-        self.type_of(base).is_some_and(|t| self.is_class_existential(&self.norm_ty(&t)))
+    pub(super) fn class_protocol_receiver(&self, base: &Expr, prop: &str) -> bool {
+        let proto = if matches!(base.kind, ExprKind::SelfValue) {
+            self.self_types.last().filter(|n| self.ix.class_protocols.contains(*n)).cloned()
+        } else {
+            self.type_of(base).map(|t| self.norm_ty(&t)).filter(|t| self.is_class_existential(t)).and_then(|t| {
+                let inner = match t.kind {
+                    TypeKind::Any(ps) if ps.len() == 1 => ps[0].clone(),
+                    _ => t,
+                };
+                match inner.kind {
+                    TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
+                    _ => None,
+                }
+            })
+        };
+        // only a `{ get set }` requirement has the hidden setter (a computed property that a
+        // protocol extension adds has its `ts_set_x` alone)
+        proto.is_some_and(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop))))
     }
 
     pub(super) fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
@@ -6342,10 +6355,13 @@ impl<'a> Lcx<'a> {
         let mut cell_caps: Vec<String> = vec![];
         if boxed && !is_async {
             let own: std::collections::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
+            // (a name the body declares itself is the body's: `{ var rx = 0; rx += 1 }`)
+            let mut declared = vec![];
+            super::task::declared_names(&c.body, &mut declared);
             let parent = self.fns.last();
             let mut names: Vec<String> = super::lifted::changed_in(&c.body, self)
                 .into_iter()
-                .filter(|n| n != "self" && !own.contains(n.as_str()))
+                .filter(|n| n != "self" && !own.contains(n.as_str()) && !declared.contains(n))
                 .filter(|n| parent.is_some_and(|f| f.locals.contains(n) && !f.deref_names.contains(n) && !f.fn_params.contains(n)))
                 .filter(|n| !self.fns.last().and_then(|f| f.vars.get(n)).is_some_and(|t| self.class_of_type(t).is_some()))
                 .filter(|n| !nested_caps.contains(n))

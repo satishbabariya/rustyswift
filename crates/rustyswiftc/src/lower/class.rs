@@ -1127,7 +1127,11 @@ impl<'a> Lcx<'a> {
     /// `match &opt { Some(__c) => { let __c = Clone::clone(__c); <__c as? T> }, None => None }`.
     fn optional_class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, wrapped: &Type, target: &str, sp: rustc_span::Span) -> PExpr {
         // a dictionary lookup's place is the stored value, not the optional the lookup gives
-        let v = if matches!(inner.kind, ExprKind::Subscript(..)) { self.expr(inner) } else { self.place(inner, false) };
+        let mut bare = inner;
+        while let ExprKind::Paren(e) = &bare.kind {
+            bare = e;
+        }
+        let v = if matches!(bare.kind, ExprKind::Subscript(..)) { self.expr(inner) } else { self.place(inner, false) };
         let subject = self.rb.addr_of(false, v, sp);
         let tmp = self.gensym("c");
         let scope = self.scope_save();
