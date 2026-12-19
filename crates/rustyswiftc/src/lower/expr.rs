@@ -2961,6 +2961,8 @@ impl<'a> Lcx<'a> {
         let t = self.type_of(e)?;
         match &self.norm_cow(&t).kind {
             TypeKind::Array(_) | TypeKind::Dictionary(..) => Some(true),
+            // an opaque result, `some Sequence<Int>`
+            TypeKind::Some(_) if self.opaque_sequence(&t) => Some(false),
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = segs[0].name.name.as_str();
                 let coll = |ps: &[String]| ps.iter().any(|p| super::is_collection_protocol(p));
@@ -2985,15 +2987,27 @@ impl<'a> Lcx<'a> {
     /// Is `e` a value of a type parameter constrained to Swift's `Sequence` (`s` with `S: Sequence`)?
     fn is_generic_sequence_value(&self, e: &Expr) -> bool {
         !self.ix.protocols.contains_key("Sequence")
-            && self.type_of(e).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1
-                && self.is_generic_name(&segs[0].name.name)
-                && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence")))
+            && self.type_of(e).is_some_and(|t| {
+                self.opaque_sequence(&t)
+                    || matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1
+                        && self.is_generic_name(&segs[0].name.name)
+                        && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence"))
+            })
     }
 
-    /// Is `e` a value of one of the function's type parameters (`s` with `S: Sequence`)?
+    /// Is `e` a value of one of the function's type parameters (`s` with `S: Sequence`), or of
+    /// an opaque `some Sequence` result?
     fn is_generic_value(&self, e: &Expr) -> bool {
         !matches!(e.kind, ExprKind::SelfValue)
-            && self.type_of(e).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)))
+            && self.type_of(e).is_some_and(|t| {
+                self.opaque_sequence(&t) || matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name))
+            })
+    }
+
+    /// `some Sequence` / `some Sequence<Int>`: an opaque function result, a Rust `impl Sequence`
+    /// that the standard library's algorithms reach through `SeqRef`, as a generic `S: Sequence`'s.
+    fn opaque_sequence(&self, t: &Type) -> bool {
+        matches!(&self.norm_cow(t).kind, TypeKind::Some(ps) if ps.len() == 1 && crate::index::type_head_name(&ps[0]).as_deref() == Some("Sequence"))
     }
 
     /// `for x in borrow ring` over the program's own collection type (#330): iterated by its
@@ -5875,9 +5889,10 @@ impl<'a> Lcx<'a> {
                     return self.rb.call_global(&["rustyswift_rt", "ts_unicode_scalar"], thin_vec![v], sp);
                 }
                 // `Array(s)` with `S: Sequence`: `::rustyswift_rt::ts_sequence_array(&s)` (#305)
+                // (and of an opaque `some Sequence` result)
                 ("Array", [a])
                     if a.label.is_none()
-                        && self.type_of(&a.value).is_some_and(|t| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
+                        && self.type_of(&a.value).is_some_and(|t| self.opaque_sequence(&t) || matches!(&t.kind, TypeKind::Path(segs) if segs.len() == 1
                             && self.is_generic_name(&segs[0].name.name)
                             && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence" || super::is_collection_protocol(p)))) =>
                 {
