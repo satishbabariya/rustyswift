@@ -570,7 +570,7 @@ impl Lcx<'_> {
             };
             for m in members {
                 let ItemKind::Var(v) = &m.kind else { continue };
-                if !m.mods.is_static || v.is_let || v.getter.is_some() {
+                if !m.mods.is_static || (v.is_let && !self.shared_static_let(&owner, v)) || v.getter.is_some() {
                     continue;
                 }
                 let Some(id) = simple_binding(&v.pattern) else { continue };
@@ -651,7 +651,7 @@ impl Lcx<'_> {
                     for m in members {
                         if let ItemKind::Var(v) = &m.kind
                             && m.mods.is_static
-                            && !v.is_let
+                            && (!v.is_let || self.shared_static_let(&tname, v))
                             && v.getter.is_none()
                             && m.vis == Visibility::Public
                             && let Some(id) = simple_binding(&v.pattern)
@@ -667,6 +667,28 @@ impl Lcx<'_> {
         }
         self.extern_items = items;
         self.extern_crates = crates;
+    }
+
+    /// Is `v` a `static let` holding a class instance (`static let shared = Bus()`)? Swift
+    /// initializes it once, so every access sees one object: it is a lazy cell like a `static
+    /// var`, not a function evaluated on each access.
+    fn shared_static_let(&self, owner: &str, v: &VarDecl) -> bool {
+        let annot = v.ty.as_ref().or(match &v.pattern.kind {
+            PatternKind::Typed(_, t) => Some(t),
+            _ => None,
+        });
+        if let Some(t) = annot {
+            return self.class_of_type(t).is_some();
+        }
+        match v.init.as_ref().map(|e| &e.kind) {
+            Some(ExprKind::Call(c, _)) => match &c.kind {
+                ExprKind::Ident(id, _) if id.name == "Self" => self.is_class(owner),
+                ExprKind::Ident(id, _) => self.is_class(&id.name),
+                ExprKind::SelfType => self.is_class(owner),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// `Type.name` / `Self.name` / an implicit `name` in `Type`'s members, when it is a

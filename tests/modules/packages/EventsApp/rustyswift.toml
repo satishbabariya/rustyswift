@@ -1,0 +1,6 @@
+[package]
+name = "EventsApp"
+type = "bin"
+
+[dependencies]
+Events = { path = "../Events" }

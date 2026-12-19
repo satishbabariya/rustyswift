@@ -3159,7 +3159,10 @@ impl<'a> Lcx<'a> {
         if let Some((labels, wrap)) = self.tuple_labels_of(e) {
             return self.describe_labeled(e, &labels, wrap, sp);
         }
-        if self.describe_any && self.param_rooted(e) {
+        // a protocol's associated type in its extension's member (`"\(key)"` with `key: Key`):
+        // the conformer's type is printed through `ts_describe_any`, as the default method
+        // cannot require more of `Self::Key` than the protocol does
+        if (self.describe_any && self.param_rooted(e)) || self.protocol_assoc_value(e) {
             let v = self.expr(e);
             let r = self.rb.addr_of(false, v, sp);
             return self.rb.call_global(&["rustyswift_rt", "ts_describe_any"], thin_vec![r], sp);
@@ -3225,6 +3228,24 @@ impl<'a> Lcx<'a> {
         let mut found = Vec::new();
         collect_param_rooted(&t, own, &mut found);
         !found.is_empty()
+    }
+
+    /// Is `e` a value of one of the enclosing protocol's associated types (`Key`, `Self.Key`)?
+    fn protocol_assoc_value(&self, e: &Expr) -> bool {
+        self.type_of(e).is_some_and(|t| self.protocol_assoc_type(&t))
+    }
+
+    /// Is `t` one of the enclosing protocol's associated types (`Key`, `Self.Key`), while its
+    /// extension's members lower?
+    fn protocol_assoc_type(&self, t: &Type) -> bool {
+        let Some(p) = self.self_types.last() else { return false };
+        let Some(info) = self.ix.protocols.get(p) else { return false };
+        let name = match &t.kind {
+            TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() => &segs[0].name.name,
+            TypeKind::Path(segs) if segs.len() == 2 && segs[0].name.name == "Self" && segs[1].generic_args.is_empty() => &segs[1].name.name,
+            _ => return false,
+        };
+        info.assoc_types.contains(name) && !self.is_generic_name(name)
     }
 
     /// Swift prints any value; Rust needs a bound. When `e`'s type is a generic parameter of
@@ -4683,7 +4704,7 @@ impl<'a> Lcx<'a> {
                             }
                             let t = super::tyenv::subst(&self.norm_cow(&p.ty), &full, None);
                             let open = match &t.kind {
-                                TypeKind::Function { params, .. } => params.iter().any(|t| super::tyenv::mentions(t, &f.generics)),
+                                TypeKind::Function { params, .. } => params.iter().any(|t| super::tyenv::names_any(t, &f.generics)),
                                 _ => true,
                             };
                             if open {
@@ -5206,6 +5227,8 @@ impl<'a> Lcx<'a> {
             let recv_elem = match callee {
                 Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                     TypeKind::Array(e) => Some(*e),
+                    // `self[k].map { "\($0)" }`: an optional's wrapped value
+                    TypeKind::Optional(e) if matches!(base, "map" | "flatMap") => Some(*e),
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
@@ -5221,6 +5244,8 @@ impl<'a> Lcx<'a> {
                     || matches!(&e.kind, TypeKind::Path(segs) if (1..=2).contains(&segs.len()) && self.is_generic_name(&segs[0].name.name))
                     // an associated type a protocol extension constrains (`where Item: Numeric`)
                     || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.assoc_bounds.iter().any(|(a, _)| *a == segs[0].name.name))
+                    // or any of the protocol's own (`keys.map { "\($0)" }` in `extension Store`)
+                    || self.protocol_assoc_type(e)
                     // stored closures: `fs.map { apply($0, to: 1) }`
                     || matches!(e.kind, TypeKind::Function { .. }))
                     && self.class_of_type(e).is_none()
@@ -8434,7 +8459,9 @@ impl<'a> Lcx<'a> {
             for g in &f.generics {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(pt, at, g)
-                    && !super::tyenv::mentions(&t, &f.generics)
+                    // (an existential argument binds too: `maxBy(events) { $0.priority }` with
+                    // `events: [any Event]` types the closure's `$0`)
+                    && !super::tyenv::names_any(&t, &f.generics)
                     && !matches!(t.kind, TypeKind::Infer)
                 {
                     map.insert(g.clone(), t);

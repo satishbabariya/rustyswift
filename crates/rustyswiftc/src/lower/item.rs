@@ -1891,7 +1891,7 @@ impl<'a> Lcx<'a> {
                     };
                     let owner = self.self_type_name().unwrap_or_default();
                     // a `static var` is a global cell (#241), declared with the module's globals
-                    if !v.is_let && self.static_cell(&owner, &id.name).is_some() {
+                    if self.static_cell(&owner, &id.name).is_some() {
                         return;
                     }
                     if self.ix.lazy_statics.contains(&(owner, id.name.clone())) {
@@ -2931,9 +2931,16 @@ impl<'a> Lcx<'a> {
                         continue;
                     }
                     forwardable = false;
+                    // (the protocol's associated types as `<Self as P>::Value`: a supertrait bound
+                    // that names `Self::Value` asks rustc for the supertraits it is computing, and
+                    // `SubscriptGet` has a `Value` of its own)
                     let tys: ThinVec<Box<r::Ty>> = s.params.iter().map(|p| self.ty(&p.ty, TyPos::Other)).collect();
                     let idx = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys, msp) };
-                    let ret = self.ty(&s.ret, TyPos::Other);
+                    let mut idx = idx;
+                    let mut ret = self.ty(&s.ret, TyPos::Other);
+                    let mut qualify = SelfAssocQualifier { trait_path: self.rb.path(&[&p.name.name], msp), rb: &self.rb };
+                    r::mut_visit::MutVisitor::visit_ty(&mut qualify, &mut idx);
+                    r::mut_visit::MutVisitor::visit_ty(&mut qualify, &mut ret);
                     let mut get = self.rb.global_path(&["rustyswift_rt", "SubscriptGet"], msp);
                     let last = get.segments.len() - 1;
                     let value = r::AngleBracketedArg::Constraint(r::AssocItemConstraint {
@@ -3810,6 +3817,28 @@ impl<'a> Lcx<'a> {
             }
         }
         None
+    }
+}
+
+/// Rewrites `Self::X` to `<Self as P>::X`.
+struct SelfAssocQualifier<'a> {
+    trait_path: r::Path,
+    rb: &'a crate::rb::Rb,
+}
+
+impl r::mut_visit::MutVisitor for SelfAssocQualifier<'_> {
+    fn visit_ty(&mut self, t: &mut r::Ty) {
+        if let r::TyKind::Path(None, p) = &t.kind
+            && p.segments.len() == 2
+            && p.segments[0].ident.name.as_str() == "Self"
+            && p.segments[1].args.is_none()
+        {
+            let assoc = p.segments[1].ident.name.to_string();
+            let sp = t.span;
+            *t = *self.rb.ty_qpath(self.rb.ty_name("Self", sp), self.trait_path.clone(), &assoc, sp);
+            return;
+        }
+        r::mut_visit::walk_ty(self, t);
     }
 }
 

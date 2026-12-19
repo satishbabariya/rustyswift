@@ -257,7 +257,13 @@ impl<'a> Lcx<'a> {
             let plain = crate::file_private::source_name(&name.name);
             let (lit, m) = if plain.contains("__nested__") || crate::local_types::is_local(plain) { (crate::nested::qualified_name(plain), "nested") } else { (plain.to_string(), "name") };
             let lit = self.rb.str_lit(&lit, sp);
-            st.push(self.rb.semi(self.rb.method(self.rb.expr_ident("__n", sp), m, sp, thin_vec![lit], sp)));
+            // a library's type is qualified by its module: `Kit.Priority.high`
+            let (m, args) = if self.library && self.with_core {
+                ("in_module", thin_vec![self.rb.str_lit(&self.module_name(), sp), lit])
+            } else {
+                (m, thin_vec![lit])
+            };
+            st.push(self.rb.semi(self.rb.method(self.rb.expr_ident("__n", sp), m, sp, args, sp)));
             if !(csc || cdsc) {
                 for p in &decl_generics.params {
                     let t = self.rb.ty_name(&p.name.name, sp);
