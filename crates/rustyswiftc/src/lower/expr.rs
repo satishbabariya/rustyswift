@@ -1803,7 +1803,24 @@ impl<'a> Lcx<'a> {
                 let v = self.expr(&a.value);
                 self.closure_escaping = false;
                 out.push(v);
+            } else if self.borrow_args.contains(&a.value.span) {
+                // rustc said this `String` must be a borrow (`std.path.Path.new(name)`, a second
+                // lowering, `main.rs`); `name.clone()` from implicit copies needs no copy (#427)
+                let v = self.expr(&a.value);
+                let v = match &v.kind {
+                    r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
+                    _ => v,
+                };
+                let sp = v.span;
+                out.push(self.rb.addr_of(false, v, sp));
             } else {
+                // a `String` for rustc to confirm as a `&str`, `&String` or `&S: AsRef<…>` (#427)
+                if a.label.is_none()
+                    && !matches!(a.value.kind, ExprKind::Ownership(..) | ExprKind::InOut(_) | ExprKind::Closure(_))
+                    && self.is_string_operand(&a.value)
+                {
+                    self.borrow_candidates.insert(a.value.span);
+                }
                 out.push(self.expr(&a.value));
             }
         }
