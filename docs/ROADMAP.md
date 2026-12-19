@@ -41,7 +41,8 @@ Measured with `tests/bench/scale.sh` (synthetic modules of ~310 lines per file).
 - [x] Compile time and memory grow linearly with a module's size: a 93k-line, 300-file module went from 82 s / 6.8 GB to 36 s / 1.9 GB (file imports and overload linking were quadratic).
 - [x] A package's independent dependencies compile in parallel (`RUSTYSWIFT_JOBS`), and debug builds are incremental (rustc's `-C incremental`): a one-line change in a 31k-line module rebuilds in ~3 s instead of ~8 s.
 - [x] Module qualifiers pick between libraries that declare the same name (`Metric.convert`, `Imperial.Length`, a library's globals).
-- [ ] Frontend lowering throughput (~35 µs per line today) and per-module memory (~20 KB per line): profile and cut.
+- [ ] Frontend lowering throughput (~16 µs per line today, from ~35) and per-module memory (~20 KB per line): profile and cut. Most of a build is now rustc's own type checking and code generation of the lowered crate.
+- [x] Large modules (from 256 KB of source) use rustc's parallel front end (`-Z threads`, up to 8; `RUSTYSWIFT_THREADS` overrides, `1` turns it off): a 31k-line module builds in ~4.2 s instead of ~5.3 s on 4 cores.
 - [x] Dependencies from git (`{ git = "…", tag | branch | rev = "…" }`) and a lock file (`rustyswift.lock`) pinning each one, so a build is reproducible; `rustyswift update`, `--locked`.
 - [x] A package rebuilds when a dependency moves to another checkout or its flags change (fingerprints, not only timestamps).
 - [x] Semantic versions over a repository's tags (`version = "^1.2"`).
@@ -50,4 +51,5 @@ Measured with `tests/bench/scale.sh` (synthetic modules of ~310 lines per file).
 - [x] Several modules (targets) in one package, like SwiftPM targets, so a big codebase splits into crates that build in parallel and incrementally (`[targets]`).
 - [ ] Interface changes that do not change the public API do not rebuild clients (hash the `.rustyswiftmodule`, not the `.rlib`'s timestamp).
 - [x] A scaling gate, run by CI: `tests/bench/scale.sh --check` fails when 4x the code takes more than 6x the time or memory (today 4.5x / 2.9x).
+- [x] A package-graph benchmark: `tests/bench/graph.sh [npkgs] [nfiles]` generates library packages that each depend on three earlier ones (a chain through all of them) and an app, and times the clean build, a no-op rebuild and rebuilds after implementation changes. 60 packages / 152k lines on 4 cores: 51 s clean, 0.1 s no-op, 14 s after an implementation change in the bottom package (all 60 rebuild, incrementally), 7 s after one in the middle.
 - [ ] A real-world-shaped corpus (hundreds of packages, deep dependency graph) built in CI-like conditions, with time and memory budgets that fail the gate when exceeded.

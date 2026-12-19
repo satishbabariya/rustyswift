@@ -610,7 +610,10 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
         m.attrs.push(allow(at));
         root.push(m);
         if has_main && f == files.main {
-            root.push(rb.use_simple(rb.path(&["crate", &names[f], "main"], at), at));
+            // (unused in a library, whose top-level code never runs)
+            let mut u = rb.use_simple(rb.path(&["crate", &names[f], "main"], at), at);
+            u.attrs.push(allow(at));
+            root.push(u);
         }
         for id in &public[f] {
             let mut u = rb.use_simple(rb.path(&["crate", &names[f], id.name.as_str()], id.span), id.span);

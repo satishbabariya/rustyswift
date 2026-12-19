@@ -63,7 +63,7 @@ pub fn emitter(opts: &Options, sm: Arc<SourceMap>) -> Box<DynEmitter> {
         ),
     };
     let raw = std::env::var_os("RUSTYSWIFT_RUST_DIAGNOSTICS").is_some_and(|v| !v.is_empty() && v != "0");
-    Box::new(SwiftEmitter { inner, sm, raw, held: vec![] })
+    Box::new(SwiftEmitter { inner, sm, raw, held: vec![], shown_warnings: 0 })
 }
 
 pub struct SwiftEmitter {
@@ -73,6 +73,9 @@ pub struct SwiftEmitter {
     raw: bool,
     /// while [`borrow_probe`] is on: the diagnostics held back until the compilation ends
     held: Vec<DiagInner>,
+    /// warnings shown: rustc's closing count ("2 warnings emitted") also counts the warnings
+    /// about generated code that are not shown, so it is replaced by this one
+    shown_warnings: usize,
 }
 
 /// A `String` passed where a Rust function takes `&str`, `&String` or a pattern (#427).
@@ -125,7 +128,32 @@ impl SwiftEmitter {
     fn show(&mut self, diag: DiagInner) {
         if self.raw {
             self.inner.emit_diagnostic(diag);
-        } else if let Some(diag) = self.swiftify(diag) {
+            return;
+        }
+        if diag.span.primary_spans().is_empty()
+            && let [(m, _)] = diag.messages.as_slice()
+            && let Some(text) = m.as_str()
+            && let Some(rest) = closing_count(text)
+        {
+            // "1 warning emitted", "aborting due to 2 previous errors; 1 warning emitted"
+            let (head, _) = rest;
+            let n = self.shown_warnings;
+            let count = format!("{n} warning{} emitted", if n == 1 { "" } else { "s" });
+            let text = match (head, n) {
+                (None, 0) => return,
+                (None, _) => count,
+                (Some(h), 0) => h.to_string(),
+                (Some(h), _) => format!("{h}; {count}"),
+            };
+            let mut d = diag;
+            d.messages = vec![(DiagMessage::from(text), Style::NoStyle)];
+            self.inner.emit_diagnostic(d);
+            return;
+        }
+        if let Some(diag) = self.swiftify(diag) {
+            if matches!(diag.level(), rustc_errors::Level::Warning(_)) {
+                self.shown_warnings += 1;
+            }
             self.inner.emit_diagnostic(diag);
         }
     }
@@ -846,4 +874,15 @@ mod tests {
         assert_eq!(last_code_span("you can convert a `UInt8` to an `Int32`").as_deref(), Some("Int32"));
         assert_eq!(last_code_span("nothing"), None);
     }
+}
+
+/// rustc's closing count of warnings: `Some((head, n))` for "N warning(s) emitted" (no head) or
+/// "aborting due to …; N warning(s) emitted" (the head before `; `).
+fn closing_count(text: &str) -> Option<(Option<&str>, usize)> {
+    let (head, tail) = match text.rsplit_once("; ") {
+        Some((h, t)) => (Some(h), t),
+        None => (None, text),
+    };
+    let n = tail.strip_suffix(" warnings emitted").or_else(|| tail.strip_suffix(" warning emitted"))?;
+    Some((head, n.parse().ok()?))
 }
