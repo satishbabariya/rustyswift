@@ -260,6 +260,9 @@ pub struct Lcx<'a> {
     pub call_only_nested_fn: Option<String>,
     /// lowering a parameter's type (`ty.rs`: a nested `some P` is allowed)
     pub in_param_ty: bool,
+    /// the protocols some class conforms to (directly or by inheritance), and those some class
+    /// of a hierarchy conforms to: computed once (`class_conformed_protocols`)
+    pub class_conformed: std::cell::OnceCell<(HashSet<String>, HashSet<String>)>,
     /// set right before lowering a closure argument of an `@escaping` parameter: the closure is
     /// `move`. Consumed by the next closure.
     pub closure_escaping: bool,
@@ -527,6 +530,7 @@ impl<'a> Lcx<'a> {
             returned_nested_fn: None,
             call_only_nested_fn: None,
             in_param_ty: false,
+            class_conformed: std::cell::OnceCell::new(),
             closure_escaping: false,
             closure_async: false,
             closure_force_throws: false,

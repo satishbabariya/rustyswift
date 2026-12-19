@@ -152,10 +152,25 @@ impl Lcx<'_> {
         // dump of its AST
         // (a type's own member of that name shadows the global in the type's declaration and
         // extensions, #220)
+        // (a declaration whose source text names no candidate can't use one: dumping every
+        // declaration's AST was most of this pass's cost in a large module)
+        // (as the source spells them: a file's private global is renamed `limit__file1`)
+        let cand_texts: Vec<&str> = cands.iter().map(|(id, _)| crate::file_private::source_name(&id.name)).collect();
+        let source_map = self.sess.source_map();
+        let may_mention = |i: &&rustyswift_syntax::ast::Item| {
+            if i.span.lo >= i.span.hi {
+                return true;
+            }
+            match source_map.span_to_snippet(self.sp(i.span)) {
+                Ok(text) => cand_texts.iter().any(|c| text.contains(c)),
+                Err(_) => true,
+            }
+        };
         let dumps: Vec<(Option<&str>, String)> = file
             .items
             .iter()
             .filter(|i| !matches!(i.kind, ItemKind::Stmt(_) | ItemKind::Var(_)))
+            .filter(may_mention)
             .map(|i| {
                 let ty = match &i.kind {
                     ItemKind::Struct(d) | ItemKind::Class(d) => Some(d.name.name.as_str()),

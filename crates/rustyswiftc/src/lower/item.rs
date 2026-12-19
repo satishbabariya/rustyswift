@@ -2619,6 +2619,24 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────────── protocols & extensions
 
+    /// The protocols some class of the program conforms to (`hier_only`: some class of a
+    /// hierarchy), directly or through the protocols they refine: one pass over the classes,
+    /// instead of one per protocol.
+    pub(super) fn class_conformed_protocols(&self, hier_only: bool) -> &HashSet<String> {
+        let (all, hier) = self.class_conformed.get_or_init(|| {
+            let (mut all, mut hier) = (HashSet::new(), HashSet::new());
+            for c in self.ix.classes.keys() {
+                let owners = self.ix.owners_for(c);
+                if self.in_hierarchy(c) {
+                    hier.extend(owners.iter().cloned());
+                }
+                all.extend(owners);
+            }
+            (all, hier)
+        });
+        if hier_only { hier } else { all }
+    }
+
     fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
         let sp = self.sp(it.span);
         self.self_types.push(p.name.name.clone());
@@ -2948,7 +2966,7 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
-        let class_conforms = self.ix.classes.keys().any(|c| self.ix.owners_for(c).contains(&p.name.name));
+        let class_conforms = self.class_conformed_protocols(false).contains(&p.name.name);
         if !class_proto && (class_conforms || it.vis == Visibility::Public) && forwardable {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
             // too (for `T: P`), when every requirement can be forwarded through a shared reference.
