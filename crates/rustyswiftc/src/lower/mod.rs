@@ -1202,6 +1202,22 @@ pub(super) fn mentions_self(t: &rustyswift_syntax::ast::Type) -> bool {
     }
 }
 
+/// Does `t` use `Self` itself (`Self`, `[Self]`), not only one of its associated types
+/// (`Self.Item`, which `dyn P<Item = …>` names)?
+pub(super) fn mentions_self_value(t: &rustyswift_syntax::ast::Type) -> bool {
+    use rustyswift_syntax::ast::TypeKind as K;
+    match &t.kind {
+        K::SelfType => true,
+        K::Path(segs) if segs.len() > 1 && segs[0].name.name == "Self" => segs.iter().any(|s| s.generic_args.iter().any(mentions_self_value)),
+        K::Path(segs) => segs.iter().any(|s| s.name.name == "Self" || s.generic_args.iter().any(mentions_self_value)),
+        K::Array(x) | K::Optional(x) => mentions_self_value(x),
+        K::Dictionary(k, v) => mentions_self_value(k) || mentions_self_value(v),
+        K::Tuple(xs, _) => xs.iter().any(mentions_self_value),
+        K::Function { params, ret, .. } => params.iter().any(mentions_self_value) || mentions_self_value(ret),
+        _ => false,
+    }
+}
+
 /// The lowered name of a method `mangled` (base name `base`) that the program declares in an
 /// extension of the standard type `owner` (`extension String`) when its `extension Collection`
 /// or `extension Sequence` declares one with the same name: `ts_String_describe`. Both extension
