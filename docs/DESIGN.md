@@ -1214,7 +1214,11 @@ records `FuncInfo::rethrows`. A call of one outside any `try` operand (`FnCtx::a
 A closure literal lowered against a throwing function type is a throwing closure even without
 `throws` in its signature: its value is `Ok(…)` and `throw` inside it returns `Err`. A crate
 function that does not throw, passed for a throwing function type, is wrapped as `{ double($0) }`,
-which the closure lowering turns into `Ok(double(…))`. Standard-library methods do not rethrow.
+which the closure lowering turns into `Ok(double(…))`. A standard-library algorithm with a throwing
+closure inside `try` either wraps the closure in a runtime adapter (`map`, `filter`, …:
+`try_closure_shape`, `ts_try_*`) or calls the algorithm's throwing twin in the core
+(`sorted(by:)`, `reduce`, …: `rethrows_twin`, `stdlib/Rethrows.swift`); see
+[decisions/rethrowing-closures.md](design/decisions/rethrowing-closures.md).
 
 **`do`/`catch`.** A `do` is a labeled block producing a `Result`, plus a `match` on it.
 - **Its error type.** A `do` whose clauses match error cases (`catch E.bad(let n)`, `catch .bad`)
@@ -1289,7 +1293,6 @@ driver gives top-level variables a `nil` initializer before indexing so a global
 - A `where` on an `as` clause reads the owned binding in place. A case pattern whose type cannot
   be named (`catch .x` when several enums have `x`) cannot be mixed with `as` clauses; write
   `catch E.x`.
-- Standard-library methods do not rethrow: `xs.map { try f($0) }` is not supported.
 - A generic error type requires its parameters to be printable (`SwiftDescription + Debug`);
   Swift requires `Sendable` (#260).
 

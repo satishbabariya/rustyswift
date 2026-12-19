@@ -1674,6 +1674,37 @@ own `extension Sequence`, with a closure, a function value, a closure with side 
 throwing predicate over an endless range and over the program's sequence. Its output equals
 swiftc's. The runtime's unit tests lose their asserts of `ts_filter` on array-like receivers.
 
+### 2.26 The throwing twins of the `rethrows` algorithms (`Rethrows.swift`)
+
+A closure that throws returns a `Result`, so a `rethrows` algorithm cannot take it in place of a
+plain closure without making every plain call test a `Result` per element. The core gets a second
+copy of each algorithm instead: `ts_rethrows_sorted(by:)`, `ts_rethrows_reduce(_:_:)`,
+`ts_rethrows_split(…whereSeparator:)`, … in `stdlib/Rethrows.swift`. Each is declared `throws`,
+and its closure parameter is `throws` too. Inside `try`, a call whose closure throws is renamed to
+its twin (`rethrows_twin`, `lower/expr.rs`). Any other call is lowered as before. Each twin calls
+its closure in Swift's order (`sorted` uses Swift's insertion sort up to 20 elements), so the
+first error is Swift's. The details are in
+[decisions/rethrowing-closures.md](../decisions/rethrowing-closures.md).
+
+| Added | RustySwift |
+|---|---|
+| twins of `sorted(by:)`, `sort(by:)`, `min(by:)`, `max(by:)`, `reduce`, `reduce(into:)`, `count(where:)`, `flatMap`, `prefix(while:)`, `drop(while:)`, `split(…whereSeparator:)`, `last(where:)`, `lastIndex(where:)`, `elementsEqual(_:by:)`, `starts(with:by:)`, `lexicographicallyPrecedes(_:by:)`, `partition(by:)` | `Rethrows.swift` (`extension Sequence`, `@_arrayLike extension Sequence`, `extension Array`, `extension String`) |
+| plain `elementsEqual(_:by:)`, `starts(with:by:)`, `lexicographicallyPrecedes(_:by:)` | `Sequence.swift` |
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s. A
+program that calls each algorithm above with a plain closure 20 times over 200,000 `Int`s
+(`sorted`, `sort`, `reduce`, `reduce(into:)`, `min`, `max`, `count(where:)`, `prefix(while:)`,
+`drop(while:)`, `split`, `lastIndex`, `last`, `flatMap`, `elementsEqual`, `starts`,
+`lexicographicallyPrecedes`, `filter`, `map`, `allSatisfy`, `firstIndex`) also has the same opcode
+sequence as `main`'s (69,579 instructions), and runs in the same time (0.254 s → 0.257 s, best of
+5, which is noise).
+
+**Tests.** `tests/conformance/241_rethrowing_closures.swift` calls each algorithm with a throwing
+closure, prints its result or error and the number of closure calls, and matches swiftc's output.
+`tests/run/rethrows_twins.swift` covers the merge sort above 20 elements, a function or local as
+the closure, nested closures, and `try?`. `tests/fail/rethrows_call_without_try.swift` checks the
+diagnostic for a missing `try`.
+
 ## 3. Results
 
 ### 3.1 Gate

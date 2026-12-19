@@ -1557,7 +1557,7 @@ impl<'a> Lcx<'a> {
     }
 }
 
-fn is_catch_all(p: &Pattern) -> bool {
+pub(super) fn is_catch_all(p: &Pattern) -> bool {
     match &p.kind {
         PatternKind::Wildcard => true,
         PatternKind::Binding { inner, .. } => matches!(inner.kind, PatternKind::Ident(_) | PatternKind::Wildcard),

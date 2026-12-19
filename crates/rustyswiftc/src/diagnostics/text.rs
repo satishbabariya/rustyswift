@@ -953,6 +953,13 @@ pub fn demangle(id: &str) -> String {
     {
         return demangle(member);
     }
+    // `ts_rethrows_sorted__by`, `ts_rethrows_string_split__whereSeparator`: the throwing twin
+    // of a `rethrows` algorithm (`stdlib/Rethrows.swift`) is the algorithm
+    if let Some(rest) = id.strip_prefix("ts_rethrows_")
+        && !rest.is_empty()
+    {
+        return demangle(rest.strip_prefix("string_").unwrap_or(rest));
+    }
     if let Some(rest) = id.strip_prefix("ts_")
         && !rest.is_empty()
     {
@@ -1109,6 +1116,8 @@ mod tests {
         assert_eq!(rewrite_message("field `tag` of struct `Point` is private"), "property `tag` of `Point` is inaccessible due to its protection level");
         assert_eq!(rewrite_message("function `secret` exists but is inaccessible"), "`secret` exists but is inaccessible due to its protection level");
         code("ts_count", "count");
+        code("ts_rethrows_sorted__by", "sorted(by:)");
+        code("ts_rethrows_string_split__whereSeparator", "split(whereSeparator:)");
         code("xs.ts_count()", "xs.count()");
         code("ts_removeFirst_1", "removeFirst");
         code("ts_ext__Pet__intro", "intro");

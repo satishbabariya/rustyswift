@@ -1,0 +1,9 @@
+true
+caught bad(-1) true
+[[1], [2]]
+["a", "b", "c"]
+[3, 2, 1] 1
+[1, 0]
+nil
+Optional(1)
+2 2
