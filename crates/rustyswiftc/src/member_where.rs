@@ -209,7 +209,7 @@ fn hoist_from(it: &mut Item) -> Vec<Item> {
         out.push(Item { attrs: vec![], vis: ext_vis, mods: Modifiers::default(), kind: ItemKind::Extension(ext), span });
     }
     if moved_init && is_struct {
-        it.attrs.push(Attribute { name: Ident { name: BODY_INIT_ATTR.into(), span }, path: vec![Ident { name: BODY_INIT_ATTR.into(), span }], args: vec![], meta: None, call_args: None, span });
+        it.attrs.push(Attribute { name: Ident { name: BODY_INIT_ATTR.into(), span }, path: vec![Ident { name: BODY_INIT_ATTR.into(), span }], args: vec![], meta: None, call_args: None, generic_args: vec![], span });
     }
     out
 }

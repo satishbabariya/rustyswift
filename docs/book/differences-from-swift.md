@@ -379,6 +379,17 @@ an exclusivity message. A value that cannot be copied (one holding an `any P & Q
 captured by a closure that is created inside another closure and stored. **Why:** a stored closure is shared, and it is called
 through a `RefCell`; its captures are copied each time the inner closure is created.
 
+### Result builders are found by name
+
+A closure gets a parameter's result builder when every function, method or initializer of the
+callee's name whose labels fit the call marks that parameter with the same builder; Swift picks
+the callee by type first. A `buildExpression` overload is chosen from the expression's type, so a
+closure parameter whose type comes from a generic parameter may need an annotation
+(`{ (p: Product) in p.name }`). `buildLimitedAvailability` is never called, as there is no
+`if #available`. **Why:** the builder transform runs on the syntax tree before the lowering,
+which has no type checker; rustc infers the types of the partial results. See
+[Result builders](reference/declarations.md#result-builders).
+
 ### Local types
 
 A type declared inside a function prints its qualified name as `main.Shape.Kind`. Swift prints
@@ -516,7 +527,8 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| macro declarations (Rust macros can be called, `#vec(…)`), key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), result builders | not planned for v1 | |
+| macro declarations (Rust macros can be called, `#vec(…)`), key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works) | not planned for v1 | |
+| a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |
 | `willSet`/`didSet` on a property with a wrapper; a capture list naming a wrapped local (`{ [count] in … }`); a property wrapper with more than one generic parameter (wrappers on properties, statics, locals and globals work: [Property wrappers](reference/declarations.md#property-wrappers)) | not yet | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `String(format:)` | removed; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |

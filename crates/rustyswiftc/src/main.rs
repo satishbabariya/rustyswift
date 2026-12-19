@@ -45,6 +45,7 @@ mod nested;
 mod same_type;
 mod stdlib_core;
 mod overloads;
+mod result_builders;
 mod rb;
 mod tokens;
 
@@ -264,6 +265,9 @@ impl RustySwiftCallbacks {
             .iter()
             .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))
             .collect();
+        // result builders: a marked closure or body becomes calls of the builder's static methods
+        // (`result_builders.rs`), before nested types are hoisted (their names are still written)
+        diags.extend(result_builders::desugar(&mut units, &mut externals));
         // nested types become top-level types (#280), the libraries' too (#295)
         diags.extend(nested::hoist(&mut units, &mut externals, &libraries));
         // so do types declared in function bodies (#294); their own nested types are hoisted by

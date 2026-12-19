@@ -37,6 +37,9 @@ pub struct Attribute {
     /// the arguments of a capitalized attribute, parsed as a call's: a property wrapper's
     /// initializer arguments (`@Clamped(0...100)`); `meta` is `None` then
     pub call_args: Option<Vec<Arg>>,
+    /// `@ArrayBuilder<Int>`: the generic arguments of a capitalized attribute that names a
+    /// generic type (a result builder)
+    pub generic_args: Vec<Type>,
     pub span: Span,
 }
 
@@ -251,6 +254,9 @@ pub struct Param {
     /// `@autoclosure`: a call's argument is wrapped in a closure (`() -> T`), so it is
     /// evaluated only when, and each time, the function calls it
     pub autoclosure: bool,
+    /// `@HTMLBuilder _ content: () -> [Node]`: the result builder (SE-0289) the attribute before
+    /// the parameter's name names, as a type (`@ArrayBuilder<Int>`)
+    pub builder: Option<Type>,
     pub span: Span,
 }
 
