@@ -284,11 +284,13 @@ impl<'a> Lcx<'a> {
                 let ExprKind::Member(b, n) = self.cell_member(&Ident { name: field, span: n.span }).kind else { unreachable!() };
                 Some((*b, n))
             }
-            // an implicit `count` in a member of the type
+            // an implicit `count` in a member of the type (or of a subclass: the superclass's)
             ExprKind::Ident(id, g)
                 if g.is_empty()
                     && self.implicit_member_of(id) == Some(crate::index::MemberKind::StaticVar)
-                    && let Some(field) = self.self_type_name().and_then(|t| self.static_cell(&t, &id.name)) =>
+                    && let Some(field) = self
+                        .self_type_name()
+                        .and_then(|t| std::iter::once(t.clone()).chain(self.ix.hierarchy.ancestors(&t)).find_map(|a| self.static_cell(&a, &id.name))) =>
             {
                 let ExprKind::Member(b, n) = self.cell_member(&Ident { name: field, span: id.span }).kind else { unreachable!() };
                 Some((*b, n))

@@ -1992,7 +1992,8 @@ impl<'a> Lcx<'a> {
         };
         let mut si = m.clone();
         // an object's setter writes through its cells: `&self` (#235)
-        si.mods = Modifiers { is_mutating: !self.in_class_type(), ..Default::default() };
+        // (a `static` property's setter is a static function, `T::ts_set_s(v)`)
+        si.mods = Modifiers { is_static: m.mods.is_static, is_mutating: !m.mods.is_static && !self.in_class_type(), ..Default::default() };
         // (the generated witness of a stored property is not its observer: its `self.x = v`
         // goes through the observed setter)
         let saved = if self.witness_member { self.observing.take() } else { self.observing.replace(prop.name.clone()) };

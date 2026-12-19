@@ -3,7 +3,7 @@
 **Problem.** `wrappers.rs` turned a wrapped instance property into storage `_x` and a computed
 property `x` over `_x.wrappedValue`. A local, a global or a static has no computed property to
 become: RustySwift has no local or top-level computed variables, and a static computed property
-cannot be assigned (`T.s = 1`, `T.s += 1`).
+could not be assigned when this was decided (`T.s = 1`, `T.s += 1`; it can now).
 
 **Decision.** The declaration declares only the storage, and the uses are rewritten before the
 lowering, still in `wrappers.rs`:
