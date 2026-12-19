@@ -396,6 +396,14 @@ impl Rb {
         let sp = path.span;
         self.ty(TyKind::Path(None, path), sp)
     }
+    /// `<ty as trait_path>::assoc`
+    pub fn ty_qpath(&self, ty: Box<Ty>, trait_path: Path, assoc: &str, sp: Span) -> Box<Ty> {
+        let position = trait_path.segments.len();
+        let mut path = trait_path;
+        path.segments.push(PathSegment::from_ident(self.ident(assoc, sp)));
+        let qself = Box::new(QSelf { ty, path_span: sp, position });
+        self.ty(TyKind::Path(Some(qself), path), sp)
+    }
     pub fn ty_name(&self, name: &str, sp: Span) -> Box<Ty> {
         self.ty_path(self.path(&[name], sp))
     }

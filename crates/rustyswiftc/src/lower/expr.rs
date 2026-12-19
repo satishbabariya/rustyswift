@@ -2253,6 +2253,8 @@ impl<'a> Lcx<'a> {
         if let Some(t) = self.type_of(base) {
             match &self.norm_ty(&t).kind {
                 TypeKind::Path(segs) if segs.len() == 1 && (self.is_generic_name(&segs[0].name.name) || self.ix.protocols.contains_key(&segs[0].name.name)) => return false,
+                // (nor does an associated type: `item.id` where `Item: Identifiable`)
+                TypeKind::Path(segs) if self.is_assoc_projection(segs) => return false,
                 TypeKind::Any(_) | TypeKind::Some(_) => return false,
                 _ => {}
             }
@@ -6334,7 +6336,11 @@ impl<'a> Lcx<'a> {
         let self_ref = self.fns.last().is_some_and(|f| f.self_ref);
         // a stored closure created by another closure (`{ a in { b in f(a, b) } }`) copies what it
         // captures from the enclosing closure, so that one can run again (#163)
-        let nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
+        // (but one the stored closure changes lives in its own cell, below:
+        // `{ var n = 0; return { n += 1; return n } }`)
+        let changed_caps = if boxed && !is_async { super::lifted::changed_outer(&c.body.stmts, &std::collections::HashSet::new(), self) } else { Default::default() };
+        let mut nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
+        nested_caps.retain(|n| !changed_caps.contains(n) || self.fns.last().is_some_and(|f| f.vars.get(n).is_some_and(|t| self.class_of_type(t).is_some())));
         // capture lists, and `self` in a class (`class.rs`)
         let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
         for n in &nested_caps {
@@ -6377,7 +6383,7 @@ impl<'a> Lcx<'a> {
             let own: std::collections::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
             // the captures the body changes: a `var rx` the body declares (at any depth) hides
             // the capture for the rest of its scope (`{ if c { var rx = 0; rx += 1 } }`)
-            let changed = super::lifted::changed_outer(&c.body.stmts, &std::collections::HashSet::new(), self);
+            let changed = changed_caps;
             let parent = self.fns.last();
             let mut names: Vec<String> = changed
                 .into_iter()
@@ -7371,7 +7377,18 @@ pub fn match_args(params: &[Param], args: &[Arg]) -> Option<Vec<ArgMap>> {
             // Swift's forward scan: a trailing closure skips a defaulted closure parameter when a
             // later parameter still needs an argument (`init(_:where: = {…}, handle:)`)
             let skip = p.default.is_some() && params[pi + 1..].iter().any(|q| q.default.is_none() && !q.variadic);
-            pl == al || (al.is_none() && matches!(a.value.kind, ExprKind::Closure(_)) && matches!(p.ty.kind, TypeKind::Function { .. }) && !skip)
+            let is_fn = |t: &Type| match &t.kind {
+                TypeKind::Function { .. } => true,
+                TypeKind::Optional(i) => matches!(i.kind, TypeKind::Function { .. }),
+                _ => false,
+            };
+            // and a closure skips a defaulted parameter that can't hold a function when a later
+            // parameter can (`walk(_ depth: Int = 0, _ f: (T) -> Void)` called as `walk { … }`)
+            let not_fn_slot = matches!(a.value.kind, ExprKind::Closure(_))
+                && p.default.is_some()
+                && !is_fn(&p.ty)
+                && params[pi + 1..].iter().any(|q| is_fn(&q.ty));
+            (pl == al && !(al.is_none() && not_fn_slot)) || (al.is_none() && matches!(a.value.kind, ExprKind::Closure(_)) && matches!(p.ty.kind, TypeKind::Function { .. }) && !skip)
         });
         if p.variadic {
             // the labeled first value, then every following unlabeled one

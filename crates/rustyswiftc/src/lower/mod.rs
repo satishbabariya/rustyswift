@@ -256,6 +256,8 @@ pub struct Lcx<'a> {
     /// set while lowering a nested function that the rest of its block returns as a value
     /// (`func next() -> Int { n += 1; return n }; return next`): its closure owns its captures
     pub returned_nested_fn: Option<String>,
+    /// the nested function being declared, when the rest of its block only calls it
+    pub call_only_nested_fn: Option<String>,
     /// set right before lowering a closure argument of an `@escaping` parameter: the closure is
     /// `move`. Consumed by the next closure.
     pub closure_escaping: bool,
@@ -521,6 +523,7 @@ impl<'a> Lcx<'a> {
             method_recv_elem: None,
             assoc_bounds: Vec::new(),
             returned_nested_fn: None,
+            call_only_nested_fn: None,
             closure_escaping: false,
             closure_async: false,
             closure_force_throws: false,

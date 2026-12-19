@@ -33,6 +33,8 @@ use std::collections::HashSet;
 pub struct Lifted {
     /// the function's own parameter count: a call with this many arguments gets the captures
     pub arity: usize,
+    /// the function's own parameters: a call names each one, defaults filled in
+    pub params: Vec<Param>,
     /// captured variables, in parameter order
     pub caps: Vec<(String, ParamMode)>,
     /// the enclosing generic parameters it declares again, passed explicitly
@@ -60,13 +62,15 @@ impl Lcx<'_> {
             || fcx.self_ref
             || !f.generics.params.is_empty()
             || f.effects.is_async
-            || f.params.iter().any(|p| p.variadic || p.default.is_some())
+            || f.params.iter().any(|p| p.variadic)
         {
             return None;
         }
         let dump = format!("{body:?}");
         let uses = |n: &str| dump.contains(&format!("Ident(Ident {{ name: {n:?}, span: Span {{"));
-        if !uses(&f.name.name) || dump.contains("SelfValue") {
+        let recursive = uses(&f.name.name);
+        let call_only = self.call_only_nested_fn.as_deref() == Some(f.name.name.as_str());
+        if !(recursive || call_only) || dump.contains("SelfValue") {
             return None;
         }
         let params: HashSet<&str> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).collect();
@@ -96,8 +100,13 @@ impl Lcx<'_> {
         if names.iter().any(|n| own.contains(n) && mutated.contains(n)) {
             return None;
         }
+        // (a function that neither calls itself nor changes a capture stays a closure)
+        if !recursive && !names.iter().any(|n| mutated.contains(n)) {
+            return None;
+        }
         let mut caps = vec![];
-        let mut new_params = f.params.clone();
+        // (every call passes every argument: `lifted_call` fills in the defaults)
+        let mut new_params: Vec<Param> = f.params.iter().map(|p| Param { default: None, ..p.clone() }).collect();
         for n in &names {
             let t = self.var_type(n).map(|t| self.norm_ty(&t))?;
             if matches!(t.kind, TypeKind::Function { .. } | TypeKind::Infer) || self.fcx_ref().fn_params.contains(n) {
@@ -147,7 +156,7 @@ impl Lcx<'_> {
         let item = Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Func(decl), span };
         let cap_gens = caps.iter().map(|(n, _)| fcx.binding_gen.get(n).copied()).collect();
         let own_gen = fcx.binding_gen.get(&f.name.name).copied();
-        Some((item, Lifted { arity: f.params.len(), caps, generics: gnames, cap_gens, own_gen, depth: self.fns.len() - 1 }))
+        Some((item, Lifted { arity: f.params.len(), params: f.params.clone(), caps, generics: gnames, cap_gens, own_gen, depth: self.fns.len() - 1 }))
     }
 
     fn fcx_ref(&self) -> &super::FnCtx {
@@ -158,9 +167,10 @@ impl Lcx<'_> {
     /// `visit<G>(m, borrow g, &seen, &out)`.
     pub(super) fn lifted_call(&self, id: &Ident, args: &[Arg]) -> Option<LiftedCall> {
         let l = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name))?;
-        if args.len() != l.arity {
+        if args.len() > l.arity {
             return None;
         }
+        let map = super::expr::match_args(&l.params, args)?;
         // which declaration a name means here: the one in the function context the lifted
         // function was declared in, unless a function or closure inside it binds it again
         let rebound = |n: &str, g0: Option<u32>| {
@@ -174,7 +184,14 @@ impl Lcx<'_> {
             return Some(LiftedCall::Shadowed(n.clone()));
         }
         let sp = id.span;
-        let mut out = args.to_vec();
+        let mut out: Vec<Arg> = vec![];
+        for (p, m) in l.params.iter().zip(&map) {
+            match m {
+                super::expr::ArgMap::Arg(i) => out.push(args[*i].clone()),
+                super::expr::ArgMap::Default => out.push(Arg { label: p.label.clone(), value: p.default.clone()?, span: sp }),
+                super::expr::ArgMap::Variadic(_) => return None,
+            }
+        }
         for (n, mode) in &l.caps {
             let v = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: sp }, vec![]), span: sp };
             let value = match mode {
