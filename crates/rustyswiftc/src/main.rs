@@ -623,9 +623,29 @@ const PARALLEL_FRONTEND_BYTES: u64 = 256 * 1024;
 /// `-Z threads=N` for a large module: `RUSTYSWIFT_THREADS` if set (`1` turns it off), else the
 /// available cores (at most 8) when the sources pass [`PARALLEL_FRONTEND_BYTES`]. None when the
 /// command line sets `-Z threads` itself.
+/// Does the command line itself set rustc's thread count (`-Zthreads=N`, or `-Z threads=N`)?
+/// Another flag's value (`-o -Zthreads=x`, an output named so) is skipped, not read as one.
+fn explicit_threads(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a.starts_with("-Zthreads=") {
+            return true;
+        }
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            if a == "-Z" && args.get(i + 1).is_some_and(|v| v.starts_with("threads=")) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn frontend_threads(inputs: &[PathBuf], args: &[String]) -> Option<usize> {
-    let explicit = args.iter().enumerate().any(|(i, a)| a.starts_with("-Zthreads=") || (a == "-Z" && args.get(i + 1).is_some_and(|v| v.starts_with("threads="))));
-    if explicit {
+    if explicit_threads(args) {
         return None;
     }
     if let Some(n) = std::env::var("RUSTYSWIFT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
@@ -859,5 +879,27 @@ fn main() -> ExitCode {
         }
         cb.borrow_args.extend(hits);
         cb.hoist_args.extend(hoists);
+    }
+}
+
+#[cfg(test)]
+mod thread_option_tests {
+    use super::explicit_threads;
+
+    fn args(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn thread_options_are_recognized() {
+        assert!(explicit_threads(&args(&["rustyswiftc", "main.swift", "-Zthreads=4"])));
+        assert!(explicit_threads(&args(&["rustyswiftc", "-Z", "threads=2", "main.swift"])));
+    }
+
+    #[test]
+    fn flag_values_are_not_thread_options() {
+        assert!(!explicit_threads(&args(&["rustyswiftc", "main.swift", "-o", "threads=cache"])));
+        assert!(!explicit_threads(&args(&["rustyswiftc", "main.swift", "-o", "-Zthreads=cache"])));
+        assert!(!explicit_threads(&args(&["rustyswiftc", "-Z", "time-passes", "main.swift"])));
     }
 }
