@@ -1198,10 +1198,80 @@ endless sequence of the program's and over `1...`. Its output equals swiftc's. T
 tests lose their asserts of the three members.
 
 **What is left of `seq_core!`**: `map`, `compactMap`, `flatMap`, `enumerated`, `min(by:)`,
-`max(by:)`, `sorted()`, `sorted(by:)` and `makeIterator`. The comparator forms take
-`areInIncreasingOrder` as `(&Element, &Element) -> Bool`, so that sorting does not copy elements;
-the core cannot declare a closure parameter that borrows (`(borrowing Element, borrowing
-Element) -> Bool`) yet. The ones that build an Array are discussed in §2.13.
+`max(by:)`, `sorted()`, `sorted(by:)` and `makeIterator`. (The comparator forms and `sorted()`
+moved next, §2.19.)
+
+### 2.19 The comparator algorithms: `borrowing` in function types (`Sequence.swift`; #470, stage 2)
+
+`min(by:)`, `max(by:)`, `sorted()` and `sorted(by:)` move out of `seq_core!`:
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` (`seq_core!`) |
+|---|---|---|
+| `min(by:)`, `max(by:)` | a `fold` of `ts_elems()` into an `Element?`, as `min()` (§2.13) | `min__by`, `max__by` |
+| `sorted(by:)` | `var result = Array(self); result.sort(by: areInIncreasingOrder); return result` | `sorted__by` |
+| `sorted()` (`where Element: Comparable`) | `var result = Array(self); result.sort(); return result` | `sorted` |
+
+**`borrowing` in function types.** The runtime's comparators took `(&T, &T)`, so that sorting
+does not copy elements, and the call lowering passes closures of that shape. The standard library
+now declares them that way, with Swift's parameter modifier:
+
+```swift
+public func min(by areInIncreasingOrder: (borrowing Element, borrowing Element) -> Bool) -> Element?
+```
+
+- The parser accepts `borrowing` before a function type's parameter, as it accepts `inout`: the
+  parameter type is `borrowing·<T>` (`ast::BORROWING_TYPE`), which lowers to `&T`. `consuming`
+  is still refused. In a program, the type is an error ("`borrowing` in function types is not
+  supported", `tests/fail/borrowing_function_type.swift`): a program's closures for it would
+  receive references their bodies do not expect.
+- A call of such a function value lends its arguments: `areInIncreasingOrder(e, m)` is
+  `areInIncreasingOrder(&e, &m)`, the places themselves (`Lcx::place`), never copies.
+- Passed on to another algorithm's comparator (`result.sort(by: areInIncreasingOrder)`), the
+  parameter moves into it, as the runtime's `sorted(by:)` gave its own `F` to `sort_by`. Lent as
+  `&mut F`, the closure was called through `<&mut F as FnMut>::call_mut`, which LLVM left out of
+  line in `sorting` (+1.3% executed).
+- `Array(self)` in the standard library's `extension Sequence` is the receiver's elements as a
+  `Vec`, `SwiftElements::ts_element_array(self)`: a new provided method of `SwiftElements`,
+  `self.ts_elems().collect()`, which is what the runtime's `sorted` collected.
+
+A throwing comparator is still refused, as before ("error is not handled", the call site's
+lowering, not the algorithm's).
+
+**Generated code.** `sorting`'s binary has the same instruction count, and runs the same number of
+instructions (3,153,098,345 → 3,153,098,347, callgrind). The other 9 benchmark binaries
+that do not sort have the same opcode sequence as `main`'s. `graph` and `wordfreq` sort once each
+(`degrees.keys.sorted()`, a `Dictionary`'s `sorted(by:)`). In the default build, rustc
+partitions them differently, and a `HashSet` `contains` and a `Dictionary` default subscript are
+inlined elsewhere: −0.4% and −0.1% instructions executed. Built with `-C codegen-units=1`, both
+have the same opcode sequence as `main`'s. The times are the same (best of 11: graph 0.98,
+wordfreq 0.99, sorting 1.04).
+
+A program calling each algorithm (`n = 3000`) on Arrays of `Int`, `String`, `Double` and structs,
+ranges, a `Set`, a `Dictionary`, a `String`, a function value (`sorted(by: byAge)`) and a generic
+`S: Sequence`, in instructions executed, `main` → this change:
+
+| Function | Executed | Ratio |
+|---|---|---|
+| `minByInts`, `minByStructs`, `maxByClosed`, `minBySet`, `maxByDict`, `genericMinBy` | same | 1.000 |
+| `maxByStrings` | 1,139,513 → 1,130,492 | 0.992 |
+| `maxByText` (a `String`'s `Character`s) | 779,273 → 827,269 | 1.062 |
+| `sortedInts`, `sortedStrings`, `sortedDoubles`, `sortedText`, `sortedByStrings`, `sortedByStructs` | same (±3) | 1.000 |
+| `sortedRange`, `sortedByInts`, `sortedByDict` | −1,058, −18,721, −11,646 | 0.963, 0.960, 0.983 |
+| `sortedSet` | 498,308 → 504,923 | 1.013 |
+| `sortedByFn` (`sorted(by: byAge)`) | 18,230,884 → 18,277,381 | 1.003 |
+| `genericSorted` | 1,006,387 → 1,006,331 | 1.000 |
+
+`max(by:)` over a `String` is now inlined into its caller (39 → 412 instructions), and it runs 6%
+more instructions there than in the runtime's out-of-line copy.
+
+**Tests.** `tests/run/stdlib_core_sequence.swift` gains the four algorithms on every kind of
+receiver, with ties (`min(by:)` and `max(by:)` return the first of equal elements, `sorted(by:)`
+is stable), a function value as the comparator, through a generic function and in the program's
+own `extension Sequence`. Its output equals swiftc's. The runtime's unit tests lose their asserts
+of the four algorithms and sort their unordered results with a local helper.
+
+**What is left of `seq_core!`**: `map`, `compactMap`, `flatMap`, `enumerated` and
+`makeIterator`, the algorithms that build an Array from a closure's results (§2.13).
 
 ## 3. Results
 
@@ -1322,7 +1392,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and eleven algorithms of `seq_core!` moved (§2.13, §2.18). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1388,8 +1458,8 @@ Each item was hit in this pilot or in the attempts that preceded it.
    lowering use. That is a compiler refactor before it is a port. Its first stage, one element
    source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
    of generic sequences read that source too (§2.12). The core's `extension Sequence` is now
-   implemented for every receiver, with the kind as a parameter of its trait, and eleven
-   algorithms are written in it (§2.13, §2.18).
+   implemented for every receiver, with the kind as a parameter of its trait, and fifteen
+   algorithms are written in it (§2.13, §2.18, §2.19).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
    back E0034 when a program declares the same member. The fix is for the compiler to rename the
@@ -1443,7 +1513,7 @@ comparison of the moved functions, as in section 3.
    an `import`. The labels, return types and `throws` of core functions then come from the
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
-   share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18),
+   share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18, §2.19),
    `seq_search!` and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.

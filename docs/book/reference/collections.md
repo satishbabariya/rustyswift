@@ -187,7 +187,8 @@ b, a
 ```
 
 `contains(where:)`, `allSatisfy`, `first(where:)`, `count(where:)`, `reduce`, `reduce(into:_:)`,
-`min()`, `max()`, `forEach`, `firstIndex(where:)` and `first` are written in RustySwift, in the standard library's `Sequence.swift`, as one
+`min()`, `max()`, `min(by:)`, `max(by:)`, `sorted()`, `sorted(by:)`, `forEach`, `firstIndex(where:)`
+and `first` are written in RustySwift, in the standard library's `Sequence.swift`, as one
 `extension Sequence` for every sequence: arrays, ranges, sets, dictionaries, strings, your own
 sequences and a value of a generic `S: Sequence`. A method of the same name in your own extension
 of a type (`extension Array where Element == Int`) is called instead. `contains(where:)`,

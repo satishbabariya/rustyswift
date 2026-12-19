@@ -215,6 +215,9 @@ pub struct InitDecl {
 /// The parameter type of an `inout` parameter in a function type, `(inout T) -> Void`: the path
 /// type `inout·<T>` (`·` is not a character a program can write).
 pub const INOUT_TYPE: &str = "inout·";
+/// The parameter type of a `borrowing` parameter in a function type, `(borrowing T) -> Bool`: the
+/// path type `borrowing·<T>`, a `&T` (only in the standard library).
+pub const BORROWING_TYPE: &str = "borrowing·";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamMode {

@@ -1,8 +1,9 @@
 // The Sequence algorithms written in RustySwift (`stdlib/Sequence.swift`;
-// docs/design/proposals/stdlib-in-rustyswift.md §2.13, §2.18): `contains(where:)`, `allSatisfy(_:)`,
-// `first(where:)`, `count(where:)`, `reduce(_:_:)`, `reduce(into:_:)`, `min()`, `max()`,
-// `forEach(_:)`, `firstIndex(where:)` and `first` on every kind of sequence, through generic code
-// and in the program's own `extension Sequence`.
+// docs/design/proposals/stdlib-in-rustyswift.md §2.13, §2.18, §2.19): `contains(where:)`,
+// `allSatisfy(_:)`, `first(where:)`, `count(where:)`, `reduce(_:_:)`, `reduce(into:_:)`, `min()`,
+// `max()`, `forEach(_:)`, `firstIndex(where:)`, `first`, `min(by:)`, `max(by:)`, `sorted()` and
+// `sorted(by:)` on every kind of sequence, through generic code and in the program's own
+// `extension Sequence`.
 
 struct Item: Comparable {
     var name: String
@@ -139,3 +140,22 @@ do {
 } catch {
     print("caught endless range")
 }
+
+// `min(by:)`, `max(by:)`, `sorted()` and `sorted(by:)` (§2.19): the comparator borrows the
+// elements it orders
+let people = [Item(name: "a", rank: 3), Item(name: "b", rank: 1), Item(name: "c", rank: 3), Item(name: "d", rank: 1)]
+print(people.min(by: { $0.rank < $1.rank })!.name, people.max(by: { $0.rank < $1.rank })!.name, [Int]().min(by: <) == nil)
+print([3, 1, 2].min(by: >)!, (1...9).max(by: { $0 % 4 < $1 % 4 })!, set.min(by: <)!, "hello".max(by: <)!, dict.max(by: { $0.value < $1.value })!.key)
+func byLength(_ a: String, _ b: String) -> Bool { a.count < b.count }
+print(words.min(by: byLength)!, words.max(by: byLength)!, words.sorted(by: byLength))
+print(xs.sorted(), (1...5).sorted(by: >), set.sorted(), "hello".sorted(), dict.sorted(by: { $0.key > $1.key }).map { $0.key }, [2.5, -1.0, 0.0].sorted())
+print(people.sorted(by: { $0.rank < $1.rank }).map { $0.name }, people.sorted().map { $0.name }, Countdown(n: 4).sorted(), AnySequence([3, 1]).sorted(by: >))
+func ordered<S: Sequence>(_ s: S) -> String where S.Element == Int {
+    "\(s.sorted()) \(s.sorted(by: >)) \(s.min(by: >)!) \(s.max(by: >)!)"
+}
+print(ordered(xs), ordered(4...6))
+extension Sequence where Element == String {
+    func byLengthThenName() -> [String] { sorted(by: { $0.count != $1.count ? $0.count < $1.count : $0 < $1 }) }
+    func longest() -> String? { self.max(by: { $0.count < $1.count }) }
+}
+print(["ccc", "bb", "a", "aa"].byLengthThenName(), Set(["x"]).longest()!)
