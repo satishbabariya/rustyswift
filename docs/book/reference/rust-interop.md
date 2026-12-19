@@ -428,7 +428,7 @@ print(v.to_string(), #json([1, 2, 3]))
 Swift's own forms are not Rust macros and keep their meaning: `#line`, `#column`, `#file`,
 `#filePath`, `#fileID` and `#function` are the source position and the enclosing declaration's
 name (`greet(name:)`), `#warning("…")` and `#error("…")` report at compile time. Rust's `line!()` is
-`#std.line()`. `#if`, `#available`, `#selector`, `#keyPath`, `#Preview` and the other Swift forms
+`#std.line()`. `#if` is conditional compilation ([Statements](statements.md#conditional-compilation-if)). `#available`, `#selector`, `#keyPath`, `#Preview` and the other Swift forms
 that need Apple's platforms or Swift's macro plugins are errors. A RustySwift program cannot
 declare a macro, and an item macro (`macro_rules!`, `thread_local!`) cannot be called: a macro's
 arguments are Swift expressions. `vec![x; n]` is `Array(repeating: x, count: n)`.

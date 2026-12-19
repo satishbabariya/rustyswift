@@ -114,7 +114,7 @@ pub fn combine(units: &[Unit]) -> File {
     }
     let lo = units.iter().map(|u| u.lo).min().unwrap_or(0);
     let hi = units.iter().map(|u| u.hi()).max().unwrap_or(0);
-    File { items, span: rustyswift_syntax::Span::new(lo, hi) }
+    File { items, span: rustyswift_syntax::Span::new(lo, hi), inactive: units.iter().flat_map(|u| u.file.inactive.iter().copied()).collect() }
 }
 
 // ─────────────────────────────────────────────────────────────── interfaces
@@ -195,11 +195,11 @@ pub fn interface(units: &[Unit], crate_name: &str, globals: &[String], inferred:
                 let mut ends: Vec<u32> = inferred.keys().copied().filter(|e| *e > it.span.lo && *e <= it.span.hi).collect();
                 ends.sort();
                 for e in ends {
-                    out.push_str(u.text(rustyswift_syntax::Span::new(at, e)));
+                    push_active(&mut out, u, rustyswift_syntax::Span::new(at, e));
                     out.push_str(&inferred[&e]);
                     at = e;
                 }
-                out.push_str(u.text(rustyswift_syntax::Span::new(at, it.span.hi)));
+                push_active(&mut out, u, rustyswift_syntax::Span::new(at, it.span.hi));
                 out.push('\n');
             }
         }
@@ -220,6 +220,21 @@ pub fn interface(units: &[Unit], crate_name: &str, globals: &[String], inferred:
         }
     }
     out
+}
+
+/// The text of `span` without what conditional compilation left out (`File::inactive`): an
+/// interface holds the declarations the library was compiled with, not its `#if` blocks.
+fn push_active(out: &mut String, u: &Unit, span: rustyswift_syntax::Span) {
+    let mut at = span.lo;
+    for r in u.file.inactive.iter().filter(|r| r.hi > span.lo && r.lo < span.hi) {
+        if r.lo > at {
+            out.push_str(u.text(rustyswift_syntax::Span::new(at, r.lo)));
+        }
+        at = at.max(r.hi);
+    }
+    if at < span.hi {
+        out.push_str(u.text(rustyswift_syntax::Span::new(at, span.hi)));
+    }
 }
 
 /// Where the interface of the crate being built goes: next to the output file

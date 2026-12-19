@@ -29,6 +29,9 @@
           "include": "#attributes"
         },
         {
+          "include": "#directives"
+        },
+        {
           "include": "#macros"
         },
         {
@@ -221,6 +224,11 @@
           "name": "storage.type.attribute.rustyswift"
         }
       }
+    },
+    "directives": {
+      "comment": "`#if`, `#elseif`, `#else`, `#endif`: conditional compilation, as in Swift",
+      "match": "(#)(if|elseif|else|endif)\\b",
+      "name": "keyword.control.directive.conditional.rustyswift"
     },
     "macros": {
       "comment": "`#vec(…)`, `#serde_json.json(…)`: a Rust macro; `#line`, `#function`: Swift's own forms",

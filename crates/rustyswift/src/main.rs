@@ -70,6 +70,8 @@ In a package (a directory with rustyswift.toml, or below one; or --package-path 
                                  toolchain and make each one importable
     --extern <name>=<path>       a crate built by the same rustc as rustyswiftc (`.rlib`, `.rmeta`)
     -L <dir>                     where rustc looks for crates (e.g. `-L dependency=<dir>`)
+    -D <name>                    (not a crate) set a custom condition: `#if NAME` is true; a
+                                 debug build (no --release) also sets `DEBUG`
 
 `rustyswift test` compiles and runs each `.swift` file. A test passes when it exits with
 status 0 and, if a `<name>.out` file sits next to it, its stdout equals that file.
@@ -336,6 +338,12 @@ impl Crates {
             _ if s.starts_with("--deps=") => self.deps.push(PathBuf::from(&s["--deps=".len()..])),
             _ if s.starts_with("--extern=") => self.flags.extend(["--extern".into(), s["--extern=".len()..].into()]),
             _ if s.starts_with("-L") => self.flags.extend(["-L".into(), s[2..].into()]),
+            // a custom condition of `#if` (the program's module only, not its dependencies)
+            "-D" => {
+                let v = value(s)?;
+                self.flags.extend([s.into(), v]);
+            }
+            _ if s.starts_with("-D") => self.flags.extend(["-D".into(), s[2..].into()]),
             _ => return Ok(false),
         }
         Ok(true)

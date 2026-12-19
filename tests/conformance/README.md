@@ -62,7 +62,7 @@ from download.swift.org, verifies its signature with the keys at swift.org/keys/
 and runs it. It is a separate job with `continue-on-error`, so the `test`
 job does not depend on it.
 
-**Results with Swift 6.4.4** (December 2026): all 233 conformance programs match Swift; 519 of
+**Results with Swift 6.4.4** (December 2026): all 234 conformance programs match Swift; 519 of
 the 522 stdlib probes match, and the other 3 are allowed (`split` returns Arrays, not
 ArraySlices). The first run found two programs that were not valid Swift (a typed `do` whose
 catch patterns covered every case but had no catch-all; `zip(a, b).count`, which Swift does not

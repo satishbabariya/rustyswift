@@ -71,7 +71,7 @@ missing argument, a type mismatch in `assert_eq!`) points at the RustySwift argu
 | `#fileID` | `Module/file.swift` |
 | `#function` | the enclosing declaration's name, as Swift spells it (`greet(name:)`, `init(x:)`, a property's name; the module's name at top level) |
 | `#warning("…")`, `#error("…")` | a compile-time warning or error with that message |
-| `#if`, `#elseif`, `#else`, `#endif` | an error: conditional compilation is not supported (`@cfg(…)` on a declaration is Rust's) |
+| `#if`, `#elseif`, `#else`, `#endif` | conditional compilation ([if-config.md](if-config.md)) |
 | `#available`, `#unavailable` | an error: there are no Apple platform versions |
 | `#selector`, `#keyPath` | an error: Objective-C (a key path is `\Type.property`) |
 | `#colorLiteral`, `#imageLiteral`, `#fileLiteral`, `#Preview`, `#externalMacro`, `#dsohandle`, `#isolation`, `#sourceLocation`, `#expect`, `#require` | an error: not available |

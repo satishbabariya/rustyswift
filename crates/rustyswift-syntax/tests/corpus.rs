@@ -43,7 +43,8 @@ fn corpus_parses_cleanly() {
         }
         let decls = rustyswift_syntax::operator_decls(siblings.iter().map(|s| s.as_str()));
         let (_, diags) = rustyswift_syntax::parser::with_module_operators(decls, || rustyswift_syntax::parse_file(&src));
-        for d in diags {
+        // (a test of `#if`'s warning for an unknown `os(…)` name has one on purpose)
+        for d in diags.into_iter().filter(|d| !d.message.ends_with("for build configuration 'os'") && !d.message.ends_with("for build configuration 'arch'")) {
             let line = src[..d.span.lo as usize].matches('\n').count() + 1;
             failures += &format!("{}:{line}: {}\n", f.display(), d.message);
         }

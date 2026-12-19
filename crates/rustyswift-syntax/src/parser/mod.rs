@@ -9,6 +9,7 @@
 //! [`item`] (declarations), [`ty`] (types), [`pat`] (patterns).
 
 mod expr;
+mod ifconfig;
 mod item;
 mod pat;
 mod stmt;
@@ -69,6 +70,12 @@ pub(crate) struct Parser<'a> {
     custom_ops: std::collections::HashMap<String, (expr::Prec, expr::Assoc)>,
     /// the enclosing declarations' names as Swift's `#function` spells them (`greet(name:)`)
     pub(crate) fn_names: Vec<String>,
+    /// what the conditions of `#if` are evaluated against (`crate::ifconfig`)
+    config: std::rc::Rc<crate::ifconfig::BuildConfig>,
+    /// > 0 inside a branch of an `#if` block: `#elseif`, `#else` and `#endif` end a list
+    if_config_depth: u32,
+    /// the directives and inactive branches of `#if` blocks (`File::inactive`)
+    pub(crate) inactive: Vec<Span>,
 }
 
 /// How far above (or below) its only bound a `precedencegroup` is placed.
@@ -278,6 +285,9 @@ impl<'a> Parser<'a> {
             speculating: 0,
             custom_ops: std::collections::HashMap::new(),
             fn_names: Vec::new(),
+            config: crate::ifconfig::current(),
+            if_config_depth: 0,
+            inactive: Vec::new(),
         }
         .with_operators()
     }
@@ -701,7 +711,7 @@ impl<'a> Parser<'a> {
             }
             // Never skip past the start of a new declaration, or (at depth 0) of a new
             // statement on its own line: the error is local to the current construct.
-            if t.at_line_start && (starts_decl(t) || (depth == 0 && starts_stmt(t))) {
+            if t.at_line_start && (starts_decl(t) || (depth == 0 && starts_stmt(t)) || self.directive_at(0).is_some()) {
                 return;
             }
             match t.kind {
@@ -788,7 +798,31 @@ impl<'a> Parser<'a> {
                 }
             })
             .collect();
-        File { items, span: Span::new(self.base, self.base + self.src.len() as u32) }
+        let mut inactive = std::mem::take(&mut self.inactive);
+        // whole lines: a directive's indentation and line break go with it
+        let src = self.src.as_bytes();
+        for r in inactive.iter_mut() {
+            let (mut lo, mut hi) = ((r.lo - self.base) as usize, ((r.hi - self.base) as usize).min(src.len()));
+            let mut l = lo;
+            while l > 0 && matches!(src[l - 1], b' ' | b'\t') {
+                l -= 1;
+            }
+            if l == 0 || src[l - 1] == b'\n' {
+                lo = l;
+            }
+            let mut h = hi;
+            while h < src.len() && matches!(src[h], b' ' | b'\t' | b'\r') {
+                h += 1;
+            }
+            if h < src.len() && src[h] == b'\n' {
+                hi = h + 1;
+            }
+            *r = Span::new(lo as u32 + self.base, hi as u32 + self.base);
+        }
+        inactive.retain(|s| s.lo < s.hi);
+        inactive.sort_by_key(|s| (s.lo, s.hi));
+        inactive.dedup();
+        File { items, span: Span::new(self.base, self.base + self.src.len() as u32), inactive }
     }
 }
 

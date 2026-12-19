@@ -446,6 +446,32 @@ is part of the RustySwift runtime:
   An `AsyncStream` buffers every element (no buffering policies or `onTermination`). A
   continuation that is never resumed ends in the deadlock trap rather than a leak warning.
 
+### Conditional compilation follows the Rust target
+
+`#if` works as in Swift ([Conditional compilation](reference/statements.md#conditional-compilation-if)),
+with these differences:
+
+- `os(…)`, `arch(…)`, `_endian(…)`, `_pointerBitWidth(…)` and `targetEnvironment(…)` describe the
+  Rust target being compiled for (`--target`), in Swift's names: `aarch64` is `arm64`, `x86` is
+  `i386`, an Apple simulator target is `targetEnvironment(simulator)`.
+- `DEBUG` is set in a debug build (no `-O`: `rustyswift build`, `run` and `test` without
+  `--release`), with no build setting to write; swiftc sets it only when SwiftPM or Xcode pass `-D DEBUG`.
+- `swift(…)` compares with 5.10 (Swift 6 compilers' default language mode, Swift 5) and
+  `compiler(…)` with 6.0.
+- `canImport(…)` is true for Rust's standard crates (`std`, `core`, `alloc`, and any path in them,
+  which is not checked further), `Swift`, the crates passed with `--extern` (and so a package's
+  dependencies and `--deps` crates), and libraries in a `-L` directory. It is false for Apple
+  modules such as `Foundation`; a `_version:` argument is accepted and not checked.
+- `hasFeature(…)` is always false (there are no upcoming-feature flags), and `hasAttribute(…)` is
+  true for the Swift attributes RustySwift accepts.
+- An unknown name in `os(…)`, `arch(…)` or `targetEnvironment(…)` is a warning, with a
+  suggestion; Swift 6 compilers accept it silently.
+- An `operator` or `precedencegroup` declaration inside an inactive branch still declares its
+  operator's precedence.
+- `rustyswiftc -D NAME` sets a condition (`-DNAME` too); `-D warnings` and a lint name with `-` or
+  `::` stay rustc's `--deny`. A package manifest has no build settings, so a package's
+  conditions come from the command line (`rustyswift build -D NAME`), for the root module only.
+
 ### Exhaustiveness and other errors come from rustc
 
 Diagnostics are rustc's, rewritten into Swift terms; their wording differs from swiftc's. See the
@@ -473,7 +499,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
-| macro declarations (Rust macros can be called, `#vec(…)`), key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), `#if`, result builders | not planned for v1 | |
+| macro declarations (Rust macros can be called, `#vec(…)`), key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), result builders | not planned for v1 | |
 | property wrappers on locals, globals and `static` properties (wrappers on instance properties of structs and classes work, with `$x` projected values) | not yet | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `String(format:)` | removed; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |

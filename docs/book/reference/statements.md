@@ -308,3 +308,110 @@ only visible here
 ## `throw`
 
 `throw e` leaves a throwing function with an error. See [Errors](errors.md).
+
+## Conditional compilation (`#if`)
+
+`#if`, `#elseif`, `#else` and `#endif` include code only when a condition holds for the build,
+as in Swift. A block goes around declarations (at the top level and in a type, extension or
+protocol body), statements, the cases of a `switch`, and member accesses after an expression:
+
+```swift
+#if os(Linux) || os(macOS)
+let separator = "/"
+#elseif os(Windows)
+let separator = "\\"
+#else
+let separator = "/"
+#endif
+
+struct Logger {
+    var lines: [String] = []
+    #if DEBUG
+    mutating func trace(_ s: String) { lines.append(s) }
+    #else
+    mutating func trace(_ s: String) {}
+    #endif
+}
+
+enum Level { case info, debug }
+
+func label(_ l: Level) -> String {
+    switch l {
+    case .info:
+        return "info"
+    #if DEBUG
+    case .debug:
+        return "debug"
+    #else
+    case .debug:
+        return ""
+    #endif
+    }
+}
+
+var log = Logger()
+log.trace("start")
+let sizes = ["b", "aa", "ccc"]
+    #if DEBUG
+    .sorted()
+    #endif
+    .map { $0.count }
+print(separator, log.lines, label(.debug), sizes)
+```
+
+```output
+/ ["start"] debug [2, 1, 3]
+```
+
+Only the first branch whose condition is true is compiled. The others must parse, but they are
+not type-checked, so they can use names and types that do not exist on this build:
+
+```swift
+#if NOT_SET
+let configuration = PlatformSpecificThing(path: undefinedPath)
+#else
+let configuration = "portable"
+#endif
+print(configuration)
+```
+
+```output
+portable
+```
+
+A condition combines these with `!`, `&&`, `||` and parentheses:
+
+| Condition | True when |
+|---|---|
+| `true`, `false` | always, never |
+| `NAME` | the build sets the custom condition `NAME`: `-D NAME` on the command line (`rustyswiftc -D NAME`, `rustyswift build -D NAME`); `DEBUG` is set in every debug build (without `-O` or `--release`) |
+| `os(Linux)` | the target's operating system: `macOS` (or `OSX`), `iOS`, `tvOS`, `watchOS`, `visionOS`, `Linux`, `Windows`, `Android`, `FreeBSD`, `OpenBSD`, `Haiku`, `Cygwin`, `WASI`, `none` |
+| `arch(x86_64)` | the target's architecture: `x86_64`, `arm64`, `arm64_32`, `i386`, `arm`, `powerpc`, `powerpc64`, `powerpc64le`, `s390x`, `wasm32`, `riscv32`, `riscv64`, `avr` |
+| `canImport(std.collections)` | the module can be imported: Rust's standard crates (`std`, `core`, `alloc`), `Swift`, a crate passed with `--extern` or found with `-L` (a package's dependencies, `--deps` crates), a RustySwift library |
+| `targetEnvironment(simulator)` | the target is an Apple simulator (`macCatalyst`: Mac Catalyst) |
+| `compiler(>=6.0)`, `swift(<6)` | the compiler version (6.0) or the language version (5.10, Swift 5 mode) compares so; `>=` or `<` |
+| `hasAttribute(discardableResult)` | RustySwift accepts the Swift attribute |
+| `hasFeature(Name)` | never: there are no upcoming-feature flags |
+| `_endian(little)`, `_pointerBitWidth(_64)`, `_runtime(_Native)`, `_hasAtomicBitWidth(_64)` | the target's byte order, pointer width, runtime, atomics |
+
+The target is the one being compiled for (`--target`, else the host). An unknown name in
+`os(…)`, `arch(…)` or `targetEnvironment(…)` is a warning and false. A library's interface
+(`.rustyswiftmodule`) holds the declarations the library was compiled with, without its `#if`
+blocks.
+
+Each directive is on a line of its own. Swift's errors for a malformed block:
+
+```swift,fail
+#if os(Linux) && DEBUG == true
+let a = 1
+#else
+let a = 2
+#elseif FAST
+let a = 3
+#endif
+```
+
+```error
+expected '&&' or '||' expression
+further conditions after #else are unreachable
+```
