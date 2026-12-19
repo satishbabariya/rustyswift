@@ -95,7 +95,7 @@ impl Lcx<'_> {
             Param::Dollar(i) => format!("__dollar{i}"),
         };
         // the body is typed with the parameter bound to the element type
-        self.ty_overlay.borrow_mut().push(std::collections::HashMap::from([(name.clone(), (*el).clone())]));
+        self.ty_overlay.borrow_mut().push(crate::fx::HashMap::from_iter([(name.clone(), (*el).clone())]));
         let r = self.lent_body(base, c, body, param, &name, args[i].value.span);
         self.ty_overlay.borrow_mut().pop();
         r

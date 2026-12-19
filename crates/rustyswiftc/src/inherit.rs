@@ -12,7 +12,7 @@
 //! changed property type, a read-only override of a mutable property, and a different return
 //! type, which rustyswift does not support yet).
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::ast::*;
 use rustyswift_syntax::{Diagnostic, Span};
@@ -98,8 +98,8 @@ impl Hierarchy {
     pub fn ancestor_args(&self, class: &str, a: &str) -> Vec<Type> {
         let mut at = class.to_string();
         // the substitution from `at`'s parameters to `class`'s terms
-        let mut map: HashMap<String, Type> = HashMap::new();
-        let mut seen = HashSet::new();
+        let mut map: HashMap<String, Type> = HashMap::default();
+        let mut seen = HashSet::default();
         while let Some(sup) = self.superclass.get(&at).cloned() {
             if !seen.insert(at.clone()) {
                 break;
@@ -337,8 +337,8 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
     let extern_classes: HashSet<String> = externals.iter().flat_map(|f| class_names(&f.items)).collect();
     let mut diags = vec![];
     // each class's members: its body, then its extensions
-    let mut members: HashMap<String, Vec<Member>> = HashMap::new();
-    let mut actors: HashSet<String> = HashSet::new();
+    let mut members: HashMap<String, Vec<Member>> = HashMap::default();
+    let mut actors: HashSet<String> = HashSet::default();
     for it in &all {
         match &it.kind {
             ItemKind::Class(s) => {
@@ -891,7 +891,7 @@ pub fn subscripts_to_methods(file: &mut File) {
         format!("({})->{}", ps.join(","), type_text(&s.ret))
     };
     // class → its subscripts, own and inherited: (signature, method stem, the declaration)
-    let mut subs: HashMap<String, Vec<(String, String, SubscriptDecl)>> = HashMap::new();
+    let mut subs: HashMap<String, Vec<(String, String, SubscriptDecl)>> = HashMap::default();
     for c in &classes {
         let mut have: Vec<(String, String, SubscriptDecl)> = h.superclass.get(c).and_then(|p| subs.get(p)).cloned().unwrap_or_default();
         let Some(idx) = file.items.iter().position(|it| matches!(&it.kind, ItemKind::Class(s) if s.name.name == *c)) else { continue };
@@ -982,7 +982,7 @@ pub fn subscripts_to_methods(file: &mut File) {
         subs.insert(c.clone(), have);
     }
     // `super[i]` in a subclass: the superclass's subscript methods
-    let mut supers: crate::file_private::SuperSubscripts = HashMap::new();
+    let mut supers: crate::file_private::SuperSubscripts = HashMap::default();
     for (c, p) in &h.superclass {
         let Some(list) = subs.get(p).filter(|l| !l.is_empty()) else { continue };
         let entry = list
@@ -1008,7 +1008,7 @@ pub fn redirect_statics(file: &mut File) {
         return;
     }
     // class → its own static member names (the class body and its extensions)
-    let mut own: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut own: HashMap<String, HashSet<String>> = HashMap::default();
     for it in &file.items {
         let (name, members) = match &it.kind {
             ItemKind::Class(s) => (s.name.name.clone(), &s.members),
@@ -1025,9 +1025,9 @@ pub fn redirect_statics(file: &mut File) {
             }
         }
     }
-    let mut map: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut map: HashMap<String, HashMap<String, String>> = HashMap::default();
     for c in h.superclass.keys() {
-        let mut found: HashMap<String, String> = HashMap::new();
+        let mut found: HashMap<String, String> = HashMap::default();
         for a in h.ancestors(c) {
             for m in own.get(&a).into_iter().flatten() {
                 if !own.get(c).is_some_and(|o| o.contains(m)) {
@@ -1067,8 +1067,8 @@ pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
     let mut classes: Vec<String> = h.superclass.keys().chain(h.subclasses.keys()).chain(h.open_classes.iter()).cloned().collect::<HashSet<_>>().into_iter().collect();
     classes.sort_by_key(|c| (h.ancestors(c).len(), c.clone()));
     // class → (designated, convenience) inits, after this pass
-    let mut designated: HashMap<String, Vec<(InitDecl, Modifiers)>> = HashMap::new();
-    let mut convenience: HashMap<String, Vec<(InitDecl, Modifiers)>> = HashMap::new();
+    let mut designated: HashMap<String, Vec<(InitDecl, Modifiers)>> = HashMap::default();
+    let mut convenience: HashMap<String, Vec<(InitDecl, Modifiers)>> = HashMap::default();
     for c in &classes {
         let Some(idx) = file.items.iter().position(|it| matches!(&it.kind, ItemKind::Class(s) if s.name.name == *c)) else { continue };
         // convenience inits declared in extensions are inherited too

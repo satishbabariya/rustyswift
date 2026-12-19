@@ -11,7 +11,7 @@
 //! (`member`), assignments, mutating calls and `inout` arguments on properties (each a
 //! `Field::modify` access), `self`, capture lists, identity operators and types.
 
-use std::collections::HashSet;
+use crate::fx::HashSet;
 
 use rustc_ast as r;
 use thin_vec::{ThinVec, thin_vec};
@@ -2124,7 +2124,7 @@ impl<'a> Lcx<'a> {
                 _ => None,
             }
         };
-        let mut assigned: HashSet<String> = HashSet::new();
+        let mut assigned: HashSet<String> = HashSet::default();
         for (i, s) in stmts.iter().enumerate() {
             let all = required.iter().all(|r| assigned.contains(*r));
             let simple = match &s.kind {

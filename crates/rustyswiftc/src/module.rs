@@ -20,7 +20,7 @@
 //!   into the declaration index (`load_interfaces`), so calls get their argument labels, fields
 //!   and `throws` right, while the items themselves come from the crate through `use ::Name::*`.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -125,8 +125,8 @@ pub const INTERFACE_EXT: &str = "rustyswiftmodule";
 /// sliced from the source.
 /// The types that inference gave to stored properties written without one (`static var table =
 /// defaults()`), as `: T` to write after the name in an interface: name end → text (#252).
-pub fn inferred_annotations(file: &File) -> std::collections::HashMap<u32, String> {
-    fn walk(items: &[Item], out: &mut std::collections::HashMap<u32, String>) {
+pub fn inferred_annotations(file: &File) -> crate::fx::HashMap<u32, String> {
+    fn walk(items: &[Item], out: &mut crate::fx::HashMap<u32, String>) {
         for it in items {
             let members = match &it.kind {
                 ItemKind::Struct(s) | ItemKind::Class(s) => &s.members,
@@ -147,12 +147,12 @@ pub fn inferred_annotations(file: &File) -> std::collections::HashMap<u32, Strin
             walk(members, out);
         }
     }
-    let mut out = std::collections::HashMap::new();
+    let mut out = crate::fx::HashMap::default();
     walk(&file.items, &mut out);
     out
 }
 
-pub fn interface(units: &[Unit], crate_name: &str, globals: &[String], inferred: &std::collections::HashMap<u32, String>) -> String {
+pub fn interface(units: &[Unit], crate_name: &str, globals: &[String], inferred: &crate::fx::HashMap<u32, String>) -> String {
     let public_types: HashSet<String> = units
         .iter()
         .flat_map(|u| &u.file.items)
@@ -251,7 +251,7 @@ pub fn find_interface(sess: &Session, name: &str) -> Option<PathBuf> {
 /// Load the interfaces of the rustyswift libraries the module imports. Returns their units (to be
 /// indexed, not lowered).
 pub fn load_interfaces(sess: &Session, base: BytePos, units: &[Unit], diags: &mut Vec<rustyswift_syntax::Diagnostic>) -> Vec<Unit> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut out = vec![];
     for it in units.iter().flat_map(|u| &u.file.items) {
         let ItemKind::Import(path) = &it.kind else { continue };
@@ -277,7 +277,7 @@ pub fn load_interfaces(sess: &Session, base: BytePos, units: &[Unit], diags: &mu
 
 /// The type names an interface declares (so the lowering treats them as another crate's).
 pub fn declared_types(units: &[Unit]) -> HashSet<String> {
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for u in units {
         for it in &u.file.items {
             match &it.kind {
@@ -410,7 +410,7 @@ fn prelude_use(it: &ast::Item) -> Option<&'static str> {
 /// `strip_module_qualifiers` dropped (#265) becomes `::Lib::f`, so two imported libraries can
 /// declare the same name and the qualifier picks one, as in Swift.
 pub fn qualify_library_paths(rb: &Rb, krate: &mut ast::Crate, qualified: &HashMap<u32, (String, String)>, libraries: &[String]) {
-    let mut by_pos: HashMap<BytePos, (String, String)> = HashMap::new();
+    let mut by_pos: HashMap<BytePos, (String, String)> = HashMap::default();
     for (lo, (m, name)) in qualified {
         if libraries.contains(m) {
             by_pos.insert(rb.base + BytePos(*lo), (m.clone(), name.clone()));
@@ -531,7 +531,7 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
     // names each file exports to the others; a name declared in two files is a redeclaration
     let mut exported: Vec<Vec<rustc_span::Ident>> = vec![vec![]; units.len()];
     let mut public: Vec<Vec<rustc_span::Ident>> = vec![vec![]; units.len()];
-    let mut first: HashMap<rustc_span::Symbol, (usize, Span)> = HashMap::new();
+    let mut first: HashMap<rustc_span::Symbol, (usize, Span)> = HashMap::default();
     for (f, items) in per_file.iter().enumerate() {
         for it in items {
             let Some(id) = declared_name(it) else { continue };
@@ -568,7 +568,7 @@ pub fn modularize(sess: &Session, rb: &Rb, units: &[Unit], private: &HashSet<(By
     // glob of all names made resolution files × names (4.2 s of a 300-file module, now 1.1 s).
     let mut all: ThinVec<Box<ast::Item>> = ThinVec::new();
     let mut traits: ThinVec<Box<ast::Item>> = ThinVec::new();
-    let mut by_name: HashSet<rustc_span::Symbol> = HashSet::new();
+    let mut by_name: HashSet<rustc_span::Symbol> = HashSet::default();
     for (g, ids) in exported.iter().enumerate() {
         for id in ids {
             by_name.insert(id.name);

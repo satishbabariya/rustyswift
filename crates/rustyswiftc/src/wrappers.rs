@@ -20,7 +20,7 @@
 //!
 //! A wrapper's `projectedValue` is the computed property `$level` (settable when it is).
 
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 use rustyswift_syntax::{Diagnostic, Span};
 use rustyswift_syntax::ast::*;
@@ -42,7 +42,7 @@ struct Wrapper {
 
 pub fn desugar(units: &mut [Unit], externals: &mut [Unit]) -> Vec<Diagnostic> {
     let mut diags = vec![];
-    let mut wrappers: HashMap<String, Wrapper> = HashMap::new();
+    let mut wrappers: HashMap<String, Wrapper> = HashMap::default();
     for u in units.iter_mut().chain(externals.iter_mut()) {
         for item in &mut u.file.items {
             if let ItemKind::Struct(d) | ItemKind::Class(d) = &item.kind

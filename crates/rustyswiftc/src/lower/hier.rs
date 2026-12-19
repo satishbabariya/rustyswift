@@ -24,7 +24,7 @@
 //! The trait impls of the concrete classes need every class of the hierarchy, so they are
 //! emitted after all items ([`Lcx::hier_impls`]).
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustc_ast as r;
 use thin_vec::{ThinVec, thin_vec};
@@ -338,7 +338,7 @@ impl<'a> Lcx<'a> {
     fn hierarchy_protocols(&self, c: &str) -> Vec<String> {
         let root = self.ix.hierarchy.ancestors(c).pop().unwrap_or_else(|| c.to_string());
         let mut out: Vec<String> = vec![];
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::default();
         let mut work = vec![root];
         while let Some(x) = work.pop() {
             if !seen.insert(x.clone()) {
@@ -387,7 +387,7 @@ impl<'a> Lcx<'a> {
         }
         // the protocols the classes of `d`'s subtree adopt (of `d`'s crate)
         let mut work = self.ix.hierarchy.subclasses.get(&d).cloned().unwrap_or_default();
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::default();
         while let Some(x) = work.pop() {
             if !seen.insert(x.clone()) || self.ix.external.contains(&x) != external {
                 continue;
@@ -473,7 +473,7 @@ impl<'a> Lcx<'a> {
         let Some((_, f)) = self.ix.methods_by_base.get(&base).and_then(|v| v.iter().find(|(c, f)| c == o && f.mangled == key && !f.is_static)) else {
             return ops;
         };
-        let mut words: HashSet<String> = HashSet::new();
+        let mut words: HashSet<String> = HashSet::default();
         for t in f.param_types.iter().chain(f.ret.iter()) {
             let text = crate::overloads::type_text(t);
             words.extend(text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_string));
@@ -1080,9 +1080,9 @@ impl<'a> Lcx<'a> {
         let mut trait_items: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         let mut inherent: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         let mut slots = vec![];
-        let mut slot_members = HashMap::new();
-        let mut rets = HashMap::new();
-        let mut bodies = HashSet::new();
+        let mut slot_members = HashMap::default();
+        let mut rets = HashMap::default();
+        let mut bodies = HashSet::default();
         let mut has_deinit = false;
         // the generic and `async` methods of a class with subclasses (`C__Ext`)
         let mut ext_items: ThinVec<Box<r::AssocItem>> = ThinVec::new();
@@ -1448,13 +1448,13 @@ impl<'a> Lcx<'a> {
         }
         let chain_protos = self.chain_protocols(c);
         let mut slots = vec![];
-        let mut bodies = HashSet::new();
+        let mut bodies = HashSet::default();
         let mut witnesses: Vec<Box<r::Fn>> = vec![];
         let mut static_wits: Vec<(Box<r::Fn>, String)> = vec![];
         let mut has_deinit = false;
         let mut sigs = vec![];
-        let mut slot_members = HashMap::new();
-        let mut rets = HashMap::new();
+        let mut slot_members = HashMap::default();
+        let mut rets = HashMap::default();
         for m in &members {
             let mut m = m.clone();
             match &mut m.kind {
@@ -1708,7 +1708,7 @@ impl<'a> Lcx<'a> {
         let mut wits: Vec<Box<r::Fn>> = vec![];
         // the class whose signature each witness has: the nearest, or for a covariant override
         // the farthest, whose signature the protocol's requirement has (#350)
-        let mut sig_owner: HashMap<String, String> = HashMap::new();
+        let mut sig_owner: HashMap<String, String> = HashMap::default();
         let ret_text = |this: &Self, y: &str, n: &str| this.hier_class(y).and_then(|h| h.rets.get(n).cloned()).flatten().map(|t| crate::overloads::type_text(&t));
         for y in up {
             for mut f in self.hier_class(y).map(|h| h.witnesses.clone()).unwrap_or_default() {

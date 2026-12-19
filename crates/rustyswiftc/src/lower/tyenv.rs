@@ -7,7 +7,7 @@
 //! - integer literal typing (`5` is `Int` unless the context is a different numeric type);
 //! - member resolution (field vs method, which method, whether it throws, `.none`).
 
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 use rustyswift_syntax::Span;
 use rustyswift_syntax::ast::*;
@@ -752,8 +752,8 @@ impl<'a> Lcx<'a> {
     /// parameters bound to the arguments; for a member that a generic superclass declares, that
     /// superclass's parameters as `owner` sees them (`class IntBox: Box<Int>`: `T` → `Int`).
     pub fn owner_subst(&self, owner: &Type, declares: impl Fn(&str) -> bool) -> HashMap<String, Type> {
-        let TypeKind::Path(segs) = &owner.kind else { return HashMap::new() };
-        let [seg] = segs.as_slice() else { return HashMap::new() };
+        let TypeKind::Path(segs) = &owner.kind else { return HashMap::default() };
+        let [seg] = segs.as_slice() else { return HashMap::default() };
         let n = &seg.name.name;
         let own: HashMap<String, Type> = self.ix.structs.get(n).map(|i| i.generic_params.iter().cloned().zip(seg.generic_args.iter().cloned()).collect()).unwrap_or_default();
         if !self.ix.hierarchy.generic_chain(n) || declares(n) {
@@ -788,7 +788,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Path(segs) if let [a] = segs.as_slice() && a.generic_args.is_empty() && is_assoc(&a.name.name) => {
                 Some(mk(TypeKind::Path(vec![seg(n), seg(&a.name.name)])))
             }
-            _ if super::mentions_self(t) => Some(self.norm_ty(&subst(t, &HashMap::new(), Some(&named_type(n))))),
+            _ if super::mentions_self(t) => Some(self.norm_ty(&subst(t, &HashMap::default(), Some(&named_type(n))))),
             TypeKind::Path(segs) if segs.iter().any(|s| is_assoc(&s.name.name)) => None,
             _ => Some(self.norm_ty(t)),
         }
@@ -832,7 +832,7 @@ impl<'a> Lcx<'a> {
                 }
                 if self.ix.types.contains(n) || self.is_generic_name(n) {
                     if let Some(t) = self.ix.property_type(n, name) {
-                        return Some(self.norm_ty(&subst(t, &HashMap::new(), Some(&o))));
+                        return Some(self.norm_ty(&subst(t, &HashMap::default(), Some(&o))));
                     }
                     return self.generic_requirement_type(n, name);
                 }
@@ -880,7 +880,7 @@ impl<'a> Lcx<'a> {
         }
         let map = match owner.map(|o| self.norm_ty(o)) {
             Some(o) => self.owner_subst(&o, |c| self.declares_method(c, &f.base)),
-            None => HashMap::new(),
+            None => HashMap::default(),
         };
         let t = subst(r, &map, owner);
         if matches!(t.kind, TypeKind::SelfType) {
@@ -893,7 +893,7 @@ impl<'a> Lcx<'a> {
     /// the receiver's type arguments substituted and the method's type parameters bound from the
     /// arguments, including a closure argument's result (#117).
     fn generic_method_ret(&self, f: &FuncInfo, owner: &Type, args: &[Arg]) -> Option<Type> {
-        self.generic_method_ret_with(f, owner, args, HashMap::new())
+        self.generic_method_ret_with(f, owner, args, HashMap::default())
     }
 
     /// `generic_method_ret`, with more of the receiver's names bound (`Element` of an Array
@@ -903,7 +903,7 @@ impl<'a> Lcx<'a> {
         let mut owner_map: HashMap<String, Type> = self.owner_subst(owner, |c| self.declares_method(c, &f.base));
         owner_map.extend(extra);
         let mapping = match_args(&f.params, args)?;
-        let mut map: HashMap<String, Type> = HashMap::new();
+        let mut map: HashMap<String, Type> = HashMap::default();
         for (p, m) in f.params.iter().zip(mapping) {
             let super::expr::ArgMap::Arg(i) = m else { continue };
             let pt = self.norm_ty(&subst(&p.ty, &owner_map, Some(owner)));
@@ -947,7 +947,7 @@ impl<'a> Lcx<'a> {
     fn generic_ret_of(&self, f: &FuncInfo, args: &[Arg]) -> Option<Type> {
         let r = f.ret.as_ref()?;
         let mapping = match_args(&f.params, args)?;
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         for (p, m) in f.params.iter().zip(mapping.iter()) {
             let super::expr::ArgMap::Arg(i) = *m else { continue };
             if matches!(args[i].value.kind, ExprKind::Closure(_)) {
@@ -1012,7 +1012,7 @@ impl<'a> Lcx<'a> {
         if let [Stmt { kind: StmtKind::Expr(e), .. }] = c.body.stmts.as_slice() {
             return self.type_of(e);
         }
-        self.ty_overlay.borrow_mut().push(HashMap::new());
+        self.ty_overlay.borrow_mut().push(HashMap::default());
         let t = self.block_result_type(&c.body);
         self.ty_overlay.borrow_mut().pop();
         t
@@ -1070,7 +1070,7 @@ impl<'a> Lcx<'a> {
             None => (Some("__dollar0".to_string()), "__dollar1".to_string()),
         };
         // the accumulator's type is what is being found: an outer variable of its name is not it
-        let mut m = HashMap::from([(name, elem.clone())]);
+        let mut m = HashMap::from_iter([(name, elem.clone())]);
         if let Some(a) = acc {
             m.insert(a, Type { kind: TypeKind::Infer, span: rustyswift_syntax::Span::DUMMY });
         }
@@ -1089,7 +1089,7 @@ impl<'a> Lcx<'a> {
             StmtKind::Expr(e) | StmtKind::Return(Some(e)) => e,
             _ => return None,
         };
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         match &c.params {
             Some(ps) => {
                 if ps.len() != params.len() {
@@ -1710,7 +1710,7 @@ pub struct ScopeSave {
     lifted_fns: HashMap<String, super::lifted::Lifted>,
     /// names reached through a reference (`inout` parameters, captured cells): a binding of the
     /// same name inside the scope hides one only until the scope ends
-    deref_names: std::collections::HashSet<String>,
+    deref_names: crate::fx::HashSet<String>,
 }
 
 fn ty_has_no_args(t: &Type) -> bool {

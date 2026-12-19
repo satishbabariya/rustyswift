@@ -21,7 +21,7 @@
 //! running them again: both use the storage. (A struct's observers are lowered directly, as a
 //! `ts_set_<name>` method on the struct: `lower/item.rs`.)
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::Diagnostic;
 use rustyswift_syntax::ast::*;
@@ -42,7 +42,7 @@ pub fn desugar(units: &mut [Unit], externals: &mut [Unit]) -> Vec<Diagnostic> {
             if !d.members.iter().any(observed) {
                 continue;
             }
-            let mut map: HashMap<String, String> = HashMap::new();
+            let mut map: HashMap<String, String> = HashMap::default();
             let old = std::mem::take(&mut d.members);
             for m in old {
                 if !observed(&m) {

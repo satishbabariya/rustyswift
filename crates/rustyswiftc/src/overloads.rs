@@ -17,7 +17,7 @@
 //! Initializers (#326) are overloaded the same way: `InitDecl::rust_base` becomes `init_ts` and
 //! the hash, and a construction is resolved like a call (`overload_set`'s constructor callees).
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::{Diagnostic, Span};
 use rustyswift_syntax::ast::*;
@@ -251,7 +251,7 @@ fn scopes(file: &mut File) -> Vec<(Option<String>, &mut Vec<Item>)> {
 /// too.
 pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols: &[&File]) -> Overloads {
     // protocol requirements are found by name: overloads of one are not renamed
-    let mut required: HashSet<String> = HashSet::new();
+    let mut required: HashSet<String> = HashSet::default();
     for it in file.items.iter().chain(more_protocols.iter().flat_map(|f| f.items.iter())) {
         if let ItemKind::Protocol(p) = &it.kind {
             for m in &p.members {
@@ -262,7 +262,7 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         }
     }
     // the generic parameters of each generic type: its members' parameter types may name them
-    let mut type_generics: HashMap<String, Vec<(String, Vec<String>)>> = HashMap::new();
+    let mut type_generics: HashMap<String, Vec<(String, Vec<String>)>> = HashMap::default();
     for it in &file.items {
         let g = match &it.kind {
             ItemKind::Struct(s) | ItemKind::Class(s) => Some((&s.name, &s.generics)),
@@ -277,8 +277,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         }
     }
     // 1. group the functions by key, over all scopes (a type's extensions join its declaration)
-    let mut groups: HashMap<Key, Vec<(usize, usize, Span)>> = HashMap::new();
-    let mut infos: HashMap<(usize, usize), (bool, String, FuncDecl)> = HashMap::new();
+    let mut groups: HashMap<Key, Vec<(usize, usize, Span)>> = HashMap::default();
+    let mut infos: HashMap<(usize, usize), (bool, String, FuncDecl)> = HashMap::default();
     {
         let mut visit = |scope: usize, owner: &Option<String>, items: &[Item]| {
             for (i, it) in items.iter().enumerate() {
@@ -303,13 +303,13 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
     // initializers overloaded by parameter type (#326): one type's inits with one label list (or
     // label lists one call can name both of, through defaults) are renamed `init_ts` + the hash
     // of their signature, and resolved at each construction like functions
-    let mut init_renames: HashMap<(usize, usize), String> = HashMap::new();
-    let mut init_sets: Overloads = Overloads::new();
+    let mut init_renames: HashMap<(usize, usize), String> = HashMap::default();
+    let mut init_sets: Overloads = Overloads::default();
     {
         // a protocol's init requirement is witnessed by its labels: each type's required label
         // lists, through the protocols it (or an extension) conforms to
-        let mut proto_inits: HashMap<String, (Vec<String>, Vec<Vec<Option<String>>>)> = HashMap::new();
-        let mut conforms: HashMap<String, Vec<String>> = HashMap::new();
+        let mut proto_inits: HashMap<String, (Vec<String>, Vec<Vec<Option<String>>>)> = HashMap::default();
+        let mut conforms: HashMap<String, Vec<String>> = HashMap::default();
         for it in file.items.iter().chain(more_protocols.iter().flat_map(|f| f.items.iter())) {
             match &it.kind {
                 ItemKind::Protocol(p) => {
@@ -330,9 +330,9 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             }
         }
         let required_inits = |owner: &str| -> HashSet<Vec<Option<String>>> {
-            let mut out = HashSet::new();
+            let mut out = HashSet::default();
             let mut todo: Vec<String> = conforms.get(owner).cloned().unwrap_or_default();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             while let Some(p) = todo.pop() {
                 if !seen.insert(p.clone()) {
                     continue;
@@ -345,8 +345,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             out
         };
         type InitKey = (String, Vec<Option<String>>);
-        let mut groups: HashMap<InitKey, Vec<(usize, usize)>> = HashMap::new();
-        let mut decls: HashMap<(usize, usize), InitDecl> = HashMap::new();
+        let mut groups: HashMap<InitKey, Vec<(usize, usize)>> = HashMap::default();
+        let mut decls: HashMap<(usize, usize), InitDecl> = HashMap::default();
         for (n, (owner, members)) in scopes(file).into_iter().enumerate() {
             let Some(owner) = owner else { continue };
             let owner = owner.split(' ').next().unwrap_or_default().to_string();
@@ -360,10 +360,10 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
                 decls.insert((n, i), init.clone());
             }
         }
-        let mut linked: HashSet<InitKey> = HashSet::new();
+        let mut linked: HashSet<InitKey> = HashSet::default();
         {
             // only one type's initializers can overload each other: compare within each type
-            let mut by_owner: HashMap<&str, Vec<(&InitKey, Candidate)>> = HashMap::new();
+            let mut by_owner: HashMap<&str, Vec<(&InitKey, Candidate)>> = HashMap::default();
             for (k, v) in &groups {
                 for at in v {
                     by_owner.entry(k.0.as_str()).or_default().push((k, candidate_of(String::new(), &decls[at].params, &decls[at].generics)));
@@ -389,7 +389,7 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             }
             let (owner, labels) = key;
             let shown = signature("init", labels);
-            let mut seen: HashMap<String, Span> = HashMap::new();
+            let mut seen: HashMap<String, Span> = HashMap::default();
             let mut dup = false;
             for at in fs {
                 let d = &decls[at];
@@ -432,12 +432,12 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
     }
     // functions whose label lists differ but that one call can name (`f(_:)` and
     // `f(_:precise:)` with a default) overload each other too (#301)
-    let mut linked: HashSet<Key> = HashSet::new();
+    let mut linked: HashSet<Key> = HashSet::default();
     {
         let infos = &infos;
         // only functions of one scope and base name can link: compare within each such bucket
         // (comparing every pair of the module's functions was quadratic in the module's size)
-        let mut buckets: HashMap<(&Option<String>, &str), Vec<(&Key, Candidate)>> = HashMap::new();
+        let mut buckets: HashMap<(&Option<String>, &str), Vec<(&Key, Candidate)>> = HashMap::default();
         for (k, fs) in &groups {
             for (s, i, _) in fs {
                 buckets.entry((&k.0, k.2.as_str())).or_default().push((k, candidate(String::new(), &infos[&(*s, *i)].2)));
@@ -459,8 +459,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         }
     }
     // 2. decide each set: renamed, or reported
-    let mut renames: HashMap<(usize, usize), String> = HashMap::new();
-    let mut out = Overloads::new();
+    let mut renames: HashMap<(usize, usize), String> = HashMap::default();
+    let mut out = Overloads::default();
     let mut keys: Vec<&Key> = groups.keys().collect();
     keys.sort();
     for key in keys {
@@ -469,7 +469,7 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             continue;
         }
         let shown = signature(&key.2, &key.3);
-        let mut seen: HashMap<String, Span> = HashMap::new();
+        let mut seen: HashMap<String, Span> = HashMap::default();
         let mut dup = false;
         for (s, i, sp) in fs {
             if let Some(prev) = seen.insert(infos[&(*s, *i)].1.clone(), *sp) {

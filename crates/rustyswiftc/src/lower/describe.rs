@@ -1,7 +1,7 @@
 //! Swift-format printing of user types (issue #17): one `::rustyswift_rt::SwiftDescription` impl
 //! per struct and enum. See `docs/DESIGN.md`, "Printing user types".
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustc_ast as r;
 use thin_vec::{ThinVec, thin_vec};
@@ -76,8 +76,8 @@ impl<'a> Lcx<'a> {
     /// (assume every candidate is printable, then drop those with an unprintable member until
     /// nothing changes), so recursive and `indirect` types qualify.
     pub fn compute_printable(&mut self, file: &File) {
-        let mut shapes = HashMap::new();
-        let mut custom = HashSet::new();
+        let mut shapes = HashMap::default();
+        let mut custom = HashSet::default();
         collect(&file.items, &mut shapes, &mut custom);
         for n in &custom {
             if let Some(s) = shapes.get_mut(n) {
@@ -131,7 +131,7 @@ impl<'a> Lcx<'a> {
         let custom = |f: &FuncDecl, g: &str| {
             f.generics.params.iter().any(|p| p.name.name == g && p.bounds.iter().any(|b| matches!(&b.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "CustomStringConvertible")))
         };
-        let mut need: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut need: HashMap<String, HashSet<String>> = HashMap::default();
         loop {
             let mut changed = false;
             for f in &funcs {
@@ -434,7 +434,7 @@ pub fn describe_methods(own: &HashSet<String>, members: &[&Item]) -> HashMap<Str
             _ => None,
         })
         .collect();
-    let mut need: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut need: HashMap<String, HashSet<String>> = HashMap::default();
     loop {
         let mut changed = false;
         for f in &funcs {

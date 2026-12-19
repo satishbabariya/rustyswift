@@ -32,7 +32,7 @@
 //!    `break`, `continue`, `return`, `throw`, `guard … else`, `switch` and `fallthrough`, and
 //!    `do`/`catch` each take the live set of their target.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::Span;
 use rustyswift_syntax::ast::*;
@@ -238,14 +238,14 @@ impl<'a> Resolver<'a> {
             next_ctx: 0,
             in_defer: 0,
             bodies: vec![],
-            props: HashMap::new(),
+            props: HashMap::default(),
             cur_type: None,
             mutating,
             borrowed_fors,
             inferred,
             generic_names: vec![],
             cur_origin: None,
-            protocols: HashSet::new(),
+            protocols: HashSet::default(),
             core: false,
             seq_ext: false,
         }
@@ -326,7 +326,7 @@ impl<'a> Resolver<'a> {
     /// A parameter, or the names a `let`/`var` declares: places of their own.
     fn define_simple(&mut self, p: &'a Pattern, owner: Owner) {
         self.pattern_defs(p, true, owner);
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         pattern_idents(p, &mut names);
         for sp in names {
             if let Some(&v) = self.r.defs.get(&sp) {
@@ -420,7 +420,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
 
     fn pop_scope(&mut self) {
@@ -430,7 +430,7 @@ impl<'a> Resolver<'a> {
     fn open(&mut self, kind: FrameKind, key: Option<Span>) -> u32 {
         let ctx = self.next_ctx;
         self.next_ctx += 1;
-        self.frames.push(Frame { ctx, kind, key, scope_base: self.scopes.len(), dollars: HashMap::new() });
+        self.frames.push(Frame { ctx, kind, key, scope_base: self.scopes.len(), dollars: HashMap::default() });
         self.push_scope();
         ctx
     }
@@ -1272,15 +1272,15 @@ impl Analyzer<'_> {
             },
             StmtKind::Expr(e) => self.expr(e, Use::Read, out),
             StmtKind::Return(e) => match e {
-                Some(e) => self.expr(e, Use::Move, Live::new()),
-                None => Live::new(),
+                Some(e) => self.expr(e, Use::Move, Live::default()),
+                None => Live::default(),
             },
-            StmtKind::Throw(e) => self.expr(e, Use::Move, Live::new()),
+            StmtKind::Throw(e) => self.expr(e, Use::Move, Live::default()),
             StmtKind::Break(l) => self.target(l.as_ref(), false).map(|t| t.exit.clone()).unwrap_or_default(),
             StmtKind::Continue(l) => self.target(l.as_ref(), true).map(|t| t.head.clone()).unwrap_or_default(),
             StmtKind::Fallthrough => self.fallthrough.clone(),
             StmtKind::Guard { conds, else_block } => {
-                let else_in = self.block(else_block, Live::new());
+                let else_in = self.block(else_block, Live::default());
                 self.conds(conds, out, &else_in)
             }
             StmtKind::While { conds, body, .. } => {
@@ -1297,7 +1297,7 @@ impl Analyzer<'_> {
                 }
             }
             StmtKind::Repeat { body, cond, .. } => {
-                let mut head = Live::new();
+                let mut head = Live::default();
                 loop {
                     let after_body = self.expr(cond, Use::Read, &head | &out);
                     self.targets.push(Target { label: label.map(|l| l.name.clone()), is_loop: true, exit: out.clone(), head: after_body.clone() });
@@ -1356,7 +1356,7 @@ impl Analyzer<'_> {
                 self.expr(seq, u, head)
             }
             StmtKind::Do { body, catches } => {
-                let mut catch_in = Live::new();
+                let mut catch_in = Live::default();
                 for c in catches.iter().rev() {
                     let mut l = self.block(&c.body, out.clone());
                     if let Some(w) = &c.where_clause {
@@ -1374,7 +1374,7 @@ impl Analyzer<'_> {
                     catch_in.extend(l);
                 }
                 self.pinned.push(catch_in.clone());
-                self.targets.push(Target { label: label.map(|l| l.name.clone()), is_loop: false, exit: out.clone(), head: Live::new() });
+                self.targets.push(Target { label: label.map(|l| l.name.clone()), is_loop: false, exit: out.clone(), head: Live::default() });
                 let body_in = self.block(body, out);
                 self.targets.pop();
                 self.pinned.pop();
@@ -1385,7 +1385,7 @@ impl Analyzer<'_> {
             StmtKind::Labeled(l, s) => match &s.kind {
                 StmtKind::While { .. } | StmtKind::Repeat { .. } | StmtKind::For { .. } | StmtKind::Do { .. } => self.stmt(s, Some(l), out),
                 _ => {
-                    self.targets.push(Target { label: Some(l.name.clone()), is_loop: false, exit: out.clone(), head: Live::new() });
+                    self.targets.push(Target { label: Some(l.name.clone()), is_loop: false, exit: out.clone(), head: Live::default() });
                     let live = self.stmt(s, None, out);
                     self.targets.pop();
                     live
@@ -1653,15 +1653,15 @@ impl Analyzer<'_> {
             }
             ExprKind::If(i) => self.if_expr(i, u, live),
             ExprKind::Switch(s) => {
-                let mut all = Live::new();
-                let mut next = Live::new();
+                let mut all = Live::default();
+                let mut next = Live::default();
                 let mut any_binds = false;
                 for case in s.cases.iter().rev() {
                     self.fallthrough = next.clone();
-                    self.targets.push(Target { label: None, is_loop: false, exit: live.clone(), head: Live::new() });
+                    self.targets.push(Target { label: None, is_loop: false, exit: live.clone(), head: Live::default() });
                     let body_in = self.stmts(&case.body, u, live.clone());
                     self.targets.pop();
-                    let mut case_in = Live::new();
+                    let mut case_in = Live::default();
                     for item in &case.items {
                         let mut l = body_in.clone();
                         if let Some(w) = &item.where_clause {
@@ -1827,7 +1827,7 @@ const SEQUENCE_PROTOCOLS: &[&str] =
 ///
 /// `core`: `file` is the standard library (`stdlib/`), see [`Resolved::owned_elem_fors`].
 pub fn analyze(file: &File, inferred: &HashSet<Span>, core: bool) -> Analysis {
-    let (first, candidates) = run(file, &HashSet::new(), inferred, core);
+    let (first, candidates) = run(file, &HashSet::default(), inferred, core);
     let sites: HashMap<Span, MoveKind> = first.moves.iter().map(|m| (m.span, m.kind)).collect();
     let borrowed: HashSet<Span> = candidates.into_iter().filter(|(_, site)| sites.get(site).is_some_and(|k| *k != MoveKind::Last)).map(|(seq, _)| seq).collect();
     if borrowed.is_empty() {
@@ -1844,12 +1844,12 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     res.file(file);
     let Resolver { mut r, bodies, .. } = res;
     let for_origins = std::mem::take(&mut r.for_origins);
-    let mut sites = HashMap::new();
-    let mut capture_copies = HashMap::new();
-    let mut capture_origins = HashMap::new();
+    let mut sites = HashMap::default();
+    let mut capture_copies = HashMap::default();
+    let mut capture_origins = HashMap::default();
     let mut for_candidates = vec![];
-    let mut copy_sites = HashMap::new();
-    let mut capture_sites = HashMap::new();
+    let mut copy_sites = HashMap::default();
+    let mut capture_sites = HashMap::default();
     for b in &bodies {
         let mut an = Analyzer {
             r: &r,
@@ -1857,11 +1857,11 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
             sites: &mut sites,
             capture_copies: &mut capture_copies,
             capture_origins: &mut capture_origins,
-            member_spans: HashSet::new(),
-            arg_spans: HashSet::new(),
+            member_spans: HashSet::default(),
+            arg_spans: HashSet::default(),
             targets: vec![],
             pinned: vec![],
-            fallthrough: Live::new(),
+            fallthrough: Live::default(),
             borrowed_fors,
             for_candidates: &mut for_candidates,
             copy_sites: &mut copy_sites,
@@ -1873,10 +1873,10 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
         match &b.stmts {
             BodyStmts::Block(blk) => {
                 let single = b.implicit_return && blk.stmts.len() == 1;
-                an.stmts(&blk.stmts, if single { Use::Move } else { Use::Read }, Live::new());
+                an.stmts(&blk.stmts, if single { Use::Move } else { Use::Read }, Live::default());
             }
             BodyStmts::Main(items) => {
-                let mut live = Live::new();
+                let mut live = Live::default();
                 for &item in items.iter().rev() {
                     live = match &item.kind {
                         ItemKind::Var(v) => {
@@ -1897,7 +1897,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
     let last_copies = copy_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
     let last_captures = capture_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
-    (Analysis { moves, capture_copies, borrowed_fors: HashSet::new(), capture_origins, for_origins, last_copies, last_captures }, for_candidates)
+    (Analysis { moves, capture_copies, borrowed_fors: HashSet::default(), capture_origins, for_origins, last_copies, last_captures }, for_candidates)
 }
 
 /// Whether span `a` lies within `b`.
@@ -1921,7 +1921,7 @@ mod tests {
     fn copies(src: &str) -> Vec<String> {
         let (file, diags) = rustyswift_syntax::parse_file(src);
         assert!(diags.is_empty(), "{diags:?}");
-        let a = analyze(&file, &HashSet::new(), false);
+        let a = analyze(&file, &HashSet::default(), false);
         let at = |sp: Span| (src[..sp.lo as usize].matches('\n').count() + 1, &src[sp.lo as usize..sp.hi as usize]);
         let mut out: Vec<(u32, String)> = a
             .moves
@@ -1978,11 +1978,11 @@ mod tests {
         assert!(diags.is_empty(), "{diags:?}");
         let ItemKind::Func(f) = &file.items[0].kind else { panic!() };
         let p = f.params[0].name.as_ref().unwrap().span;
-        let a = analyze(&file, &HashSet::from([p]), false);
+        let a = analyze(&file, &HashSet::from_iter([p]), false);
         let moved: Vec<(&str, bool)> = a.moves.iter().map(|m| (&src[m.span.lo as usize..m.span.hi as usize], m.origin == Some(p))).collect();
         assert_eq!(moved, [("a", true), ("p", true)]);
         // declared `borrowing`, it is explicit: never copied itself, and nothing names it
-        let a = analyze(&file, &HashSet::new(), false);
+        let a = analyze(&file, &HashSet::default(), false);
         assert!(a.moves.iter().all(|m| m.origin.is_none() && &src[m.span.lo as usize..m.span.hi as usize] != "p"));
     }
 
@@ -2079,7 +2079,7 @@ mod tests {
     fn a_closure_copies_the_captures_used_after_it() {
         let src = "func f(_ s: String, _ t: String) {\n    let g = { take(s); take(t) }\n    print(s)\n    g()\n}\n";
         let (file, _) = rustyswift_syntax::parse_file(src);
-        let caps: Vec<Vec<String>> = analyze(&file, &HashSet::new(), false).capture_copies.into_values().collect();
+        let caps: Vec<Vec<String>> = analyze(&file, &HashSet::default(), false).capture_copies.into_values().collect();
         assert_eq!(caps, [vec!["s".to_string()]]);
     }
 
@@ -2087,7 +2087,7 @@ mod tests {
     fn arguments_and_properties_are_marked() {
         let src = "struct S {\n    var name: String\n    func f(_ a: String) {\n        take(name)\n        let b = a\n        print(b)\n    }\n}\n";
         let (file, _) = rustyswift_syntax::parse_file(src);
-        let moves = analyze(&file, &HashSet::new(), false).moves;
+        let moves = analyze(&file, &HashSet::default(), false).moves;
         let at = |text: &str| moves.iter().find(|m| &src[m.span.lo as usize..m.span.hi as usize] == text).map(|m| (m.field, m.arg));
         assert_eq!(at("name"), Some((true, true)));
         assert_eq!(at("a"), Some((false, false)));
