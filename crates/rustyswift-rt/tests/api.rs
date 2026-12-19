@@ -44,7 +44,6 @@ fn array_properties() {
     assert_eq!(xs.ts_count(), 3);
     assert!(!xs.isEmpty());
     assert!(Vec::<i64>::new().isEmpty());
-    assert_eq!(xs.ts_last(), Some(2));
     assert_eq!(xs.indices(), 0..3);
     assert_eq!(xs.startIndex(), 0);
     assert_eq!(xs.endIndex(), 3);
@@ -60,8 +59,6 @@ fn array_algorithms() {
     assert_eq!(xs.compactMap(|__0| if __0 % 2 == 1 { Some(__0) } else { None }), vec![1, 3, 5]);
     assert_eq!(xs.flatMap(|__0| vec![__0, __0]).ts_count(), 10);
     assert_eq!(xs.enumerated()[1], (1, 2));
-    assert_eq!(xs.lastIndex__where(|__0| __0 < 3), Some(1));
-    assert_eq!(xs.reversed(), vec![5, 4, 3, 2, 1]);
     assert_eq!(xs.prefix(2), vec![1, 2]);
     assert_eq!(xs.prefix(99), xs);
     assert_eq!(xs.suffix(2), vec![4, 5]);
@@ -190,8 +187,6 @@ fn ranges() {
     assert_eq!(r.ts_map(|__0| __0 * __0), vec![0, 1, 4, 9, 16]);
     assert_eq!(r.ts_count(), 5); // r still usable
     assert_eq!((1i64..=5).ts_filter(|__0| __0 % 2 == 0), vec![2, 4]);
-    assert_eq!((0i64..10).ts_last(), Some(9));
-    assert_eq!((0i64..3).reversed(), vec![2, 1, 0]);
     assert_eq!((0i64..3).enumerated(), vec![(0, 0), (1, 1), (2, 2)]);
     assert!((0i64..0).isEmpty());
     assert_eq!((1i64..=3).ts_count(), 3);
@@ -556,9 +551,9 @@ fn describe_in_generic_context() {
 #[test]
 fn prelude_brings_no_ambiguity() {
     let mut v: Vec<i64> = vec![1, 2, 3];
-    let _ = (v.ts_count(), v.isEmpty(), v.ts_last()); 
+    let _ = (v.ts_count(), v.isEmpty()); 
     let _ = (v.ts_map(|__0| __0), v.ts_filter(|__0| __0 > 1));
-    let _ = (v.reversed(), v.enumerated(), v.prefix(1), v.suffix(1), v.dropFirst(), v.dropLast());
+    let _ = (v.enumerated(), v.prefix(1), v.suffix(1), v.dropFirst(), v.dropLast());
     let _ = (v.description(), v.ts_capacity(), v.indices(), v.compactMap(|__0| Some(__0)), v.flatMap(|__0| vec![__0]));
     v.ts_append(4);
     v.append__contentsOf(vec![5]);
@@ -602,9 +597,8 @@ fn prelude_brings_no_ambiguity() {
 
     let r = 0i64..3;
     let _ = (r.ts_count(), r.isEmpty(), r.ts_map(|__0| __0), r.ts_filter(|__0| __0 > 0));
-    let _ = r.ts_last();
     let ri = 0i64..=3;
-    let _ = (ri.ts_count(), ri.ts_map(|__0| __0), ri.reversed());
+    let _ = (ri.ts_count(), ri.ts_map(|__0| __0));
     // native Rust iterator use is unaffected
     let _: Vec<i64> = (0i64..3).map(|x| x * 2).collect();
     let _ = (0i64..3).count();

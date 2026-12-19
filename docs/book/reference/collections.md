@@ -196,7 +196,8 @@ of a type (`extension Array where Element == Int`) is called instead. `contains(
 the first of equal elements, as Swift's do. `contains(_:)`, `firstIndex(of:)` and `lastIndex(of:)`
 are written there too, for arrays, slices, ranges and your own sequences (a `Set` and a `String`
 keep their own `contains`), and so are `starts(with:)`, `elementsEqual(_:)`,
-`lexicographicallyPrecedes(_:)` and `split`.
+`lexicographicallyPrecedes(_:)`, `split`, `last`, `last(where:)`, `lastIndex(where:)`,
+`prefix(while:)`, `drop(while:)`, `reversed()` and `chunks(ofCount:)`.
 
 `+` concatenates two arrays without consuming them, and `+=` appends:
 

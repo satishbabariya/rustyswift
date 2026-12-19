@@ -67,12 +67,6 @@ macro_rules! seq_array_like {
         {
             $crate::errors::ts_until_stopped(self.ts_elems()).filter(|e| f(e.clone())).collect()
         }
-        /// Swift `reversed()`. Returns an Array.
-        fn reversed(&self) -> Vec<Self::Element> {
-            let mut v: Vec<_> = self.ts_elems().collect();
-            v.reverse();
-            v
-        }
         /// Swift `prefix(_:)`: at most the first `n` elements.
         #[track_caller]
         fn prefix(&self, n: i64) -> Vec<Self::Element> {
@@ -109,58 +103,6 @@ macro_rules! seq_array_like {
             let mut v: Vec<_> = self.ts_elems().collect();
             v.truncate(v.len().saturating_sub(n));
             v
-        }
-        /// Swift `prefix(while:)`: the longest prefix whose elements satisfy the predicate.
-        fn prefix__while<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element>
-        where
-            Self::Element: Clone,
-        {
-            self.ts_elems().take_while(|e| f(e.clone())).collect()
-        }
-        /// Swift `drop(while:)`: everything after the longest prefix that satisfies the predicate.
-        fn drop__while<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element>
-        where
-            Self::Element: Clone,
-        {
-            self.ts_elems().skip_while(|e| f(e.clone())).collect()
-        }
-        /// swift-algorithms `chunks(ofCount:)`: consecutive Arrays of `n`
-        /// elements (the last one may be shorter).
-        #[track_caller]
-        fn chunks__ofCount(&self, n: i64) -> Vec<Vec<Self::Element>> {
-            if n <= 0 {
-                panic!("Fatal error: chunks(ofCount:) needs a count greater than 0");
-            }
-            let n = n as usize;
-            let mut out: Vec<Vec<Self::Element>> = Vec::new();
-            for e in self.ts_elems() {
-                match out.last_mut() {
-                    Some(c) if c.len() < n => c.push(e),
-                    _ => out.push(vec![e]),
-                }
-            }
-            out
-        }
-        /// Swift `last(where:)`.
-        fn last__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element>
-        where
-            Self::Element: Clone,
-        {
-            self.ts_elems().filter(|e| f(e.clone())).last()
-        }
-        /// Swift `last` (renamed: collides with slice `last()` and `Iterator::last`).
-        fn ts_last(&self) -> Option<Self::Element> {
-            self.ts_last_element()
-        }
-        /// Swift `lastIndex(where:)`.
-        fn lastIndex__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<i64> {
-            let mut last = None;
-            for (i, e) in self.ts_elems().enumerate() {
-                if f(e) {
-                    last = Some(i as i64);
-                }
-            }
-            last
         }
     };
 }
