@@ -326,6 +326,8 @@ pub struct Lcx<'a> {
     /// lowering a generic class's `description`: a value of a type parameter prints through
     /// `ts_describe_any` (the `Class` impl that calls it cannot carry a bound)
     pub describe_any: bool,
+    /// `any A & B` existentials used: hidden composite trait name → the protocols
+    pub any_compositions: std::collections::BTreeMap<String, Vec<rustyswift_syntax::ast::Type>>,
     /// the core's protocols this program sees like a library's (`stdlib_core::SHARED_PROTOCOLS`)
     pub core_shared_protocols: HashSet<String>,
     /// (library, name): a library's own declaration of a name the core's glob also exports
@@ -545,6 +547,7 @@ impl<'a> Lcx<'a> {
             inherent_type_params: None,
             description_bounds: Vec::new(),
             describe_any: false,
+            any_compositions: Default::default(),
             core_shared_protocols: HashSet::new(),
             core_hidden: Vec::new(),
             call_expected: None,
@@ -825,6 +828,7 @@ impl<'a> Lcx<'a> {
             items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, msp));
         }
 
+        items.extend(self.any_composition_items(sp));
         // after every body is lowered: casts in the top-level code record protocols too
         self.object_cast_impls(&mut items, sp);
         items.extend(self.class_op_trait_items(sp));
@@ -838,6 +842,38 @@ impl<'a> Lcx<'a> {
             spans: r::ModSpans { inner_span: whole, inject_use_span: whole.shrink_to_lo() },
             is_placeholder: false,
         }
+    }
+
+    /// `trait __TsAny_Scalable_Shape: Scalable + Shape` for each `any Scalable & Shape`, with
+    /// every conforming type implementing it, and `Clone` for its box (each value clones itself).
+    fn any_composition_items(&mut self, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let mut out = vec![];
+        for (name, ps) in std::mem::take(&mut self.any_compositions) {
+            let bounds: ThinVec<r::GenericBound> = self
+                .bounds(&ps)
+                .into_iter()
+                .filter(|b| !matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync"))))
+                .collect();
+            let src = format!(
+                "#[doc(hidden)] #[allow(non_camel_case_types, private_bounds)] pub trait {name} {{ fn __ts_clone_any(&self) -> ::std::boxed::Box<dyn {name}>; }}\n\
+                 impl<__T: ::std::clone::Clone + 'static> {name} for __T {{ fn __ts_clone_any(&self) -> ::std::boxed::Box<dyn {name}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} }}\n\
+                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {name}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_any() }} }}"
+            );
+            let mut parsed = crate::tokens::parse_items(&self.sess.psess, &src, sp);
+            for it in parsed.iter_mut() {
+                match &mut it.kind {
+                    r::ItemKind::Trait(t) => t.bounds.extend(bounds.iter().cloned()),
+                    r::ItemKind::Impl(imp) if imp.of_trait.as_ref().is_some_and(|t| t.trait_ref.path.segments.last().is_some_and(|s| s.ident.name.as_str() == name)) => {
+                        if let Some(p) = imp.generics.params.first_mut() {
+                            p.bounds.extend(bounds.iter().cloned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out.extend(parsed);
+        }
+        out
     }
 
     /// `@main struct App { static func main() [async] [throws] }`: the program's `fn main`

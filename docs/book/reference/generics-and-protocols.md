@@ -871,6 +871,10 @@ print(total, next(), next())
 3 1 2
 ```
 
+A composition works too: `any Named & Aged` (in an array, a parameter or a variable) holds
+any value that conforms to both, and converts to `any Named`. It is a box of a hidden trait that
+refines both protocols.
+
 A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value cannot be printed
 or compared, so a struct holding one gets no automatic `Debug` or `Equatable`.
 

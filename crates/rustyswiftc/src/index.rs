@@ -552,6 +552,10 @@ impl Index {
                 let name = e.name.name.clone();
                 self.types.insert(name.clone());
                 self.conforms(&name, &e.inherits);
+                // `CaseIterable`'s synthesized `allCases`, named bare in the type's own members
+                if e.inherits.iter().any(|t| type_head_name(t).as_deref() == Some("CaseIterable")) {
+                    self.member(Some(&name), "allCases", MemberKind::StaticVar);
+                }
                 let generics: Vec<String> = e.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 let mut cases = vec![];
                 let rc = indirect_rc(e);

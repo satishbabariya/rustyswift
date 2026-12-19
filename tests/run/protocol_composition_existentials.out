@@ -1,0 +1,12 @@
+circle 3.14
+rect 6.00
+square 1.00
+rect
+2.0 4.0
+11.0 ["square", "rect"]
+[28, 9]
+["Ann (30)", "Rex (4)"]
+6
+Rex
+2 3 ["Ann", "Rex", "Bo"]
+Ann (30)

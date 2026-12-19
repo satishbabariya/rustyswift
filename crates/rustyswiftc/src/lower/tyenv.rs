@@ -1283,8 +1283,9 @@ impl<'a> Lcx<'a> {
             (TypeKind::Array(e), "remove") => (**e).clone(),
             (TypeKind::Array(_), "sorted" | "filter" | "shuffled" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "reversed") => o.clone(),
             // the runtime's `reversed()`/`filter` on a String return a String
-            (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased" | "replacing")
-                if self.is_type_named(&o, "String") =>
+            // (and `dropFirst`/`dropLast`/`prefix`/`suffix`, Swift's `Substring`s, are Strings here)
+            (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased" | "replacing" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "trimmingPrefix")
+                if self.is_type_named(&o, "String") || self.is_type_named(&o, "Substring") =>
             {
                 named_type("String")
             }
@@ -1660,7 +1661,7 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 },
                 // `Int("12")` is failable
-                _ if (super::ty::is_primitive_numeric(b) || b == "Bool") && matches!(args, [a] if a.label.is_none() && (matches!(a.value.kind, ExprKind::Str(_)) || self.type_of(&a.value).is_some_and(|t| self.is_type_named(&t, "String")))) => {
+                _ if (super::ty::is_primitive_numeric(b) || b == "Bool") && matches!(args, [a] if a.label.is_none() && (matches!(a.value.kind, ExprKind::Str(_)) || self.type_of(&a.value).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring")))) => {
                     Some(mk(TypeKind::Optional(Box::new(named_type(b)))))
                 }
                 // `Int8(exactly: x)` and `Int(_:radix:)` are failable
