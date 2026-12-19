@@ -57,7 +57,9 @@ macro_rules! seq_core {
     };
 }
 
-/// Array-returning slicing algorithms (arrays and iterators; strings have String-returning versions).
+/// `filter`, the last of the array-like algorithms in Rust (the others are the standard library's
+/// `@_arrayLike extension Sequence`, `stdlib/Sequence.swift`; strings have String-returning
+/// versions).
 macro_rules! seq_array_like {
     () => {
         /// Swift `filter(_:)` (renamed: collides with `Iterator::filter`/`Option::filter`). Returns an Array.
@@ -66,43 +68,6 @@ macro_rules! seq_array_like {
             Self::Element: Clone,
         {
             $crate::errors::ts_until_stopped(self.ts_elems()).filter(|e| f(e.clone())).collect()
-        }
-        /// Swift `prefix(_:)`: at most the first `n` elements.
-        #[track_caller]
-        fn prefix(&self, n: i64) -> Vec<Self::Element> {
-            let n = $crate::util::count(n, "take");
-            self.ts_elems().take(n).collect()
-        }
-        /// Swift `suffix(_:)`: at most the last `n` elements.
-        #[track_caller]
-        fn suffix(&self, n: i64) -> Vec<Self::Element> {
-            let n = $crate::util::count(n, "take");
-            let mut v: Vec<_> = self.ts_elems().collect();
-            let k = v.len().saturating_sub(n);
-            v.drain(..k);
-            v
-        }
-        /// Swift `dropFirst()`.
-        fn dropFirst(&self) -> Vec<Self::Element> {
-            self.ts_elems().skip(1).collect()
-        }
-        /// Swift `dropFirst(_:)` (arity overload: the compiler renames 1-argument `dropFirst`).
-        #[track_caller]
-        fn ts_dropFirst_1(&self, n: i64) -> Vec<Self::Element> {
-            let n = $crate::util::count(n, "drop");
-            self.ts_elems().skip(n).collect()
-        }
-        /// Swift `dropLast()`.
-        fn dropLast(&self) -> Vec<Self::Element> {
-            self.ts_all_but_last()
-        }
-        /// Swift `dropLast(_:)` (arity overload: the compiler renames 1-argument `dropLast`).
-        #[track_caller]
-        fn ts_dropLast_1(&self, n: i64) -> Vec<Self::Element> {
-            let n = $crate::util::count(n, "drop");
-            let mut v: Vec<_> = self.ts_elems().collect();
-            v.truncate(v.len().saturating_sub(n));
-            v
         }
     };
 }
@@ -374,7 +339,8 @@ pub mod kind {
     /// ([`ViewRef`](super::ViewRef)).
     pub enum View {}
     /// The kinds that also get the element searches and the Array-returning slicing algorithms
-    /// ([`SwiftArrayLike`]); Sets, Dictionaries and Strings have their own versions.
+    /// ([`SwiftArrayLike`] and the standard library's `@_arrayLike extension Sequence`,
+    /// `stdlib/Sequence.swift`); Sets, Dictionaries and Strings have their own versions.
     pub trait ArrayLike {}
     impl ArrayLike for Slice {}
     impl ArrayLike for Iter {}
@@ -408,6 +374,14 @@ pub trait SwiftElements<K> {
         v.truncate(v.len().saturating_sub(1));
         v
     }
+    /// Swift `underestimatedCount`, the capacity an algorithm that builds an Array may reserve
+    /// (`reserveCapacity`): the count of an Array, a range, a `Set`, a `Dictionary` and a
+    /// `String`, and 0, as Swift's `Sequence` says by default, for a sequence that does not know
+    /// its length without reading it (the program's sequences, lazy ones, class iterators).
+    #[inline]
+    fn ts_underestimated_count(&self) -> i64 {
+        0
+    }
 }
 
 /// Swift `Sequence` algorithms (`map`, `forEach`, `reduce`, `sorted`, `min`, `first`, …) on every
@@ -418,10 +392,9 @@ pub trait SwiftSequence<K>: SwiftElements<K> {
 }
 impl<K, S: SwiftElements<K> + ?Sized> SwiftSequence<K> for S {}
 
-/// Array-returning slicing algorithms (`filter`, `prefix`, `dropFirst`, `reversed`, `last`, …) on
-/// arrays, iterators and the program's own sequences ([`kind::ArrayLike`]). The element searches
-/// (`contains(_:)`, `starts(with:)`, `split`, …) are the standard library's `@_arrayLike extension
-/// Sequence` (`stdlib/Sequence.swift`).
+/// `filter` on arrays, iterators and the program's own sequences ([`kind::ArrayLike`]). The other
+/// array-like algorithms (`contains(_:)`, `split`, `prefix`, `dropFirst`, `reversed`, `last`, …)
+/// are the standard library's `@_arrayLike extension Sequence` (`stdlib/Sequence.swift`).
 pub trait SwiftArrayLike<K>: SwiftElements<K> {
     seq_array_like!();
 }
@@ -431,6 +404,10 @@ impl<T: Clone> SwiftElements<kind::Slice> for [T] {
     type Element = T;
     fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
         self.iter().cloned()
+    }
+    #[inline]
+    fn ts_underestimated_count(&self) -> i64 {
+        self.len() as i64
     }
     fn ts_last_element(&self) -> Option<T> {
         self.last().cloned()
@@ -448,6 +425,30 @@ impl<I: Iterator + Clone> SwiftElements<kind::Iter> for I {
     type Element = I::Item;
     fn ts_elems(&self) -> impl Iterator<Item = I::Item> + '_ {
         self.clone()
+    }
+    /// The size hint's lower bound (a range's count); 0 for an endless iterator (`1...`).
+    #[inline]
+    fn ts_underestimated_count(&self) -> i64 {
+        size_hint_count(self)
+    }
+}
+
+/// At most the first `n` elements of `it` (`n` ≥ 0): the standard library's `prefix(_:)` appends
+/// them (`append(contentsOf:)`, `Vec::extend`). Rust's `Take` keeps an Array's or a range's
+/// `TrustedLen`, so the Array is reserved once and filled without a capacity check an element,
+/// as `take(n).collect()` was; a loop appending one element at a time is not vectorized.
+#[inline]
+pub fn ts_prefix_iterator<I: Iterator>(it: I, n: i64) -> std::iter::Take<I> {
+    it.take(n.max(0) as usize)
+}
+
+/// The lower bound of `it`'s size hint as a Swift `Int`; 0 for an endless iterator, whose lower
+/// bound is `usize::MAX`.
+#[inline]
+fn size_hint_count<I: Iterator>(it: &I) -> i64 {
+    match it.size_hint() {
+        (lo, _) if lo <= i64::MAX as usize => lo as i64,
+        _ => 0,
     }
 }
 
@@ -1038,9 +1039,10 @@ pub trait SequenceView {
         v.truncate(v.len().saturating_sub(1));
         v
     }
-    /// Swift `underestimatedCount` (`0` unless the sequence knows its length).
-    fn underestimatedCount(&self) -> i64 {
-        self.ts_elems().size_hint().0 as i64
+    /// Swift `underestimatedCount` (see [`SwiftElements::ts_underestimated_count`]): a
+    /// collection's count, otherwise 0.
+    fn ts_underestimated_count(&self) -> i64 {
+        0
     }
     /// `Array(self)`.
     fn ts_to_array(&self) -> Vec<Self::Element> {
@@ -1085,6 +1087,9 @@ impl<C: crate::collection::Collection + ?Sized> SequenceView for C {
     type Element = C::Element;
     fn ts_elems(&self) -> impl Iterator<Item = C::Element> + '_ {
         crate::collection::Collection::ts_elems(self)
+    }
+    fn ts_underestimated_count(&self) -> i64 {
+        crate::collection::Collection::ts_count(self)
     }
 }
 impl<T: Clone + 'static> SequenceView for AnySequence<T> {
@@ -1142,6 +1147,35 @@ impl<S: IntoIterator + Clone> SwiftElements<kind::View> for SeqRef<'_, S> {
     fn ts_elems(&self) -> impl Iterator<Item = S::Item> + '_ {
         self.0.clone().into_iter()
     }
+    /// The count of an Array or a range of plain values, read from a copy of `s`'s iterator
+    /// ([`SeqHint`]); otherwise 0, as Swift's `Sequence` says by default.
+    #[inline]
+    fn ts_underestimated_count(&self) -> i64 {
+        SeqHint::ts_seq_hint(self.0)
+    }
+}
+
+/// `underestimatedCount` of a value of a generic `S: Sequence` ([`SeqRef`]): its elements are read
+/// from a copy of it, so counting them takes another copy. That copy is made only when it is cheap
+/// and its iterator knows its length: an Array or a range of `Copy` elements (LLVM leaves out the
+/// copy of an Array whose length alone is read). Any other sequence reports 0: copying an Array of
+/// Strings, or starting a class's or a lazy sequence's iteration, would cost or change more than
+/// the count saves.
+pub trait SeqHint {
+    /// The count, or 0.
+    fn ts_seq_hint(&self) -> i64;
+}
+impl<S: IntoIterator + Clone> SeqHint for S {
+    #[inline]
+    default fn ts_seq_hint(&self) -> i64 {
+        0
+    }
+}
+impl<S: IntoIterator<Item: Copy, IntoIter: std::iter::TrustedLen> + Clone> SeqHint for S {
+    #[inline]
+    fn ts_seq_hint(&self) -> i64 {
+        size_hint_count(&self.clone().into_iter())
+    }
 }
 
 /// `self` in an `extension Sequence` (a `__S: SequenceView`), as a receiver of the Sequence
@@ -1165,6 +1199,10 @@ impl<S: SequenceView + ?Sized> SwiftElements<kind::View> for ViewRef<'_, S> {
     #[inline]
     fn ts_all_but_last(&self) -> Vec<S::Element> {
         self.0.ts_all_but_last()
+    }
+    #[inline]
+    fn ts_underestimated_count(&self) -> i64 {
+        self.0.ts_underestimated_count()
     }
 }
 

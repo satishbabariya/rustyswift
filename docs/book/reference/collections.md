@@ -187,8 +187,8 @@ b, a
 ```
 
 `contains(where:)`, `allSatisfy`, `first(where:)`, `count(where:)`, `reduce`, `reduce(into:_:)`,
-`min()`, `max()`, `min(by:)`, `max(by:)`, `sorted()`, `sorted(by:)`, `forEach`, `firstIndex(where:)`
-and `first` are written in RustySwift, in the standard library's `Sequence.swift`, as one
+`min()`, `max()`, `min(by:)`, `max(by:)`, `sorted()`, `sorted(by:)`, `forEach`, `firstIndex(where:)`,
+`first` and `underestimatedCount` are written in RustySwift, in the standard library's `Sequence.swift`, as one
 `extension Sequence` for every sequence: arrays, ranges, sets, dictionaries, strings, your own
 sequences and a value of a generic `S: Sequence`. A method of the same name in your own extension
 of a type (`extension Array where Element == Int`) is called instead. `contains(where:)`,
@@ -197,7 +197,12 @@ the first of equal elements, as Swift's do. `contains(_:)`, `firstIndex(of:)` an
 are written there too, for arrays, slices, ranges and your own sequences (a `Set` and a `String`
 keep their own `contains`), and so are `starts(with:)`, `elementsEqual(_:)`,
 `lexicographicallyPrecedes(_:)`, `split`, `last`, `last(where:)`, `lastIndex(where:)`,
-`prefix(while:)`, `drop(while:)`, `reversed()` and `chunks(ofCount:)`.
+`prefix(while:)`, `drop(while:)`, `reversed()`, `chunks(ofCount:)`, `prefix(_:)`, `suffix(_:)`,
+`dropFirst` and `dropLast` (an Array's own `prefix(_:)`, `suffix(_:)`, `dropFirst`
+and `dropLast` return an `ArraySlice`, and a `String`'s return a `String`).
+`underestimatedCount` is the count of an array, a range, a set, a dictionary and a string, and 0
+for your own sequences and for a value of a generic `S: Sequence` whose elements are not plain
+values (counting those would copy them).
 
 `+` concatenates two arrays without consuming them, and `+=` appends:
 

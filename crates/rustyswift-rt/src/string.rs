@@ -356,6 +356,10 @@ impl crate::sequence::SwiftElements<crate::sequence::kind::Text> for str {
     fn ts_first_element(&self) -> Option<Character> {
         Graphemes::new(self).next().map(Character::from_cluster)
     }
+    /// A `String` is a `Collection`: its `underestimatedCount` is its `count`.
+    fn ts_underestimated_count(&self) -> i64 {
+        self.ts_count()
+    }
 }
 
 impl SwiftString for str {
