@@ -57,56 +57,6 @@ macro_rules! seq_core {
     };
 }
 
-/// Element-equality searches (arrays and iterators, not strings or dictionaries).
-macro_rules! seq_search {
-    () => {
-        /// Swift `split(separator:)` on an array: the pieces between separators,
-        /// empty pieces omitted. Returns an Array of Arrays.
-        fn split__separator<Q: Borrow<Self::Element>>(&self, separator: Q) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: PartialEq,
-        {
-            let sep = separator.borrow();
-            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, i64::MAX, true)
-        }
-        /// Swift `split(separator:maxSplits:)`.
-        #[track_caller]
-        fn split__separator_maxSplits<Q: Borrow<Self::Element>>(&self, separator: Q, maxSplits: i64) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: PartialEq,
-        {
-            let sep = separator.borrow();
-            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, maxSplits, true)
-        }
-        /// Swift `split(separator:omittingEmptySubsequences:)`.
-        fn split__separator_omittingEmptySubsequences<Q: Borrow<Self::Element>>(
-            &self,
-            separator: Q,
-            omittingEmptySubsequences: bool,
-        ) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: PartialEq,
-        {
-            let sep = separator.borrow();
-            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, i64::MAX, omittingEmptySubsequences)
-        }
-        /// Swift `split(separator:maxSplits:omittingEmptySubsequences:)`.
-        #[track_caller]
-        fn split__separator_maxSplits_omittingEmptySubsequences<Q: Borrow<Self::Element>>(
-            &self,
-            separator: Q,
-            maxSplits: i64,
-            omittingEmptySubsequences: bool,
-        ) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: PartialEq,
-        {
-            let sep = separator.borrow();
-            $crate::sequence::split_impl(self.ts_elems(), |e| e == sep, maxSplits, omittingEmptySubsequences)
-        }
-    };
-}
-
 /// Array-returning slicing algorithms (arrays and iterators; strings have String-returning versions).
 macro_rules! seq_array_like {
     () => {
@@ -173,45 +123,6 @@ macro_rules! seq_array_like {
             Self::Element: Clone,
         {
             self.ts_elems().skip_while(|e| f(e.clone())).collect()
-        }
-        /// Swift `split(whereSeparator:)` on an array (empty pieces omitted).
-        fn split__whereSeparator<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: Clone,
-        {
-            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), i64::MAX, true)
-        }
-        /// Swift `split(maxSplits:omittingEmptySubsequences:whereSeparator:)`.
-        #[track_caller]
-        fn split__maxSplits_omittingEmptySubsequences_whereSeparator<F: FnMut(Self::Element) -> bool>(
-            &self,
-            maxSplits: i64,
-            omittingEmptySubsequences: bool,
-            mut f: F,
-        ) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: Clone,
-        {
-            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), maxSplits, omittingEmptySubsequences)
-        }
-        /// Swift `split(maxSplits:whereSeparator:)`.
-        #[track_caller]
-        fn split__maxSplits_whereSeparator<F: FnMut(Self::Element) -> bool>(&self, maxSplits: i64, mut f: F) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: Clone,
-        {
-            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), maxSplits, true)
-        }
-        /// Swift `split(omittingEmptySubsequences:whereSeparator:)`.
-        fn split__omittingEmptySubsequences_whereSeparator<F: FnMut(Self::Element) -> bool>(
-            &self,
-            omittingEmptySubsequences: bool,
-            mut f: F,
-        ) -> Vec<Vec<Self::Element>>
-        where
-            Self::Element: Clone,
-        {
-            $crate::sequence::split_impl(self.ts_elems(), |e| f(e.clone()), i64::MAX, omittingEmptySubsequences)
         }
         /// swift-algorithms `chunks(ofCount:)`: consecutive Arrays of `n`
         /// elements (the last one may be shorter).
@@ -565,11 +476,11 @@ pub trait SwiftSequence<K>: SwiftElements<K> {
 }
 impl<K, S: SwiftElements<K> + ?Sized> SwiftSequence<K> for S {}
 
-/// Element-equality searches and Array-returning slicing algorithms (`contains`, `filter`,
-/// `prefix`, `dropFirst`, `reversed`, `last`, …) on arrays, iterators and the program's own
-/// sequences ([`kind::ArrayLike`]).
+/// Array-returning slicing algorithms (`filter`, `prefix`, `dropFirst`, `reversed`, `last`, …) on
+/// arrays, iterators and the program's own sequences ([`kind::ArrayLike`]). The element searches
+/// (`contains(_:)`, `starts(with:)`, `split`, …) are the standard library's `@_arrayLike extension
+/// Sequence` (`stdlib/Sequence.swift`).
 pub trait SwiftArrayLike<K>: SwiftElements<K> {
-    seq_search!();
     seq_array_like!();
 }
 impl<K: kind::ArrayLike, S: SwiftElements<K> + ?Sized> SwiftArrayLike<K> for S {}
