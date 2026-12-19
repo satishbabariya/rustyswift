@@ -626,7 +626,8 @@ const PARALLEL_FRONTEND_BYTES: u64 = 256 * 1024;
 /// Does the command line itself set rustc's thread count (`-Zthreads=N`, or `-Z threads=N`)?
 /// Another flag's value (`-o -Zthreads=x`, an output named so) is skipped, not read as one.
 fn explicit_threads(args: &[String]) -> bool {
-    let mut i = 0;
+    // (`args[0]` is the program name)
+    let mut i = 1;
     while i < args.len() {
         let a = &args[i];
         if a.starts_with("-Zthreads=") {
