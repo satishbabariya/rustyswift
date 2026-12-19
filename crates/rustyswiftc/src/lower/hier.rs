@@ -329,7 +329,8 @@ impl<'a> Lcx<'a> {
     /// The crate protocols class `c` conforms to, its superclasses' included (and the protocols
     /// those refine).
     pub fn chain_protocols(&self, c: &str) -> Vec<String> {
-        self.ix.owners_for(c).into_iter().skip(1).filter(|p| self.ix.protocols.contains_key(p) && !self.is_class(p)).collect()
+        // (the core's `Identifiable` is a marker in a hierarchy: a protocol with an associated type)
+        self.ix.owners_for(c).into_iter().skip(1).filter(|p| self.ix.protocols.contains_key(p) && !self.is_class(p) && !self.is_core_shared_protocol(p)).collect()
     }
 
     /// The crate protocols any class of `c`'s hierarchy conforms to (its subclasses' too): a
@@ -1009,6 +1010,9 @@ impl<'a> Lcx<'a> {
                 "Equatable" | "Hashable" | "Comparable" if !self.ix.protocols.contains_key(&n) => {}
                 // markers: nothing to lower
                 "Identifiable" | "Sendable" | "Codable" | "Encodable" | "Decodable" if !self.ix.protocols.contains_key(&n) => {}
+                // the core's `Identifiable` (`stdlib/Identifiable.swift`) is a marker in a
+                // hierarchy (a protocol with an associated type)
+                "Identifiable" if self.is_core_shared_protocol(&n) => {}
                 // a thrown class object is a `ClassError` (`class_error_value`)
                 "Error" if !self.ix.protocols.contains_key(&n) => {}
                 _ if self.ix.protocols.contains_key(&n) && !self.is_class(&n) => {

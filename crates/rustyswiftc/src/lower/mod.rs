@@ -947,6 +947,12 @@ pub fn core_numeric_assoc_types(p: &str) -> &'static [&'static str] {
 }
 
 impl Lcx<'_> {
+    /// A protocol the core declares that the program's types conform to like a library's
+    /// (`stdlib_core::SHARED_PROTOCOLS`), not one of the program's or a library's own.
+    pub fn is_core_shared_protocol(&self, name: &str) -> bool {
+        crate::stdlib_core::SHARED_PROTOCOLS.contains(&name) && self.ix.external.contains(name) && self.ix.protocols.contains_key(name)
+    }
+
     /// The trait a numeric protocol lowers to: the core's (`::rustyswift_core::FloatingPoint`, or
     /// `crate::FloatingPoint` in the core itself) for those it declares, else the runtime's.
     pub fn numeric_trait_path(&self, proto: &str, sp: rustc_span::Span) -> r::Path {

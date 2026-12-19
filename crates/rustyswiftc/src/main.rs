@@ -147,16 +147,29 @@ impl Callbacks for RustySwiftCallbacks {
         // the standard library's RustySwift part, indexed from its interface: calls of its public
         // free functions resolve like calls of the program's own (`Index::core_funcs`, proposal §6
         // step 7), and its protocols' requirements type a generic parameter's members (`Index::core`)
+        let mut core_unit = None;
         let core_index = match &self.core_interface {
             Some(p) => match module::load(sess, p, Some(base)) {
                 Ok((mut u, _, d)) if !d.iter().any(|d| d.level == rustyswift_syntax::diag::Level::Error) => {
                     let _ = stdlib_core::apply_silgen_names(&mut u.file, true);
+                    let own: std::collections::HashSet<String> = units.iter().flat_map(|u| &u.file.items).filter_map(|it| match &it.kind {
+                        rustyswift_syntax::ast::ItemKind::Protocol(p) => Some(p.name.name.clone()),
+                        _ => None,
+                    }).collect();
+                    let mut shared = u.clone();
+                    shared.file.items.retain(|it| matches!(&it.kind, rustyswift_syntax::ast::ItemKind::Protocol(p) if stdlib_core::SHARED_PROTOCOLS.contains(&p.name.name.as_str()) && !own.contains(&p.name.name)));
+                    core_unit = (!shared.file.items.is_empty()).then_some(shared);
                     Some(std::rc::Rc::new(index::Index::build(&u.file)))
                 }
                 _ => None,
             },
             None => None,
         };
+        // the core's protocols that the program's own types conform to like a library's
+        // (`Identifiable`), unless the program declares its own of that name
+        if let Some(core) = core_unit {
+            externals.push(core);
+        }
         let libraries: Vec<String> = externals
             .iter()
             .filter_map(|u| u.path.file_stem().and_then(|s| s.to_str()).map(|s| s.strip_prefix("lib").unwrap_or(s).to_string()))

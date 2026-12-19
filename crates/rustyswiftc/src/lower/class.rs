@@ -970,6 +970,15 @@ impl<'a> Lcx<'a> {
     pub fn class_protocol_forwarder(&mut self, name: &Ident, reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, only_classes: bool, public: bool) -> Box<r::Item> {
         let nsp = self.sp(name.span);
         let mut items = ThinVec::new();
+        // each associated type is the object's: `type A = <__T as P>::A;`
+        let mut assocs: Vec<String> = self.ix.protocols.get(&name.name).map(|p| p.assoc_types.iter().cloned().collect()).unwrap_or_default();
+        assocs.sort();
+        for a in assocs {
+            let src = format!("impl X for Y {{ type {a} = <__T as {}>::{a}; }}", name.name);
+            if let Some(r::ItemKind::Impl(imp)) = crate::tokens::parse_items(&self.sess.psess, &src, nsp).pop().map(|i| i.kind) {
+                items.extend(imp.items.iter().cloned());
+            }
+        }
         for mut f in reqs {
             let fsp = f.sig.span;
             let this = self.rb.expr_ident("self", fsp);
@@ -1783,6 +1792,7 @@ impl<'a> Lcx<'a> {
                 self.member_into(&m, &mut a, FnKind::Method, false);
             }
             self.settable_witnesses(pname, &mut a);
+            self.push_inferred_assoc_types(pname, &all_members, &mut a);
             let psp = self.sp(pty.span);
             let TypeKind::Path(segs) = &pty.kind else { continue };
             let path = self.type_path(segs, psp);

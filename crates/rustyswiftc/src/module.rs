@@ -33,6 +33,7 @@ use rustyswift_syntax::ast::{File, Item, ItemKind, TypeKind, Visibility};
 use crate::rb::Rb;
 
 /// One source file of the module (or one loaded interface).
+#[derive(Clone)]
 pub struct Unit {
     pub path: PathBuf,
     /// offset of the file's first byte from the module's base (the first file's start)

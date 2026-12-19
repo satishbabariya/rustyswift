@@ -1,0 +1,12 @@
+error: duplicate fix bug
+error: no task 9
+high [x] fix bug
+medium [ ] write docs
+low [ ] review
+["fix bug", "review"]
+["WRITE DOCS", "REVIEW"]
+fix bug
+code=2 docs=1 team=1 writing=1
+Bob
+[2, 4]
+[2, 4]
