@@ -124,6 +124,8 @@ impl<'a> Parser<'a> {
             // `@Clamped(0...100)`: a capitalized attribute names a type (a property wrapper),
             // and its arguments are expressions
             let capitalized = path.len() == 1 && name.name.starts_with(char::is_uppercase);
+            // `@ArrayBuilder<Int>`: a generic result builder
+            let generic_args = if capitalized && self.at_op(Op::Lt) && self.tok().left_bound { self.parse_type_generic_args_opt() } else { vec![] };
             if capitalized && self.at(&TokenKind::LParen) && !self.tok().at_line_start {
                 call_args = Some(self.parse_call_args());
             } else if self.at(&TokenKind::LParen) && !self.tok().at_line_start {
@@ -137,7 +139,7 @@ impl<'a> Parser<'a> {
                 }
                 meta = Some(list);
             }
-            attrs.push(Attribute { name, path, args, meta, call_args, span: lo.to(self.prev_span) });
+            attrs.push(Attribute { name, path, args, meta, call_args, generic_args, span: lo.to(self.prev_span) });
         }
         attrs
     }
@@ -891,6 +893,17 @@ impl<'a> Parser<'a> {
 
     fn parse_param(&mut self) -> Option<Param> {
         let lo = self.span();
+        // `@HTMLBuilder content: () -> [Node]`: a result builder attribute before the name
+        let mut builder = None;
+        while self.at(&TokenKind::At) && matches!(self.nth(1).kind, TokenKind::Ident { .. }) {
+            self.bump();
+            let t = self.parse_builder_attr_type();
+            if builder.is_none() {
+                builder = Some(t);
+            } else {
+                self.error(t.span, "a parameter can have only one result builder attribute");
+            }
+        }
         let name_of = |t: &Token| -> Option<Option<Ident>> {
             match &t.kind {
                 TokenKind::Ident { name, .. } => Some(Some(Ident { name: name.clone(), span: t.span })),
@@ -957,7 +970,7 @@ impl<'a> Parser<'a> {
             ty = Type { kind: TypeKind::Array(Box::new(ty)), span };
         }
         let default = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, span: lo.to(self.prev_span) })
+        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, builder, span: lo.to(self.prev_span) })
     }
 
     /// Optional `<T: P & Q, U>`.

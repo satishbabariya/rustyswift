@@ -172,7 +172,13 @@ impl<'a> Parser<'a> {
     }
 
     /// In type context `<` after a name always starts generic arguments.
-    fn parse_type_generic_args_opt(&mut self) -> Vec<Type> {
+    /// The type a result builder attribute names, after its `@`: `HTMLBuilder`,
+    /// `ArrayBuilder<Int>`, `HTML.Builder`.
+    pub(crate) fn parse_builder_attr_type(&mut self) -> Type {
+        self.parse_type_simple()
+    }
+
+    pub(crate) fn parse_type_generic_args_opt(&mut self) -> Vec<Type> {
         if !self.at_op(Op::Lt) {
             return vec![];
         }

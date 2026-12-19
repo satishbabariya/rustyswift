@@ -1,0 +1,10 @@
+[]
+["one"]
+["one", "two"]
+["a", "b", "c", "d", "e", "42"]
+["== fruit ==", "apples: 3", "pears: 5", "3", "5"]
+["== none ==", "(empty)"]
+["x", "y", "z"]
+["line 1", "line 2", "line 3", "last"]
+["ok 1", "ok 2"]
+negative: -4

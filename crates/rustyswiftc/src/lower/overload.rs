@@ -444,8 +444,9 @@ impl Lcx<'_> {
         let (set, exact, shown, rebuild) = self.overload_set(callee, args)?;
         // (fit, fewer defaults used, fewer generic parameters): Swift's ranking, roughly
         // (fit, fewer bare generic parameters taking arguments: `[T]` is more specialized than
-        // `T`, fewer defaults used, fewer generic parameters)
-        let mut best: Vec<((u32, i64, i64, i64), &Candidate)> = vec![];
+        // `T`, fewer defaults used, fewer generic parameters, fewer variadic parameters: a
+        // result builder's `buildBlock(_ a: T)` over its `buildBlock(_ parts: T...)`)
+        let mut best: Vec<((u32, i64, i64, i64, i64), &Candidate)> = vec![];
         for c in &set {
             let Some(bound) = bind(&c.shape, args) else { continue };
             let mut score = 0;
@@ -480,7 +481,8 @@ impl Lcx<'_> {
                     .enumerate()
                     .filter(|(pi, ais)| !ais.is_empty() && matches!(&c.params[*pi].kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && c.generics.iter().any(|(g, _)| *g == segs[0].name.name)))
                     .count() as i64;
-                best.push(((score, -bare, -defaults, -(c.generics.len() as i64)), c));
+                let variadic = c.shape.iter().filter(|p| p.2).count() as i64;
+                best.push(((score, -bare, -defaults, -(c.generics.len() as i64), -variadic), c));
             }
         }
         let top = best.iter().map(|(s, _)| *s).max();

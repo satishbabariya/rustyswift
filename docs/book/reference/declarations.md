@@ -655,6 +655,113 @@ Not supported yet: `willSet`/`didSet` on a wrapped variable, a capture list that
 local (`{ [count] in … }`; use `count` in the closure, or copy it to a `let` first), and wrappers
 with more than one generic parameter.
 
+### Result builders
+
+A type marked `@resultBuilder` with static `build…` methods is a result builder (SE-0289). Marking
+a function parameter with it, `@HTMLBuilder _ content: () -> [Node]`, makes each closure passed
+for that parameter (a trailing closure too) a list of statements whose values the builder
+combines; marking a function, a method or a computed property with it does the same for its body.
+The closure or body is rewritten before it is compiled, as Swift does:
+
+- each expression is passed to `buildExpression` (when the builder has one), and the block's
+  values are combined by `buildBlock` (variadic or one overload per count), or pairwise by
+  `buildPartialBlock(first:)` and `buildPartialBlock(accumulated:next:)` when the builder has
+  both (SE-0348); `buildFinalResult`, if there is one, finishes the outermost block;
+- `if` without `else` uses `buildOptional`; `if`/`else`, `else if` chains and `switch` use
+  `buildEither(first:)` and `buildEither(second:)`; `for … in` uses `buildArray`; `do { }`
+  is a nested block;
+- `let` and `var` declarations are allowed and are not part of the result.
+
+```swift
+indirect enum Node {
+    case text(String)
+    case element(String, [Node])
+    var html: String {
+        switch self {
+        case .text(let s): return s
+        case .element(let tag, let children):
+            return "<\(tag)>" + children.map { $0.html }.joined() + "</\(tag)>"
+        }
+    }
+}
+
+@resultBuilder
+struct HTMLBuilder {
+    static func buildBlock(_ parts: [Node]...) -> [Node] { parts.flatMap { $0 } }
+    static func buildExpression(_ s: String) -> [Node] { [.text(s)] }
+    static func buildExpression(_ n: Node) -> [Node] { [n] }
+    static func buildExpression(_ ns: [Node]) -> [Node] { ns }
+    static func buildOptional(_ c: [Node]?) -> [Node] { c ?? [] }
+    static func buildEither(first c: [Node]) -> [Node] { c }
+    static func buildEither(second c: [Node]) -> [Node] { c }
+    static func buildArray(_ c: [[Node]]) -> [Node] { c.flatMap { $0 } }
+}
+
+func tag(_ name: String, @HTMLBuilder _ content: () -> [Node]) -> Node {
+    .element(name, content())
+}
+
+@HTMLBuilder
+func list(_ items: [String], title: String?) -> [Node] {
+    if let t = title {
+        tag("h2") { t }
+    }
+    for item in items {
+        let upper = item.uppercased()
+        tag("li") { upper }
+    }
+    if items.isEmpty {
+        "empty"
+    } else {
+        "\(items.count) items"
+    }
+}
+
+let page = tag("div") {
+    "Shopping"
+    list(["tea", "milk"], title: nil)
+}
+print(page.html)
+```
+
+```output
+<div>Shopping<li>TEA</li><li>MILK</li>2 items</div>
+```
+
+A protocol requirement can be marked with a builder; a conforming type's implementation of it
+gets the builder too (`protocol View { @ViewBuilder var body: Content { get } }`). A builder can
+be generic (`@ArrayBuilder<Int>`; `func make<T>(@ArrayBuilder<T> _ f: () -> [T])` lets the call
+choose `T`), and its methods can return a different type for each number of components, like
+SwiftUI's view builder.
+
+An explicit `return` in the body turns the builder off (with a warning on a marked function). A
+statement the builder cannot rewrite is Swift's error:
+
+```swift,fail
+@resultBuilder
+struct Lines {
+    static func buildBlock(_ parts: String...) -> [String] { parts }
+}
+func lines(@Lines _ make: () -> [String]) -> [String] { make() }
+let n = 3
+print(lines {
+    "first"
+    if n > 2 {
+        "big"
+    }
+})
+```
+
+```error
+closure containing control flow statement cannot be used with result builder 'Lines'
+add 'buildOptional(_:)' to the result builder 'Lines' to add support for 'if' statements without an 'else'
+```
+
+`guard`, loops other than `for … in`, `break`, `continue`, `defer` and `do`/`catch` are not
+allowed in a builder body, nor are local functions and types. Which closures get a builder is
+decided from the callee's name and argument labels (see
+[Differences from Swift](../differences-from-swift.md#result-builders-are-found-by-name)).
+
 ### Option sets
 
 A struct that conforms to `OptionSet` stores its bits in `rawValue`; its options are `static let`s.
@@ -974,6 +1081,8 @@ print(ledger)
   [Classes](classes.md).
 - `@propertyWrapper` declares a property wrapper; `@Name(…)` on a variable wraps it (see
   [Property wrappers](#property-wrappers)).
+- `@resultBuilder` declares a result builder; `@Name` on a parameter, a function or a computed
+  property applies it (see [Result builders](#result-builders)).
 - `lazy var` is a stored property of a struct or class computed by its initializer when it is
   first read (the initializer can use `self`). Its type is the annotation, or the type of an
   integer, floating-point, string or Boolean literal, or of an initializer call

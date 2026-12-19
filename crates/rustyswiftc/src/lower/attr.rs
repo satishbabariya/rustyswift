@@ -45,6 +45,8 @@ const IGNORED: &[&str] = &[
     "warn_unqualified_access",
     "dynamicMemberLookup",
     "propertyWrapper",
+    // a result builder type (`result_builders.rs` applies it before the lowering)
+    "resultBuilder",
     "_spi",
     "_implementationOnly",
     // a struct whose initializer with a `where` clause moved to an extension (`member_where.rs`)

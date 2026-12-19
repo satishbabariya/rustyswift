@@ -1,0 +1,5 @@
+# A library with a public result builder and functions that take builder closures: a client's
+# trailing closures and its own `@MarkupBuilder` declarations use the library's builder
+[package]
+name = "Markup"
+type = "lib"
