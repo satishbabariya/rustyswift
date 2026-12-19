@@ -154,7 +154,7 @@ fn rust_macros_and_pound_forms() {
     assert_eq!(sexp("struct S { init(a: Int) { _ = #function } }").contains("#function[init(a:)]"), true);
     assert_eq!(sexp("func f() { _ = \"\\(#function)\" }").contains("#function[f()]"), true);
     assert!(errors("# vec(1)")[0].contains("expected a macro name directly after `#`"));
-    assert!(errors("#if DEBUG\nf()\n#else\ng()\n#endif\nh()").len() == 1);
+    assert!(errors("#if DEBUG\nf()\n#else\ng()\n#endif\nh()").is_empty());
     assert!(errors("if #available(macOS 10.15, *) { f() }")[0].contains("`#available` is not available"));
 }
 

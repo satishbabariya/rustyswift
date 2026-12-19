@@ -1,0 +1,4 @@
+# A library with `#if` blocks: its interface holds the declarations it was compiled with.
+[package]
+name = "Gated"
+type = "lib"

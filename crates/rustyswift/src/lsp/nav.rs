@@ -379,7 +379,7 @@ pub fn resolve(file: &Path, text: &str, off: usize, module: &[Parsed]) -> Option
     let (lo, hi, name) = ident_at(text, off)?;
     let o = lo as u32;
     let member_access = text[..lo].trim_end().ends_with('.');
-    let (ast, _) = rustyswift_syntax::parse_file(text);
+    let ast = super::symbols::parse(text);
     let here = Parsed::new(file.to_path_buf(), text.to_string());
     let loc = |p: &Path, s: Span| (p.to_path_buf(), s.lo, s.hi);
     if !member_access {
@@ -455,7 +455,7 @@ pub fn hover_json(text: &str, lo: usize, hi: usize, decl: &str, enc: Encoding) -
 /// The declaration text for a definition at `def` (a symbol's `decl`, or a local binding's),
 /// and whether it states its type.
 pub fn decl_at(def: &Loc, text: &str) -> Option<(String, bool)> {
-    let (ast, _) = rustyswift_syntax::parse_file(text);
+    let ast = super::symbols::parse(text);
     let outline = symbols::outline(text);
     if let Some(s) = symbols::find_by_name_span(&outline, def.1) {
         let typed = !matches!(s.kind, 13 | 14 | 8) || s.decl.contains(':');
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn locals_resolve_by_scope() {
         let src = "func f(x: Int) -> Int {\n  let y = x\n  if let z = g(y) { return z }\n  for (i, w) in xs { use(i, w) }\n  return y\n}\nlet y = 1\nprint(y)\n";
-        let (ast, _) = rustyswift_syntax::parse_file(src);
+        let ast = super::symbols::parse(src);
         let bs = bindings(src, &ast);
         let at = |needle: &str, nth: usize| src.match_indices(needle).nth(nth).unwrap().0 as u32;
         let decl = |name: &str, off: u32| resolve_local(&bs, name, off).map(|b| (b.span.lo, b.decl.clone()));

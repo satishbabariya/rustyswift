@@ -926,8 +926,17 @@ operator classes are `Binary`, `Prefix`, `Postfix`, plus the special cases `=`,
 ### 5.2 Syntactic grammar (EBNF; `[x]` optional, `{x}` repetition)
 
 ```
-file          = { top_item [";"] } EOF ;
+file          = { top_item [";"] | if_config<top_item> } EOF ;
 top_item      = decl | stmt ;                         ; top-level statements: v0 only in main.swift
+
+(* ---------- conditional compilation (each directive on its own line) ---------- *)
+if_config<x>  = "#if" cfg NL { x } { "#elseif" cfg NL { x } } [ "#else" NL { x } ] "#endif" ;
+                                                     ; every branch is parsed; only the active
+                                                     ; one is kept (docs/design/decisions/if-config.md)
+cfg           = cfg_and { "||" cfg_and } ;
+cfg_and       = cfg_un { "&&" cfg_un } ;
+cfg_un        = "!" NOWS cfg_un | "(" cfg ")" | "true" | "false" | ident
+              | ident NOWS "(" cfg_arg ")" ;          ; os(Linux), compiler(>=6.0), canImport(A.B)
 
 (* ---------- declarations ---------- *)
 decl          = { attribute } { modifier } decl_body ;
@@ -964,7 +973,7 @@ proto_member  = { modifier } ( func_sig | "associatedtype" ident [inheritance] [
 func_sig      = "func" ident [generic_params] param_clause [effects] ["->" type] [where_clause] [block] ;
 extension_decl= "extension" type [inheritance] [where_clause] member_block ;
 typealias_decl= "typealias" ident [generic_params] "=" type ;
-member_block  = "{" { decl [";"] } "}" ;
+member_block  = "{" { decl [";"] | if_config<decl> } "}" ;
 
 generic_params= "<" gparam { "," gparam } [","] ">" ;
 gparam        = ident [ ":" constraint ] ;
@@ -976,7 +985,7 @@ requirement   = type ":" constraint | type "==" type ;
 
 (* ---------- statements ---------- *)
 block         = "{" stmts "}" ;
-stmts         = { item [";"] } ;                      ; 2 items on one line need ";"
+stmts         = { item [";"] | if_config<item> } ;    ; 2 items on one line need ";"
 item          = decl | stmt | expr ;
 stmt          = [ ident ":" ] loop_or_switch
               | if_stmt | guard_stmt
@@ -993,7 +1002,7 @@ cond_list     = cond { "," cond } ;
 cond          = ("let" | "var") pattern_irref [":" type] [ "=" expr_nc ]   ; shorthand: no "="
               | "case" pattern "=" expr_nc
               | expr_nc ;
-switch_expr   = "switch" expr_nc "{" { case_clause } "}" ;
+switch_expr   = "switch" expr_nc "{" { case_clause | if_config<case_clause> } "}" ;
 case_clause   = ( "case" case_item { "," case_item } | "default" ) ":" stmts ;
 case_item     = pattern [ "where" expr ] ;
 
@@ -1008,7 +1017,7 @@ prefixed      = "try" ["?" | "!"] binary_rest
               | ("consume" | "copy" | "borrow") prefixed  ; contextual, operand on same line
               | unary ;
 unary         = prefix_op unary | "&" unary | postfix ;
-postfix       = primary { suffix } ;
+postfix       = primary { suffix | if_config<suffix> } ;   ; `x\n#if D\n.f()\n#endif`
 suffix        = "." ( ident [generic_args] | int_lit )       ; may start a new line
               | NOLB "(" [ args ] ")" [ trailing_closure ]     ; NOLB: not at line start
               | NOLB "[" args "]"
@@ -1032,7 +1041,7 @@ pound         = "#" NOWS ident { NOWS "." ident } ;          ; #427: a Rust macr
                                                              ; "(" args ")" (`#vec(1, 2)`,
                                                              ; `#std.vec(1)`), or Swift's own
                                                              ; `#line`, `#function`, … (one name);
-                                                             ; `#if`, `#available(…)` are errors
+                                                             ; `#available(…)` is an error
 closure       = "{" [ closure_sig "in" ] stmts "}" ;
 closure_sig   = [ "[" capture { "," capture } "]" ]
                 ( ident { "," ident } | "(" [ cparam { "," cparam } ] ")" )

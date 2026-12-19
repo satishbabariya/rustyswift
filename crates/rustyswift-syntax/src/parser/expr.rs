@@ -618,6 +618,11 @@ impl<'a> Parser<'a> {
                     self.bump();
                     e = mk(ExprKind::OptionalChain(Box::new(e)), lo.to(self.prev_span));
                 }
+                // `x\n#if DEBUG\n.traced()\n#endif`: the active branch's member accesses (Swift 5.5)
+                TokenKind::Hash if self.at_postfix_if_config() => {
+                    let base = e.clone();
+                    e = self.parse_if_config(|p| p.parse_postfix_suffixes(base.clone())).unwrap_or(e);
+                }
                 // `n°`: a custom postfix operator, `__opq_…(n)`
                 TokenKind::CustomOp(name, Fixity::Postfix) => {
                     let name = name.clone();
@@ -912,29 +917,29 @@ impl<'a> Parser<'a> {
             return mk(ExprKind::Error, hash);
         }
         let first = self.bump_name();
-        if matches!(first.name.as_str(), "if" | "elseif" | "else" | "endif") {
+        if matches!(first.name.as_str(), "elseif" | "else" | "endif") {
+            if self.if_config_depth > 0 {
+                // the end of the `#if` branch this expression is in: leave it to `parse_if_config`
+                self.pos -= 2;
+                self.split = None;
+                self.prev_span = hash;
+                self.expect_thing("expression");
+                self.error_expected();
+                return mk(ExprKind::Error, hash.shrink_to_lo());
+            }
+            self.error(hash.to(first.span), "unexpected conditional compilation block terminator");
+            return mk(ExprKind::Error, hash.to(first.span));
+        }
+        if first.name == "if" {
+            // an `#if` block where an expression is expected: parsed (for its errors), then dropped
             self.error(
                 hash.to(first.span),
-                format!("conditional compilation (`#{}`) is not supported; a declaration can take `@cfg(…)`", first.name),
+                "`#if` cannot be used as an expression; it goes around declarations, statements, switch cases or postfix member accesses",
             );
-            // skip the whole `#if … #endif`, so its branches are not reported too
-            let mut depth = i32::from(first.name == "if");
-            while !self.at_eof() && depth > 0 {
-                if self.at(&TokenKind::Hash) && self.span().hi == self.nth(1).span.lo {
-                    match self.nth(1).ident_name().or(match self.nth(1).kind {
-                        TokenKind::Keyword(k) => Some(k.as_str()),
-                        _ => None,
-                    }) {
-                        Some("if") => depth += 1,
-                        Some("endif") => depth -= 1,
-                        _ => {}
-                    }
-                }
-                self.bump();
-            }
-            if !self.at_eof() && depth == 0 && first.name == "if" {
-                self.bump(); // `endif`
-            }
+            // (back to the `#`, which `parse_if_config` starts at)
+            self.pos -= 2;
+            self.split = None;
+            let _ = self.parse_if_config(|p| p.parse_stmt_list(super::stmt::ListEnd::Brace));
             return mk(ExprKind::Error, hash.to(self.prev_span));
         }
         // `#available(macOS 10.15, *)`: its arguments are not expressions

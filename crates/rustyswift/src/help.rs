@@ -9,6 +9,8 @@ const CRATES: &str = "\
                                  importable
     --extern <name>=<path>       a crate built by the same rustc as rustyswiftc (`.rlib`, `.rmeta`)
     -L <dir>                     where rustc looks for crates
+    -D <name>                    set a custom condition: `#if NAME` is true (a debug build,
+                                 without --release, also sets `DEBUG`)
 ";
 
 /// What a subcommand's arguments ask for before any real work.

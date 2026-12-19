@@ -1,6 +1,6 @@
 //! `rustyswiftc` – the rustyswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `rustyswiftc file.swift [-o out] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `rustyswiftc file.swift [-o out] [-D NAME] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.swift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -86,6 +86,8 @@ struct RustySwiftCallbacks {
     core_mode: bool,
     /// the interface of the standard library's RustySwift part (`librustyswift_core.rustyswiftmodule`)
     core_interface: Option<PathBuf>,
+    /// `-D NAME`: the custom conditions of `#if` (`DEBUG` is added in a debug build)
+    defines: Vec<String>,
 }
 
 impl Callbacks for RustySwiftCallbacks {
@@ -107,6 +109,66 @@ impl Callbacks for RustySwiftCallbacks {
     }
 
     fn after_crate_root_parsing(&mut self, compiler: &interface::Compiler, krate: &mut rustc_ast::Crate) -> Compilation {
+        // `#if` is evaluated by the parser against the session's target (`if_config`)
+        let config = build_config(&compiler.sess, &self.defines);
+        rustyswift_syntax::ifconfig::with_build_config(config, || self.lower_crate(compiler, krate))
+    }
+
+    fn after_analysis<'tcx>(&mut self, compiler: &interface::Compiler, tcx: rustc_middle::ty::TyCtxt<'tcx>) -> Compilation {
+        if let Some(path) = &self.ide_facts
+            && let Err(e) = ide::write(tcx, path)
+        {
+            compiler.sess.dcx().err(format!("couldn't write the IDE facts {}: {e}", path.display()));
+        }
+        if let Some((path, text)) = self.interface.take()
+            && let Err(e) = std::fs::write(&path, text)
+        {
+            compiler.sess.dcx().err(format!("couldn't write the module interface {}: {e}", path.display()));
+        }
+        Compilation::Continue
+    }
+}
+
+/// The build configuration of `#if` (`rustyswift_syntax::ifconfig`): the session's target cfg
+/// (`target_os`, `target_arch`, …), the `-D` conditions plus `DEBUG` when debug assertions are on
+/// (a build without `-O`, as `rustyswift build` and `run` make by default), and the modules
+/// `canImport` finds: Rust's standard crates, `--extern` crates, and the libraries (a `.rlib` or a
+/// RustySwift interface) in a `-L` directory. See `docs/design/decisions/if-config.md`.
+fn build_config(sess: &rustc_session::Session, defines: &[String]) -> rustyswift_syntax::ifconfig::BuildConfig {
+    let cfg = &sess.config;
+    let value = |key: &str| cfg.iter().find(|(k, v)| k.as_str() == key && v.is_some()).and_then(|(_, v)| v.map(|v| v.as_str().to_string()));
+    let mut flags: std::collections::HashSet<String> = defines.iter().cloned().collect();
+    if cfg.iter().any(|(k, v)| k.as_str() == "debug_assertions" && v.is_none()) {
+        flags.insert("DEBUG".into());
+    }
+    let externs: crate::fx::HashSet<String> = sess.opts.externs.iter().map(|(name, _)| name.clone()).collect();
+    let dirs: Vec<PathBuf> = sess.opts.search_paths.iter().map(|sp| sp.dir.to_path_buf()).collect();
+    let own = sess.opts.crate_name.clone();
+    rustyswift_syntax::ifconfig::BuildConfig {
+        os: value("target_os").unwrap_or_default(),
+        arch: value("target_arch").unwrap_or_default(),
+        abi: value("target_abi").unwrap_or_default(),
+        little_endian: value("target_endian").is_none_or(|e| e == "little"),
+        pointer_width: value("target_pointer_width").and_then(|w| w.parse().ok()).unwrap_or(64),
+        flags,
+        can_import: std::rc::Rc::new(move |path: &[String]| {
+            let Some(name) = path.first() else { return false };
+            rustyswift_syntax::ifconfig::always_importable(path)
+                || externs.contains(name)
+                || own.as_ref() == Some(name)
+                || dirs.iter().any(|d| {
+                    d.join(format!("lib{name}.{}", module::INTERFACE_EXT)).is_file()
+                        || d.join(format!("lib{name}.rlib")).is_file()
+                        || std::fs::read_dir(d).is_ok_and(|rd| {
+                            rd.filter_map(|e| e.ok()).any(|e| e.file_name().to_str().is_some_and(|f| f.starts_with(&format!("lib{name}-")) && f.ends_with(".rlib")))
+                        })
+                })
+        }),
+    }
+}
+
+impl RustySwiftCallbacks {
+    fn lower_crate(&mut self, compiler: &interface::Compiler, krate: &mut rustc_ast::Crate) -> Compilation {
         let sess = &compiler.sess;
         let mut timer = PassTimer::new(sess.opts.unstable_opts.time_passes);
         // 1. load every file into the source map, then lex + parse each at its offset
@@ -430,19 +492,6 @@ impl Callbacks for RustySwiftCallbacks {
         Compilation::Continue
     }
 
-    fn after_analysis<'tcx>(&mut self, compiler: &interface::Compiler, tcx: rustc_middle::ty::TyCtxt<'tcx>) -> Compilation {
-        if let Some(path) = &self.ide_facts
-            && let Err(e) = ide::write(tcx, path)
-        {
-            compiler.sess.dcx().err(format!("couldn't write the IDE facts {}: {e}", path.display()));
-        }
-        if let Some((path, text)) = self.interface.take()
-            && let Err(e) = std::fs::write(&path, text)
-        {
-            compiler.sess.dcx().err(format!("couldn't write the module interface {}: {e}", path.display()));
-        }
-        Compilation::Continue
-    }
 }
 
 /// Diagnostics shown from one stage (see `emit`).
@@ -600,7 +649,7 @@ fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [-D <condition>]... [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -713,6 +762,36 @@ fn split_args(args: &[String]) -> Result<(Vec<PathBuf>, String, Vec<String>), St
     Ok((sources, default_name, rustc))
 }
 
+/// Take the `-D NAME` (`-DNAME`) arguments: the custom conditions of `#if`, as `swiftc -D`. A
+/// value that is not a Swift identifier (`-D unused-imports`, `-D clippy::all`), and `-D warnings`,
+/// stay rustc's `--deny` (lint levels); `-D NAME=1` is an error, as in Swift.
+fn take_defines(args: &mut Vec<String>) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    let mut i = 1;
+    while i < args.len() {
+        let (value, width) = match args[i].as_str() {
+            "-D" if i + 1 < args.len() => (args[i + 1].clone(), 2),
+            a if a.starts_with("-D") && a.len() > 2 => (a[2..].to_string(), 1),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        if let Some((name, _)) = value.split_once('=')
+            && rustyswift_syntax::ifconfig::is_flag_name(name)
+        {
+            return Err(format!("conditional compilation flags do not have values in Swift; they are either present or absent (rather than '{value}')"));
+        }
+        if value == "warnings" || !rustyswift_syntax::ifconfig::is_flag_name(&value) {
+            i += width;
+            continue;
+        }
+        out.push(value);
+        args.drain(i..i + width);
+    }
+    Ok(out)
+}
+
 /// Remove every `flag` from `args`; was it there?
 fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     let n = args.len();
@@ -764,6 +843,13 @@ fn main() -> ExitCode {
     let lints = take_copy_lint(&mut args, "implicit-copy", "RUSTYSWIFT_IMPLICIT_COPY_LINT").and_then(|c| Ok((c, take_copy_lint(&mut args, "unneeded-copy", "RUSTYSWIFT_UNNEEDED_COPY_LINT")?)));
     let (copy_lint, unneeded_lint) = match lints {
         Ok(levels) => levels,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return usage();
+        }
+    };
+    let defines = match take_defines(&mut args) {
+        Ok(d) => d,
         Err(e) => {
             eprintln!("error: {e}");
             return usage();
@@ -865,6 +951,7 @@ fn main() -> ExitCode {
         hoist_args: Default::default(),
         core_mode,
         core_interface,
+        defines,
     };
     // A value passed where a Rust function takes a reference (#427): when rustc's errors say an
     // argument must be borrowed, the crate is lowered and checked again with it borrowed; the

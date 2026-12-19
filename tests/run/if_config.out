@@ -1,0 +1,12 @@
+true
+cpu ok debug
+s: 42
+4.0 square true
+word hi number 7 end
+zero small other (checked)
+outer and inner
+std yes, NoSuchCrate no
+Swift 5 language mode, compiler 6
+known endianness known pointer width no simulator
+[10, 20, 30]
+101

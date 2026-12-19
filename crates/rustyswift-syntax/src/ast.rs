@@ -16,6 +16,10 @@ pub struct Ident {
 pub struct File {
     pub items: Vec<Item>,
     pub span: Span,
+    /// the source ranges that conditional compilation leaves out: the `#if` / `#elseif` /
+    /// `#else` / `#endif` directives and the inactive branches, sorted (the module interface
+    /// copies declarations' text without them)
+    pub inactive: Vec<Span>,
 }
 
 // ───────────────────────────────────────────────────────────── declarations

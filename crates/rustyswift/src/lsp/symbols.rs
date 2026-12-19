@@ -41,9 +41,17 @@ pub struct Symbol {
     pub decl: String,
 }
 
+/// Parse `src` as the editor's checks compile it: for the host, as a debug build (`#if DEBUG` is
+/// true, as in `rustyswift build`), so the outline shows the declarations the check sees.
+pub fn parse(src: &str) -> rustyswift_syntax::ast::File {
+    let mut config = rustyswift_syntax::ifconfig::BuildConfig::host();
+    config.flags.insert("DEBUG".into());
+    rustyswift_syntax::ifconfig::with_build_config(config, || rustyswift_syntax::parse_file(src).0)
+}
+
 /// The outline of `src`.
 pub fn outline(src: &str) -> Vec<Symbol> {
-    let (file, _) = rustyswift_syntax::parse_file(src);
+    let file = parse(src);
     let mut out = vec![];
     for it in &file.items {
         item(src, it, false, &mut out);

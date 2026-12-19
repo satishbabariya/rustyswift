@@ -19,6 +19,9 @@ pub(crate) enum ListEnd {
 
 impl<'a> Parser<'a> {
     fn at_list_end(&self, end: ListEnd) -> bool {
+        if self.at_if_config_clause_end() || (end == ListEnd::SwitchCase && self.at_if_config_of_cases()) {
+            return true;
+        }
         let t = self.tok();
         match t.kind {
             TokenKind::Eof => true,
@@ -45,7 +48,7 @@ impl<'a> Parser<'a> {
             self.expected.clear();
             let start = self.progress_marker();
             let nd = self.diags.len();
-            self.parse_stmt_into(&mut stmts);
+            self.parse_stmt_into(&mut stmts, end);
             if self.diags.len() > nd {
                 self.recover_to_stmt_end();
             } else {
@@ -94,7 +97,14 @@ impl<'a> Parser<'a> {
     }
 
     /// One statement or local declaration; declarations may expand to several items.
-    pub(crate) fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>) {
+    pub(crate) fn parse_stmt_into(&mut self, out: &mut Vec<Stmt>, end: ListEnd) {
+        // `#if os(Linux)` … `#endif` around statements and declarations: the active branch's
+        if self.at_if_config() {
+            if let Some(stmts) = self.parse_if_config(|p| p.parse_stmt_list(end)) {
+                out.extend(stmts);
+            }
+            return;
+        }
         if self.at_decl_start() {
             for item in self.parse_decl(super::item::DeclCtx::Local) {
                 out.push(Stmt { span: item.span, kind: StmtKind::Item(Box::new(item)) });
@@ -432,10 +442,21 @@ impl<'a> Parser<'a> {
 
     fn parse_switch_cases(&mut self, cases: &mut Vec<SwitchCase>) {
         loop {
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
+            if self.at(&TokenKind::RBrace) || self.at_eof() || self.at_if_config_clause_end() {
                 break;
             }
             let mark = self.progress_marker();
+            // `#if DEBUG` … `#endif` around cases
+            if self.at_if_config() {
+                if let Some(more) = self.parse_if_config(|p| {
+                    let mut v = vec![];
+                    p.parse_switch_cases(&mut v);
+                    v
+                }) {
+                    cases.extend(more);
+                }
+                continue;
+            }
             let clo = self.span();
             if self.at(&TokenKind::At) && self.nth(1).is_contextual("unknown") {
                 self.bump();

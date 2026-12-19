@@ -1,0 +1,7 @@
+# A client of Gated: `canImport` finds a dependency, and `DEBUG` is set in a debug build.
+[package]
+name = "GatedApp"
+type = "bin"
+
+[dependencies]
+Gated = { path = "../Gated" }

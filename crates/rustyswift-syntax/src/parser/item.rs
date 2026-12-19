@@ -511,14 +511,40 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_member_block_body(&mut self, ctx: DeclCtx, members: &mut Vec<Item>, cases: &mut Vec<EnumCase>, open: Span) {
+        self.parse_member_list(ctx, members, cases);
+        if !self.expect_closing(TokenKind::RBrace, open) {
+            self.recover_to(&[TokenKind::RBrace]);
+            self.eat(TokenKind::RBrace);
+        }
+    }
+
+    /// The members of a type body until its `}` (or, in a branch of an `#if` block, the next
+    /// directive).
+    fn parse_member_list(&mut self, ctx: DeclCtx, members: &mut Vec<Item>, cases: &mut Vec<EnumCase>) {
         loop {
             while self.eat(TokenKind::Semi) {}
-            if self.at(&TokenKind::RBrace) || self.at_eof() {
+            if self.at(&TokenKind::RBrace) || self.at_eof() || self.at_if_config_clause_end() {
                 break;
             }
             self.expected.clear();
             let start = self.progress_marker();
             let nd = self.diags.len();
+            // `#if` … `#endif` around members (and enum cases): the active branch's
+            if self.at_if_config() {
+                if let Some((m, c)) = self.parse_if_config(|p| {
+                    let (mut m, mut c) = (vec![], vec![]);
+                    p.parse_member_list(ctx, &mut m, &mut c);
+                    (m, c)
+                }) {
+                    members.extend(m);
+                    cases.extend(c);
+                }
+                continue;
+            }
+            if self.at_stray_directive() {
+                self.stray_directive();
+                continue;
+            }
             // attributes before a `case` belong to the cases; before a declaration, to it
             let attrs = if ctx == DeclCtx::Enum && self.at(&TokenKind::At) { self.parse_attributes() } else { vec![] };
             let is_case = self.at_kw(Keyword::Case) || (self.at_contextual("indirect") && self.nth(1).is_kw(Keyword::Case));
@@ -568,10 +594,6 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.recover_to_stmt_end();
             }
-        }
-        if !self.expect_closing(TokenKind::RBrace, open) {
-            self.recover_to(&[TokenKind::RBrace]);
-            self.eat(TokenKind::RBrace);
         }
     }
 
