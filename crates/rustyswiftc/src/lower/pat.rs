@@ -100,7 +100,16 @@ impl<'a> Lcx<'a> {
             }
             PatternKind::OptionalSome(inner) => {
                 let it = optional_inner(self, expected);
+                // `case "hi"?` at the top: the subject is matched by value, so a text pattern's
+                // binding inside the `Some` is `ref` too and the subject is not moved
+                let top_text = self.pat_depth == 1 && matches!(inner.kind, PatternKind::Literal(_) | PatternKind::Range { .. });
+                if top_text {
+                    self.pat_depth -= 1;
+                }
                 let i = self.pat_refutable(inner, binding, it.as_ref());
+                if top_text {
+                    self.pat_depth += 1;
+                }
                 self.rb.pat_some(i, sp)
             }
             PatternKind::Literal(e) => {
