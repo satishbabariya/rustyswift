@@ -347,9 +347,9 @@ impl<'a> Parser<'a> {
         let tok = self.tok().clone();
         match tok.kind {
             TokenKind::Keyword(Keyword::Let | Keyword::Var) => {
-                if mods.ownership.is_some() && ctx != DeclCtx::Class {
+                if mods.ownership.is_some() && !matches!(ctx, DeclCtx::Class | DeclCtx::Local) {
                     let kw = if mods.ownership == Some(RefOwnership::Weak) { "weak" } else { "unowned" };
-                    self.error(lo.to(tok.span), format!("`{kw}` is only supported on the stored properties of a class in rustyswift"));
+                    self.error(lo.to(tok.span), format!("`{kw}` is only supported on local variables and the stored properties of a class in rustyswift"));
                 }
                 let decls = self.parse_var_decls(ctx);
                 decls

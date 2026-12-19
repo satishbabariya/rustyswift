@@ -482,6 +482,11 @@ impl<'a> Lcx<'a> {
                     self.async_let(item, v, out);
                     return;
                 }
+                // `weak var w = obj` / `unowned let o = obj`: a `WeakRef` / `Unowned` local
+                if let Some(o) = item.mods.ownership {
+                    self.ref_local(item, v, o, out);
+                    return;
+                }
                 // a top-level variable that functions use is a global cell (#220)
                 if self.fns.last().is_some_and(|f| f.top_level)
                     && let Some(e) = self.global_cell_decl(v)
