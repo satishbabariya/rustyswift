@@ -25,7 +25,7 @@
 //! `T__Ext::m` is `async`, awaiting it. Its future can borrow `self` only, so its other
 //! parameters must hold no borrow.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustc_ast as r;
 use rustc_ast::mut_visit::{self, MutVisitor};
@@ -321,12 +321,12 @@ impl Lcx<'_> {
 
     /// The pass (see the module documentation).
     pub fn erase_closure_members(&mut self, items: &mut ThinVec<Box<r::Item>>) {
-        let mut uses = DynUses(HashSet::new());
+        let mut uses = DynUses(HashSet::default());
         for it in items.iter() {
             uses.visit_item(it);
         }
         // the crate's traits, and their supertraits
-        let mut supers: HashMap<String, Vec<String>> = HashMap::new();
+        let mut supers: HashMap<String, Vec<String>> = HashMap::default();
         for it in items.iter() {
             if let r::ItemKind::Trait(t) = &it.kind {
                 let s = t
@@ -364,7 +364,7 @@ impl Lcx<'_> {
             need.extend(more);
         }
         // erase the traits' methods; trait → erased method name → its erasure
-        let mut erased: HashMap<String, HashMap<String, Erasure>> = HashMap::new();
+        let mut erased: HashMap<String, HashMap<String, Erasure>> = HashMap::default();
         // a library's dispatch traits, which the library erased (its classes are `dyn` there):
         // the impls of a subclass in this crate follow
         let mut extern_sigs: Vec<(String, Box<r::Fn>)> = vec![];

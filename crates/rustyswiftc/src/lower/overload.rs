@@ -1,6 +1,6 @@
 //! Choosing a function of an overload set by argument types (#266; see `crate::overloads`).
 
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 use rustyswift_syntax::Diagnostic;
 use rustyswift_syntax::ast::*;
@@ -205,7 +205,7 @@ impl Lcx<'_> {
         if let ExprKind::Binary(op, l, r) = &e.kind
             && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
         {
-            let mut m = HashMap::new();
+            let mut m = HashMap::default();
             match &c.params {
                 Some(cps) => {
                     for (cp, t) in cps.iter().zip(&ps) {

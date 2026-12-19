@@ -3072,7 +3072,7 @@ impl<'a> Lcx<'a> {
 
     /// `c.item(at: i)` / `c.first` where `c: C` and `C: P`: the requirement's declared type,
     /// with `Item` / `Self.Item` (an associated type of `P`) read as `C.Item`.
-    fn assoc_member_type(&self, e: &Expr, own: &std::collections::HashMap<String, Vec<String>>) -> Option<Type> {
+    fn assoc_member_type(&self, e: &Expr, own: &crate::fx::HashMap<String, Vec<String>>) -> Option<Type> {
         let (base, name) = match &e.kind {
             ExprKind::Call(callee, _) => match &callee.kind {
                 ExprKind::Member(b, n) => (b, n),
@@ -4043,7 +4043,7 @@ impl<'a> Lcx<'a> {
                 .collect();
             for i in 0..2 {
                 if classes[i].is_none() && ctx[i].is_none() {
-                    let ts: Vec<String> = cands.iter().map(|c| format!("{:?}", c[i].kind)).collect::<std::collections::HashSet<_>>().into_iter().collect();
+                    let ts: Vec<String> = cands.iter().map(|c| format!("{:?}", c[i].kind)).collect::<crate::fx::HashSet<_>>().into_iter().collect();
                     if ts.len() == 1 {
                         ctx[i] = cands.first().map(|c| c[i].clone());
                     }
@@ -4406,7 +4406,7 @@ impl<'a> Lcx<'a> {
                         if (keys.is_empty() || !super::tyenv::mentions(&p.ty, &keys)) && recv_self.is_none() {
                             return p.clone();
                         }
-                        let map: std::collections::HashMap<String, Type> = keys.iter().map(|k| (k.clone(), owner_map[k].clone())).collect();
+                        let map: crate::fx::HashMap<String, Type> = keys.iter().map(|k| (k.clone(), owner_map[k].clone())).collect();
                         Param { ty: super::tyenv::subst(&p.ty, &map, recv_self.as_ref()), ..p.clone() }
                     })
                     .collect();
@@ -4542,7 +4542,7 @@ impl<'a> Lcx<'a> {
     /// The type arguments of a call's receiver type, by the type's parameter names: a value of
     /// `Box<Double>` (`bx.put(4)`), or the type written at a static call or construction
     /// (`static_owner_args`). Empty when unknown or not fully known.
-    fn receiver_type_args(&mut self, base: &str, callee: &Callee) -> std::collections::HashMap<String, Type> {
+    fn receiver_type_args(&mut self, base: &str, callee: &Callee) -> crate::fx::HashMap<String, Type> {
         let written = self.static_owner_args.take();
         let owner = match callee {
             // an Array, Set or Dictionary: `Element` in the program's extension of it, or of
@@ -5703,7 +5703,7 @@ impl<'a> Lcx<'a> {
                 // `Box<Double>(value: 1)`: the field's type with the written arguments (#391)
                 let written = match (written_args(t), fty) {
                     (Some(g), Some(ft)) if generic && g.len() == info.generic_params.len() && !g.iter().any(|a| matches!(a.kind, TypeKind::Infer)) => {
-                        let map: std::collections::HashMap<String, Type> = info.generic_params.iter().cloned().zip(g).collect();
+                        let map: crate::fx::HashMap<String, Type> = info.generic_params.iter().cloned().zip(g).collect();
                         Some(super::tyenv::subst(ft, &map, None))
                     }
                     _ => None,
@@ -6220,8 +6220,8 @@ impl<'a> Lcx<'a> {
 
     /// The names a closure literal reads from the enclosing function or closure (`locals`), other
     /// than its own parameters and `self` (#163).
-    fn nested_captures(&self, c: &Closure, locals: &std::collections::HashSet<String>) -> Vec<String> {
-        let own: std::collections::HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+    fn nested_captures(&self, c: &Closure, locals: &crate::fx::HashSet<String>) -> Vec<String> {
+        let own: crate::fx::HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         let mut out: Vec<String> = vec![];
         super::class::walk_block(&c.body, &mut |e| {
             if let ExprKind::Ident(id, _) = &e.kind
@@ -6413,7 +6413,7 @@ impl<'a> Lcx<'a> {
         // captures from the enclosing closure, so that one can run again (#163)
         // (but one the stored closure changes lives in its own cell, below:
         // `{ var n = 0; return { n += 1; return n } }`)
-        let changed_caps = if boxed && !is_async { super::lifted::changed_outer(&c.body.stmts, &std::collections::HashSet::new(), self) } else { Default::default() };
+        let changed_caps = if boxed && !is_async { super::lifted::changed_outer(&c.body.stmts, &crate::fx::HashSet::default(), self) } else { Default::default() };
         let mut nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
         nested_caps.retain(|n| !changed_caps.contains(n) || self.fns.last().is_some_and(|f| f.vars.get(n).is_some_and(|t| self.class_of_type(t).is_some())));
         // capture lists, and `self` in a class (`class.rs`)
@@ -6442,7 +6442,7 @@ impl<'a> Lcx<'a> {
             ref_captures.insert(n, o);
         }
         let shared_async_fns = self.fns.last().map(|f| f.shared_async_fns.clone()).unwrap_or_default();
-        let vars_fn: std::collections::HashSet<String> = nested_caps.iter().filter(|n| vars.get(*n).is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))).cloned().collect();
+        let vars_fn: crate::fx::HashSet<String> = nested_caps.iter().filter(|n| vars.get(*n).is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))).cloned().collect();
         // a non-escaping closure in a struct's `init` reads the fields being initialized, which
         // are the init's locals (`precondition(cols > 0)` takes an autoclosure); a `return` in
         // the closure returns from the closure, so a body with one keeps a plain context
@@ -6455,7 +6455,7 @@ impl<'a> Lcx<'a> {
         let mut parent_deref = parent_deref;
         let mut cell_caps: Vec<String> = vec![];
         if boxed && !is_async {
-            let own: std::collections::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
+            let own: crate::fx::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
             // the captures the body changes: a `var rx` the body declares (at any depth) hides
             // the capture for the rest of its scope (`{ if c { var rx = 0; rx += 1 } }`)
             let changed = changed_caps;
@@ -7962,8 +7962,8 @@ impl<'a> Lcx<'a> {
 impl<'a> Lcx<'a> {
     /// A generic callee's type parameters that its return type binds against the call's expected
     /// type (`func by<T, K>(…) -> Comparator<T>` where `Comparator<Employee>` is expected: `T`).
-    fn generic_bindings(&self, f: &FuncInfo, expected: Option<&Type>, args: &[Arg]) -> std::collections::HashMap<String, Type> {
-        let mut map = std::collections::HashMap::new();
+    fn generic_bindings(&self, f: &FuncInfo, expected: Option<&Type>, args: &[Arg]) -> crate::fx::HashMap<String, Type> {
+        let mut map = crate::fx::HashMap::default();
         if f.generics.is_empty() {
             return map;
         }
@@ -8211,7 +8211,7 @@ const SWIFT_FREE_FUNCTIONS: &[&str] = &[
 ];
 
 /// `T` / `C.Item` paths rooted in one of `own`'s names, anywhere in `t` (`[T]`, `T?`, `(T, Int)`).
-fn collect_param_rooted(t: &Type, own: &std::collections::HashMap<String, Vec<String>>, out: &mut Vec<Type>) {
+fn collect_param_rooted(t: &Type, own: &crate::fx::HashMap<String, Vec<String>>, out: &mut Vec<Type>) {
     match &t.kind {
         TypeKind::Path(segs) => {
             if (1..=2).contains(&segs.len()) && own.contains_key(&segs[0].name.name) && segs.iter().all(|s| s.generic_args.is_empty()) {
@@ -8314,7 +8314,7 @@ impl Lcx<'_> {
                 _ => None,
             })
         };
-        let map: std::collections::HashMap<String, Type> = info
+        let map: crate::fx::HashMap<String, Type> = info
             .generic_params
             .iter()
             .enumerate()
@@ -8326,7 +8326,7 @@ impl Lcx<'_> {
 
     /// `P.Element` with `P` bound in `map` to a type whose associated type is known: an
     /// `AsyncStream<Int>` (`Int`), a type declaring `typealias Element = String`.
-    pub(super) fn resolve_assoc_paths(&self, t: &Type, map: &std::collections::HashMap<String, Type>) -> Type {
+    pub(super) fn resolve_assoc_paths(&self, t: &Type, map: &crate::fx::HashMap<String, Type>) -> Type {
         let go = |t: &Type| self.resolve_assoc_paths(t, map);
         let mk = |kind| Type { kind, span: t.span };
         match &t.kind {

@@ -11,7 +11,7 @@
 //! As in Swift, a local type cannot be declared in a generic context, and a protocol cannot be
 //! local.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::{Diagnostic, Span};
 use rustyswift_syntax::ast::*;
@@ -80,7 +80,7 @@ pub fn hoist(units: &mut [Unit]) -> (Vec<Diagnostic>, bool) {
     let top = Ctx { func: None, generic: false };
     let counts = {
         let mut scratch = vec![];
-        let mut h = Hoister { next: 0, generic_types: generic_types.clone(), taken: HashSet::new(), counts: HashMap::new(), counting: true, diags: &mut scratch };
+        let mut h = Hoister { next: 0, generic_types: generic_types.clone(), taken: HashSet::default(), counts: HashMap::default(), counting: true, diags: &mut scratch };
         for u in units.iter() {
             for it in u.file.items.clone().iter_mut() {
                 h.item(it, &top);
@@ -215,7 +215,7 @@ impl Hoister<'_> {
             return hoisted;
         }
         let mut here = vec![];
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         let mut kept = Vec::with_capacity(stmts.len());
         for s in std::mem::take(stmts) {
             let StmtKind::Item(mut it) = s.kind else {
@@ -268,7 +268,7 @@ impl Hoister<'_> {
     /// Local functions of one block that share a base name and labels: Swift overloads them by
     /// parameter type, rustyswift does not (they would be one Rust name, #317).
     fn local_overloads(&mut self, stmts: &[Stmt]) {
-        let mut seen: HashMap<(String, Vec<Option<String>>), Span> = HashMap::new();
+        let mut seen: HashMap<(String, Vec<Option<String>>), Span> = HashMap::default();
         for s in stmts {
             let StmtKind::Item(it) = &s.kind else { continue };
             let ItemKind::Func(f) = &it.kind else { continue };

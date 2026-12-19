@@ -7,7 +7,7 @@
 //! elsewhere, calls it. Like a `static let` (see DESIGN.md), it is evaluated on each access, which
 //! is the same for such an initializer.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustc_ast as r;
 use thin_vec::{ThinVec, thin_vec};
@@ -128,7 +128,7 @@ impl Lcx<'_> {
         let mut cands: Vec<(&Ident, &VarDecl)> = vec![];
         // a library's public globals are cells whether or not its own functions use them (#241)
         let exported = makes_library(self.sess);
-        let mut public: HashSet<String> = HashSet::new();
+        let mut public: HashSet<String> = HashSet::default();
         for item in &file.items {
             if let ItemKind::Var(v) = &item.kind
                 && v.getter.is_none()
@@ -155,14 +155,20 @@ impl Lcx<'_> {
         // (a declaration whose source text names no candidate can't use one: dumping every
         // declaration's AST was most of this pass's cost in a large module)
         // (as the source spells them: a file's private global is renamed `limit__file1`)
-        let cand_texts: Vec<&str> = cands.iter().map(|(id, _)| crate::file_private::source_name(&id.name)).collect();
+        // (its words are looked up, so the scan is linear in the source whatever the number of
+        // globals)
+        let cand_texts: HashSet<&str> = cands.iter().map(|(id, _)| crate::file_private::source_name(&id.name)).collect();
+        // (a name with other characters is searched for as is)
+        let odd_cands: Vec<&str> = cand_texts.iter().copied().filter(|c| !c.chars().all(is_word_char)).collect();
         let source_map = self.sess.source_map();
         let may_mention = |i: &&rustyswift_syntax::ast::Item| {
             if i.span.lo >= i.span.hi {
                 return true;
             }
             match source_map.span_to_snippet(self.sp(i.span)) {
-                Ok(text) => cand_texts.iter().any(|c| text.contains(c)),
+                Ok(text) => {
+                    text.split(|c: char| !is_word_char(c)).any(|w| cand_texts.contains(w)) || odd_cands.iter().any(|c| text.contains(c))
+                }
                 Err(_) => true,
             }
         };
@@ -207,8 +213,8 @@ impl Lcx<'_> {
             out.extend(self.global_cells_items(statics, file));
             return out;
         }
-        let mut deps: HashMap<String, Vec<String>> = HashMap::new();
-        let mut pure: HashSet<String> = HashSet::new();
+        let mut deps: HashMap<String, Vec<String>> = HashMap::default();
+        let mut pure: HashSet<String> = HashSet::default();
         for (id, v) in &cands {
             let mut names = vec![];
             if v.is_let && !public.contains(&id.name) && self.pure_init(v.init.as_ref().expect("init"), &mut names) && names.iter().all(|n| cand_names.contains(n.as_str())) {
@@ -279,7 +285,7 @@ impl Lcx<'_> {
     /// global cells, not locals of `main` the closure would have to borrow. (Not for an async
     /// closure.)
     fn stored_closure_uses(&self, file: &File, vars: &HashSet<&str>) -> HashSet<String> {
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         if vars.is_empty() {
             return out;
         }
@@ -364,7 +370,7 @@ impl Lcx<'_> {
         let mut sp0 = None;
         // first the cells (their types are needed by the lazy initializers' bodies)
         let mut typed = vec![];
-        let mut seen: HashMap<String, rustyswift_syntax::Span> = HashMap::new();
+        let mut seen: HashMap<String, rustyswift_syntax::Span> = HashMap::default();
         for c in cells {
             let v = c.decl;
             let shown = cell_label(&c.field);
@@ -767,10 +773,14 @@ fn escaped(n: &str) -> String {
     q[1..q.len() - 1].to_string()
 }
 
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// The names a debug dump mentions as identifiers (`Ident(Ident { name: "x", …`).
 fn dump_idents(dump: &str) -> HashSet<&str> {
     const KEY: &str = "Ident(Ident { name: \"";
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     let mut rest = dump;
     while let Some(i) = rest.find(KEY) {
         rest = &rest[i + KEY.len()..];

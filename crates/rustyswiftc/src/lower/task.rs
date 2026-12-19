@@ -345,7 +345,7 @@ impl Lcx<'_> {
     /// async closure parameters it calls): a closure that owns its captures gets its own copy of
     /// each, made when it is created (see `clone_captures`).
     pub(super) fn copied_captures(&self, c: &Closure, task: bool) -> Vec<Ident> {
-        let outer: std::collections::HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
+        let outer: crate::fx::HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
         let mut own: Vec<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         declared_names(&c.body, &mut own);
         let mut copied: Vec<Ident> = vec![];
@@ -421,7 +421,7 @@ impl Lcx<'_> {
     }
 
     fn reject_captured_mutation(&mut self, c: &Closure) {
-        let outer: std::collections::HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
+        let outer: crate::fx::HashSet<String> = self.fns.last().map(|f| f.locals.clone()).unwrap_or_default();
         let mut own: Vec<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         declared_names(&c.body, &mut own);
         let mut bad: Vec<(String, Span)> = vec![];

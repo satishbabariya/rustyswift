@@ -27,7 +27,7 @@
 use super::Lcx;
 use rustyswift_syntax::ast::*;
 use rustyswift_syntax::Span;
-use std::collections::HashSet;
+use crate::fx::HashSet;
 
 #[derive(Clone, Debug)]
 pub struct Lifted {
@@ -232,7 +232,7 @@ pub(super) fn changed_in(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
     let mutating_method = |m: &str| {
         super::expr::MUTATING_BUILTINS.contains(&m) || cx.ix.methods.values().flatten().any(|f| f.base == m && f.mutating)
     };
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     super::class::walk_block(body, &mut |e| {
         let r = match &e.kind {
             ExprKind::Assign(_, l, _) | ExprKind::InOut(l) => root(l),
@@ -255,7 +255,7 @@ pub(super) fn changed_in(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
 /// outer `rx` for the rest of its scope, so changing it there is not a change of the capture.
 pub(super) fn changed_outer(stmts: &[Stmt], shadowed: &HashSet<String>, cx: &Lcx<'_>) -> HashSet<String> {
     let mut sh = shadowed.clone();
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for st in stmts {
         changed_stmt_outer(st, &sh, cx, &mut out);
         match &st.kind {

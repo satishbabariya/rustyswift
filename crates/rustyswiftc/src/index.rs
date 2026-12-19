@@ -4,7 +4,7 @@
 //! names visible in the syntax, not type inference.
 #![allow(dead_code)] // some recorded facts are only used by later lowering passes
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::Span;
 use rustyswift_syntax::ast::*;

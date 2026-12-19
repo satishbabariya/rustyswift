@@ -18,7 +18,7 @@
 //!   library's nested types the same way (`Outer.Inner`, `Lib.Outer.Inner`, #295). Only the
 //!   `public` ones are accessible from the client.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::Diagnostic;
 use rustyswift_syntax::Span;
@@ -130,7 +130,7 @@ fn mentioned(it: &Item) -> HashSet<String> {
         ms.retain(|m| !is_type_item(m));
     }
     let text = format!("{it:?}");
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for part in text.split("name: \"").skip(1) {
         if let Some(end) = part.find('"') {
             out.insert(part[..end].to_string());
@@ -159,11 +159,11 @@ struct Tables {
 pub fn hoist(units: &mut [Unit], externals: &mut [Unit], libraries: &[String]) -> Vec<Diagnostic> {
     // 1. collect: qualified names, generics, access
     type Nested = HashMap<Vec<String>, (Visibility, HashSet<String>)>;
-    let mut nested: Nested = HashMap::new();
-    let mut generics: HashMap<Vec<String>, Vec<GenericParam>> = HashMap::new();
-    let mut wheres: HashMap<Vec<String>, Vec<Requirement>> = HashMap::new();
+    let mut nested: Nested = HashMap::default();
+    let mut generics: HashMap<Vec<String>, Vec<GenericParam>> = HashMap::default();
+    let mut wheres: HashMap<Vec<String>, Vec<Requirement>> = HashMap::default();
     type Wheres = HashMap<Vec<String>, Vec<Requirement>>;
-    let mut external: HashSet<Vec<String>> = HashSet::new();
+    let mut external: HashSet<Vec<String>> = HashSet::default();
     fn walk(items: &[Item], parent: &[String], parent_vis: Visibility, nested: &mut Nested, generics: &mut HashMap<Vec<String>, Vec<GenericParam>>, wheres: &mut Wheres) {
         for it in items {
             if let Some(name) = type_name(it) {
@@ -196,7 +196,7 @@ pub fn hoist(units: &mut [Unit], externals: &mut [Unit], libraries: &[String]) -
     }
     // 2. which enclosing generic parameters each nested type uses (also through the nested
     //    types it names), to a fixpoint
-    let mut captured: HashMap<Vec<String>, Vec<(Vec<String>, usize)>> = HashMap::new();
+    let mut captured: HashMap<Vec<String>, Vec<(Vec<String>, usize)>> = HashMap::default();
     loop {
         let mut changed = false;
         for (q, (_, names)) in &nested {

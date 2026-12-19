@@ -16,7 +16,7 @@
 //! for that instantiation only (`impl Box<String>`, an extension trait implemented for
 //! `Vec<i64>`); see [`ext_substitution`].
 
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 use rustyswift_syntax::ast::*;
 
@@ -24,7 +24,7 @@ use crate::module::Unit;
 
 pub fn rewrite(units: &mut [Unit], externals: &mut [Unit]) {
     // the generic parameters of every type the module can extend
-    let mut params: HashMap<String, Vec<String>> = HashMap::new();
+    let mut params: HashMap<String, Vec<String>> = HashMap::default();
     for u in units.iter().chain(externals.iter()) {
         for it in &u.file.items {
             let (name, g) = match &it.kind {
@@ -117,7 +117,7 @@ fn path_ty(name: &str, span: rustyswift_syntax::Span) -> Type {
 /// `Second == First`), and the other requirements. A parameter equal to another parameter is
 /// replaced by the one declared first.
 pub fn ext_substitution(params: &[String], reqs: &[Requirement]) -> (HashMap<String, Type>, Vec<Requirement>) {
-    let mut subst: HashMap<String, Type> = HashMap::new();
+    let mut subst: HashMap<String, Type> = HashMap::default();
     let mut rest = vec![];
     let pos = |n: &str| params.iter().position(|p| p == n);
     for r in reqs {
@@ -231,7 +231,7 @@ fn generics_mut(it: &mut Item) -> Option<&mut Generics> {
 
 fn func(it: &mut Item) {
     let Some(g) = generics_mut(it) else { return };
-    let mut map: HashMap<String, String> = HashMap::new();
+    let mut map: HashMap<String, String> = HashMap::default();
     let mut i = 0;
     while i < g.where_clause.len() {
         let Requirement::SameType(a, b) = &g.where_clause[i] else {

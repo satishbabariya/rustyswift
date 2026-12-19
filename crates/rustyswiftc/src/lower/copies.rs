@@ -221,9 +221,9 @@ impl Lcx<'_> {
     /// - parameters with a default value, variadic ones, and other types (numbers and `Copyable`
     ///   types gain nothing; class references, functions, optionals, tuples and generic types
     ///   are not inferred).
-    pub fn param_candidates(&self, file: &File) -> std::collections::HashSet<rustyswift_syntax::Span> {
-        let mut reqs = std::collections::HashSet::new();
-        let mut classes = std::collections::HashSet::new();
+    pub fn param_candidates(&self, file: &File) -> crate::fx::HashSet<rustyswift_syntax::Span> {
+        let mut reqs = crate::fx::HashSet::default();
+        let mut classes = crate::fx::HashSet::default();
         for item in file.items.iter().chain(self.extern_items.iter()) {
             match &item.kind {
                 ItemKind::Protocol(p) => {
@@ -240,9 +240,9 @@ impl Lcx<'_> {
                 _ => {}
             }
         }
-        let mut values = std::collections::HashSet::new();
+        let mut values = crate::fx::HashSet::default();
         fn_values(file, &mut values);
-        let mut out = std::collections::HashSet::new();
+        let mut out = crate::fx::HashSet::default();
         for item in &file.items {
             let members: Vec<&Item> = match &item.kind {
                 ItemKind::Func(_) => vec![item],
@@ -330,8 +330,8 @@ fn binds_var_in_case(b: &Block) -> bool {
 }
 
 /// The functions named where they are not called: used as values (`xs.map(f)`, `let g = f`).
-fn fn_values(file: &File, out: &mut std::collections::HashSet<String>) {
-    let mut callees = std::collections::HashSet::new();
+fn fn_values(file: &File, out: &mut crate::fx::HashSet<String>) {
+    let mut callees = crate::fx::HashSet::default();
     let mut named: Vec<(rustyswift_syntax::Span, String)> = vec![];
     let mut visit = |e: &Expr| {
         match &e.kind {
@@ -400,8 +400,8 @@ fn fn_values(file: &File, out: &mut std::collections::HashSet<String>) {
 }
 
 /// `file` with the parameters in `params` (name spans) declared `borrowing`.
-pub fn with_borrowing_params(file: &File, params: &std::collections::HashSet<rustyswift_syntax::Span>) -> File {
-    fn items(its: &mut [Item], params: &std::collections::HashSet<rustyswift_syntax::Span>) {
+pub fn with_borrowing_params(file: &File, params: &crate::fx::HashSet<rustyswift_syntax::Span>) -> File {
+    fn items(its: &mut [Item], params: &crate::fx::HashSet<rustyswift_syntax::Span>) {
         for it in its {
             match &mut it.kind {
                 ItemKind::Func(f) => {

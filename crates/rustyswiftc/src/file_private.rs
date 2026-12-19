@@ -13,7 +13,7 @@
 //! so are the bodies of a type (and of its extensions) that has a member of the same name, where
 //! the bare name means `self.name`.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustyswift_syntax::ast::*;
 
@@ -51,7 +51,7 @@ fn declared(it: &Item) -> Option<&str> {
 
 /// The member names of each type, over every file (declarations and extensions).
 fn members_by_type(units: &[Unit]) -> HashMap<String, HashSet<String>> {
-    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut out: HashMap<String, HashSet<String>> = HashMap::default();
     for u in units {
         for it in &u.file.items {
             let (ty, members, cases): (Option<&str>, &[Item], &[EnumCase]) = match &it.kind {
@@ -79,7 +79,7 @@ pub fn mangle(units: &mut [Unit]) {
         return;
     }
     // how many files declare each top-level name
-    let mut files_declaring: HashMap<String, usize> = HashMap::new();
+    let mut files_declaring: HashMap<String, usize> = HashMap::default();
     for u in units.iter() {
         let names: HashSet<&str> = u.file.items.iter().filter_map(declared).collect();
         for n in names {
@@ -100,7 +100,7 @@ pub fn mangle(units: &mut [Unit]) {
         if map.is_empty() {
             continue;
         }
-        let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &HashSet::new(), stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+        let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &HashSet::default(), stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
         for it in &mut u.file.items {
             r.item(it, false);
         }
@@ -109,9 +109,9 @@ pub fn mangle(units: &mut [Unit]) {
 
 /// Rename `map`'s names in `stmts` and `items` (local types hoisted out of a block, #294).
 pub(crate) fn rename_scoped(stmts: &mut [Stmt], items: &mut [Item], map: &HashMap<String, String>) {
-    let members = HashMap::new();
-    let strip = HashSet::new();
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let members = HashMap::default();
+    let strip = HashSet::default();
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
     for s in stmts {
         r.stmt(s);
     }
@@ -152,7 +152,7 @@ pub type SuperSubscripts = HashMap<String, Vec<(Vec<Option<String>>, String, Opt
 pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &HashSet<String>) -> HashMap<u32, (String, String)> {
     // `Swift` and every imported rustyswift library (not a Rust crate: `serde_json.Error` stays a
     // path), unless the program uses the name for something else
-    let mut modules: HashSet<String> = HashSet::from(["Swift".to_string()]);
+    let mut modules: HashSet<String> = HashSet::from_iter(["Swift".to_string()]);
     modules.extend(libraries.iter().cloned());
     for it in &file.items {
         if let Some(n) = declared(it) {
@@ -161,11 +161,11 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
     }
     modules.retain(|m| !taken.contains(m));
     if modules.is_empty() {
-        return HashMap::new();
+        return HashMap::default();
     }
     let modules = &modules;
-    let (map, members) = (HashMap::new(), HashMap::new());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: modules, stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let (map, members) = (HashMap::default(), HashMap::default());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: modules, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
     for it in &mut file.items {
         r.item(it, false);
     }
@@ -175,8 +175,8 @@ pub fn strip_module_qualifiers(file: &mut File, libraries: &[String], taken: &Ha
 /// Rename identifiers by `map` throughout one item: its signature, `where` clause and body
 /// (`same_type.rs`, #296).
 pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
-    let (members, strip) = (HashMap::new(), HashSet::new());
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let (members, strip) = (HashMap::default(), HashSet::default());
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: None };
     r.item(it, true);
 }
 
@@ -184,9 +184,9 @@ pub fn rename_in(it: &mut Item, map: &HashMap<String, String>) {
 /// overrides: `p` / `self.p` → its storage (`inherit::virtualize_overridden_stored`). The
 /// initializer's parameters shadow bare names.
 pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>) {
-    let (members, strip) = (HashMap::new(), HashSet::new());
+    let (members, strip) = (HashMap::default(), HashSet::default());
     let skip: HashSet<String> = init.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
-    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
     if let Some(b) = &mut init.body {
         r.block(b);
     }
@@ -195,16 +195,16 @@ pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>)
 /// In a block (a property observer's body): `p` / `self.p` → its storage, except the names in
 /// `skip` (the observer's own `newValue`/`oldValue`) (`observed_props.rs`).
 pub fn rename_stored_in_block(b: &mut Block, map: &HashMap<String, String>, skip: HashSet<String>) {
-    let (members, strip) = (HashMap::new(), HashSet::new());
-    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
+    let (members, strip) = (HashMap::default(), HashSet::default());
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
     r.block(b);
 }
 
 /// `super[i]` → `super.__subscript_get_A0(i)` and `super[i] = v` → `super.__subscript_set_A0(i, v)`
 /// in the classes of `subs` (`inherit::subscripts_to_methods`).
 pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
-    let (map, members, strip) = (HashMap::new(), HashMap::new(), HashSet::new());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: Some(subs) };
+    let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: None, self_ty: vec![], self_members: None, super_subs: Some(subs) };
     for it in items {
         r.item(it, false);
     }
@@ -213,8 +213,8 @@ pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
 /// `Sub.make()` / `Self.make()` (in `Sub`) → `Base.make()` for the static members a class
 /// inherits (`inherit::redirect_statics`).
 pub fn redirect_statics_in(items: &mut [Item], statics: &HashMap<String, HashMap<String, String>>) {
-    let (map, members, strip) = (HashMap::new(), HashMap::new(), HashSet::new());
-    let mut r = Renamer { map: &map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashMap::new(), types: None, statics: Some(statics), self_ty: vec![], self_members: None, super_subs: None };
+    let (map, members, strip) = (HashMap::default(), HashMap::default(), HashSet::default());
+    let mut r = Renamer { map: &map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: None, statics: Some(statics), self_ty: vec![], self_members: None, super_subs: None };
     for it in items {
         r.item(it, false);
     }
@@ -224,8 +224,8 @@ pub fn redirect_statics_in(items: &mut [Item], statics: &HashMap<String, HashMap
 /// replacements that are simple names, for expressions such as `Element.self`), throughout
 /// some items and requirements (`same_type.rs`, #304).
 pub fn substitute_in(items: &mut [Item], reqs: &mut [Requirement], map: &HashMap<String, String>, types: &HashMap<String, Type>) {
-    let (members, strip) = (HashMap::new(), HashSet::new());
-    let mut r = Renamer { map, members: &members, skip: HashSet::new(), strip: &strip, stripped: HashMap::new(), types: Some(types), statics: None, self_ty: vec![], self_members: None, super_subs: None };
+    let (members, strip) = (HashMap::default(), HashSet::default());
+    let mut r = Renamer { map, members: &members, skip: HashSet::default(), strip: &strip, stripped: HashMap::default(), types: Some(types), statics: None, self_ty: vec![], self_members: None, super_subs: None };
     for it in items {
         r.item(it, true);
     }

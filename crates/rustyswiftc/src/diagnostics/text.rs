@@ -1035,7 +1035,7 @@ mod tests {
         code("std::string::String", "String");
         code("std::option::Option<i64>", "Int?");
         code("Option<{integer}>", "Int?");
-        code("std::collections::HashMap<std::string::String, i64>", "[String: Int]");
+        code("crate::fx::HashMap<std::string::String, i64>", "[String: Int]");
         code("HashSet<i64>", "Set<Int>");
         code("Vec<Vec<Option<f64>>>", "[[Double?]]");
         code("std::rc::Rc<Account>", "Account");
@@ -1155,7 +1155,7 @@ mod tests {
         assert_eq!(rewrite_message("the trait bound `std::rc::Rc<Pl>: std::cmp::Eq` is not satisfied"), "type `Pl` does not conform to protocol `Hashable`");
         assert_eq!(rewrite_message("the trait bound `Eq: std::cmp::Eq` is not satisfied"), "type `Eq` does not conform to protocol `Hashable`");
         assert_eq!(rewrite_message("the trait `std::cmp::Eq` is not implemented for `Eq`"), "type `Eq` does not conform to protocol `Hashable`");
-        assert_eq!(rewrite_message("required for `std::collections::HashSet<std::rc::Rc<Eq>>` to implement `std::convert::From<[std::rc::Rc<Eq>; 1]>`"), "required for `Set<Eq>` to implement `From<[Eq]>`");
+        assert_eq!(rewrite_message("required for `crate::fx::HashSet<std::rc::Rc<Eq>>` to implement `std::convert::From<[std::rc::Rc<Eq>; 1]>`"), "required for `Set<Eq>` to implement `From<[Eq]>`");
         assert_eq!(rewrite_message("an implementation of `PartialEq` might be missing for `P`"), "`P` might need to conform to `Equatable`");
     }
 

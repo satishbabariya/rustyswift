@@ -84,7 +84,7 @@ pub struct SwiftEmitter {
 /// dropped and the driver lowers and checks the crate again with those arguments borrowed
 /// (`main.rs`); otherwise they are shown as they would have been.
 pub mod borrow_probe {
-    use std::collections::{HashMap, HashSet};
+    use crate::fx::{HashMap, HashSet};
     use std::sync::Mutex;
 
     #[derive(Default)]

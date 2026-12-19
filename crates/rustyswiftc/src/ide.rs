@@ -18,7 +18,7 @@
 //! rustc runs `after_analysis` only when analysis found no errors, so a module with errors has
 //! no facts; the editor then uses its syntactic fallback.
 
-use std::collections::HashSet;
+use crate::fx::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -45,12 +45,12 @@ struct Facts<'tcx> {
     seen_use: HashSet<Loc>,
     seen_type: HashSet<Loc>,
     /// `canonicalize` is a system call; once per file
-    canonical: std::cell::RefCell<std::collections::HashMap<PathBuf, PathBuf>>,
+    canonical: std::cell::RefCell<crate::fx::HashMap<PathBuf, PathBuf>>,
 }
 
 /// Write the facts of the analyzed crate to `path`.
 pub fn write(tcx: TyCtxt<'_>, path: &std::path::Path) -> std::io::Result<()> {
-    let mut f = Facts { tcx, results: None, out: String::new(), seen_use: HashSet::new(), seen_type: HashSet::new(), canonical: Default::default() };
+    let mut f = Facts { tcx, results: None, out: String::new(), seen_use: HashSet::default(), seen_type: HashSet::default(), canonical: Default::default() };
     tcx.hir_visit_all_item_likes_in_crate(&mut f);
     std::fs::write(path, f.out)
 }

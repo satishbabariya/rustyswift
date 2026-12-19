@@ -1,6 +1,6 @@
 //! Items: functions, structs, enums, protocols, extensions, conformances.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 
 use rustc_ast as r;
 use thin_vec::{ThinVec, thin_vec};
@@ -70,7 +70,7 @@ use crate::index::RAW_TYPES;
 impl<'a> Lcx<'a> {
     pub fn lower_items(&mut self, items: Vec<&Item>) -> ThinVec<Box<r::Item>> {
         // group extensions by the type they extend
-        let mut ext_by_type: HashMap<String, Vec<&Item>> = HashMap::new();
+        let mut ext_by_type: HashMap<String, Vec<&Item>> = HashMap::default();
         for it in &items {
             if let ItemKind::Extension(x) = &it.kind
                 && let Some(n) = type_head_name(&x.ty)
@@ -263,7 +263,7 @@ impl<'a> Lcx<'a> {
         if !generics.params.is_empty() {
             return out;
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for m in members {
             let ItemKind::Init(i) = &m.kind else { continue };
             if i.failable || i.effects.throws.is_some() || i.effects.is_async || !i.generics.params.is_empty() || i.params.len() != 1 {
@@ -663,7 +663,7 @@ impl<'a> Lcx<'a> {
 
     /// Lower parameters; returns names whose uses must be dereferenced (inout/borrowing).
     pub(super) fn lower_params(&mut self, ps: &[Param], out: &mut ThinVec<r::Param>) -> HashSet<String> {
-        let mut deref = HashSet::new();
+        let mut deref = HashSet::default();
         for p in ps {
             let psp = self.sp(p.span);
             let ty = match (&p.ty.kind, p.mode) {
@@ -1184,7 +1184,7 @@ impl<'a> Lcx<'a> {
                 Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
             })
             .collect();
-        let mut routed: HashMap<usize, Vec<&Item>> = HashMap::new();
+        let mut routed: HashMap<usize, Vec<&Item>> = HashMap::default();
         for (i, w) in &witnesses {
             routed.entry(*i).or_default().push(w);
         }
@@ -1415,7 +1415,7 @@ impl<'a> Lcx<'a> {
                 let seg = self.rb.segment(&name.name, nsp, Some(args));
                 (cg, self.rb.ty_path(self.rb.path_from_segments(thin_vec![seg], nsp)))
             };
-            let mut routed: HashMap<String, Vec<&Item>> = HashMap::new();
+            let mut routed: HashMap<String, Vec<&Item>> = HashMap::default();
             let mut inherent = ThinVec::new();
             for m in &xd.members {
                 let key = member_key(m);
@@ -2400,7 +2400,7 @@ impl<'a> Lcx<'a> {
         // names the body binds (`for row in …`, `let x`, closure parameters) are not members
         // there, whatever the type declares: found in a debug dump of the body
         let dump = format!("{stmts:?}");
-        let mut bound: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut bound: crate::fx::HashSet<&str> = crate::fx::HashSet::default();
         for key in ["Pattern { kind: Ident(Ident { name: \"", "ClosureParam { name: Some(Ident { name: \""] {
             for part in dump.split(key).skip(1) {
                 if let Some(end) = part.find('"') {
@@ -2624,7 +2624,7 @@ impl<'a> Lcx<'a> {
     /// instead of one per protocol.
     pub(super) fn class_conformed_protocols(&self, hier_only: bool) -> &HashSet<String> {
         let (all, hier) = self.class_conformed.get_or_init(|| {
-            let (mut all, mut hier) = (HashSet::new(), HashSet::new());
+            let (mut all, mut hier) = (HashSet::default(), HashSet::default());
             for c in self.ix.classes.keys() {
                 let owners = self.ix.owners_for(c);
                 if self.in_hierarchy(c) {
@@ -2660,7 +2660,7 @@ impl<'a> Lcx<'a> {
         }
         let generics = self.rb.generics(ThinVec::new(), preds, sp);
         // default implementations from protocol extensions, keyed by member key
-        let mut defaults: HashMap<String, &Item> = HashMap::new();
+        let mut defaults: HashMap<String, &Item> = HashMap::default();
         let mut extra: Vec<(&Item, &Vec<_>)> = vec![];
         // members shadowing a parent protocol's member of the same name (#121, #198)
         let mut shadowing: Vec<&Item> = vec![];
@@ -3024,7 +3024,7 @@ impl<'a> Lcx<'a> {
             ItemKind::Var(v) => !m.mods.is_static && !v.ty.as_ref().is_some_and(mentions_self),
             _ => false,
         };
-        let mut set: HashSet<String> = HashSet::new();
+        let mut set: HashSet<String> = HashSet::default();
         for p in &protos {
             let name = &p.name.name;
             let mut own_exts = exts.iter().filter(|x| type_head_name(&x.ty).as_deref() == Some(name.as_str()));
@@ -3704,7 +3704,7 @@ fn underivable_ty(t: &Type) -> bool {
 }
 
 /// The names of the `borrowing` parameters.
-pub(super) fn borrow_param_names(params: &[Param]) -> std::collections::HashSet<String> {
+pub(super) fn borrow_param_names(params: &[Param]) -> crate::fx::HashSet<String> {
     params.iter().filter(|p| p.mode == ParamMode::Borrowing).filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect()
 }
 
@@ -3812,7 +3812,7 @@ impl Lcx<'_> {
     /// The parameters of a generic type that its inherent methods may print (#233): those without
     /// a `CustomStringConvertible` constraint, with the protocols they are constrained to.
     pub(super) fn describe_type_params(&self, g: &Generics) -> Option<HashMap<String, Vec<String>>> {
-        let mut own: HashMap<String, Vec<String>> = HashMap::new();
+        let mut own: HashMap<String, Vec<String>> = HashMap::default();
         for p in &g.params {
             own.insert(p.name.name.clone(), p.bounds.iter().map(super::expr::path_key).collect());
         }

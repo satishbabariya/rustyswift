@@ -19,8 +19,15 @@ extern crate rustc_parse;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate thin_vec;
+// rustc's own allocator: the `rustc` binary links jemalloc in place of the system malloc, and
+// a driver that doesn't spends a large share of its time in glibc's malloc and free (rustc's
+// passes and our lowering allocate heavily). The sysroot's jemalloc defines the unprefixed
+// `malloc` family on Linux, so linking it is enough; the statics below keep it linked.
+#[cfg(target_os = "linux")]
+extern crate tikv_jemalloc_sys as jemalloc_sys;
 
 mod diagnostics;
+mod fx;
 mod file_private;
 mod ide;
 mod inherit;
@@ -65,13 +72,13 @@ struct RustySwiftCallbacks {
     /// the `unneeded-copy` lint's level (`-W unneeded-copy`); `None`: allowed
     unneeded_lint: Option<rustyswift_syntax::diag::Level>,
     /// with `implicit_copies`: the parameters inferred `borrowing`
-    inferred_params: std::collections::HashSet<rustyswift_syntax::Span>,
+    inferred_params: crate::fx::HashSet<rustyswift_syntax::Span>,
     /// the interface of a library, written once analysis succeeds
     interface: Option<(PathBuf, String)>,
     /// `--ide-facts <file>`: definitions and types for editors (`ide.rs`)
     ide_facts: Option<PathBuf>,
     /// `String` arguments of Rust calls that rustc wants borrowed (`diagnostics::borrow_probe`)
-    borrow_args: std::collections::HashSet<rustyswift_syntax::Span>,
+    borrow_args: crate::fx::HashSet<rustyswift_syntax::Span>,
     /// compiling the standard library's RustySwift part itself (`stdlib_core.rs`)
     core_mode: bool,
     /// the interface of the standard library's RustySwift part (`librustyswift_core.rustyswiftmodule`)
@@ -258,7 +265,7 @@ impl Callbacks for RustySwiftCallbacks {
         }
         // a library's overloads by parameter type get the Rust names the library compiled
         // them to, from their signatures (#301)
-        let mut extern_overloads = overloads::Overloads::new();
+        let mut extern_overloads = overloads::Overloads::default();
         for i in 0..externals.len() {
             let others: Vec<rustyswift_syntax::ast::File> = externals.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, u)| u.file.clone()).collect();
             let others: Vec<&rustyswift_syntax::ast::File> = others.iter().collect();
@@ -395,7 +402,7 @@ impl Callbacks for RustySwiftCallbacks {
         // 4. one Rust module per file (the `import` uses are lowered in place); token streams
         //    for procedural macros (derives and attribute macros)
         if units.len() > 1 {
-            let mut private = std::collections::HashSet::new();
+            let mut private = crate::fx::HashSet::default();
             module::private_spans(&rb, &file.items, &mut private);
             module::modularize(sess, &rb, &units, &private, krate);
         }
@@ -632,7 +639,7 @@ fn split_args(args: &[String]) -> Result<(Vec<PathBuf>, String, Vec<String>), St
         i += 1;
     }
     // the same file twice is one file
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fx::HashSet::default();
     sources.retain(|p| seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())));
     if sources.is_empty() {
         return Err("no `.swift` input file given".into());
@@ -660,6 +667,23 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
 
 /// Stack size of the compiler thread (see `main`).
 const COMPILER_STACK: usize = 256 << 20;
+
+#[cfg(target_os = "linux")]
+mod use_jemalloc {
+    use std::os::raw::{c_int, c_void};
+    #[used]
+    static _F1: unsafe extern "C" fn(usize, usize) -> *mut c_void = super::jemalloc_sys::calloc;
+    #[used]
+    static _F2: unsafe extern "C" fn(*mut *mut c_void, usize, usize) -> c_int = super::jemalloc_sys::posix_memalign;
+    #[used]
+    static _F3: unsafe extern "C" fn(usize, usize) -> *mut c_void = super::jemalloc_sys::aligned_alloc;
+    #[used]
+    static _F4: unsafe extern "C" fn(usize) -> *mut c_void = super::jemalloc_sys::malloc;
+    #[used]
+    static _F5: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void = super::jemalloc_sys::realloc;
+    #[used]
+    static _F6: unsafe extern "C" fn(*mut c_void) = super::jemalloc_sys::free;
+}
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();

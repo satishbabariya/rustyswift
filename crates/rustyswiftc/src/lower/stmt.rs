@@ -1670,7 +1670,7 @@ fn shareable_fn_type(t: &Type) -> bool {
 impl super::Lcx<'_> {
     /// Does a closure literal assign to (or call a mutating builtin on) a variable it captures?
     pub(super) fn closure_mutates_captures(&self, c: &rustyswift_syntax::ast::Closure) -> bool {
-        let mut own: std::collections::HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+        let mut own: crate::fx::HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         for st in &c.body.stmts {
             if let StmtKind::Item(it) = &st.kind
                 && let rustyswift_syntax::ast::ItemKind::Var(v) = &it.kind

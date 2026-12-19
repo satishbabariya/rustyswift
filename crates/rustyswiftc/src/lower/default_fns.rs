@@ -7,7 +7,7 @@
 //! semantics: the default is evaluated per construction, and it recurses at run time only if the
 //! program really does. Every other default is still inlined.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rustyswift_syntax::ast::*;
@@ -59,16 +59,16 @@ impl<'a> Lcx<'a> {
             return s.clone();
         }
         // the defaults each default inlines through memberwise constructions
-        let mut edges: HashMap<Key, HashSet<Use>> = HashMap::new();
+        let mut edges: HashMap<Key, HashSet<Use>> = HashMap::default();
         for (owner, info) in &self.ix.structs {
             for (field, d) in &info.field_defaults {
                 edges.insert((owner.clone(), field.clone()), self.default_uses(owner, d));
             }
         }
         // a default is lowered to a function when it can reach itself
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         for (key, start) in &edges {
-            let mut seen: HashSet<&Key> = HashSet::new();
+            let mut seen: HashSet<&Key> = HashSet::default();
             let mut work: Vec<&Use> = start.iter().collect();
             while let Some(u) = work.pop() {
                 match u {
@@ -99,7 +99,7 @@ impl<'a> Lcx<'a> {
     /// with the memberwise initializer, minus the fields it passes. Closures count: a closure
     /// literal in a default is lowered (and its constructions inlined) along with it.
     fn default_uses(&self, owner: &str, e: &Expr) -> HashSet<Use> {
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         walk_expr(e, &mut |x| {
             let ExprKind::Call(callee, args) = &x.kind else { return true };
             let target = match &callee.kind {

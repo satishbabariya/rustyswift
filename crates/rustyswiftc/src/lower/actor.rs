@@ -9,7 +9,7 @@
 //! accepted and has no effect (everything runs on the main thread); `MainActor.run { … }` runs
 //! its closure.
 
-use std::collections::HashSet;
+use crate::fx::HashSet;
 
 use rustc_ast as r;
 use thin_vec::ThinVec;
@@ -20,7 +20,7 @@ use super::Lcx;
 
 /// The actors of a file and their members reachable without `await` (`let`s, `nonisolated`).
 pub fn collect(file: &File) -> (HashSet<String>, HashSet<(String, String)>) {
-    let mut actors = HashSet::new();
+    let mut actors = HashSet::default();
     for it in &file.items {
         if let ItemKind::Class(d) = &it.kind
             && it.mods.is_actor
@@ -28,7 +28,7 @@ pub fn collect(file: &File) -> (HashSet<String>, HashSet<(String, String)>) {
             actors.insert(d.name.name.clone());
         }
     }
-    let mut free = HashSet::new();
+    let mut free = HashSet::default();
     let mut note = |owner: &str, members: &[Item]| {
         for m in members {
             let names: Vec<String> = match &m.kind {
