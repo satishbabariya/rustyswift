@@ -482,6 +482,179 @@ generic types".
 An implicit member expression (`.origin`, `.at(5)`) names a static property or static method of
 the type the context expects, for structs as well as enums.
 
+### Property wrappers
+
+A struct or class marked `@propertyWrapper` with a `wrappedValue` property is a property wrapper.
+Writing it as an attribute on a variable, `@Clamped(0...10) var level = 5`, stores a `Clamped`
+made by `Clamped(wrappedValue: 5, 0...10)`, as in Swift: the attribute's arguments follow the
+initial value. The variable reads and writes the wrapper's `wrappedValue`, so `level += 20`,
+`level.append(x)` and `&level` go through its getter and setter; `$level` is the wrapper's
+`projectedValue`, if it has one; `_level` is the wrapper itself.
+
+A wrapper can be used on a stored property of a struct or class, a `static var`, a local
+variable (in a function, method, initializer or closure) and a global variable:
+
+```swift
+@propertyWrapper
+struct Clamped {
+    private var value: Int
+    let range: ClosedRange<Int>
+    init(wrappedValue: Int, _ range: ClosedRange<Int>) {
+        self.range = range
+        value = min(max(wrappedValue, range.lowerBound), range.upperBound)
+    }
+    var wrappedValue: Int {
+        get { value }
+        set { value = min(max(newValue, range.lowerBound), range.upperBound) }
+    }
+    var projectedValue: ClosedRange<Int> { range }
+}
+
+struct Thermostat {
+    @Clamped(10...30) var target: Int = 20
+}
+
+enum Audio {
+    @Clamped(0...11) static var volume = 5
+}
+
+func addTen(_ n: inout Int) { n += 10 }
+
+var t = Thermostat(target: 25)
+t.target += 10
+print(t.target, t.$target)
+
+Audio.volume += 4
+addTen(&Audio.volume)
+print(Audio.volume, Audio.$volume)
+
+func score(_ moves: [Int]) -> Int {
+    @Clamped(0...100) var points = 50
+    for m in moves {
+        points += m
+    }
+    return points
+}
+print(score([30, 40]), score([-80]))
+```
+
+```output
+30 10...30
+11 0...11
+100 0
+```
+
+- **Initial values.** A wrapper is made with `init(wrappedValue:)` and the attribute's arguments
+  (`init(wrappedValue:_:)` above) when the variable has an initial value. Without one, a wrapper
+  with an initializer that takes no value (`init()`, or one taking the attribute's arguments) is
+  made with it; otherwise the first assignment makes it (`@Box var total: Int` and then
+  `total = 1`, in a local), or the type's initializer does (`self.target = 25` in `init`; a
+  struct's memberwise initializer takes `target: Int`).
+- **Generic wrappers.** A wrapper with one generic parameter, `struct Logged<Value>`, gets the
+  variable's type as its argument: `@Logged var names: [String]` stores a `Logged<[String]>`. A
+  local's type can be left to inference: `@Logged var count = 0`.
+- **Composition.** `@A @B var x: Int` stores an `A<B<Int>>`, made by
+  `A(wrappedValue: B(wrappedValue: v))`; `x` is the inner wrapper's wrapped value, and `$x` is the
+  outer wrapper's projected value.
+- **Captures.** A closure that uses a wrapped local captures its storage, as in Swift: the
+  closure and the function see the same wrapper.
+- **Statics and globals.** A wrapped `static var` is initialized the first time it is used, like
+  any static, and a wrapped global follows the rules of globals (above): one of `main.swift` is
+  initialized when its declaration runs; its accesses are checked; it belongs to the main thread.
+  Inside the type, `volume`, `Self.volume` and `Audio.volume` all name a wrapped static; a
+  subclass names its class's statics too. Swift does not allow wrappers on global variables yet
+  ("property wrappers are not yet supported in top-level code"); RustySwift does.
+
+```swift
+@propertyWrapper
+struct Logged<Value> {
+    private var stored: Value
+    private(set) var projectedValue: [String] = []
+    init(wrappedValue: Value) { stored = wrappedValue }
+    var wrappedValue: Value {
+        get { stored }
+        set {
+            projectedValue.append("\(stored) -> \(newValue)")
+            stored = newValue
+        }
+    }
+}
+
+@propertyWrapper
+struct Uppercased {
+    private var text = ""
+    init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+    var wrappedValue: String {
+        get { text }
+        set { text = newValue.uppercased() }
+    }
+}
+
+@Logged var visits = 0
+
+func visit() { visits += 1 }
+
+func counter() -> () -> Int {
+    @Logged var n = 0
+    return {
+        n += 1
+        return n
+    }
+}
+
+visit()
+visit()
+print(visits, $visits)
+
+let next = counter()
+print(next(), next(), next())
+
+func greeting() -> String {
+    @Logged @Uppercased var word = "hi"
+    word += " there"
+    return "\(word) \($word.count)"
+}
+print(greeting())
+
+func total(_ fast: Bool) -> Int {
+    @Logged var total: Int
+    if fast { total = 1 } else { total = 2 }
+    total *= 10
+    return total
+}
+print(total(true), total(false))
+```
+
+```output
+2 ["0 -> 1", "1 -> 2"]
+1 2 3
+HI THERE 1
+10 20
+```
+
+A wrapper is an error on a `let`, a computed property, a `lazy var`, a tuple pattern and a
+protocol requirement, as in Swift; so is a wrapper type without a non-static `wrappedValue`, and
+an attribute whose arguments no initializer takes:
+
+```swift,fail
+@propertyWrapper
+struct Box<T> {
+    var wrappedValue: T
+}
+func f() {
+    @Box let fixed = 1
+    print(fixed)
+}
+```
+
+```error
+property wrapper can only be applied to a 'var'
+```
+
+Not supported yet: `willSet`/`didSet` on a wrapped variable, a capture list that names a wrapped
+local (`{ [count] in … }`; use `count` in the closure, or copy it to a `let` first), and wrappers
+with more than one generic parameter.
+
 ### Option sets
 
 A struct that conforms to `OptionSet` stores its bits in `rawValue`; its options are `static let`s.
@@ -799,6 +972,8 @@ print(ledger)
   `private(set)` is accepted and ignored.
 - `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
   [Classes](classes.md).
+- `@propertyWrapper` declares a property wrapper; `@Name(…)` on a variable wraps it (see
+  [Property wrappers](#property-wrappers)).
 - `lazy var` is a stored property of a struct or class computed by its initializer when it is
   first read (the initializer can use `self`). Its type is the annotation, or the type of an
   integer, floating-point, string or Boolean literal, or of an initializer call

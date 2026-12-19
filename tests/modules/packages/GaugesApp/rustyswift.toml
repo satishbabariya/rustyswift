@@ -1,0 +1,6 @@
+[package]
+name = "GaugesApp"
+type = "bin"
+
+[dependencies]
+Gauges = { path = "../Gauges" }

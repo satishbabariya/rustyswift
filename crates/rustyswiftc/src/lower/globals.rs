@@ -157,7 +157,13 @@ impl Lcx<'_> {
         // (as the source spells them: a file's private global is renamed `limit__file1`)
         // (its words are looked up, so the scan is linear in the source whatever the number of
         // globals)
-        let cand_texts: HashSet<&str> = cands.iter().map(|(id, _)| crate::file_private::source_name(&id.name)).collect();
+        // (a wrapped global's storage `_x` is used where the source says `x` or `$x`: `wrappers.rs`)
+        let cand_texts: HashSet<&str> = cands
+            .iter()
+            .map(|(id, _)| crate::file_private::source_name(&id.name))
+            .flat_map(|n| [Some(n), n.strip_prefix('_')])
+            .flatten()
+            .collect();
         // (a name with other characters is searched for as is)
         let odd_cands: Vec<&str> = cand_texts.iter().copied().filter(|c| !c.chars().all(is_word_char)).collect();
         let source_map = self.sess.source_map();

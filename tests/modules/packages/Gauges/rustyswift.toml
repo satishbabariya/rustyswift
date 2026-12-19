@@ -1,0 +1,5 @@
+# A library with a public property wrapper, a wrapped static property and a wrapped global: a
+# client uses `Gauge.level`, `Gauge.$level`, `dial`, `$dial` and the wrapper on its own variables
+[package]
+name = "Gauges"
+type = "lib"

@@ -1,0 +1,12 @@
+start
+making Clamped(5)
+5
+9 1...9 ["louder"] ["[] -> [\"louder\"]"]
+9
+2 ["0 -> 1", "1 -> 2"]
+before Base
+making Clamped(50)
+100 in 0...100
+dark ["light -> dark"]
+51 51
+2 ["0 -> 1", "1 -> 2"]

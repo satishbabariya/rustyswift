@@ -1,0 +1,5 @@
+start
+log initialized
+adds initialized
+10 0...10 ["four: 7", "nine: 10"] 2
+400 202

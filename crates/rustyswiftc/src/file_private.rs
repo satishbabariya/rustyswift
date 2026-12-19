@@ -50,7 +50,7 @@ fn declared(it: &Item) -> Option<&str> {
 }
 
 /// The member names of each type, over every file (declarations and extensions).
-fn members_by_type(units: &[Unit]) -> HashMap<String, HashSet<String>> {
+pub(crate) fn members_by_type<'a>(units: impl IntoIterator<Item = &'a Unit>) -> HashMap<String, HashSet<String>> {
     let mut out: HashMap<String, HashSet<String>> = HashMap::default();
     for u in units {
         for it in &u.file.items {
@@ -86,7 +86,7 @@ pub fn mangle(units: &mut [Unit]) {
             *files_declaring.entry(n.to_string()).or_default() += 1;
         }
     }
-    let members = members_by_type(units);
+    let members = members_by_type(units.iter());
     for (i, u) in units.iter_mut().enumerate() {
         let map: HashMap<String, String> = u
             .file
