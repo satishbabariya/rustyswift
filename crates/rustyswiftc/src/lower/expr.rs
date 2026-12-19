@@ -7063,6 +7063,9 @@ impl<'a> Lcx<'a> {
         if let Some(s2) = self.nested_cast_cases(s) {
             return self.switch(&s2, as_value, expected, label, sp);
         }
+        if let Some(s2) = self.optional_subject_cases(s) {
+            return self.switch(&s2, as_value, expected, label, sp);
+        }
         let label = label.or_else(|| self.pending_label.take());
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
         // `case let b as Box:` / `case is Group:` on a class value: an `if let … as?` chain
@@ -7212,6 +7215,35 @@ impl Lcx<'_> {
     /// `case .done(is Timeout):`) as a binding, a `where … is T` and a rebinding in the body:
     /// `case .failure(let __cast1) where __cast1 is NetError: let e = __cast1 as! NetError`.
     /// `None` when no case has one. A case that also has a `where` is reported.
+    /// `switch c { case "n": … case nil: … }` with `c: Character?`: a literal, range or enum
+    /// case pattern of the wrapped type matches `.some` of it (`case "n"?`), as in Swift.
+    fn optional_subject_cases(&self, s: &SwitchExpr) -> Option<SwitchExpr> {
+        let t = self.norm_ty(&self.type_of(&s.subject)?);
+        let TypeKind::Optional(inner) = &t.kind else { return None };
+        if matches!(self.norm_cow(inner).kind, TypeKind::Optional(_)) {
+            return None;
+        }
+        let wraps = |p: &Pattern| match &p.kind {
+            PatternKind::Literal(e) => !matches!(e.kind, ExprKind::Nil),
+            PatternKind::Range { .. } => true,
+            PatternKind::EnumCase { ty: None, case, .. } => !matches!(case.name.as_str(), "none" | "some"),
+            _ => false,
+        };
+        if !s.cases.iter().flat_map(|c| &c.items).any(|i| wraps(&i.pattern)) {
+            return None;
+        }
+        let mut s2 = s.clone();
+        for c in &mut s2.cases {
+            for i in &mut c.items {
+                if wraps(&i.pattern) {
+                    let sp = i.pattern.span;
+                    i.pattern = Pattern { kind: PatternKind::OptionalSome(Box::new(i.pattern.clone())), span: sp };
+                }
+            }
+        }
+        Some(s2)
+    }
+
     fn nested_cast_cases(&mut self, s: &SwitchExpr) -> Option<SwitchExpr> {
         fn has_nested(p: &Pattern, top: bool) -> bool {
             match &p.kind {
