@@ -182,7 +182,7 @@ The operators are Swift's standard ones:
 | additive | `+` `-` `|` `^` |
 | shift | `<<` `>>` |
 | range | `..<` `...` |
-| cast | `as`, `is`, `as?`, `as!` (the last three only on class references) |
+| cast | `as`, `is`, `as?`, `as!` (the last three only on class references, errors and `any P` values) |
 | nil-coalescing | `??` |
 | comparison | `==` `!=` `<` `<=` `>` `>=` |
 | logical | `&&` `||` |

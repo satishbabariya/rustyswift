@@ -1814,7 +1814,7 @@ impl<'a> Lcx<'a> {
             }
             if self.clone_protos.contains(&p) {
                 let src = format!(
-                    "impl{g} __TsClone_{p} for {x}{gp} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} }}"
+                    "impl{g} __TsClone_{p} for {x}{gp} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{p}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}"
                 );
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }

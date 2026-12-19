@@ -128,11 +128,19 @@ Any other integer literal passed to a Rust function is an `Int`, so `Mutex.new(0
 
 ### No runtime type information
 
-`is`, `as?` and `as!` are not supported, except on errors (an `any Error` is a
-`Box<dyn Error>` that can be downcast, in `catch` clauses and with `error as? T`) and from a class
-reference to a class (a class object
-knows its class, so `as`/`is` patterns work in a `switch` over one too; see
-[Classes](reference/classes.md#casts)). There is no `Any` and no `Mirror`;
+`is`, `as?` and `as!` are supported in three places only:
+
+- On errors. An `any Error` is a `Box<dyn Error>` that can be downcast, in `catch` clauses and with
+  `error as? T`.
+- From a class reference to a class. A class object knows its class, so `as`/`is` patterns work in
+  a `switch` over one too; see [Classes](reference/classes.md#casts).
+- From an `any P` value to a concrete type that conforms to `P`: a struct, enum or class of the
+  program, or a standard type such as `Int` that an extension makes conform. Every conformer of a protocol used
+  as `any P` can hand out its value as Rust's `&dyn Any`, so `event as? Click`,
+  `case let k as Key:` and `for case let k as Key in events` work. A struct or enum comes out as a
+  copy, as in Swift.
+
+There is no `Any` and no `Mirror`;
 `type(of: x)` is the static type of `x` (printing it prints the type's name).
 
 **Why:** Rust values carry no type metadata. Generics are compiled per type, and `any P` is a trait

@@ -668,8 +668,12 @@ impl<'a> Lcx<'a> {
             let psp = self.sp(p.span);
             let ty = match (&p.ty.kind, p.mode) {
                 // `borrowing any P` is `&dyn P`: both `&value` and `&boxed` coerce to it
+                // (`+ 'static`, as every `any P` value is: its object can be downcast through
+                // `__ts_as_any_P`, which needs a `'static` object, and the reference keeps its
+                // own short lifetime)
                 (TypeKind::Any(ps), ParamMode::Borrowing) => {
-                    let b = self.bounds(ps);
+                    let mut b = self.bounds(ps);
+                    b.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
                     self.rb.ty_dyn(b, psp)
                 }
                 // `borrowing Animal` (a class with subclasses) is `&dyn Animal__Class` (`hier.rs`)
@@ -2882,8 +2886,8 @@ impl<'a> Lcx<'a> {
         if clone_glue {
             let pn = &p.name.name;
             let src = format!(
-                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; }}\n\
-                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} }}\n\
+                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}\n\
                  impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n"
             );
             let glue = crate::tokens::parse_items(&self.sess.psess, &src, sp);
