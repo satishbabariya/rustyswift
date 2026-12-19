@@ -97,6 +97,31 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // in the core, an extension member of a numeric protocol it declares that implements a
+        // requirement (`extension Strideable { static func _step(…) }`) is the requirement's
+        // default, so a program's conforming type has it too; the other members extend the
+        // standard protocol (`foreign_extension`)
+        let mut core_defaults: HashMap<String, Item> = HashMap::new();
+        let mut core_exts: HashMap<*const Item, Item> = HashMap::new();
+        for it in &items {
+            if let ItemKind::Extension(x) = &it.kind
+                && x.where_clause.is_empty()
+                && let Some(n) = type_head_name(&x.ty)
+                && self.is_core_numeric_decl(&n)
+                && let Some(p) = self.ix.protocols.get(&n)
+            {
+                let (reqs, rest): (Vec<Item>, Vec<Item>) = x.members.iter().cloned().partition(|m| member_key(m).is_some_and(|k| p.is_witness(&k)));
+                if reqs.is_empty() {
+                    continue;
+                }
+                let with = |members: Vec<Item>| Item { kind: ItemKind::Extension(ExtensionDecl { members, ..x.clone() }), ..(*it).clone() };
+                let d = core_defaults.entry(n).or_insert_with(|| with(vec![]));
+                if let ItemKind::Extension(dx) = &mut d.kind {
+                    dx.members.extend(reqs);
+                }
+                core_exts.insert(*it as *const Item, with(rest));
+            }
+        }
         let mut out = ThinVec::new();
         for it in items {
             match &it.kind {
@@ -138,7 +163,8 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Protocol(p) => {
                     self.reject_rust_attrs(&it.attrs, "a protocol");
-                    let exts = ext_by_type.remove(&p.name.name).unwrap_or_default();
+                    let mut exts = ext_by_type.remove(&p.name.name).unwrap_or_default();
+                    exts.extend(core_defaults.get(&p.name.name));
                     out.extend(self.protocol(it, p, exts));
                 }
                 ItemKind::Extension(x) => {
@@ -147,7 +173,10 @@ impl<'a> Lcx<'a> {
                         .filter(|_| matches!(x.ty.kind, TypeKind::Path(_)))
                         .is_some_and(|n| self.ix.is_local_type(&n) && !self.is_core_numeric_decl(&n));
                     if !local {
-                        out.extend(self.foreign_extension(it, x));
+                        match core_exts.get(&(it as *const Item)) {
+                            Some(rest) if let ItemKind::Extension(rx) = &rest.kind => out.extend(self.foreign_extension(rest, rx)),
+                            _ => out.extend(self.foreign_extension(it, x)),
+                        }
                     }
                 }
                 ItemKind::TypeAlias(t) => {
@@ -831,8 +860,11 @@ impl<'a> Lcx<'a> {
             .collect();
         conformances.extend(parent_tys.iter());
 
+        // a conformance to the core's `Strideable` compares by `distance(to:)`, as Swift's
+        // `extension Strideable` does, where the type does not declare `==` and `<` itself
+        let strideable_ops = self.strideable_ops(&conformances, &all_members, it.span);
         // operator functions become std operator trait impls (lowered after the type)
-        let op_members: Vec<&Item> = all_members.iter().copied().filter(|m| matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name))).collect();
+        let op_members: Vec<&Item> = all_members.iter().copied().chain(&strideable_ops).filter(|m| matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name))).collect();
         all_members.retain(|m| !matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name)));
         let user_op = |op: &str| op_members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == op && !m.mods.is_prefix));
 
@@ -1122,7 +1154,7 @@ impl<'a> Lcx<'a> {
         // route members: crate-protocol conformances get their requirements
         let route = |this: &Self, m: &Item| {
             member_key(m).and_then(|k| {
-                trait_impls.iter().position(|(_, pname)| this.ix.protocols.get(pname).is_some_and(|p| p.is_witness(&k)))
+                trait_impls.iter().position(|(_, pname)| this.protocol_info(pname).is_some_and(|p| p.is_witness(&k)))
             })
         };
         // a stored property that satisfies a property requirement (`var name: String` for
@@ -1174,7 +1206,7 @@ impl<'a> Lcx<'a> {
                 };
                 let getter = Block { stmts, span: sp };
                 // a `{ get set }` requirement: the impl also gets `set { self.name = newValue }`
-                let setter = (!v.is_let && self.ix.protocols.get(&trait_impls[i].1).is_some_and(|p| p.settable.contains(&id.name))).then(|| {
+                let setter = (!v.is_let && self.protocol_info(&trait_impls[i].1).is_some_and(|p| p.settable.contains(&id.name))).then(|| {
                         let self_field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id.clone()), span: sp };
                         let value = Expr { kind: ExprKind::Ident(Ident { name: "newValue".into(), span: sp }, vec![]), span: sp };
                         let assign = Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(self_field), Box::new(value)), span: sp };
@@ -1491,8 +1523,7 @@ impl<'a> Lcx<'a> {
         }
         let mut src = format!(
             "impl ::rustyswift_rt::AdditiveArithmetic for __TsSelf {{ \
-               fn ts_from_int_literal(v: i128) -> Self {{ ::std::panic!(\"no integer literal of type {tname} ({{v}})\") }} \
-               fn ts_stride_step(_s: Self, stride: Self, _i: i64, current: Self) -> ::std::option::Option<Self> {{ ::std::option::Option::Some(current + stride) }} }} \
+               fn ts_from_int_literal(v: i128) -> Self {{ ::std::panic!(\"no integer literal of type {tname} ({{v}})\") }} }} \
              impl ::std::default::Default for __TsSelf {{ fn default() -> Self {{ {zero} }} }}"
         );
         for (op, tr, m, bin) in [("+=", "AddAssign", "add_assign", "+"), ("-=", "SubAssign", "sub_assign", "-"), ("*=", "MulAssign", "mul_assign", "*")] {
@@ -1513,7 +1544,7 @@ impl<'a> Lcx<'a> {
     /// (#54): `type ID = String;` for `let id: String`.
     pub(super) fn push_inferred_assoc_types(&mut self, pname: &str, all_members: &[&Item], assoc: &mut ThinVec<Box<r::AssocItem>>) {
         // `typealias Element = Int` inside the type satisfies an associatedtype
-        if let Some(pinfo) = self.ix.protocols.get(pname).cloned() {
+        if let Some(pinfo) = self.protocol_info(pname) {
             for m in all_members {
                 if let ItemKind::TypeAlias(t) = &m.kind
                     && pinfo.assoc_types.contains(&t.name.name)
@@ -1537,7 +1568,7 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
-        if let Some(pinfo) = self.ix.protocols.get(pname).cloned() {
+        if let Some(pinfo) = self.protocol_info(pname) {
             let aliased: HashSet<String> = all_members.iter().filter_map(|m| if let ItemKind::TypeAlias(t) = &m.kind { Some(t.name.name.clone()) } else { None }).collect();
             let mut assocs: Vec<&String> = pinfo.assoc_types.iter().filter(|a| !aliased.contains(*a)).collect();
             assocs.sort();
@@ -2774,7 +2805,16 @@ impl<'a> Lcx<'a> {
                     {
                         f.body = df.body.clone();
                     }
-                    if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                    if let Some(mut func) = self.func(m, &f, FnKind::TraitItem) {
+                        // a static default that takes or returns `Self` by value
+                        // (`Strideable._step`'s `-> Self?`): `where Self: Sized`, which the trait
+                        // does not require, and which a conforming type meets
+                        if m.mods.is_static && f.body.is_some() && f.params.iter().map(|p| &p.ty).chain(&f.ret).any(super::mentions_self) {
+                            let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                            let pred = self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp);
+                            func.generics.where_clause.predicates.push(pred);
+                            func.generics.where_clause.has_where_token = true;
+                        }
                         if m.mods.is_static {
                             forwardable = false;
                         }
@@ -3579,14 +3619,53 @@ fn strip_param_mut(params: &mut ThinVec<r::Param>) {
 }
 
 impl<'a> Lcx<'a> {
+    /// The `==` and `<` a conformance to the core's `Strideable` gives a type that does not
+    /// declare them, as Swift's `extension Strideable` does: `x == y` is
+    /// `x.distance(to: copy y) == 0` and `x < y` is `x.distance(to: copy y) > 0`. (A blanket
+    /// `impl<T: Strideable> PartialEq for T` in the core would conflict with every other impl.)
+    fn strideable_ops(&self, conformances: &[&Type], members: &[&Item], span: rustyswift_syntax::Span) -> Vec<Item> {
+        if !conformances.iter().filter_map(|c| type_head_name(c)).any(|c| self.core_protocol_refines(&c, "Strideable")) {
+            return vec![];
+        }
+        let declared = |op: &str| members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == op && m.mods.is_static && !m.mods.is_prefix));
+        // (an empty span: synthesized, so `type_of` does not memoize it)
+        let span = rustyswift_syntax::Span { lo: span.lo, hi: span.lo };
+        let id = |n: &str| Ident { name: n.to_string(), span };
+        let e = |kind: ExprKind| Expr { kind, span };
+        let self_ty = Type { kind: TypeKind::SelfType, span };
+        let param = |n: &str| Param { label: None, name: Some(id(n)), mode: ParamMode::Borrowing, ty: self_ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, span };
+        [("==", BinOp::Eq), ("<", BinOp::Gt)]
+            .into_iter()
+            .filter(|(op, _)| !declared(op))
+            .map(|(op, cmp)| {
+                let y = e(ExprKind::Ownership(OwnershipOp::Copy, Box::new(e(ExprKind::Ident(id("y"), vec![])))));
+                let callee = e(ExprKind::Member(Box::new(e(ExprKind::Ident(id("x"), vec![]))), id("distance")));
+                let d = e(ExprKind::Call(Box::new(callee), vec![Arg { label: Some(id("to")), value: y, span }]));
+                let body = e(ExprKind::Binary(cmp, Box::new(d), Box::new(e(ExprKind::Int("0".into())))));
+                let f = FuncDecl {
+                    name: id(op),
+                    generics: Generics::default(),
+                    params: vec![param("x"), param("y")],
+                    effects: Effects::default(),
+                    ret: Some(crate::index::named_type("Bool")),
+                    body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Return(Some(body)), span }], span }),
+                };
+                Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers { is_static: true, ..Default::default() }, kind: ItemKind::Func(f), span }
+            })
+            .collect()
+    }
+
     /// The type a conforming type's witnesses give an associated type: `enqueue(_ e: Element)`
     /// witnessed by `enqueue(_ e: T)` gives `Element = T` (methods first, then properties).
     fn infer_assoc_type(&self, proto: &str, assoc: &str, members: &[&Item]) -> Option<Type> {
+        // the protocol's own index: a requirement of the core's (`Strideable`'s `distance(to:)`)
+        // is read from the core's interface
+        let ix = self.protocol_index(proto).unwrap_or(self.ix);
         for m in members {
             match &m.kind {
                 ItemKind::Func(f) => {
                     let mangled = mangle(&f.name.name, &param_labels(&f.params));
-                    for req in self.ix.methods_on(proto, &f.name.name) {
+                    for req in ix.methods_on(proto, &f.name.name) {
                         if req.mangled != mangled || req.param_types.len() != f.params.len() {
                             continue;
                         }
@@ -3601,7 +3680,7 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Var(v) => {
                     let (PatternKind::Ident(id), Some(wt)) = (&v.pattern.kind, v.ty.as_ref()) else { continue };
-                    if let Some(rt) = self.ix.member_types.get(proto).and_then(|m| m.get(&id.name))
+                    if let Some(rt) = ix.member_types.get(proto).and_then(|m| m.get(&id.name))
                         && let Some(t) = bind_assoc(rt, wt, assoc)
                     {
                         return Some(t);
@@ -3609,7 +3688,7 @@ impl<'a> Lcx<'a> {
                 }
                 // a subscript witnessing a protocol's subscript requirement (#206)
                 ItemKind::Subscript(w) => {
-                    for req in self.ix.subscripts.get(proto).into_iter().flatten().filter(|r| r.params.len() == w.params.len()) {
+                    for req in ix.subscripts.get(proto).into_iter().flatten().filter(|r| r.params.len() == w.params.len()) {
                         let pairs = req.params.iter().map(|p| &p.ty).zip(w.params.iter().map(|p| &p.ty));
                         for (r, wt) in pairs.chain(std::iter::once((&req.ret, &w.ret))) {
                             if let Some(t) = bind_assoc(r, wt, assoc) {

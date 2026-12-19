@@ -17,12 +17,6 @@ pub trait AdditiveArithmetic:
     }
     /// An integer literal of this type (`ExpressibleByIntegerLiteral`).
     fn ts_from_int_literal(v: i128) -> Self;
-    /// The value after `current` in a stride (`stride(from:to:by:)`): the `index`th step from
-    /// `start`. `None` when it overflows: an integer stride ends there, as in Swift. A
-    /// floating-point stride is `start + index * stride`, fused (Swift's `addingProduct`), so
-    /// rounding errors do not accumulate.
-    #[doc(hidden)]
-    fn ts_stride_step(start: Self, stride: Self, index: i64, current: Self) -> Option<Self>;
 }
 
 /// Swift `Numeric`: `AdditiveArithmetic` with `*`.
@@ -85,10 +79,6 @@ macro_rules! signed_ints {
                 // Swift rejects a literal its type cannot hold; here the type is a generic's
                 <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
             }
-            #[inline]
-            fn ts_stride_step(_start: Self, stride: Self, _index: i64, current: Self) -> Option<Self> {
-                current.checked_add(stride)
-            }
         }
         impl Numeric for $t {}
         impl SignedNumeric for $t {}
@@ -107,10 +97,6 @@ macro_rules! unsigned_ints {
                 // Swift rejects a literal its type cannot hold; here the type is a generic's
                 <$t>::try_from(v).unwrap_or_else(|_| panic!("integer literal {v} overflows when stored into '{}'", stringify!($t)))
             }
-            #[inline]
-            fn ts_stride_step(_start: Self, stride: Self, _index: i64, current: Self) -> Option<Self> {
-                current.checked_add(stride)
-            }
         }
         impl Numeric for $t {}
         impl BinaryInteger for $t {}
@@ -125,10 +111,6 @@ macro_rules! floats {
         impl AdditiveArithmetic for $t {
             #[inline]
             fn ts_from_int_literal(v: i128) -> Self { v as $t }
-            #[inline]
-            fn ts_stride_step(start: Self, stride: Self, index: i64, _current: Self) -> Option<Self> {
-                Some((index as $t).mul_add(stride, start))
-            }
         }
         impl Numeric for $t {}
         impl SignedNumeric for $t {}

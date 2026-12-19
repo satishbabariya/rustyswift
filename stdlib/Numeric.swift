@@ -8,12 +8,13 @@
 // `FloatingPointTypes.swift.gyb` generate per type.
 //
 // `AdditiveArithmetic`, `Numeric` and `SignedNumeric` stay the runtime's: the program's own
-// types conform to them. `Strideable` is the core's alone (§2.16): no runtime trait refines it.
+// types conform to them. `Strideable` is the core's alone (§2.16, §2.17): no runtime trait
+// refines it, and a program's types conform to it.
 
-/// A type whose values can be offset and measured by a `Stride`: the integers (by `Int`) and the
-/// floating-point types (by themselves). A program's own type cannot conform yet: its witnesses
-/// are not matched to the core's requirements. `stride(from:to:by:)` is still written over
-/// `AdditiveArithmetic & Comparable` (`Stride.swift`).
+/// A type whose values can be offset and measured by a `Stride`: the integers (by `Int`), the
+/// floating-point types (by themselves), and a program's own types (`struct Day: Strideable`,
+/// whose `==` and `<` the compiler then writes with `distance(to:)`, as Swift's
+/// `extension Strideable` does). `stride(from:to:by:)` is written over it (`Stride.swift`).
 public protocol Strideable: Comparable {
     /// The type of a distance between two values.
     associatedtype Stride: Comparable, SignedNumeric
@@ -21,6 +22,18 @@ public protocol Strideable: Comparable {
     func distance(to other: Self) -> Stride
     /// The value `n` away from this one: `self + n`.
     func advanced(by n: Stride) -> Self
+    /// The value after `current` in a stride from `start`, `n` steps in (Swift's `_step`), or
+    /// `nil` where the stride ends: an integer stride ends where the next value would overflow,
+    /// and a floating-point one computes `start + n * stride`, so rounding errors do not
+    /// accumulate. Any other type advances `current` by `stride`.
+    static func _step(after current: Self, from start: Self, by stride: Stride, index n: Int) -> Self?
+}
+
+extension Strideable {
+    @inlinable
+    public static func _step(after current: Self, from start: Self, by stride: Stride, index n: Int) -> Self? {
+        current.advanced(by: stride)
+    }
 }
 
 /// An integer type with a binary representation. (`max`, `min` and `bitWidth` are
@@ -109,6 +122,10 @@ extension Int: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     @inlinable
     @track_caller
     public func distance(to other: Int) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: Int, from start: Int, by stride: Int, index n: Int) -> Int? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension Int8: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     public typealias Magnitude = UInt8
@@ -131,6 +148,10 @@ extension Int8: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     @inlinable
     @track_caller
     public func distance(to other: Int8) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: Int8, from start: Int8, by stride: Int, index n: Int) -> Int8? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension Int16: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     public typealias Magnitude = UInt16
@@ -153,6 +174,10 @@ extension Int16: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     @inlinable
     @track_caller
     public func distance(to other: Int16) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: Int16, from start: Int16, by stride: Int, index n: Int) -> Int16? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension Int32: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     public typealias Magnitude = UInt32
@@ -175,6 +200,10 @@ extension Int32: Strideable, BinaryInteger, FixedWidthInteger, SignedInteger {
     @inlinable
     @track_caller
     public func distance(to other: Int32) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: Int32, from start: Int32, by stride: Int, index n: Int) -> Int32? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension UInt: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt
@@ -197,6 +226,10 @@ extension UInt: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     @inlinable
     @track_caller
     public func distance(to other: UInt) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: UInt, from start: UInt, by stride: Int, index n: Int) -> UInt? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension UInt64: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt64
@@ -219,6 +252,10 @@ extension UInt64: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger 
     @inlinable
     @track_caller
     public func distance(to other: UInt64) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: UInt64, from start: UInt64, by stride: Int, index n: Int) -> UInt64? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension UInt8: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt8
@@ -241,6 +278,10 @@ extension UInt8: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     @inlinable
     @track_caller
     public func distance(to other: UInt8) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: UInt8, from start: UInt8, by stride: Int, index n: Int) -> UInt8? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension UInt16: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt16
@@ -263,6 +304,10 @@ extension UInt16: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger 
     @inlinable
     @track_caller
     public func distance(to other: UInt16) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: UInt16, from start: UInt16, by stride: Int, index n: Int) -> UInt16? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension UInt32: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger {
     public typealias Magnitude = UInt32
@@ -285,6 +330,10 @@ extension UInt32: Strideable, BinaryInteger, FixedWidthInteger, UnsignedInteger 
     @inlinable
     @track_caller
     public func distance(to other: UInt32) -> Int { self._distance(to: other) }
+    @inlinable
+    public static func _step(after current: UInt32, from start: UInt32, by stride: Int, index n: Int) -> UInt32? {
+        current._advancedIfRepresentable(by: stride)
+    }
 }
 extension Double: Strideable, FloatingPoint, BinaryFloatingPoint {
     public typealias Stride = Double
@@ -292,6 +341,11 @@ extension Double: Strideable, FloatingPoint, BinaryFloatingPoint {
     public func advanced(by n: Double) -> Double { self + n }
     @inlinable
     public func distance(to other: Double) -> Double { other - self }
+    /// `start + n * stride`, fused, so that rounding errors do not accumulate
+    @inlinable
+    public static func _step(after current: Double, from start: Double, by stride: Double, index n: Int) -> Double? {
+        Double(n).mul_add(stride, start)
+    }
     @inlinable
     public static var pi: Double { 3.141592653589793 }
     @inlinable
@@ -335,6 +389,11 @@ extension Float: Strideable, FloatingPoint, BinaryFloatingPoint {
     public func advanced(by n: Float) -> Float { self + n }
     @inlinable
     public func distance(to other: Float) -> Float { other - self }
+    /// `start + n * stride`, fused, so that rounding errors do not accumulate
+    @inlinable
+    public static func _step(after current: Float, from start: Float, by stride: Float, index n: Int) -> Float? {
+        Float(n).mul_add(stride, start)
+    }
     @inlinable
     public static var pi: Float { 3.1415925 }
     @inlinable
