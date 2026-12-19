@@ -1,4 +1,5 @@
-//! Property observers (`willSet`/`didSet`) on the stored properties of a class.
+//! Property observers (`willSet`/`didSet`) on the stored properties of a class (and the
+//! inferred type of a struct's observed property).
 //!
 //! `var count = 0 { didSet { … } }` in a class becomes a stored property holding the value and a
 //! computed property whose setter runs the observers around the store:
@@ -37,6 +38,20 @@ pub fn desugar(units: &mut [Unit], externals: &mut [Unit]) -> Vec<Diagnostic> {
     let mut diags = vec![];
     for u in units.iter_mut().chain(externals.iter_mut()) {
         for item in &mut u.file.items {
+            // a struct's observed property is lowered with its declared type: one with only a
+            // literal initializer gets the literal's (`var value = 0 { didSet { … } }`)
+            if let ItemKind::Struct(d) = &mut item.kind {
+                for m in &mut d.members {
+                    if let ItemKind::Var(v) = &mut m.kind
+                        && v.getter.is_none()
+                        && (v.will_set.is_some() || v.did_set.is_some())
+                        && v.ty.is_none()
+                    {
+                        v.ty = v.init.as_ref().and_then(literal_type);
+                    }
+                }
+                continue;
+            }
             let ItemKind::Class(d) = &mut item.kind else { continue };
             let observed = |m: &Item| matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && (v.will_set.is_some() || v.did_set.is_some())) && !m.mods.is_static && m.mods.ownership.is_none() && !m.mods.subclassing.iter().any(|(k, _)| k == "override");
             if !d.members.iter().any(observed) {
