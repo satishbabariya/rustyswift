@@ -40,7 +40,8 @@ pub struct KeyPath<R, V> {
 }
 
 /// What a key path can do: Swift's class of the key path.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// (no non-generic code in this module: the runtime's own machine code stays as it was)
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum KeyPathKind {
     ReadOnly,
     Writable,
@@ -145,7 +146,7 @@ impl<R, V> KeyPath<R, V> {
     pub fn ts_set(&self, root: &mut R, v: V) {
         match &self.set {
             Some(s) => s(root, v),
-            None => read_only(),
+            None => panic!("{READ_ONLY}"),
         }
     }
 
@@ -154,7 +155,7 @@ impl<R, V> KeyPath<R, V> {
     pub fn ts_set_ref(&self, root: &R, v: V) {
         match &self.set_ref {
             Some(s) => s(root, v),
-            None => read_only(),
+            None => panic!("{READ_ONLY}"),
         }
     }
 
@@ -169,14 +170,12 @@ impl<R, V> KeyPath<R, V> {
 }
 
 /// The text of a path with subscript arguments: its pieces, joined.
+#[inline]
 pub fn ts_path(parts: &[&str]) -> String {
     parts.concat()
 }
 
-#[track_caller]
-fn read_only() -> ! {
-    panic!("Fatal error: cannot write through a read-only key path")
-}
+const READ_ONLY: &str = "Fatal error: cannot write through a read-only key path";
 
 impl<R, V> PartialEq for KeyPath<R, V> {
     fn eq(&self, other: &Self) -> bool {
@@ -233,11 +232,11 @@ mod tests {
         assert_eq!(as_.ts_get(&p), "x");
         as_.ts_set(&mut p, "y".into());
         assert_eq!(p.a.1, "y");
-        assert_eq!(as_.kind(), KeyPathKind::Writable);
+        assert!(as_.kind() == KeyPathKind::Writable);
         assert_eq!(as_.swift_description(), "\\P.a.1");
         assert!(as_ == a.appending(&s));
         let ro: KeyPath<(i64, String), i64> = KeyPath::ts_read_only("(Int, String)", ".0".into(), false, (), |t: &(i64, String), _: &()| t.0);
-        assert_eq!(ro.kind(), KeyPathKind::ReadOnly);
-        assert_eq!(a.appending(&ro).kind(), KeyPathKind::ReadOnly);
+        assert!(ro.kind() == KeyPathKind::ReadOnly);
+        assert!(a.appending(&ro).kind() == KeyPathKind::ReadOnly);
     }
 }
