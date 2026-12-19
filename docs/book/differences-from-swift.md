@@ -245,6 +245,10 @@ and conversion traps use Swift's messages.
 - Rust methods and Rust types (`s.len()`, `std.collections.BTreeMap<K, V>`); see
   [Rust interop](reference/rust-interop.md).
 - `borrow x` as an expression, giving a shared borrow that can be kept in a local.
+- A property wrapper on a global variable (`@Clamped(0...10) var level = 5` at the top level). Swift
+  6 rejects it ("property wrappers are not yet supported in top-level code"); in RustySwift the
+  storage `_level` is a global like any other, and a trap names it (`global variable '_level'
+  used before its declaration ran`). See [Property wrappers](reference/declarations.md#property-wrappers).
 - `.pointee` on a Rust value that refers to another (`MutexGuard`, `RefMut`, `&mut V`) reads or
   assigns the value it refers to (`guard.pointee += 1`). Assigning to a call's result assigns
   through it (`counts.entry(k).or_insert(0) += 1`). In Swift, `pointee` exists only on unsafe
@@ -500,7 +504,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`), key paths as values (`KeyPath`, `x[keyPath:]`; a key path as a function works), result builders | not planned for v1 | |
-| property wrappers on locals, globals and `static` properties (wrappers on instance properties of structs and classes work, with `$x` projected values) | not yet | |
+| `willSet`/`didSet` on a property with a wrapper; a capture list naming a wrapped local (`{ [count] in … }`); a property wrapper with more than one generic parameter (wrappers on properties, statics, locals and globals work: [Property wrappers](reference/declarations.md#property-wrappers)) | not yet | |
 | `defer` running on a trap | not planned: a trap stops the program | |
 | `String(format:)` | removed; use `"\(x, format: ".2")"` (Rust's format spec) | [#427](https://github.com/satishbabariya/rustyswift/issues/427) |
 | generic code comparing `String`s canonically (`T: Equatable`, `T = String`) | not decided | |
