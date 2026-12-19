@@ -476,7 +476,8 @@ pub struct Lcx<'a> {
     /// parameters (name spans) declared `borrowing` by inference (C2, `copies.rs`)
     pub inferred_params: HashSet<rustyswift_syntax::Span>,
     /// in: arguments of Rust calls that rustc found must be borrowed (a `String` where a `&str`,
-    /// `&String` or pattern is expected): they lower to `&x`, a literal to a `&str` (#427)
+    /// `&String` or pattern is expected, any other value where a `&T` is): they lower to `&x`, a
+    /// string literal to a `&str` (#427)
     pub borrow_args: HashSet<rustyswift_syntax::Span>,
     /// out: the arguments of Rust calls a borrow could fix, for the driver to match against
     /// rustc's errors (`borrow_args`)

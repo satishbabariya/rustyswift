@@ -78,10 +78,11 @@ pub struct SwiftEmitter {
     shown_warnings: usize,
 }
 
-/// A `String` passed where a Rust function takes `&str`, `&String` or a pattern (#427).
+/// A value passed where a Rust function takes a reference: a `String` for a `&str`, `&String`
+/// or a pattern, a `PathBuf`, a `[UInt8]` or a struct for a `&T` (#427).
 ///
-/// The lowering cannot see a Rust callee's parameter types, so it lowers a `String` argument by
-/// value and records it as a candidate. While the probe is on, the emitter holds back every
+/// The lowering cannot see a Rust callee's parameter types, so it lowers an argument by value
+/// and records it as a candidate. While the probe is on, the emitter holds back every
 /// diagnostic and looks for rustc's own fix for such an argument: an `E0308`/`E0277` with a
 /// suggestion that inserts `&` before a candidate. If there is one, the held diagnostics are
 /// dropped and the driver lowers and checks the crate again with those arguments borrowed
@@ -597,6 +598,20 @@ impl SwiftEmitter {
         }
         if joined.contains("&mut self") || joined.contains("&mut Self") {
             return Rewritten::Help("mark the method `mutating` to let it change `self`".into());
+        }
+        // `f.read_to_string(buf)` where the Rust callee takes `&mut String`: Swift spells the
+        // mutable borrow `&buf` at the call; it is never lent implicitly (#427)
+        if parts.len() == 1 && parts[0].snippet == "&mut " && parts[0].span.lo() == parts[0].span.hi() {
+            let expr = diag
+                .span
+                .primary_spans()
+                .iter()
+                .find(|sp| sp.lo() == parts[0].span.lo() && sp.hi() > sp.lo())
+                .and_then(|sp| self.snippet(*sp));
+            return Rewritten::Help(match expr {
+                Some(e) => format!("this function changes it: pass `&{e}` (an `inout` argument)"),
+                None => "this function changes it: pass it `inout`, with `&`".into(),
+            });
         }
         if joined.contains("mut ") {
             return Rewritten::Help("declare it with `var` to make it mutable".into());
