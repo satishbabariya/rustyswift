@@ -208,7 +208,8 @@ method that takes a pattern (`split`, `find`, `replace`, `starts_with`, `trim_ma
 Rust `&str`, and a `String` passed to one, or to any Rust method or function that takes a `&str`
 (`push_str`, `HashMap.get`, `std.path.Path.new(dir)`), is lent to it: `s.split(sep)` needs no
 `borrow`. A Rust method or function that takes a `String` (`names.push(name)`) still gets it by
-value.
+value. A lent temporary lives as long as the statement's bindings, so
+`let parts = s.split("\(sep)")` and `let t = "  x ".trim()` can be used later.
 
 ```swift
 let line = "  x=1; y=22 \n"

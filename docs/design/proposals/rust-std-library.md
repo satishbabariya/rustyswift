@@ -235,7 +235,8 @@ here are not handled".
    for `String` values too: a `String` passed to a `str` pattern method, or to any Rust method or
    function (by name or by path, `std.path.Path.new(dir)`) that rustc finds takes a `&str`,
    `&String`, a pattern or a `&S` with `S: AsRef<…>`, is lent
-   ([decision note](../decisions/427-string-as-str.md)). Other values (`&Path`, `&[u8]`, a
+   ([decision note](../decisions/427-string-as-str.md)); a lent temporary kept in a `let`
+   (`let parts = s.split("\(sep)")`) lives as long as the binding. Other values (`&Path`, `&[u8]`, a
    struct for `serde_json.to_string`) still need `borrow x`.
 4. **Rust closures as patterns.** `s.trim_matches { $0 == "," }` does not type as a Rust
    `FnMut(char) -> bool`; a named function or `std.primitive.char.is_…` does.

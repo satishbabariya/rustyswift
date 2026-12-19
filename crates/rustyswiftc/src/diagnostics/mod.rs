@@ -98,6 +98,17 @@ pub mod borrow_probe {
         pub candidates: HashMap<(u32, u32), rustyswift_syntax::Span>,
         /// candidates rustc wants borrowed
         pub hits: HashSet<rustyswift_syntax::Span>,
+        /// arguments lent as temporaries: rustc span `(lo, hi)` → rustyswift span
+        pub temps: HashMap<(u32, u32), rustyswift_syntax::Span>,
+        /// lent temporaries rustc found dropped while still borrowed (`E0716`)
+        pub hoists: HashSet<rustyswift_syntax::Span>,
+    }
+
+    impl Probe {
+        /// a further lowering will follow
+        pub fn retry(&self) -> bool {
+            !self.hits.is_empty() || !self.hoists.is_empty()
+        }
     }
 
     pub static PROBE: Mutex<Option<Probe>> = Mutex::new(None);
@@ -162,7 +173,7 @@ impl SwiftEmitter {
 impl Drop for SwiftEmitter {
     fn drop(&mut self) {
         let held = std::mem::take(&mut self.held);
-        if held.is_empty() || borrow_probe::with(|p| !p.hits.is_empty()) {
+        if held.is_empty() || borrow_probe::with(|p| p.retry()) {
             return;
         }
         for d in held {
@@ -178,6 +189,13 @@ impl Emitter for SwiftEmitter {
                 && let Some(sp) = Self::borrow_fix(&diag, p)
             {
                 p.hits.insert(sp);
+            }
+            // a lent temporary dropped while still borrowed (`let it = csv.split("\(sep)")`)
+            if p.on
+                && diag.code.is_some_and(|c| c.to_string() == "E0716")
+                && let Some(sp) = diag.span.primary_spans().iter().find_map(|sp| p.temps.get(&(sp.lo().0, sp.hi().0)).copied())
+            {
+                p.hoists.insert(sp);
             }
             p.on
         });

@@ -22,6 +22,17 @@ no `borrow`. This completes the design in the comment on #427 (gap 3 of
    literal becomes a `&str`). At most `MAX_BORROW_ROUNDS` (3) compilations; the last one's
    diagnostics are shown as they are. A program that type-checks costs nothing extra.
 
+3. *Temporaries that must outlive the statement.* A lent temporary (an interpolation or a call
+   result, `csv.split("\(sep)")`, or the `String` receiver of a Rust method, `"  x ".trim()`)
+   is dropped at the end of the statement, so keeping the result in a `let` or `var` and using
+   it later failed with `E0716`. The lowering records each one made inside a statement
+   (`Lcx::lent_temps`); on an `E0716` at one of them, the next lowering stores it in a hidden
+   variable declared before the statement and set where the temporary was evaluated
+   (`let __lent1; let it = csv.split({ __lent1 = …; &__lent1 });`, `Lcx::hoist_args`), as a Rust
+   programmer would bind it first. The evaluation order is unchanged. This shares the rounds
+   above; `E0716` comes from the borrow checker, so it is only seen once the program type-checks.
+   Not inside a closure's single expression or a global's initializer, where the error stays.
+
 **Why not always borrow.** The lowering cannot see a Rust callee's parameter types, and many
 take a `String` by value (`names.push(name)`, `map.insert(k, v)`), so only rustc's answer is
 exact. A borrow never changes what the program means (the callee only reads), so taking

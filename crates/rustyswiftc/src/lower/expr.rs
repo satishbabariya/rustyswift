@@ -1811,8 +1811,8 @@ impl<'a> Lcx<'a> {
                     r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
                     _ => v,
                 };
-                let sp = v.span;
-                out.push(self.rb.addr_of(false, v, sp));
+                let v = self.lend_string(a.value.span, v);
+                out.push(v);
             } else {
                 // a `String` for rustc to confirm as a `&str`, `&String` or `&S: AsRef<…>` (#427)
                 if a.label.is_none()
@@ -3774,6 +3774,19 @@ impl<'a> Lcx<'a> {
                     let bsp = self.sp(base.span);
                     let recv = self.class_recv(&pbase);
                     self.class_field(recv, &class, &prop.name, self.sp(pname.span), bsp)
+                } else if info.is_none() && self.is_string_operand(base) {
+                    // a `String` receiver of a Rust method: a temporary rustc found is dropped
+                    // while still borrowed (`let t = "  x ".trim()` used later) is stored in a
+                    // hidden variable (`lend_string`, #427)
+                    let v = self.recv_value(base);
+                    if self.stmt_temps.is_none() {
+                        v
+                    } else if self.hoist_args.contains(&base.span) {
+                        self.lend_string(base.span, v)
+                    } else {
+                        self.lent_temps.insert(base.span);
+                        v
+                    }
                 } else {
                     self.recv_value(base)
                 };
@@ -5229,8 +5242,8 @@ impl<'a> Lcx<'a> {
                     r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
                     _ => v,
                 };
-                let sp = v.span;
-                out.push(self.rb.addr_of(false, v, sp));
+                let v = self.lend_string(a.value.span, v);
+                out.push(v);
                 self.closure_inout_first = false;
                 self.closure_tuple_param = false;
                 continue;
@@ -5245,6 +5258,27 @@ impl<'a> Lcx<'a> {
         }
         self.ref_closure_call = ref_call;
         out
+    }
+
+    /// `&v` for a `String` argument lent to a Rust callee (#427). A temporary rustc found is
+    /// dropped while still borrowed (`let it = csv.split("\(sep)")` used later, `hoist_args`) is
+    /// stored in a hidden variable declared before the statement, where it is evaluated:
+    /// `let __lent1; let it = csv.split({ __lent1 = …; &__lent1 });`.
+    fn lend_string(&mut self, arg: rustyswift_syntax::Span, v: PExpr) -> PExpr {
+        let sp = v.span;
+        if self.stmt_temps.is_some() {
+            self.lent_temps.insert(arg);
+        }
+        if self.hoist_args.contains(&arg) && self.stmt_temps.is_some() {
+            let name = self.gensym("lent");
+            if let Some(t) = self.stmt_temps.as_mut() {
+                t.push(name.clone());
+            }
+            let set = self.rb.assign(self.rb.expr_ident(&name, sp), v, sp);
+            let r = self.rb.addr_of(false, self.rb.expr_ident(&name, sp), sp);
+            return self.rb.block_expr(self.rb.block(thin_vec![self.rb.semi(set), self.rb.tail(r)], sp), None);
+        }
+        self.rb.addr_of(false, v, sp)
     }
 
     /// The standard library never consumes its arguments: a named non-`Copy` value passed to a
@@ -6531,6 +6565,14 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn closure(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
+        // (a hidden variable of the enclosing statement cannot be set from inside the closure)
+        let saved = self.stmt_temps.take();
+        let v = self.closure_outer(c, expected, boxed, sp);
+        self.stmt_temps = saved;
+        v
+    }
+
+    fn closure_outer(&mut self, c: &Closure, expected: Option<&Type>, boxed: bool, sp: rustc_span::Span) -> PExpr {
         let Some(shape) = self.try_closures.remove(&c.body.span.lo) else {
             return self.closure_inner(c, expected, boxed, sp);
         };

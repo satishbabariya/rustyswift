@@ -97,6 +97,19 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn stmt_into(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>) {
+        // the hidden variables of lent temporaries that must outlive the statement
+        // (`Lcx::hoist_args`, #427) are declared before it
+        let saved = self.stmt_temps.replace(vec![]);
+        let start = out.len();
+        self.stmt_into_inner(s, out);
+        let temps = std::mem::replace(&mut self.stmt_temps, saved).unwrap_or_default();
+        let sp = self.sp(s.span).shrink_to_lo();
+        for (i, name) in temps.into_iter().enumerate() {
+            out.insert(start + i, self.rb.local(self.rb.pat_ident(&name, false, sp), None, None, None, sp));
+        }
+    }
+
+    fn stmt_into_inner(&mut self, s: &Stmt, out: &mut ThinVec<r::Stmt>) {
         let sp = self.sp(s.span);
         match &s.kind {
             StmtKind::Item(item) => self.local_item(item, out),

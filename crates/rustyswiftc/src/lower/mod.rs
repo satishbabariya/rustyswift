@@ -481,6 +481,17 @@ pub struct Lcx<'a> {
     /// out: the arguments of Rust calls a borrow could fix, for the driver to match against
     /// rustc's errors (`borrow_args`)
     pub borrow_candidates: HashSet<rustyswift_syntax::Span>,
+    /// in: lent temporaries (`csv.split("\(sep)")`) that rustc found are dropped while still
+    /// borrowed (`E0716`, `let it = csv.split("\(sep)")` used later): each is stored in a hidden
+    /// variable declared before the statement, so it lives as long as the statement's bindings
+    /// (#427)
+    pub hoist_args: HashSet<rustyswift_syntax::Span>,
+    /// out: the arguments lent as temporaries, for the driver to match against rustc's
+    /// `E0716` (`hoist_args`)
+    pub lent_temps: HashSet<rustyswift_syntax::Span>,
+    /// the hidden variables of `hoist_args` of the statement being lowered, declared before it
+    /// (`None` outside a statement)
+    pub stmt_temps: Option<Vec<String>>,
     /// the `implicit-copy` lint's level (`-W implicit-copy`, `-D implicit-copy`); `None`: allowed
     pub copy_lint: Option<rustyswift_syntax::diag::Level>,
     /// the lint's first report carries a note on where it comes from
@@ -616,6 +627,9 @@ impl<'a> Lcx<'a> {
             inferred_params: HashSet::default(),
             borrow_args: HashSet::default(),
             borrow_candidates: HashSet::default(),
+            hoist_args: HashSet::default(),
+            lent_temps: HashSet::default(),
+            stmt_temps: None,
             copy_lint: None,
             copy_lint_noted: false,
             unneeded_lint: None,
