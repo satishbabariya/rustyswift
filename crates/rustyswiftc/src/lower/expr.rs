@@ -424,6 +424,11 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        // `W(wrappedValue: "zz")` where a `W<String?>` is expected: the type arguments come from
+        // the context, as in `W<String?>(wrappedValue: "zz")`, so the argument is promoted
+        if let Some(call) = self.construction_from_context(e, expected) {
+            return self.expr_with_unguarded(&call, expected);
+        }
         // `a <> b` with a static operator function: `V.__op_lt_gt(a, b)`
         if let Some(call) = self.operator_member_call(e) {
             return self.expr_with_unguarded(&call, expected);
@@ -1077,20 +1082,36 @@ impl<'a> Lcx<'a> {
                 st.push(self.rb.semi(set));
                 self.rb.block_expr(self.rb.block(st, sp), None)
             }
-            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() => {
+            ExprKind::Assign(op, l, rhs) if self.setter_target(l).is_some() || self.static_setter_target(l).is_some() => {
                 // a property with a setter or observers: `base.ts_set_x(v)`;
                 // `base.x op= v` → `{ let mut __v = base.x; __v op= v; base.ts_set_x(__v) }`
-                let (base, name) = self.setter_target(l).expect("setter");
+                // (a `static` one: `T::ts_set_x(v)`)
+                let (base, name, owner) = match self.static_setter_target(l) {
+                    Some((owner, name)) => (Expr { kind: ExprKind::SelfType, span: name.span }, name, Some(owner)),
+                    None => {
+                        let (b, n) = self.setter_target(l).expect("setter");
+                        (b, n, None)
+                    }
+                };
                 let lt = self.type_of(l).unwrap_or_else(infer_ty);
                 // through a class-constrained protocol value (`a.balance -= x` with `a: any
                 // Account`, `balance -= x` in its extension): the object's `&self` setter
-                let by_ref = self.class_protocol_receiver(&base, &name.name);
+                let by_ref = owner.is_none() && self.class_protocol_receiver(&base, &name.name);
                 let setter = if by_ref { format!("__ts_set_ref_{}", name.name) } else { format!("ts_set_{}", name.name) };
                 let nsp = self.sp(name.span);
+                let set = |this: &mut Self, v: PExpr| match &owner {
+                    Some(o) => {
+                        let f = this.rb.expr_path(this.rb.path(&[o.as_str(), setter.as_str()], nsp));
+                        this.rb.call(f, thin_vec![v], sp)
+                    }
+                    None => {
+                        let b = this.place(&base, !by_ref);
+                        this.rb.method(b, &setter, nsp, thin_vec![v], sp)
+                    }
+                };
                 if *op == AssignOp::Assign {
                     let v = self.expr_with(rhs, Some(&lt));
-                    let b = self.place(&base, !by_ref);
-                    return self.rb.method(b, &setter, nsp, thin_vec![v], sp);
+                    return set(self, v);
                 }
                 let nv = self.gensym("v");
                 let cur = self.expr(l);
@@ -1116,8 +1137,9 @@ impl<'a> Lcx<'a> {
                     };
                     st.push(self.rb.semi(self.rb.assign_op(assign_op(*op), sp, self.rb.expr_ident(&nv, sp), v, sp)));
                 }
-                let b = self.place(&base, !by_ref);
-                st.push(self.rb.semi(self.rb.method(b, &setter, nsp, thin_vec![self.rb.expr_ident(&nv, sp)], sp)));
+                let v = self.rb.expr_ident(&nv, sp);
+                let call = set(self, v);
+                st.push(self.rb.semi(call));
                 self.rb.block_expr(self.rb.block(st, sp), None)
             }
             // `s.double = 5` on a get-only computed property: Swift's error
@@ -1853,6 +1875,16 @@ impl<'a> Lcx<'a> {
         use crate::index::MemberKind as K;
         // members of the type, or of a protocol it (or the extended protocol) inherits (#70)
         let found = self.ix.owners_for(ty).iter().find_map(|o| self.ix.type_members.get(o).and_then(|m| m.get(name)).copied());
+        // a static member a class inherits: `n += 1` in a subclass's static method is
+        // `Base.n += 1` (`implicit_base`), the superclass's own storage
+        let found = found.or_else(|| {
+            self.ix
+                .hierarchy
+                .ancestors(ty)
+                .into_iter()
+                .find_map(|a| self.ix.type_members.get(&a).and_then(|m| m.get(name)).copied())
+                .filter(|k| matches!(k, K::StaticVar | K::StaticMethod))
+        });
         let Some(kind) = found else {
             // in an extension of a standard type (`extension String { … uppercased() … }`), a
             // name that is nothing else is one of the type's own members (#43)
@@ -4128,10 +4160,57 @@ impl<'a> Lcx<'a> {
         proto.is_some_and(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop))))
     }
 
+    /// `G(args)` of a generic type `G` with no type arguments written, where a `G<…, X?, …>` is
+    /// expected: `G<…, X?, …>(args)`. (Only when an argument type is Optional: the others are
+    /// inferred the same either way.)
+    fn construction_from_context(&self, e: &Expr, expected: Option<&Type>) -> Option<Expr> {
+        let ExprKind::Call(callee, args) = &e.kind else { return None };
+        let ExprKind::Ident(t, g) = &callee.kind else { return None };
+        if !g.is_empty() || self.fns.last().is_some_and(|f| f.locals.contains(&t.name)) {
+            return None;
+        }
+        let n = match (self.ix.structs.get(&t.name), self.ix.classes.get(&t.name)) {
+            (Some(s), _) => s.generic_params.len(),
+            (None, Some(c)) => c.generic_params.len(),
+            _ => return None,
+        };
+        let exp = self.norm_ty(expected?);
+        let TypeKind::Path(segs) = &exp.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        if n == 0 || seg.name.name != t.name || seg.generic_args.len() != n || !seg.generic_args.iter().any(|a| matches!(a.kind, TypeKind::Optional(_))) {
+            return None;
+        }
+        let c = Expr { kind: ExprKind::Ident(t.clone(), seg.generic_args.clone()), span: callee.span };
+        Some(Expr { kind: ExprKind::Call(Box::new(c), args.clone()), span: e.span })
+    }
+
+    /// `T.s`, `Self.s` or (in a static member of the type or a subclass) a bare `s`, of a
+    /// `static` computed property with a setter: (the type declaring it, the property).
+    pub(super) fn static_setter_target(&self, l: &Expr) -> Option<(String, Ident)> {
+        let (ty, name) = match &l.kind {
+            ExprKind::Member(b, n) => match self.type_ref_of(b)? {
+                TypeRef::Named(t, g) if g.is_empty() => (t, n.clone()),
+                TypeRef::SelfType => (self.self_type_name()?, n.clone()),
+                _ => return None,
+            },
+            ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.is_static) && self.implicit_member_of(id) == Some(crate::index::MemberKind::StaticVar) => {
+                (self.self_type_name()?, id.clone())
+            }
+            _ => return None,
+        };
+        let owner = std::iter::once(ty.clone())
+            .chain(self.ix.owners_for(&ty).iter().cloned())
+            .chain(self.ix.hierarchy.ancestors(&ty))
+            .find(|o| self.ix.static_setters.contains(&(o.clone(), name.name.clone())) && !self.ix.protocols.contains_key(o))?;
+        Some((owner, name))
+    }
+
     pub(super) fn setter_target(&self, l: &Expr) -> Option<(Expr, Ident)> {
         let (base, name) = match &l.kind {
             ExprKind::Member(b, n) => ((**b).clone(), n.clone()),
-            ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_some() => {
+            ExprKind::Ident(id, g)
+                if g.is_empty() && self.implicit_member_of(id).is_some_and(|k| !matches!(k, crate::index::MemberKind::StaticVar | crate::index::MemberKind::StaticMethod)) =>
+            {
                 (Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }, id.clone())
             }
             _ => return None,

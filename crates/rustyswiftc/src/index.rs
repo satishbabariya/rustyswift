@@ -253,6 +253,9 @@ pub struct Index {
     pub subscripts: HashMap<String, Vec<SubscriptInfo>>,
     /// type name → properties assigned through `ts_set_<name>` (computed setters, observed stored properties)
     pub setters: HashMap<String, HashSet<String>>,
+    /// (type, name) of the `static` computed properties with a setter (`T.s = v` calls
+    /// `T::ts_set_s(v)`)
+    pub static_setters: HashSet<(String, String)>,
     /// every property name in `setters`
     pub setter_names: HashSet<String>,
     /// classes (also recorded in `structs`, for member lookup)
@@ -460,6 +463,9 @@ impl Index {
                 if let (Some(o), PatternKind::Ident(id)) = (owner, &v.pattern.kind)
                     && (v.setter.is_some() || v.will_set.is_some() || v.did_set.is_some())
                 {
+                    if item.mods.is_static {
+                        self.static_setters.insert((o.to_string(), id.name.clone()));
+                    }
                     self.setters.entry(o.to_string()).or_default().insert(id.name.clone());
                     self.setter_names.insert(id.name.clone());
                 }

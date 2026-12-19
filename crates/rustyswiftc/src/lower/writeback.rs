@@ -66,6 +66,10 @@ impl Lcx<'_> {
     /// Is `c` (a component of a place) a property whose change must be written back through a
     /// setter? Not a class reference: a change below it goes through the reference.
     fn is_writeback(&self, c: &Expr) -> bool {
+        // a `static` computed property with a setter (`T.s`, a bare `s` in a static member)
+        if self.static_setter_target(c).is_some() {
+            return self.class_of_expr(c).is_none();
+        }
         match &c.kind {
             ExprKind::Member(b, _) if self.type_ref_of(b).is_none() => {}
             ExprKind::Ident(id, g) if g.is_empty() && self.implicit_member_of(id).is_some() => {}
