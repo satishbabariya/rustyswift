@@ -1,0 +1,5 @@
+# A library whose types conform to the standard `Identifiable` (the core's protocol), and a
+# generic function over it.
+[package]
+name = "Records"
+type = "lib"

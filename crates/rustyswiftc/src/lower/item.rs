@@ -482,6 +482,8 @@ impl<'a> Lcx<'a> {
             }
             self.describe_needs.push((own, pre));
         }
+        let class_description = is_description && self.self_types.last().is_some_and(|c| self.is_class(c));
+        let saved_any = std::mem::replace(&mut self.describe_any, class_description);
         let body = f.body.as_ref().map(|b| {
             self.fns.push(FnCtx {
                 throws: f.effects.throws.is_some(),
@@ -530,6 +532,7 @@ impl<'a> Lcx<'a> {
             }
             body
         });
+        self.describe_any = saved_any;
         if track && let Some((_, needs)) = self.describe_needs.pop() {
             let printable: Vec<String> = f
                 .generics
@@ -1293,55 +1296,7 @@ impl<'a> Lcx<'a> {
                 self.member_into(&m, &mut assoc, FnKind::Method, false);
             }
             // an associated type without a `typealias` is inferred from the witnesses (#54)
-            if let Some(pinfo) = self.ix.protocols.get(pname).cloned() {
-                let aliased: HashSet<String> = all_members.iter().filter_map(|m| if let ItemKind::TypeAlias(t) = &m.kind { Some(t.name.name.clone()) } else { None }).collect();
-                let mut assocs: Vec<&String> = pinfo.assoc_types.iter().filter(|a| !aliased.contains(*a)).collect();
-                assocs.sort();
-                for a in assocs {
-                    if let Some(t) = self.infer_assoc_type(pname, a, &all_members) {
-                        let tsp = self.sp(t.span);
-                        let ty = self.ty(&t, TyPos::Other);
-                        let item = self.rb.assoc(
-                            r::AssocItemKind::Type(Box::new(r::TyAlias {
-                                defaultness: r::Defaultness::Implicit,
-                                ident: self.rb.ident(a, tsp),
-                                generics: self.rb.generics(ThinVec::new(), ThinVec::new(), tsp),
-                                after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: tsp },
-                                bounds: ThinVec::new(),
-                                ty: Some(ty),
-                            })),
-                            false,
-                            tsp,
-                        );
-                        assoc.push(item);
-                    }
-                }
-            }
-            // `typealias Element = Int` inside the type satisfies an associatedtype
-            if let Some(pinfo) = self.ix.protocols.get(pname) {
-                for m in &all_members {
-                    if let ItemKind::TypeAlias(t) = &m.kind
-                        && pinfo.assoc_types.contains(&t.name.name)
-                    {
-                        let tsp = self.sp(m.span);
-                        let ty = self.ty(&t.ty, TyPos::Other);
-                        let id = self.ident(&t.name);
-                        let a = self.rb.assoc(
-                            r::AssocItemKind::Type(Box::new(r::TyAlias {
-                                defaultness: r::Defaultness::Implicit,
-                                ident: id,
-                                generics: self.rb.generics(ThinVec::new(), ThinVec::new(), tsp),
-                                after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: tsp },
-                                bounds: ThinVec::new(),
-                                ty: Some(ty),
-                            })),
-                            false,
-                            tsp,
-                        );
-                        assoc.push(a);
-                    }
-                }
-            }
+            self.push_inferred_assoc_types(pname, &all_members, &mut assoc);
             let psp = self.sp(pty.span);
             let path = match &pty.kind {
                 TypeKind::Path(segs) => self.type_path(segs, psp),
@@ -1548,6 +1503,60 @@ impl<'a> Lcx<'a> {
             src.push_str(" impl ::rustyswift_rt::SignedNumeric for __TsSelf {}");
         }
         self.glue_impl(&src, g, self_ty, |_, _| {}, sp)
+    }
+
+    /// The associated types of `pname`: a member `typealias`, else inferred from the witnesses
+    /// (#54): `type ID = String;` for `let id: String`.
+    pub(super) fn push_inferred_assoc_types(&mut self, pname: &str, all_members: &[&Item], assoc: &mut ThinVec<Box<r::AssocItem>>) {
+        // `typealias Element = Int` inside the type satisfies an associatedtype
+        if let Some(pinfo) = self.ix.protocols.get(pname).cloned() {
+            for m in all_members {
+                if let ItemKind::TypeAlias(t) = &m.kind
+                    && pinfo.assoc_types.contains(&t.name.name)
+                {
+                    let tsp = self.sp(m.span);
+                    let ty = self.ty(&t.ty, TyPos::Other);
+                    let id = self.ident(&t.name);
+                    let a = self.rb.assoc(
+                        r::AssocItemKind::Type(Box::new(r::TyAlias {
+                            defaultness: r::Defaultness::Implicit,
+                            ident: id,
+                            generics: self.rb.generics(ThinVec::new(), ThinVec::new(), tsp),
+                            after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: tsp },
+                            bounds: ThinVec::new(),
+                            ty: Some(ty),
+                        })),
+                        false,
+                        tsp,
+                    );
+                    assoc.push(a);
+                }
+            }
+        }
+        if let Some(pinfo) = self.ix.protocols.get(pname).cloned() {
+            let aliased: HashSet<String> = all_members.iter().filter_map(|m| if let ItemKind::TypeAlias(t) = &m.kind { Some(t.name.name.clone()) } else { None }).collect();
+            let mut assocs: Vec<&String> = pinfo.assoc_types.iter().filter(|a| !aliased.contains(*a)).collect();
+            assocs.sort();
+            for a in assocs {
+                if let Some(t) = self.infer_assoc_type(pname, a, all_members) {
+                    let tsp = self.sp(t.span);
+                    let ty = self.ty(&t, TyPos::Other);
+                    let item = self.rb.assoc(
+                        r::AssocItemKind::Type(Box::new(r::TyAlias {
+                            defaultness: r::Defaultness::Implicit,
+                            ident: self.rb.ident(a, tsp),
+                            generics: self.rb.generics(ThinVec::new(), ThinVec::new(), tsp),
+                            after_where_clause: r::WhereClause { has_where_token: false, predicates: ThinVec::new(), span: tsp },
+                            bounds: ThinVec::new(),
+                            ty: Some(ty),
+                        })),
+                        false,
+                        tsp,
+                    );
+                    assoc.push(item);
+                }
+            }
+        }
     }
 
     pub(super) fn display_impl(&mut self, g: &r::Generics, self_ty: &Box<r::Ty>, from_description: bool, sp: rustc_span::Span) -> Box<r::Item> {
@@ -2662,7 +2671,7 @@ impl<'a> Lcx<'a> {
             let msp = self.sp(m.span);
             match &m.kind {
                 ItemKind::AssociatedType(a) => {
-                    forwardable = false;
+                    // (`Rc<C>` conforms with the object's: `type A = <__T as P>::A;`)
                     let mut b = self.bounds(&a.bounds);
                     // implicitly `Copyable` and never borrowing, like a generic parameter:
                     // `Clone + 'static` (#305)
@@ -2945,7 +2954,7 @@ impl<'a> Lcx<'a> {
             }
         }
         if class_proto {
-            if forwardable && !generic_req {
+            if forwardable && !generic_req && !has_assoc {
                 out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false));
             } else {
                 self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");

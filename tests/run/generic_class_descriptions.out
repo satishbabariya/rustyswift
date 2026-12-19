@@ -1,0 +1,6 @@
+["d", "a", "c"] 3
+nil 1
+a->d 2 1
+4
+generic_class_descriptions.LRUCache<Swift.Int, generic_class_descriptions.Opaque>
+a->d!

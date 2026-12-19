@@ -1,0 +1,7 @@
+# Uses a library's `Identifiable` types with its own and with the library's generic function.
+[package]
+name = "RecordsApp"
+type = "bin"
+
+[dependencies]
+Records = { path = "../Records" }

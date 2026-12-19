@@ -266,8 +266,11 @@ A synthesized `Hashable` also covers stored properties that Rust's derive cannot
 `Double`/`Float` ones hash by their bits, and `Set`/`Dictionary` ones independently of their
 order, as Swift's do.
 
-`Codable`, `Sendable` and `Identifiable` are accepted and have no effect yet (a program may also
-declare its own protocol with one of those names).
+`Identifiable` is the standard library's protocol (`associatedtype ID: Hashable`, `var id: ID`):
+a struct, enum or class conforms through its `id`, and generic code can use it
+(`func index<T: Identifiable>(_ xs: [T]) -> [T.ID: T]`), across libraries too. In a class
+hierarchy it is accepted but has no effect yet. `Codable` and `Sendable` are accepted and have
+no effect yet (a program may also declare its own protocol with one of those names).
 
 `Sequence` can be used as a constraint (`func f<S: Sequence>(_ s: S) where S.Element: Shape`). It
 maps to the runtime's `Sequence` trait, which every Rust `IntoIterator` (Arrays, Sets, ranges)

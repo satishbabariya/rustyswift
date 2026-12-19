@@ -970,6 +970,15 @@ impl<'a> Lcx<'a> {
     pub fn class_protocol_forwarder(&mut self, name: &Ident, reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, only_classes: bool, public: bool) -> Box<r::Item> {
         let nsp = self.sp(name.span);
         let mut items = ThinVec::new();
+        // each associated type is the object's: `type A = <__T as P>::A;`
+        let mut assocs: Vec<String> = self.ix.protocols.get(&name.name).map(|p| p.assoc_types.iter().cloned().collect()).unwrap_or_default();
+        assocs.sort();
+        for a in assocs {
+            let src = format!("impl X for Y {{ type {a} = <__T as {}>::{a}; }}", name.name);
+            if let Some(r::ItemKind::Impl(imp)) = crate::tokens::parse_items(&self.sess.psess, &src, nsp).pop().map(|i| i.kind) {
+                items.extend(imp.items.iter().cloned());
+            }
+        }
         for mut f in reqs {
             let fsp = f.sig.span;
             let this = self.rb.expr_ident("self", fsp);
@@ -1468,8 +1477,12 @@ impl<'a> Lcx<'a> {
             if let ItemKind::Extension(xd) = &x.kind {
                 if !xd.where_clause.is_empty() {
                     // `extension Stack where Element: Comparable`: its own impl, with the predicates
-                    if !xd.inherits.is_empty() {
-                        self.err(x.span, "conditional conformances of classes are not supported yet");
+                    // `extension Cache: CustomStringConvertible where Value: …` prints its
+                    // `description` when the instantiation meets the predicates
+                    // (`ts_conditional_description`)
+                    let only_description = xd.inherits.iter().all(|t| type_head_name(t).is_some_and(|n| n == "CustomStringConvertible" && !self.ix.protocols.contains_key(&n)));
+                    if !xd.inherits.is_empty() && (!only_description || self.in_hierarchy(&name.name)) {
+                        self.err(x.span, "conditional conformances of classes are not supported yet (except `CustomStringConvertible` on a class without subclasses)");
                     }
                     conditional.push((*x, xd));
                     continue;
@@ -1568,6 +1581,7 @@ impl<'a> Lcx<'a> {
             define_opaque: None,
         };
         class_items.push(self.rb.assoc(r::AssocItemKind::Const(Box::new(c)), false, nsp));
+        let cond_custom = conditional.iter().any(|(_, xd)| xd.inherits.iter().any(|t| type_head_name(t).as_deref() == Some("CustomStringConvertible")));
         let desc_body = if custom {
             Some(self.rb.method(self.rb.expr_ident("self", nsp), "description", nsp, ThinVec::new(), nsp))
         } else if !s.generics.params.is_empty() {
@@ -1590,6 +1604,19 @@ impl<'a> Lcx<'a> {
             Some(self.rb.binary(r::BinOpKind::Add, nsp, e, self.rb.str_lit(">", nsp), nsp))
         } else {
             None
+        };
+        // a conditional `CustomStringConvertible`: `description` when the instantiation has it
+        // (`impl TsConditionalDescription for C<…> where …`, below), else the default
+        let desc_body = if cond_custom && !custom {
+            let dflt = desc_body.unwrap_or_else(|| {
+                let n = self.rb.expr_path(self.rb.path(&["Self", "NAME"], nsp));
+                self.rb.call_global(&["std", "string", "String", "from"], thin_vec![n], nsp)
+            });
+            let probe = self.rb.call_global(&["rustyswift_rt", "ts_conditional_description"], thin_vec![self.rb.expr_ident("self", nsp)], nsp);
+            let clo = self.rb.closure(thin_vec![], None, dflt, false, nsp);
+            Some(self.rb.method(probe, "unwrap_or_else", nsp, thin_vec![clo], nsp))
+        } else {
+            desc_body
         };
         if let Some(body) = desc_body {
             let ret = self.rb.ty_path(self.rb.global_path(&["std", "string", "String"], nsp));
@@ -1756,6 +1783,10 @@ impl<'a> Lcx<'a> {
             for m in &xd.members {
                 self.member_into(m, &mut a, FnKind::Method, false);
             }
+            if xd.inherits.iter().any(|t| type_head_name(t).as_deref() == Some("CustomStringConvertible")) {
+                let src = "impl ::rustyswift_rt::TsConditionalDescription for __TsSelf { fn ts_conditional_description(&self) -> ::std::string::String { Self::description(self) } }";
+                out.extend(self.glue_impl(src, &cg, &self_ty, |_, _| {}, xsp));
+            }
             out.push(self.rb.impl_(cg, None, self_ty.clone(), a, xsp));
         }
         // `g[r, c]` on an object: the accessors take `&self` (the fields are cells); the runtime
@@ -1783,6 +1814,7 @@ impl<'a> Lcx<'a> {
                 self.member_into(&m, &mut a, FnKind::Method, false);
             }
             self.settable_witnesses(pname, &mut a);
+            self.push_inferred_assoc_types(pname, &all_members, &mut a);
             let psp = self.sp(pty.span);
             let TypeKind::Path(segs) = &pty.kind else { continue };
             let path = self.type_path(segs, psp);
@@ -2428,7 +2460,11 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
 fn type_mentions_self(t: &Type) -> bool {
     match &t.kind {
         TypeKind::SelfType => true,
-        TypeKind::Path(segs) => segs.iter().any(|s| s.name.name == "Self" || s.generic_args.iter().any(type_mentions_self)),
+        // (`Self.A`, an associated type, is the object's: the forwarder declares `type A`)
+        TypeKind::Path(segs) => {
+            let projection = segs.len() == 2 && segs[0].name.name == "Self" && segs[0].generic_args.is_empty();
+            segs.iter().enumerate().any(|(i, s)| (s.name.name == "Self" && !(projection && i == 0)) || s.generic_args.iter().any(type_mentions_self))
+        }
         TypeKind::Array(a) | TypeKind::Optional(a) | TypeKind::Suppressed(a) => type_mentions_self(a),
         TypeKind::Dictionary(k, v) => type_mentions_self(k) || type_mentions_self(v),
         TypeKind::Tuple(ts, _) | TypeKind::Some(ts) | TypeKind::Any(ts) | TypeKind::Composition(ts) => ts.iter().any(type_mentions_self),

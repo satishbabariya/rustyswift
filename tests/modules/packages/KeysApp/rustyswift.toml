@@ -1,0 +1,7 @@
+# A client of a library whose own `Identifiable` hides the standard one.
+[package]
+name = "KeysApp"
+type = "bin"
+
+[dependencies]
+Keys = { path = "../Keys" }
