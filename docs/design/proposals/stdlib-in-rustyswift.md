@@ -155,7 +155,8 @@ How each is written:
   optimized, so `assert` does not fire in programs, before or after this change. (§2.3 makes
   `assert` follow the program's build.)
 - **`stride`** is generic over `T: AdditiveArithmetic & Comparable` (§5.3) and returns `[T]`, as
-  the runtime's version did. A zero stride traps with Swift's message. Each step is the runtime's
+  the runtime's version did. (It is now over `Strideable`, §2.17.) A zero stride traps with
+  Swift's message. Each step is the runtime's
   `_strideStep` (Swift's `Strideable._step`): an integer stride ends where the next value would
   overflow (`stride(from: Int8(125), through: .max, by: 1)` is 125, 126, 127), and a
   floating-point stride is `start + n * stride`, fused like Swift's `addingProduct`, so rounding
@@ -1047,7 +1048,7 @@ extension Double: Strideable, FloatingPoint, BinaryFloatingPoint {
   extensions are (`foreign_extension`). In it, and in an `extension BinaryInteger` or
   `FloatingPoint`, a bare `Stride` (and an integer's `Magnitude`) is `Self::Stride`.
 
-Not done:
+Not done here (all three are done in §2.17):
 - A program's own type cannot conform. Its witnesses' parameter conventions are inferred
   (`borrowing other: Day`), and the core's requirement takes `Self` by value. Its `Stride` is not
   inferred, and `Strideable` does not derive `PartialEq` as `Comparable` does. The fix is for
@@ -1074,6 +1075,81 @@ program and all 12 benchmark binaries (the same as §2.15's).
 - the extremes (`UInt.max`, `Int.min`, `Int32.min` to `Int32.max`).
 
 Its output equals swiftc's. `stdlib_core_advanced_trap.swift` still traps at the caller.
+
+### 2.17 A program's `Strideable` types, `stride` over `Strideable` (#481)
+
+The leftovers of §2.16. The compiler now reads the core's protocols from its interface
+(`Index::core`, which #503 added for property requirements), so a program's type can conform:
+
+```swift
+struct Day: Strideable {
+    var n: Int
+    func distance(to other: Day) -> Int { other.n - n }
+    func advanced(by k: Int) -> Day { Day(n: n + k) }
+}
+print(stride(from: Day(n: 1), to: Day(n: 15), by: 7).map { $0.n })   // [1, 8]
+func steps<T: Strideable>(_ a: T, _ b: T) -> Int where T.Stride == Int { a.distance(to: b) * 2 }
+```
+
+**A program's type conforming** (`tests/run/strideable_conformance.swift`).
+- **Witnesses.** A conformance to a protocol the program does not declare but the core does is
+  routed like one to the program's own protocols (`Lcx::protocol_info`): the members that
+  witness its requirements go into `impl ::rustyswift_core::Strideable for Day`. The core's
+  requirement names join the program's in the borrow inference's exclusions (C2,
+  `param_candidates`), so `distance(to other: Day)` takes `Day` by value, as the requirement
+  declares, and calls of it on a generic `T` pass it by value too.
+- **`Stride`** is inferred from the witnesses against the core's requirements
+  (`infer_assoc_type` reads the protocol's own index), or taken from a `typealias Stride`.
+- **Comparison.** Swift gives a `Strideable` type `==` and `<` in `extension Strideable`
+  (`x.distance(to: y) == 0`, `> 0`), and uses them even where the stored properties could be
+  compared: `Day(n: 1, tag: "a") == Day(n: 1, tag: "b")` is `true`. Deriving `PartialEq` and
+  `PartialOrd` would compare the fields instead. A blanket `impl<T: Strideable> PartialEq for T` in
+  the core conflicts with every other impl, so the compiler writes the two operators for the
+  type (`strideable_ops`), with borrowed operands, as if the program had declared them; a `==` or
+  `<` the type declares replaces its own. `Hashable` still hashes the fields, as Swift's
+  synthesized `hash(into:)` does.
+
+**`stride` over `Strideable`** (`tests/run/stride_strideable.swift`). `stride(from:to:by:)` and
+`stride(from:through:by:)` take `T: Strideable` and `by stride: T.Stride`, as Swift's do. So
+`stride(from: UInt8(10), to: 0, by: -3)` now compiles (the stride is an `Int`), and so does a
+program's type. Each step is a new requirement, Swift's `_step`, which the core declares as
+`static func _step(after current: Self, from start: Self, by stride: Stride, index n: Int) -> Self?`:
+- its default, in `extension Strideable`, is `current.advanced(by: stride)`;
+- the integers' witnesses call `_advancedIfRepresentable(by:)` (`Integers.swift`), the
+  non-trapping `_advanced(by:)`, so a stride ends where the next value would overflow;
+- the floats' are `Double(n).mul_add(stride, start)`, fused like `addingProduct`.
+
+The runtime's `_strideStep` and `AdditiveArithmetic::ts_stride_step` are gone. This needed three
+compiler changes:
+- In the core, an extension member of a numeric protocol it declares that implements one of
+  its requirements is the requirement's default in the trait (`lower_items`). Before, every
+  such member went into the extension trait (`foreign_extension`), which a program's type does
+  not implement.
+- A static default that takes or returns `Self` (`-> Self?`) gets `where Self: Sized`; the trait
+  itself is not `Sized`.
+- `T.Stride.zero` is `<T::Stride as ::rustyswift_rt::AdditiveArithmetic>::zero()`. A call of a
+  core function with a parameter typed `T.Stride` types its arguments separately
+  (`core_assoc_args`): the arguments typed `T` share one numeric type (`Int8` in
+  `stride(from: Int8(1), to: 5, by: 2)`), and the stride has that type's `Stride` (`Int`). The
+  number types' associated types are read from the `where` clauses of the core's protocols
+  (`ProtocolInfo::same_types`: `BinaryInteger`'s `Stride == Int`). The core's interface does not
+  carry the conformance extensions (`extension Int8: Strideable { typealias Stride = Int }`).
+
+**`where T.Stride == Int`** (`tests/run/where_assoc_concrete.swift`). A same-type requirement
+on an associated type of a core protocol lowers like one on a program's protocol:
+`T: ::rustyswift_core::Strideable<Stride = i64>` (`assoc_same_type`), also through a refining
+protocol (`T: BinaryInteger`).
+
+**Generated code.** Identical opcode sequences, against `main`'s compiler, for four
+`@inline(never)` loops at `-O`: `stride(from:to:by:)` over `Int`, `stride(from:through:by:)` over
+`Double`, and the two over `UInt8` and `Int16` (132, 116, 78 and 80 instructions).
+
+**Tests.** The three tests above. Each output equals swiftc's (with `Array(stride(…))` where
+Swift prints a `StrideTo`). They cover a struct with an inferred `Stride`, an extension
+conformance with a declared `Stride = Double`, an enum, a declared `==`, `Hashable`, `sorted()`
+and `min()`, generic functions over `T: Strideable`, integer overflow at the end of a stride,
+float strides, and `where T.Stride == Int` / `== Double` through `Strideable` and
+`BinaryInteger`.
 
 ## 3. Results
 
@@ -1239,10 +1315,9 @@ Each item was hit in this pilot or in the attempts that preceded it.
    receiver's type, and `truncatingRemainder(dividingBy:)` and the other float methods return it.
    `tests/run/numeric_protocol_extensions.swift` covers this. `T(x)` between two generic
    integer types and `numericCast` are done (§2.6). `Strideable` and its `Stride` are
-   done too (§2.16), except for a program's own types conforming to it. A program calling a core member with a `Self` parameter on a generic `T` cannot
+   done too (§2.16), and a program's own types conform to it (§2.17). A program calling a core member with a `Self` parameter on a generic `T` cannot
    pass a literal, because the compiler does not read the core's interface yet (step 7).
-   `stride` is written with `T: AdditiveArithmetic & Comparable`, which is what the runtime's
-   version accepted (`stdlib/Stride.swift`, §2.1).
+   `stride` is written over `Strideable`, as Swift's is (`stdlib/Stride.swift`, §2.17).
    The per-type members (`magnitude`, `Self.max`, the floating-point constants,
    `squareRoot()`, `rounded()`) and `Strideable` need the same thing: a protocol whose
    requirements each type implements in the core. Swift's standard library declares
@@ -1305,7 +1380,7 @@ comparison of the moved functions, as in section 3.
    members written with the protocols' operators moved, then `numericCast`, the bit counts and
    the integer strides, then the floating-point protocol extension (§2.7). The per-type members
    moved once the core declared the protocols (§2.10, §2.11, §2.14), and `Strideable` is the
-   core's (§2.16).
+   core's (§2.16), with `stride` over it and a program's types conforming (§2.17).
 4. **Range extensions (§5.1).** Then `clamped(to:)`, `overlaps`, `~=`.
 5. **`Array` and `Optional` members (§5.5).** Move the non-resizing ones first (`swapAt`,
    `sort(by:)`). The resizing ones follow once programs' members are renamed when they shadow.

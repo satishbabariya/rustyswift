@@ -179,7 +179,7 @@ These Swift protocols map to Rust traits, and declaring them derives the impleme
 | `AdditiveArithmetic`, `Numeric`, `SignedNumeric` | the runtime's traits of the same names | `+`, `-`, `*`, negation, integer literals and `zero` in generic code |
 | `BinaryInteger`, `FixedWidthInteger`, `SignedInteger`, `UnsignedInteger` | the standard library's traits (declared in RustySwift, `stdlib/Numeric.swift`) | also `/`, `%`, comparison, `T.max`, `T.min`, `T.bitWidth`, `T.isSigned`, `magnitude`, `isMultiple(of:)`, the bit counts, `T(x)` and `Int(x)` from any integer, `numericCast` |
 | `FloatingPoint`, `BinaryFloatingPoint` | the standard library's traits (`stdlib/Numeric.swift`) | also `/`, float literals, `squareRoot()`, `round(_:)`, `T(x)`, the constants (`T.pi`, `T.infinity`, `T.ulpOfOne`, …), `magnitude`, `sign` |
-| `Strideable` | the standard library's trait (`stdlib/Numeric.swift`) | `advanced(by:)`, `distance(to:)` and `T.Stride`; the integers (`Stride` is `Int`) and the floating-point types (`Stride` is `Self`) conform, your own types cannot yet |
+| `Strideable` | the standard library's trait (`stdlib/Numeric.swift`) | `advanced(by:)`, `distance(to:)` and `T.Stride`; the integers (`Stride` is `Int`) and the floating-point types (`Stride` is `Self`) conform, and so can your own types; `stride(from:to:by:)` works over any of them |
 
 Generic numeric code uses the numeric protocols as in Swift; the integer types, `Double` and
 `Float` conform:
@@ -246,6 +246,28 @@ print(walk(1, by: 3, 4), walk(0.5, by: 0.25, 3), 5.hop(3), UInt8(9).distance(to:
 
 ```output
 [1, 4, 7, 10] [0.5, 0.75, 1.0] 11 -7
+```
+
+Your own type conforms with `distance(to:)` and `advanced(by:)`. `Stride` is what they take and
+return (here `Int`), or a `typealias Stride`. As in Swift, a `Strideable` type compares by
+`distance(to:)`: `==` and `<` come from it, unless the type declares its own. `stride` and
+generic code over `T: Strideable` take it like a number:
+
+```swift
+struct Day: Strideable {
+    var n: Int
+    func distance(to other: Day) -> Int { other.n - n }
+    func advanced(by k: Int) -> Day { Day(n: n + k) }
+}
+func span<T: Strideable>(_ a: T, _ b: T) -> T.Stride { a.distance(to: b) }
+let monday = Day(n: 1)
+print(monday.advanced(by: 6).n, span(monday, Day(n: 5)), monday < Day(n: 2), monday == Day(n: 1))
+print(stride(from: monday, to: Day(n: 15), by: 7).map { $0.n })
+```
+
+```output
+7 4 true true
+[1, 8]
 ```
 
 A protocol of your own can refine one of them, and the standard types can conform to it:
@@ -522,7 +544,8 @@ Every type parameter is implicitly `Clone` (it can be `copy`'d), mirroring Swift
 
 A same-type constraint on an associated type works (`where S.Element == Int`,
 `where C.Item == String`), also between two associated types or written the other way round
-(`where A.Element == B.Element`, `where T == S.Element`). On a function's own type parameter,
+(`where A.Element == B.Element`, `where T == S.Element`), and on a numeric protocol's
+associated type (`where T.Stride == Int` with `T: Strideable`). On a function's own type parameter,
 `where T == U` and `where T == Int` make the two the same type, so one is enough: the function
 is compiled as if it had only `T`, and `U` means `T`. Extensions can be constrained the same
 way (see [Generic types](#generic-types)). A member's own `where` on its type's parameters

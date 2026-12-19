@@ -466,7 +466,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | `Sendable` classes, and observers, declared in a class | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | a member's own `where` on its type's parameters (`func f() where First == Second` inside `Pair`); the same constraint on an extension works | planned | |
 | throwing closures passed to `sorted(by:)`, `reduce` and other standard-library methods (`map`, `filter`, `compactMap`, `forEach`, `allSatisfy`, `contains(where:)`, `first(where:)` work) | not decided | |
-| your own type conforming to `Strideable` (generic code over `T: Strideable` works with the numbers), and `stride(from:to:by:)` over a `Strideable` type rather than over `AdditiveArithmetic & Comparable` | not yet | [#481](https://github.com/satishbabariya/rustyswift/issues/481) |
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
