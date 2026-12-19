@@ -71,7 +71,7 @@ impl Lcx<'_> {
             return None;
         }
         let t = self.type_of(e)?;
-        let TypeKind::Path(segs) = &self.norm_ty(&t).kind else { return None };
+        let TypeKind::Path(segs) = &self.norm_cow(&t).kind else { return None };
         let [seg] = segs.as_slice() else { return None };
         self.actors.contains(&seg.name.name).then(|| seg.name.name.clone())
     }

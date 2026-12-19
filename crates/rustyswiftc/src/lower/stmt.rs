@@ -230,7 +230,7 @@ impl<'a> Lcx<'a> {
                 let iter = if generic_collection {
                     iter
                 } else if matches!(seq.kind, ExprKind::Ident(..))
-                    && self.type_of(seq).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
+                    && self.type_of(seq).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
                 {
                     let isp = iter.span;
                     self.rb.method(iter, "clone", isp, ThinVec::new(), isp)
@@ -249,7 +249,7 @@ impl<'a> Lcx<'a> {
                 // of the program for a top-level one), and any other sequence is kept by the loop
                 // until it ends (`ts_keep_alive`), as Swift's iterator keeps the buffer
                 let classes = !generic_collection && !matches!(seq.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)) && (elem.as_ref().is_some_and(|t| self.is_class_ref(t))
-                        || self.type_of(seq).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Dictionary(k, v) if self.is_class_ref(k) || self.is_class_ref(v))));
+                        || self.type_of(seq).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Dictionary(k, v) if self.is_class_ref(k) || self.is_class_ref(v))));
                 // (a variable: a local, not a property read through implicit `self`, which is
                 // already a copy)
                 let named = classes && matches!(seq.kind, ExprKind::Ident(..)) && matches!(&iter.kind, r::ExprKind::Path(None, p) if p.segments.len() == 1);
@@ -438,7 +438,7 @@ impl<'a> Lcx<'a> {
             }
             _ => return None,
         };
-        let xn = self.norm_ty(&x);
+        let xn = self.norm_cow(&x);
         (matches!(&xn.kind, TypeKind::Path(ps) if ps.len() == 1 && ps[0].generic_args.is_empty() && self.is_generic_name(&ps[0].name.name)) && !self.is_class_ref(&xn)).then_some((x, false))
     }
 
@@ -579,7 +579,7 @@ impl<'a> Lcx<'a> {
                     (Some(t), PatternKind::Ident(_), Some(Expr { kind: ExprKind::Closure(c), .. }))
                         if v.is_let
                             && c.captures.is_empty()
-                            && shareable_fn_type(&self.norm_ty(t))
+                            && shareable_fn_type(&self.norm_cow(t))
                             && self.closure_mutates_captures(c) =>
                     {
                         Some(t.clone())
@@ -611,7 +611,7 @@ impl<'a> Lcx<'a> {
                 let mut init = match &fn_literal_annot {
                     // (the declared result type stays on the closure, which an unboxed closure
                     // otherwise leaves to inference)
-                    Some(t) => v.init.as_ref().map(|e| match (&e.kind, &self.norm_ty(t).kind) {
+                    Some(t) => v.init.as_ref().map(|e| match (&e.kind, &self.norm_cow(t).kind) {
                         (ExprKind::Closure(c), TypeKind::Function { ret, effects, .. }) if c.ret.is_none() && effects.throws.is_none() && !effects.is_async && !is_void(Some(ret)) => {
                             let mut c = (**c).clone();
                             c.ret = Some((**ret).clone());
@@ -625,7 +625,7 @@ impl<'a> Lcx<'a> {
                 // `var x: T?` with no initializer starts as `nil`, as in Swift (#271)
                 if init.is_none()
                     && !v.is_let
-                    && annot.is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_)))
+                    && annot.is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Optional(_)))
                 {
                     init = Some(self.rb.expr_path(self.rb.global_path(&["std", "option", "Option", "None"], sp)));
                 }

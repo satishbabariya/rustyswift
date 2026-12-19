@@ -823,7 +823,7 @@ impl<'a> Lcx<'a> {
     /// `dyn C__Class<Args>`, the type a downcast to the dispatch class `ty` asks for; `None`
     /// (reported) when a generic class is named without its arguments.
     pub fn dispatch_cast_ty(&mut self, target: &str, ty: &Type, sp: rustc_span::Span) -> Option<Box<r::Ty>> {
-        let args = match &self.norm_ty(ty).kind {
+        let args = match &self.norm_cow(ty).kind {
             TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.clone()).unwrap_or_default(),
             _ => vec![],
         };
@@ -1995,7 +1995,7 @@ impl<'a> Lcx<'a> {
         for p in &info.props {
             let lsp = bsp.shrink_to_lo();
             let ty = p.ty.as_ref().map(|t| self.ty(t, TyPos::Other));
-            let optional = p.ty.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_)));
+            let optional = p.ty.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Optional(_)));
             let def = match &p.default {
                 Some(e) => Some(self.expr_expect(e, p.ty.as_ref())),
                 None if optional && p.kind != PropKind::Let => Some(self.rb.expr_global(&["std", "option", "Option", "None"], lsp)),

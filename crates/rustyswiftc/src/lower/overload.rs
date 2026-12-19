@@ -159,7 +159,7 @@ impl Lcx<'_> {
 
     /// The crate type a receiver value has (`Shape` for `s: Shape`, or a class reference).
     fn type_name_of(&self, e: &Expr) -> Option<String> {
-        match &self.norm_ty(&self.type_of(e)?).kind {
+        match &self.norm_cow(&self.type_of(e)?).kind {
             TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
             _ => None,
         }
@@ -172,7 +172,7 @@ impl Lcx<'_> {
             if matches!(name, "none" | "some") {
                 return Some(EXACT);
             }
-            let fit = self.implicit_member_fit(&self.norm_ty(i), name)?;
+            let fit = self.implicit_member_fit(&self.norm_cow(i), name)?;
             return Some(fit.min(PROMOTED));
         }
         let p = p.clone();
@@ -199,7 +199,7 @@ impl Lcx<'_> {
             _ => return None,
         };
         let ps: Vec<Type> = params.iter().map(|t| self.norm_ty(t)).collect();
-        let ret = self.norm_ty(ret);
+        let ret = self.norm_cow(ret);
         // operands of an arithmetic operator must be numbers (or crate types, which may
         // overload it); `+` also takes strings and arrays
         if let ExprKind::Binary(op, l, r) = &e.kind
@@ -242,7 +242,7 @@ impl Lcx<'_> {
     }
 
     fn arg_fit(&self, param: &Type, arg: &Expr) -> Option<u32> {
-        let p = self.norm_ty(param);
+        let p = self.norm_cow(param);
         // a literal for an optional: promoted (`f(3)` with `f(_: Int?)`, #317)
         if let TypeKind::Optional(i) = &p.kind
             && matches!(arg.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Array(_) | ExprKind::Dictionary(_))
@@ -334,7 +334,7 @@ impl Lcx<'_> {
                     _ => None,
                 };
                 let inner = match &p.kind {
-                    TypeKind::Optional(i) => self.norm_ty(i),
+                    TypeKind::Optional(i) => self.norm_cow(i),
                     _ => p.clone(),
                 };
                 return match head(&inner) {
@@ -354,8 +354,8 @@ impl Lcx<'_> {
         }
         // `[_]` from an empty literal, a value promoted to an optional, an existential
         match (&p.kind, &a.kind) {
-            (TypeKind::Optional(i), _) if !matches!(a.kind, TypeKind::Optional(_)) && type_text(&self.norm_ty(i)) == at => Some(PROMOTED),
-            (TypeKind::Optional(i), _) if !matches!(a.kind, TypeKind::Optional(_)) && loose_match(&self.norm_ty(i), &a) => Some(CONVERTS),
+            (TypeKind::Optional(i), _) if !matches!(a.kind, TypeKind::Optional(_)) && type_text(&self.norm_cow(i)) == at => Some(PROMOTED),
+            (TypeKind::Optional(i), _) if !matches!(a.kind, TypeKind::Optional(_)) && loose_match(&self.norm_cow(i), &a) => Some(CONVERTS),
             (TypeKind::Any(_), _) => Some(CONVERTS),
             _ if loose_match(&p, &a) => Some(CONVERTS),
             _ => None,

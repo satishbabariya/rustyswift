@@ -77,7 +77,7 @@ impl<'a> Lcx<'a> {
 
     /// The class a value of type `t` refers to (`C`, `C<Int>`).
     pub fn class_of_type(&self, t: &Type) -> Option<String> {
-        match &self.norm_ty(t).kind {
+        match &self.norm_cow(t).kind {
             TypeKind::Path(segs) if segs.len() == 1 && self.is_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) => {
                 Some(segs[0].name.name.clone())
             }
@@ -89,7 +89,7 @@ impl<'a> Lcx<'a> {
     /// subclasses): its stored properties are reached through the dispatch trait.
     pub fn generic_class_of(&self, e: &Expr) -> Option<String> {
         let t = self.type_of(e)?;
-        let TypeKind::Path(segs) = &self.norm_ty(&t).kind else { return None };
+        let TypeKind::Path(segs) = &self.norm_cow(&t).kind else { return None };
         let [seg] = segs.as_slice() else { return None };
         if !self.is_generic_name(&seg.name.name) {
             return None;
@@ -103,13 +103,13 @@ impl<'a> Lcx<'a> {
 
     /// Is `t` an optional class reference (`C?`)?
     fn optional_class(&self, t: &Type) -> bool {
-        matches!(&self.norm_ty(t).kind, TypeKind::Optional(i) if self.class_of_type(i).is_some() || self.is_class_existential(i))
+        matches!(&self.norm_cow(t).kind, TypeKind::Optional(i) if self.class_of_type(i).is_some() || self.is_class_existential(i))
     }
 
     /// Is a value of type `t` a class reference: a class, a class existential, an optional of
     /// one, or a tuple with one (a `Dictionary` element)?
     pub fn is_class_ref(&self, t: &Type) -> bool {
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         match &t.kind {
             TypeKind::Optional(i) => self.is_class_ref(i),
             TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.is_class_ref(t)),
@@ -131,7 +131,7 @@ impl<'a> Lcx<'a> {
 
     /// `any P` (or `P`) for a crate protocol `P` that is not class-constrained: `P`.
     fn plain_existential(&self, t: &Type) -> Option<String> {
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         let inner = match &t.kind {
             TypeKind::Any(ps) if ps.len() == 1 => &ps[0],
             _ => &t,
@@ -227,7 +227,7 @@ impl<'a> Lcx<'a> {
     /// `any Error` (or `Error`): an untyped error value, a `Box<dyn Error>`.
     pub fn is_error_existential(&self, t: &Type) -> bool {
         // (`Error` normalizes to `any Error`)
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         let error = |t: &Type| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Error");
         !self.ix.types.contains("Error") && matches!(&t.kind, TypeKind::Any(ps) if matches!(ps.as_slice(), [p] if error(p)))
     }
@@ -512,7 +512,7 @@ impl<'a> Lcx<'a> {
             return None;
         }
         let bt = self.type_of(base)?;
-        let builtin = match &self.norm_ty(&bt).kind {
+        let builtin = match &self.norm_cow(&bt).kind {
             TypeKind::Array(_) | TypeKind::Dictionary(..) => true,
             TypeKind::Path(segs) => segs.len() == 1 && matches!(segs[0].name.name.as_str(), "String" | "Set") && !self.ix.types.contains(&segs[0].name.name),
             _ => false,
@@ -1085,7 +1085,7 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.hier_upcast(e, expected, sp) {
             return Some(v);
         }
-        if matches!(self.norm_ty(expected).kind, TypeKind::Optional(_)) || !self.is_class_existential(expected) {
+        if matches!(self.norm_cow(expected).kind, TypeKind::Optional(_)) || !self.is_class_existential(expected) {
             return None;
         }
         if matches!(e.kind, ExprKind::Nil) || self.class_of_expr(e).is_none() {
@@ -1114,7 +1114,7 @@ impl<'a> Lcx<'a> {
             // `find(name) as? Box` on an optional class value: nil stays nil (false for `is`)
             // the wrapped value: a class, or an existential (`[String: Acc]` lookups, `Acc?`)
             // that may hold one
-            let w = self.norm_ty(wrapped);
+            let w = self.norm_cow(wrapped);
             let holds_class = self.class_of_type(wrapped).is_some() || self.is_class_existential(&w) || self.plain_existential(&w).is_some();
             if kind == CastKind::As || !holds_class {
                 return None;
@@ -1188,7 +1188,7 @@ impl<'a> Lcx<'a> {
         let it = self.type_of(inner).map(|t| self.norm_ty(&t))?;
         // `lastError as? T` with `lastError: Error?`: `nil` stays `nil`
         let optional = match &it.kind {
-            TypeKind::Optional(w) if self.is_error_existential(&self.norm_ty(w)) => true,
+            TypeKind::Optional(w) if self.is_error_existential(&self.norm_cow(w)) => true,
             _ if self.is_error_existential(&it) => false,
             _ => return None,
         };
@@ -1879,7 +1879,7 @@ impl<'a> Lcx<'a> {
                 field(self, i)
             }
             PropKind::Weak => {
-                let TypeKind::Optional(inner) = &self.norm_ty(&t).kind else {
+                let TypeKind::Optional(inner) = &self.norm_cow(&t).kind else {
                     self.err(p.span, format!("'weak' variable should have optional type '{}?'", type_head_name(&t).unwrap_or_default()));
                     return self.rb.ty_infer(psp);
                 };
@@ -1971,7 +1971,7 @@ impl<'a> Lcx<'a> {
             for p in &info.props {
                 let lsp = bsp.shrink_to_lo();
                 let ty = p.ty.as_ref().map(|t| self.ty(t, TyPos::Other));
-                let optional = p.ty.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Optional(_)));
+                let optional = p.ty.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Optional(_)));
                 let def = match &p.default {
                     Some(e) => Some(self.expr_expect(e, p.ty.as_ref())),
                     None if optional && p.kind != PropKind::Let => Some(self.rb.expr_global(&["std", "option", "Option", "None"], lsp)),

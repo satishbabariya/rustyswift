@@ -208,6 +208,37 @@ impl<'a> Lcx<'a> {
         self.norm_depth(t, 0)
     }
 
+    /// (borrowed when `t` is already canonical, as most types are: normalizing is on the hot
+    /// path of type inference, and copying every type it looked at was a tenth of lowering)
+    pub fn norm_cow<'t>(&self, t: &'t Type) -> std::borrow::Cow<'t, Type> {
+        if self.is_normal(t, 0) { std::borrow::Cow::Borrowed(t) } else { std::borrow::Cow::Owned(self.norm_depth(t, 0)) }
+    }
+
+    /// Whether `norm_depth(t, depth)` would return `t` unchanged (`false` when unsure).
+    fn is_normal(&self, t: &Type, depth: u32) -> bool {
+        match &t.kind {
+            TypeKind::Path(segs) if segs.len() == 1 && depth < 16 => {
+                let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);
+                if self.ix.alias_targets.contains_key(n) || self.ix.generic_aliases.contains_key(n) {
+                    return false;
+                }
+                if self.ix.types.contains(n) || self.is_generic_name(n) {
+                    return true;
+                }
+                match (n.as_str(), ga.len()) {
+                    ("Array" | "ArraySlice" | "ContiguousArray" | "Optional", 1) | ("Dictionary", 2) => false,
+                    ("Array" | "Dictionary" | "Optional" | "Error", 0) => false,
+                    _ => true,
+                }
+            }
+            TypeKind::SelfType => false,
+            TypeKind::Array(e) | TypeKind::Optional(e) => self.is_normal(e, depth + 1),
+            TypeKind::Dictionary(k, v) => self.is_normal(k, depth + 1) && self.is_normal(v, depth + 1),
+            TypeKind::Tuple(ts, _) if depth < 16 => ts.iter().all(|x| self.is_normal(x, depth + 1)),
+            _ => true,
+        }
+    }
+
     fn norm_depth(&self, t: &Type, depth: u32) -> Type {
         let go = |t: &Type| Box::new(self.norm_depth(t, depth + 1));
         match &t.kind {
@@ -258,7 +289,7 @@ impl<'a> Lcx<'a> {
 
     /// The Rust primitive for a (normalized) Swift numeric type.
     pub fn numeric_of(&self, t: &Type) -> Option<&'static str> {
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         let (n, ga) = single_name(&t)?;
         if !ga.is_empty() || self.ix.types.contains(n) || self.is_generic_name(n) {
             return None;
@@ -738,7 +769,7 @@ impl<'a> Lcx<'a> {
         let bt = self.type_of(base)?;
         // `stock?.item.sku`: the step's own type is taken from the base's unwrapped value
         // (`type_of` makes the whole chain optional)
-        if let TypeKind::Optional(_) = &self.norm_ty(&bt).kind
+        if let TypeKind::Optional(_) = &self.norm_cow(&bt).kind
             && super::expr::chain_spine_has_optional(base)
             && !matches!(base.kind, ExprKind::OptionalChain(_))
             && let Some(plain) = self.type_of_plain(base)
@@ -796,7 +827,7 @@ impl<'a> Lcx<'a> {
 
     /// Type of property `name` on a value of type `owner`.
     pub fn member_type(&self, owner: &Type, name: &str) -> Option<Type> {
-        let o = self.norm_ty(owner);
+        let o = self.norm_cow(owner);
         if name == "description" {
             return Some(named_type("String"));
         }
@@ -954,7 +985,7 @@ impl<'a> Lcx<'a> {
                 continue;
             }
             let Some(at) = self.type_of(unborrowed(&args[i].value)) else { continue };
-            let (pt, at) = (self.norm_ty(&p.ty), self.norm_ty(&at));
+            let (pt, at) = (self.norm_cow(&p.ty), self.norm_cow(&at));
             for g in &f.generics {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
@@ -970,7 +1001,7 @@ impl<'a> Lcx<'a> {
         for (p, m) in f.params.iter().zip(mapping) {
             let super::expr::ArgMap::Arg(i) = m else { continue };
             let ExprKind::Closure(c) = &args[i].value.kind else { continue };
-            let pt = self.norm_ty(&p.ty);
+            let pt = self.norm_cow(&p.ty);
             let TypeKind::Function { params: fps, effects, .. } = &pt.kind else { continue };
             let mut cps = vec![];
             for (k, fp) in fps.iter().enumerate() {
@@ -998,7 +1029,7 @@ impl<'a> Lcx<'a> {
             return None;
         }
         // `C.Element` with `C` bound to a String: `Character` (#330)
-        let r = self.resolve_assoc_paths(&self.norm_ty(r), &map);
+        let r = self.resolve_assoc_paths(&self.norm_cow(r), &map);
         Some(self.norm_ty(&subst(&r, &map, None)))
     }
 
@@ -1139,7 +1170,7 @@ impl<'a> Lcx<'a> {
         let index = self.ix.property_type(n, "startIndex").map(|t| self.norm_ty(t));
         if let Some(index) = index
             && let Some(s) = self.ix.subscripts.get(n).and_then(|subs| {
-                subs.iter().find(|s| s.generics.is_empty() && matches!(s.params.as_slice(), [p] if p.label.is_none() && crate::overloads::type_text(&self.norm_ty(&p.ty)) == crate::overloads::type_text(&index)))
+                subs.iter().find(|s| s.generics.is_empty() && matches!(s.params.as_slice(), [p] if p.label.is_none() && crate::overloads::type_text(&self.norm_cow(&p.ty)) == crate::overloads::type_text(&index)))
             })
         {
             return Some(s.ret.clone());
@@ -1556,7 +1587,7 @@ impl<'a> Lcx<'a> {
                     super::expr::ArgMap::Default => return None,
                 };
                 // a variadic parameter's type is already the array (`T...` is `[T]`)
-                super::item::bind_assoc(&p.ty, &self.norm_ty(&at), gp)
+                super::item::bind_assoc(&p.ty, &self.norm_cow(&at), gp)
             });
             match t {
                 Some(t) => found.push(t),
@@ -1576,7 +1607,7 @@ impl<'a> Lcx<'a> {
         }
         let mut found = vec![];
         for gp in gps {
-            let t = c.declared_payload_types.iter().zip(args).find_map(|(pt, a)| super::item::bind_assoc(pt, &self.norm_ty(&self.type_of(&a.value)?), gp));
+            let t = c.declared_payload_types.iter().zip(args).find_map(|(pt, a)| super::item::bind_assoc(pt, &self.norm_cow(&self.type_of(&a.value)?), gp));
             match t {
                 Some(t) => found.push(t),
                 None => return bare,
@@ -1618,7 +1649,7 @@ impl<'a> Lcx<'a> {
                 // `Array("abc")`, `Array(xs.prefix(2))`: the sequence's elements (#138)
                 "Array" if matches!(args, [a] if a.label.is_none()) => {
                     let st = self.type_of(&args[0].value)?;
-                    Some(mk(TypeKind::Array(Box::new(self.seq_elem(&self.norm_ty(&st))?))))
+                    Some(mk(TypeKind::Array(Box::new(self.seq_elem(&self.norm_cow(&st))?))))
                 }
                 // `Dictionary(grouping: words, by: { $0.first! })`: `[Key: [Element]]` (#138)
                 "Dictionary" if matches!(args, [a, b] if a.label.as_ref().is_some_and(|l| l.name == "grouping") && b.label.as_ref().is_some_and(|l| l.name == "by")) => {
@@ -1638,7 +1669,7 @@ impl<'a> Lcx<'a> {
                 "Set" if gargs.len() == 1 => Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY }),
                 "Set" if matches!(args, [a] if a.label.is_none()) => {
                     let st = self.type_of(&args[0].value)?;
-                    let el = self.seq_elem(&self.norm_ty(&st))?;
+                    let el = self.seq_elem(&self.norm_cow(&st))?;
                     Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Set".into(), span: Span::DUMMY }, generic_args: vec![el] }]), span: Span::DUMMY })
                 }
                 // `Result<Int, any Error>(catching: …)`: the written arguments; `Result { try … }`:

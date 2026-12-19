@@ -209,6 +209,10 @@ pub struct Index {
     pub funcs_by_base: HashMap<String, Vec<FuncInfo>>,
     /// methods (and inits, base "init") by base name, with owner type
     pub methods_by_base: HashMap<String, Vec<(String, FuncInfo)>>,
+    /// `methods_by_base[base]`'s positions by owner, built on first use (the index doesn't change
+    /// once built): a common name (`init`, `describe`) has an entry for most types of a large
+    /// module, and filtering all of them for each lookup was quadratic
+    methods_by_owner: std::cell::OnceCell<HashMap<String, HashMap<String, Vec<usize>>>>,
     pub structs: HashMap<String, StructInfo>,
     /// enum name → case name → info
     pub enums: HashMap<String, Vec<(String, CaseInfo)>>,
@@ -759,7 +763,22 @@ impl Index {
     /// Methods named `base` declared on `name` or on a protocol it conforms to.
     pub fn methods_on(&self, name: &str, base: &str) -> Vec<&FuncInfo> {
         let owners = self.owners_for(name);
-        let mut v: Vec<(&String, &FuncInfo)> = self.methods_by_base.get(base).map(|v| v.iter().filter(|(o, _)| owners.contains(o)).map(|(o, f)| (o, f)).collect()).unwrap_or_default();
+        let Some(all) = self.methods_by_base.get(base) else { return vec![] };
+        let by_owner = self.methods_by_owner.get_or_init(|| {
+            let mut m: HashMap<String, HashMap<String, Vec<usize>>> = HashMap::default();
+            for (b, v) in &self.methods_by_base {
+                let slots = m.entry(b.clone()).or_default();
+                for (i, (o, _)) in v.iter().enumerate() {
+                    slots.entry(o.clone()).or_default().push(i);
+                }
+            }
+            m
+        });
+        let mut at: Vec<usize> = by_owner.get(base).map(|slots| owners.iter().filter_map(|o| slots.get(o)).flatten().copied().collect()).unwrap_or_default();
+        // (in declaration order, as when filtered)
+        at.sort_unstable();
+        at.dedup();
+        let mut v: Vec<(&String, &FuncInfo)> = at.into_iter().map(|i| (&all[i].0, &all[i].1)).collect();
         // a class's own declaration before its superclass's: a covariant override returns
         // another type (#350)
         if self.hierarchy.superclass.contains_key(name) {

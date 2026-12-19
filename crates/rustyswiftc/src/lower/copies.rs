@@ -53,11 +53,11 @@ impl Lcx<'_> {
             || !self.borrowed_fors.contains(&seq.span)
             || !self.borrowable_place(seq)
             || self.is_generic_collection(seq)
-            || self.type_of(seq).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
+            || self.type_of(seq).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(s) if s.len() == 1 && matches!(s[0].name.name.as_str(), "Range" | "ClosedRange")))
         {
             return None;
         }
-        if self.elem_type(seq).is_some_and(|t| super::expr::type_is_generic(&self.norm_ty(&t), self)) {
+        if self.elem_type(seq).is_some_and(|t| super::expr::type_is_generic(&self.norm_cow(&t), self)) {
             // (a copy of an inferred borrow: the parameter is owned)
             if let Some(&o) = self.for_origins.get(&seq.span) {
                 self.param_copies.insert(o);
@@ -144,7 +144,7 @@ impl Lcx<'_> {
                 }
                 let owner = match &base.kind {
                     ExprKind::SelfValue => self.self_type_name(),
-                    _ => self.type_of(base).and_then(|t| crate::index::type_head_name(&self.norm_ty(&t))),
+                    _ => self.type_of(base).and_then(|t| crate::index::type_head_name(&self.norm_cow(&t))),
                 };
                 (owner, &name.name)
             }
@@ -203,7 +203,7 @@ impl Lcx<'_> {
 }
 
 fn base_is_tuple(l: &Lcx<'_>, base: &Expr) -> bool {
-    l.type_of(base).is_some_and(|t| matches!(l.norm_ty(&t).kind, TypeKind::Tuple(..)))
+    l.type_of(base).is_some_and(|t| matches!(l.norm_cow(&t).kind, TypeKind::Tuple(..)))
 }
 
 // ───────────────────────────────────────────── inferred `borrowing` parameters (C2)

@@ -470,7 +470,7 @@ impl<'a> Lcx<'a> {
                 let Some(ret) = f.ret.clone() else { continue };
                 // an iterator of this file that does not declare `AsyncIteratorProtocol` still
                 // works with `for await` (checked by shape), so it gets no generic conformance
-                let rn = self.norm_ty(&ret);
+                let rn = self.norm_cow(&ret);
                 if let Some(h) = crate::index::type_head_name(&rn)
                     && self.ix.is_local_type(&h)
                     && !self.ix.conformances.get(&h).is_some_and(|ps| ps.iter().any(|p| p == "AsyncIteratorProtocol"))
