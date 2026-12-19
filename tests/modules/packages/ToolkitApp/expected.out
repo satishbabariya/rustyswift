@@ -1,0 +1,13 @@
+2 2
+num 3
+op +
+word x
+op *
+num 4
+true
+HEY! 6 [11, 22]
+x false 10
+y true 90
+hey... OK! 14
+3.5
+[3.0, 12.0] 3.0
