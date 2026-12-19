@@ -455,8 +455,7 @@ impl<'a> Lcx<'a> {
         if let ExprKind::Call(callee, _) = &e.kind
             && let ExprKind::Ident(id, _) = &callee.kind
             && let Some((op, fixity)) = id.name.strip_prefix("__op").and(rustyswift_syntax::token::operator_of_fn_name(&id.name))
-            && !self.ix.funcs_by_base.contains_key(&id.name)
-            && !self.ix.methods.values().flatten().any(|f| f.base == id.name)
+            && !self.operator_implemented(&id.name)
             && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name))
         {
             let kind = match fixity {
