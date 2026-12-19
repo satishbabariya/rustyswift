@@ -47,6 +47,8 @@ const IGNORED: &[&str] = &[
     "propertyWrapper",
     "_spi",
     "_implementationOnly",
+    // a struct whose initializer with a `where` clause moved to an extension (`member_where.rs`)
+    "_bodyInit",
 ];
 
 /// `@inlinable`, `@inline(__always)`, `@inline(never)`: the attributes a computed property takes,

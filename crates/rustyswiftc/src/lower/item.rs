@@ -1482,6 +1482,7 @@ impl<'a> Lcx<'a> {
             };
             // the members see the extension's requirements (`where T: Numeric` types `0` as a `T`)
             self.push_generics(&Generics { params: generics.params.clone(), where_clause: xd.where_clause.clone(), span: generics.span });
+            self.ext_subst = subst.clone();
             let mut routed: HashMap<String, Vec<&Item>> = HashMap::default();
             let mut inherent = ThinVec::new();
             for m in &xd.members {
@@ -1496,6 +1497,13 @@ impl<'a> Lcx<'a> {
             }
             if !inherent.is_empty() {
                 out.push(self.rb.impl_(cg.clone(), None, self_ty.clone(), inherent, xsp));
+            }
+            // `p[i]` reaches the subscript through `SubscriptGet`, implemented under the
+            // extension's requirements too
+            for m in &xd.members {
+                if let ItemKind::Subscript(s) = &m.kind {
+                    self.subscript_impls(m, s, &cg, &self_ty, &mut out);
+                }
             }
             for c in &xd.inherits {
                 let cname = type_head_name(c).unwrap_or_default();
@@ -1515,6 +1523,7 @@ impl<'a> Lcx<'a> {
                 let path = self.type_path(segs, self.sp(c.span));
                 out.push(self.rb.impl_(cg.clone(), Some(path), self_ty.clone(), assoc, xsp));
             }
+            self.ext_subst.clear();
             self.generic_names.pop();
         }
         self.generic_names.pop();
@@ -2468,6 +2477,7 @@ impl<'a> Lcx<'a> {
         // declare field locals
         for (fname, fty) in &info.fields {
             let lsp = bsp.shrink_to_lo();
+            let fty = if self.ext_subst.is_empty() { fty.clone() } else { fty.as_ref().map(|t| super::tyenv::subst(t, &self.ext_subst, None)) };
             let ty = fty.as_ref().map(|t| self.ty(t, TyPos::Other));
             let def = info.field_defaults.get(fname).map(|e| self.expr_expect(e, fty.as_ref()));
             let pat = self.rb.pat_ident(&format!("__self_{fname}"), true, lsp);

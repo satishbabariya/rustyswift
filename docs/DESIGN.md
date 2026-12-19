@@ -1647,8 +1647,9 @@ condition.
     - `extension Sequence where Element == Int` is the bound `SequenceView<Element = i64>`, so
       it reaches every sequence of `Int`s, and `where Element == Character` reaches Strings.
   - In a protocol extension, `where Item == Int` is `Self: P<Item = i64>` on each default method.
-  - Not supported: a member's own `where` on its type's parameters
-    (`func both() where First == Second`).
+  - A member's own `where` on its type's parameters (`func both() where First == Second`)
+    moves the member into such an extension (`member_where.rs`; see
+    `design/decisions/member-where-clauses.md`).
 - `Sequence` extension members reach every sequence through `SequenceView` (#372). A member
   that returns `Self` on a lazy sequence reads it (the copy is a fresh lazy sequence of the
   remaining elements). A call on a generic `S: Sequence` reads a copy of `s`.

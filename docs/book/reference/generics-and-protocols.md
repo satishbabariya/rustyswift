@@ -548,9 +548,8 @@ A same-type constraint on an associated type works (`where S.Element == Int`,
 associated type (`where T.Stride == Int` with `T: Strideable`). On a function's own type parameter,
 `where T == U` and `where T == Int` make the two the same type, so one is enough: the function
 is compiled as if it had only `T`, and `U` means `T`. Extensions can be constrained the same
-way (see [Generic types](#generic-types)). A member's own `where` on its type's parameters
-(`func both() -> [First] where First == Second` inside `Pair`) is not supported yet. Put the
-member in a constrained extension instead.
+way (see [Generic types](#generic-types)), and so can a single member (see
+[A member's own `where` clause](#a-members-own-where-clause)).
 
 ```swift
 func sum<S: Sequence>(_ s: S) -> Int where S.Element == Int {
@@ -688,6 +687,84 @@ print(Box(value: "hi").shout(), Box(value: 21).twice(), Pair(first: 1, second: 2
 ```output
 HI! 42 [1, 2]
 ```
+
+### A member's own `where` clause
+
+A method, initializer, subscript or static method of a generic type (or of an extension,
+including a protocol extension) can have its own `where` clause on the type's parameters, as in
+Swift: `func same() -> Bool where First == Second, First: Equatable` inside `Pair`. The member
+exists only for the instantiations that meet it, exactly as if it were written in
+`extension Pair where First == Second, First: Equatable`, and inside it the requirements hold
+(`first == second` compares two `First`s). Requirements on the member's own type parameters stay
+with it (`func f<S: Sequence>(_ s: S) where S.Element == First, First: Equatable`). A computed
+property cannot have a `where` clause in Swift; put it in a constrained extension.
+
+```swift
+struct Pair<First, Second> {
+    var first: First
+    var second: Second
+
+    init(first: First, second: Second) {
+        self.first = first
+        self.second = second
+    }
+
+    init(both: First) where First == Second {
+        first = both
+        second = both
+    }
+
+    func same() -> Bool where First == Second, First: Equatable { first == second }
+
+    subscript(i: Int) -> First where First == Second {
+        i == 0 ? first : second
+    }
+
+    func label() -> String where First: CustomStringConvertible { "first: \(first.description)" }
+}
+
+extension Array {
+    func total() -> Int where Element == Int {
+        var s = 0
+        for x in self { s += x }
+        return s
+    }
+}
+
+func check<T: Equatable>(_ p: Pair<T, T>) -> Bool { p.same() }
+
+let p = Pair(both: 7)
+print(p.same(), p[1], Pair(first: 1, second: "one").label(), [1, 2, 3].total(), check(Pair(first: "a", second: "b")))
+```
+
+```output
+true 7 first: 1 6 false
+```
+
+A call that does not meet the requirements is an error in Swift's words:
+
+```swift,fail
+struct Pair<First, Second> {
+    var first: First
+    var second: Second
+    func same() -> Bool where First == Second, First: Equatable { first == second }
+}
+
+print(Pair(first: 1, second: "one").same())
+```
+
+```error
+instance method `same()` requires the types `Int` and `String` be equivalent
+```
+
+(Initializers, subscripts and static methods, and conformance requirements, "instance method
+`hashed()` requires that `Opaque` conform to `Hashable`", read the same way.) The same holds inside the type: an unconstrained method of `Pair` cannot call
+`same()`, but another member with the requirement can. A protocol requirement cannot be met by
+such a member, as in Swift: `struct Box<T>: Measured { func size() -> Int where T: Equatable }`
+is "type `Box<T>` does not conform to protocol `Measured`" (unless the protocol's extension
+gives `size()` a default). An initializer with a same-type `where` clause is not supported on a
+class yet, nor is a same-type `where` clause on a member of a class with a superclass or
+subclasses (see [Classes](classes.md)).
 
 ## Associated types
 

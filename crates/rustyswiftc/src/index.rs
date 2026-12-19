@@ -503,7 +503,7 @@ impl Index {
                         _ => {}
                     }
                 }
-                let has_init = s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)));
+                let has_init = s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))) || item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == crate::member_where::BODY_INIT_ATTR);
                 // `init()` is synthesized when every stored property has a default (an optional
                 // `var` defaults to `nil`)
                 info.default_init = !has_init
@@ -534,7 +534,7 @@ impl Index {
                 let mut info = StructInfo {
                     generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
                     generic_bounds: generic_bounds(&s.generics),
-                    body_init: s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))),
+                    body_init: s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))) || item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == crate::member_where::BODY_INIT_ATTR),
                     ..Default::default()
                 };
                 for m in &s.members {

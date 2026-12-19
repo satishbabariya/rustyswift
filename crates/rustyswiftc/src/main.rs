@@ -38,6 +38,7 @@ mod wrappers;
 mod index;
 mod liveness;
 mod lower;
+mod member_where;
 mod module;
 mod local_types;
 mod nested;
@@ -278,6 +279,9 @@ impl RustySwiftCallbacks {
         }
         // `where T == U`: one parameter replaces the other (#296); `extension Array where Element ==
         // Int` uses `Int` for `Element` (#304)
+        // `func f() where First == Second` inside `Pair`: the member moves to a constrained
+        // extension (`member_where.rs`)
+        diags.extend(member_where::hoist(&mut units, &mut externals));
         same_type::rewrite(&mut units, &mut externals);
         // `func f<K, V>(_ d: [K: V])`: `K: Hashable`, as Swift infers it from the signature
         inferred_reqs::infer(&mut units, &mut externals);
