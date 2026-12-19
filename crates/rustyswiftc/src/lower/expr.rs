@@ -4344,8 +4344,9 @@ impl<'a> Lcx<'a> {
             Callee::Method(Recv::Builtin(owner), _) if owner == "String" || owner == "Substring" => ["String", "Sequence", "Collection", "BidirectionalCollection"]
                 .iter()
                 .filter(|o| **o == "String" || !self.ix.protocols.contains_key(**o))
-                .flat_map(|o| self.ix.methods_on(if *o == "String" { owner } else { o }, base))
-                .cloned()
+                .flat_map(|o| self.ix.methods_on(if *o == "String" { owner } else { o }, base).into_iter().map(move |f| (*o, f)))
+                .filter(|(o, f)| *o != "Sequence" || !self.ix.array_like_members.contains(&f.mangled))
+                .map(|(_, f)| f.clone())
                 .collect(),
             // an Array's, Set's or Dictionary's include those of the program's `extension Sequence`
             // and collection-protocol extensions
@@ -4353,7 +4354,14 @@ impl<'a> Lcx<'a> {
                 let own: Vec<FuncInfo> = self.ix.methods_on(owner, base).into_iter().cloned().collect();
                 if own.is_empty() {
                     let protos: &[&str] = if owner == "Array" { &["Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection", "MutableCollection", "RangeReplaceableCollection"] } else { &["Sequence", "Collection"] };
-                    protos.iter().filter(|o| !self.ix.protocols.contains_key(**o)).flat_map(|o| self.ix.methods_on(o, base)).cloned().collect()
+                    // (the standard library's `@_arrayLike` members are an Array's only)
+                    protos
+                        .iter()
+                        .filter(|o| !self.ix.protocols.contains_key(**o))
+                        .flat_map(|o| self.ix.methods_on(o, base).into_iter().map(move |f| (*o, f)))
+                        .filter(|(o, f)| owner == "Array" || *o != "Sequence" || !self.ix.array_like_members.contains(&f.mangled))
+                        .map(|(_, f)| f.clone())
+                        .collect()
                 } else {
                     own
                 }

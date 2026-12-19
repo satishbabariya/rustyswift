@@ -1273,6 +1273,82 @@ of the four algorithms and sort their unordered results with a local helper.
 **What is left of `seq_core!`**: `map`, `compactMap`, `flatMap`, `enumerated` and
 `makeIterator`, the algorithms that build an Array from a closure's results (§2.13).
 
+### 2.20 The element searches: `@_arrayLike` and `borrowing` elements (`Sequence.swift`; #470, stage 3)
+
+`seq_search!` begins to move. Its members need two things the core's `extension Sequence` could
+not say: that they are for the array-like receivers only, and that their element parameter takes
+an element or a borrow of one. Both are spelled in Swift and lowered by the compiler, in the
+standard library only (#470, the accepted design):
+
+```swift
+@_arrayLike
+extension Sequence where Element: Equatable {
+    public func contains(_ element: borrowing Element) -> Bool {
+        for e in self {
+            if e == element {
+                return true
+            }
+        }
+        return false
+    }
+    // firstIndex(of:), index(of:), lastIndex(of:)
+}
+```
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` (`seq_search!`) |
+|---|---|---|
+| `contains(_:)` | `for e in self { if e == element { return true } }; return false` | `ts_contains` |
+| `firstIndex(of:)` | `var i = 0; for e in self { if e == element { return i }; i += 1 }; return nil` | `firstIndex__of` |
+| `index(of:)` | `firstIndex(of: element)` | `index__of` |
+| `lastIndex(of:)` | the same loop, keeping the last offset | `lastIndex__of` |
+
+- **`@_arrayLike`.** The runtime expanded `seq_search!` in `SwiftArrayLike<K>`, implemented for
+  the kinds `kind::ArrayLike` marks (slices, iterators, the program's sequences, views): a `Set`,
+  a `Dictionary` and a `String` have their own `contains`, which must not be ambiguous with it.
+  An `@_arrayLike extension Sequence` gives its trait's blanket impl the same bound,
+  `__K: ::rustyswift_rt::sequence::kind::ArrayLike` (`foreign_extension`). In a program the
+  attribute is an error, as `@_silgen_name` is ("`@_arrayLike` is only for the standard
+  library", `tests/fail/array_like_attribute.swift`); in the core it must be on an
+  `extension Sequence` (`stdlib_core.rs`). The compiler's index records the extension's members
+  (`Index::array_like_members`), so that inside the core a `Set`'s or a `String`'s `contains`
+  call is not lowered against them (`Set.swift`'s `formIntersection` calls `other.contains($0)`).
+- **`borrowing Element`.** The runtime's searches took `Q: Borrow<Element>`, so a call passes
+  `x` or `&x` (`borrow x`), and the call lowering passes arguments as it passed them to the
+  runtime. In the standard library's `extension Sequence`, a `borrowing` parameter now lowers to
+  `impl ::core::borrow::Borrow<Element>`, and the body reads it as `&Element`
+  (`let element: &Element = ::core::borrow::Borrow::borrow(&element);`). In a program, and in
+  the core outside `extension Sequence`, `borrowing T` stays `&T`.
+- **The loop's element.** `for e in self` in the core is given each element by value
+  (`SwiftElements::ts_elems`), so it is no longer rebound through `Unref` (`ts_unref`). Through
+  `Unref`'s `Option`, LLVM kept a check of each `String` element. This also helps the loops
+  that moved before (§2.18): `forEach` and `firstIndex(where:)` on an Array of `String`s run
+  1.3% and 1.0% fewer instructions.
+- `firstIndex(of:)` and `lastIndex(of:)` stay offsets on every array-like sequence, as the
+  runtime's were; an `ArraySlice` keeps its own, which return indices of its base.
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s. A
+`-C opt-level=3` program calling each member (`n = 3000`, 300 calls each) on Arrays of `Int` and
+`String`, half-open and closed ranges, an `ArraySlice`, a sequence of the program's, a generic
+`S: Sequence`, and a `Set`'s and a `String`'s own `contains`, in instructions executed (callgrind),
+`main` → this change:
+
+| Function | Static | Executed | Ratio |
+|---|---|---|---|
+| `containsInts`, `containsSlice`, `firstIndexInts`, `lastIndexInts`, `lastIndexStrings`, `containsGeneric` | same | same | 1.000 |
+| `containsStrings` | same | 84,478,384 → 83,775,876 | 0.992 |
+| `firstIndexStrings` | 114 → 111 | 83,689,344 → 83,073,107 | 0.993 |
+| `containsRange`, `containsClosed`, `containsCustom`, `containsSet`, `containsText` | same | (inlined into the caller) | — |
+| the whole program | | 419,057,266 → 417,738,613 | 0.997 |
+
+**Tests.** `tests/run/stdlib_core_search.swift` calls the four members on Arrays of `Int`,
+`String` and a struct, a slice, ranges, a sequence of the program's, through a generic function
+and the program's own `extension Sequence`, with a `Set`, a `Dictionary` and a `String` keeping
+their own `contains`. Its output equals swiftc's. The runtime's unit tests lose their asserts of
+the four members.
+
+**What is left of `seq_search!`**: `starts(with:)`, `elementsEqual(_:)`,
+`lexicographicallyPrecedes(_:)` and `split(separator:maxSplits:omittingEmptySubsequences:)`.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -1392,7 +1468,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), and fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and four of `seq_search!`, on `@_arrayLike` and `borrowing` elements (§2.20). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1458,8 +1534,9 @@ Each item was hit in this pilot or in the attempts that preceded it.
    lowering use. That is a compiler refactor before it is a port. Its first stage, one element
    source for the runtime's concrete receivers, is done (§2.9), and so is the second: the views
    of generic sequences read that source too (§2.12). The core's `extension Sequence` is now
-   implemented for every receiver, with the kind as a parameter of its trait, and fifteen
-   algorithms are written in it (§2.13, §2.18, §2.19).
+   implemented for every receiver, with the kind as a parameter of its trait, and nineteen
+   algorithms are written in it (§2.13, §2.18, §2.19, §2.20). An `@_arrayLike` extension is
+   implemented for the array-like kinds only (§2.20).
 5. **Choosing the receiver.** The core's `extension Array` is on `[Element]`, so that programs
    can shadow it. A resizing member (`append`, `insert`, `removeAll`) needs `Vec`, which brings
    back E0034 when a program declares the same member. The fix is for the compiler to rename the
@@ -1514,7 +1591,7 @@ comparison of the moved functions, as in section 3.
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
    share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18, §2.19),
-   `seq_search!` and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
+   `seq_search!` (*begun*, §2.20) and `seq_array_like!` into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
 10. **What stays.** The hooks, the object model, the executor and the tables (§4.1) remain the

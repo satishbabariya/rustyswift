@@ -160,3 +160,49 @@ extension Sequence where Element: Comparable {
         }
     }
 }
+
+// The element searches are for the array-like receivers (Arrays, ranges and other iterators, the
+// program's own sequences, a generic `S: Sequence`): a `Set`, a `Dictionary` and a `String` have
+// their own `contains` (#470). `borrowing Element` takes an element or a borrow of one.
+@_arrayLike
+extension Sequence where Element: Equatable {
+    /// Whether some element equals `element`; it stops at the first that does.
+    public func contains(_ element: borrowing Element) -> Bool {
+        for e in self {
+            if e == element {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The offset of the first element equal to `element`.
+    public func firstIndex(of element: borrowing Element) -> Int? {
+        var i = 0
+        for e in self {
+            if e == element {
+                return i
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// `firstIndex(of:)` (deprecated in Swift).
+    public func index(of element: borrowing Element) -> Int? {
+        firstIndex(of: element)
+    }
+
+    /// The offset of the last element equal to `element`.
+    public func lastIndex(of element: borrowing Element) -> Int? {
+        var result: Int? = nil
+        var i = 0
+        for e in self {
+            if e == element {
+                result = i
+            }
+            i += 1
+        }
+        return result
+    }
+}

@@ -26,6 +26,9 @@ use super::Lcx;
 /// Swift attributes that are accepted and are not Rust attributes (`main` is read by `lower_file`).
 const IGNORED: &[&str] = &[
     "discardableResult",
+    // the standard library's `@_arrayLike extension Sequence` (`stdlib_core.rs`; read by
+    // `foreign_extension`)
+    "_arrayLike",
     "available",
     "main",
     "objc",

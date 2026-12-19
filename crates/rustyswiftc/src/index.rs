@@ -271,6 +271,9 @@ pub struct Index {
     /// declaration of the program matches resolves against them, so their parameters' labels,
     /// conventions and types apply as to the program's own functions
     pub core_funcs: HashMap<String, Vec<FuncInfo>>,
+    /// the mangled names of the standard library's `@_arrayLike extension Sequence` members
+    /// (`contains(_:)`): not members of a Set, Dictionary or String, which keep their own
+    pub array_like_members: HashSet<String>,
     /// the standard library's RustySwift part, indexed from its interface: its protocols'
     /// requirements (`BinaryInteger`'s `var magnitude: Magnitude`) type a generic parameter's
     /// members (`x.magnitude` for `x: T`, `T: BinaryInteger`, is a `T.Magnitude`)
@@ -659,6 +662,13 @@ impl Index {
             ItemKind::Extension(x) => {
                 let owner_name = type_head_name(&x.ty).unwrap_or_default();
                 self.conforms(&owner_name, &x.inherits);
+                if item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "_arrayLike") {
+                    for m in &x.members {
+                        if let ItemKind::Func(f) = &m.kind {
+                            self.array_like_members.insert(mangle(&f.name.name, &param_labels(&f.params)));
+                        }
+                    }
+                }
                 for m in &x.members {
                     self.item(m, Some(&owner_name));
                 }
