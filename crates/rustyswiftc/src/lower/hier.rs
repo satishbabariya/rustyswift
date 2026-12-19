@@ -707,6 +707,34 @@ impl<'a> Lcx<'a> {
         if matches!(e.kind, ExprKind::Nil) {
             return None;
         }
+        // an Array of a subclass where an Array of its superclass is expected (`let es: [Entity]
+        // = players`): each element upcast
+        if let TypeKind::Array(target_el) = &self.norm_cow(expected).kind
+            && let Some(TypeKind::Array(src_el)) = self.type_of(e).map(|t| self.norm_ty(&t).kind)
+            && let (Some(target), Some(src)) = (self.class_of_type(target_el), self.class_of_type(&src_el))
+            && src != target
+            && self.is_dispatch_class(&target)
+            && self.ix.hierarchy.ancestors(&src).contains(&target)
+            && !matches!(e.kind, ExprKind::Array(_))
+        {
+            let t = match self.ix.hierarchy.generics.get(&target) {
+                Some(ps) => {
+                    let tys = ps.iter().map(|_| self.rb.ty_infer(sp)).collect();
+                    self.dispatch_ty_with(&target, tys, sp)
+                }
+                None => self.dispatch_ty(&target, sp),
+            };
+            // (the elements are references: the source Array stays usable, as in Swift)
+            let v = self.place(e, false);
+            let o = self.gensym("o");
+            let param = self.rb.param(self.rb.pat_ident(&o, false, sp), self.rb.ty_infer(sp), sp);
+            let cloned = self.rb.method(self.rb.expr_ident(&o, sp), "clone", sp, ThinVec::new(), sp);
+            let body = self.rb.block_expr(self.rb.block_of_expr(cloned), None);
+            let clo = self.rb.closure(thin_vec![param], Some(t), body, false, sp);
+            let it = self.rb.method(v, "iter", sp, ThinVec::new(), sp);
+            let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
+            return Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp));
+        }
         let (target_ty, opt) = match self.norm_ty(expected).kind {
             TypeKind::Optional(i) => (*i, true),
             _ => (expected.clone(), false),

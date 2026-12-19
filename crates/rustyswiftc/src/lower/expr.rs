@@ -1247,6 +1247,10 @@ impl<'a> Lcx<'a> {
                     {
                         return self.dispatch_cast(inner, CastKind::As, &c, ty, sp);
                     }
+                    // `players as [Entity]`: each element upcast
+                    if let Some(v) = self.hier_upcast(inner, ty, sp) {
+                        return v;
+                    }
                     // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
                     let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
                     let t = self.ty(ty, TyPos::Other);
@@ -5374,6 +5378,8 @@ impl<'a> Lcx<'a> {
                     // (a method call: the receiver, not the parameter's type, picks the `Rc`)
                     if borrowed { self.rb.addr_of(false, v, sp) } else { self.rb.method(v, "as_ref", sp, ThinVec::new(), sp) }
                 }
+                // an Array of a subclass for an Array of its superclass: a new Array, lent
+                _ if let Some(v) = self.hier_upcast(&a.value, &p.ty, sp) => self.rb.addr_of(false, v, sp),
                 // a collection literal is typed by the parameter: `skipping: ["a"]` for a
                 // `borrowing Set<String>` is a Set; so is an implicit member (`to: .zero`, `.at(5)`)
                 ExprKind::Array(_) | ExprKind::Dictionary(_) | ExprKind::ImplicitMember(_) => {
