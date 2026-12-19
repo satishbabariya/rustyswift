@@ -3099,6 +3099,11 @@ impl<'a> Lcx<'a> {
         self.describe_value(v, sp)
     }
 
+    /// Is the type whose member is being lowered a struct or an enum (a value `self`)?
+    fn value_self_type(&self) -> bool {
+        self.self_types.last().is_some_and(|t| (self.ix.structs.contains_key(t) && !self.is_class(t)) || self.ix.enums.contains_key(t))
+    }
+
     /// Is `e`'s type rooted in a type parameter the enclosing function tracks for printing?
     fn param_rooted(&self, e: &Expr) -> bool {
         let Some((own, _)) = self.describe_needs.last() else {
@@ -6551,6 +6556,7 @@ impl<'a> Lcx<'a> {
         nested_caps.retain(|n| !changed_caps.contains(n) || self.fns.last().is_some_and(|f| f.vars.get(n).is_some_and(|t| self.class_of_type(t).is_some())));
         // capture lists, and `self` in a class (`class.rs`)
         let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
+        let in_class = class_self.is_some();
         for n in &nested_caps {
             let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
             let r = self.rb.addr_of(false, v, sp);
@@ -6739,6 +6745,19 @@ impl<'a> Lcx<'a> {
             }
             _ => None,
         });
+        // a closure that outlives a value type's method captures a copy of `self`, as Swift
+        // does: `let __self_copy = self.clone();` and `self` in the body is `(&__self_copy)`
+        let mut body = body;
+        let mut capture_pre = capture_pre;
+        if (boxed || escapes) && !is_async && self_ref && !in_class && !self.sequence_self && self.value_self_type() {
+            let mut v = SelfCopy { hits: 0 };
+            rustc_ast::mut_visit::MutVisitor::visit_expr(&mut v, &mut body);
+            if v.hits > 0 {
+                let r = self.rb.addr_of(false, self.rb.deref(self.rb.expr_ident("self", sp), sp), sp);
+                let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+                capture_pre.push(self.rb.local(self.rb.pat_ident(SELF_COPY, false, sp), None, Some(cl), None, sp));
+            }
+        }
         let mut clo = self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty(), sp);
         if async_expected && let r::ExprKind::Closure(cl) = &mut clo.kind {
             cl.coroutine_marker = Some(r::CoroutineMarker::new(r::CoroutineKind::Async, sp));
@@ -8768,4 +8787,29 @@ fn autoclosure(e: &Expr) -> Expr {
     };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(value), span: e.span }], span: e.span };
     Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
+}
+
+const SELF_COPY: &str = "__self_copy";
+
+/// Rewrites `self` to `(&__self_copy)` in an escaping closure's body (see `closure_inner`).
+struct SelfCopy {
+    hits: usize,
+}
+
+impl rustc_ast::mut_visit::MutVisitor for SelfCopy {
+    fn visit_expr(&mut self, e: &mut r::Expr) {
+        if let r::ExprKind::Path(None, p) = &e.kind
+            && p.segments.len() == 1
+            && p.segments[0].ident.name == rustc_span::kw::SelfLower
+        {
+            let sp = p.segments[0].ident.span;
+            let mut path = p.clone();
+            path.segments[0].ident = rustc_span::Ident::from_str_and_span(SELF_COPY, sp);
+            let inner = Box::new(r::Expr { id: r::DUMMY_NODE_ID, kind: r::ExprKind::Path(None, path), span: sp, attrs: Default::default(), tokens: None });
+            e.kind = r::ExprKind::Paren(Box::new(r::Expr { id: r::DUMMY_NODE_ID, kind: r::ExprKind::AddrOf(r::BorrowKind::Ref, r::Mutability::Not, inner), span: sp, attrs: Default::default(), tokens: None }));
+            self.hits += 1;
+            return;
+        }
+        rustc_ast::mut_visit::walk_expr(self, e)
+    }
 }
