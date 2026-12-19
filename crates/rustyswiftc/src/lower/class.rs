@@ -696,7 +696,11 @@ impl<'a> Lcx<'a> {
         let mutating = match bt.as_ref().map(|t| self.recv_of(t)) {
             Some(super::tyenv::Recv::Crate(n)) if self.is_class(&n) => false,
             Some(super::tyenv::Recv::Crate(n)) => self.method_on(&n, &name.name, args).is_some_and(|f| f.mutating),
-            _ => super::expr::MUTATING_BUILTINS.contains(&name.name.as_str()),
+            // a generic `R: P` or `some P` value: its protocol's requirement says
+            _ => match bt.as_ref().and_then(|t| self.requirement_method(t, &name.name, args)) {
+                Some(f) => f.mutating,
+                None => super::expr::MUTATING_BUILTINS.contains(&name.name.as_str()),
+            },
         };
         // any method of a Rust type on a `var` property (`queue.push_back(x)`, `rx.try_recv()`):
         // the lowering cannot tell whether it takes `&mut self`, and the property's value may not

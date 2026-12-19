@@ -196,6 +196,13 @@ impl<'a> Lcx<'a> {
         }
         match &t.kind {
             TypeKind::Path(segs) => self.ty_path_segs(segs, sp),
+            // in a class hierarchy's members, `Self` is the class (its dispatch trait's `Self`,
+            // the concrete type, can't be returned through a trait object, E0038): `-> Self`
+            // returns the declaring class, as `func learn() -> Self { …; return self }` needs
+            TypeKind::SelfType if self.self_types.last().is_some_and(|c| self.in_hierarchy(c)) => {
+                let c = self.self_types.last().cloned().expect("checked");
+                self.ty(&crate::index::named_type(&c), pos)
+            }
             TypeKind::SelfType => self.rb.ty_name("Self", sp),
             TypeKind::Array(e) => {
                 let e = self.ty(e, TyPos::Other);

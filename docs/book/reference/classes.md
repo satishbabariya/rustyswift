@@ -922,6 +922,9 @@ body, so a method can call other methods on the same object.
 - Inheritance has no metatypes and no overridden `class` members, and a few shapes are still errors; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
+- In a class that has a superclass or subclasses, a method's `-> Self` result has the declaring
+  class's type: `p.learn("sit").learn("roll")` chains on a `Puppy`, but the result is a `Dog`
+  (the class that declares `learn`). Store it as a `Dog`, or cast it with `as!`.
 - A class cannot declare `mutating` methods. It can declare subscripts, operators, and
   `willSet`/`didSet` observers on its stored properties.
 - `is`, `as?` and `as!` from a class reference or `AnyObject` work only to class types. From an

@@ -235,6 +235,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Array(e) | TypeKind::Optional(e) => self.is_normal(e, depth + 1),
             TypeKind::Dictionary(k, v) => self.is_normal(k, depth + 1) && self.is_normal(v, depth + 1),
             TypeKind::Tuple(ts, _) if depth < 16 => ts.iter().all(|x| self.is_normal(x, depth + 1)),
+            TypeKind::Path(_) if depth < 16 => self.same_type_of(t).is_none(),
             _ => true,
         }
     }
@@ -283,8 +284,33 @@ impl<'a> Lcx<'a> {
             TypeKind::Dictionary(k, v) => mk(TypeKind::Dictionary(go(k), go(v))),
             // `[(String, Rule)]` with `typealias Rule = (Int) -> Int` holds closures (#207)
             TypeKind::Tuple(ts, ls) if depth < 16 => mk(TypeKind::Tuple(ts.iter().map(|x| *go(x)).collect(), ls.clone())),
+            // `R.Model` under `where R.Model == User`
+            TypeKind::Path(_) if depth < 16 && let Some(to) = self.same_type_of(t) => self.norm_depth(&to, depth + 1),
             _ => t.clone(),
         }
+    }
+
+    /// The type a generic parameter's associated type is the same as, by a `where` clause in
+    /// scope (`R.Model` under `where R.Model == User`).
+    fn same_type_of(&self, t: &Type) -> Option<Type> {
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        if segs.len() != 2 || segs.iter().any(|s| !s.generic_args.is_empty()) || !self.is_generic_name(&segs[0].name.name) {
+            return None;
+        }
+        fn names(x: &Type) -> Option<Vec<&str>> {
+            match &x.kind {
+                TypeKind::Path(ss) if ss.iter().all(|s| s.generic_args.is_empty()) => Some(ss.iter().map(|s| s.name.name.as_str()).collect()),
+                _ => None,
+            }
+        }
+        let want: Vec<&str> = segs.iter().map(|s| s.name.name.as_str()).collect();
+        let mut depths: Vec<&usize> = self.generic_decls.keys().collect();
+        depths.sort_unstable_by(|a, b| b.cmp(a));
+        depths.into_iter().flat_map(|d| self.generic_decls[d].where_clause.iter()).find_map(|r| match r {
+            Requirement::SameType(a, b) if names(a).as_deref() == Some(want.as_slice()) && names(b).as_deref() != Some(want.as_slice()) => Some(b.clone()),
+            Requirement::SameType(a, b) if names(b).as_deref() == Some(want.as_slice()) && names(a).as_deref() != Some(want.as_slice()) => Some(a.clone()),
+            _ => None,
+        })
     }
 
     /// The Rust primitive for a (normalized) Swift numeric type.
@@ -825,6 +851,44 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// A method requirement's result on a generic `R: P` or a `some P` receiver
+    /// (`r.all().count` with `func all() -> [Model]`): its declared type, where an associated
+    /// type `A` of the protocol is `R.A` (unknown for `some P`, whose type has no name) and
+    /// `Self` is the receiver's type.
+    fn requirement_method_ret(&self, o: &Type, name: &str, args: &[Arg]) -> Option<Type> {
+        let (f, owners, gname) = self.requirement_method_of(o, name, args)?;
+        let ret = f.ret.as_ref()?;
+        let map: HashMap<String, Type> = owners
+            .iter()
+            .filter_map(|p| self.ix.protocols.get(p))
+            .flat_map(|info| info.assoc_types.iter())
+            .map(|a| {
+                let seg = |s: &str| PathSegment { name: Ident { name: s.to_string(), span: Span::DUMMY }, generic_args: vec![] };
+                (a.clone(), gname.as_deref().map_or_else(|| mk(TypeKind::Infer), |g| mk(TypeKind::Path(vec![seg(g), seg(a)]))))
+            })
+            .collect();
+        Some(self.norm_ty(&subst(ret, &map, Some(o))))
+    }
+
+    /// The protocol requirement (or protocol-extension method) `name` of a generic `R: P` or a
+    /// `some P` receiver, the protocols it searched, and the generic parameter's name.
+    pub fn requirement_method(&self, o: &Type, name: &str, args: &[Arg]) -> Option<FuncInfo> {
+        self.requirement_method_of(&self.norm_cow(o), name, args).map(|(f, ..)| f)
+    }
+
+    fn requirement_method_of(&self, o: &Type, name: &str, args: &[Arg]) -> Option<(FuncInfo, Vec<String>, Option<String>)> {
+        let (gname, protos): (Option<&str>, Vec<String>) = match &o.kind {
+            TypeKind::Path(segs) if let [seg] = segs.as_slice() && seg.generic_args.is_empty() && seg.name.name != "Self" && self.is_generic_name(&seg.name.name) => {
+                (Some(seg.name.name.as_str()), self.generic_protocols(&seg.name.name))
+            }
+            TypeKind::Some(ps) => (None, ps.iter().filter_map(|p| single_name(p).map(|(n, _)| n.to_string())).collect()),
+            _ => return None,
+        };
+        let owners: Vec<String> = protos.iter().filter(|p| self.ix.protocols.contains_key(*p)).flat_map(|p| self.ix.owners_for(p)).collect();
+        let f = owners.iter().find_map(|p| self.method_on(p, name, args))?;
+        Some((f, owners, gname.map(str::to_string)))
+    }
+
     /// Type of property `name` on a value of type `owner`.
     pub fn member_type(&self, owner: &Type, name: &str) -> Option<Type> {
         let o = self.norm_cow(owner);
@@ -1219,7 +1283,7 @@ impl<'a> Lcx<'a> {
         }
         let owner_name = match self.recv_of(&o) {
             Recv::Crate(n) | Recv::Builtin(n) => n,
-            Recv::Unknown => return None,
+            Recv::Unknown => return self.requirement_method_ret(&o, name, args),
         };
         if let Some(f) = self.method_on(&owner_name, name, args) {
             return self.ret_of(&f, Some(&o)).or_else(|| self.generic_method_ret(&f, &o, args));
