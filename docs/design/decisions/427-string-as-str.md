@@ -12,7 +12,9 @@ no `borrow`. This completes the design in the comment on #427 (gap 3 of
    (`split`, `find`, `replace`, `starts_with`, …, `lower/expr.rs`) lowers to `&x`, with the same
    rules as literals (unlabeled, no program method of that name on `String`).
 2. *Everything else, from rustc.* The lowering records each other `String`-typed unlabeled
-   argument of a Rust call (`Lcx::borrow_candidates`) unchanged. While the driver may still
+   argument of a Rust call (`Lcx::borrow_candidates`) unchanged: a method, a static method
+   (`Path.new(dir)`), or a crate function called by its path (`std.path.Path.new(dir)`, which
+   takes `&S` with `S: AsRef<OsStr>`; `Lcx::crate_fn_args`). While the driver may still
    retry, the emitter holds back all diagnostics and looks for rustc's own fix for a candidate:
    an `E0308`/`E0277` whose suggestion inserts `&` right before it
    (`diagnostics::borrow_probe`). If there is one, the held diagnostics are dropped, and the

@@ -206,7 +206,9 @@ its methods and functions such as `std.primitive.char.is_numeric` work as patter
 bytes: `find` returns a byte offset, not a `String.Index`. A string literal passed to a Rust
 method that takes a pattern (`split`, `find`, `replace`, `starts_with`, `trim_matches`, …) is a
 Rust `&str`, and a `String` passed to one, or to any Rust method or function that takes a `&str`
-(`push_str`, `HashMap.get`), is lent to it: `s.split(sep)` needs no `borrow`.
+(`push_str`, `HashMap.get`, `std.path.Path.new(dir)`), is lent to it: `s.split(sep)` needs no
+`borrow`. A Rust method or function that takes a `String` (`names.push(name)`) still gets it by
+value.
 
 ```swift
 let line = "  x=1; y=22 \n"
