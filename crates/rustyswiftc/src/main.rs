@@ -25,6 +25,7 @@ mod file_private;
 mod ide;
 mod inherit;
 mod lazy_props;
+mod observed_props;
 mod wrappers;
 mod index;
 mod liveness;
@@ -210,6 +211,8 @@ impl Callbacks for RustySwiftCallbacks {
         diags.extend(wrappers::desugar(&mut units, &mut externals));
         // `lazy var`: a stored `LazyVar` and a computed property that fills it
         diags.extend(lazy_props::desugar(&mut units, &mut externals));
+        // `willSet`/`didSet` on a class's stored property: storage and a computed property
+        diags.extend(observed_props::desugar(&mut units, &mut externals));
         // two files' `private` declarations of one name get per-file names (#240)
         file_private::mangle(&mut units);
         timer.pass("rustyswift_hoist_rewrite");

@@ -359,8 +359,9 @@ print(Temp(fahrenheit: 212).celsius, Light(true))
 ### Computed properties, setters and observers
 
 A computed property has a getter and an optional setter. A stored property can have `willSet`
-and `didSet` observers, which see `newValue` and `oldValue`. As in Swift, observers do not run in
-initializers.
+and `didSet` observers, which see `newValue` and `oldValue`, in a struct or a class. As in Swift,
+observers do not run in the type's own initializers, and assigning the property inside its own
+observer stores the value without running them again.
 
 ```swift
 struct Account {

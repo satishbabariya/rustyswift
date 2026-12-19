@@ -5949,7 +5949,10 @@ impl<'a> Lcx<'a> {
         }
         // `try! f() == x`, `try? a() + b()`: `try` covers the whole expression, so each throwing
         // call inside unwraps (`try!`) or leaves a labeled block with `nil` (`try?`)
-        if known && !matches!(inner.kind, ExprKind::Call(..)) {
+        // (and so is `try? xs.map { try f($0) }.reduce(0, +)`: the call that throws is in the
+        // receiver, not the outermost call)
+        let throws_in_receiver = matches!(&inner.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(b, _) if contains_known_throwing(b, self)));
+        if known && (!matches!(inner.kind, ExprKind::Call(..)) || throws_in_receiver) {
             let label = (kind == TryKind::Optional).then(|| self.gensym("try").trim_start_matches('_').to_string());
             self.fcx().known_try += 1;
             self.fcx().try_wrap.push(label.clone());

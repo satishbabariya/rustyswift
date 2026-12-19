@@ -818,8 +818,6 @@ subscript or property override cannot narrow its type yet. These shapes are erro
 - a client's subclass adopting a protocol whose requirement is met by a member of a library's
   class (declare the conformance in the library);
 - a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
-- property observers on a class's own stored property (as for every class), as opposed to an
-  `override` with observers;
 - generic or static subscripts in a hierarchy;
 - a `where` clause on a generic class in a hierarchy that constrains more than its own type
   parameters (`where S.Element: Equatable`); `where T: P` works;
@@ -924,7 +922,8 @@ body, so a method can call other methods on the same object.
 - Inheritance has no metatypes and no overridden `class` members, and a few shapes are still errors; see [Inheritance](#inheritance).
 - A reference held in a variable moves; `copy` makes a second reference.
 - Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- A class cannot declare `mutating` methods or property observers yet. It can declare
-  subscripts and operators.
-- `is`, `as?` and `as!` work only to class types (from a class reference, `AnyObject` or an
-  `any P`); a cast to a struct or an enum is an error.
+- A class cannot declare `mutating` methods. It can declare subscripts, operators, and
+  `willSet`/`didSet` observers on its stored properties.
+- `is`, `as?` and `as!` from a class reference or `AnyObject` work only to class types. From an
+  `any P` they also work to a struct, an enum or a standard type (see
+  [Expressions](expressions.md#casts)).

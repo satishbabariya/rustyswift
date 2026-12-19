@@ -192,6 +192,14 @@ pub fn rename_stored_in_init(init: &mut InitDecl, map: &HashMap<String, String>)
     }
 }
 
+/// In a block (a property observer's body): `p` / `self.p` → its storage, except the names in
+/// `skip` (the observer's own `newValue`/`oldValue`) (`observed_props.rs`).
+pub fn rename_stored_in_block(b: &mut Block, map: &HashMap<String, String>, skip: HashSet<String>) {
+    let (members, strip) = (HashMap::new(), HashSet::new());
+    let mut r = Renamer { map, members: &members, skip, strip: &strip, stripped: HashMap::new(), types: None, statics: None, self_ty: vec![], self_members: Some(map), super_subs: None };
+    r.block(b);
+}
+
 /// `super[i]` → `super.__subscript_get_A0(i)` and `super[i] = v` → `super.__subscript_set_A0(i, v)`
 /// in the classes of `subs` (`inherit::subscripts_to_methods`).
 pub fn super_subscripts_in(items: &mut [Item], subs: &SuperSubscripts) {
