@@ -1706,9 +1706,35 @@ impl<'a> Lcx<'a> {
                 ));
             }
         }
+        // a program protocol refining `CustomStringConvertible` (`protocol Named:
+        // CustomStringConvertible`), maybe giving `description` in an extension
+        let conf: Vec<String> = up.iter().flat_map(|y| self.ix.conformances.get(y).cloned().unwrap_or_default()).collect();
+        let refining = conf.iter().any(|n| n != "CustomStringConvertible" && self.ix.protocols.contains_key(n) && self.ix.owners_for(n).iter().any(|p| p == "CustomStringConvertible"));
+        let own = up.iter().any(|y| self.ix.computed_on.contains(&(y.clone(), "description".to_string())));
+        let via = if refining && !own {
+            let mut found: Vec<String> = vec![];
+            for n in &conf {
+                for q in self.ix.owners_for(n) {
+                    if self.ix.protocols.get(&q).is_some_and(|i| i.ext_only.contains("description")) && !found.contains(&q) {
+                        found.push(q);
+                    }
+                }
+            }
+            if found.len() == 1 { found.pop() } else { None }
+        } else {
+            None
+        };
+        // (a class's own `description` with such a protocol: through the dispatch trait of the
+        // class that declares it, since `SwiftDescription` has a `description` too)
+        let declaring = up.iter().rev().find(|y| self.ix.computed_on.contains(&((*y).clone(), "description".to_string())));
+        let desc_call = match (&via, declaring) {
+            (Some(q), _) => format!("{q}::description(self)"),
+            (None, Some(y)) if refining && self.is_dispatch_class(y) => format!("{y}__Class::description(self)"),
+            _ => "self.description()".to_string(),
+        };
         let mut src = format!("impl{g} ::rustyswift_rt::Class for {x}{p} {{ const NAME: &'static str = {qual:?}; ");
         if custom {
-            src.push_str("fn ts_description(&self) -> ::std::string::String { self.description() } ");
+            src.push_str(&format!("fn ts_description(&self) -> ::std::string::String {{ {desc_call} }} "));
         } else if let Some(ps) = self.ix.hierarchy.generics.get(x) {
             // `main.Box<Swift.Int>`
             let parts: Vec<String> = ps.iter().map(|t| format!("&::rustyswift_rt::swift_type_name::<{t}>()")).collect();
@@ -1726,12 +1752,21 @@ impl<'a> Lcx<'a> {
         if custom {
             // `Rc<X>: Display` (and `Rc<dyn X__Class>`) for `T: CustomStringConvertible`
             let mut targets = vec![format!("{x}{p}")];
-            if kind == ClassKind::Dispatch {
+            // (a dispatch trait inheriting a protocol that refines `CustomStringConvertible`
+            // makes its trait object `Display` already)
+            if kind == ClassKind::Dispatch && !refining {
                 targets.push(format!("dyn {x}__Class{p}"));
             }
             for t in targets {
                 src.push_str(&format!(
-                    " impl{g} ::std::fmt::Display for {t} {{ fn fmt(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ __f.write_str(&self.description()) }} }}"
+                    " impl{g} ::std::fmt::Display for {t} {{ fn fmt(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ __f.write_str(&{desc_call}) }} }}"
+                ));
+            }
+            // the protocol's trait requires `SwiftDescription` of the object
+            if refining {
+                let name = crate::file_private::source_name(x);
+                src.push_str(&format!(
+                    " impl{g} ::rustyswift_rt::SwiftDescription for {x}{p} {{ fn ts_type_name(__n: &mut ::rustyswift_rt::TypeName) {{ __n.name({name:?}); }} fn description(&self) -> ::std::string::String {{ ::std::string::ToString::to_string(self) }} }}"
                 ));
             }
         }

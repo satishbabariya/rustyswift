@@ -333,6 +333,8 @@ pub struct Lcx<'a> {
     /// lowering a generic class's `description`: a value of a type parameter prints through
     /// `ts_describe_any` (the `Class` impl that calls it cannot carry a bound)
     pub describe_any: bool,
+    /// the protocol the next `display_impl` calls `description` through (`description_protocol`)
+    pub display_via: Option<String>,
     /// `any A & B` existentials used: hidden composite trait name → the protocols
     pub any_compositions: std::collections::BTreeMap<String, Vec<rustyswift_syntax::ast::Type>>,
     /// the core's protocols this program sees like a library's (`stdlib_core::SHARED_PROTOCOLS`)
@@ -557,6 +559,7 @@ impl<'a> Lcx<'a> {
             inherent_type_params: None,
             description_bounds: Vec::new(),
             describe_any: false,
+            display_via: None,
             any_compositions: Default::default(),
             core_shared_protocols: HashSet::default(),
             core_hidden: Vec::new(),
