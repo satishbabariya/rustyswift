@@ -426,8 +426,6 @@ fn first_last_and_iteration() {
     assert_eq!(s.firstIndex__of('e'), None, "an e with an accent is not an e");
     assert_eq!("abab".to_string().lastIndex__of('b'), Some(3));
     assert_eq!(s.ts_filter(|c| !c.isASCII()), "🇨🇭e\u{301}👨‍👩‍👧");
-    let sorted = "cab".to_string().sorted();
-    assert_eq!(sorted, vec!['a', 'b', 'c']);
 }
 
 #[test]

@@ -74,6 +74,37 @@ extension Sequence {
     @inlinable
     public var first: Element? { ts_first_element() }
 
+    /// The first of the smallest elements by `areInIncreasingOrder`, or `nil` if there are none.
+    /// The comparator borrows the two elements it orders, so that ordering copies none.
+    @inlinable
+    public func min(by areInIncreasingOrder: (borrowing Element, borrowing Element) -> Bool) -> Element? {
+        ts_elems().fold(nil) { (result: Element?, e: Element) -> Element? in
+            if let m = result {
+                return areInIncreasingOrder(e, m) ? e : m
+            }
+            return e
+        }
+    }
+
+    /// The first of the largest elements by `areInIncreasingOrder`, or `nil` if there are none.
+    @inlinable
+    public func max(by areInIncreasingOrder: (borrowing Element, borrowing Element) -> Bool) -> Element? {
+        ts_elems().fold(nil) { (result: Element?, e: Element) -> Element? in
+            if let m = result {
+                return areInIncreasingOrder(m, e) ? e : m
+            }
+            return e
+        }
+    }
+
+    /// The elements, sorted by `areInIncreasingOrder` (stable: equal elements keep their order).
+    @inlinable
+    public func sorted(by areInIncreasingOrder: (borrowing Element, borrowing Element) -> Bool) -> [Element] {
+        var result = Array(self)
+        result.sort(by: areInIncreasingOrder)
+        return result
+    }
+
     /// The number of elements that satisfy `predicate`.
     @inlinable
     public func count(where predicate: (Element) -> Bool) -> Int {
@@ -99,6 +130,14 @@ extension Sequence {
 }
 
 extension Sequence where Element: Comparable {
+    /// The elements in increasing order (stable).
+    @inlinable
+    public func sorted() -> [Element] {
+        var result = Array(self)
+        result.sort()
+        return result
+    }
+
     /// The first of the smallest elements, or `nil` if there are none.
     @inlinable
     public func min() -> Element? {

@@ -233,17 +233,23 @@ impl<'a> Parser<'a> {
             labels.push(label);
             let mode_tok = self.tok().clone();
             let mode = self.parse_param_mode();
-            if !matches!(mode, ParamMode::Owned | ParamMode::Inout) {
+            if !matches!(mode, ParamMode::Owned | ParamMode::Inout | ParamMode::Borrowing) {
                 self.error(
                     mode_tok.span,
                     format!("`{}` in function types is not supported in rustyswift", self.token_text(&mode_tok)),
                 );
             }
             let t = self.parse_type();
-            // `(inout T) -> Void`: the parameter type `inout<T>`, a `&mut T` (`crate::ast::INOUT_TYPE`)
-            let t = if mode == ParamMode::Inout {
+            // `(inout T) -> Void`: the parameter type `inout<T>`, a `&mut T` (`crate::ast::INOUT_TYPE`);
+            // `(borrowing T) -> Bool`: `borrowing<T>`, a `&T` (`crate::ast::BORROWING_TYPE`)
+            let wrapper = match mode {
+                ParamMode::Inout => Some(INOUT_TYPE),
+                ParamMode::Borrowing => Some(BORROWING_TYPE),
+                _ => None,
+            };
+            let t = if let Some(w) = wrapper {
                 let span = mode_tok.span.to(t.span);
-                Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: INOUT_TYPE.into(), span: mode_tok.span }, generic_args: vec![t] }]), span }
+                Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: w.into(), span: mode_tok.span }, generic_args: vec![t] }]), span }
             } else {
                 t
             };

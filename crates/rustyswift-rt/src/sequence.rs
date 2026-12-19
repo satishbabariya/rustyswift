@@ -49,35 +49,6 @@ macro_rules! seq_core {
         fn enumerated(&self) -> Vec<(i64, Self::Element)> {
             self.ts_elems().enumerate().map(|(i, e)| (i as i64, e)).collect()
         }
-        /// Swift `min(by:)`. The closure is `areInIncreasingOrder(&a, &b)`.
-        fn min__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element> {
-            self.ts_elems().fold(None, |m, e| match m {
-                Some(m) if !f(&e, &m) => Some(m),
-                _ => Some(e),
-            })
-        }
-        /// Swift `max(by:)`. The closure is `areInIncreasingOrder(&a, &b)`.
-        fn max__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Element> {
-            self.ts_elems().fold(None, |m, e| match m {
-                Some(m) if !f(&m, &e) => Some(m),
-                _ => Some(e),
-            })
-        }
-        /// Swift `sorted()` (stable; `PartialOrd`, so `[Double]` works).
-        fn sorted(&self) -> Vec<Self::Element>
-        where
-            Self::Element: PartialOrd,
-        {
-            let mut v: Vec<_> = self.ts_elems().collect();
-            v.sort_by($crate::sequence::partial);
-            v
-        }
-        /// Swift `sorted(by:)` (stable). The closure is `areInIncreasingOrder(&a, &b)`.
-        fn sorted__by<F: FnMut(&Self::Element, &Self::Element) -> bool>(&self, mut f: F) -> Vec<Self::Element> {
-            let mut v: Vec<_> = self.ts_elems().collect();
-            v.sort_by(|a, b| $crate::sequence::ordering_from(&mut f, a, b));
-            v
-        }
         /// Swift `makeIterator()`: an iterator over a copy of the elements, whose `next()`
         /// returns each in turn and then `nil`.
         fn makeIterator(&self) -> std::vec::IntoIter<Self::Element> {
@@ -664,6 +635,10 @@ pub trait SwiftElements<K> {
     /// The last element (Swift `last`).
     fn ts_last_element(&self) -> Option<Self::Element> {
         self.ts_elems().last()
+    }
+    /// The elements as an Array: `Array(self)` in the standard library's `extension Sequence`.
+    fn ts_element_array(&self) -> Vec<Self::Element> {
+        self.ts_elems().collect()
     }
     /// Every element but the last (Swift `dropLast()`).
     fn ts_all_but_last(&self) -> Vec<Self::Element> {

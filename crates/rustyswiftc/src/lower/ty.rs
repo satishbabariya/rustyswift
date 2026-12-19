@@ -395,6 +395,18 @@ impl<'a> Lcx<'a> {
             let t = self.ty(t, TyPos::Other);
             return self.rb.ty_ref(true, t, sp);
         }
+        // `borrowing T`, a parameter of a function type: `&T` (the standard library's comparators,
+        // which the call lowering passes `(&T, &T)`)
+        if let [seg] = segs
+            && seg.name.name == rustyswift_syntax::ast::BORROWING_TYPE
+            && let [t] = seg.generic_args.as_slice()
+        {
+            if self.with_core {
+                self.err(seg.name.span, "`borrowing` in function types is not supported in rustyswift");
+            }
+            let t = self.ty(t, TyPos::Other);
+            return self.rb.ty_ref(false, t, sp);
+        }
         // `AsyncStream<T>`, `AsyncStream<T>.Continuation`, `CheckedContinuation<T, E>` (`stream.rs`)
         if segs.first().is_some_and(|s| matches!(s.name.name.as_str(), "AsyncStream" | "AsyncThrowingStream" | "CheckedContinuation" | "UnsafeContinuation"))
             && let Some(t) = self.stream_rust_ty(&Type { kind: TypeKind::Path(segs.to_vec()), span: rustyswift_syntax::Span::DUMMY }, sp)

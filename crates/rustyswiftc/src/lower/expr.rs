@@ -696,7 +696,9 @@ impl<'a> Lcx<'a> {
                     if self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|t| matches!(t.kind, TypeKind::SelfType)) {
                         return self.rb.call_global(&["rustyswift_rt", "SeqCopy", "ts_seq_copy"], thin_vec![s], sp);
                     }
-                    return self.rb.call_global(&["rustyswift_rt", "SequenceView", "ts_to_array"], thin_vec![s], sp);
+                    // (the standard library's `self` is a receiver of any kind: `SwiftElements`)
+                    let (view, f) = if self.core_sequence_self { ("SwiftElements", "ts_element_array") } else { ("SequenceView", "ts_to_array") };
+                    return self.rb.call_global(&["rustyswift_rt", view, f], thin_vec![s], sp);
                 }
                 let v = self.rb.expr_ident("self", sp);
                 if self.fns.last().is_some_and(|f| f.self_ref) {
@@ -3425,7 +3427,20 @@ impl<'a> Lcx<'a> {
                         && matches!(self.var_type(&id.name).map(|t| t.kind), Some(TypeKind::Function { effects, .. }) if effects.throws.is_some());
                     let is_async = matches!(self.var_type(&id.name).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Function { effects, .. }) if effects.is_async);
                     let f = self.expr(callee);
-                    let a: ThinVec<_> = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
+                    // a `borrowing` parameter (`(borrowing T, borrowing T) -> Bool`, the standard
+                    // library's comparators) is lent its argument, `&e`, never a copy
+                    let a: ThinVec<_> = args
+                        .iter()
+                        .zip(ptys)
+                        .map(|(a, t)| match t.as_ref().map(|t| &t.kind) {
+                            Some(TypeKind::Path(s)) if s.len() == 1 && s[0].name.name == rustyswift_syntax::ast::BORROWING_TYPE => {
+                                let asp = self.sp(a.value.span);
+                                let p = self.place(&a.value, false);
+                                self.rb.addr_of(false, p, asp)
+                            }
+                            _ => self.expr_with(&a.value, t.as_ref()),
+                        })
+                        .collect();
                     // `f(f(x))` on an `impl FnMut` parameter: the inner call finishes first
                     let names = vec![id.name.clone()];
                     if args.iter().any(|a| expr_mentions(&a.value, &names)) {
@@ -4857,11 +4872,26 @@ impl<'a> Lcx<'a> {
             }
             // `reduce(into: acc) { $0 += $1 }`: the accumulator is `&mut U`
             self.closure_inout_first = base == "reduce" && i == 1 && args[0].label.as_ref().is_some_and(|l| l.name == "into") && matches!(a.value.kind, ExprKind::Closure(_));
+            // `result.sort(by: areInIncreasingOrder)` in the standard library: its comparator
+            // parameter (`(borrowing T, borrowing T) -> Bool`, already `&T`s) moves into the
+            // algorithm, as the runtime's `sorted(by:)` passed its own (not `&mut f`, which LLVM
+            // may leave a call through `<&mut F as FnMut>`)
+            if matches!(callee, Callee::Method(..))
+                && a.label.as_ref().is_some_and(|l| l.name == "by")
+                && let ExprKind::Ident(id, g) = &a.value.kind
+                && g.is_empty()
+                && self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name))
+                && self.borrowing_fn_value(&a.value)
+            {
+                out.push(self.rb.expr_ident(&id.name, self.sp(a.value.span)));
+                continue;
+            }
             // `xs.sorted(by: byLength)` with a function value: the runtime passes `&T`
             if matches!(callee, Callee::Method(..))
                 && matches!(base, "sorted" | "sort" | "min" | "max")
                 && a.label.as_ref().is_some_and(|l| l.name == "by")
                 && !matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_))
+                && !self.borrowing_fn_value(&a.value)
             {
                 out.push(self.comparator_adapter(&a.value));
                 continue;
@@ -5600,7 +5630,9 @@ impl<'a> Lcx<'a> {
                 // `Array(self)` / `Set(self)` in an `extension Sequence`: through `SequenceView` (#372)
                 ("Array" | "Set", [a]) if a.label.is_none() && self.sequence_self && matches!(a.value.kind, ExprKind::SelfValue) => {
                     let s = self.rb.expr_ident("self", sp);
-                    let arr = self.rb.call_global(&["rustyswift_rt", "SequenceView", "ts_to_array"], thin_vec![s], sp);
+                    // (the standard library's: `SwiftElements::ts_element_array(self)`, #470)
+                    let (view, f) = if self.core_sequence_self { ("SwiftElements", "ts_element_array") } else { ("SequenceView", "ts_to_array") };
+                    let arr = self.rb.call_global(&["rustyswift_rt", view, f], thin_vec![s], sp);
                     if b == "Set" {
                         let r = self.rb.addr_of(false, arr, sp);
                         return self.rb.call_global(&["rustyswift_rt", "ts_set"], thin_vec![r], sp);
@@ -8048,6 +8080,13 @@ impl<'a> Lcx<'a> {
     /// A comparator value for `sorted(by:)`, `sort(by:)`, `min(by:)`, `max(by:)`, whose runtime
     /// closure receives `&T`: `{ let mut __cmp = v; move |__a: &_, __b: &_| __cmp(__a.clone(), __b.clone()) }`.
     /// A stored closure (`Rc<dyn Fn>`) is copied first, as Swift shares it.
+    /// Is `e` a function value whose parameters are all `borrowing` (`(borrowing T, borrowing T)
+    /// -> Bool`, a `&T` each): it is passed to a comparator slot as it is, not adapted.
+    fn borrowing_fn_value(&self, e: &Expr) -> bool {
+        matches!(self.type_of(e).map(|t| t.kind), Some(TypeKind::Function { params, .. })
+            if !params.is_empty() && params.iter().all(|p| matches!(&p.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == rustyswift_syntax::ast::BORROWING_TYPE)))
+    }
+
     fn comparator_adapter(&mut self, e: &Expr) -> PExpr {
         let sp = self.sp(e.span);
         let mut v = self.expr_with(e, None);

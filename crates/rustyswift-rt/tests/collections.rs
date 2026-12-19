@@ -16,6 +16,14 @@ fn set<T: Eq + std::hash::Hash, const N: usize>(xs: [T; N]) -> HashSet<T> {
 
 // ---------------------------------------------------------------- Array(seq), Set(seq)
 
+
+/// Swift `sorted()`, for comparing results in a fixed order: the standard library's version is
+/// written in RustySwift (`stdlib/Sequence.swift`, #470), so the runtime has none.
+fn sorted<T: PartialOrd>(mut v: Vec<T>) -> Vec<T> {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v
+}
+
 #[test]
 fn array_init() {
     let xs: Vec<i64> = vec![1, 2, 3, 2];
@@ -28,7 +36,6 @@ fn array_init() {
     let mut sorted = ::rustyswift_rt::ts_array(&::rustyswift_rt::ts_set(&xs));
     sorted.ts_sort();
     assert_eq!(sorted, vec![1, 2, 3]);
-    assert_eq!(::rustyswift_rt::ts_array(&::rustyswift_rt::ts_set(&xs)).sorted(), vec![1, 2, 3]);
     assert_eq!(::rustyswift_rt::ts_set(&vec![1i64, 1, 2]).ts_count(), 2);
     assert_eq!(::rustyswift_rt::ts_set(&strs(&["a", "b", "a"])).ts_count(), 2);
     let d: HashMap<String, i64> = HashMap::from([(String::from("k"), 1)]);
@@ -76,7 +83,6 @@ fn reduce_into_and_friends() {
     assert_eq!(xs.enumerated().ts_map(|__0| __0.offset() * __0.element()), vec![0, 2, 6, 6]);
     assert_eq!(vec![vec![1i64], vec![2, 3]].flatMap(|__0| __0), vec![1, 2, 3]);
     assert_eq!(strs(&["1", "x", "3"]).compactMap(|__0| ::rustyswift_rt::ts_convert::<i64, _>(__0)), vec![1, 3]);
-    assert_eq!(xs.sorted__by(|__0, __1| __0 > __1), vec![3, 2, 2, 1]);
     assert_eq!((1..=7).chunks__ofCount(3), vec![vec![1i64, 2, 3], vec![4, 5, 6], vec![7]]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined(), vec![1, 2, 3]);
     assert_eq!(vec![vec![1i64, 2], vec![3]].joined__separator(vec![0]), vec![1, 2, 0, 3]);
@@ -123,13 +129,10 @@ fn dictionary_merge_and_algorithms() {
     assert_eq!(n.ts_count(), 3);
     assert_eq!(m.ts_count(), 2);
     // keys / values are sortable Arrays; sorted(by:) on (key, value) pairs
-    assert_eq!(m.ts_keys().sorted(), strs(&["a", "b"]));
-    assert_eq!(m.ts_values().sorted(), vec![3, 7]);
-    let ranked = m.sorted__by(|a, b| if a.value() != b.value() { a.value() > b.value() } else { a.key() < b.key() });
-    assert_eq!(ranked.ts_map(|__0| __0.key()), strs(&["b", "a"]));
+    assert_eq!(sorted(m.ts_keys()), strs(&["a", "b"]));
+    assert_eq!(sorted(m.ts_values()), vec![3, 7]);
     assert_eq!(m.mapValues(|__0| __0 * 10)["a"], 30);
     assert_eq!(m.ts_filter(|__0| __0.value() > 5).ts_count(), 1);
-    assert_eq!(m.min__by(|__0, __1| __0.value() < __1.value()).unwrap().key(), "a");
 }
 
 // ---------------------------------------------------------------- Set
@@ -147,7 +150,7 @@ fn set_basics() {
     assert_eq!(s.ts_remove(9), Some(9));
     assert_eq!(s.ts_remove(9), None);
     assert_eq!(s.update__with(10), Some(10));
-    assert_eq!(s.sorted(), vec![1, 2, 3, 10]);
+    assert_eq!(sorted(::rustyswift_rt::ts_array(&s)), vec![1, 2, 3, 10]);
     assert!(!s.isEmpty());
     s.removeAll();
     assert!(s.isEmpty());
@@ -160,7 +163,7 @@ fn set_basics() {
 fn set_sequence() {
     let s: HashSet<String> = ::rustyswift_rt::ts_set(&strs(&["b", "a", "b"]));
     assert_eq!(s.ts_count(), 2);
-    assert_eq!(s.sorted(), strs(&["a", "b"]));
+    assert_eq!(sorted(::rustyswift_rt::ts_array(&s)), strs(&["a", "b"]));
     assert_eq!(s.ts_map(|__0| __0.ts_count()), vec![1, 1]);
     assert_eq!(s.ts_filter(|__0| __0 == "a").ts_count(), 1);
     let mut seen = HashSet::<String>::new();
