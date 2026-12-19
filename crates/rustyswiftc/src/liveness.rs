@@ -550,7 +550,7 @@ impl<'a> Resolver<'a> {
                     self.func_body(&s.params, self_owner(&item.mods), g, true, item.span);
                 }
                 if let Some(acc) = &s.setter {
-                    self.accessor(acc, self_owner(&item.mods), "newValue");
+                    self.accessor_with(acc, self_owner(&item.mods), "newValue", &s.params);
                 }
             }
             ItemKind::Struct(d) | ItemKind::Class(d) => {
@@ -599,9 +599,23 @@ impl<'a> Resolver<'a> {
     }
 
     fn accessor(&mut self, acc: &'a Accessor, self_owner: Option<Owner>, default: &str) {
+        self.accessor_with(acc, self_owner, default, &[]);
+    }
+
+    /// An accessor whose function also takes `ps` (a subscript's setter: its index parameters).
+    fn accessor_with(&mut self, acc: &'a Accessor, self_owner: Option<Owner>, default: &str, ps: &'a [Param]) {
         let ctx = self.open(FrameKind::Func, None);
         if let Some(o) = self_owner {
             self.define_self(o, acc.span);
+        }
+        for p in ps {
+            if let Some(n) = &p.name {
+                let v = self.define(n, param_owner(p.mode));
+                let generic = matches!(&p.ty.kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.is_empty() && self.generic_names.contains(&segs[0].name.name));
+                let var = &mut self.r.vars[v as usize];
+                var.simple = true;
+                var.generic_param = generic;
+            }
         }
         let name = acc.param.clone().unwrap_or(Ident { name: default.into(), span: acc.span });
         self.define(&name, Owner::Owned);
