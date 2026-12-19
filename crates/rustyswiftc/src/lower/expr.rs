@@ -4668,6 +4668,45 @@ impl<'a> Lcx<'a> {
                             p.ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Character".into(), span: p.ty.span }, generic_args: vec![] }]), span: p.ty.span };
                             self.arg_for_param(&args[i], &p)
                         }
+                        // a collection literal for `[() throws -> T]`: its elements are typed by the
+                        // parameter with the callee's own type parameters left for rustc to infer
+                        // (they are not in scope at the call)
+                        ArgMap::Arg(i)
+                            if matches!(args[i].value.kind, ExprKind::Array(_) | ExprKind::Dictionary(_))
+                                && p.mode != ParamMode::Inout
+                                && !f.generics.is_empty()
+                                && !type_is_generic(&p.ty, self)
+                                && super::tyenv::mentions(&p.ty, &f.generics) =>
+                        {
+                            let mut full = gmap.clone();
+                            // `[{ 1 }, { 2 }]` for `[() -> T]`: `T` is the closures' result
+                            if let Some((elem, closure)) = self.literal_closure_elem(&self.norm_ty(&p.ty), &args[i].value)
+                                && let TypeKind::Function { params, ret, .. } = &elem.kind
+                                && let Some(rt) = {
+                                    let mut open = gmap.clone();
+                                    for g in &f.generics {
+                                        open.entry(g.clone()).or_insert(super::tyenv::infer_ty());
+                                    }
+                                    let ps: Vec<Type> = params.iter().map(|t| super::tyenv::subst(t, &open, None)).collect();
+                                    self.closure_result_type(closure, &ps)
+                                }
+                            {
+                                for g in &f.generics {
+                                    if !full.contains_key(g)
+                                        && let Some(t) = super::item::bind_assoc(ret, &self.norm_ty(&rt), g)
+                                        && !super::tyenv::mentions(&t, &f.generics)
+                                    {
+                                        full.insert(g.clone(), t);
+                                    }
+                                }
+                            }
+                            for g in &f.generics {
+                                full.entry(g.clone()).or_insert(Type { kind: TypeKind::Infer, span: rustyswift_syntax::Span::DUMMY });
+                            }
+                            let mut p = p.clone();
+                            p.ty = super::tyenv::subst(&self.resolve_assoc_paths(&self.norm_ty(&p.ty), &gmap), &full, None);
+                            self.arg_for_param(&args[i], &p)
+                        }
                         // `x: C.Element` with `C` bound to a String: a `Character` (#330)
                         ArgMap::Arg(i) if !gmap.is_empty() && super::tyenv::mentions(&p.ty, &f.generics) => {
                             let t = super::tyenv::subst(&self.resolve_assoc_paths(&self.norm_ty(&p.ty), &gmap), &gmap, None);
@@ -8295,6 +8334,22 @@ impl<'a> Lcx<'a> {
 impl<'a> Lcx<'a> {
     /// A generic callee's type parameters that its return type binds against the call's expected
     /// type (`func by<T, K>(…) -> Comparator<T>` where `Comparator<Employee>` is expected: `T`).
+    /// The element type of a collection parameter and the first closure in the literal passed
+    /// for it (`[() -> T]` and `{ 1 }` in `[{ 1 }, { 2 }]`; a dictionary's value).
+    fn literal_closure_elem<'e>(&self, ty: &Type, lit: &'e Expr) -> Option<(Type, &'e Closure)> {
+        let (elem, mut values): (&Type, Vec<&Expr>) = match (&ty.kind, &lit.kind) {
+            (TypeKind::Array(e), ExprKind::Array(xs)) => (e, xs.iter().collect()),
+            (TypeKind::Dictionary(_, v), ExprKind::Dictionary(kvs)) => (v, kvs.iter().map(|(_, v)| v).collect()),
+            _ => return None,
+        };
+        let elem = self.norm_ty(elem);
+        let closure = values.drain(..).find_map(|v| match &v.kind {
+            ExprKind::Closure(c) => Some(c),
+            _ => None,
+        })?;
+        Some((elem, closure))
+    }
+
     fn generic_bindings(&self, f: &FuncInfo, expected: Option<&Type>, args: &[Arg]) -> crate::fx::HashMap<String, Type> {
         let mut map = crate::fx::HashMap::default();
         if f.generics.is_empty() {

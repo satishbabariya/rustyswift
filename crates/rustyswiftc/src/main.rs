@@ -31,6 +31,7 @@ mod fx;
 mod file_private;
 mod ide;
 mod inherit;
+mod inferred_reqs;
 mod lazy_props;
 mod observed_props;
 mod wrappers;
@@ -216,6 +217,8 @@ impl Callbacks for RustySwiftCallbacks {
         // `where T == U`: one parameter replaces the other (#296); `extension Array where Element ==
         // Int` uses `Int` for `Element` (#304)
         same_type::rewrite(&mut units, &mut externals);
+        // `func f<K, V>(_ d: [K: V])`: `K: Hashable`, as Swift infers it from the signature
+        inferred_reqs::infer(&mut units, &mut externals);
         // `@Wrapper var x`: the wrapper's storage and a computed property (`wrappers.rs`)
         diags.extend(wrappers::desugar(&mut units, &mut externals));
         // `lazy var`: a stored `LazyVar` and a computed property that fills it
