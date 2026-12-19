@@ -388,7 +388,10 @@ impl<'a> Lcx<'a> {
             for (n, x) in &seq_of {
                 let xt = self.ty(x, TyPos::Other);
                 let mut path = self.rb.global_path(&["rustyswift_rt"], sp);
-                path.segments.push(self.rb.segment("SequenceOf", sp, Some(thin_vec![xt])));
+                // the standard library's `S: Sequence & ~Copyable`: a sequence it reads once, which
+                // need not be copyable (a lazy sequence): `::rustyswift_rt::SequenceOnce<X>`
+                let once = f.generics.params.iter().any(|p| p.name.name == *n && p.bounds.iter().any(suppresses_copyable));
+                path.segments.push(self.rb.segment(if once { "SequenceOnce" } else { "SequenceOf" }, sp, Some(thin_vec![xt])));
                 for gp in rg.params.iter_mut().filter(|gp| gp.ident.name.as_str() == n) {
                     gp.bounds.push(self.rb.trait_bound(path.clone(), false));
                 }
@@ -647,6 +650,8 @@ impl<'a> Lcx<'a> {
         // (a debug dump of the body, made only for a function with a candidate parameter)
         let body_dbg = std::cell::OnceCell::new();
         let body_dbg = || body_dbg.get_or_init(|| format!("{:?}", body.stmts)).as_str();
+        // (the standard library's `S: Sequence & ~Copyable`, a sequence read once: `SequenceOnce`)
+        let core_lib = !self.with_core;
         let mut out = vec![];
         for gp in &f.generics.params {
             let n = &gp.name.name;
@@ -659,7 +664,7 @@ impl<'a> Lcx<'a> {
                     protos.extend(ps.iter().filter_map(type_head_name));
                 }
             }
-            if protos != ["Sequence"] || gp.bounds.iter().any(|b| !matches!(&b.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty())) {
+            if protos != ["Sequence"] || gp.bounds.iter().any(|b| !matches!(&b.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty()) && !(core_lib && suppresses_copyable(b))) {
                 continue;
             }
             let elems: Vec<&Type> = f
@@ -4025,4 +4030,9 @@ enum FieldHash {
 /// Is `t` the path `n.Element`?
 fn is_elem_path(t: &Type, n: &str) -> bool {
     matches!(&t.kind, TypeKind::Path(s) if s.len() == 2 && s[0].name.name == n && s[1].name.name == "Element" && s[0].generic_args.is_empty() && s[1].generic_args.is_empty())
+}
+
+/// `~Copyable`, as a generic parameter's bound.
+fn suppresses_copyable(b: &Type) -> bool {
+    matches!(&b.kind, TypeKind::Suppressed(inner) if type_head_name(inner).as_deref() == Some("Copyable"))
 }

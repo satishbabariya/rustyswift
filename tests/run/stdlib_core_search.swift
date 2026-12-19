@@ -1,12 +1,18 @@
 // The element searches written in RustySwift (`stdlib/Sequence.swift`, an `@_arrayLike extension
-// Sequence`; docs/design/proposals/stdlib-in-rustyswift.md §2.20): `contains(_:)`,
-// `firstIndex(of:)`, `lastIndex(of:)` and `index(of:)` on arrays, slices, ranges and the
-// program's sequences, through generic code and the program's own `extension Sequence`. A Set,
-// Dictionary or String keeps its own `contains`.
+// Sequence`; docs/design/proposals/stdlib-in-rustyswift.md §2.20, §2.21): `contains(_:)`,
+// `firstIndex(of:)`, `lastIndex(of:)` and `index(of:)`, and the comparisons with another
+// sequence, `starts(with:)`, `elementsEqual(_:)` and `lexicographicallyPrecedes(_:)`, on arrays,
+// slices, ranges and the program's sequences, through generic code and the program's own
+// `extension Sequence`. A Set, Dictionary or String keeps its own `contains`.
 
 struct Point: Equatable {
     var x: Int
     var y: Int
+}
+
+struct Word: Comparable {
+    var text: String
+    static func < (a: Word, b: Word) -> Bool { a.text < b.text }
 }
 
 struct Countdown: Sequence, IteratorProtocol {
@@ -21,9 +27,21 @@ func has<S: Sequence>(_ s: S, _ x: S.Element) -> Bool where S.Element: Equatable
     s.contains(x)
 }
 
+func same<A: Sequence, B: Sequence>(_ a: A, _ b: B) -> Bool where A.Element == B.Element, A.Element: Equatable {
+    a.elementsEqual(b)
+}
+
+func before<A: Sequence>(_ a: A, _ b: [A.Element]) -> Bool where A.Element: Comparable {
+    a.lexicographicallyPrecedes(b)
+}
+
 extension Sequence where Element: Equatable {
     func containsBoth(_ a: Element, _ b: Element) -> Bool {
         contains(a) && contains(b)
+    }
+
+    func startsTwice(_ p: [Element]) -> Bool {
+        starts(with: p) && starts(with: p + p)
     }
 }
 
@@ -66,3 +84,15 @@ print(dict.contains { $0.value == 2 }, dict.keys.contains("a"))
 let text = "hello"
 print(text.contains("e"), text.contains("ll"), text.contains("z"))
 print(xs.filter { set.contains($0 * 10) || words.contains("x") })
+
+// Comparisons with another sequence: an Array, a range, a stride, a lazy sequence, the program's
+let ys = [5, 3]
+print(xs.starts(with: ys), xs.starts(with: [3]), xs.starts(with: [Int]()), [Int]().starts(with: [1]), ys.starts(with: xs))
+print((0..<10).starts(with: [0, 1]), (1...9).starts(with: stride(from: 1, to: 4, by: 1)), xs.starts(with: xs.lazy.map { $0 }))
+print(words.starts(with: ["pear", "fig"]), Countdown(n: 5).starts(with: [4, 3]), xs.startsTwice([5]), [1, 1].startsTwice([1]))
+print(xs.elementsEqual(xs), xs.elementsEqual(ys), ys.elementsEqual(xs), [1, 2, 3].elementsEqual(1...3), (1...3).elementsEqual([1, 2]))
+print(words.elementsEqual(["pear", "fig", "apple", "fig"]), Countdown(n: 3).elementsEqual([2, 1, 0]), Countdown(n: 3).elementsEqual(Countdown(n: 3)))
+print(same(xs, xs.reversed().reversed()), same(points, [Point(x: 1, y: 2)]), same(Countdown(n: 2), 0..<2), same([Int](), [Int]()))
+print(xs.lexicographicallyPrecedes(ys), ys.lexicographicallyPrecedes(xs), xs.lexicographicallyPrecedes(xs), [5, 3].lexicographicallyPrecedes(xs))
+print(words.lexicographicallyPrecedes(["pear", "kiwi"]), [Word(text: "x")].lexicographicallyPrecedes([Word(text: "y")]), before(1...3, [1, 2, 4]), before(Countdown(n: 2), [1]))
+print([Int]().lexicographicallyPrecedes([Int]()), [Int]().lexicographicallyPrecedes([0]), (1...3).lexicographicallyPrecedes(xs.lazy.map { $0 - 4 }))

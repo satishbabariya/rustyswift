@@ -61,9 +61,6 @@ fn array_algorithms() {
     assert_eq!(xs.flatMap(|__0| vec![__0, __0]).ts_count(), 10);
     assert_eq!(xs.enumerated()[1], (1, 2));
     assert_eq!(xs.lastIndex__where(|__0| __0 < 3), Some(1));
-    assert!(xs.starts__with(vec![1, 2]));
-    assert!(!xs.starts__with(vec![2]));
-    assert!(xs.elementsEqual(vec![1, 2, 3, 4, 5]));
     assert_eq!(xs.reversed(), vec![5, 4, 3, 2, 1]);
     assert_eq!(xs.prefix(2), vec![1, 2]);
     assert_eq!(xs.prefix(99), xs);
