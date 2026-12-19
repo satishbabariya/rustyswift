@@ -1480,6 +1480,8 @@ impl<'a> Lcx<'a> {
                 let seg = self.rb.segment(&name.name, nsp, Some(args));
                 (cg, self.rb.ty_path(self.rb.path_from_segments(thin_vec![seg], nsp)))
             };
+            // the members see the extension's requirements (`where T: Numeric` types `0` as a `T`)
+            self.push_generics(&Generics { params: generics.params.clone(), where_clause: xd.where_clause.clone(), span: generics.span });
             let mut routed: HashMap<String, Vec<&Item>> = HashMap::default();
             let mut inherent = ThinVec::new();
             for m in &xd.members {
@@ -1513,6 +1515,7 @@ impl<'a> Lcx<'a> {
                 let path = self.type_path(segs, self.sp(c.span));
                 out.push(self.rb.impl_(cg.clone(), Some(path), self_ty.clone(), assoc, xsp));
             }
+            self.generic_names.pop();
         }
         self.generic_names.pop();
         self.self_types.pop();
@@ -2885,7 +2888,11 @@ impl<'a> Lcx<'a> {
                         // a static default that takes or returns `Self` by value
                         // (`Strideable._step`'s `-> Self?`): `where Self: Sized`, which the trait
                         // does not require, and which a conforming type meets
-                        if m.mods.is_static && f.body.is_some() && f.params.iter().map(|p| &p.ty).chain(&f.ret).any(super::mentions_self) {
+                        // An instance requirement that takes or returns `Self` (`func scaled(by:) ->
+                        // Self`) is left out of `dyn P` the same way, so `any P` still exists, as
+                        // in Swift (the member is then not called on an existential)
+                        let sig = || f.params.iter().map(|p| &p.ty).chain(&f.ret);
+                        if (m.mods.is_static && f.body.is_some() && sig().any(super::mentions_self)) || (!m.mods.is_static && sig().any(super::mentions_self_value)) {
                             let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                             let pred = self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp);
                             func.generics.where_clause.predicates.push(pred);
@@ -3140,6 +3147,12 @@ impl<'a> Lcx<'a> {
             ItemKind::Var(v) => !m.mods.is_static && !v.ty.as_ref().is_some_and(mentions_self),
             _ => false,
         };
+        // a requirement may take or return `Self` (`func scaled(by:) -> Self`): it is
+        // `where Self: Sized` in the trait, so not part of `dyn P`
+        let requirement_ok = |m: &Item| match &m.kind {
+            ItemKind::Func(f) => !m.mods.is_static && f.generics.params.is_empty(),
+            _ => member_ok(m),
+        };
         let mut set: HashSet<String> = HashSet::default();
         for p in &protos {
             let name = &p.name.name;
@@ -3147,7 +3160,7 @@ impl<'a> Lcx<'a> {
             if !self.ix.class_protocols.contains(name)
                 && p.primary.is_empty()
                 && p.where_clause.is_empty()
-                && p.members.iter().all(member_ok)
+                && p.members.iter().all(requirement_ok)
                 && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(member_ok))
             {
                 set.insert(name.clone());
