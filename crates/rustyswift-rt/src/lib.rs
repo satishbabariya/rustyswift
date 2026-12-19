@@ -83,7 +83,7 @@
 //! `docs/DESIGN.md` ("Unicode strings").
 
 #![allow(non_snake_case, incomplete_features, internal_features)]
-#![feature(specialization, core_intrinsics, rustc_attrs, trusted_len)]
+#![feature(specialization, core_intrinsics, rustc_attrs, trusted_len, unboxed_closures, fn_traits)]
 // `_isDebugAssertConfiguration()` is evaluated in the program that inlines it (`functions.rs`)
 #![rustc_preserve_ub_checks]
 
@@ -123,7 +123,7 @@ pub mod unicode;
 pub mod unref;
 pub mod unbox;
 
-pub use character::{Character, UnicodeScalarInit, ts_unicode_scalar};
+pub use character::{Character, UnicodeScalarInit, char_pattern, ts_unicode_scalar};
 pub use class::{
     AnyObject, Class, ClassObject, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
     KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_identical,

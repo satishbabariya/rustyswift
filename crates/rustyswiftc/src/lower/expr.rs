@@ -3088,6 +3088,19 @@ impl<'a> Lcx<'a> {
         matches!(e.kind, ExprKind::Str(_)) || self.type_of(e).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring"))
     }
 
+    /// A closure over one `Character` returning `Bool`, passed as a Rust `str`
+    /// pattern: `{ $0.isNumber }`, `{ c in c == "," }`, `{ (c: Character) in … }` (not one over a
+    /// `Unicode.Scalar`, which is Rust's `char` already) (#427)
+    fn character_predicate(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Closure(c) => match &c.params {
+                None => true,
+                Some(ps) => matches!(ps.as_slice(), [p] if p.ty.as_ref().is_none_or(|t| self.is_type_named(t, "Character"))),
+            },
+            _ => false,
+        }
+    }
+
     // ───────────────────────────────────────────── strings & print
 
     fn string(&mut self, parts: &[StrPart], sp: rustc_span::Span) -> PExpr {
@@ -5187,10 +5200,28 @@ impl<'a> Lcx<'a> {
             }
             // the combining closure of a `reduce` over stored closures is passed as it is (#163)
             let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
+            // `s.find { $0.isNumber }`, `s.trim_matches { $0 == "," }`: a predicate over the
+            // string's `Character`s is a Rust `str` pattern, `FnMut(char) -> bool` (#427) (not
+            // the only argument of `split`, which is Swift's `split(whereSeparator:)`)
+            let char_pred = pattern_call
+                && i == 0
+                && wrapped.is_none()
+                && lent.is_none()
+                && !(args.len() == 1 && trailing_closure_label(base, &[]).is_some())
+                && self.character_predicate(&a.value);
+            if char_pred {
+                self.closure_param_hint = vec![Some(crate::index::named_type("Character"))];
+            }
             self.closure_ref_param = lent.map(|r| r.param);
             let v = if fn_reduce { self.expr_unboxed(value, ctx.as_ref()) } else { self.expr_with(value, ctx.as_ref()) };
             self.closure_ref_param = None;
             self.closure_param_hint = Vec::new();
+            let v = if char_pred {
+                let sp = v.span;
+                self.rb.call_global(&["rustyswift_rt", "char_pattern"], thin_vec![v], sp)
+            } else {
+                v
+            };
             // `s.contains(x)` with `x: T` generic: the search only reads `x`, so lend it (#126)
             if matches!(callee, Callee::Method(..))
                 && matches!(base, "contains" | "firstIndex" | "lastIndex")

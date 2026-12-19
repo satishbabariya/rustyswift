@@ -202,7 +202,11 @@ Hello, Grace! HeLLo, Ada!
 
 Every other method of Rust's `String` and `str` can be called by its Rust name
 ([Rust interop](rust-interop.md#calling-rust-methods)). A `Unicode.Scalar` is Rust's `char`, so
-its methods and functions such as `std.primitive.char.is_numeric` work as patterns. Rust counts
+its methods and functions such as `std.primitive.char.is_numeric` work as patterns, and so does a
+closure over the string's `Character`s: `s.find { $0.isNumber }`,
+`s.trim_matches { $0 == "," || $0.isWhitespace }`. Rust searches one Unicode scalar at a time, so
+the closure sees each scalar as a `Character`. (`s.split { … }` with only a closure is Swift's
+`split(whereSeparator:)`, which drops empty pieces.) Rust counts
 bytes: `find` returns a byte offset, not a `String.Index`. A string literal passed to a Rust
 method that takes a pattern (`split`, `find`, `replace`, `starts_with`, `trim_matches`, …) is a
 Rust `&str`, and a `String` passed to one, or to any Rust method or function that takes a `&str`
@@ -218,12 +222,14 @@ let sep = "; "
 let fields = line.trim().split(sep).map { String($0) }
 print(fields, line.find("y"))
 print("a1b22c".split(std.primitive.char.is_numeric).map { String($0) })
+print("--a,b--".trim_matches { $0 == "-" || $0 == "," }, line.find { $0.isNumber })
 ```
 
 ```output
 [x=1; y=22]
 ["x=1", "y=22"] Optional(7)
 ["a", "b", "", "c"]
+a,b Optional(4)
 ```
 
 An integer range always counts characters, as `String.Index` does. To slice by byte offsets,
