@@ -769,6 +769,16 @@ impl<'a> Lcx<'a> {
                     args
                 }
             }
+            // Foundation's string properties (`s.capitalized`), as for its methods below
+            ExprKind::Member(base, name)
+                if let Some(fix) = foundation_string_property(&name.name)
+                    && !self.ix.methods_by_base.contains_key(&name.name)
+                    && !self.ix.is_stored_field(&name.name)
+                    && self.type_of(base).is_some_and(|t| self.is_type_named(&t, "String") || self.is_type_named(&t, "Substring")) =>
+            {
+                self.err_with_note(name.span, format!("`{}` is Foundation and is not available", name.name), fix);
+                self.rb.err_expr(sp)
+            }
             ExprKind::Member(base, name) => self.member(base, name, sp),
             // a class's `lazy var` (`lazy_props.rs`): its storage is initialized in its cell,
             // `self.__lazy·x.read("C.__lazy·x", |__l| __l.ts_lazy_get(init))`, not in a copy
@@ -4266,7 +4276,12 @@ impl<'a> Lcx<'a> {
     /// sees every crate method with that name, as before.
     fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
         let call_labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
-        let all = |this: &Self| -> Vec<FuncInfo> { this.ix.methods_by_base.get(base).map(|v| v.iter().map(|(_, f)| f.clone()).collect()).unwrap_or_default() };
+        // (every type's method of this name: only the ones the arguments can match are copied,
+        // as the loop below takes the first of those; a large program has many same-named
+        // methods, and copying them all for each call was quadratic)
+        let all = |this: &Self| -> Vec<FuncInfo> {
+            this.ix.methods_by_base.get(base).map(|v| v.iter().filter(|(_, f)| match_args(&f.params, args).is_some()).map(|(_, f)| f.clone()).collect()).unwrap_or_default()
+        };
         let mut core_call = false;
         let mut cands: Vec<FuncInfo> = match &callee {
             Callee::Free => {
@@ -8539,6 +8554,16 @@ fn foundation_string_method(name: &str, args: &[Arg]) -> Option<&'static str> {
         ("components", [Some("separatedBy")]) => "use `s.split(separator: \",\")` (Swift) or Rust's `s.split(\", \")`",
         ("replacingOccurrences", [Some("of"), Some("with")]) => "use Rust's `s.replace(old, new)`",
         ("padding", [Some("toLength"), Some("withPad"), Some("startingAt")]) => "use a Rust format spec: `String(s, format: \"<8\")`",
+        _ => return None,
+    })
+}
+
+/// A Foundation `String` property (#427) and what to use instead.
+fn foundation_string_property(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "capitalized" | "localizedCapitalized" => "uppercase the first character yourself: `s.prefix(1).uppercased() + s.dropFirst().lowercased()`",
+        "localizedUppercase" => "use `s.uppercased()`",
+        "localizedLowercase" => "use `s.lowercased()`",
         _ => return None,
     })
 }

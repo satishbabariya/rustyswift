@@ -1011,7 +1011,7 @@ impl<'a> Lcx<'a> {
                 // trait, so `Rc<dyn C__Class>` conforms through this impl too (`ClassObject`),
                 // with `impl P for dyn C__Class` (`hier_static_protocol_impls`), when a class
                 // of a hierarchy conforms to it (or may, in a client of a public protocol)
-                let bound = if self.static_protocol(&name.name) && (public || self.ix.classes.keys().any(|c| self.in_hierarchy(c) && self.ix.owners_for(c).contains(&name.name))) {
+                let bound = if self.static_protocol(&name.name) && (public || self.class_conformed_protocols(true).contains(&name.name)) {
                     "ClassObject"
                 } else {
                     "Class"
