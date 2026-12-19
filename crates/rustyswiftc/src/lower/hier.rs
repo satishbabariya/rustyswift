@@ -700,15 +700,11 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── upcasts
 
-    /// A class reference flowing into a superclass type (an annotated `let`, an argument, an
-    /// element of `[Animal]`): `(v) as Rc<dyn Animal__Class>`, Rust's unsizing coercion or trait
-    /// upcasting; into `Animal?`, the same inside the optional.
-    pub fn hier_upcast(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
-        if matches!(e.kind, ExprKind::Nil) {
-            return None;
-        }
-        // an Array of a subclass where an Array of its superclass is expected (`let es: [Entity]
-        // = players`): each element upcast
+    /// An Array of a subclass where an Array of its superclass is expected (`let es: [Entity] =
+    /// players`, a `[Entity]` parameter, `players as [Entity]`): a new Array of the elements
+    /// upcast. A generic superclass's arguments are inferred, except in an `explicit` cast,
+    /// which uses the written ones.
+    pub fn hier_array_upcast(&mut self, e: &Expr, expected: &Type, explicit: bool, sp: rustc_span::Span) -> Option<PExpr> {
         if let TypeKind::Array(target_el) = &self.norm_cow(expected).kind
             && let Some(TypeKind::Array(src_el)) = self.type_of(e).map(|t| self.norm_ty(&t).kind)
             && let (Some(target), Some(src)) = (self.class_of_type(target_el), self.class_of_type(&src_el))
@@ -718,6 +714,8 @@ impl<'a> Lcx<'a> {
             && !matches!(e.kind, ExprKind::Array(_))
         {
             let t = match self.ix.hierarchy.generics.get(&target) {
+                // (an explicit cast's written arguments: `children as [Base<Int>]`)
+                Some(_) if explicit => self.ty(target_el, TyPos::Other),
                 Some(ps) => {
                     let tys = ps.iter().map(|_| self.rb.ty_infer(sp)).collect();
                     self.dispatch_ty_with(&target, tys, sp)
@@ -733,7 +731,21 @@ impl<'a> Lcx<'a> {
             let clo = self.rb.closure(thin_vec![param], Some(t), body, false, sp);
             let it = self.rb.method(v, "iter", sp, ThinVec::new(), sp);
             let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
-            return Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp));
+            Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp))
+        } else {
+            None
+        }
+    }
+
+    /// A class reference flowing into a superclass type (an annotated `let`, an argument, an
+    /// element of `[Animal]`): `(v) as Rc<dyn Animal__Class>`, Rust's unsizing coercion or trait
+    /// upcasting; into `Animal?`, the same inside the optional.
+    pub fn hier_upcast(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if matches!(e.kind, ExprKind::Nil) {
+            return None;
+        }
+        if let Some(v) = self.hier_array_upcast(e, expected, false, sp) {
+            return Some(v);
         }
         let (target_ty, opt) = match self.norm_ty(expected).kind {
             TypeKind::Optional(i) => (*i, true),

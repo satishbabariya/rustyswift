@@ -2,3 +2,5 @@
 p1,B2 2
 ["e0", "B3", "p1", "B2"]
 p1
+B4 B4
+["labeled", "labeled"] 9
