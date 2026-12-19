@@ -100,6 +100,9 @@ impl<T: Clone> crate::sequence::SwiftElements<crate::sequence::kind::Set> for Ha
     fn ts_elems(&self) -> impl Iterator<Item = T> + '_ {
         self.iter().cloned()
     }
+    fn ts_underestimated_count(&self) -> i64 {
+        self.len() as i64
+    }
 }
 
 // ───────────────────────────────────────────── OptionSet

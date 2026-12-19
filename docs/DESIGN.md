@@ -1370,21 +1370,22 @@ type's member of the same name. A primary associated type (`protocol P<Element>`
 `impl<Element, __S: ::rustyswift_rt::SequenceView<Element = Element>> Ext<Element> for __S`
 (`where Element == Int` is `SequenceView<Element = i64>`). `SequenceView` is the runtime's
 by-reference view of a sequence: `ts_elems(&self)` yields the elements by value, and `lazy`,
-`joined`, `underestimatedCount` and `ts_to_array` are provided methods. It is not in the prelude.
+`joined` and `ts_to_array` are provided methods. It is not in the prelude.
 It has no algorithms of its own: a view is a receiver of the one kind `kind::View` (below), through
 the wrappers `SeqRef` and `ViewRef`, so the algorithms have one source (#470).
 
 The prelude's sequence algorithms on concrete receivers (#470) read one element source,
-`SwiftElements<K>` (`type Element`, `ts_elems(&self)`, and the `first`/`last`/`dropLast()` reads
-a receiver may do more directly). `K` is a kind marker (`kind::Slice` for `[T]`, `kind::Iter` for
+`SwiftElements<K>` (`type Element`, `ts_elems(&self)`, the `first`/`last`/`dropLast()` reads
+a receiver may do more directly, and `ts_underestimated_count()`, behind `underestimatedCount`). `K` is a kind marker (`kind::Slice` for `[T]`, `kind::Iter` for
 every cloneable iterator, `kind::Set`, `kind::Dictionary`, `kind::Text` for `str`,
 `kind::Custom` for the program's sequences and `AnySequence`): a blanket impl over iterators beside
 impls for `HashSet` or `str` is refused by coherence (std could make them iterators), but impls of
 `SwiftElements<kind::Iter>` and `SwiftElements<kind::Set>` do not overlap, and a method call
 infers the kind because a receiver has one. `SwiftSequence<K>` (`seq_core!`) is implemented for
-every `SwiftElements<K>`, and `SwiftArrayLike<K>` (`seq_search!`, `seq_array_like!`) for the
-array-like kinds, so Sets, Dictionaries and Strings keep their own `contains`, `filter` and
-slicing. Autoderef is unchanged: `Vec<T>` has no kind, so `xs.map` resolves on `[T]` as before.
+every `SwiftElements<K>`, and `SwiftArrayLike<K>` (`seq_array_like!`, now only `filter`) and the
+standard library's `@_arrayLike extension Sequence` (`stdlib/Sequence.swift`) for the array-like
+kinds (`kind::ArrayLike`), so Sets, Dictionaries and Strings keep their own `contains`, `filter`
+and slicing. Autoderef is unchanged: `Vec<T>` has no kind, so `xs.map` resolves on `[T]` as before.
 `kind::View` is a sequence seen through `SequenceView`: `SeqRef<'_, S>` (a value of a generic
 `S: Sequence`) and `ViewRef<'_, S>` (`self` in an `extension Sequence`, `__S: SequenceView`) are
 `SwiftElements<kind::View>`, so the algorithms reach them as plain method calls. Wrapping is what
@@ -1410,9 +1411,9 @@ their own `try_fold`, as `any` and `all` do (#470).
   program's own sequences (a glue impl in `sequence_conformance_impls`). A member reads the
   receiver in place: nothing is copied into an Array.
 - In a body (`Lcx.sequence_self`): a standard algorithm on `self` (`map`, `reduce`, `max()`, …)
-  is `::rustyswift_rt::ViewRef(&(*self)).ts_map(f)`; `lazy`, `joined` and `underestimatedCount`
-  resolve through the `__S` bound. `for x in self` is `SequenceView::ts_elems(self)`; `Array(self)`
-  and `Set(self)` are `SequenceView::ts_to_array(self)`; `self` as a value (`zip(self, xs)`,
+  is `::rustyswift_rt::ViewRef(&(*self)).ts_map(f)`, and so is `underestimatedCount` (the standard
+  library's); `lazy` and `joined` resolve through the `__S` bound. `for x in self` is
+  `SequenceView::ts_elems(self)`; `Array(self)` and `Set(self)` are `SequenceView::ts_to_array(self)`; `self` as a value (`zip(self, xs)`,
   `f(self)`, `Dictionary(grouping: self, …)`) is a copy of its elements, `ts_to_array(self)`; a
   member that returns (or takes) `Self` gets `where Self: ::rustyswift_rt::SeqCopy` and returns
   `SeqCopy::ts_seq_copy(self)` (#384): `Clone` for most sequences; a `Lazy` copies by reading
@@ -1422,7 +1423,7 @@ their own `try_fold`, as `any` and `all` do (#470).
 - A call on a value of a generic `S: Sequence` (any cloneable `IntoIterator`) wraps the receiver:
   `::rustyswift_rt::SeqRef(&s).total()`. A standard algorithm on it (`s.max()`, `s.contains(x)`,
   `s.map { … }`) is a method call on the same wrapper, `SeqRef(&s).ts_max()` (#470); the view's
-  own members (`lazy`, `joined`, `underestimatedCount`) are the UFCS call
+  own members (`lazy`, `joined`) are the UFCS call
   `::rustyswift_rt::SequenceView::lazy(&SeqRef(&s))`, since `SequenceView` is not in scope (#384). `S.Element` is typed (`TyEnv::generic_seq_elem`) for
   `for x in s`, closure parameters and algorithm results, so interpolating one adds
   `where S::Element: SwiftDescription`. `C: Collection` reaches the blanket impl directly.
@@ -1522,7 +1523,8 @@ pub trait RandomAccessCollection: BidirectionalCollection {}
 - `ToSwiftArray` (`Array(s)`, `Set(s)`) and `SequenceView` (`extension Sequence` members);
   `SwiftElements<kind::Custom>`, whose `ts_elems()` gives it the runtime's algorithms
   (`SwiftSequence`: `map`, `reduce`, `first(where:)`, `sorted()`, `min()`, `enumerated()`, …;
-  `SwiftArrayLike`: `filter`, `contains`, `prefix`, …), plus the marker `UserSequence`, which adds
+  `SwiftArrayLike`: `filter`; and the standard library's `extension Sequence`: `contains`,
+  `prefix`, …), plus the marker `UserSequence`, which adds
   `joined(separator:)` without overlapping the arrays' impl. A type that is its own iterator gets
   the algorithms as every cloneable iterator does (`SwiftElements<kind::Iter>`); `lazy` comes from
   `SwiftLazy` (every cloneable `IntoIterator`), and `zip` takes any `IntoIterator`.
@@ -1992,7 +1994,7 @@ owned `Vec<T>` copied out of the base, plus `start`, the base index of the first
 slice keeps its base's indices (`xs[2...].startIndex == 2`). Slices come from `xs[r]` read as a
 value (every range kind), `dropFirst`, `dropLast`, `prefix(_:)`, `suffix(_:)` (through
 `SwiftSliceOps`, implemented for `Vec<T>` and `ArraySlice<T>` so method resolution finds it before
-the `SwiftArrayLike` methods of `[T]`), and `slice[r]`. It derefs to `Vec<T>`, so every Array method
+the standard library's Array-returning methods of `[T]`), and `slice[r]`. It derefs to `Vec<T>`, so every Array method
 that does not involve indices works; inherent methods take precedence for the index-based ones
 (`startIndex`, `index(after:)`, `firstIndex(of:)`, `insert(_:at:)`, `remove(at:)`, `removeFirst`,
 `popFirst`, …), and `Subscript`/`SubscriptGet`/`SubscriptSet` take absolute indices. It iterates,

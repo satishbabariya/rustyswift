@@ -91,9 +91,8 @@ public protocol FloatingPoint: SignedNumeric, Comparable, Strideable where Strid
     /// Replaces this value with the remainder of dividing it by `other`, the quotient truncated
     /// toward zero.
     mutating func formTruncatingRemainder(dividingBy other: Self)
-    /// Rounds this value to an integral value by `rule`. (`ts_round_1`: `round()` is an overload
-    /// by arity, and Rust's inherent `f64::round` has the name.)
-    @_silgen_name("ts_round_1")
+    /// Rounds this value to an integral value by `rule`. (Its Rust name is `ts_round_1`, by arity:
+    /// `round()` is an overload, and Rust's inherent `f64::round` has the name.)
     mutating func round(_ rule: FloatingPointRoundingRule)
 }
 
@@ -369,7 +368,6 @@ extension Double: Strideable, FloatingPoint, BinaryFloatingPoint {
     @inlinable
     public mutating func formTruncatingRemainder(dividingBy other: Double) { self %= other }
     @inlinable
-    @_silgen_name("ts_round_1")
     public mutating func round(_ rule: FloatingPointRoundingRule) {
         switch rule {
         case .toNearestOrAwayFromZero: self = std.intrinsics.round(self)
@@ -417,7 +415,6 @@ extension Float: Strideable, FloatingPoint, BinaryFloatingPoint {
     @inlinable
     public mutating func formTruncatingRemainder(dividingBy other: Float) { self %= other }
     @inlinable
-    @_silgen_name("ts_round_1")
     public mutating func round(_ rule: FloatingPointRoundingRule) {
         switch rule {
         case .toNearestOrAwayFromZero: self = std.intrinsics.round(self)

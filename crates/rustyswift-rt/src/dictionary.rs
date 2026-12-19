@@ -113,6 +113,9 @@ impl<K: Clone, V: Clone> crate::sequence::SwiftElements<crate::sequence::kind::D
     fn ts_elems(&self) -> impl Iterator<Item = (K, V)> + '_ {
         self.iter().map(|(k, v)| (k.clone(), v.clone()))
     }
+    fn ts_underestimated_count(&self) -> i64 {
+        self.len() as i64
+    }
 }
 
 /// Swift `Dictionary` initializers, as associated functions on `HashMap`:

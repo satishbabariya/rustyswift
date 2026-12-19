@@ -764,8 +764,9 @@ impl<S: SequenceView + ?Sized> SwiftElements<kind::View> for ViewRef<'_, S> { �
   resolved through the prelude's `SwiftSequence<K>` like any other receiver.
 - **`self` in an `extension Sequence`** (`__S: SequenceView`): `map(f)` is
   `ViewRef(&(*self)).ts_map(f)`. It was `(*self).ts_map(f)`, resolved through the `__S` bound.
-- The view's own members (`lazy`, `joined`, `joined(separator:)`, `underestimatedCount`, and the
-  `ts_elems`/`ts_to_array` the lowering uses) stay on `SequenceView`, by path.
+- The view's own members (`lazy`, `joined`, `joined(separator:)`, `underestimatedCount`, which
+  is the core's since §2.24, and the `ts_elems`/`ts_to_array` the lowering uses) stay on
+  `SequenceView`, by path.
 
 The wrappers are what keep each receiver's kind unique. A blanket `SwiftElements<kind::View>` for
 every `SequenceView` is coherent (the kind differs from every other impl's), but every
@@ -1505,6 +1506,105 @@ seven members.
 **What is left of `seq_array_like!`**: `filter`, `prefix(_:)`, `suffix(_:)`, `dropFirst` and
 `dropLast`.
 
+### 2.24 `prefix(_:)`, `suffix(_:)`, `dropFirst`, `dropLast`; `underestimatedCount`; arity overloads (`Sequence.swift`; #470, stage 4)
+
+Six members of `seq_array_like!` move into an `@_arrayLike extension Sequence`, on the two
+mechanisms #470 decided for them:
+
+| Moved | RustySwift (`stdlib/Sequence.swift`) | Removed from `rustyswift-rt` (`seq_array_like!`) |
+|---|---|---|
+| `prefix(_:)` | `result.append(contentsOf: rustyswift_rt.sequence.ts_prefix_iterator(makeIterator(), maxLength))` | `prefix` |
+| `suffix(_:)` | `var result = Array(self)`; `result.removeFirst(result.count - maxLength)` when shorter | `suffix` |
+| `dropFirst()` | `dropFirst(1)` | `dropFirst` |
+| `dropFirst(_:)` | `it.next()` `k` times, then `result.append(contentsOf: it)` | `ts_dropFirst_1` |
+| `dropLast()` | `ts_all_but_last()` (the receiver's hook, §2.9) | `dropLast` |
+| `dropLast(_:)` | `var result = Array(self)`; `result.removeLast(min(k, result.count))` | `ts_dropLast_1` |
+
+An Array's and a slice's own `prefix(_:)`, `suffix(_:)`, `dropFirst` and `dropLast`, which return
+an `ArraySlice` (`SwiftSliceOps`), and a `String`'s, which return a `String`, are unchanged; these
+are the forms of ranges, strides and other iterators, the program's sequences and a value of a
+generic `S: Sequence`.
+
+- **Arity overloads.** The call lowering names a one-argument `dropFirst` `ts_dropFirst_1`
+  (`ARITY_RENAMES`). In the core, a method of an extension or a protocol's requirement now takes
+  that name from its declaration (`apply_silgen_names`), unless it has its own `@_silgen_name`,
+  so `dropFirst()` and `dropFirst(_:)` are both declared, as in Swift, and the overload pass
+  never sees them as one name. The same rule names `rounded(_:)`, `round()` and `round(_:)`
+  (`ts_rounded_1`, `ts_round`, `ts_round_1`), whose `@_silgen_name`s are removed.
+- **`underestimatedCount`** is a member of the core's `extension Sequence`, as Swift has it, read
+  from a new hook of the element source, `SwiftElements::ts_underestimated_count()`: the count of
+  a slice, a `Set` and a `Dictionary`, the size hint of a cloneable iterator (a range's count; 0
+  for an endless one such as `1...`, whose lower bound is `usize::MAX`), a `String`'s `count`
+  (a `String` is a `Collection`), and 0 by default, as Swift's `Sequence` says. The default is
+  not the size hint of `ts_elems()`: reading a lazy sequence or a class iterator consumes it.
+  `self` in a program's `extension Sequence` asks `SequenceView`, whose collections answer their
+  `count` (it was `SequenceView::underestimatedCount`, by path, which read `ts_elems()`). A value of
+  a generic `S: Sequence` reads its elements from a copy (`SeqRef`), so its count takes another
+  copy; that copy is made only for an Array or a range of `Copy` elements, whose iterator is
+  `TrustedLen` (`SeqHint`, by specialization); otherwise it is 0. (Copying an Array of Strings for
+  its count made a `prefix(_:)` that reserved it run 1.9× the instructions on a generic `S`.) `s.underestimatedCount`
+  on a generic `S`, and on `self`, is a call on the view's receiver (`SeqRef(&s)`,
+  `ViewRef(&*self)`), as the algorithms are; before, a generic `S` had no `underestimatedCount`.
+- **Allocation.** The runtime collected `take(n)`, `skip(n)` and `ts_elems()` into an Array, with
+  the exact size hint of a slice or a range, through `TrustedLen` (`extend_trusted`): one
+  reservation, and LLVM writes a range's integers with vector stores and copies an Array's in one
+  pass. A loop that appends one element at a time cannot do that: each `append` checks the
+  capacity and may call `grow_one`, so the Array's length stays in memory and the loop is not
+  vectorized. A first `prefix(_:)` that reserved `underestimatedCount` and appended in a `for` loop
+  ran 5.4× (`prefixRange`), 7.5× (`prefixClosed`) and 1.13× (`genericPrefix`) the instructions;
+  the reservation removed the reallocations, not the check. So `prefix(_:)` appends an iterator
+  instead, the receiver's bounded to `maxLength` by a runtime adaptor,
+  `rustyswift_rt.sequence.ts_prefix_iterator(_:_:)` (Rust's `Take`, which keeps `TrustedLen`); the
+  core has no iterator type of its own to bound it with (Swift's is the lazy `PrefixSequence`),
+  and one written in RustySwift could not be `TrustedLen` (an `unsafe` trait). The algorithm,
+  its checks and its result stay in `Sequence.swift`; the adaptor is a hook like
+  `ts_try_stopped`. `dropFirst(_:)` steps past the first `k` elements and appends the rest of the
+  same iterator (`append(contentsOf:)` is `Vec::extend`, which reserves its size hint and copies
+  a slice's or a range's elements as `collect` did). `suffix(_:)` and `dropLast(_:)` copy the
+  receiver and shorten the copy, as the runtime did.
+- A negative count stops the program with the runtime's message, at the program's call
+  (`fatalError`, `@track_caller`; `tests/run/stdlib_core_drop_trap.swift`).
+- `prefix(_:)` takes no element past the `maxLength`th (a `prefix(0)` takes none), so a prefix of
+  an endless sequence (`(1...).prefix(4)`) ends, as before.
+
+**Generated code.** All 12 benchmark binaries have the same opcode sequence as `main`'s (an Array's
+`prefix` in `graph` and `wordfreq` is `SwiftSliceOps`'). Each function was measured in a program
+of its own (300 calls on 3000-element sequences, keeping 1500; callgrind, inclusive), `main` →
+this change:
+
+| Function | Executed | Ratio |
+|---|---|---|
+| `suffixRange`, `dropLastRange`, `dropLastNRange`, `genericDropLast` | same (±1,500) | 1.000 |
+| `genericSuffixStrings`, `genericDropLastStrings` | −3,596,700, −3,598,499 | 0.991, 0.991 |
+| `dropFirstNRange` (`(0..<3000).dropFirst(1500)`) | 1,036,523 → 897,923 | 0.866 |
+| `dropFirstNCustom` (the program's sequence) | 8,323,521 → 3,822,621 | 0.459 |
+| `genericDropFirst`, `genericDropFirstStrings` | 11,957,040 → 11,049,541, 396,928,475 → 395,564,685 | 0.924, 0.997 |
+| `dropFirstRange` (`dropFirst()`) | (folded into `main`) → 1,665,923 | — |
+| `prefixCustom` (the program's sequence) | 6,049,224 → 3,819,321 | 0.631 |
+| `prefixRange` | 1,032,621 → 898,223 | 0.870 |
+| `genericPrefixStrings` | 416,601,051 → 413,898,050 | 0.994 |
+| `prefixClosed` | 1,047,038 → 1,056,354 | 1.009 |
+| `genericPrefix` (`S` is `[Int]`) | 12,404,339 → 12,855,835 | 1.036 |
+
+`prefix(_:)` fills its Array as the runtime's did (see *Allocation*); on a generic `S` it reads
+`S`'s elements through the view's receiver, as the other algorithms do, which costs a few percent
+on an Array of `Int`s. In `main`, LLVM computed `dropFirst()` of a range in the benchmark (whose
+result only `count` and `last` read) without building the Array at all: the function was folded
+into its caller. The core's `dropFirst()` builds the Array, at 1.9 instructions an element (the
+vectorized `extend`). Appending `skip(k)` of the iterator (a runtime `Skip` adaptor, as for
+`prefix`) did not let LLVM fold it either, and ran `genericDropFirst` 1.26×, so `dropFirst(_:)`
+keeps its loop; a program that drops the first element of a range and reads only the count does
+not build an Array in Swift either (`dropFirst` returns a lazy `Range`), and the fold depended on
+nothing using the elements.
+
+**Tests.** `tests/run/stdlib_core_drop.swift` calls the six members on ranges, strides, an endless
+range, the program's sequences, through generic functions and the program's own
+`extension Sequence`, at each boundary (0, the count, past it, empty), and `underestimatedCount`
+on an Array, ranges, a `Set`, a `Dictionary`, a `String`, a generic `S` and `self`. Its output
+equals swiftc's. The runtime's unit test of `SequenceView::underestimatedCount` reads the hook.
+
+**What is left of `seq_array_like!`**: `filter`.
+
 ## 3. Results
 
 ### 3.1 Gate
@@ -1624,7 +1724,7 @@ above it fills with UTF-8).
 | `dictionary.rs` | 203 | mostly | `Borrow` keys (§5.2); `init(grouping:by:)` is fine. |
 | `random.rs` | 306 | partly | `RandomNumberGenerator` is a runtime trait that the compiler targets; `shuffle` and `randomElement` can move. |
 | `set.rs` (Set algebra) | 358 | *moved* | The thirteen operations moved in §2.8, on borrowed iteration of sequence parameters. The rest of `SwiftSet` (`insert`, `remove`, `update(with:)`, …) are thin wrappers over `HashSet`. |
-| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and all of `seq_search!` with most of `seq_array_like!`, on `@_arrayLike` and `borrowing` elements (§2.20–§2.23). |
+| `sequence.rs`, `collection.rs` (`seq_core!`, `seq_search!`, `seq_array_like!`, the `Collection` traits) | 2,233 | no | The prize. §5.4: one `extension Sequence` must be the single source for ~8 Rust receiver traits. The runtime's receivers, generic sequences' views included, now share one (§2.9, §2.12), fifteen algorithms of `seq_core!` moved (§2.13, §2.18, §2.19), and all of `seq_search!` and of `seq_array_like!` but `filter`, on `@_arrayLike` and `borrowing` elements (§2.20–§2.24). |
 | `slice.rs` (`ArraySlice`) | 439 | later | A struct that the compiler names by path. It could be a RustySwift `public struct` once the compiler finds it in the core. |
 | `numeric.rs` | 525 | partly | `isMultiple(of:)`, `quotientAndRemainder(dividingBy:)`, `isNaN`, `isZero` and the float `advanced(by:)`/`distance(to:)` moved (§2.5), then the bit counts and the integer `advanced(by:)`/`distance(to:)` (§2.6), then the floating-point protocol extension (§2.7). Then the per-type members, on protocols the core declares (§2.10): `FloatingPoint`'s (§2.11), and the integers' with `round(_:)` (§2.14). `Strideable` is the core's (§2.16). |
 | `character.rs`, `string.rs`, `unicode/mod.rs`, `unicode/numeric.rs` | 2,789 | later | Ordinary code over the tables, but performance-critical (canonical equivalence, grapheme breaking). It moves after the collection algorithms, with benchmarks. The one `unsafe` can become a checked conversion. |
@@ -1747,7 +1847,7 @@ comparison of the moved functions, as in section 3.
    source instead of `tyenv.rs` tables, and shadowing renames (§5.5) become possible.
 8. **The collection algorithms (§5.4).** Unify the receiver traits (the runtime's receivers
    share one element source, §2.9, and sequence views are one more kind of receiver, §2.12), then move `seq_core!` (*begun*, §2.13, §2.18, §2.19),
-   `seq_search!` (*done*, §2.20–§2.22) and `seq_array_like!` (*begun*, §2.22, §2.23) into `extension Sequence`/`Collection`, one macro at a
+   `seq_search!` (*done*, §2.20–§2.22) and `seq_array_like!` (*begun*, §2.22–§2.24) into `extension Sequence`/`Collection`, one macro at a
    time. Benchmark `sorting`, `seqext` and `wordfreq` at each step.
 9. **`String` and `Character`** on top of the Rust Unicode tables, with the string benchmarks.
 10. **What stays.** The hooks, the object model, the executor and the tables (§4.1) remain the

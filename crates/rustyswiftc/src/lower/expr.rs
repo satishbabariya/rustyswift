@@ -2258,6 +2258,22 @@ impl<'a> Lcx<'a> {
             let w = self.rb.call_global(&["rustyswift_rt", "ClassSeq"], thin_vec![rc], sp);
             return self.rb.method(w, "lazy", nsp, ThinVec::new(), sp);
         }
+        // `s.underestimatedCount` of a generic `S: Sequence`, or in an `extension Sequence`: the
+        // standard library's property, through the view's receiver kind, `SeqRef(&s)` or
+        // `ViewRef(&*self)` (as the algorithms are called, #470)
+        if !is_field && name.name == "underestimatedCount" && !self.ix.computed.contains(&name.name) {
+            let wrapper = if matches!(base.kind, ExprKind::SelfValue) {
+                (self.sequence_self && !self.core_sequence_self).then_some("ViewRef")
+            } else {
+                (self.is_generic_sequence_value(base) && self.known_collection(base) == Some(false) && self.is_generic_value(base)).then_some("SeqRef")
+            };
+            if let Some(w) = wrapper {
+                let b = self.recv_value(base);
+                let r_ = self.rb.addr_of(false, b, sp);
+                let v = self.rb.call_global(&["rustyswift_rt", w], thin_vec![r_], sp);
+                return self.rb.method(v, &name.name, nsp, ThinVec::new(), sp);
+            }
+        }
         let b = self.recv_value(base);
         if is_field {
             self.rb.field(b, &name.name, nsp, sp)
@@ -7190,7 +7206,7 @@ impl<'a> Lcx<'a> {
 
 /// The members of `::rustyswift_rt::SequenceView` itself, which a generic sequence reaches by
 /// path; its algorithms (`ts_map`, `contains__where`, …) are the receiver kind's (#470).
-const SEQUENCE_VIEW_MEMBERS: &[&str] = &["ts_elems", "ts_to_array", "underestimatedCount", "lazy", "joined", "joined__separator"];
+const SEQUENCE_VIEW_MEMBERS: &[&str] = &["ts_elems", "ts_to_array", "lazy", "joined", "joined__separator"];
 
 impl Lcx<'_> {
     /// The type of `e`, optional when `e` is an optional chain (`stock?.item.sku`: `String?`).

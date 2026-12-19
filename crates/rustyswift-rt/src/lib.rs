@@ -83,7 +83,7 @@
 //! `docs/DESIGN.md` ("Unicode strings").
 
 #![allow(non_snake_case, incomplete_features, internal_features)]
-#![feature(specialization, core_intrinsics, rustc_attrs)]
+#![feature(specialization, core_intrinsics, rustc_attrs, trusted_len)]
 // `_isDebugAssertConfiguration()` is evaluated in the program that inlines it (`functions.rs`)
 #![rustc_preserve_ub_checks]
 

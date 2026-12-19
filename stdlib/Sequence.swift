@@ -74,6 +74,12 @@ extension Sequence {
     @inlinable
     public var first: Element? { ts_first_element() }
 
+    /// A count no greater than the number of elements: the count of an Array, a range, a `Set`,
+    /// a `Dictionary` and a `String`, and 0 for a sequence that does not know its length (the
+    /// receiver's size hint, `ts_underestimated_count()`).
+    @inlinable
+    public var underestimatedCount: Int { ts_underestimated_count() }
+
     /// The first of the smallest elements by `areInIncreasingOrder`, or `nil` if there are none.
     /// The comparator borrows the two elements it orders, so that ordering copies none.
     @inlinable
@@ -441,6 +447,80 @@ extension Sequence {
         if !chunk.isEmpty {
             result.append(consume chunk)
         }
+        return result
+    }
+}
+
+// The Array-returning slices from either end (#470). They allocate as the runtime's versions did:
+// `prefix(_:)` appends the receiver's iterator bounded to `maxLength` (the runtime's
+// `ts_prefix_iterator`, Rust's `Take`), and `dropFirst(_:)` the rest of the receiver's iterator;
+// `append(contentsOf:)` reserves the size hint once and fills an Array or a range's elements
+// without a check an element. `suffix(_:)` and `dropLast(_:)` copy the receiver (`Array(self)`)
+// and shorten the copy.
+@_arrayLike
+extension Sequence {
+    /// The first `maxLength` elements, or all of them if there are fewer.
+    @track_caller
+    public func prefix(_ maxLength: Int) -> [Element] {
+        if maxLength < 0 {
+            fatalError("Can't take a negative number of elements")
+        }
+        var result: [Element] = []
+        result.append(contentsOf: rustyswift_rt.sequence.ts_prefix_iterator(makeIterator(), maxLength))
+        return result
+    }
+
+    /// The last `maxLength` elements, or all of them if there are fewer.
+    @track_caller
+    public func suffix(_ maxLength: Int) -> [Element] {
+        if maxLength < 0 {
+            fatalError("Can't take a negative number of elements")
+        }
+        var result = Array(self)
+        if maxLength < result.count {
+            result.removeFirst(result.count - maxLength)
+        }
+        return result
+    }
+
+    /// Every element but the first.
+    public func dropFirst() -> [Element] {
+        dropFirst(1)
+    }
+
+    /// Every element but the first `k`. (Its Rust name is `ts_dropFirst_1`, by arity, as the call
+    /// lowering names a one-argument `dropFirst`.)
+    @track_caller
+    public func dropFirst(_ k: Int) -> [Element] {
+        if k < 0 {
+            fatalError("Can't drop a negative number of elements")
+        }
+        var it = makeIterator()
+        var dropped = 0
+        while dropped < k {
+            guard let _ = it.next() else {
+                return []
+            }
+            dropped += 1
+        }
+        var result: [Element] = []
+        result.append(contentsOf: it)
+        return result
+    }
+
+    /// Every element but the last (the receiver's hook, `ts_all_but_last()`).
+    public func dropLast() -> [Element] {
+        ts_all_but_last()
+    }
+
+    /// Every element but the last `k` (`ts_dropLast_1`, by arity).
+    @track_caller
+    public func dropLast(_ k: Int) -> [Element] {
+        if k < 0 {
+            fatalError("Can't drop a negative number of elements")
+        }
+        var result = Array(self)
+        result.removeLast(k < result.count ? k : result.count)
         return result
     }
 }

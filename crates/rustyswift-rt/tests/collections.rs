@@ -320,6 +320,6 @@ fn sequence_view_reaches_every_sequence() {
     assert_eq!(rustyswift_rt::SequenceView::joined__separator(&strs(&["a", "b"]), "-"), "a-b");
     // the receiver is read in place and stays usable
     let r = 0i64..3;
-    assert_eq!(rustyswift_rt::SequenceView::underestimatedCount(&r), 3);
+    assert_eq!(rustyswift_rt::SwiftElements::ts_underestimated_count(&rustyswift_rt::ViewRef(&r)), 3);
     assert_eq!(total(&r), 3);
 }

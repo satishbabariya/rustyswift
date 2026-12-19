@@ -17,6 +17,8 @@ mod dispatch;
 mod dyncompat;
 mod element_ref;
 mod expr;
+/// The call lowering's arity renames, which the standard library's declarations take too.
+pub use expr::ARITY_RENAMES;
 mod format;
 pub(crate) mod globals;
 mod hier;
