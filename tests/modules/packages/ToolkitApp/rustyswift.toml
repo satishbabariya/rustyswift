@@ -1,0 +1,6 @@
+[package]
+name = "ToolkitApp"
+type = "bin"
+
+[dependencies]
+Toolkit = { path = "../Toolkit" }

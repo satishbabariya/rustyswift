@@ -687,6 +687,23 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Subscript(base, args) => {
                 if let Some(info) = self.user_subscript(base, args) {
+                    // `g[0, 0]` of a `Grid<Double>`: `T` is `Double`; when the receiver's
+                    // arguments are not known, the type's parameters are left to rustc
+                    if let Some(bt) = self.type_of(base).map(|t| self.norm_ty(&t))
+                        && let TypeKind::Path(segs) = &bt.kind
+                        && let [seg] = segs.as_slice()
+                        && let Some(si) = self.ix.structs.get(&seg.name.name)
+                        && !si.generic_params.is_empty()
+                        && mentions(&info.ret, &si.generic_params)
+                        // (`self[row: y]` inside `Grid<T>` itself: `T` is in scope)
+                        && !(seg.generic_args.is_empty() && si.generic_params.iter().all(|g| self.is_generic_name(g)))
+                    {
+                        let mut map = self.owner_subst(&bt, |_| true);
+                        for g in &si.generic_params {
+                            map.entry(g.clone()).or_insert_with(infer_ty);
+                        }
+                        return Some(self.norm_ty(&subst(&info.ret, &map, Some(&bt))));
+                    }
                     return Some(self.norm_ty(&info.ret));
                 }
                 let bt = self.norm_ty(&self.type_of(base)?);

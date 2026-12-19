@@ -3411,7 +3411,19 @@ impl<'a> Lcx<'a> {
             // `use ::rustyswift_core::*;`, and named apart from a program's own `__Ext_…`, which would
             // shadow the glob's
             let core_ext = !self.with_core && members.iter().any(|m| m.vis == Visibility::Public);
-            let tname = self.gensym(&format!("{}Ext_{}_", if core_ext { "Core" } else { "" }, sanitize(&head)));
+            // so are a library's with `public` members (`extension String { public func shout() }`),
+            // which its clients' `use ::Lib::*` brings into scope; their names carry the crate's,
+            // so a client's own `__Ext_String_…` does not shadow them
+            let lib_ext = self.library && self.with_core && members.iter().any(|m| m.vis == Visibility::Public);
+            let prefix = if core_ext {
+                "Core".to_string()
+            } else if lib_ext {
+                format!("Lib{}", sanitize(&self.module_name()))
+            } else {
+                String::new()
+            };
+            let tname = self.gensym(&format!("{prefix}Ext_{}_", sanitize(&head)));
+            let public_trait = core_ext || lib_ext;
             let mut sig_fns: Vec<r::Fn> = Vec::new();
             let mut sigs = ThinVec::new();
             let mut impls = ThinVec::new();
@@ -3466,7 +3478,7 @@ impl<'a> Lcx<'a> {
                     Some(proto) => thin_vec![self.rb.trait_bound(self.numeric_trait_path(proto, sp), false)],
                     None => ThinVec::new(),
                 };
-                out.push(self.rb.trait_(tid, trait_generics, supers, sigs, core_ext, sp));
+                out.push(self.rb.trait_(tid, trait_generics, supers, sigs, public_trait, sp));
                 let targs: ThinVec<_> = params.iter().map(|n| self.rb.ty_name(n, sp)).collect();
                 let seg = self.rb.segment(&tname, sp, Some(targs));
                 let tpath = self.rb.path_from_segments(thin_vec![seg], sp);
