@@ -21,3 +21,16 @@ func make() -> [() -> Int] {
     return fs
 }
 print(make()[0]())
+// a change before a nested declaration of the same name is the capture's
+func makeCounter() -> [() -> Int] {
+    var n = 0
+    var fs: [() -> Int] = []
+    fs.append {
+        n += 1
+        for n in [99] { print(n) }
+        return n
+    }
+    return fs
+}
+let counters = makeCounter()
+print(counters[0](), counters[0]())

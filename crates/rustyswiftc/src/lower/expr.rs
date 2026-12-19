@@ -6355,13 +6355,24 @@ impl<'a> Lcx<'a> {
         let mut cell_caps: Vec<String> = vec![];
         if boxed && !is_async {
             let own: std::collections::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
-            // (a name the body declares itself is the body's: `{ var rx = 0; rx += 1 }`)
-            let mut declared = vec![];
-            super::task::declared_names(&c.body, &mut declared);
+            // the captures the body changes, statement by statement: once a top-level `var rx`
+            // declares the name, later changes are the body's own (`{ var rx = 0; rx += 1 }`);
+            // a change before it, or inside a nested scope, counts as the capture's
+            let mut changed: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut shadowed: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for st in &c.body.stmts {
+                let one = Block { stmts: vec![st.clone()], span: st.span };
+                changed.extend(super::lifted::changed_in(&one, self).into_iter().filter(|n| !shadowed.contains(n)));
+                if let StmtKind::Item(it) = &st.kind
+                    && let ItemKind::Var(v) = &it.kind
+                {
+                    shadowed.extend(bound_names(&v.pattern));
+                }
+            }
             let parent = self.fns.last();
-            let mut names: Vec<String> = super::lifted::changed_in(&c.body, self)
+            let mut names: Vec<String> = changed
                 .into_iter()
-                .filter(|n| n != "self" && !own.contains(n.as_str()) && !declared.contains(n))
+                .filter(|n| n != "self" && !own.contains(n.as_str()))
                 .filter(|n| parent.is_some_and(|f| f.locals.contains(n) && !f.deref_names.contains(n) && !f.fn_params.contains(n)))
                 .filter(|n| !self.fns.last().and_then(|f| f.vars.get(n)).is_some_and(|t| self.class_of_type(t).is_some()))
                 .filter(|n| !nested_caps.contains(n))
