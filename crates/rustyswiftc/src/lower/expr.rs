@@ -2031,6 +2031,21 @@ impl<'a> Lcx<'a> {
             path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
             return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
         }
+        // `T.Stride.zero`: the zero of an associated type of a generic parameter,
+        // `<T::Stride as ::rustyswift_rt::AdditiveArithmetic>::zero()`
+        if name.name == "zero"
+            && let ExprKind::Member(b, a) = &base.kind
+            && let ExprKind::Ident(t, g) = &b.kind
+            && g.is_empty()
+            && self.is_generic_assoc(&t.name, &a.name)
+        {
+            let seg = |n: &Ident| PathSegment { name: n.clone(), generic_args: vec![] };
+            let at = Type { kind: TypeKind::Path(vec![seg(t), seg(a)]), span: base.span };
+            let ty = self.ty(&at, super::ty::TyPos::Other);
+            let tr = self.rb.global_path(&["rustyswift_rt", "AdditiveArithmetic"], sp);
+            let f = self.rb.expr_qpath(ty, tr, "zero", sp);
+            return self.rb.call(f, ThinVec::new(), sp);
+        }
         // static member / enum case on a type
         if let Some(t) = self.type_ref_of(base) {
             // a `static var`: a global cell (#241)
@@ -4351,7 +4366,10 @@ impl<'a> Lcx<'a> {
                     && !args.iter().any(|a| matches!(a.value.kind, ExprKind::Ownership(OwnershipOp::Borrow, _)))
                     && !f.params.iter().any(|p| p.autoclosure)
                 {
-                    let lowered = self.foreign_args(base, args, &callee);
+                    let lowered = match self.core_assoc_args(f, args, &mapping) {
+                        Some(l) => l,
+                        None => self.foreign_args(base, args, &callee),
+                    };
                     return (f.mangled.clone(), lowered, Some(f.clone()));
                 }
                 // an argument for an `@autoclosure` parameter is a closure that evaluates it
@@ -4574,6 +4592,32 @@ impl<'a> Lcx<'a> {
     /// Integer literals take the element type where the runtime method is generic over it
     /// (`append`, `contains`, `reduce`'s initial value …); free generic helpers (`max(1, 2)`)
     /// default to `Int`; anything else is left for rustc to infer from the callee's signature.
+    /// The arguments of a call of the core's generic function with a parameter typed by an
+    /// associated type (`stride(from:to:by:)`'s `by stride: T.Stride`): `T` is the common
+    /// numeric type of the arguments typed `T` (`stride(from: Int8(1), to: 5, by: 2)`: `Int8`),
+    /// and an argument typed `T.Stride` has that type's `Stride` (`Int`). `None` where the
+    /// arguments do not fix `T`, or for any other function.
+    fn core_assoc_args(&mut self, f: &FuncInfo, args: &[Arg], mapping: &[ArgMap]) -> Option<ThinVec<PExpr>> {
+        let rooted = |t: &Type, n: usize| matches!(&t.kind, TypeKind::Path(segs) if segs.len() == n && segs.iter().all(|s| s.generic_args.is_empty()) && f.generics.contains(&segs[0].name.name));
+        if !f.params.iter().any(|p| rooted(&p.ty, 2)) || !f.params.iter().all(|p| rooted(&p.ty, 1) || rooted(&p.ty, 2)) {
+            return None;
+        }
+        let arg = |i: usize| match mapping[i] {
+            ArgMap::Arg(j) => Some(&args[j].value),
+            _ => None,
+        };
+        let mut ctxs: Vec<Type> = vec![];
+        for (i, p) in f.params.iter().enumerate() {
+            let TypeKind::Path(segs) = &p.ty.kind else { return None };
+            let g = &segs[0].name.name;
+            let vals: Vec<&Expr> = f.params.iter().enumerate().filter(|(_, q)| rooted(&q.ty, 1) && matches!(&q.ty.kind, TypeKind::Path(s) if &s[0].name.name == g)).filter_map(|(k, _)| arg(k)).collect();
+            let t = self.operand_ctx(&vals, None).filter(|t| self.numeric_of(t).is_some())?;
+            ctxs.push(if segs.len() == 1 { t } else { self.assoc_of(&t, &segs[1].name.name)? });
+            arg(i)?;
+        }
+        Some((0..f.params.len()).map(|i| self.expr_with(arg(i).expect("checked"), Some(&ctxs[i]))).collect())
+    }
+
     fn foreign_args(&mut self, base: &str, args: &[Arg], callee: &Callee) -> ThinVec<PExpr> {
         let unknown_recv_elem = self.method_recv_elem.take();
         // `ps.sorted(by: <)` over class values whose `<` is an operator function: `{ $0 < $1 }`,
@@ -8353,7 +8397,42 @@ impl Lcx<'_> {
             _ => {}
         }
         let h = crate::index::type_head_name(&t)?;
-        self.ix.member_aliases.get(&h)?.get(name).cloned().filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == name))
+        if let Some(a) = self.ix.member_aliases.get(&h).and_then(|m| m.get(name)).filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == name)) {
+            return Some(a.clone());
+        }
+        // a number's, from the `where` clauses of the core's numeric protocols
+        // (`BinaryInteger`'s `where Stride == Int`)
+        if let Some(c) = self.ix.core.as_deref()
+            && !self.ix.types.contains(&h)
+            && let Some(a) = super::numeric_protocols_of(&h).iter().find_map(|p| c.protocols.get(*p)?.same_types.get(name))
+        {
+            return Some(super::item::replace_self(a, &t));
+        }
+        self.core_witness_assoc(&h, name)
+    }
+
+    /// The associated type `name` that a program's type conforming to one of the core's
+    /// protocols gives it through its witnesses (`Day: Strideable` with
+    /// `func distance(to other: Day) -> Int`: `Stride` is `Int`).
+    fn core_witness_assoc(&self, h: &str, name: &str) -> Option<Type> {
+        let core = self.ix.core.as_deref()?;
+        for p in self.ix.conformances.get(h)? {
+            if self.ix.protocols.contains_key(p) || !core.protocols.contains_key(p) {
+                continue;
+            }
+            for o in core.owners_for(p) {
+                let Some(info) = core.protocols.get(&o).filter(|i| i.assoc_types.contains(name)) else { continue };
+                for req in core.methods_by_base.values().flatten().filter(|(ow, f)| *ow == o && info.is_witness(&f.mangled)).map(|(_, f)| f) {
+                    for w in self.ix.methods_on(h, &req.base).into_iter().filter(|w| w.mangled == req.mangled && w.param_types.len() == req.param_types.len()) {
+                        let pairs = req.param_types.iter().zip(&w.param_types).chain(req.ret.iter().zip(w.ret.iter()));
+                        if let Some(t) = pairs.into_iter().find_map(|(r, w)| super::item::bind_assoc(r, w, name)) {
+                            return Some(t);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 

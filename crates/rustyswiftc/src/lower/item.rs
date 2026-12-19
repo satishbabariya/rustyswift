@@ -97,6 +97,31 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // in the core, an extension member of a numeric protocol it declares that implements a
+        // requirement (`extension Strideable { static func _step(…) }`) is the requirement's
+        // default, so a program's conforming type has it too; the other members extend the
+        // standard protocol (`foreign_extension`)
+        let mut core_defaults: HashMap<String, Item> = HashMap::new();
+        let mut core_exts: HashMap<*const Item, Item> = HashMap::new();
+        for it in &items {
+            if let ItemKind::Extension(x) = &it.kind
+                && x.where_clause.is_empty()
+                && let Some(n) = type_head_name(&x.ty)
+                && self.is_core_numeric_decl(&n)
+                && let Some(p) = self.ix.protocols.get(&n)
+            {
+                let (reqs, rest): (Vec<Item>, Vec<Item>) = x.members.iter().cloned().partition(|m| member_key(m).is_some_and(|k| p.is_witness(&k)));
+                if reqs.is_empty() {
+                    continue;
+                }
+                let with = |members: Vec<Item>| Item { kind: ItemKind::Extension(ExtensionDecl { members, ..x.clone() }), ..(*it).clone() };
+                let d = core_defaults.entry(n).or_insert_with(|| with(vec![]));
+                if let ItemKind::Extension(dx) = &mut d.kind {
+                    dx.members.extend(reqs);
+                }
+                core_exts.insert(*it as *const Item, with(rest));
+            }
+        }
         let mut out = ThinVec::new();
         for it in items {
             match &it.kind {
@@ -138,7 +163,8 @@ impl<'a> Lcx<'a> {
                 }
                 ItemKind::Protocol(p) => {
                     self.reject_rust_attrs(&it.attrs, "a protocol");
-                    let exts = ext_by_type.remove(&p.name.name).unwrap_or_default();
+                    let mut exts = ext_by_type.remove(&p.name.name).unwrap_or_default();
+                    exts.extend(core_defaults.get(&p.name.name));
                     out.extend(self.protocol(it, p, exts));
                 }
                 ItemKind::Extension(x) => {
@@ -147,7 +173,10 @@ impl<'a> Lcx<'a> {
                         .filter(|_| matches!(x.ty.kind, TypeKind::Path(_)))
                         .is_some_and(|n| self.ix.is_local_type(&n) && !self.is_core_numeric_decl(&n));
                     if !local {
-                        out.extend(self.foreign_extension(it, x));
+                        match core_exts.get(&(it as *const Item)) {
+                            Some(rest) if let ItemKind::Extension(rx) = &rest.kind => out.extend(self.foreign_extension(rest, rx)),
+                            _ => out.extend(self.foreign_extension(it, x)),
+                        }
                     }
                 }
                 ItemKind::TypeAlias(t) => {
@@ -1494,8 +1523,7 @@ impl<'a> Lcx<'a> {
         }
         let mut src = format!(
             "impl ::rustyswift_rt::AdditiveArithmetic for __TsSelf {{ \
-               fn ts_from_int_literal(v: i128) -> Self {{ ::std::panic!(\"no integer literal of type {tname} ({{v}})\") }} \
-               fn ts_stride_step(_s: Self, stride: Self, _i: i64, current: Self) -> ::std::option::Option<Self> {{ ::std::option::Option::Some(current + stride) }} }} \
+               fn ts_from_int_literal(v: i128) -> Self {{ ::std::panic!(\"no integer literal of type {tname} ({{v}})\") }} }} \
              impl ::std::default::Default for __TsSelf {{ fn default() -> Self {{ {zero} }} }}"
         );
         for (op, tr, m, bin) in [("+=", "AddAssign", "add_assign", "+"), ("-=", "SubAssign", "sub_assign", "-"), ("*=", "MulAssign", "mul_assign", "*")] {
@@ -2759,7 +2787,16 @@ impl<'a> Lcx<'a> {
                     {
                         f.body = df.body.clone();
                     }
-                    if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                    if let Some(mut func) = self.func(m, &f, FnKind::TraitItem) {
+                        // a static default that takes or returns `Self` by value
+                        // (`Strideable._step`'s `-> Self?`): `where Self: Sized`, which the trait
+                        // does not require, and which a conforming type meets
+                        if m.mods.is_static && f.body.is_some() && f.params.iter().map(|p| &p.ty).chain(&f.ret).any(super::mentions_self) {
+                            let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                            let pred = self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp);
+                            func.generics.where_clause.predicates.push(pred);
+                            func.generics.where_clause.has_where_token = true;
+                        }
                         if m.mods.is_static {
                             forwardable = false;
                         }

@@ -699,6 +699,15 @@ impl<'a> Lcx<'a> {
         self.protocol_index(p)?.protocols.get(p)
     }
 
+    /// Whether `a` is an associated type of a protocol the generic parameter `t` in scope is
+    /// constrained to (`T.Stride` for `T: Strideable`), the program's or the core's.
+    pub fn is_generic_assoc(&self, t: &str, a: &str) -> bool {
+        self.is_generic_name(t)
+            && self.generic_protocols(t).iter().any(|p| {
+                self.protocol_index(p).is_some_and(|ix| ix.owners_for(p).iter().any(|o| ix.protocols.get(o).is_some_and(|i| i.assoc_types.contains(a))))
+            })
+    }
+
     /// Whether `p` is a protocol of the core's that refines `q` (`Strideable` refines `Comparable`).
     pub fn core_protocol_refines(&self, p: &str, q: &str) -> bool {
         !self.ix.protocols.contains_key(p) && self.ix.core.as_deref().is_some_and(|c| c.protocols.contains_key(p) && c.owners_for(p).iter().any(|o| o == q))
