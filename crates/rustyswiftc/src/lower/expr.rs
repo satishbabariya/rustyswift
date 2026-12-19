@@ -2099,7 +2099,10 @@ impl<'a> Lcx<'a> {
             .is_some_and(|n| self.generic_numeric(&crate::index::named_type(&n)).is_some());
             let is_call = name.name == "allCases"
                 || generic_numeric
-                || self.ix.computed.contains(&name.name)
+                // (a computed property of that type, or of another, unless the type has its own
+                // stored `static let` of that name)
+                || self.ix.computed_on.contains(&(tname.clone(), name.name.clone()))
+                || (self.ix.computed.contains(&name.name) && !self.ix.member_types.get(&tname).is_some_and(|m| m.contains_key(&name.name)))
                 || matches!(t, TypeRef::Builtin(..))
                 || self.ix.lazy_statics.contains(&(tname.clone(), name.name.clone()));
             let mname = if is_call { rename_method(&name.name) } else { name.name.as_str() };
@@ -6355,20 +6358,9 @@ impl<'a> Lcx<'a> {
         let mut cell_caps: Vec<String> = vec![];
         if boxed && !is_async {
             let own: std::collections::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
-            // the captures the body changes, statement by statement: once a top-level `var rx`
-            // declares the name, later changes are the body's own (`{ var rx = 0; rx += 1 }`);
-            // a change before it, or inside a nested scope, counts as the capture's
-            let mut changed: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut shadowed: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for st in &c.body.stmts {
-                let one = Block { stmts: vec![st.clone()], span: st.span };
-                changed.extend(super::lifted::changed_in(&one, self).into_iter().filter(|n| !shadowed.contains(n)));
-                if let StmtKind::Item(it) = &st.kind
-                    && let ItemKind::Var(v) = &it.kind
-                {
-                    shadowed.extend(bound_names(&v.pattern));
-                }
-            }
+            // the captures the body changes: a `var rx` the body declares (at any depth) hides
+            // the capture for the rest of its scope (`{ if c { var rx = 0; rx += 1 } }`)
+            let changed = super::lifted::changed_outer(&c.body.stmts, &std::collections::HashSet::new(), self);
             let parent = self.fns.last();
             let mut names: Vec<String> = changed
                 .into_iter()

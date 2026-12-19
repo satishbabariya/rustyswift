@@ -624,6 +624,9 @@ impl<'a> Lcx<'a> {
             let local = self.rb.expr_ident(&format!("__self_{}", name.name), self.sp(name.span));
             return Some(self.rb.assign(local, v, sp));
         }
+        if let Some(e) = self.ref_local_assign(op, l, rhs, sp) {
+            return Some(e);
+        }
         let root = self.class_place_root(l)?;
         let direct = strip_parens(l).span == root_span(&root, l);
         let nsp = self.sp(root.name.span);
@@ -797,6 +800,99 @@ impl<'a> Lcx<'a> {
             }
             _ => s,
         }
+    }
+
+    /// `weak var w: C? = obj` / `unowned let o = obj` in a function body: a
+    /// `::rustyswift_rt::WeakRef<C>` / `Unowned<C>` local that reads through the reference,
+    /// as a `[weak x]` capture does (`ref_captures`).
+    pub fn ref_local(&mut self, item: &Item, v: &VarDecl, o: RefOwnership, out: &mut ThinVec<r::Stmt>) {
+        let sp = self.sp(item.span);
+        let what = if o == RefOwnership::Weak { "weak" } else { "unowned" };
+        let (id, annot) = match &v.pattern.kind {
+            PatternKind::Ident(id) => (id.clone(), v.ty.clone()),
+            PatternKind::Typed(p, t) if let PatternKind::Ident(id) = &p.kind => (id.clone(), Some(t.clone())),
+            _ => {
+                self.err(v.pattern.span, format!("a `{what}` variable must bind a single name"));
+                return;
+            }
+        };
+        if self.global_cell(&id.name).is_some() || self.globals.contains_key(&id.name) {
+            self.err(item.span, format!("a top-level `{what}` variable that functions use is not supported; keep it local or make it a class property"));
+            return;
+        }
+        // the object type: the annotation (`C?` for weak), else the initializer's
+        let obj = match annot.as_ref().map(|t| self.norm_ty(t)) {
+            Some(t) if o == RefOwnership::Weak => match t.kind {
+                TypeKind::Optional(i) => Some(*i),
+                _ => {
+                    self.err(item.span, format!("'weak' variable should have optional type '{}?'", type_head_name(&t).unwrap_or_default()));
+                    return;
+                }
+            },
+            Some(t) => Some(t),
+            None => v.init.as_ref().and_then(|e| self.type_of(e)).map(|t| match self.norm_ty(&t).kind {
+                TypeKind::Optional(i) => *i,
+                k => mk_ty(k, t.span),
+            }),
+        };
+        let Some(obj) = obj else {
+            self.err(item.span, format!("cannot infer the type of `{what}` variable `{}`; add a type annotation", id.name));
+            return;
+        };
+        let target = self.class_target_ty(&obj, what, item.span);
+        let opt = mk_ty(TypeKind::Optional(Box::new(obj.clone())), obj.span);
+        let (storage, init) = if o == RefOwnership::Weak {
+            let ty = self.rb.ty_global_generic(&["rustyswift_rt", "WeakRef"], thin_vec![target], sp);
+            let init = match &v.init {
+                Some(e) => self.weak_store_value(e, Some(&opt), sp),
+                None => self.rb.call_global(&["rustyswift_rt", "WeakRef", "nil"], ThinVec::new(), sp),
+            };
+            (ty, init)
+        } else {
+            let ty = self.rb.ty_global_generic(&["rustyswift_rt", "Unowned"], thin_vec![target], sp);
+            let Some(e) = &v.init else {
+                self.err(item.span, "an `unowned` local needs an initial value");
+                return;
+            };
+            (ty, self.unowned_store_value(e, &obj, sp))
+        };
+        let pat = self.rb.pat_ident(&id.name, !v.is_let, self.sp(id.span));
+        self.unshadow(&v.pattern);
+        self.bind_var(&id.name, Some(if o == RefOwnership::Weak { opt } else { obj }));
+        if let Some(f) = self.fns.last_mut() {
+            f.ref_captures.insert(id.name.clone(), o);
+        }
+        out.push(self.rb.local(pat, Some(storage), Some(init), None, sp));
+    }
+
+    /// `::rustyswift_rt::Unowned::from(&obj)` (an `any P` target is coerced first).
+    fn unowned_store_value(&mut self, rhs: &Expr, obj: &Type, sp: rustc_span::Span) -> PExpr {
+        let v = self.expr_expect(rhs, Some(obj));
+        let r = self.rb.addr_of(false, v, sp);
+        self.rb.call_global(&["rustyswift_rt", "Unowned", "from"], thin_vec![r], sp)
+    }
+
+    /// `w = x` to a `weak` / `unowned` local (or capture).
+    fn ref_local_assign(&mut self, op: AssignOp, l: &Expr, rhs: &Expr, sp: rustc_span::Span) -> Option<PExpr> {
+        let ExprKind::Ident(id, g) = &strip_parens(l).kind else { return None };
+        let o = *self.fns.last().filter(|_| g.is_empty())?.ref_captures.get(&id.name)?;
+        if op != AssignOp::Assign {
+            self.err(l.span, "only plain assignment (`=`) is supported on a `weak` or `unowned` variable");
+            return Some(self.rb.err_expr(sp));
+        }
+        let t = self.var_type(&id.name);
+        let v = if o == RefOwnership::Weak {
+            let opt = t.map(|t| match t.kind {
+                TypeKind::Optional(_) => t,
+                k => mk_ty(TypeKind::Optional(Box::new(mk_ty(k, t.span))), t.span),
+            });
+            self.weak_store_value(rhs, opt.as_ref(), sp)
+        } else {
+            let obj = t.unwrap_or_else(super::tyenv::infer_ty);
+            self.unowned_store_value(rhs, &obj, sp)
+        };
+        let local = self.rb.expr_ident(&id.name, self.sp(id.span));
+        Some(self.rb.assign(local, v, sp))
     }
 
     /// The value stored into a `weak` property: `::rustyswift_rt::WeakRef::from_optional(…)`.
@@ -2339,4 +2435,8 @@ fn type_mentions_self(t: &Type) -> bool {
         TypeKind::Function { params, ret, .. } => params.iter().any(type_mentions_self) || type_mentions_self(ret),
         TypeKind::Infer => false,
     }
+}
+
+fn mk_ty(kind: TypeKind, span: rustyswift_syntax::Span) -> Type {
+    Type { kind, span }
 }

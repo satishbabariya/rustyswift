@@ -233,6 +233,141 @@ pub(super) fn changed_in(body: &Block, cx: &Lcx<'_>) -> HashSet<String> {
     out
 }
 
+/// The names `stmts` changes that are not its own declarations: a `var rx` declared in the
+/// body, at any nesting depth (an `if`, a loop, a `switch` case, `if let rx`), hides the
+/// outer `rx` for the rest of its scope, so changing it there is not a change of the capture.
+pub(super) fn changed_outer(stmts: &[Stmt], shadowed: &HashSet<String>, cx: &Lcx<'_>) -> HashSet<String> {
+    let mut sh = shadowed.clone();
+    let mut out = HashSet::new();
+    for st in stmts {
+        changed_stmt_outer(st, &sh, cx, &mut out);
+        match &st.kind {
+            StmtKind::Item(it) => {
+                if let ItemKind::Var(v) = &it.kind {
+                    sh.extend(super::expr::bound_names(&v.pattern));
+                }
+            }
+            // `guard let rx = …` binds for the rest of the block
+            StmtKind::Guard { conds, .. } => sh.extend(cond_names(conds)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn cond_names(conds: &[Condition]) -> Vec<String> {
+    conds
+        .iter()
+        .flat_map(|c| match c {
+            Condition::OptionalBinding { pattern, .. } | Condition::Case { pattern, .. } => super::expr::bound_names(pattern),
+            Condition::Expr(_) => vec![],
+        })
+        .collect()
+}
+
+fn changed_plain(st: &Stmt, sh: &HashSet<String>, cx: &Lcx<'_>, out: &mut HashSet<String>) {
+    let b = Block { stmts: vec![st.clone()], span: st.span };
+    out.extend(changed_in(&b, cx).into_iter().filter(|n| !sh.contains(n)));
+}
+
+fn changed_expr(e: &Expr, sh: &HashSet<String>, cx: &Lcx<'_>, out: &mut HashSet<String>) {
+    changed_plain(&Stmt { kind: StmtKind::Expr(e.clone()), span: e.span }, sh, cx, out);
+}
+
+/// The conditions in order (each binding is in scope for the next); the names they bind.
+fn changed_conds(conds: &[Condition], sh: &HashSet<String>, cx: &Lcx<'_>, out: &mut HashSet<String>) -> HashSet<String> {
+    let mut sh = sh.clone();
+    for c in conds {
+        match c {
+            Condition::Expr(e) => changed_expr(e, &sh, cx, out),
+            Condition::OptionalBinding { pattern, init, .. } => {
+                if let Some(e) = init {
+                    changed_expr(e, &sh, cx, out);
+                }
+                sh.extend(super::expr::bound_names(pattern));
+            }
+            Condition::Case { pattern, init, .. } => {
+                changed_expr(init, &sh, cx, out);
+                sh.extend(super::expr::bound_names(pattern));
+            }
+        }
+    }
+    sh
+}
+
+fn changed_if(i: &IfExpr, sh: &HashSet<String>, cx: &Lcx<'_>, out: &mut HashSet<String>) {
+    let inner = changed_conds(&i.conds, sh, cx, out);
+    out.extend(changed_outer(&i.then_block.stmts, &inner, cx));
+    match &i.else_branch {
+        Some(ElseBranch::Block(b)) => out.extend(changed_outer(&b.stmts, sh, cx)),
+        Some(ElseBranch::If(e)) => match &e.kind {
+            ExprKind::If(i) => changed_if(i, sh, cx, out),
+            _ => changed_expr(e, sh, cx, out),
+        },
+        None => {}
+    }
+}
+
+fn changed_stmt_outer(st: &Stmt, sh: &HashSet<String>, cx: &Lcx<'_>, out: &mut HashSet<String>) {
+    let with = |names: Vec<String>| {
+        let mut s = sh.clone();
+        s.extend(names);
+        s
+    };
+    match &st.kind {
+        StmtKind::Expr(e) => match &e.kind {
+            ExprKind::If(i) => changed_if(i, sh, cx, out),
+            ExprKind::Switch(sw) => {
+                changed_expr(&sw.subject, sh, cx, out);
+                for case in &sw.cases {
+                    let names: Vec<String> = case.items.iter().flat_map(|it| super::expr::bound_names(&it.pattern)).collect();
+                    let inner = with(names);
+                    for it in &case.items {
+                        if let Some(w) = &it.where_clause {
+                            changed_expr(w, &inner, cx, out);
+                        }
+                    }
+                    out.extend(changed_outer(&case.body, &inner, cx));
+                }
+            }
+            _ => changed_plain(st, sh, cx, out),
+        },
+        StmtKind::While { conds, body, .. } => {
+            let inner = changed_conds(conds, sh, cx, out);
+            out.extend(changed_outer(&body.stmts, &inner, cx));
+        }
+        StmtKind::Guard { conds, else_block } => {
+            changed_conds(conds, sh, cx, out);
+            out.extend(changed_outer(&else_block.stmts, sh, cx));
+        }
+        StmtKind::Repeat { body, cond, .. } => {
+            out.extend(changed_outer(&body.stmts, sh, cx));
+            changed_expr(cond, sh, cx, out);
+        }
+        StmtKind::For { pattern, seq, where_clause, body, .. } => {
+            changed_expr(seq, sh, cx, out);
+            let inner = with(super::expr::bound_names(pattern));
+            if let Some(w) = where_clause {
+                changed_expr(w, &inner, cx, out);
+            }
+            out.extend(changed_outer(&body.stmts, &inner, cx));
+        }
+        StmtKind::Do { body, catches } => {
+            out.extend(changed_outer(&body.stmts, sh, cx));
+            for c in catches {
+                let mut names: Vec<String> = c.patterns.iter().flat_map(super::expr::bound_names).collect();
+                if c.patterns.is_empty() {
+                    names.push("error".into());
+                }
+                out.extend(changed_outer(&c.body.stmts, &with(names), cx));
+            }
+        }
+        StmtKind::Defer(b) => out.extend(changed_outer(&b.stmts, sh, cx)),
+        StmtKind::Labeled(_, s) => changed_stmt_outer(s, sh, cx, out),
+        _ => changed_plain(st, sh, cx, out),
+    }
+}
+
 /// The functions declared in a body, at any depth (also inside one another).
 fn nested_funcs(b: &Block, out: &mut Vec<FuncDecl>) {
     for s in &b.stmts {
