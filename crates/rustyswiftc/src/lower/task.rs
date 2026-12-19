@@ -691,7 +691,7 @@ impl Lcx<'_> {
     fn for_await_sequence(&mut self, label: &Option<Ident>, pattern: &Pattern, tried: bool, inner: &Expr, where_clause: Option<&Expr>, body: &Block, seq_span: Span, span: Span) -> Stmt {
         // a value rustyswift knows is not an async sequence (`for await x in [1, 2]`)
         if let Some(t) = self.type_of(inner) {
-            let t = self.norm_ty(&t);
+            let t = self.norm_cow(&t);
             // a generic `S: AsyncSequence` (or `some AsyncSequence`): its iterator may throw, so
             // Swift 5 requires `for try await`
             let generic = match &t.kind {

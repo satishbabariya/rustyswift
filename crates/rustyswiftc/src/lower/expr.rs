@@ -302,7 +302,7 @@ impl<'a> Lcx<'a> {
                 Some(Expr { kind: ExprKind::Switch(Box::new(SwitchExpr { subject: sw.subject.clone(), cases })), span: e.span })
             }
             _ if self.is_self_property_path(e)
-                && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_ty(&t), self)) =>
+                && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_cow(&t), self)) =>
             {
                 Some(wrap(e))
             }
@@ -550,7 +550,7 @@ impl<'a> Lcx<'a> {
         }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
         if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
-            && self.type_of(e).is_some_and(|vt| !matches!(self.norm_ty(&vt).kind, TypeKind::Any(_) | TypeKind::Infer))
+            && self.type_of(e).is_some_and(|vt| !matches!(self.norm_cow(&vt).kind, TypeKind::Any(_) | TypeKind::Infer))
         {
             let t = t.clone();
             let v = self.expr_with(e, None);
@@ -593,7 +593,7 @@ impl<'a> Lcx<'a> {
             && g.is_empty()
             && self.fns.last().is_some_and(|f| f.locals.contains(&id.name) || f.vars.contains_key(&id.name))
             && !self.impl_fn_value(e)
-            && self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Function { .. }))
+            && self.type_of(e).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Function { .. }))
         {
             let v = self.expr_with(e, None);
             let r_ = self.rb.addr_of(false, v, sp);
@@ -604,7 +604,7 @@ impl<'a> Lcx<'a> {
             return self.expr_with(&w, expected);
         }
         if let Some(Type { kind: TypeKind::Optional(inner), .. }) = expected
-            && (promotable(e, self) && !self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_))) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
+            && (promotable(e, self) && !self.type_of(e).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Optional(_))) || self.type_of(e).is_some_and(|t| !matches!(t.kind, TypeKind::Optional(_))) && !matches!(e.kind, ExprKind::Nil | ExprKind::ImplicitMember(_)))
         {
             // a literal, constructor, or a value the type environment knows is not optional
             let v = self.expr_with(e, Some(inner));
@@ -1047,7 +1047,7 @@ impl<'a> Lcx<'a> {
                 let cur = self.rb.method(cur, "clone", sp, ThinVec::new(), sp);
                 let mut st = thin_vec![self.rb.local(self.rb.pat_ident(&nv, true, sp), None, Some(cur), None, sp)];
                 let text = *op == AssignOp::Add && (self.is_type_named(&lt, "String") || self.is_string_operand(rhs) && self.maybe_text(&lt));
-                let list = *op == AssignOp::Add && matches!(self.norm_ty(&lt).kind, TypeKind::Array(_));
+                let list = *op == AssignOp::Add && matches!(self.norm_cow(&lt).kind, TypeKind::Array(_));
                 if list {
                     // `xs += ys` → `ts_concat_assign(&mut __v, ys)`
                     let v = self.concat_operand(rhs, Some(&lt));
@@ -1087,7 +1087,7 @@ impl<'a> Lcx<'a> {
                 // the target's type (when known) is the value's expected type: literal typing,
                 // Optional promotion (`best = 5` into an `Int?`); `a?.b = v` stores into `b` itself
                 let lt = if chain_spine_has_optional(l) { self.type_of_plain(l) } else { self.type_of(l) };
-                if *op == AssignOp::Add && (lt.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Array(_))) || self.is_array_operand(rhs)) {
+                if *op == AssignOp::Add && (lt.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Array(_))) || self.is_array_operand(rhs)) {
                     // `xs += ys` → `::rustyswift_rt::ts_concat_assign(&mut xs, ys)`
                     // `grid[0] += grid[1]`: Swift reads the right side before the inout access
                     // to the target begins, so a right side that reads the target is bound first (#335)
@@ -1462,7 +1462,7 @@ impl<'a> Lcx<'a> {
 
     /// Is `t` `Unicode.Scalar` (or its alias `UnicodeScalar`)?
     fn is_unicode_scalar(&self, t: &Type) -> bool {
-        match &self.norm_ty(t).kind {
+        match &self.norm_cow(t).kind {
             TypeKind::Path(segs) => match segs.as_slice() {
                 [a] => a.name.name == "UnicodeScalar" && !self.ix.types.contains("UnicodeScalar"),
                 [a, b] => a.name.name == "Unicode" && b.name.name == "Scalar" && !self.ix.types.contains("Unicode"),
@@ -1585,7 +1585,7 @@ impl<'a> Lcx<'a> {
     /// The bound type of an expected `Range<T>` / `ClosedRange<T>`: `Double.random(in: 0..<1)`
     /// gives the literal ends their type.
     fn range_bound_of(&self, expected: Option<&Type>) -> Option<Type> {
-        expected.and_then(|t| match &self.norm_ty(t).kind {
+        expected.and_then(|t| match &self.norm_cow(t).kind {
             TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange") && segs[0].generic_args.len() == 1 => {
                 Some(segs[0].generic_args[0].clone())
             }
@@ -1610,7 +1610,7 @@ impl<'a> Lcx<'a> {
     /// an Optional are always `Optional`'s, even when a crate enum has a case of that name.
     /// The `OptionSet` struct `expected` names, if any (#153).
     pub fn option_set_type(&self, expected: Option<&Type>) -> Option<String> {
-        let t = self.norm_ty(expected?);
+        let t = self.norm_cow(expected?);
         let TypeKind::Path(segs) = &t.kind else { return None };
         let [seg] = segs.as_slice() else { return None };
         let name = if seg.name.name == "Self" { self.self_type_name()? } else { seg.name.name.clone() };
@@ -1645,7 +1645,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn expect_enum(&self, expected: Option<&Type>, case: &str) -> Option<String> {
-        let t = self.norm_ty(expected?);
+        let t = self.norm_cow(expected?);
         match &t.kind {
             TypeKind::Optional(_) if matches!(case, "none" | "some") => Some("Optional".into()),
             TypeKind::Optional(inner) => self.expect_enum(Some(inner), case),
@@ -2148,7 +2148,7 @@ impl<'a> Lcx<'a> {
         // a value whose type is a labeled tuple (`func f() -> (min: Int, max: Int)`, `[(key: K, value: V)]`)
         if name.name.parse::<usize>().is_err()
             && let Some(t) = self.type_of(base)
-            && let TypeKind::Tuple(_, ls) = &self.norm_ty(&t).kind
+            && let TypeKind::Tuple(_, ls) = &self.norm_cow(&t).kind
             && let Some(i) = ls.iter().position(|l| l.as_deref() == Some(name.name.as_str()))
         {
             let b = self.recv_value(base);
@@ -2223,7 +2223,7 @@ impl<'a> Lcx<'a> {
     /// Is `t` a known type that is neither the program's nor a Swift core one: a std or crate type
     /// (`BTreeMap<String, Int>`, `std.collections.VecDeque<Int>`, `mpsc.Receiver<Job>`).
     pub fn is_foreign_type(&self, t: &Type) -> bool {
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         let TypeKind::Path(segs) = &t.kind else { return false };
         let n = &segs[0].name.name;
         if segs.len() > 1 {
@@ -2277,7 +2277,7 @@ impl<'a> Lcx<'a> {
         // a generic parameter, a protocol (`Self` in a protocol extension) or an existential has
         // no stored fields: a property there is a requirement, reached through its getter
         if let Some(t) = self.type_of(base) {
-            match &self.norm_ty(&t).kind {
+            match &self.norm_cow(&t).kind {
                 TypeKind::Path(segs) if segs.len() == 1 && (self.is_generic_name(&segs[0].name.name) || self.ix.protocols.contains_key(&segs[0].name.name)) => return false,
                 // (nor does an associated type: `item.id` where `Item: Identifiable`)
                 TypeKind::Path(segs) if self.is_assoc_projection(segs) => return false,
@@ -2361,7 +2361,7 @@ impl<'a> Lcx<'a> {
                 // a labeled tuple element (`g.dijkstra(from: a).dist[k]`): `.0`, not a crate field
                 if name.name.parse::<usize>().is_err()
                     && let Some(t) = self.type_of(base)
-                    && let TypeKind::Tuple(_, ls) = &self.norm_ty(&t).kind
+                    && let TypeKind::Tuple(_, ls) = &self.norm_cow(&t).kind
                     && let Some(i) = ls.iter().position(|l| l.as_deref() == Some(name.name.as_str()))
                 {
                     let b = self.place(base, mutable);
@@ -2638,7 +2638,7 @@ impl<'a> Lcx<'a> {
                 ExprKind::Paren(x) => matches!(x.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)),
                 _ => false,
             };
-            let range_typed = self.type_of(l).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange")));
+            let range_typed = self.type_of(l).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange")));
             if !is_range(l) && !range_typed {
                 return self.binary(BinOp::Eq, l, r_, expected, sp);
             }
@@ -2681,7 +2681,7 @@ impl<'a> Lcx<'a> {
             BinOp::NilCoalesce
                 if let Some(lt) = self.type_of(l).map(|t| self.norm_ty(&t))
                     && matches!(&lt.kind, TypeKind::Optional(i) if !matches!(i.kind, TypeKind::Optional(_)))
-                    && (matches!(r_.kind, ExprKind::Nil) || self.type_of(r_).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)))) =>
+                    && (matches!(r_.kind, ExprKind::Nil) || self.type_of(r_).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Optional(_)))) =>
             {
                 let a = self.expr(l);
                 let b = self.expr_with(r_, Some(&lt));
@@ -2856,7 +2856,7 @@ impl<'a> Lcx<'a> {
         match &e.kind {
             ExprKind::SelfValue => self.collection_self || self.sequence_self,
             ExprKind::Paren(x) => self.is_generic_collection(x),
-            _ => self.type_of(e).is_some_and(|t| match &self.norm_ty(&t).kind {
+            _ => self.type_of(e).is_some_and(|t| match &self.norm_cow(&t).kind {
                 TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => {
                     self.generic_protocols(&segs[0].name.name).iter().any(|p| super::is_collection_protocol(p))
                 }
@@ -2874,7 +2874,7 @@ impl<'a> Lcx<'a> {
             return Some(self.collection_self);
         }
         let t = self.type_of(e)?;
-        match &self.norm_ty(&t).kind {
+        match &self.norm_cow(&t).kind {
             TypeKind::Array(_) | TypeKind::Dictionary(..) => Some(true),
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = segs[0].name.name.as_str();
@@ -2900,7 +2900,7 @@ impl<'a> Lcx<'a> {
     /// Is `e` a value of a type parameter constrained to Swift's `Sequence` (`s` with `S: Sequence`)?
     fn is_generic_sequence_value(&self, e: &Expr) -> bool {
         !self.ix.protocols.contains_key("Sequence")
-            && self.type_of(e).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1
+            && self.type_of(e).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1
                 && self.is_generic_name(&segs[0].name.name)
                 && self.generic_protocols(&segs[0].name.name).iter().any(|p| p == "Sequence")))
     }
@@ -2908,7 +2908,7 @@ impl<'a> Lcx<'a> {
     /// Is `e` a value of one of the function's type parameters (`s` with `S: Sequence`)?
     fn is_generic_value(&self, e: &Expr) -> bool {
         !matches!(e.kind, ExprKind::SelfValue)
-            && self.type_of(e).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)))
+            && self.type_of(e).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)))
     }
 
     /// `for x in borrow ring` over the program's own collection type (#330): iterated by its
@@ -2967,12 +2967,12 @@ impl<'a> Lcx<'a> {
     fn is_array_operand(&self, e: &Expr) -> bool {
         // a known type decides (memoized, so a long `a + b + …` chain is not walked at every link)
         if let Some(t) = self.type_of(e) {
-            return matches!(self.norm_ty(&t).kind, TypeKind::Array(_));
+            return matches!(self.norm_cow(&t).kind, TypeKind::Array(_));
         }
         matches!(e.kind, ExprKind::Array(_))
             || matches!(&e.kind, ExprKind::Binary(BinOp::Add, a, b) if self.is_array_operand(a) || self.is_array_operand(b))
             || matches!(&e.kind, ExprKind::Paren(i) if self.is_array_operand(i))
-            || self.type_of(e).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Array(_)))
+            || self.type_of(e).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Array(_)))
     }
 
     /// An operand of Array `+`/`+=`: a named value is borrowed (`&xs`), anything else is moved.
@@ -2990,7 +2990,7 @@ impl<'a> Lcx<'a> {
     /// Could a value of type `t` be a `String` (unknown, or a type parameter such as a generic
     /// class's `T`), so that `x += "!"` is text concatenation?
     fn maybe_text(&self, t: &Type) -> bool {
-        match &self.norm_ty(t).kind {
+        match &self.norm_cow(t).kind {
             TypeKind::Infer => true,
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = &segs[0].name.name;
@@ -3122,7 +3122,7 @@ impl<'a> Lcx<'a> {
     /// of them or an optional one, with the runtime wrapper that prints it (`labeled.rs`).
     fn tuple_labels_of(&self, e: &Expr) -> Option<(Vec<Option<String>>, &'static str)> {
         let t = self.norm_ty(&self.type_of(e)?);
-        let labeled = |t: &Type| match &self.norm_ty(t).kind {
+        let labeled = |t: &Type| match &self.norm_cow(t).kind {
             TypeKind::Tuple(ts, ls) if ls.iter().any(Option::is_some) && (2..=6).contains(&ts.len()) => Some(ls.clone()),
             _ => None,
         };
@@ -3325,7 +3325,7 @@ impl<'a> Lcx<'a> {
             && self
                 .type_of(callee)
                 .or_else(|| self.ix.property_type(&owner, &n.name).cloned())
-                .is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Function { .. }))
+                .is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Function { .. }))
         {
             let p = Expr { kind: ExprKind::Paren(Box::new(callee.clone())), span: callee.span };
             return self.call(&p, args, expected, sp);
@@ -4137,7 +4137,7 @@ impl<'a> Lcx<'a> {
     /// the hidden copy trait every conformer of a copyable existential has). The result is a
     /// copy, as in Swift.
     fn existential_downcast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
-        let target = self.norm_ty(ty);
+        let target = self.norm_cow(ty);
         let tname = match &target.kind {
             TypeKind::Path(segs) => {
                 let n = segs.last()?.name.name.clone();
@@ -4451,7 +4451,7 @@ impl<'a> Lcx<'a> {
                             for g in &f.generics {
                                 full.entry(g.clone()).or_insert(Type { kind: TypeKind::Infer, span: rustyswift_syntax::Span::DUMMY });
                             }
-                            let t = super::tyenv::subst(&self.norm_ty(&p.ty), &full, None);
+                            let t = super::tyenv::subst(&self.norm_cow(&p.ty), &full, None);
                             let open = match &t.kind {
                                 TypeKind::Function { params, .. } => params.iter().any(|t| super::tyenv::mentions(t, &f.generics)),
                                 _ => true,
@@ -4699,11 +4699,11 @@ impl<'a> Lcx<'a> {
                 // `pairs.sort { $0.1.priority > $1.1.priority }`)
                 TypeKind::Array(e)
                     if self.class_of_type(&e).is_some()
-                        || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty())
-                        || matches!(&self.norm_ty(&e).kind, TypeKind::Tuple(ts, _) if ts.iter().any(|t| self.class_of_type(t).is_some() || matches!(self.norm_ty(t).kind, TypeKind::Any(_))))
-                        || matches!(self.norm_ty(&e).kind, TypeKind::Any(_))
+                        || matches!(&self.norm_cow(&e).kind, TypeKind::Tuple(_, ls) if !ls.is_empty())
+                        || matches!(&self.norm_cow(&e).kind, TypeKind::Tuple(ts, _) if ts.iter().any(|t| self.class_of_type(t).is_some() || matches!(self.norm_cow(t).kind, TypeKind::Any(_))))
+                        || matches!(self.norm_cow(&e).kind, TypeKind::Any(_))
                         // `[P]` of a class-constrained protocol `P`: `xs.sorted { $0.id < $1.id }`
-                        || self.is_class_existential(&self.norm_ty(&e)) =>
+                        || self.is_class_existential(&self.norm_cow(&e)) =>
                 {
                     Some(*e)
                 }
@@ -4800,7 +4800,7 @@ impl<'a> Lcx<'a> {
             // `steps.reduce({ $0 }) { acc, f in compose(acc, f) }` over stored closures: the
             // accumulator is a stored closure too, and so is what the combining closure returns (#163)
             let ctx = match (&elem, callee) {
-                (Some(el), Callee::Method(..)) if base == "reduce" && args.len() == 2 && args[0].label.is_none() && matches!(self.norm_ty(el).kind, TypeKind::Function { .. }) => {
+                (Some(el), Callee::Method(..)) if base == "reduce" && args.len() == 2 && args[0].label.is_none() && matches!(self.norm_cow(el).kind, TypeKind::Function { .. }) => {
                     if i == 0 {
                         Some(el.clone())
                     } else {
@@ -4828,7 +4828,7 @@ impl<'a> Lcx<'a> {
                         && args.len() == 2
                         && args[0].label.is_none()
                         && let TypeKind::Array(el) = self.norm_ty(t).kind
-                        && matches!(self.norm_ty(&el).kind, TypeKind::Any(_))
+                        && matches!(self.norm_cow(&el).kind, TypeKind::Any(_))
                         && let ExprKind::Closure(c) = &args[1].value.kind
                         && let Some(r) = self.reduce_result_type(c, &el)
                         && self.numeric_of(&r).is_some() =>
@@ -4868,7 +4868,7 @@ impl<'a> Lcx<'a> {
             // a function-typed parameter passed to a standard-library method: `&mut f` (#129)
             // (not when it is stored: `handlers.append(h)` takes the closure value itself)
             if matches!(callee, Callee::Method(..))
-                && !ctx.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))
+                && !ctx.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Function { .. }))
                 && let Some(v) = self.lend_fn_param(&a.value, false, self.sp(a.value.span))
             {
                 out.push(v);
@@ -4926,7 +4926,7 @@ impl<'a> Lcx<'a> {
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
                     // (and the program's own collections: `floor.firstIndex { $0?.item.sku == sku }`)
-                    _ => self.generic_seq_elem(&self.norm_ty(t)).or_else(|| self.user_seq_elem(&self.norm_ty(t))),
+                    _ => self.generic_seq_elem(&self.norm_cow(t)).or_else(|| self.user_seq_elem(&self.norm_cow(t))),
                 },
                 Callee::Method(_, None) => unknown_recv_elem.clone(),
                 _ => None,
@@ -5007,7 +5007,7 @@ impl<'a> Lcx<'a> {
                 && i == 0
                 && args.len() == 1
                 && a.label.is_none()
-                && match &self.norm_ty(t).kind {
+                && match &self.norm_cow(t).kind {
                     TypeKind::Array(_) => base == "contains",
                     TypeKind::Path(ps) => ps.len() == 1 && ps[0].name.name == "Set" && matches!(base, "contains" | "remove"),
                     _ => false,
@@ -5066,7 +5066,7 @@ impl<'a> Lcx<'a> {
         };
         // a value of a generic parameter type is copied too: `T` carries an implicit `Clone`
         // bound, and `out.append(x)` must leave `x` usable (#182)
-        if named && !(self.implicit_copies && is_clone(&v)) && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_ty(&t), self)) {
+        if named && !(self.implicit_copies && is_clone(&v)) && self.type_of(e).is_some_and(|t| self.non_copy(&t) || type_is_generic(&self.norm_cow(&t), self)) {
             let sp = v.span;
             return self.rb.method(v, "clone", sp, ThinVec::new(), sp);
         }
@@ -5075,7 +5075,7 @@ impl<'a> Lcx<'a> {
 
     /// Is `t` a value type that Rust moves (a `String`, a collection, a crate type)?
     pub(super) fn non_copy(&self, t: &Type) -> bool {
-        match &self.norm_ty(t).kind {
+        match &self.norm_cow(t).kind {
             TypeKind::Array(_) | TypeKind::Dictionary(..) => true,
             TypeKind::Optional(i) => self.non_copy(i),
             TypeKind::Tuple(ts, _) => ts.iter().any(|t| self.non_copy(t)),
@@ -5185,7 +5185,7 @@ impl<'a> Lcx<'a> {
 
     /// Is `t` Swift's `String` or `Substring`?
     pub fn is_text_type(&self, t: &Type) -> bool {
-        matches!(&self.norm_ty(t).kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty()
+        matches!(&self.norm_cow(t).kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty()
             && matches!(s[0].name.name.as_str(), "String" | "Substring") && !self.ix.types.contains(&s[0].name.name))
     }
 
@@ -5230,7 +5230,7 @@ impl<'a> Lcx<'a> {
             return;
         }
         if self.class_sequence_kind_of(t).is_some() {
-            if let TypeKind::Path(s) = &self.norm_ty(t).kind {
+            if let TypeKind::Path(s) = &self.norm_cow(t).kind {
                 *found = s.first().map(|s| s.name.name.clone());
             }
             return;
@@ -5249,7 +5249,7 @@ impl<'a> Lcx<'a> {
 
     /// [`class_sequence_kind`](Self::class_sequence_kind) of a type.
     pub fn class_sequence_kind_of(&self, t: &Type) -> Option<&'static str> {
-        let TypeKind::Path(segs) = &self.norm_ty(t).kind else { return None };
+        let TypeKind::Path(segs) = &self.norm_cow(t).kind else { return None };
         let [seg] = segs.as_slice() else { return None };
         let c = &seg.name.name;
         if !self.ix.classes.contains_key(c) {
@@ -5285,7 +5285,7 @@ impl<'a> Lcx<'a> {
         let expect = if generic { None } else { Some(&p.ty) };
         // `pay(5)` with `pay(_ x: Money)`, `Money: ExpressibleByIntegerLiteral`
         if let Some(t) = expect
-            && let Some(call) = self.literal_init(&a.value, &self.norm_ty(t))
+            && let Some(call) = self.literal_init(&a.value, &self.norm_cow(t))
         {
             return self.arg_for_param(&Arg { value: call, ..a.clone() }, p);
         }
@@ -5354,9 +5354,9 @@ impl<'a> Lcx<'a> {
                 }
                 // `borrowing Env?` given an `Env`: a borrow of `Some` of a copy (a second
                 // reference, for an object), as Swift promotes the value to an optional
-                _ if matches!(self.norm_ty(&p.ty).kind, TypeKind::Optional(_))
+                _ if matches!(self.norm_cow(&p.ty).kind, TypeKind::Optional(_))
                     && !matches!(a.value.kind, ExprKind::Nil)
-                    && self.type_of(&a.value).is_some_and(|t| !matches!(self.norm_ty(&t).kind, TypeKind::Optional(_) | TypeKind::Infer)) =>
+                    && self.type_of(&a.value).is_some_and(|t| !matches!(self.norm_cow(&t).kind, TypeKind::Optional(_) | TypeKind::Infer)) =>
                 {
                     let c = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(a.value.clone())), span: a.value.span };
                     let v = self.expr_with(&c, Some(&p.ty));
@@ -5366,7 +5366,7 @@ impl<'a> Lcx<'a> {
                 // to it, as the existential (`&(Rc::clone(&p) as Rc<dyn Visitor>)`)
                 _ if self.is_class_existential(&p.ty)
                     && self.class_of_expr(&a.value).is_some()
-                    && !self.type_of(&a.value).is_some_and(|t| self.is_class_existential(&self.norm_ty(&t))) =>
+                    && !self.type_of(&a.value).is_some_and(|t| self.is_class_existential(&self.norm_cow(&t))) =>
                 {
                     let c = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(a.value.clone())), span: a.value.span };
                     let v = self.expr_with(&c, Some(&p.ty));
@@ -5374,9 +5374,9 @@ impl<'a> Lcx<'a> {
                 }
                 // `borrowing any P` given an `any P` (a `Box<dyn P>`, or a `&dyn P` passed on):
                 // its object, `&*x` (a `&Box<dyn P>` does not coerce to `&dyn P`)
-                _ if matches!(self.norm_ty(&p.ty).kind, TypeKind::Any(_))
+                _ if matches!(self.norm_cow(&p.ty).kind, TypeKind::Any(_))
                     && !self.is_class_existential(&p.ty)
-                    && self.type_of(&a.value).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Any(_))) =>
+                    && self.type_of(&a.value).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Any(_))) =>
                 {
                     let v = self.place(&a.value, false);
                     let d = self.rb.deref(v, sp);
@@ -5391,7 +5391,7 @@ impl<'a> Lcx<'a> {
             // a named range passed on is copied: a range is a plain value (two bounds) in Swift (#145)
             ParamMode::Owned
                 if is_place_like(&a.value)
-                    && self.type_of(&a.value).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange"))) =>
+                    && self.type_of(&a.value).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Range" | "ClosedRange"))) =>
             {
                 let v = self.expr_with(&a.value, expect);
                 if self.implicit_copies && is_clone(&v) {
@@ -5405,7 +5405,7 @@ impl<'a> Lcx<'a> {
                 if p.escaping
                     && !matches!(a.value.kind, ExprKind::Closure(_))
                     && let TypeKind::Function { params, .. } = self.norm_ty(&p.ty).kind
-                    && self.type_of(&a.value).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Function { .. })) =>
+                    && self.type_of(&a.value).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Function { .. })) =>
             {
                 let v = self.expr_with(&a.value, None);
                 let r_ = self.rb.addr_of(false, v, sp);
@@ -5842,7 +5842,7 @@ impl<'a> Lcx<'a> {
 
     /// `(T, E)` of a `Result<T, E>` type.
     fn result_args(&self, t: &Type) -> Option<(Type, Type)> {
-        match &self.norm_ty(t).kind {
+        match &self.norm_cow(t).kind {
             TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Result" && !self.ix.types.contains("Result") => match segs[0].generic_args.as_slice() {
                 // `Result<T, Error>`: `Error` as a type is `any Error`
                 [a, b] => {
@@ -6122,7 +6122,7 @@ impl<'a> Lcx<'a> {
                 if args.is_empty()
                     && let ExprKind::Member(b, n) = &callee.kind
                     && n.name == "get"
-                    && self.type_of(b).is_some_and(|t| matches!(&self.norm_ty(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Result" && !self.ix.types.contains("Result"))) =>
+                    && self.type_of(b).is_some_and(|t| matches!(&self.norm_cow(&t).kind, TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == "Result" && !self.ix.types.contains("Result"))) =>
             {
                 Some(mk(ExprKind::Try(TryKind::Plain, Box::new(e.clone()))))
             }
@@ -6385,7 +6385,7 @@ impl<'a> Lcx<'a> {
         // a closure returned as a function's result: its parameter types are written, since the
         // body may be wrapped where rustc cannot infer them (a `dyn`-compatible getter, #360)
         let returned = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { .. }))
-            && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }));
+            && self.fns.last().and_then(|f| f.ret.as_ref()).is_some_and(|r| matches!(self.norm_cow(r).kind, TypeKind::Function { .. }));
         let annotate = std::mem::take(&mut self.closure_annotate) || returned;
         // a closure that escapes through `return` owns its captures (Rust core: no shared boxes)
         let escapes = std::mem::take(&mut self.closure_escaping) || escaping_async || returned;
@@ -6486,7 +6486,7 @@ impl<'a> Lcx<'a> {
             ref_captures.insert(n, o);
         }
         let shared_async_fns = self.fns.last().map(|f| f.shared_async_fns.clone()).unwrap_or_default();
-        let vars_fn: crate::fx::HashSet<String> = nested_caps.iter().filter(|n| vars.get(*n).is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))).cloned().collect();
+        let vars_fn: crate::fx::HashSet<String> = nested_caps.iter().filter(|n| vars.get(*n).is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Function { .. }))).cloned().collect();
         // a non-escaping closure in a struct's `init` reads the fields being initialized, which
         // are the init's locals (`precondition(cols > 0)` takes an autoclosure); a `return` in
         // the closure returns from the closure, so a body with one keeps a plain context
@@ -7052,7 +7052,7 @@ impl Lcx<'_> {
                 _ => break false,
             }
         };
-        if chained && !std::ptr::eq(cur, e) && !matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)) {
+        if chained && !std::ptr::eq(cur, e) && !matches!(self.norm_cow(&t).kind, TypeKind::Optional(_)) {
             return Some(Type { span: t.span, kind: TypeKind::Optional(Box::new(t)) });
         }
         Some(t)
@@ -8082,7 +8082,7 @@ impl<'a> Lcx<'a> {
         if matches!(b.kind, ExprKind::Super) || self.type_ref_of(b).is_some() {
             return false;
         }
-        let is_fn = |t: &Type| matches!(self.norm_ty(t).kind, TypeKind::Function { .. });
+        let is_fn = |t: &Type| matches!(self.norm_cow(t).kind, TypeKind::Function { .. });
         let required = |p: &str| self.ix.protocols.get(p).is_some_and(|pi| pi.properties.contains(&n.name)) && self.ix.property_type(p, &n.name).is_some_and(is_fn);
         // `self.handle` in a protocol extension
         if matches!(b.kind, ExprKind::SelfValue)
@@ -8125,7 +8125,7 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Call(callee, _) => {
                 let returns_fn = |fs: Option<&Vec<crate::index::FuncInfo>>| {
-                    fs.is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(self.norm_ty(r).kind, TypeKind::Function { .. }))))
+                    fs.is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(self.norm_cow(r).kind, TypeKind::Function { .. }))))
                 };
                 match &callee.kind {
                     ExprKind::Ident(id, _) => !local(&id.name) && returns_fn(self.ix.funcs_by_base.get(&id.name)),
@@ -8388,7 +8388,7 @@ impl Lcx<'_> {
 
     /// The associated type `name` of a concrete type, when rustyswift knows it.
     pub fn assoc_of(&self, t: &Type, name: &str) -> Option<Type> {
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         if let Some((_, _, Some(elem))) = self.stream_part(&t)
             && name == "Element"
         {

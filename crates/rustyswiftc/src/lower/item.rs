@@ -455,7 +455,7 @@ impl<'a> Lcx<'a> {
         // are `'static`, as an `@escaping` closure's captures are
         let mut generics = generics;
         // a returned `Box<dyn FnMut>` (#218) owns what its closure captured, as does a shared one
-        let box_fn_ret = f.ret.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. })) && f.body.as_ref().is_some_and(|b| count_returns(&b.stmts) > 1);
+        let box_fn_ret = f.ret.as_ref().is_some_and(|t| matches!(self.norm_cow(t).kind, TypeKind::Function { .. })) && f.body.as_ref().is_some_and(|b| count_returns(&b.stmts) > 1);
         if !shared.is_empty() || box_fn_ret {
             for gp in generics.params.iter_mut() {
                 if let r::GenericParamKind::Type { .. } = gp.kind {
@@ -526,7 +526,7 @@ impl<'a> Lcx<'a> {
                 fn_params: f
                     .params
                     .iter()
-                    .filter(|p| matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. }))
+                    .filter(|p| matches!(self.norm_cow(&p.ty).kind, TypeKind::Function { .. }))
                     .filter_map(|p| p.name.as_ref().map(|n| n.name.clone()))
                     .filter(|n| !shared.iter().any(|(s, _, _)| s == n))
                     .collect(),
@@ -604,7 +604,7 @@ impl<'a> Lcx<'a> {
     /// rather than copying them (#215: also an initializer's `self.f = f`).
     pub(super) fn fn_param_names(&self, ps: &[Param]) -> HashSet<String> {
         ps.iter()
-            .filter(|p| p.mode == ParamMode::Owned && matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. }))
+            .filter(|p| p.mode == ParamMode::Owned && matches!(self.norm_cow(&p.ty).kind, TypeKind::Function { .. }))
             .filter_map(|p| p.name.as_ref().map(|n| n.name.clone()))
             .collect()
     }
@@ -736,7 +736,7 @@ impl<'a> Lcx<'a> {
                         deref.insert(n.name.clone());
                     }
                     // an `impl FnMut` parameter is called through `&mut`
-                    let fn_param = p.mode == ParamMode::Owned && matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { .. });
+                    let fn_param = p.mode == ParamMode::Owned && matches!(self.norm_cow(&p.ty).kind, TypeKind::Function { .. });
                     self.rb.pat_ident(&n.name, p.mode == ParamMode::Consuming || fn_param, self.sp(n.span))
                 }
                 None => self.rb.pat_wild(psp),
@@ -771,7 +771,7 @@ impl<'a> Lcx<'a> {
             let v = self.expr_unboxed(copied.as_ref().unwrap_or(e), ret);
             // `func keep(_ f: any Filter) -> (Int) -> Bool { f.accepts }` (#395)
             let v = match ret {
-                Some(rt) if copied.is_none() && matches!(self.norm_ty(rt).kind, TypeKind::Function { .. }) && self.borrowed_fn_value(e) => self.box_dyn_fn(v, rt),
+                Some(rt) if copied.is_none() && matches!(self.norm_cow(rt).kind, TypeKind::Function { .. }) && self.borrowed_fn_value(e) => self.box_dyn_fn(v, rt),
                 _ => v,
             };
             let v = if throws { self.ok(v) } else { v };
@@ -972,12 +972,12 @@ impl<'a> Lcx<'a> {
         // a closure or an `any P` (`Box<dyn P>`) cannot derive `Debug`/`Clone`
         // (or a value of a type of the program's own that holds one: `struct F { var v: V }`)
         let has_fn_field = members.iter().any(|m| {
-            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| underivable_ty(t) || underivable_ty(&self.norm_ty(t)) || self.holds_underivable(t, &mut vec![])))
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| underivable_ty(t) || underivable_ty(&self.norm_cow(t)) || self.holds_underivable(t, &mut vec![])))
         }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| underivable_ty(&p.ty) || self.holds_underivable(&p.ty, &mut vec![]))));
         // a stored closure is a shared `Rc<dyn Fn>`, so it can be copied; an `any P` (`Box<dyn P>`)
         // cannot (#177)
         let has_existential_field = members.iter().any(|m| {
-            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| existential_ty(t, &self.clone_protos) || existential_ty(&self.norm_ty(t), &self.clone_protos)))
+            matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(|t| existential_ty(t, &self.clone_protos) || existential_ty(&self.norm_cow(t), &self.clone_protos)))
         }) || matches!(n, Nominal::Enum(e) if e.cases.iter().any(|c| c.payload.iter().flatten().any(|p| existential_ty(&p.ty, &self.clone_protos))));
         if !has_fn_field {
             // every value type can be printed and explicitly copied (`copy x`); moves stay the default
@@ -1052,7 +1052,7 @@ impl<'a> Lcx<'a> {
                 .flatten()
                 .map(|(f, t)| {
                     let k = t.as_ref().map_or(FieldHash::Plain, |t| match kind(t) {
-                        FieldHash::Plain => kind(&self.norm_ty(t)),
+                        FieldHash::Plain => kind(&self.norm_cow(t)),
                         k => k,
                     });
                     (f, k, t)
@@ -1179,7 +1179,7 @@ impl<'a> Lcx<'a> {
                 // a stored closure (`Rc<dyn Fn>`) witnessing `var accepts: (Event) -> Bool { get }`:
                 // the getter returns a closure that calls a second reference to it,
                 // `let f = copy self.accepts; return { a in f(a) }`, so it does not borrow `self` (#395)
-                let stmts = if let TypeKind::Function { params, .. } = &self.norm_ty(&ty).kind {
+                let stmts = if let TypeKind::Function { params, .. } = &self.norm_cow(&ty).kind {
                     let f = Ident { name: "__witness_f".into(), span: sp };
                     let copy = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(self_field)), span: sp };
                     let bind = VarDecl {
@@ -3930,7 +3930,7 @@ impl<'a> Lcx<'a> {
     fn hash_code(&self, t: Option<&Type>, v: &str, st: &str, n: &mut usize) -> String {
         let plain = format!("::std::hash::Hash::hash({v}, {st});");
         let Some(t) = t else { return plain };
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         if !self.hash_needs_care(&t) {
             return plain;
         }
@@ -3971,7 +3971,7 @@ impl<'a> Lcx<'a> {
 
     /// Is a value of type `t` hashed other than by Rust's `Hash` (`hash_code`)?
     fn hash_needs_care(&self, t: &Type) -> bool {
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         match &t.kind {
             TypeKind::Optional(i) | TypeKind::Array(i) => self.hash_needs_care(i),
             TypeKind::Dictionary(..) => true,

@@ -42,9 +42,9 @@ impl<'a> Lcx<'a> {
     /// function type as a return type is `impl FnMut`, but a stored closure is an `Rc<dyn Fn>`;
     /// an array element has the stored form.
     pub fn default_fn_wrapped(&self, t: &Type) -> bool {
-        match &self.norm_ty(t).kind {
+        match &self.norm_cow(t).kind {
             TypeKind::Function { .. } => true,
-            TypeKind::Optional(i) => matches!(self.norm_ty(i).kind, TypeKind::Function { .. }),
+            TypeKind::Optional(i) => matches!(self.norm_cow(i).kind, TypeKind::Function { .. }),
             _ => false,
         }
     }

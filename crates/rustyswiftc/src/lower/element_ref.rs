@@ -120,7 +120,7 @@ impl Lcx<'_> {
     /// An element type worth lending: a non-`Copy` value type that is not generic, a class,
     /// a tuple, a function or an optional.
     fn borrowable_element(&self, el: &Type) -> bool {
-        let t = self.norm_ty(el);
+        let t = self.norm_cow(el);
         match &t.kind {
             TypeKind::Path(segs) => {
                 segs.len() == 1 && !self.is_generic_name(&segs[0].name.name) && self.class_of_type(&t).is_none() && self.non_copy(&t)
@@ -132,7 +132,7 @@ impl Lcx<'_> {
 
     /// A value of a builtin type: its comparisons and methods take their operands by reference.
     fn builtin_value(&self, t: &Type) -> bool {
-        match &self.norm_ty(t).kind {
+        match &self.norm_cow(t).kind {
             TypeKind::Array(_) | TypeKind::Dictionary(..) => true,
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let n = &segs[0].name.name;
@@ -167,7 +167,7 @@ impl Lcx<'_> {
             ExprKind::Member(b, n) => {
                 // a stored or computed member of a builtin or crate value, read in place
                 n.name.parse::<usize>().is_err()
-                    && self.type_of(b).is_some_and(|t| !matches!(self.norm_ty(&t).kind, TypeKind::Optional(_) | TypeKind::Tuple(..)))
+                    && self.type_of(b).is_some_and(|t| !matches!(self.norm_cow(&t).kind, TypeKind::Optional(_) | TypeKind::Tuple(..)))
                     && self.reads_only(b, p, true)
                     && (borrow || self.copy_scalar(e))
             }

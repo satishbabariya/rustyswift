@@ -73,7 +73,7 @@ impl Lcx<'_> {
     /// when the member `base` is the type's own (it wins over every extension) or `t` is not a
     /// type that conforms to protocols.
     pub(super) fn static_protocols(&self, t: &Type, base: &str) -> Option<Vec<String>> {
-        let t = self.norm_ty(t);
+        let t = self.norm_cow(t);
         let heads: Vec<String> = match &t.kind {
             TypeKind::SelfType => self.self_types.last().cloned().into_iter().collect(),
             TypeKind::Path(segs) if segs.len() == 1 => {
