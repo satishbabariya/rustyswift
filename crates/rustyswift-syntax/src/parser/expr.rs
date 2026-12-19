@@ -568,13 +568,35 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
+                // `Cell.init(rawValue:)`, `f(_:with:)`: a function named with its argument labels,
+                // as a value: the closure `{ f($0, with: $1) }`
+                TokenKind::LParen if !tok.at_line_start && self.compound_name_ahead() => {
+                    self.bump(); // (
+                    let mut args = vec![];
+                    while !self.eat(TokenKind::RParen) {
+                        let t = self.bump();
+                        let label = match &t.kind {
+                            TokenKind::Ident { name, .. } => Some(Ident { name: name.clone(), span: t.span }),
+                            TokenKind::Keyword(k) => Some(Ident { name: k.as_str().to_string(), span: t.span }),
+                            _ => None,
+                        };
+                        self.bump(); // :
+                        let i = args.len() as u32;
+                        args.push(Arg { label, value: mk(ExprKind::Dollar(i, t.span), t.span), span: t.span });
+                    }
+                    let span = lo.to(self.prev_span);
+                    let call = mk(ExprKind::Call(Box::new(init_callee(e)), args), span);
+                    let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span }], span };
+                    let closure = Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body };
+                    e = mk(ExprKind::Closure(Box::new(closure)), span);
+                }
                 TokenKind::LParen if !tok.at_line_start => {
                     let mut args = self.parse_call_args();
                     let had_closure = self.trailing_closure_allowed();
                     if had_closure {
                         self.parse_trailing_closures(&mut args);
                     }
-                    e = mk(ExprKind::Call(Box::new(e), args), lo.to(self.prev_span));
+                    e = mk(ExprKind::Call(Box::new(init_callee(e)), args), lo.to(self.prev_span));
                     if had_closure && self.at(&TokenKind::LBrace) {
                         break;
                     }
@@ -587,7 +609,7 @@ impl<'a> Parser<'a> {
                 TokenKind::LBrace if self.trailing_closure_allowed() && is_callable(&e) => {
                     let mut args = Vec::new();
                     self.parse_trailing_closures(&mut args);
-                    e = mk(ExprKind::Call(Box::new(e), args), lo.to(self.prev_span));
+                    e = mk(ExprKind::Call(Box::new(init_callee(e)), args), lo.to(self.prev_span));
                     if self.at(&TokenKind::LBrace) {
                         break;
                     }
@@ -1084,6 +1106,22 @@ impl<'a> Parser<'a> {
         mk(ExprKind::Closure(Box::new(closure)), span)
     }
 
+    /// At `(`: only argument labels follow, each with its colon, up to `)` (`(rawValue:)`,
+    /// `(_:with:)`): a compound function name, not a call.
+    fn compound_name_ahead(&self) -> bool {
+        let mut i = 1;
+        loop {
+            match &self.nth(i).kind {
+                TokenKind::Ident { .. } | TokenKind::Keyword(_) | TokenKind::Underscore if self.nth(i + 1).kind == TokenKind::Colon => i += 2,
+                TokenKind::RParen => return i > 1,
+                _ => return false,
+            }
+            if i > 64 {
+                return false;
+            }
+        }
+    }
+
     /// Bounded lookahead: does a closure signature (ending in `in`) follow the `{`?
     fn closure_signature_ahead(&self) -> bool {
         let mut i = 0;
@@ -1358,5 +1396,22 @@ fn is_plain_path(e: &Expr) -> bool {
         ExprKind::Ident(_, g) => g.is_empty(),
         ExprKind::Member(b, _) => is_plain_path(b),
         _ => false,
+    }
+}
+
+/// `Point.init(x: 1)` is `Point(x: 1)`: an initializer named explicitly on a type (written with
+/// a capital, or `Self`), not `self.init` / `super.init` in an initializer.
+fn init_callee(e: Expr) -> Expr {
+    fn type_like(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(id, _) => id.name.starts_with(|c: char| c.is_ascii_uppercase()),
+            ExprKind::Member(b, n) => n.name.starts_with(|c: char| c.is_ascii_uppercase()) && type_like(b),
+            ExprKind::Specialize(b, _) => type_like(b),
+            _ => false,
+        }
+    }
+    match e.kind {
+        ExprKind::Member(b, n) if n.name == "init" && type_like(&b) => *b,
+        kind => Expr { kind, span: e.span },
     }
 }
