@@ -79,6 +79,8 @@ struct RustySwiftCallbacks {
     ide_facts: Option<PathBuf>,
     /// `String` arguments of Rust calls that rustc wants borrowed (`diagnostics::borrow_probe`)
     borrow_args: crate::fx::HashSet<rustyswift_syntax::Span>,
+    /// lent temporaries rustc found dropped while still borrowed (`diagnostics::borrow_probe`)
+    hoist_args: crate::fx::HashSet<rustyswift_syntax::Span>,
     /// compiling the standard library's RustySwift part itself (`stdlib_core.rs`)
     core_mode: bool,
     /// the interface of the standard library's RustySwift part (`librustyswift_core.rustyswiftmodule`)
@@ -381,10 +383,15 @@ impl Callbacks for RustySwiftCallbacks {
         lcx.copy_lint = self.copy_lint;
         lcx.unneeded_lint = self.unneeded_lint;
         lcx.borrow_args = self.borrow_args.clone();
+        lcx.hoist_args = self.hoist_args.clone();
         let k = lcx.lower_file(&file, whole);
         // the candidates for rustc to confirm (`diagnostics::borrow_probe`)
         diagnostics::borrow_probe::with(|p| {
             p.candidates = lcx.borrow_candidates.iter().filter(|s| !self.borrow_args.contains(s)).map(|&s| {
+                let r = rb.sp(s);
+                ((r.lo().0, r.hi().0), s)
+            }).collect();
+            p.temps = lcx.lent_temps.iter().filter(|s| !self.hoist_args.contains(s)).map(|&s| {
                 let r = rb.sp(s);
                 ((r.lo().0, r.hi().0), s)
             }).collect();
@@ -804,6 +811,7 @@ fn main() -> ExitCode {
         interface: None,
         ide_facts,
         borrow_args: Default::default(),
+        hoist_args: Default::default(),
         core_mode,
         core_interface,
     };
@@ -815,10 +823,11 @@ fn main() -> ExitCode {
         round += 1;
         diagnostics::borrow_probe::with(|p| *p = diagnostics::borrow_probe::Probe { on: round < MAX_BORROW_ROUNDS, ..Default::default() });
         let code = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&rustc_args, &mut cb));
-        let hits = diagnostics::borrow_probe::with(|p| std::mem::take(&mut p.hits));
-        if hits.is_empty() || round == MAX_BORROW_ROUNDS {
+        let (hits, hoists) = diagnostics::borrow_probe::with(|p| (std::mem::take(&mut p.hits), std::mem::take(&mut p.hoists)));
+        if (hits.is_empty() && hoists.is_empty()) || round == MAX_BORROW_ROUNDS {
             return code;
         }
         cb.borrow_args.extend(hits);
+        cb.hoist_args.extend(hoists);
     }
 }
