@@ -569,7 +569,7 @@ fn take_copy_lint(args: &mut Vec<String>, lint: &str, env: &str) -> Result<Optio
     }
 }
 
-/// Compilations at most for `String` arguments rustc wants borrowed: one more per call whose
+/// Compilations at most for arguments rustc wants borrowed: one more per call whose
 /// error only shows once an earlier one is fixed.
 const MAX_BORROW_ROUNDS: usize = 3;
 
@@ -845,7 +845,7 @@ fn main() -> ExitCode {
         core_mode,
         core_interface,
     };
-    // A `String` passed where a Rust function takes `&str` (#427): when rustc's errors say an
+    // A value passed where a Rust function takes a reference (#427): when rustc's errors say an
     // argument must be borrowed, the crate is lowered and checked again with it borrowed; the
     // first attempt's diagnostics are not shown (`diagnostics::borrow_probe`)
     let mut round = 0;

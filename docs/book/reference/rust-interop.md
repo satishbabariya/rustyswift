@@ -283,7 +283,7 @@ yourself with the same toolchain can be passed directly with `--extern name=path
 `import` brings a crate's names into scope, as it does for a Swift module: `import serde` makes
 every public name of `serde` visible (including its `Serialize` and `Deserialize` derives), and
 `import serde_json.to_string` imports a single item. Without an import, a crate's items are
-reached by path: `serde_json.to_string(borrow p)`. An `import` of something that is neither a
+reached by path: `serde_json.to_string(p)`. An `import` of something that is neither a
 crate passed to the compiler nor `std` or `core` (`import Foundation`) is still accepted and
 ignored.
 
@@ -302,20 +302,24 @@ struct Point {
 }
 
 let p = Point(x: 1, y: 2)
-let json = to_string(borrow p).unwrap()
+let json = to_string(p).unwrap()
 print(json)
 let back: Point = from_str(json).unwrap()
 print(back, back == p)
 ```
 
-`to_string` and `from_str` are Rust functions, so they take Rust references (`borrow p`) and
-return a Rust `Result`. RustySwift does not know a Rust function's parameter types when it lowers a
-call, so it does not insert the borrow; forgetting it is an error that says what to write
-(`this function takes a borrow: pass \`borrow p\``). A string is the exception: a string literal
-passed to a Rust function (called by path or imported by name) is a Rust `&str`, and a `String`
-passed where the function takes `&str`, `&String` or a pattern is lent to it, so
-`from_str("{\"x\":1}")` and `from_str(json)` need no `borrow`. (The compiler learns this from
-rustc's type check, and checks the program a second time with the borrow.) The result is a Rust `Result`; `.unwrap()` traps on an error, and a `switch` over `.success`/`.failure`
+`to_string` and `from_str` are Rust functions, so they take Rust references (`&T`, `&str`) and
+return a Rust `Result`. An argument passed where a Rust function or method takes a reference is
+lent to it: `to_string(p)` lends `p`, a string literal passed to a Rust function (called by path or
+imported by name) is a Rust `&str`, and a `String` passed where the function takes `&str`,
+`&String` or a pattern is lent to it, so `from_str("{\"x\":1}")` and `from_str(json)` need no
+`borrow` either. The same goes for a `PathBuf` passed to `HashSet<PathBuf>.contains`, a `[UInt8]`
+passed to `std.str.from_utf8`, or a Swift Array passed where a `&[T]` is taken. RustySwift does
+not know a Rust function's parameter types when it lowers a call; it learns which arguments need
+a borrow from rustc's type check, and checks the program a second time with them borrowed. A
+callee that takes the value itself (`names.push(name)`) still gets it by value, and writing
+`borrow p` is always allowed. A parameter of type `&mut T` takes a Swift `inout` argument:
+`file.read_to_string(&buf)`. The result is a Rust `Result`; `.unwrap()` traps on an error, and a `switch` over `.success`/`.failure`
 handles it. Enums with payloads, optionals, arrays and generic structs serialize the way serde
 does for the equivalent Rust types; enum cases keep their Swift names (`{"circle":{…}}`).
 
@@ -430,5 +434,5 @@ members of public types, are visible outside the crate (see
 - A package registry: crates come from a Cargo package passed with `--deps` (or named in a
   package's `rustyswift.toml`).
 - Rust macros (`vec!`, `format!`), lifetimes, `unsafe`, and raw pointers.
-- Automatic borrows for Rust functions that take `&T` (except a `String` passed as `&str`): write `borrow x`.
+- Automatic mutable borrows for Rust functions that take `&mut T`: pass the argument `inout`, `&x`.
 - Rust attributes on classes, extensions, protocols and type aliases.

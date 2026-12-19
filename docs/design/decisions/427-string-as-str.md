@@ -38,7 +38,8 @@ take a `String` by value (`names.push(name)`, `map.insert(k, v)`), so only rustc
 exact. A borrow never changes what the program means (the callee only reads), so taking
 rustc's suggestion is safe.
 
-**Limits.** Only `String`s: `&Path`, `&[u8]` or a struct for `serde_json.to_string(borrow p)`
-still need `borrow x`. `trim_matches` needs a pattern it can search from both ends, which a
+**Limits.** ~~Only `String`s~~: other values (`&Path`, `&[u8]`, a struct for
+`serde_json.to_string(p)`) are lent the same way since
+[427-lent-values.md](427-lent-values.md). `trim_matches` needs a pattern it can search from both ends, which a
 `&String` is not; its error now says to pass a one-character literal, a `Unicode.Scalar` or a
 predicate, or to use `trim_start_matches`/`trim_end_matches`.

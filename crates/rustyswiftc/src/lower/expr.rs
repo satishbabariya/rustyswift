@@ -1804,20 +1804,21 @@ impl<'a> Lcx<'a> {
                 self.closure_escaping = false;
                 out.push(v);
             } else if self.borrow_args.contains(&a.value.span) {
-                // rustc said this `String` must be a borrow (`std.path.Path.new(name)`, a second
-                // lowering, `main.rs`); `name.clone()` from implicit copies needs no copy (#427)
+                // rustc said this value must be a borrow (`std.path.Path.new(name)`,
+                // `serde_json.to_string(point)`, a second lowering, `main.rs`); `name.clone()`
+                // from implicit copies needs no copy (#427)
                 let v = self.expr(&a.value);
                 let v = match &v.kind {
                     r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
                     _ => v,
                 };
-                let v = self.lend_string(a.value.span, v);
+                let v = self.lend_arg(a.value.span, v);
                 out.push(v);
             } else {
-                // a `String` for rustc to confirm as a `&str`, `&String` or `&S: AsRef<…>` (#427)
+                // a value for rustc to confirm as a borrow: a `String` as a `&str`, `&String` or
+                // `&S: AsRef<…>`, any other value as a `&T` (#427)
                 if a.label.is_none()
                     && !matches!(a.value.kind, ExprKind::Ownership(..) | ExprKind::InOut(_) | ExprKind::Closure(_))
-                    && self.is_string_operand(&a.value)
                 {
                     self.borrow_candidates.insert(a.value.span);
                 }
@@ -3782,7 +3783,7 @@ impl<'a> Lcx<'a> {
                     if self.stmt_temps.is_none() {
                         v
                     } else if self.hoist_args.contains(&base.span) {
-                        self.lend_string(base.span, v)
+                        self.lend_arg(base.span, v)
                     } else {
                         self.lent_temps.insert(base.span);
                         v
@@ -5273,7 +5274,8 @@ impl<'a> Lcx<'a> {
                 self.closure_tuple_param = false;
                 continue;
             }
-            // a `String` where the Rust callee takes `&str`, `&String` or a pattern: lend it (#427)
+            // a value where the Rust callee takes a reference (rustc said so), or a `String` where
+            // it takes a pattern: lend it (#427)
             let plain = !matches!(a.value.kind, ExprKind::Ownership(..) | ExprKind::InOut(_) | ExprKind::Closure(_));
             if plain && (told || pattern_call && self.is_string_operand(&a.value)) {
                 // (`sep.clone()` from implicit copies: the borrow needs no copy)
@@ -5281,13 +5283,15 @@ impl<'a> Lcx<'a> {
                     r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
                     _ => v,
                 };
-                let v = self.lend_string(a.value.span, v);
+                let v = self.lend_arg(a.value.span, v);
                 out.push(v);
                 self.closure_inout_first = false;
                 self.closure_tuple_param = false;
                 continue;
             }
-            if plain && a.label.is_none() && self.is_string_operand(&a.value) {
+            // any other value, for rustc to confirm as a borrow (`seen.contains(path)`,
+            // `std.str.from_utf8(bytes)`)
+            if plain && a.label.is_none() {
                 self.borrow_candidates.insert(a.value.span);
             }
             let v = self.foreign_copy(&a.value, v);
@@ -5299,11 +5303,11 @@ impl<'a> Lcx<'a> {
         out
     }
 
-    /// `&v` for a `String` argument lent to a Rust callee (#427). A temporary rustc found is
+    /// `&v` for an argument lent to a Rust callee (#427). A temporary rustc found is
     /// dropped while still borrowed (`let it = csv.split("\(sep)")` used later, `hoist_args`) is
     /// stored in a hidden variable declared before the statement, where it is evaluated:
     /// `let __lent1; let it = csv.split({ __lent1 = …; &__lent1 });`.
-    fn lend_string(&mut self, arg: rustyswift_syntax::Span, v: PExpr) -> PExpr {
+    fn lend_arg(&mut self, arg: rustyswift_syntax::Span, v: PExpr) -> PExpr {
         let sp = v.span;
         if self.stmt_temps.is_some() {
             self.lent_temps.insert(arg);

@@ -228,16 +228,19 @@ here are not handled".
    ([decision note](../decisions/427-throws-from-init.md)).
 2. **`error as? T` in a bare `catch`.** Done: on an `any Error`, `as?`, `is` and `as!` work for
    any concrete error type, Rust's included ([decision note](../decisions/427-error-value-casts.md)).
-3. **Borrows for `&str`, `&Path`, `&[u8]` parameters.** std functions taking `AsRef<Path>` or
-   `AsRef<str>` accept a `String` by value (moving it); those taking `&str` need `borrow s` unless
-   the argument is a literal. A literal passed to a `str` method that takes a pattern
+3. **Borrows for `&str`, `&Path`, `&[u8]` parameters.** Done. std functions taking `AsRef<Path>` or
+   `AsRef<str>` accepted a `String` by value (moving it); those taking `&str` needed `borrow s`
+   unless the argument was a literal. A literal passed to a `str` method that takes a pattern
    (`s.split(",")`) is a `&str` ([decision note](../decisions/427-str-pattern-literals.md)). Done
    for `String` values too: a `String` passed to a `str` pattern method, or to any Rust method or
    function (by name or by path, `std.path.Path.new(dir)`) that rustc finds takes a `&str`,
    `&String`, a pattern or a `&S` with `S: AsRef<…>`, is lent
    ([decision note](../decisions/427-string-as-str.md)); a lent temporary kept in a `let`
-   (`let parts = s.split("\(sep)")`) lives as long as the binding. Other values (`&Path`, `&[u8]`, a
-   struct for `serde_json.to_string`) still need `borrow x`.
+   (`let parts = s.split("\(sep)")`) lives as long as the binding. Done for other values too: a
+   `PathBuf`, a `[UInt8]`, a Swift Array where a `&[T]` is taken, a struct for
+   `serde_json.to_string(point)` or a number for `map.get(1)` is lent when rustc finds the callee
+   takes a reference ([decision note](../decisions/427-lent-values.md)); a `&mut T` parameter
+   takes a Swift `inout` argument, `&buf`.
 4. **Rust closures as patterns.** `s.trim_matches { $0 == "," }` does not type as a Rust
    `FnMut(char) -> bool`; a named function or `std.primitive.char.is_…` does.
 5. **Printing.** Done for std's error types: a `Result` holding one prints `success(7)` /
