@@ -253,8 +253,8 @@ work in two cases:
 
 - From a class existential (`any P` for a class-constrained `P`, or `AnyObject`) to a class; see
   [Classes](classes.md#casts).
-- From any other `any P` to a struct, enum or class that conforms to `P`. A struct or enum value
-  comes out as a copy.
+- From any other `any P` to a concrete type that conforms to `P`: a struct, enum or class, or a
+  standard type such as `Int` that an extension makes conform. A value type comes out as a copy.
 
 ```swift
 protocol Event { var t: Int { get } }

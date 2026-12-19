@@ -174,9 +174,16 @@ impl<'a> Lcx<'a> {
                     let el_e = Expr { kind: ExprKind::Ident(el.clone(), vec![]), span: psp };
                     let mut conds = if matches!(name.kind, PatternKind::Wildcard) {
                         vec![Condition::Expr(Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::Is, t), span: psp })]
-                    } else {
+                    } else if matches!(name.kind, PatternKind::Ident(_)) {
                         let init = Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::AsOptional, t), span: psp };
                         vec![Condition::OptionalBinding { is_let, pattern: name, ty: None, init: Some(init), span: psp }]
+                    } else {
+                        // a refutable pattern (`for case E.text("ok") as E in xs`): matched
+                        // against the downcast value, `case let .some(P) = x as? T`
+                        let init = Expr { kind: ExprKind::Cast(Box::new(el_e), CastKind::AsOptional, t), span: psp };
+                        let bound = Pattern { kind: PatternKind::Binding { is_let, inner: Box::new(name) }, span: psp };
+                        let some = Pattern { kind: PatternKind::OptionalSome(Box::new(bound)), span: psp };
+                        vec![Condition::Case { pattern: some, init, span: psp }]
                     };
                     conds.extend(where_clause.iter().cloned().map(Condition::Expr));
                     let cont = Stmt { kind: StmtKind::Continue(None), span: psp };

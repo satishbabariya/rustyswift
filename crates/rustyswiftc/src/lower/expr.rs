@@ -4106,15 +4106,26 @@ impl<'a> Lcx<'a> {
         if found.len() == 1 { found.pop().map(|(_, a, b)| (a, b)) } else { None }
     }
 
-    /// `e as? Click`, `e as! Click`, `e is Click` where `e: any Event` and `Click` is a struct
-    /// or enum: a downcast through the object's `Any` (`__ts_as_any_Event`, from the hidden copy
-    /// trait every conformer of a copyable existential has). The result is a copy, as in Swift.
+    /// `e as? Click`, `e as! Click`, `e is Click` where `e: any Event` and `Click` is a concrete
+    /// type (a struct, enum or class of the program, or a standard type such as `Int` that an
+    /// extension makes conform): a downcast through the object's `Any` (`__ts_as_any_Event`, from
+    /// the hidden copy trait every conformer of a copyable existential has). The result is a
+    /// copy, as in Swift.
     fn existential_downcast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
         let target = self.norm_ty(ty);
-        let tname = crate::index::type_head_name(&target)?;
-        if !(self.ix.structs.contains_key(&tname) || self.ix.enums.contains_key(&tname)) || self.ix.protocols.contains_key(&tname) {
-            return None;
-        }
+        let tname = match &target.kind {
+            TypeKind::Path(segs) => {
+                let n = segs.last()?.name.name.clone();
+                let concrete = self.ix.types.contains(&n) || builtin_type(&n).is_some() || matches!(n.as_str(), "Array" | "Dictionary" | "Set");
+                if !concrete || self.ix.protocols.contains_key(&n) || self.is_generic_name(&n) {
+                    return None;
+                }
+                n
+            }
+            TypeKind::Array(_) => "Array".to_string(),
+            TypeKind::Dictionary(..) => "Dictionary".to_string(),
+            _ => return None,
+        };
         let proto = match self.type_of(inner).map(|t| self.norm_ty(&t).kind) {
             Some(TypeKind::Any(ps)) if ps.len() == 1 => crate::index::type_head_name(&ps[0])?,
             Some(TypeKind::Path(segs)) if segs.len() == 1 && self.ix.protocols.contains_key(&segs[0].name.name) => segs[0].name.name.clone(),
@@ -5301,6 +5312,16 @@ impl<'a> Lcx<'a> {
                     let c = Expr { kind: ExprKind::Ownership(OwnershipOp::Copy, Box::new(a.value.clone())), span: a.value.span };
                     let v = self.expr_with(&c, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
+                }
+                // `borrowing any P` given an `any P` (a `Box<dyn P>`, or a `&dyn P` passed on):
+                // its object, `&*x` (a `&Box<dyn P>` does not coerce to `&dyn P`)
+                _ if matches!(self.norm_ty(&p.ty).kind, TypeKind::Any(_))
+                    && !self.is_class_existential(&p.ty)
+                    && self.type_of(&a.value).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Any(_))) =>
+                {
+                    let v = self.place(&a.value, false);
+                    let d = self.rb.deref(v, sp);
+                    self.rb.addr_of(false, d, sp)
                 }
                 _ => {
                     let v = self.place(&a.value, false);

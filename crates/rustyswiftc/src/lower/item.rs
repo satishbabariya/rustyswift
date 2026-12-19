@@ -668,8 +668,12 @@ impl<'a> Lcx<'a> {
             let psp = self.sp(p.span);
             let ty = match (&p.ty.kind, p.mode) {
                 // `borrowing any P` is `&dyn P`: both `&value` and `&boxed` coerce to it
+                // (`+ 'static`, as every `any P` value is: its object can be downcast through
+                // `__ts_as_any_P`, which needs a `'static` object, and the reference keeps its
+                // own short lifetime)
                 (TypeKind::Any(ps), ParamMode::Borrowing) => {
-                    let b = self.bounds(ps);
+                    let mut b = self.bounds(ps);
+                    b.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
                     self.rb.ty_dyn(b, psp)
                 }
                 // `borrowing Animal` (a class with subclasses) is `&dyn Animal__Class` (`hier.rs`)

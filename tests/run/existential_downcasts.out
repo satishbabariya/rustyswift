@@ -9,3 +9,8 @@ a tick
 [5]
 800
 5 9
+1 ["two"] 2
+only ok
+num 3
+text bad
+[false, false, false, false, false, true] 4 -1

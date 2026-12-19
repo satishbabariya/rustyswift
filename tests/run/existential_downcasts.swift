@@ -47,3 +47,18 @@ print(r.width)
 var c = evs[0] as! Click
 c = Click(timestamp: 9, x: 9, y: 9)
 print((evs[0] as! Click).x, c.x)
+// standard types that conform through an extension, refutable `for case` patterns, and
+// casts of a `borrowing any P` parameter
+protocol P {}
+extension Int: P {}
+extension String: P {}
+enum E: P { case text(String), num(Int) }
+struct S: P { var v: Int }
+let xs: [any P] = [1, "two", E.text("ok"), E.text("bad"), E.num(3), S(v: 4)]
+print(xs.filter { $0 is Int }.count, xs.compactMap { $0 as? String }, (xs[0] as! Int) + 1)
+for case E.text("ok") as E in xs { print("only ok") }
+for case let E.num(n) as E in xs { print("num", n) }
+for case let .text(t) as E in xs where t != "ok" { print("text", t) }
+func isS(_ p: borrowing any P) -> Bool { p is S }
+func value(_ p: borrowing any P) -> Int { (p as? S)?.v ?? -1 }
+print(xs.map { isS($0) }, value(xs[5]), value(xs[0]))
