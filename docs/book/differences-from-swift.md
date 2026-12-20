@@ -171,9 +171,16 @@ Differences:
   - the conformance this module gives a generic type of another module;
   - a generic type, in a cast to a composition with `as?`.
 - `x is P` works for any protocol of the program, one with associated types too. `x as? any P`
-  needs `P` usable as `any P`. There is no `any Container` value for a protocol with associated
-  types, nor an `any CustomStringConvertible` or `any Equatable`, so casting to one with `as?`
+  needs `P` usable as `any P`. There is no `any CustomStringConvertible` or `any Equatable`, nor
+  an `any P` for some protocols with associated types (see below), so casting to one with `as?`
   is an error; test with `is`.
+- `any P` of a protocol with associated types: an associated type bounded by anything but one
+  protocol whose `any` exists (`associatedtype Key: Hashable`), or a protocol that refines
+  another, has a `where` clause, or a generic, `async` or subscript requirement, has no `any P`
+  yet (an error). On `any P`, a member whose result mentions an associated type other than as
+  itself, an Optional or an Array of it is an error. Passing an `any P` for a generic parameter
+  (opening it) is an error when `P` has no associated types but has `Self`, static or
+  initializer requirements.
 - A value of a type that does not print (such as a struct with a closure property) prints as
   `<value>` inside an `Any`.
 - There is no `Mirror`. `type(of: x)` is the static type of `x` (printing it prints the type's

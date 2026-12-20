@@ -776,6 +776,18 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.any_value_coerce(e, expected, sp) {
             return v;
         }
+        // an `any P<Int>` where `any P` is expected: erased (`assoc_exist.rs`)
+        if let Some(t) = expected
+            && let Some((pn, targs)) = self.pat_of(&self.norm_cow(t))
+            && targs.is_empty()
+            && let Some(vt) = self.type_of(e)
+            && let Some((vn, vargs)) = self.pat_of(&self.norm_cow(&vt))
+            && vn == pn
+            && !vargs.is_empty()
+        {
+            let v = if is_place_like(e) { self.place(e, false) } else { self.expr(e) };
+            return self.rb.method(v, "__ts_dyn_erase", sp, ThinVec::new(), sp);
+        }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
         // (`c ? A() : B()`: each branch is converted, by the ternary's lowering)
         if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
@@ -4009,6 +4021,12 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        // a member of an `any P` (with associated types) it cannot use (`assoc_exist.rs`)
+        if let ExprKind::Member(base, name) = &callee.kind
+            && self.pat_member_error(base, name, args)
+        {
+            return self.rb.err_expr(sp);
+        }
         // `let f: (Int) -> Int = { …; return localFunc }()`: a closure called at once returns
         // the function type expected of the call (a stored closure), as if it were written
         // `{ () -> (Int) -> Int in … }()`
@@ -6703,6 +6721,7 @@ impl<'a> Lcx<'a> {
     pub(super) fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
+        self.note_opened_existential(&a.value, &p.ty);
         let expect = if generic { None } else { Some(&p.ty) };
         // `pay(5)` with `pay(_ x: Money)`, `Money: ExpressibleByIntegerLiteral`
         if let Some(t) = expect

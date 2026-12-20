@@ -7,6 +7,7 @@
 //! - `stmt.rs` – statements and control flow
 
 mod access;
+mod assoc_exist;
 mod async_rec;
 mod actor;
 mod attr;
@@ -427,6 +428,11 @@ pub struct Lcx<'a> {
     pub generic_any_boxes: Vec<(rustyswift_syntax::Span, String)>,
     /// the conformances declared by an extension with a `where` clause (type, protocols)
     pub swift_conditional: HashMap<String, Vec<String>>,
+    /// the protocols with associated types, and their existentials (`assoc_exist.rs`)
+    pub pat_exist: HashMap<String, assoc_exist::PatExist>,
+    /// The protocols whose `any P` is passed for a generic parameter (opened, SE-0352), with
+    /// the first such argument: `impl P for Box<dyn P>` (`assoc_exist.rs`).
+    pub opened_protos: Vec<(String, rustyswift_syntax::Span)>,
     /// the core's protocols this program sees like a library's (`stdlib_core::SHARED_PROTOCOLS`)
     pub core_shared_protocols: HashSet<String>,
     /// (library, name): a library's own declaration of a name the core's glob also exports
@@ -768,6 +774,8 @@ impl<'a> Lcx<'a> {
             conformance_glue: false,
             generic_any_boxes: vec![],
             swift_conditional: HashMap::default(),
+            pat_exist: HashMap::default(),
+            opened_protos: vec![],
             core_shared_protocols: HashSet::default(),
             core_hidden: Vec::new(),
             call_expected: None,
@@ -1033,6 +1041,7 @@ impl<'a> Lcx<'a> {
         self.compute_describe_params(file);
         self.compute_clone_protocols(file);
         self.compute_conformance_glue(file);
+        self.compute_pat_existentials(file);
         self.compute_open_generics(file);
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
@@ -1135,6 +1144,9 @@ impl<'a> Lcx<'a> {
         items.extend(self.class_op_trait_items(sp));
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);
+        // the existentials of protocols with associated types (after the traits are complete)
+        self.pat_existential_items(&mut items, sp);
+        self.opened_existential_impls(&mut items, sp);
         // after every body is lowered: box the awaited calls of recursive async functions
         self.box_recursive_awaits(&mut items);
         // region isolation: what each task's closure sends (`region.rs`)

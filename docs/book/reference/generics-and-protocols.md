@@ -1121,8 +1121,8 @@ copyable, as Swift requires: a struct, an enum (generic or not), or a class (cop
 that holds a class object copies the reference). So `[any P]` supports the operations that copy
 elements (`map`, `forEach`, `filter`, `reduce`, `removeAll(where:)`, reading `xs[i]`, and
 dictionary lookups on `[K: any P]`), and a struct holding an `any P` can be copied with `copy`.
-This holds for every protocol that `any P` can be formed from: one whose requirements do not
-mention `Self` and have no associated types, and that refines only such protocols.
+This holds for every protocol that `any P` can be formed from, those with associated types
+included (below).
 
 ```swift
 protocol Shape { func area() -> Int }
@@ -1139,6 +1139,72 @@ print(shapes[1].area())
 [4, 10, 1]
 10
 ```
+
+An `any P` passed for a generic parameter (`func f<T: P>(_ x: T)`, `func f(_ x: some P)`) is
+opened, as in Swift (SE-0352): the function runs with the value inside. This works for a
+protocol without `Self` requirements, static requirements or initializers; for one with them it
+is an error for now (pass a concrete value, or make the parameter `any P`).
+
+### `any P` of a protocol with associated types
+
+A protocol with associated types or `Self` requirements forms an `any P` too (Swift 5.7). Its
+members that do not take an associated type or `Self` are called on it; one that returns an
+associated type gives it erased to its bound (`Any`, or `any Q` for `associatedtype Item: Q`),
+also inside an Optional or an Array, and one returning `Self` gives an `any P`. A member that
+takes an associated type or `Self` cannot be used on `any P`, as in Swift: pass the value to a
+generic function, which opens it. With primary associated types, `any Container<Int>` fixes
+them: its members take and return `Int`, and it converts to `any Container`. Casts work both ways:
+`x as? any Container`, `x as? any Container<Int>` (which also checks the associated types), and
+`is`.
+
+```swift
+protocol Container<Item> {
+    associatedtype Item
+    var count: Int { get }
+    func first() -> Item?
+    mutating func push(_ x: Item)
+}
+struct Stack<T>: Container {
+    var xs: [T]
+    var count: Int { xs.count }
+    func first() -> T? { xs.first }
+    mutating func push(_ x: T) { xs.append(x) }
+}
+struct Word: Container {
+    var s: String
+    var count: Int { s.count }
+    func first() -> Character? { s.first }
+    mutating func push(_ x: Character) { s.append(x) }
+}
+func grow<C: Container>(_ c: C) -> C {
+    var d = c
+    if let f = c.first() { d.push(f) }
+    return d
+}
+let all: [any Container] = [Stack(xs: [1, 2]), Word(s: "hi")]
+for c in all {
+    print(c.count, grow(c).count)
+}
+var ints: any Container<Int> = Stack(xs: [5])
+ints.push(6)
+print(ints.count, (ints.first() ?? 0) + 1)
+let anything: Any = Word(s: "abc")
+print(anything is any Container<Int>, (anything as? any Container)?.count ?? 0)
+```
+
+```output
+2 3
+2 3
+2 6
+false 3
+```
+
+Some protocols with associated types have no `any P` in rustyswift yet, and using one is an
+error that says why: an associated type with a bound other than one protocol whose `any` exists
+(`associatedtype Key: Hashable`), a protocol that refines another, has a `where` clause, a
+generic, `async` or subscript requirement, or is class-constrained. A member whose result mentions
+an associated type other than as itself, an Optional or an Array of it (`-> [(Item, Int)]`) is an
+error on `any P` too. A value of a generic type inside an erased result prints as `<value>`.
 
 When the set of types is closed, an enum with one case per type is the alternative without boxing:
 

@@ -91,6 +91,7 @@ mod util;
 
 pub mod any_value;
 pub use any_value::{
+    AnyBoxDescribed, AnyBoxPlain, AnyBoxer,
     SwiftAny, SwiftConforms, ts_any, ts_any_conforming, ts_any_conforming_described, ts_any_described, ts_any_described_with_conforms, ts_any_object, ts_any_set_object,
     ts_any_with_conforms, ts_conformance,
 };
