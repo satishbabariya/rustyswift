@@ -36,6 +36,7 @@ pub(crate) mod lifted;
 mod overload;
 mod pat;
 mod self_reqs;
+mod exist_meta;
 mod sendable;
 mod stmt;
 mod stream;
@@ -454,6 +455,8 @@ pub struct Lcx<'a> {
     pub globals: HashMap<String, Type>,
     /// recursion depth of `expr_with` / `type_of` (see `tyenv::DepthGuard`)
     pub depth_guard: tyenv::DepthGuard,
+    /// set while `metatype_value_member` types its receiver
+    pub no_metatype_values: std::cell::Cell<bool>,
     /// (struct, field) defaults being inlined into a memberwise construction (see
     /// `default_fns`): re-entering one is reported instead of expanding forever
     pub inlining_defaults: Vec<(String, String)>,
@@ -483,6 +486,8 @@ pub struct Lcx<'a> {
     pub extern_cell_types: HashMap<(String, String), Type>,
     /// functions overloaded by parameter type, renamed by `crate::overloads` (#266)
     pub overloads: crate::overloads::Overloads,
+    /// whether some overload set is by result type (`overload.rs`), computed once
+    pub ret_overloads: std::cell::OnceCell<bool>,
     /// the last `match_subject` lowered its subject by value (not through a reference)
     pub last_subject_by_value: bool,
     /// bindings (by span start) of matches made through a reference by `match_subject_for`
@@ -526,6 +531,9 @@ pub struct Lcx<'a> {
     /// protocols whose existential (`any P`, `Box<dyn P>`) is `Clone` through the hidden
     /// `__TsClone_P` supertrait (#123, #201)
     pub clone_protos: HashSet<String>,
+    /// protocols with static or initializer requirements whose `any P` exists: those members
+    /// are `where Self: Sized` (`compute_clone_protocols`)
+    pub existential_protos: HashSet<String>,
     /// the `open` generic methods of the classes of this crate and its imports, by class and
     /// member key; the protocols whose `any P` can conform to `P`; and those of this crate that
     /// an `open` generic method here may erase a type parameter to, which get
@@ -690,6 +698,7 @@ impl<'a> Lcx<'a> {
             hier_extern: Vec::new(),
             globals: HashMap::default(),
             depth_guard: Default::default(),
+            no_metatype_values: Default::default(),
             inlining_defaults: Vec::new(),
             out_of_line_defaults: None,
             shadow_exts: HashMap::default(),
@@ -702,6 +711,7 @@ impl<'a> Lcx<'a> {
             last_subject_by_value: false,
             owned_binds: HashSet::default(),
             overloads: Default::default(),
+            ret_overloads: Default::default(),
             global_lets: HashSet::default(),
             extern_lets: HashSet::default(),
             generic_decls: HashMap::default(),
@@ -743,6 +753,7 @@ impl<'a> Lcx<'a> {
             access: access::Access::default(),
             generic_bounds: HashMap::default(),
             clone_protos: HashSet::default(),
+            existential_protos: HashSet::default(),
             open_generics: HashMap::default(),
             erased_protos: HashSet::default(),
             erasable_protos: HashSet::default(),

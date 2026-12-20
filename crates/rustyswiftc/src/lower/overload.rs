@@ -2,7 +2,7 @@
 
 use crate::fx::HashMap;
 
-use rustyswift_syntax::Diagnostic;
+use rustyswift_syntax::{Diagnostic, Span};
 use rustyswift_syntax::ast::*;
 
 use super::Lcx;
@@ -445,6 +445,42 @@ impl Lcx<'_> {
     pub fn chosen_by_result(&self, e: &Expr, t: &Type) -> bool {
         let ExprKind::Call(callee, args) = &e.kind else { return false };
         matches!(self.resolve_overload(callee, args, e.span, None), Some(Err(_))) && matches!(self.resolve_overload(callee, args, e.span, Some(t)), Some(Ok(_)))
+    }
+
+    /// `value() + 1` with `value` overloaded by result type: the operand that chooses one by the
+    /// other operand, as Swift's solver does (a literal's default type first: `Int` for `1`,
+    /// `Double` for `1.5`), rewritten as a coercion (`value() as Int + 1`).
+    pub fn disambiguate_by_operand(&self, e: &Expr, expected: Option<&Type>) -> Option<Expr> {
+        let ExprKind::Binary(op, l, r) = &e.kind else { return None };
+        if !*self.ret_overloads.get_or_init(|| self.overloads.values().flatten().any(|c| c.ret.is_some())) {
+            return None;
+        }
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+            return None;
+        }
+        let ambiguous = |x: &Expr| match &x.kind {
+            ExprKind::Call(c, args) => matches!(self.resolve_overload(c, args, x.span, None), Some(Err(_))),
+            _ => false,
+        };
+        let (call, other, left) = if ambiguous(l) { (l, r, true) } else if ambiguous(r) { (r, l, false) } else { return None };
+        let named = |n: &str| crate::index::named_type(n);
+        let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem);
+        let mut tries: Vec<Type> = match &other.kind {
+            ExprKind::Int(_) => ["Int", "Double", "Float", "Int64", "Int32", "Int16", "Int8", "UInt", "UInt64", "UInt32", "UInt16", "UInt8"].iter().map(|n| named(n)).collect(),
+            ExprKind::Float(_) => ["Double", "Float"].iter().map(|n| named(n)).collect(),
+            ExprKind::Str(_) => vec![named("String")],
+            ExprKind::Bool(_) => vec![named("Bool")],
+            _ if ambiguous(other) => return None,
+            _ => vec![self.type_of(other)?],
+        };
+        // the context's type first (`func half() -> Double { value() / 2 }`)
+        if let (true, Some(x)) = (arith, expected) {
+            tries.insert(0, x.clone());
+        }
+        let t = tries.into_iter().find(|t| self.chosen_by_result(call, t))?;
+        let cast = Expr { kind: ExprKind::Cast(call.clone(), CastKind::As, t), span: Span { lo: call.span.lo, hi: call.span.lo } };
+        let (l2, r2) = if left { (Box::new(cast), r.clone()) } else { (l.clone(), Box::new(cast)) };
+        Some(Expr { kind: ExprKind::Binary(*op, l2, r2), span: Span { lo: e.span.lo, hi: e.span.lo } })
     }
 
     /// `expected`, the type the call's context gives its result (an annotation, a parameter, an

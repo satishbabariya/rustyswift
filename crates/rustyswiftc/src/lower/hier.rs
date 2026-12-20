@@ -2243,8 +2243,9 @@ impl<'a> Lcx<'a> {
                 out.push(imp);
             }
             if self.clone_protos.contains(&p) {
+                let meta = if self.existential_protos.contains(&p) { format!("fn __ts_meta_{p}(&self) -> ::std::rc::Rc<dyn __TsMeta_{p}> where Self: 'static {{ ::std::unreachable!() }}") } else { String::new() };
                 let src = format!(
-                    "impl{g} __TsClone_{p} for {x}{gp} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{p}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}"
+                    "impl{g} __TsClone_{p} for {x}{gp} {{ fn __ts_clone_{p}(&self) -> ::std::boxed::Box<dyn {p}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{p}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} {meta} }}"
                 );
                 out.extend(crate::tokens::parse_items(&self.sess.psess, &src, sp));
             }

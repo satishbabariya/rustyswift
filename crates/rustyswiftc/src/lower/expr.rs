@@ -479,6 +479,46 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.class_metatype_arg(e, expected) {
             return v;
         }
+        // `value() + 1` with `value` overloaded by result type (`overload.rs`)
+        if let Some(b) = self.disambiguate_by_operand(e, expected) {
+            return self.expr_with_unguarded(&b, expected);
+        }
+        // `any P.Type` (`exist_meta.rs`): `S.self` as one, and its members
+        if !self.existential_protos.is_empty() {
+            if let Some(v) = self.existential_meta_coerce(e, expected) {
+                return v;
+            }
+            if let Some(v) = self.existential_meta_member(e, expected) {
+                return v;
+            }
+            if let Some(v) = self.existential_self_static(e) {
+                return v;
+            }
+        }
+        // `s.kind` with a static `kind`: Swift's error
+        if !self.ix.protocols.is_empty() || !self.ix.structs.is_empty() || !self.ix.enums.is_empty() {
+            if let Some(d) = self.static_member_on_instance(e) {
+                self.diags.push(d);
+                return self.rb.err_expr(self.sp(e.span));
+            }
+        }
+        // `t.make()` on a metatype value `t: T.Type`: `T.make()`
+        if let Some(r) = self.metatype_value_member(e) {
+            // (`{ let _ = &t; T.make() }`: `t` is still used)
+            let base = match &e.kind {
+                ExprKind::Call(c, _) => match &c.kind {
+                    ExprKind::Member(b, _) => b,
+                    _ => unreachable!(),
+                },
+                ExprKind::Member(b, _) => b,
+                _ => unreachable!(),
+            };
+            let sp = self.sp(e.span);
+            let v = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let st = self.rb.local(self.rb.pat_wild(sp), None, Some(self.rb.addr_of(false, v, sp)), None, sp);
+            let r = self.expr_with_unguarded(&r, expected);
+            return self.rb.block_expr(self.rb.block(thin_vec![st, self.rb.tail(r)], sp), None);
+        }
         // threaded mode: an awaited call or access isolated to a global actor runs on the main
         // thread (`isolation.rs`, `global_actor_hop`)
         if self.threads.is_some() && self.hop_spans.insert((e.span.lo, e.span.hi)) {
@@ -3819,6 +3859,24 @@ impl<'a> Lcx<'a> {
                     let recv = self.object_recv(args[0].value.clone(), &c);
                     return self.meta_value(&recv, sp);
                 }
+                // of an `any P` with static requirements: the value's own type's metatype, as
+                // an `any P.Type` (`exist_meta.rs`)
+                if !erased
+                    && !object
+                    && let Some(p) = self.type_of(&args[0].value).map(|t| self.norm_ty(&t)).and_then(|t| match &t.kind {
+                        TypeKind::Any(ps) if ps.len() == 1 => crate::index::type_head_name(&ps[0]),
+                        _ => self.plain_existential(&t),
+                    })
+                    && self.existential_protos.contains(&p)
+                    && self.clone_protos.contains(&p)
+                {
+                    let v = self.place(&args[0].value, false);
+                    let vsp = v.span;
+                    let obj = self.rb.addr_of(false, self.rb.deref(v, vsp), vsp);
+                    let glue = format!("__TsClone_{p}");
+                    let m = format!("__ts_meta_{p}");
+                    return self.rb.call(self.rb.expr_path(self.rb.path(&[&glue, &m], sp)), thin_vec![obj], sp);
+                }
                 let v = self.place(&args[0].value, false);
                 let vsp = v.span;
                 let r = self.rb.addr_of(false, v, vsp);
@@ -6075,7 +6133,7 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
+    pub(super) fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
         let expect = if generic { None } else { Some(&p.ty) };
@@ -6268,6 +6326,16 @@ impl<'a> Lcx<'a> {
 
     /// `T(args)`: memberwise init, explicit init, primitive conversion, or std constructor.
     pub(super) fn construct(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
+        let v = self.construct_value(t, args, callee_span, sp);
+        // `await T(slow: n)` for a generic `T: P` with an `async` initializer requirement, and
+        // `try T(text: s)` with a throwing one inside a larger expression
+        let tname = self.type_ref_name(t);
+        let Some(f) = self.generic_init_req(&tname, args) else { return v };
+        let v = if f.is_async { self.awaited(v, true, sp) } else { v };
+        if f.throws && self.in_known_try() { self.apply_try_inner(v, sp) } else { v }
+    }
+
+    fn construct_value(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
         let csp = self.sp(callee_span);
         let tname = self.type_ref_name(t);
         // `Int(x)`, `Self(x)` from or to a generic integer (`numericCast`)
@@ -8666,6 +8734,10 @@ fn surely_nonthrowing(e: &Expr, cx: &Lcx<'_>) -> bool {
 }
 
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
+    // `t.init(text: s)` on a metatype value: `T(text: s)`
+    if let Some(r) = cx.metatype_value_member(e) {
+        return contains_known_throwing(&r, cx);
+    }
     if let ExprKind::Call(callee, args) = &e.kind
         && let Some(Ok(call)) = cx.resolve_overload(callee, args, e.span, None)
     {
@@ -8696,6 +8768,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
                     None => cx.ix.candidates(&id.name, true).iter().any(|f| f.throws),
                 }
             }
+            // a generic `T`'s throwing initializer requirement: `try T(text: s)`
+            ExprKind::Ident(id, _) if cx.generic_init_req(&id.name, args).is_some() => cx.generic_init_req(&id.name, args).is_some_and(|f| f.throws),
             // a throwing initializer: `try! Name(parsing: s).text` (#192)
             ExprKind::Ident(id, _) if cx.ix.inits.contains_key(&id.name) => {
                 let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();

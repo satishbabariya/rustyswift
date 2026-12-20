@@ -2049,8 +2049,9 @@ impl<'a> Lcx<'a> {
             // method too. An `any P` holds the shared reference (`Rc<C>`, `Clone`), never the
             // object, so this one is never called.
             if self.clone_protos.contains(pname) {
+                let meta = if self.existential_protos.contains(pname.as_str()) { format!("fn __ts_meta_{pname}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pname}> where Self: 'static {{ ::std::unreachable!() }}") } else { String::new() };
                 let src = format!(
-                    "impl __TsClone_{pname} for __TsSelf {{ fn __ts_clone_{pname}(&self) -> ::std::boxed::Box<dyn {pname}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{pname}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}"
+                    "impl __TsClone_{pname} for __TsSelf {{ fn __ts_clone_{pname}(&self) -> ::std::boxed::Box<dyn {pname}> where Self: 'static {{ ::std::unreachable!() }} fn __ts_as_any_{pname}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} {meta} }}"
                 );
                 for mut glue in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
                     if let r::ItemKind::Impl(imp) = &mut glue.kind {

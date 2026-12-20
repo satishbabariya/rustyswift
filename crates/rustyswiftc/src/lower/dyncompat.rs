@@ -86,6 +86,10 @@ fn erasure(f: &r::Fn, allow_async: bool) -> Option<Result<Erasure, ()>> {
     let impl_ty = |t: &r::Ty| matches!(t.kind, r::TyKind::ImplTrait(..)) || matches!(&t.kind, r::TyKind::Ref(_, m, _) if matches!(m.kind, r::TyKind::ImplTrait(..)));
     let ret_impl = matches!(&f.sig.decl.output, r::FnRetTy::Ty(t) if impl_ty(t));
     let is_async = f.sig.header.coroutine_marker.is_some();
+    // (a type member of an `any P` protocol, `where Self: Sized`, is not in the vtable: `exist_meta.rs`)
+    if !f.sig.decl.inputs.first().is_some_and(|p| p.is_self()) && f.generics.where_clause.predicates.iter().any(|w| matches!(&w.kind, r::WherePredicateKind::BoundPredicate(b) if pprust::ty_to_string(&b.bounded_ty) == "Self")) {
+        return None;
+    }
     if !is_async && !f.sig.decl.inputs.iter().any(|p| impl_ty(&p.ty)) && !ret_impl {
         return None;
     }

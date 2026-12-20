@@ -83,8 +83,8 @@ through hidden trait items (`lower/self_reqs.rs`):
 - A public protocol always declares the hidden items, so another module's class can conform;
   an imported protocol's items are rebuilt from its interface (`extern_self_reqs`).
 
-A protocol with an initializer or static requirement has no `any P` yet, and a throwing
-initializer requirement is not supported yet, for classes and structs alike.
+A protocol with an initializer or static requirement has `any P` and `any P.Type`
+(`exist_meta.rs`), and its initializer requirements may be `throws`, failable or `async`.
 
 ## Also fixed
 

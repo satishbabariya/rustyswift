@@ -247,7 +247,7 @@ impl Lcx<'_> {
     }
 
     /// `path::<ty>`
-    fn turbofish(&self, segs: &[&str], ty: Box<r::Ty>, sp: rustc_span::Span) -> PExpr {
+    pub(super) fn turbofish(&self, segs: &[&str], ty: Box<r::Ty>, sp: rustc_span::Span) -> PExpr {
         let mut path = self.rb.global_path(segs, sp);
         path.segments.last_mut().expect("seg").args =
             Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));

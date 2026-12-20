@@ -338,6 +338,12 @@ impl<'a> Lcx<'a> {
             {
                 self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "SwiftError"], sp))
             }
+            // `any P.Type` of a protocol with static requirements: `Rc<dyn __TsMeta_P>`
+            // (`exist_meta.rs`)
+            TypeKind::Any(_) if let Some(p) = self.existential_meta_of(t) => {
+                let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsMeta_{p}")], sp), false)], sp);
+                self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp)
+            }
             TypeKind::Any(ps) => {
                 for p in ps {
                     if let TypeKind::Path(segs) = &p.kind

@@ -273,8 +273,23 @@ print(n, value() as String, twice(value()), r.shown() as String, f)
 42 forty-two 84 20.0°C 68.0
 ```
 
-Without such a context the call is ambiguous, as in Swift (`let x = value()`); the result is
-not inferred from how it is used later (`value() + 1` needs `value() as Int`):
+An operator's other operand is such a context too, as in Swift: `value() + 1` takes the overload
+whose result works with the literal's default type (`Int` for `1`, then `Double`), and
+`value() * rate` the one of `rate`'s type.
+
+```swift
+func value() -> Int { 42 }
+func value() -> Double { 0.5 }
+func value() -> String { "forty-two" }
+let rate = 2.0
+print(value() + 1, value() + 1.5, value() * rate, value() + "!")
+```
+
+```output
+43 2.0 1.0 forty-two!
+```
+
+Without any context the call is ambiguous, as in Swift (`let x = value()`):
 
 ```swift,fail
 func value() -> Int { 42 }
