@@ -1,0 +1,6 @@
+[package]
+name = "StudioApp"
+type = "bin"
+
+[dependencies]
+Studio = { path = "../Studio" }

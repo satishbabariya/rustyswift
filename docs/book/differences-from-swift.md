@@ -471,14 +471,10 @@ is part of the RustySwift runtime:
 - An actor is shared between tasks like any class reference: `let a = copy account` before
   `Task { await a.deposit(1) }`, because a task body owns what it captures.
 - `@MainActor` and the program's own global actors are checked at compile time, with Swift's
-  messages. At run time they change nothing, since every task runs on the main thread. What is
-  not checked:
-  - a call through a closure value of a global-actor type (`let f: @MainActor () -> Int`);
-  - an isolated initializer (Swift 5 warns, Swift 6 rejects);
-  - a global actor's own members, which are isolated to that actor instance;
-  - a library's isolated declarations, from its clients.
-
-  Overloaded functions share the isolation of the first one declared.
+  messages. At run time they change nothing, since every task runs on the main thread. A global
+  actor's own members, which are isolated to that actor instance, are not checked. Overloads
+  that differ in isolation are told apart by their labels, then by the types of the arguments
+  the compiler knows; where those do not decide, the first one declared is checked.
 - Task group results arrive in the order the children finish, which here is the same on every
   run; in Swift it is not, so portable code should not depend on it.
 - An `@escaping` async closure parameter may be stored or shared, and its calls may overlap, so

@@ -38,6 +38,7 @@ pub enum DeclKind {
     GlobalVar,
     Property,
     StaticProperty,
+    Initializer,
 }
 
 /// An isolated declaration: its actor, what it is, its Swift name for messages (`add(_:to:)`).
@@ -47,6 +48,15 @@ pub struct Isolated {
     pub kind: DeclKind,
     pub name: String,
     pub is_async: bool,
+}
+
+/// One of the functions, methods or initializers of a name (`Isolations::overloads`).
+#[derive(Clone, Debug)]
+pub struct Overload {
+    pub labels: Vec<Option<String>>,
+    pub params: Vec<Type>,
+    /// its isolation, `None` when nonisolated
+    pub iso: Option<Isolated>,
 }
 
 /// The program's global actors and isolated declarations.
@@ -59,6 +69,11 @@ pub struct Isolations {
     /// (type, member) → its isolation, `None` for a `nonisolated` member or a stored property
     /// of a value type (reachable from anywhere)
     pub members: HashMap<(String, String), Option<Isolated>>,
+    /// (type, or "" for a global function; name, `init` for an initializer) → every declaration
+    /// of that name, in order: overloads may differ in isolation
+    pub overloads: HashMap<(String, String), Vec<Overload>>,
+    /// the program writes a global-actor function type (`@MainActor () -> Void`)
+    pub any_fn_type: bool,
 }
 
 /// `bump()`, `f` (one or more unlabeled parameters), `add(_:to:)`: a function's name as Swift's
@@ -73,6 +88,17 @@ fn func_name(f: &FuncDecl) -> String {
     }
     let labels: String = f.params.iter().map(|p| format!("{}:", p.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
     format!("{n}({labels})")
+}
+
+/// `init()`, `init(_:)`, `init(a:_:)`: an initializer's name as Swift's messages spell it (every
+/// label written, unlike a function's).
+fn init_name<'a>(labels: impl Iterator<Item = Option<&'a str>>) -> String {
+    let labels: String = labels.map(|l| format!("{}:", l.unwrap_or("_"))).collect();
+    format!("init({labels})")
+}
+
+fn overload(f_params: &[Param], iso: Option<Isolated>) -> Overload {
+    Overload { labels: crate::index::param_labels(f_params), params: f_params.iter().map(|p| p.ty.clone()).collect(), iso }
 }
 
 /// Does the file's top-level code await (and so run on the main actor)?
@@ -106,6 +132,7 @@ fn kind_words(k: DeclKind) -> &'static str {
         DeclKind::GlobalVar => "var",
         DeclKind::Property => "property",
         DeclKind::StaticProperty => "static property",
+        DeclKind::Initializer => "initializer",
     }
 }
 
@@ -114,12 +141,16 @@ fn actor_attr(attrs: &[Attribute], actors: &HashSet<String>) -> Option<String> {
     attrs.iter().find(|a| a.path.len() == 1 && actors.contains(&a.name.name)).map(|a| a.name.name.clone())
 }
 
-pub fn collect(file: &File, types_declared: &HashSet<String>) -> Isolations {
+/// The global actors and isolated declarations of the program and of the libraries it imports
+/// (`extern_items`, their interfaces' declarations).
+pub fn collect(file: &File, extern_items: &[Item], types_declared: &HashSet<String>) -> Isolations {
     let mut iso = Isolations::default();
     if !types_declared.contains("MainActor") {
         iso.actors.insert("MainActor".into());
     }
-    for it in &file.items {
+    iso.any_fn_type = file.actor_fn_types;
+    let items: Vec<&Item> = file.items.iter().chain(extern_items).collect();
+    for it in items.iter().copied() {
         if let ItemKind::Class(d) | ItemKind::Struct(d) = &it.kind
             && it.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "globalActor")
         {
@@ -130,12 +161,15 @@ pub fn collect(file: &File, types_declared: &HashSet<String>) -> Isolations {
         return iso;
     }
     let mut type_members: Vec<(String, Option<String>, bool, &[Item])> = vec![];
-    for it in &file.items {
+    for it in items.iter().copied() {
         let attr = actor_attr(&it.attrs, &iso.actors);
         match &it.kind {
             ItemKind::Func(f) => {
-                if let Some(a) = attr {
-                    iso.funcs.insert(f.name.name.clone(), Isolated { actor: a, kind: DeclKind::GlobalFunction, name: func_name(f), is_async: f.effects.is_async });
+                let v = attr.map(|a| Isolated { actor: a, kind: DeclKind::GlobalFunction, name: func_name(f), is_async: f.effects.is_async });
+                iso.overloads.entry((String::new(), f.name.name.clone())).or_default().push(overload(&f.params, v.clone()));
+                // (overloads: the first isolated one, for a use that is not a call)
+                if let Some(v) = v {
+                    iso.funcs.entry(f.name.name.clone()).or_insert(v);
                 }
             }
             ItemKind::Var(v) if !v.is_let => {
@@ -170,8 +204,7 @@ pub fn collect(file: &File, types_declared: &HashSet<String>) -> Isolations {
     }
     // an extension's members take the type's isolation, or the extension's own
     let type_iso = iso.types.clone();
-    let value_types: HashSet<String> = file
-        .items
+    let value_types: HashSet<String> = items
         .iter()
         .filter_map(|it| match &it.kind {
             ItemKind::Struct(d) => Some(d.name.name.clone()),
@@ -188,7 +221,13 @@ pub fn collect(file: &File, types_declared: &HashSet<String>) -> Isolations {
                 ItemKind::Func(f) => {
                     let kind = if m.mods.is_static { DeclKind::StaticMethod } else { DeclKind::InstanceMethod };
                     let v = actor.map(|actor| Isolated { actor, kind, name: func_name(f), is_async: f.effects.is_async });
+                    iso.overloads.entry((owner.clone(), f.name.name.clone())).or_default().push(overload(&f.params, v.clone()));
                     iso.members.entry((owner.clone(), f.name.name.clone())).or_insert(v);
+                }
+                ItemKind::Init(i) => {
+                    let name = init_name(i.params.iter().map(|p| p.label.as_ref().map(|l| l.name.as_str())));
+                    let v = actor.map(|actor| Isolated { actor, kind: DeclKind::Initializer, name, is_async: i.effects.is_async });
+                    iso.overloads.entry((owner.clone(), "init".into())).or_default().push(overload(&i.params, v));
                 }
                 ItemKind::Var(v) => {
                     let kind = if m.mods.is_static { DeclKind::StaticProperty } else { DeclKind::Property };
@@ -333,13 +372,92 @@ impl Lcx<'_> {
         }
     }
 
+    /// The declaration a call `c(args)` names, as (type, or "" for a global function; name, `init`
+    /// for an initializer).
+    fn callee_decl(&self, c: &Expr) -> Option<(String, String)> {
+        let local = |n: &str| self.fns.iter().any(|f| f.locals.contains(n) || f.deref_names.contains(n));
+        match &c.kind {
+            ExprKind::Ident(id, _) => {
+                if local(&id.name) {
+                    return None;
+                }
+                if self.ix.types.contains(&id.name) {
+                    return Some((id.name.clone(), "init".into()));
+                }
+                if self.implicit_member_of(id).is_some() {
+                    return Some((self.self_types.last()?.clone(), id.name.clone()));
+                }
+                Some((String::new(), id.name.clone()))
+            }
+            ExprKind::Member(b, n) => {
+                if let ExprKind::Ident(t, _) = &b.kind
+                    && self.ix.types.contains(&t.name)
+                    && !local(&t.name)
+                {
+                    return Some((t.name.clone(), n.name.clone()));
+                }
+                let t = if matches!(b.kind, ExprKind::SelfValue) { self.self_types.last().cloned()? } else { crate::index::type_head_name(&self.norm_cow(&self.type_of(b)?))? };
+                Some((t, n.name.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The isolation of what the call `c(args)` calls when that is an initializer, or one of
+    /// several functions or methods of a name: the one whose labels, and then argument types,
+    /// match (`Some(None)`: a nonisolated one). `None` leaves the call to `isolated_target`.
+    fn isolated_call(&self, c: &Expr, args: &[Arg]) -> Option<Option<Isolated>> {
+        let (owner, base) = self.callee_decl(c)?;
+        let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+        let Some(cands) = self.isolations.overloads.get(&(owner.clone(), base.clone())) else {
+            // the implicit initializer of an isolated type (`View()`, a memberwise one)
+            if base != "init" {
+                return None;
+            }
+            let actor = self.isolations.types.get(&owner)?;
+            let name = init_name(labels.iter().map(|l| l.as_deref()));
+            return Some(Some(Isolated { actor: actor.clone(), kind: DeclKind::Initializer, name, is_async: false }));
+        };
+        if cands.len() == 1 && base != "init" {
+            return None;
+        }
+        let by_label: Vec<&Overload> = cands.iter().filter(|o| o.labels == labels).collect();
+        let pool: Vec<&Overload> = if by_label.is_empty() { cands.iter().collect() } else { by_label };
+        let typed = |o: &&Overload| {
+            o.params.len() == args.len()
+                && args.iter().zip(&o.params).all(|(a, p)| match self.type_of(&a.value) {
+                    Some(t) => super::globals::type_source(&self.norm_cow(&t)) == super::globals::type_source(&self.norm_cow(p)),
+                    None => true,
+                })
+        };
+        let pick = if pool.len() > 1 { pool.iter().find(|o| typed(o)).or(pool.first()) } else { pool.first() };
+        Some(pick?.iso.clone())
+    }
+
+    /// A call of a value of a global-actor function type (`let f: @MainActor () -> Int`): its
+    /// actor and how Swift names it (`let 'f'`, `parameter 'p'`, `function`).
+    fn isolated_fn_value(&self, c: &Expr) -> Option<(String, String)> {
+        let t = self.type_of(c)?;
+        let TypeKind::Function { effects, .. } = &self.norm_cow(&t).kind else { return None };
+        if effects.is_async {
+            return None;
+        }
+        let actor = effects.global_actor.clone().filter(|a| self.isolations.actors.contains(a))?;
+        let what = match &c.kind {
+            ExprKind::Ident(id, _) if self.fns.last().is_some_and(|f| f.fn_params.contains(&id.name) || f.shared_fns.contains(&id.name)) => format!("parameter '{}'", id.name),
+            ExprKind::Ident(id, _) if self.global_cell(&id.name).is_some() && self.global_is_let(id) => format!("let '{}'", id.name),
+            _ => "function".to_string(),
+        };
+        Some((actor, what))
+    }
+
     fn report_isolation_once(&mut self, span: Span) -> bool {
         self.actor_reported.insert((span.lo, span.hi))
     }
 
     /// Swift's global-actor isolation rules for the expression about to be lowered.
     pub fn check_global_isolation(&mut self, e: &Expr) {
-        if self.isolations.funcs.is_empty() && self.isolations.vars.is_empty() && self.isolations.members.is_empty() {
+        if self.isolations.funcs.is_empty() && self.isolations.vars.is_empty() && self.isolations.members.is_empty() && self.isolations.types.is_empty() && !self.isolations.any_fn_type {
             return;
         }
         // (top-level code is asynchronous when it awaits, and then on the main actor)
@@ -379,8 +497,32 @@ impl Lcx<'_> {
                     }
                 }
             }
-            ExprKind::Call(c, _) => {
-                let Some(t) = self.isolated_target(c).filter(|t| matches!(t.kind, DeclKind::GlobalFunction | DeclKind::InstanceMethod | DeclKind::StaticMethod)) else { return };
+            ExprKind::Call(c, args) => {
+                let t = match self.isolated_call(c, args) {
+                    Some(t) => t,
+                    None => self.isolated_target(c).filter(|t| matches!(t.kind, DeclKind::GlobalFunction | DeclKind::InstanceMethod | DeclKind::StaticMethod)),
+                };
+                let Some(t) = t else {
+                    // a value of a global-actor function type
+                    let Some((actor, what)) = self.isolated_fn_value(c) else { return };
+                    self.report_isolation_once(c.span);
+                    if here.as_deref() == Some(actor.as_str()) || !self.report_isolation_once(e.span) {
+                        return;
+                    }
+                    let span = match &c.kind {
+                        ExprKind::Member(_, n) => n.span,
+                        _ => c.span,
+                    };
+                    if !in_async {
+                        self.err(span, format!("call to {} {what} in a synchronous {} context", isolated_words(&actor), sync_ctx(&here)));
+                    } else if !awaited {
+                        self.diags.push(
+                            rustyswift_syntax::Diagnostic::error(span, "expression is 'async' but is not marked with 'await'")
+                                .with_note(format!("a call to a {} function from outside of the actor is asynchronous: write `await` before it", isolated_words(&actor))),
+                        );
+                    }
+                    return;
+                };
                 // (an `async` function is awaited anyway; the property a call reads is not the callee)
                 self.report_isolation_once(c.span);
                 if t.is_async || here.as_deref() == Some(t.actor.as_str()) || !self.report_isolation_once(e.span) {

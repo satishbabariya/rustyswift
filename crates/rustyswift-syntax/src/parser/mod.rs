@@ -76,6 +76,8 @@ pub(crate) struct Parser<'a> {
     if_config_depth: u32,
     /// the directives and inactive branches of `#if` blocks (`File::inactive`)
     pub(crate) inactive: Vec<Span>,
+    /// `File::actor_fn_types`
+    actor_fn_types: bool,
 }
 
 /// How far above (or below) its only bound a `precedencegroup` is placed.
@@ -288,6 +290,7 @@ impl<'a> Parser<'a> {
             config: crate::ifconfig::current(),
             if_config_depth: 0,
             inactive: Vec::new(),
+            actor_fn_types: false,
         }
         .with_operators()
     }
@@ -822,7 +825,7 @@ impl<'a> Parser<'a> {
         inactive.retain(|s| s.lo < s.hi);
         inactive.sort_by_key(|s| (s.lo, s.hi));
         inactive.dedup();
-        File { items, span: Span::new(self.base, self.base + self.src.len() as u32), inactive }
+        File { items, span: Span::new(self.base, self.base + self.src.len() as u32), inactive, actor_fn_types: self.actor_fn_types }
     }
 }
 

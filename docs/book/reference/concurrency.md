@@ -378,13 +378,17 @@ opts out of its type's actor. A context gets its isolation from where it is writ
 - top-level code that awaits is on the main actor, and other top-level code has none.
 
 From outside an actor, its isolated code is checked as Swift checks it, with Swift's messages:
-- A synchronous context cannot call an isolated function or read an isolated `var`.
+- A synchronous context cannot call an isolated function, initializer or function value
+  (`let f: @MainActor () -> Int`), nor read an isolated `var`.
 - An asynchronous context calls it, or reads it, with `await`.
 - Nothing outside the actor can mutate an isolated `var`. `await MainActor.run { … }` gets onto
   the main actor to do that.
 
-`let` properties, and stored properties of structs, can be read from anywhere. Every task runs
-on the main thread, so isolation changes what compiles, not how the program runs.
+`let` properties, and stored properties of structs, can be read from anywhere. A type's
+initializers, the implicit ones too, have the type's isolation. A closure written where a
+global-actor function type is expected runs on that actor. A library's isolated declarations
+are checked in its clients as in the library. Every task runs on the main thread, so isolation
+changes what compiles, not how the program runs.
 
 ```swift
 @globalActor actor Storage {

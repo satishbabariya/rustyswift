@@ -2645,12 +2645,18 @@ print(await c.increment())
   - **Declarations.** `isolation::collect` records, before the lowering:
     - the global functions and `var`s marked with a global actor;
     - each type's actor;
-    - each member's isolation: its own attribute, else its type's or its extension's, `None` if `nonisolated`.
+    - each member's isolation: its own attribute, else its type's or its extension's, `None` if `nonisolated`;
+    - every function, method and initializer of a name with its labels, parameter types and
+      isolation (`Isolations::overloads`): a call is checked against the overload its labels,
+      then the types of its arguments (where `type_of` knows them), select, else the first one.
+
+    The libraries the program imports are collected too, from their interfaces' declarations,
+    so a client is checked against a library's isolated functions, types and members.
 
     `let`s, and stored properties of value types, are reachable from anywhere, as in Swift.
   - **Contexts.** `FnCtx::isolation` holds a context's isolation:
     - `func` sets it from the declaration;
-    - a closure takes `{ @G in … }` (parsed into `Closure::global_actor`) or a hint: `Task.detached` is nonisolated, `MainActor.run` is on the main actor;
+    - a closure takes `{ @G in … }` (parsed into `Closure::global_actor`), a hint (`Task.detached` is nonisolated, `MainActor.run` is on the main actor), or the global actor of the function type it is written for (`let f: @MainActor () -> Int = { … }`);
     - top-level code is on the main actor when it awaits (SE-0343), else nonisolated;
     - otherwise a context inherits from the enclosing one, and then from its type.
   - **Checks** (`check_global_isolation`, beside the actor checks), with swiftc 6's messages, which are errors in both language modes:
@@ -2659,12 +2665,15 @@ print(await c.increment())
     - "… can not be referenced from global actor 'DB'";
     - "… can not be mutated from the main actor".
 
-    Names are spelled as Swift spells them: `f()`, `f` (unlabeled parameters only), `add(_:to:)`. In top-level code that awaits, a variable cannot have a global actor ("top-level code variables cannot have a global actor").
-  - **Not checked.**
-    - Calls through closure values of a global-actor function type.
-    - Isolated initializers: Swift 5 only warns, so the conformance programs could not show the difference.
-    - Members of the global actor type itself.
-    - Isolation across a library boundary.
+    - an initializer: its own attribute, else its type's (also the implicit and memberwise
+      ones): "call to main actor-isolated initializer 'init(title:)' in a synchronous nonisolated context";
+    - a value of a global-actor function type (`@MainActor () -> Int`, kept by the parser as
+      `Effects::global_actor`): "call to main actor-isolated parameter 'p' in a synchronous
+      nonisolated context" (`let 'f'`, else `function`, as Swift says), and "expression is
+      'async' but is not marked with 'await'" in async code.
+
+    Names are spelled as Swift spells them: `f()`, `f` (unlabeled parameters only), `add(_:to:)`, `init(_:)`. In top-level code that awaits, a variable cannot have a global actor ("top-level code variables cannot have a global actor").
+  - **Not checked.** Members of the global actor type itself.
 - **Multi-threaded actors** (`Arc` storage + `Mutex`, or a serial queue on a thread pool) only make sense together with a multi-threaded backend. They are deferred with it (§6).
 
 ### 4. `Sendable` and classes
@@ -2721,7 +2730,7 @@ print(await c.increment())
   `AsyncStream` and continuations is v1.1, §1.6);
 - global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
-- distributed actors; calls through values of a global-actor function type; isolated initializers;
+- distributed actors; the isolation of a global actor type's own members;
 - multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md);
 - the tokio backend (§2.4).
 

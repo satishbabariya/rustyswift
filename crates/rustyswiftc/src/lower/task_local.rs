@@ -165,7 +165,7 @@ impl Lcx<'_> {
         // a throwing body's result is a `Result` of the untyped error (`with_task_local::<_, Result<_, …>>`)
         let targs = throws.then(|| {
             let infer = self.rb.ty_infer(sp);
-            let res = self.result_ty(infer, &Effects { is_async: false, throws: Some(None), rethrows: false }, sp);
+            let res = self.result_ty(infer, &Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None }, sp);
             thin_vec![self.rb.ty_infer(sp), res]
         });
         let segs = thin_vec![

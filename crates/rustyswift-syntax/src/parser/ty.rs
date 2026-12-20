@@ -38,13 +38,31 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_inner(&mut self) -> Type {
-        // `@Sendable () async -> Int`, `@MainActor () -> Void` as a stored function type: nothing
-        // crosses a thread, so the attribute changes nothing (as on a parameter)
-        while self.at(&TokenKind::At) && (self.nth(1).is_contextual("Sendable") || self.nth(1).is_contextual("MainActor")) {
+        // `@Sendable () async -> Int`: nothing crosses a thread, so the attribute changes nothing
+        // (as on a parameter). `@MainActor () -> Void`, `@DB () -> Void`: the function type's
+        // global actor, checked where a value of it is called (rustyswiftc's `isolation.rs`)
+        let mut global_actor = None;
+        while self.at(&TokenKind::At)
+            && let Some(name) = self.nth(1).ident_name().map(str::to_string)
+            && (name == "Sendable"
+                || name == "MainActor"
+                || name.starts_with(|c: char| c.is_ascii_uppercase()) && matches!(self.nth(2).kind, TokenKind::LParen | TokenKind::At))
+        {
             self.bump();
             self.bump();
+            if name != "Sendable" {
+                global_actor = Some(name);
+                self.actor_fn_types = true;
+            }
         }
         let first = self.parse_type_postfix();
+        let first = match (global_actor, first) {
+            (Some(a), Type { kind: TypeKind::Function { params, mut effects, ret }, span }) => {
+                effects.global_actor = Some(a);
+                Type { kind: TypeKind::Function { params, effects, ret }, span }
+            }
+            (_, t) => t,
+        };
         let lo = first.span;
         if !self.at_op(Op::Amp) {
             return self.maybe_unparenthesized_fn(first);

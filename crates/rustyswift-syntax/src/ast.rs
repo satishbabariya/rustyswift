@@ -20,6 +20,9 @@ pub struct File {
     /// `#else` / `#endif` directives and the inactive branches, sorted (the module interface
     /// copies declarations' text without them)
     pub inactive: Vec<Span>,
+    /// a function type with a global actor (`@MainActor () -> Void`) is written somewhere: calls
+    /// of function values are then checked for isolation (rustyswiftc's `isolation.rs`)
+    pub actor_fn_types: bool,
 }
 
 // ───────────────────────────────────────────────────────────── declarations
@@ -267,6 +270,9 @@ pub struct Effects {
     pub throws: Option<Option<Box<Type>>>,
     /// `rethrows`: `throws` is `Some(None)` too; a call without `try` cannot fail
     pub rethrows: bool,
+    /// a function type's global actor: `@MainActor () -> Void` (never set on a declaration,
+    /// whose attributes say it)
+    pub global_actor: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]

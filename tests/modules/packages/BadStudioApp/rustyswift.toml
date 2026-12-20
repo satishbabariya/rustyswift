@@ -1,0 +1,7 @@
+# A library's main-actor declarations, used from a client's nonisolated code (`lower/isolation.rs`).
+[package]
+name = "BadStudioApp"
+type = "bin"
+
+[dependencies]
+Studio = { path = "../Studio" }

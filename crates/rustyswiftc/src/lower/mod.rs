@@ -834,7 +834,7 @@ impl<'a> Lcx<'a> {
             self.collect_moves(file);
         }
         (self.actors, self.actor_free) = actor::collect(file);
-        self.isolations = isolation::collect(file, &self.ix.types);
+        self.isolations = isolation::collect(file, &self.extern_items, &self.ix.types);
         self.check_global_actor_decls(file);
         self.generic_protocols = file
             .items
