@@ -659,7 +659,7 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
 
   The conformance can be declared on the class, in an extension, or through a protocol that refines `Sendable`. A class that conforms but breaks the rule keeps `Rc` and gets Swift 6's error: "non-final class 'C' cannot conform to the 'Sendable' protocol", "class 'C' cannot conform to the 'Sendable' protocol" (a superclass that is not Sendable), "stored property 'x' of 'Sendable'-conforming class 'C' is mutable", or "… has non-Sendable type 'K'" / "… contains non-Sendable type 'K'" (`[K]`, `K?`). Sendability is Swift's: value types are inferred from what they store, function types must be `@Sendable`, generic parameters must be constrained to `Sendable`, and `any P` needs `P: Sendable`.
 
-  Identity, printing, `Equatable`/`Hashable`, protocol conformances (`impl P for Arc<__T>` forwarders) and `as?` from an `any P` (`__ts_send_object`) work for `Arc`. Not supported yet, each with its own error: `weak`/`unowned` references to such a class (and `[weak self]` in it), converting one to `AnyObject` or conforming it to a class-constrained protocol (both `Rc<dyn …>`), and conforming it to `Error` (a thrown class is an `Rc<dyn ClassObject>`).
+  Identity, printing, `Equatable`/`Hashable`, protocol conformances (`impl P for Arc<__T>` forwarders) and `as?` from an `any P` (`__ts_send_object`) work for `Arc`. `weak`/`unowned` references to such a class (and `[weak self]` in it, or an `unowned let` it stores) are `WeakRef<C, Arc<C>>` / `Unowned<C, Arc<C>>` (`RefPtr` names the strong reference; `Rc` by default). A class-constrained protocol that refines `Sendable` has only such classes, so its existential is `Arc<dyn P>` (casts back with `ts_downcast_arc`). Not supported yet, each with its own error: converting one to `AnyObject` or conforming it to another class-constrained protocol (both `Rc<dyn …>`), and conforming it to `Error` (a thrown class is an `Rc<dyn ClassObject>`).
 - A `@Sendable` function type is `Arc<dyn Fn + SwiftSendable>` when stored (stage 2), so a Sendable class can store one; an `async` one cannot be stored in it yet (stage 3).
 - `@unchecked Sendable` is stage 6 of the proposal. Actors keep their class lowering (`Rc`) until stage 4. `T: Sendable` is `T: SwiftSendable` (`rustyswift_rt::sendable`), an auto trait that no class storage has (each holds a `SelfRef`, which is `!SwiftSendable`) except a Sendable class's and an actor's (`impl SwiftSendable for A`).
 
@@ -765,8 +765,8 @@ pointers and the `deinit` cascade), `bank_account` (two references to one object
    own captured variables; it mutates a captured class object instead.
 9. **Function-returned closures need a `var` binding** (`impl FnMut`). This is an existing RustySwift rule, and the tests follow it.
 10. **`@derive(PartialEq, Hash)` on a class is structural.** Swift has no such derive.
-11. **`Sendable` classes** must be final and immutable (Swift's rule). They cannot be weakly
-    referenced, or use `self` as a value, in v1.
+11. **`Sendable` classes** must be final and immutable (Swift's rule). They cannot be `AnyObject`
+    values in v1.
 12. **Generic `weak var x: T?`** works only with `T: AnyObject` written explicitly (Swift requires that too).
 13. Class-constrained protocols with static `Self` requirements or associated types are rejected in v1.
 14. A method named like a trait method that `Rc` implements (`clone`, `description`, …) is called

@@ -134,6 +134,21 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// A class-constrained protocol that refines `Sendable` (`protocol P: AnyObject, Sendable`):
+    /// every class that conforms is a `Sendable` class (an `Arc`), so `any P` is `Arc<dyn P>`.
+    pub fn is_arc_class_protocol(&self, n: &str) -> bool {
+        self.ix.class_protocols.contains(n) && super::sendable::conforms_sendable(self.ix, n)
+    }
+
+    /// `any P` (or `P`) for a protocol `P` that `is_arc_class_protocol`.
+    pub fn is_arc_existential(&self, t: &Type) -> bool {
+        match &self.norm_cow(t).kind {
+            TypeKind::Any(ps) if ps.len() == 1 => self.is_arc_existential(&ps[0]),
+            TypeKind::Path(segs) if segs.len() == 1 => self.is_arc_class_protocol(&segs[0].name.name),
+            _ => false,
+        }
+    }
+
     /// `any P` (or `P`) for a crate protocol `P` that is not class-constrained: `P`.
     pub(super) fn plain_existential(&self, t: &Type) -> Option<String> {
         let t = self.norm_cow(t);
@@ -963,14 +978,14 @@ impl<'a> Lcx<'a> {
         let target = self.class_target_ty(&obj, what, item.span);
         let opt = mk_ty(TypeKind::Optional(Box::new(obj.clone())), obj.span);
         let (storage, init) = if o == RefOwnership::Weak {
-            let ty = self.rb.ty_global_generic(&["rustyswift_rt", "WeakRef"], thin_vec![target], sp);
+            let ty = self.ref_wrapper_ty("WeakRef", target, &obj, sp);
             let init = match &v.init {
                 Some(e) => self.weak_store_value(e, Some(&opt), sp),
                 None => self.rb.call_global(&["rustyswift_rt", "WeakRef", "nil"], ThinVec::new(), sp),
             };
             (ty, init)
         } else {
-            let ty = self.rb.ty_global_generic(&["rustyswift_rt", "Unowned"], thin_vec![target], sp);
+            let ty = self.ref_wrapper_ty("Unowned", target, &obj, sp);
             let Some(e) = &v.init else {
                 self.err(item.span, "an `unowned` local needs an initial value");
                 return;
@@ -1241,8 +1256,9 @@ impl<'a> Lcx<'a> {
         if matches!(e.kind, ExprKind::Nil) || self.class_of_expr(e).is_none() {
             return None;
         }
-        // a `Sendable` class is an `Arc`, which no `Rc<dyn P>` can hold (`sendable.rs`)
-        if let Some(c) = self.class_of_expr(e).filter(|c| self.is_sendable_class(c)) {
+        // a `Sendable` class is an `Arc`, which no `Rc<dyn P>` can hold (`sendable.rs`); an
+        // `Arc<dyn P>` can
+        if let Some(c) = self.class_of_expr(e).filter(|c| self.is_sendable_class(c) && !self.is_arc_existential(expected)) {
             let target = super::globals::type_source(&self.norm_cow(expected));
             self.err(e.span, format!("a value of 'Sendable' class '{c}' cannot be converted to '{target}' yet"));
             return Some(self.rb.err_expr(sp));
@@ -1336,9 +1352,11 @@ impl<'a> Lcx<'a> {
         if self.is_dispatch_class(&target) {
             return Some(self.dispatch_cast(inner, kind, &target, ty, sp));
         }
-        let storage = self.class_target_ty(ty, "cast", ty.span);
+        // from an `Arc<dyn P>` (`is_arc_existential`) to a `Sendable` class
+        let arc = self.is_sendable_class(&target) && it.as_ref().is_some_and(|t| self.is_arc_existential(t));
+        let storage = self.class_target_ty(ty, if arc { "arc cast" } else { "cast" }, ty.span);
         let r_ = self.cast_source(inner, sp);
-        let mut path = self.rb.global_path(&["rustyswift_rt", "ts_downcast"], sp);
+        let mut path = self.rb.global_path(&["rustyswift_rt", if arc { "ts_downcast_arc" } else { "ts_downcast" }], sp);
         path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
             span: sp,
             args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(storage)), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(sp)))],
@@ -1471,7 +1489,8 @@ impl<'a> Lcx<'a> {
                 };
                 let b = self.rb.trait_bound(path, false);
                 let d = self.rb.ty_dyn(thin_vec![b], sp);
-                Some(self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![d], sp))
+                let reference: &[&str] = if self.is_arc_existential(t) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] };
+                Some(self.rb.ty_global_generic(reference, thin_vec![d], sp))
             }
             _ => None,
         }
@@ -1480,12 +1499,10 @@ impl<'a> Lcx<'a> {
     /// The object type a `weak` / `unowned` property points to: the storage `C`, or `dyn P`.
     fn class_target_ty(&mut self, t: &Type, what: &str, span: rustyswift_syntax::Span) -> Box<r::Ty> {
         let sp = self.sp(t.span);
-        if let Some(c) = self.class_of_type(t).filter(|c| self.is_sendable_class(c)) {
-            let msg = match what {
-                "cast" => format!("a cast to 'Sendable' class '{c}' from 'any Error' or a class-constrained existential is not supported yet"),
-                _ => format!("'{what}' references to 'Sendable' class '{c}' are not supported yet"),
-            };
-            self.err(span, msg);
+        if what == "cast"
+            && let Some(c) = self.class_of_type(t).filter(|c| self.is_sendable_class(c))
+        {
+            self.err(span, format!("a cast to 'Sendable' class '{c}' from 'any Error' or 'AnyObject' is not supported yet"));
             return self.rb.ty_infer(sp);
         }
         match self.class_ty(t) {
@@ -1504,6 +1521,17 @@ impl<'a> Lcx<'a> {
                 self.rb.ty_infer(sp)
             }
         }
+    }
+
+    /// `::rustyswift_rt::WeakRef<C>` / `Unowned<C>` (`wrapper`) for a reference to `obj`, whose
+    /// object type is `target` (`class_target_ty`); a `Sendable` class object (or an actor with
+    /// `--threads`) is an `Arc`, so its reference is `WeakRef<C, Arc<C>>`.
+    fn ref_wrapper_ty(&mut self, wrapper: &str, target: Box<r::Ty>, obj: &Type, sp: rustc_span::Span) -> Box<r::Ty> {
+        let mut args = thin_vec![target.clone()];
+        if self.class_of_type(obj).is_some_and(|c| self.is_sendable_class(&c)) || self.is_arc_existential(obj) {
+            args.push(self.rb.ty_global_generic(&["std", "sync", "Arc"], thin_vec![target], sp));
+        }
+        self.rb.ty_global_generic(&["rustyswift_rt", wrapper], args, sp)
     }
 
     /// `+ use<T, …>` for a closure returned from a class method: the opaque type does not
@@ -1536,13 +1564,6 @@ impl<'a> Lcx<'a> {
                 explicit_self = true;
                 if outer.is_none() {
                     self.err(cap.name.span, "`self` can only be captured inside a class's methods and initializers");
-                    continue;
-                }
-                if let Some(o) = cap.ownership
-                    && let Some(c) = self.self_types.last().filter(|c| self.is_sendable_class(c)).cloned()
-                {
-                    let what = if o == RefOwnership::Weak { "weak" } else { "unowned" };
-                    self.err(cap.name.span, format!("'{what}' references to 'Sendable' class '{c}' are not supported yet"));
                     continue;
                 }
                 match cap.ownership {
@@ -2136,13 +2157,14 @@ impl<'a> Lcx<'a> {
                     self.err(p.span, format!("'weak' variable should have optional type '{}?'", type_head_name(&t).unwrap_or_default()));
                     return self.rb.ty_infer(psp);
                 };
-                let target = self.class_target_ty(inner, "weak", p.span);
-                let w = self.rb.ty_global_generic(&["rustyswift_rt", "WeakRef"], thin_vec![target], psp);
+                let inner = (**inner).clone();
+                let target = self.class_target_ty(&inner, "weak", p.span);
+                let w = self.ref_wrapper_ty("WeakRef", target, &inner, psp);
                 field(self, w)
             }
             PropKind::UnownedLet | PropKind::UnownedVar => {
                 let target = self.class_target_ty(&t, "unowned", p.span);
-                let u = self.rb.ty_global_generic(&["rustyswift_rt", "Unowned"], thin_vec![target], psp);
+                let u = self.ref_wrapper_ty("Unowned", target, &t, psp);
                 if p.kind == PropKind::UnownedVar { field(self, u) } else { u }
             }
         }
