@@ -3126,13 +3126,17 @@ impl<'a> Lcx<'a> {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
             // too (for `T: P`), when every requirement can be forwarded through a shared reference.
             // A public protocol gets it for the classes of client modules too (#201)
-            if let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp, it.vis == Visibility::Public) {
-                out.push(f);
+            // `Arc<C>` for a `Sendable` class (`sendable.rs`)
+            let (rc, arc) = self.class_forwarder_references(&p.name.name);
+            for (want, reference) in [(rc, &["std", "rc", "Rc"][..]), (arc, &["std", "sync", "Arc"][..])] {
+                if want && let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp, it.vis == Visibility::Public, reference) {
+                    out.push(f);
+                }
             }
         }
         if class_proto {
             if forwardable && !generic_req && !has_assoc {
-                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false));
+                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false, &["std", "rc", "Rc"]));
             } else {
                 self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");
             }

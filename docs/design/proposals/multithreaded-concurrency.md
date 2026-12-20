@@ -1,8 +1,8 @@
 # Proposal: multi-threaded concurrency and `Sendable` classes
 
-**Status:** design only. Nothing here is implemented. The single-threaded, deterministic
-executor ([DESIGN.md](../../DESIGN.md), "Concurrency", §2) stays the default, and no step below
-changes the code that programs get by default.
+**Status:** stage 1 (Sendable classes) is implemented; the rest is design only. The
+single-threaded, deterministic executor ([DESIGN.md](../../DESIGN.md), "Concurrency", §2) stays
+the default, and no step below changes the code that programs get by default.
 
 This note covers three things:
 - what running Swift tasks on several threads would take;
@@ -62,7 +62,7 @@ Non-goals:
 | Swift | Rust, threaded mode | Notes |
 |---|---|---|
 | `struct`/`enum` whose stored values are Sendable | the same type; `Send + Sync` comes from the auto traits | Swift infers `Sendable` for non-`public` value types; Rust infers it for all. Rust is more permissive for a `public` type that does not declare it, which loses no safety. |
-| `T: Sendable` (constraint) | `T: Send` (already: `ty.rs`) | It should become `Send + Sync`: a Sendable value is shared as well as moved. |
+| `T: Sendable` (constraint) | `T: Send + Sync` in threaded mode. Until then `T: SwiftSendable` (`rustyswift_rt::sendable`, stage 1): an auto trait, so a value type has it when what it stores does, like `Send`; no class but a Sendable class has it (every class stores a `SelfRef`, which is `!SwiftSendable`); actors, task handles and continuations implement it explicitly | A Sendable value is shared as well as moved. Actors are `Rc` until stage 4, so they cannot be `Send`, but Swift counts them Sendable. |
 | `final class C: Sendable` with only `let`s of Sendable types | `Arc<C>`, plain fields, `alloc_sendable` (`classes.md` §17) | Swift's own rule. Otherwise Swift says "stored property 'x' of 'Sendable'-conforming class 'C' is mutable". |
 | `class C: @unchecked Sendable` with `var`s | `Arc<C>`, each `var` a `SyncField<T>` | `SyncField` is `Field` over a `Mutex`: `try_lock` and Swift's exclusivity trap when it is held, so a race traps as an overlapping access does today. Swift trusts the programmer here; without `unsafe` we cannot, so we check. |
 | `actor A` | `Arc<A>`, `SyncField`s, plus an `ActorQueue` (§5) | The queue gives one job at a time, so the `try_lock` never fails, and costs one uncontended atomic operation. |
@@ -250,12 +250,34 @@ row:
 Each stage is one PR with run, fail and conformance tests. Stages 1 and 2 are useful without
 threads.
 
-1. **Sendable classes as `Arc`** (`classes.md` §17). A `final class C: Sendable` with only
-   `let`s of Sendable types becomes `Arc<C>`, built with `alloc_sendable`.
+1. **Sendable classes as `Arc`** (`classes.md` §17). *Done* (`lower/sendable.rs`). A
+   `final class C: Sendable` with only `let`s of Sendable types becomes `Arc<C>`, built with
+   `alloc_sendable`.
    - Swift's errors for the rest: "stored property 'x' of 'Sendable'-conforming class 'C' is
-     mutable", "non-final class 'C' cannot conform to the 'Sendable' protocol".
-   - `T: Sendable` becomes `T: Send + Sync`.
-   - Existing programs keep `Rc`.
+     mutable", "non-final class 'C' cannot conform to the 'Sendable' protocol", "class 'C'
+     cannot conform to the 'Sendable' protocol" (a non-Sendable superclass), and "stored
+     property 'x' … has non-Sendable type 'K'".
+   - `T: Sendable` becomes `T: SwiftSendable`, an auto trait of the runtime
+     (`rustyswift_rt::sendable`). It stands in for `Send + Sync` until actors and the runtime's
+     handles are `Send` (stages 3 and 4).
+     - A struct or enum of Sendable values satisfies it, as Swift infers `Sendable` for it; a
+       `public` one does too, which Swift does not infer (§3).
+     - Classes do not, except Sendable classes: every class stores a `SelfRef`, which is
+       `!SwiftSendable`.
+     - Actors do: each one gets an `impl SwiftSendable`, emitted for a `public` actor and in a
+       program that mentions `Sendable`, so that other programs lower as before. So do task
+       handles and continuations.
+     - rustc's error is in Swift's words: "type 'C' does not conform to the 'Sendable'
+       protocol".
+   - Existing programs keep `Rc`, and lower byte for byte as before
+     (`tests/lowering/same_as_base.sh`). The exception is a program whose non-final class
+     declares `Sendable`: Swift 6 rejects it, and so does RustySwift now (Swift 5 warns).
+   - Not yet: `weak`/`unowned` references to a Sendable class, one as `AnyObject` or conforming
+     to a class-constrained protocol or `Error`; each is an error that says so. Actors stay
+     `Rc` (stage 4), but are `SwiftSendable`.
+   - Tests: `tests/run/sendable_classes.swift`, `tests/run/sendable_actors.swift`,
+     `tests/fail/sendable_class_*.swift`, `tests/fail/sendable_constraint.swift`,
+     conformance program 253.
 2. **`@Sendable` closure types as `Arc`**, including stored `async` ones (`SendAsyncFnFuture`).
    Non-Sendable function types stay `Rc`.
 3. **The threaded executor**, `task::mt` behind a feature, with `--threads N` /

@@ -1,0 +1,295 @@
+//! `Sendable` classes: stage 1 of `docs/design/proposals/multithreaded-concurrency.md` (§3, §8)
+//! and `docs/design/classes.md` §17.
+//!
+//! A `final class C: Sendable` whose stored properties are all `let`s of Sendable types is
+//! `Arc<C>`, built with `::rustyswift_rt::alloc_sendable`, so it is `Send + Sync` when its
+//! properties are. Any other class keeps `Rc`. `T: Sendable` is `T: SwiftSendable`
+//! (`rustyswift_rt::sendable`), an auto trait that actors implement too (`actor_sendable_impl`).
+//! The checks here are Swift's own:
+//! - "non-final class 'C' cannot conform to the 'Sendable' protocol";
+//! - "stored property 'x' of 'Sendable'-conforming class 'C' is mutable";
+//! - "stored property 'x' of 'Sendable'-conforming class 'C' has non-Sendable type 'K'" (or
+//!   "contains non-Sendable type 'K'" when `K` is inside the property's type: `[K]`, `K?`).
+//!
+//! What is Sendable follows Swift: the standard value types and collections of Sendable
+//! elements, a struct or enum that declares `Sendable` or whose stored values are all Sendable
+//! (Swift infers it for a non-`public` type; this check infers it for every type, as Rust's
+//! auto traits do), a Sendable class, an actor, a `@Sendable` function type, a generic
+//! parameter constrained to `Sendable`, and `any P` where `P` refines `Sendable`. A type this
+//! check does not know (a Rust type) counts as Sendable: rustc checks it where it matters.
+
+use rustyswift_syntax::ast::*;
+use crate::fx::HashSet;
+use rustc_ast as r;
+
+use super::Lcx;
+use crate::index::{Index, PropKind, type_head_name};
+
+/// Does class `n` conform to `Sendable` (directly, in an extension, or through a protocol that
+/// refines it)?
+pub fn conforms_sendable(ix: &Index, n: &str) -> bool {
+    !ix.protocols.contains_key("Sendable") && ix.owners_for(n).iter().skip(1).any(|p| p == "Sendable")
+}
+
+/// The classes that lower to `Arc<C>`: final, not an actor, without a superclass or subclasses,
+/// conforming to `Sendable`, and with only `let` stored properties. A class that conforms but
+/// breaks a rule is reported by [`Lcx::check_sendable_class`] and keeps `Rc`.
+pub fn sendable_classes(ix: &Index) -> HashSet<String> {
+    ix.classes
+        .iter()
+        .filter(|(n, info)| {
+            info.is_final
+                && !info.is_actor
+                && !ix.hierarchy.superclass.contains_key(*n)
+                && !ix.hierarchy.subclasses.contains_key(*n)
+                && info.props.iter().all(|p| p.kind == PropKind::Let)
+                && conforms_sendable(ix, n)
+        })
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// Why a type is not Sendable: the offending type as Swift writes it, whether it is nested in
+/// the checked type, and Swift's note.
+struct NonSendable {
+    ty: String,
+    nested: bool,
+    note: String,
+}
+
+impl<'a> Lcx<'a> {
+    /// `impl SwiftSendable for A {}` for actor `A`: Swift's actors are Sendable, but here an
+    /// actor is still an `Rc` of storage holding a `SelfRef` (which is not `SwiftSendable`) until
+    /// the threaded runtime (stage 4). Emitted for a public actor and in a program that mentions
+    /// `Sendable`, so other programs lower as before.
+    pub fn actor_sendable_impl(&mut self, name: &str, public: bool, g: &r::Generics, self_ty: Box<r::Ty>, sp: rustc_span::Span) -> Option<Box<r::Item>> {
+        if !self.ix.classes.get(name).is_some_and(|c| c.is_actor) || !(public || self.mentions_sendable()) {
+            return None;
+        }
+        let path = self.rb.global_path(&["rustyswift_rt", "SwiftSendable"], sp);
+        Some(self.rb.impl_(g.clone(), Some(path), self_ty, thin_vec::ThinVec::new(), sp))
+    }
+
+    /// Does a source file of this module mention `Sendable` (a constraint, a conformance,
+    /// `@Sendable`)?
+    fn mentions_sendable(&mut self) -> bool {
+        *self.mentions_sendable.get_or_insert_with(|| self.sess.source_map().files().iter().any(|f| f.src.as_ref().is_some_and(|s| s.contains("Sendable"))))
+    }
+
+    /// Is class `n` lowered to `Arc<C>` (a valid `Sendable` class)?
+    pub fn is_sendable_class(&self, n: &str) -> bool {
+        self.sendable_classes.contains(n)
+    }
+
+    /// Swift's errors for a class that conforms to `Sendable` (actors are Sendable already).
+    pub fn check_sendable_class(&mut self, s: &StructDecl) {
+        let name = &s.name.name;
+        let Some(info) = self.ix.classes.get(name).cloned() else { return };
+        if info.is_actor || !conforms_sendable(self.ix, name) {
+            return;
+        }
+        if let Some(sup) = self.ix.hierarchy.superclass.get(name).filter(|sup| !conforms_sendable(self.ix, sup)) {
+            self.diags.push(
+                rustyswift_syntax::Diagnostic::error(s.name.span, format!("class '{name}' cannot conform to the 'Sendable' protocol"))
+                    .with_note(format!("inherits from non-Sendable class '{sup}'"))
+                    .with_note("a 'Sendable' class cannot inherit from a non-Sendable class"),
+            );
+            return;
+        }
+        if !info.is_final {
+            self.err(s.name.span, format!("non-final class '{name}' cannot conform to the 'Sendable' protocol"));
+            return;
+        }
+        // a final subclass of a (non-final, so reported) `Sendable` class: the hierarchy's `Rc`
+        if self.ix.hierarchy.superclass.contains_key(name) {
+            return;
+        }
+        let sendable_params: HashSet<String> = s
+            .generics
+            .params
+            .iter()
+            .filter(|p| p.bounds.iter().any(|b| self.is_sendable_protocol_type(b)))
+            .map(|p| p.name.name.clone())
+            .chain(s.generics.where_clause.iter().filter_map(|r| match r {
+                Requirement::Conforms(t, ps) if ps.iter().any(|b| self.is_sendable_protocol_type(b)) => type_head_name(t),
+                _ => None,
+            }))
+            .collect();
+        // a class-constrained protocol's existential is an `Rc<dyn P>`
+        for p in self.ix.owners_for(name).into_iter().skip(1) {
+            if self.ix.class_protocols.contains(&p) {
+                self.err(s.name.span, format!("'Sendable' class '{name}' cannot conform to class-constrained protocol '{p}' yet"));
+            }
+        }
+        // a thrown class object is an `Rc<dyn ClassObject>` (`ClassError`)
+        if self.ix.owners_for(name).iter().any(|p| p == "Error") && !self.ix.protocols.contains_key("Error") {
+            self.err(s.name.span, format!("'Sendable' class '{name}' cannot conform to 'Error' yet"));
+        }
+        let generic_word = if s.generics.params.is_empty() { "class" } else { "generic class" };
+        for p in &info.props {
+            match p.kind {
+                PropKind::Let => {}
+                PropKind::UnownedLet => {
+                    self.err_with_note(
+                        prop_span(s, &p.name, p.span),
+                        format!("an 'unowned' stored property of 'Sendable' class '{name}' is not supported yet"),
+                        "store a strong reference (`let`) instead",
+                    );
+                    continue;
+                }
+                PropKind::Var | PropKind::Weak | PropKind::UnownedVar => {
+                    // (a `lazy var` is stored as `__lazy·x`, `crate::lazy_props`)
+                    let shown = p.name.strip_prefix(crate::lazy_props::STORAGE_PREFIX).unwrap_or(&p.name);
+                    self.err(prop_span(s, shown, p.span), format!("stored property '{shown}' of 'Sendable'-conforming {generic_word} '{name}' is mutable"));
+                    continue;
+                }
+            }
+            let Some(t) = p.ty.clone() else { continue };
+            let own: Vec<String> = s.generics.params.iter().map(|g| g.name.name.clone()).collect();
+            if let Some(ns) = self.non_sendable(&t, &own, &sendable_params, &mut vec![]) {
+                let how = if ns.nested { "contains" } else { "has" };
+                self.err_with_note(prop_span(s, &p.name, p.span), format!("stored property '{}' of 'Sendable'-conforming {generic_word} '{name}' {how} non-Sendable type '{}'", p.name, ns.ty), ns.note);
+            }
+        }
+    }
+
+    /// Which references of classes conform to protocol `p` (not class-constrained) through a
+    /// forwarding impl: (`Rc<__T>`, `Arc<__T>`). `Arc` when a `Sendable` class of this module
+    /// conforms, and always for a protocol refining `Sendable`. (So a client's `Sendable` class
+    /// conforms to a library's public protocol through `T: P` only when that protocol refines
+    /// `Sendable`.) `Rc<__T>` meets such a protocol's `SwiftSendable` supertrait when `__T`
+    /// does: an actor.
+    pub fn class_forwarder_references(&self, p: &str) -> (bool, bool) {
+        if self.is_sendable_protocol(p) {
+            return (true, true);
+        }
+        let arc = self.sendable_classes.iter().any(|c| self.ix.owners_for(c).iter().any(|o| o == p));
+        (true, arc)
+    }
+
+    /// `Sendable`, or a program protocol refining it.
+    fn is_sendable_protocol_type(&self, t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Composition(ts) => ts.iter().any(|t| self.is_sendable_protocol_type(t)),
+            _ => type_head_name(t).is_some_and(|n| self.is_sendable_protocol(&n)),
+        }
+    }
+
+    fn is_sendable_protocol(&self, n: &str) -> bool {
+        match self.ix.protocols.contains_key(n) {
+            true => self.ix.owners_for(n).iter().skip(1).any(|p| p == "Sendable") && !self.ix.protocols.contains_key("Sendable"),
+            // `Error` refines `Sendable` in Swift
+            false => matches!(n, "Sendable" | "Error"),
+        }
+    }
+
+    /// The part of `t` that is not Sendable, if any. `params` are the generic parameters in
+    /// scope, `sendable` those constrained to `Sendable`; `seen` breaks cycles of value types.
+    fn non_sendable(&self, t: &Type, params: &[String], sendable: &HashSet<String>, seen: &mut Vec<String>) -> Option<NonSendable> {
+        let t = self.norm_cow(t).into_owned();
+        let nested = |mut ns: NonSendable| {
+            ns.nested = true;
+            ns
+        };
+        match &t.kind {
+            TypeKind::Array(e) | TypeKind::Optional(e) => self.non_sendable(e, params, sendable, seen).map(nested),
+            TypeKind::Dictionary(k, v) => self.non_sendable(k, params, sendable, seen).or_else(|| self.non_sendable(v, params, sendable, seen)).map(nested),
+            TypeKind::Tuple(ts, _) => ts.iter().find_map(|e| self.non_sendable(e, params, sendable, seen)).map(nested),
+            TypeKind::Function { effects, .. } if !effects.sendable => Some(NonSendable {
+                ty: super::globals::type_source(&t),
+                nested: false,
+                note: "a function type must be marked '@Sendable' to conform to 'Sendable'".into(),
+            }),
+            TypeKind::Function { .. } => None,
+            TypeKind::Any(ps) | TypeKind::Composition(ps) => {
+                if ps.iter().any(|p| self.is_sendable_protocol_type(p)) {
+                    return None;
+                }
+                let first = ps.iter().find_map(type_head_name);
+                let note = match first.as_deref() {
+                    Some("AnyObject") | None => "a type must conform to 'Sendable' to be shared between concurrency domains".to_string(),
+                    Some(p) => format!("protocol '{p}' does not conform to the 'Sendable' protocol"),
+                };
+                let text = if ps.is_empty() { "Any".to_string() } else { super::globals::type_source(&t) };
+                Some(NonSendable { ty: text, nested: false, note })
+            }
+            TypeKind::Path(segs) => {
+                let n = type_head_name(&t)?;
+                let last = segs.last()?;
+                if segs.len() == 1 && params.contains(&n) {
+                    return (!sendable.contains(&n)).then(|| NonSendable {
+                        ty: n.clone(),
+                        nested: false,
+                        note: format!("consider making generic parameter '{n}' conform to the 'Sendable' protocol"),
+                    });
+                }
+                if segs.len() == 1 && matches!(n.as_str(), "Any" | "AnyObject") && !self.ix.types.contains(&n) && !self.ix.protocols.contains_key(&n) {
+                    return Some(NonSendable { ty: n.clone(), nested: false, note: "a type must conform to 'Sendable' to be shared between concurrency domains".into() });
+                }
+                let arg = last.generic_args.iter().find_map(|a| self.non_sendable(a, params, sendable, seen)).map(nested);
+                if let Some(info) = self.ix.classes.get(&n) {
+                    if info.is_actor || conforms_sendable(self.ix, &n) {
+                        return arg;
+                    }
+                    return Some(NonSendable { ty: super::globals::type_source(&t), nested: false, note: format!("class '{n}' does not conform to the 'Sendable' protocol") });
+                }
+                if self.ix.protocols.contains_key(&n) {
+                    return (!self.is_sendable_protocol(&n)).then(|| NonSendable {
+                        ty: format!("any {n}"),
+                        nested: false,
+                        note: format!("protocol '{n}' does not conform to the 'Sendable' protocol"),
+                    });
+                }
+                let kind = if self.ix.structs.contains_key(&n) {
+                    "struct"
+                } else if self.ix.enums.contains_key(&n) {
+                    "enum"
+                } else {
+                    // a standard type (its elements are checked) or a type this check does not know
+                    return arg;
+                };
+                if arg.is_some() {
+                    return arg;
+                }
+                if conforms_sendable(self.ix, &n) || seen.contains(&n) {
+                    return None;
+                }
+                seen.push(n.clone());
+                let inner = self.value_type_non_sendable(&n, seen);
+                seen.pop();
+                inner.map(|_| NonSendable {
+                    ty: super::globals::type_source(&t),
+                    nested: false,
+                    note: format!("consider making {kind} '{n}' conform to the 'Sendable' protocol"),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A struct's stored values or an enum's payloads that are not Sendable (its own generic
+    /// parameters count as Sendable: the arguments were checked).
+    fn value_type_non_sendable(&self, n: &str, seen: &mut Vec<String>) -> Option<NonSendable> {
+        if let Some(s) = self.ix.structs.get(n) {
+            let own: HashSet<String> = s.generic_params.iter().cloned().collect();
+            let ps: Vec<String> = s.generic_params.clone();
+            return s.fields.iter().filter_map(|(_, t)| t.as_ref()).find_map(|t| self.non_sendable(t, &ps, &own, seen));
+        }
+        let cases = self.ix.enums.get(n)?;
+        cases.iter().flat_map(|(_, c)| c.payload_types.iter().flatten()).find_map(|t| self.non_sendable(t, &[], &HashSet::default(), seen))
+    }
+}
+
+/// The span of stored property `name`'s name in the class's own members (Swift points at the
+/// name), else `fallback`.
+fn prop_span(s: &StructDecl, name: &str, fallback: rustyswift_syntax::Span) -> rustyswift_syntax::Span {
+    fn find(p: &Pattern, name: &str) -> Option<rustyswift_syntax::Span> {
+        match &p.kind {
+            PatternKind::Ident(id) if id.name == name => Some(id.span),
+            PatternKind::Typed(inner, _) => find(inner, name),
+            PatternKind::Tuple(ps) => ps.iter().find_map(|p| find(p, name)),
+            _ => None,
+        }
+    }
+    s.members.iter().find_map(|m| if let ItemKind::Var(v) = &m.kind { find(&v.pattern, name) } else { None }).unwrap_or(fallback)
+}

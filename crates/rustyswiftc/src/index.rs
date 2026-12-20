@@ -120,6 +120,10 @@ pub struct ClassInfo {
     pub default_init: bool,
     /// the class's own generic parameter names
     pub generic_params: Vec<String>,
+    /// `final class`
+    pub is_final: bool,
+    /// `actor A` (lowered as a class)
+    pub is_actor: bool,
 }
 
 impl ClassInfo {
@@ -482,7 +486,12 @@ impl Index {
             }
             ItemKind::Class(s) => {
                 let name = s.name.name.clone();
-                let mut info = ClassInfo { generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(), ..ClassInfo::default() };
+                let mut info = ClassInfo {
+                    generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
+                    is_final: item.mods.is_final,
+                    is_actor: item.mods.is_actor,
+                    ..ClassInfo::default()
+                };
                 for m in &s.members {
                     match &m.kind {
                         ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {

@@ -434,6 +434,64 @@ func rename(_ screen: Screen) {
 main actor-isolated property 'title' can not be mutated from a nonisolated context
 ```
 
+## Sendable
+
+`Sendable` marks values that can be shared between tasks that may run at the same time. Every
+task runs on the main thread today, so a Sendable value changes no output; it changes what a
+value is allowed to be, as in Swift 6:
+
+- A struct or enum is Sendable when everything it stores is, without saying so (Swift infers
+  this for a type that is not `public`). The standard value types are Sendable, and so are
+  Arrays, Dictionaries, Sets, Optionals and tuples of Sendable values.
+- A class is Sendable when it is `final`, declares `Sendable` (in its declaration or an
+  extension), and its stored properties are all `let`s of Sendable types. Such a class is an
+  `Arc` rather than an `Rc` (see [Classes](classes.md)). Anything else is an error, with Swift's
+  messages.
+- Actors are Sendable.
+- A generic constraint `T: Sendable` accepts all of these, and not a class that is not
+  Sendable or a value that holds one ("type 'C' does not conform to the 'Sendable'
+  protocol").
+
+```swift
+final class Settings: Sendable {
+    let name: String
+    let retries: Int
+    init(name: String, retries: Int) { self.name = name; self.retries = retries }
+    func renamed(_ name: String) -> Settings { Settings(name: name, retries: retries) }
+}
+
+struct Job { let id: Int; let settings: Settings }
+
+func share<T: Sendable>(_ value: T) -> T { value }
+
+let settings = Settings(name: "sync", retries: 3)
+let job = share(Job(id: 1, settings: settings))
+let task = Task { job.settings.retries * 2 }
+print(job.settings.name, share(settings) === settings, await task.value)
+print(settings.renamed("backup").name)
+```
+
+```output
+sync true 6
+backup
+```
+
+```swift,fail
+final class Counter: Sendable {
+    var count = 0
+}
+```
+
+```error
+stored property 'count' of 'Sendable'-conforming class 'Counter' is mutable
+```
+
+What is not supported yet:
+- `weak` and `unowned` references to a Sendable class, and `[weak self]` inside one;
+- a Sendable class as `AnyObject`, conforming to a class-constrained protocol, or to `Error`;
+- `@unchecked Sendable`;
+- Sendable values do not cross threads yet: every task runs on the main thread.
+
 ## Async protocol requirements and function parameters
 
 A protocol can require `async` methods. Structs, classes and actors conform with `async`

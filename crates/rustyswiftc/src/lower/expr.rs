@@ -6253,7 +6253,7 @@ impl<'a> Lcx<'a> {
                     let ft = Type {
                         kind: TypeKind::Function {
                             params: vec![],
-                            effects: Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None },
+                            effects: Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None, sendable: false },
                             ret: Box::new(Type { kind: TypeKind::Infer, span: a.value.span }),
                         },
                         span: a.value.span,

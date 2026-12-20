@@ -1468,20 +1468,32 @@ impl<'a> Parser<'a> {
         let mut mode = ParamMode::Owned;
         let mut ty = None;
         if self.eat(TokenKind::Colon) {
-            mode = self.parse_param_mode();
-            ty = Some(self.parse_type());
+            let sendable;
+            (mode, sendable) = self.parse_param_mode_sendable();
+            let mut t = self.parse_type();
+            if sendable {
+                super::ty::mark_sendable(&mut t);
+            }
+            ty = Some(t);
         }
         Some(ClosureParam { name, mode, ty, span: lo.to(self.prev_span) })
     }
 
     /// `inout` / `borrowing` / `consuming` before a parameter type.
-    pub(crate) fn parse_param_mode(&mut self) -> ParamMode {
-        // `@escaping` / `@Sendable` change nothing here: every stored closure is boxed and `move`
+    /// Also says whether `@Sendable` was written before it (it belongs to the parameter's
+    /// function type: `f: @escaping @Sendable () -> Void`).
+    pub(crate) fn parse_param_mode_sendable(&mut self) -> (ParamMode, bool) {
+        // `@escaping` changes nothing here: every stored closure is boxed and `move`
         // (`@autoclosure` is recorded by the parameter parser)
+        let mut sendable = false;
         while self.at(&TokenKind::At) && (self.nth(1).is_contextual("escaping") || self.nth(1).is_contextual("Sendable") || self.nth(1).is_contextual("autoclosure")) {
             self.bump();
-            self.bump();
+            sendable |= self.bump().is_contextual("Sendable");
         }
+        (self.parse_param_mode_rest(), sendable)
+    }
+
+    fn parse_param_mode_rest(&mut self) -> ParamMode {
         if self.eat_kw(Keyword::Inout) {
             return ParamMode::Inout;
         }

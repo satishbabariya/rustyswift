@@ -97,7 +97,10 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "CustomDebugStringConvertible" => &[&["{{root}}", "std", "fmt", "Debug"]],
         "Error" => &[&["{{root}}", "std", "error", "Error"]],
         "Copyable" => &[&["{{root}}", "std", "marker", "Copy"]],
-        "Sendable" => &[&["{{root}}", "std", "marker", "Send"]],
+        // an auto trait: a value type is Sendable when what it stores is, a class only when it
+        // is a `Sendable` class or an actor (`rustyswift_rt::sendable`,
+        // docs/design/proposals/multithreaded-concurrency.md §3)
+        "Sendable" => &[&["{{root}}", "rustyswift_rt", "SwiftSendable"]],
         // a generic constraint `S: Sequence`, with `S.Element` its element type (#120)
         "Sequence" => &[&["{{root}}", "rustyswift_rt", "Sequence"]],
         // `I: IteratorProtocol`, with `I.Element` (#359)
@@ -338,7 +341,7 @@ impl<'a> Lcx<'a> {
                 if protos.len() > 1 {
                     let name = format!("__TsAny_{}", protos.join("_"));
                     self.any_compositions.insert(name.clone(), ps.clone());
-                    let auto: ThinVec<r::GenericBound> = bounds.into_iter().filter(|b| matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync")))).collect();
+                    let auto: ThinVec<r::GenericBound> = bounds.into_iter().filter(|b| matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync" | "SwiftSendable")))).collect();
                     let mut bs = thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&name], sp), false)];
                     bs.extend(auto);
                     let dynt = self.rb.ty_dyn(bs, sp);
@@ -494,7 +497,7 @@ impl<'a> Lcx<'a> {
         {
             let ok = self.ty(&seg.generic_args[0], TyPos::Other);
             let never = matches!(&seg.generic_args[1].kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Never");
-            let out = if never { ok } else { self.result_ty(ok, &Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None }, sp) };
+            let out = if never { ok } else { self.result_ty(ok, &Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None, sendable: false }, sp) };
             return self.rb.ty_global_generic(&["rustyswift_rt", "task", "Task"], thin_vec::thin_vec![out], sp);
         }
         // `Error` as a type (`Result<Int, Error>`) is the existential `any Error`, as in Swift 5 (#130)

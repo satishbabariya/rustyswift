@@ -75,6 +75,11 @@ impl<'a> Lcx<'a> {
         self.ix.classes.contains_key(n)
     }
 
+    /// The reference type of class `n`: `Arc` for a `Sendable` class (`sendable.rs`), else `Rc`.
+    pub fn class_ref_path(&self, n: &str) -> &'static [&'static str] {
+        if self.is_sendable_class(n) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] }
+    }
+
     /// The class a value of type `t` refers to (`C`, `C<Int>`).
     pub fn class_of_type(&self, t: &Type) -> Option<String> {
         match &self.norm_cow(t).kind {
@@ -160,10 +165,23 @@ impl<'a> Lcx<'a> {
         };
         let default = parse_fn(self, "::std::option::Option::None");
         let object = parse_fn(self, "::std::option::Option::Some(::std::rc::Rc::clone(self) as ::std::rc::Rc<dyn ::rustyswift_rt::ClassObject>)");
+        // a program with `Sendable` classes (`Arc<C>`, `sendable.rs`): `__ts_send_object` too,
+        // the `Arc` boxed, for `ts_downcast_send_object`
+        let send = !self.sendable_classes.is_empty();
+        let send_fn = |this: &Self, body: &str| -> Option<Box<r::AssocItem>> {
+            let src = format!("trait __T {{ fn __ts_send_object(&self) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> {{ {body} }} }}");
+            match crate::tokens::parse_items(&this.sess.psess, &src, sp).pop().map(|i| i.kind) {
+                Some(r::ItemKind::Trait(t)) => t.items.into_iter().next(),
+                _ => None,
+            }
+        };
+        let send_default = if send { send_fn(self, "::std::option::Option::None") } else { None };
+        let send_object = if send { send_fn(self, "::std::option::Option::Some(::std::boxed::Box::new(::std::sync::Arc::clone(self)))") } else { None };
         for it in items.iter_mut() {
             match &mut it.kind {
                 r::ItemKind::Trait(t) if self.object_cast_protos.contains(t.ident.name.as_str()) => {
                     t.items.extend(default.clone());
+                    t.items.extend(send_default.clone());
                 }
                 r::ItemKind::Impl(im) => {
                     let Some(tr) = &im.of_trait else { continue };
@@ -173,6 +191,11 @@ impl<'a> Lcx<'a> {
                     }
                     let r::TyKind::Path(_, p) = &im.self_ty.kind else { continue };
                     let rc = p.segments.len() >= 2 && p.segments.last().is_some_and(|s| s.ident.name.as_str() == "Rc") && p.segments.iter().any(|s| s.ident.name.as_str() == "rc");
+                    let arc = send && p.segments.len() >= 2 && p.segments.last().is_some_and(|s| s.ident.name.as_str() == "Arc") && p.segments.iter().any(|s| s.ident.name.as_str() == "sync");
+                    if arc {
+                        im.items.extend(send_object.clone());
+                        continue;
+                    }
                     if !rc {
                         continue;
                     }
@@ -366,7 +389,11 @@ impl<'a> Lcx<'a> {
             ClassSelf::Strong(n) if n == "__self_obj" && let Some(v) = self.hier_part_self(sp) => v,
             ClassSelf::Strong(n) => {
                 let r = self.rb.addr_of(false, self.rb.expr_ident(&n, sp), sp);
-                self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp)
+                let path = match self.self_types.last() {
+                    Some(c) if self.is_sendable_class(c) => &["std", "sync", "Arc", "clone"],
+                    _ => &["std", "rc", "Rc", "clone"],
+                };
+                self.rb.call_global(path, thin_vec![r], sp)
             }
             ClassSelf::Weak(n) | ClassSelf::Unowned(n) => self.rb.method(self.rb.expr_ident(&n, sp), "get", sp, ThinVec::new(), sp),
         })
@@ -979,7 +1006,8 @@ impl<'a> Lcx<'a> {
     /// `impl<__T: ?Sized + P> P for Rc<__T>`: a class reference conforms to its object's
     /// class protocols, so `T: P` accepts a `C` (an `Rc<C>`) as well as an `any P`.
     /// Each requirement forwards: `fn m(&self, a: A) -> R { P::m(&**self, a) }`.
-    pub fn class_protocol_forwarder(&mut self, name: &Ident, reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, only_classes: bool, public: bool) -> Box<r::Item> {
+    /// `reference` is the reference type: `Rc`, or `Arc` for the `Sendable` classes (`sendable.rs`).
+    pub fn class_protocol_forwarder(&mut self, name: &Ident, reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, only_classes: bool, public: bool, reference: &[&str]) -> Box<r::Item> {
         let nsp = self.sp(name.span);
         let mut items = ThinVec::new();
         // each associated type is the object's: `type A = <__T as P>::A;`
@@ -1035,7 +1063,7 @@ impl<'a> Lcx<'a> {
         let gp = self.rb.generic_param(self.rb.ident("__T", nsp), tb);
         let mut g = self.rb.generics(thin_vec![gp], ThinVec::new(), nsp);
         let t = self.rb.ty_name("__T", nsp);
-        let self_ty = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![t], nsp);
+        let self_ty = self.rb.ty_global_generic(reference, thin_vec![t], nsp);
         // a protocol refining `CustomStringConvertible` requires `Display` and
         // `SwiftDescription`, which a reference has when its object does (a `Sized` one)
         if self.ix.owners_for(&name.name).iter().any(|p| p == "CustomStringConvertible") {
@@ -1079,7 +1107,7 @@ impl<'a> Lcx<'a> {
     /// `impl<__T: ?Sized + P + Class> P for Rc<__T>` for a protocol that is not class-constrained
     /// but that a class conforms to (`+ ClassObject` for a `static_protocol`). `None` when a requirement cannot be forwarded through a
     /// shared reference (`mutating`, `consuming`, or `Self` in its signature).
-    pub fn class_conformance_forwarder(&mut self, name: &Ident, members: &[Item], reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, public: bool) -> Option<Box<r::Item>> {
+    pub fn class_conformance_forwarder(&mut self, name: &Ident, members: &[Item], reqs: Vec<Box<r::Fn>>, sp: rustc_span::Span, public: bool, reference: &[&str]) -> Option<Box<r::Item>> {
         for m in members {
             if m.mods.is_mutating || m.mods.is_consuming {
                 return None;
@@ -1095,7 +1123,7 @@ impl<'a> Lcx<'a> {
                 return None;
             }
         }
-        Some(self.class_protocol_forwarder(name, reqs, sp, true, public))
+        Some(self.class_protocol_forwarder(name, reqs, sp, true, public, reference))
     }
 
     // ───────────────────────────────────────────── casts
@@ -1111,6 +1139,12 @@ impl<'a> Lcx<'a> {
         }
         if matches!(e.kind, ExprKind::Nil) || self.class_of_expr(e).is_none() {
             return None;
+        }
+        // a `Sendable` class is an `Arc`, which no `Rc<dyn P>` can hold (`sendable.rs`)
+        if let Some(c) = self.class_of_expr(e).filter(|c| self.is_sendable_class(c)) {
+            let target = super::globals::type_source(&self.norm_cow(expected));
+            self.err(e.span, format!("a value of 'Sendable' class '{c}' cannot be converted to '{target}' yet"));
+            return Some(self.rb.err_expr(sp));
         }
         let v = self.expr_with_none(e);
         let t = self.ty(expected, TyPos::Other);
@@ -1151,8 +1185,27 @@ impl<'a> Lcx<'a> {
             }
             self.object_cast_protos.insert(p);
             let v = self.place(inner, false);
-            let o = self.rb.method(v, "__ts_object", sp, ThinVec::new(), sp);
-            let d = self.object_downcast(o, &target, ty, sp);
+            let d = if self.is_sendable_class(&target) {
+                // an `Arc<C>` (`sendable.rs`): `ts_downcast_send_object::<C>(x.__ts_send_object())`
+                let o = self.rb.method(v, "__ts_send_object", sp, ThinVec::new(), sp);
+                let t = self.ty(ty, TyPos::Other);
+                let storage = match t.kind {
+                    r::TyKind::Path(_, p) => match p.segments.last().and_then(|s| s.args.as_deref()) {
+                        Some(r::GenericArgs::AngleBracketed(a)) => match a.args.first() {
+                            Some(r::AngleBracketedArg::Arg(r::GenericArg::Type(t))) => t.clone(),
+                            _ => self.rb.ty_infer(sp),
+                        },
+                        _ => self.rb.ty_infer(sp),
+                    },
+                    _ => self.rb.ty_infer(sp),
+                };
+                let mut path = self.rb.global_path(&["rustyswift_rt", "ts_downcast_send_object"], sp);
+                path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(storage))] })));
+                self.rb.call(self.rb.expr_path(path), thin_vec![o], sp)
+            } else {
+                let o = self.rb.method(v, "__ts_object", sp, ThinVec::new(), sp);
+                self.object_downcast(o, &target, ty, sp)
+            };
             return Some(match kind {
                 CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
                 CastKind::AsForce => {
@@ -1302,7 +1355,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Path(segs) if segs.len() == 1 && self.is_class(&segs[0].name.name) && !self.is_generic_name(&segs[0].name.name) => {
                 let p = self.type_path(segs, sp);
                 let st = self.rb.ty_path(p);
-                Some(self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![st], sp))
+                Some(self.rb.ty_global_generic(self.class_ref_path(&segs[0].name.name), thin_vec![st], sp))
             }
             _ if self.is_class_existential(t) => {
                 let inner = match &t.kind {
@@ -1326,6 +1379,14 @@ impl<'a> Lcx<'a> {
     /// The object type a `weak` / `unowned` property points to: the storage `C`, or `dyn P`.
     fn class_target_ty(&mut self, t: &Type, what: &str, span: rustyswift_syntax::Span) -> Box<r::Ty> {
         let sp = self.sp(t.span);
+        if let Some(c) = self.class_of_type(t).filter(|c| self.is_sendable_class(c)) {
+            let msg = match what {
+                "cast" => format!("a cast to 'Sendable' class '{c}' from 'any Error' or a class-constrained existential is not supported yet"),
+                _ => format!("'{what}' references to 'Sendable' class '{c}' are not supported yet"),
+            };
+            self.err(span, msg);
+            return self.rb.ty_infer(sp);
+        }
         match self.class_ty(t) {
             Some(rc) => match rc.kind {
                 r::TyKind::Path(_, p) => match p.segments.last().and_then(|s| s.args.as_deref()) {
@@ -1374,6 +1435,13 @@ impl<'a> Lcx<'a> {
                 explicit_self = true;
                 if outer.is_none() {
                     self.err(cap.name.span, "`self` can only be captured inside a class's methods and initializers");
+                    continue;
+                }
+                if let Some(o) = cap.ownership
+                    && let Some(c) = self.self_types.last().filter(|c| self.is_sendable_class(c)).cloned()
+                {
+                    let what = if o == RefOwnership::Weak { "weak" } else { "unowned" };
+                    self.err(cap.name.span, format!("'{what}' references to 'Sendable' class '{c}' are not supported yet"));
                     continue;
                 }
                 match cap.ownership {
@@ -1488,6 +1556,7 @@ impl<'a> Lcx<'a> {
         let name = &s.name;
         let public = it.vis == Visibility::Public;
         let info = self.ix.classes.get(&name.name).cloned().unwrap_or_default();
+        self.check_sendable_class(s);
         self.self_types.push(name.name.clone());
         self.push_generics(&s.generics);
 
@@ -1573,7 +1642,8 @@ impl<'a> Lcx<'a> {
 
         // the storage struct
         let mut fields = ThinVec::new();
-        let selfref = self.rb.ty_global_generic(&["rustyswift_rt", "SelfRef"], thin_vec![self_ty.clone()], nsp);
+        let selfref_ty = if self.is_sendable_class(&name.name) { "SendableSelfRef" } else { "SelfRef" };
+        let selfref = self.rb.ty_global_generic(&["rustyswift_rt", selfref_ty], thin_vec![self_ty.clone()], nsp);
         fields.push(self.rb.field_def(Some(self.rb.ident("__rustyswift_self", nsp)), selfref, false, nsp));
         for p in &info.props {
             let psp = self.sp(p.span);
@@ -1664,6 +1734,7 @@ impl<'a> Lcx<'a> {
         }
         let class_path = self.rb.global_path(&["rustyswift_rt", "Class"], nsp);
         out.push(self.rb.impl_(g.clone(), Some(class_path), self_ty.clone(), class_items, sp));
+        out.extend(self.actor_sendable_impl(&name.name, public, &g, self_ty.clone(), sp));
 
         // route members: crate-protocol requirements into `impl P for C`
         // conforming to `P: Q` conforms to `Q` too, as for structs
@@ -1976,7 +2047,7 @@ impl<'a> Lcx<'a> {
         let throws = init.effects.throws.is_some();
         let self_ty = self.rb.ty_name("Self", sp);
         // a class with subclasses constructs a `Rc<dyn C__Class>` (`hier.rs`)
-        let rc = if self.is_dispatch_class(&cname) { self.dispatch_ty(&cname, sp) } else { self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self_ty], sp) };
+        let rc = if self.is_dispatch_class(&cname) { self.dispatch_ty(&cname, sp) } else { self.rb.ty_global_generic(self.class_ref_path(&cname), thin_vec![self_ty], sp) };
         let ret = if init.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![rc], sp) } else { rc };
         let ret = if throws { self.result_ty(ret, &init.effects, sp) } else { ret };
         let body = init.body.as_ref()?;
@@ -2166,7 +2237,8 @@ impl<'a> Lcx<'a> {
         let lit = self.rb.struct_lit(self.rb.path(&["Self"], sp), fields, sp);
         let param = self.rb.param(self.rb.pat_ident("__this", false, sp), self.rb.ty_infer(sp), sp);
         let clo = self.rb.closure(thin_vec![param], None, lit, true, sp);
-        self.rb.call_global(&["rustyswift_rt", "alloc"], thin_vec![clo], sp)
+        let alloc = if self.is_sendable_class(&cname) { "alloc_sendable" } else { "alloc" };
+        self.rb.call_global(&["rustyswift_rt", alloc], thin_vec![clo], sp)
     }
 
     /// Where phase 1 ends: before the first statement, after every stored property without a

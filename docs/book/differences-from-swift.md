@@ -281,7 +281,9 @@ and conversion traps use Swift's messages.
 
 A class reference is an `Rc`: `let b = a` moves the reference at `a`'s last use and adds a second
 reference (an `Rc` clone, not a copy of the object) when `a` is used again; `copy a` writes that
-explicitly. Class objects are not `Sendable`.
+explicitly. A class object is `Sendable` only when Swift 6 allows it (a `final class` whose
+stored properties are all `let`s of Sendable types); such a class is an `Arc`
+([Sendable](reference/concurrency.md#sendable)).
 
 Single inheritance works for the common cases: a superclass, `override` of methods, properties
 and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer rules, casts
@@ -460,7 +462,11 @@ is part of the RustySwift runtime:
   ties in the order they started sleeping. A task that never suspends delays every sleeper.
 - When every task is waiting and nothing (no timer, no other task) can wake one, the program
   traps with `Fatal error: all tasks are suspended; nothing can resume them`. Swift would hang.
-- `Sendable` is accepted and not checked: nothing crosses a thread.
+- A class that conforms to `Sendable` is checked with Swift 6's rules and messages (Swift 5 only
+  warns): it must be `final`, and its stored properties `let`s of Sendable types. A
+  `T: Sendable` constraint accepts value types of Sendable values, Sendable classes and
+  actors. Nothing crosses a thread yet, so `Sendable` changes what compiles, not what runs
+  ([Sendable](reference/concurrency.md#sendable)).
 - A task body owns what it captures, like any escaping closure: write `copy x` inside it to
   give the task its own copy and keep using `x` outside. Mutating a captured `var` is an error,
   as in Swift 6. Changing a property of a captured class object is not: the task shares the
@@ -570,7 +576,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| `@unchecked Sendable` classes; `weak`/`unowned` references to a `Sendable` class, and one as `AnyObject`, conforming to a class-constrained protocol or to `Error` (`Sendable` classes work: [Sendable](reference/concurrency.md#sendable)) | designed in [multi-threaded concurrency](../design/proposals/multithreaded-concurrency.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |

@@ -2258,7 +2258,7 @@ through a generic parameter) is not in the graph; a cycle through one is still r
 | Cancellation | Cooperative. Each task has a flag. The flag is checked by `Task.isCancelled`, `Task.checkCancellation()`, `Task.sleep`, and by `next()` in a group. |
 | Actors | The class lowering (`Rc<storage>` + `Field<T>` per `var`), plus isolation checks at compile time. On one thread, the executor already serializes every access between suspension points. |
 | `@MainActor`, global actors | Checked at compile time with Swift's messages (§3, `lower/isolation.rs`). With the single-threaded executor everything runs on the main thread, so they change nothing at run time. `MainActor.run { }` runs its closure. |
-| `Sendable` | Not needed for soundness on one thread, so not checked in v1. Once a multi-threaded runtime is plugged in, `Send` bounds on `spawn` give the checks. Sendable classes become `Arc` (`classes.md` §17). |
+| `Sendable` | Sendable classes are `Arc` and checked with Swift 6's rules (`classes.md` §17, `lower/sendable.rs`); `T: Sendable` is `T: SwiftSendable`, an auto trait that value types of Sendable values, Sendable classes, actors and task handles have (`rustyswift_rt::sendable`). The rest is not needed for soundness on one thread, so not checked. Once a multi-threaded runtime is plugged in, `Send` bounds on `spawn` give the checks. |
 | tokio | Optional, later. It plugs in through `rustyswift.toml` / `--deps` as a different backend behind the same `task::*` calls (§2.4). |
 
 ### 1. Lowering
@@ -2678,13 +2678,12 @@ print(await c.increment())
 
 ### 4. `Sendable` and classes
 
-- **Today.** Class objects are `Rc` (`!Send`). `classes.md` §17 specifies `Arc` for a `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types. `alloc_sendable` exists, but the lowering does not use it yet. That lowering is the roadmap item "Sendable classes (Arc)".
-- **With the single-threaded executor.** Nothing crosses a thread. `Task { }` can capture `Rc` classes, which Swift 6 also allows in many region-isolated cases. So v1 does not check `Sendable`: it accepts `Sendable`, `@Sendable` and `@unchecked Sendable`, and ignores them.
+- **Today.** Class objects are `Rc` (`!Send`), except a `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types: that one is `Arc<C>`, built with `alloc_sendable` (`classes.md` §17; stage 1 of the proposal below). A class that conforms to `Sendable` and breaks that rule is an error, as in Swift 6. `T: Sendable` is `T: SwiftSendable`, an auto trait: a value type has it when what it stores does, no class but a Sendable class does, and actors, task handles and continuations implement it (they are `Rc`s until the threaded runtime, so not yet `Send`).
+- **With the single-threaded executor.** Nothing crosses a thread. `Task { }` can capture `Rc` classes, which Swift 6 also allows in many region-isolated cases. So `Task` closures are not checked for `Sendable` captures, and `@Sendable` and `@unchecked Sendable` are accepted and ignored.
 - **With a multi-threaded backend** (deferred; designed in [the multi-threaded concurrency proposal](design/proposals/multithreaded-concurrency.md), which refines the points below):
   - `spawn` requires `Send + 'static`, and rustc enforces it.
   - The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely" / "future cannot be sent between threads safely" into Swift's "capture of 'c' with non-sendable type 'C' in a `@Sendable` closure".
-  - Sendable classes then become `Arc` per §17, and actors become `Arc` + lock.
-  - Building §17 first is a prerequisite for that phase, not for v1.
+  - Actors become `Arc` + lock (Sendable classes are `Arc` already).
 
 ### 5. Effects
 

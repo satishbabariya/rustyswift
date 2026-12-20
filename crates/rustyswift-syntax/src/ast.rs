@@ -273,6 +273,9 @@ pub struct Effects {
     /// a function type's global actor: `@MainActor () -> Void` (never set on a declaration,
     /// whose attributes say it)
     pub global_actor: Option<String>,
+    /// `@Sendable` on a function type (`@Sendable () -> Int`). Not an effect, but it travels
+    /// with the function type as the effects do; always `false` on a declaration's effects.
+    pub sendable: bool,
 }
 
 #[derive(Clone, Debug, Default)]
