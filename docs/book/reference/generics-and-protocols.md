@@ -262,6 +262,40 @@ Frame 6 Frame
 Border 10 Border
 ```
 
+A class of a hierarchy meets a static requirement with a `static` or `class` member, or a
+`static let`, its own or a superclass's. The requirement is called on the class it is called on
+(`T.label(2)` with `T` = `Bird`), and an overridden `class var` dispatches on the metatype,
+through `any P.Type` too. An `async` initializer requirement works as well, throwing or not. A
+static requirement whose type mentions `Self` (`static func make() -> Self`) and one met by a
+generic class of a hierarchy are errors for now.
+
+```swift
+protocol Kind {
+    static var kind: String { get }
+    static func label(_ n: Int) -> String
+}
+class Animal: Kind {
+    class var kind: String { "animal" }
+    static let legs = 4
+    static func label(_ n: Int) -> String { "\(n) \(kind)s on \(legs) legs" }
+}
+class Bird: Animal {
+    override class var kind: String { "bird" }
+}
+func describe<T: Kind>(_ t: T.Type) -> String { T.label(2) }
+let kinds: [any Kind.Type] = [Animal.self, Bird.self]
+for k in kinds {
+    print(k, k.kind, k.label(1))
+}
+print(describe(Bird.self))
+```
+
+```output
+Animal animal 1 animals on 4 legs
+Bird bird 1 birds on 4 legs
+2 birds on 4 legs
+```
+
 ### Standard protocols
 
 These Swift protocols map to Rust traits, and declaring them derives the implementation:

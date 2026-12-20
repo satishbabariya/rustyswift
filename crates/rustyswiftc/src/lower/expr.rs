@@ -8978,6 +8978,11 @@ pub fn rename_method(name: &str) -> &str {
     METHOD_RENAMES.iter().find(|(s, _)| *s == name).map_or(name, |(_, r)| r)
 }
 
+/// The Swift name of a method `rename_method` named `name`.
+pub fn swift_method_name(name: &str) -> &str {
+    METHOD_RENAMES.iter().find(|(_, r)| *r == name).map_or(name, |(s, _)| s)
+}
+
 fn builtin_constant(ty: &str, member: &str) -> Option<&'static [&'static str]> {
     Some(match (ty, member) {
         ("Int" | "Int64", "max") => &["std", "primitive", "i64", "MAX"],

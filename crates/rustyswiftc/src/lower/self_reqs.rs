@@ -83,8 +83,9 @@ impl Lcx<'_> {
                 f.body = Some(self.parse_block("::std::unreachable!()", sp));
                 items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, sp));
             }
-            // (not for an `async` one: a hierarchy cannot meet it yet, see `self_req_impls`)
-            if hier && (!q.is_static || q.is_init) && (q.plain_self || q.optional) && q.decl.sig.header.coroutine_marker.is_none() {
+            // (for an `async` one only an initializer that does not throw, see `self_req_impls`)
+            let is_async = q.decl.sig.header.coroutine_marker.is_some();
+            if hier && (!q.is_static || q.is_init) && (q.plain_self || q.optional) && (!is_async || q.is_init) {
                 let mut f = self.self_req_obj_decl(q);
                 let none = if Self::result_err(&q.decl.sig.decl.output).is_some() { "::std::result::Result::Ok(::std::option::Option::None)" } else { "::std::option::Option::None" };
                 f.body = Some(self.parse_block(none, sp));
@@ -263,6 +264,60 @@ impl Lcx<'_> {
     }
 
     /// The dispatch trait object of `Rc<dyn C__Class<…>>`, if `t` is one.
+    /// `any P.Type` of a hierarchy's class (`exist_meta.rs`): in each `impl P for Rc<dyn
+    /// C__Class>`, `__ts_meta_dyn_P`, the dynamic class's metatype (for `type(of: x)`); and once
+    /// per root class, `impl __TsMeta_P for ClassType<dyn R__Meta>`.
+    fn existential_class_meta_impls(&mut self, items: &mut ThinVec<Box<r::Item>>) {
+        if self.exist_meta_members.is_empty() {
+            return;
+        }
+        let mut extra = ThinVec::new();
+        let mut class_metas: crate::fx::HashSet<(String, String)> = Default::default();
+        for it in items.iter_mut() {
+            let sp = it.span;
+            let r::ItemKind::Impl(im) = &mut it.kind else { continue };
+            let Some(tr) = &im.of_trait else { continue };
+            let Some(p) = tr.trait_ref.path.segments.last().map(|s| s.ident.name.to_string()) else { continue };
+            // an object of a hierarchy: its `any P` as its own class's reference, for an object
+            // made through a metatype (`ClassType<dyn R__Meta>`'s initializers)
+            if let Some(x) = self.object_class_of(&im.self_ty)
+                && self.existential_protos.contains(&p)
+                && self.exist_meta_members.contains_key(&p)
+                && self.existential_meta_root(&x, &p).is_some()
+                && !self.is_sendable_class(&x)
+            {
+                let rf = if self.is_dispatch_class(&x) { format!("dyn {x}__Class") } else { x.clone() };
+                let src = format!(
+                    "impl X {{ fn __ts_any_{p}(self: ::std::rc::Rc<Self>) -> ::std::option::Option<::std::boxed::Box<dyn {p}>> where Self: 'static {{ ::std::option::Option::Some(::std::boxed::Box::new(self as ::std::rc::Rc<{rf}>) as ::std::boxed::Box<dyn {p}>) }} }}"
+                );
+                for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                    if let r::ItemKind::Impl(pi) = parsed.kind {
+                        im.items.extend(pi.items);
+                    }
+                }
+                continue;
+            }
+            let Some(dynty) = Self::dyn_class_ref(&im.self_ty) else { continue };
+            let Some(c) = Self::dyn_class_name(&dynty) else { continue };
+            if !self.existential_protos.contains(&p) || !self.exist_meta_members.contains_key(&p) {
+                continue;
+            }
+            let Some(root) = self.existential_meta_root(&c, &p) else { continue };
+            let src = format!(
+                "impl X {{ fn __ts_meta_dyn_{p}(&self) -> ::std::option::Option<::std::rc::Rc<dyn __TsMeta_{p}>> where Self: 'static {{ ::std::option::Option::Some(::std::rc::Rc::new(::rustyswift_rt::ClassType(self.__meta_{root}())) as ::std::rc::Rc<dyn __TsMeta_{p}>) }} }}"
+            );
+            for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                if let r::ItemKind::Impl(pi) = parsed.kind {
+                    im.items.extend(pi.items);
+                }
+            }
+            if class_metas.insert((p.clone(), root.clone())) {
+                extra.extend(self.existential_meta_class_items(&p, &root, sp));
+            }
+        }
+        items.extend(extra);
+    }
+
     /// `C` of `dyn C__Class`.
     fn dyn_class_name(t: &r::Ty) -> Option<String> {
         let r::TyKind::TraitObject(bounds, _) = &t.kind else { return None };
@@ -339,13 +394,13 @@ impl Lcx<'_> {
     /// once every impl of the crate exists.
     pub fn self_req_impls(&mut self, items: &mut ThinVec<Box<r::Item>>) {
         self.self_req_any_glue(items);
+        self.existential_class_meta_impls(items);
         self.extern_self_reqs();
         if self.self_reqs.is_empty() {
             return;
         }
         let mut extra = ThinVec::new();
         let mut reported: crate::fx::HashSet<(String, String)> = Default::default();
-        let mut class_metas: crate::fx::HashSet<(String, String)> = Default::default();
         for it in items.iter_mut() {
             let r::ItemKind::Impl(im) = &mut it.kind else { continue };
             let Some(tr) = &im.of_trait else { continue };
@@ -373,11 +428,13 @@ impl Lcx<'_> {
                         }
                         continue;
                     }
-                    // (a static requirement of a hierarchy is reported where the class declares it)
+                    // (a static requirement of a hierarchy is reported with its conformance, `hier_static_reqs`)
                     if hier && q.is_static && !q.is_init {
                         continue;
                     }
-                    if hier && q.decl.sig.header.coroutine_marker.is_some() {
+                    // (an `async` initializer is awaited where it is called, below; not a throwing one)
+                    let is_async = q.decl.sig.header.coroutine_marker.is_some();
+                    if hier && is_async && !q.is_init {
                         // (once for the requirement, the first class of the hierarchy)
                         if reported.insert((String::new(), q.name.clone())) {
                             self.err(q.span, format!("a class with a superclass or subclasses ('{c}') conforming to an 'async' requirement returning 'Self' ('{}') is not supported in rustyswift yet", q.name));
@@ -410,15 +467,21 @@ impl Lcx<'_> {
                                 match &err {
                                     Some(e) => {
                                         let rt = self.rb.ty_global_generic(&["std", "result", "Result"], thin_vec![self.rb.ty_infer(fsp), e.clone()], fsp);
-                                        let clo = self.rb.closure(ThinVec::new(), Some(rt), b, false, fsp);
-                                        self.rb.call(self.rb.paren(clo, fsp), ThinVec::new(), fsp)
+                                        let mut clo = self.rb.closure(ThinVec::new(), Some(rt), b, false, fsp);
+                                        // (an `async` one's: an `async` closure, awaited)
+                                        if is_async && let r::ExprKind::Closure(cl) = &mut clo.kind {
+                                            cl.coroutine_marker = Some(r::CoroutineMarker::new(r::CoroutineKind::Async, fsp));
+                                        }
+                                        let c = self.rb.call(self.rb.paren(clo, fsp), ThinVec::new(), fsp);
+                                        if is_async { self.rb.await_(c, fsp) } else { c }
                                     }
                                     None => b,
                                 }
                             }
                             None => {
                                 let iargs = self.fwd_args(&of, fsp);
-                                self.rb.call(self.rb.expr_path(self.rb.path(&["Self", &q.name], fsp)), iargs, fsp)
+                                let c = self.rb.call(self.rb.expr_path(self.rb.path(&["Self", &q.name], fsp)), iargs, fsp);
+                                if is_async { self.rb.await_(c, fsp) } else { c }
                             }
                         };
                         let obj = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "ClassObject"], fsp), false)], fsp);
@@ -447,6 +510,7 @@ impl Lcx<'_> {
                         oargs.extend(args);
                         let callee = self.rb.expr_qpath(self.rb.ty_name("Self", fsp), self.rb.path(&[&p], fsp), &format!("__ts_obj_{}", q.name), fsp);
                         let call = self.rb.call(callee, oargs, fsp);
+                        let call = if is_async { self.rb.await_(call, fsp) } else { call };
                         let d = if err.is_some() {
                             let cast = self.object_cast(self.rb.expr_ident("__r", fsp), "ts_downcast_object", im.self_ty.clone(), q.optional, fsp);
                             self.opt_map(call, "__r", cast, fsp)
@@ -478,28 +542,7 @@ impl Lcx<'_> {
                     extra.push(self.rb.impl_(g, None, im.self_ty.clone(), inherent, sp));
                 }
             } else if let Some(dynty) = Self::dyn_class_ref(&im.self_ty) {
-                // `any P.Type` of a hierarchy's class (`exist_meta.rs`): `type(of: x)` is the
-                // dynamic class's metatype
-                if let Some(c) = Self::dyn_class_name(&dynty)
-                    && self.existential_protos.contains(&p)
-                    && self.exist_meta_members.contains_key(&p)
-                    && let Some(root) = self.existential_meta_root(&c, &p)
-                {
-                    let src = format!(
-                        "impl X {{ fn __ts_meta_dyn_{p}(&self) -> ::std::option::Option<::std::rc::Rc<dyn __TsMeta_{p}>> where Self: 'static {{ ::std::option::Option::Some(::std::rc::Rc::new(::rustyswift_rt::ClassType(self.__meta_{root}())) as ::std::rc::Rc<dyn __TsMeta_{p}>) }} }}"
-                    );
-                    for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
-                        if let r::ItemKind::Impl(pi) = parsed.kind {
-                            im.items.extend(pi.items);
-                        }
-                    }
-                    if class_metas.insert((p.clone(), root.clone())) {
-                        extra.extend(self.existential_meta_class_items(&p, &root, sp));
-                    }
-                }
-                // `impl P for Rc<dyn C__Class>`: the dynamic class's witness, downcast; an
-                // initializer is the class's own (`<C as P>::__ts_obj_init__v(v)`)
-                for q in reqs.iter().filter(|q| (!q.is_static || q.is_init) && (q.plain_self || q.optional) && q.decl.sig.header.coroutine_marker.is_none()) {
+                for q in reqs.iter().filter(|q| (!q.is_static || q.is_init) && (q.plain_self || q.optional) && (q.decl.sig.header.coroutine_marker.is_none() || q.is_init)) {
                     let fsp = q.decl.sig.span;
                     if !im.items.iter().any(|a| matches!(&a.kind, r::AssocItemKind::Fn(f) if f.ident.name.as_str() == q.name)) {
                         if !q.is_init {
@@ -521,6 +564,7 @@ impl Lcx<'_> {
                     }
                     oargs.extend(self.fwd_args(f, fsp));
                     let call = self.rb.call(callee, oargs, fsp);
+                    let call = if q.decl.sig.header.coroutine_marker.is_some() { self.rb.await_(call, fsp) } else { call };
                     let d = if Self::result_err(&q.decl.sig.decl.output).is_some() {
                         let cast = self.object_cast(self.rb.expr_ident("__r", fsp), "ts_downcast_dyn_object", dynty.clone(), q.optional, fsp);
                         self.opt_map(call, "__r", cast, fsp)
