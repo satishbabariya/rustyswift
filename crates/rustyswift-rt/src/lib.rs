@@ -95,6 +95,8 @@ pub use any_value::{
     SwiftAny, SwiftAnyEq, SwiftConforms, ts_any, ts_any_conforming, ts_any_conforming_described, ts_any_described, ts_any_described_with_conforms, ts_any_object, ts_any_set_object,
     ts_any_with_conforms, ts_conformance,
 };
+pub mod opened;
+pub use opened::{TsOpen, ts_open_arg, ts_opened};
 pub mod array;
 pub mod character;
 pub mod class;

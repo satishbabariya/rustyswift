@@ -734,6 +734,13 @@ impl<'a> Lcx<'a> {
         {
             return v;
         }
+        // a sequence of values where one of `Any` is expected (`any Sequence`, `any Collection`,
+        // `any IteratorProtocol` erase their elements): each element boxed
+        if let Some(t) = expected
+            && let Some(v) = self.any_elements_coerce(e, t, sp)
+        {
+            return v;
+        }
         // a sequence where `any Sequence<T>` (an `AnySequence<T>`) is expected: `AnySequence::new(v)`;
         // a collection that is not an Array where `any Collection<T>` (an Array) is: a copy of its
         // elements, `ts_array(&v)` (`erased_std_sequence`)
@@ -5050,6 +5057,83 @@ impl<'a> Lcx<'a> {
         self.rb.addr_of(false, h, sp)
     }
 
+    /// `v` where a `[Any]`, an `AnySequence<Any>` or an `AnyIterator<Any>` is expected, from a
+    /// sequence (or iterator) whose elements are not `Any`: its elements boxed, `ts_any`.
+    fn any_elements_coerce(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let is_any = |t: &Type| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Any" && s[0].generic_args.is_empty());
+        if self.ix.types.contains("Any") || matches!(e.kind, ExprKind::Ternary(..)) {
+            return None;
+        }
+        let want = self.norm_ty(expected);
+        // (an Array literal: of `Any` elements itself)
+        if let ExprKind::Array(_) = e.kind {
+            let TypeKind::Path(segs) = &want.kind else { return None };
+            if !(segs.len() == 1 && segs[0].name.name == "AnySequence" && segs[0].generic_args.first().is_some_and(is_any) && !self.ix.types.contains("AnySequence")) {
+                return None;
+            }
+            let arr = Type { kind: TypeKind::Array(Box::new(segs[0].generic_args[0].clone())), span: e.span };
+            let v = self.expr_with(e, Some(&arr));
+            return Some(self.rb.call_global(&["rustyswift_rt", "AnySequence", "new"], thin_vec![v], sp));
+        }
+        let kind = match &want.kind {
+            TypeKind::Array(x) if is_any(x) => 0,
+            TypeKind::Path(segs) if segs.len() == 1 && let [x] = segs[0].generic_args.as_slice() && is_any(x) => match segs[0].name.name.as_str() {
+                "AnySequence" if !self.ix.types.contains("AnySequence") => 1,
+                "AnyIterator" if !self.ix.types.contains("AnyIterator") => 2,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if kind == 2 {
+            // (an iterator: an Array's `makeIterator()`, an `AnyIterator<T>`)
+            let el = match &e.kind {
+                ExprKind::Call(f, args) if args.is_empty() && let ExprKind::Member(base, m) = &f.kind && m.name == "makeIterator" => match self.type_of(base).map(|t| self.norm_ty(&t).kind) {
+                    Some(TypeKind::Array(x)) => *x,
+                    _ => return None,
+                },
+                _ => match self.type_of(e).map(|t| self.norm_ty(&t).kind) {
+                    Some(TypeKind::Path(segs)) if segs.len() == 1 && segs[0].name.name == "AnyIterator" && segs[0].generic_args.len() == 1 && !self.ix.types.contains("AnyIterator") => segs[0].generic_args[0].clone(),
+                    _ => return None,
+                },
+            };
+            if is_any(&el) {
+                return None;
+            }
+            let v = self.expr_with(e, None);
+            let boxed = self.rb.expr_path(self.rb.global_path(&["rustyswift_rt", "ts_any"], sp));
+            let mapped = self.rb.call_global(&["std", "iter", "Iterator", "map"], thin_vec![v, boxed], sp);
+            return Some(self.rb.call_global(&["rustyswift_rt", "AnyIterator", "new"], thin_vec![mapped], sp));
+        }
+        let vt = self.norm_ty(&self.type_of(e)?);
+        if matches!(vt.kind, TypeKind::Infer) || self.is_text_value(e) {
+            return None;
+        }
+        let known = matches!(vt.kind, TypeKind::Array(_))
+            || crate::index::type_head_name(&vt).is_some_and(|n| (matches!(n.as_str(), "Set" | "AnySequence") && !self.ix.types.contains(&n)));
+        if !known && kind == 0 {
+            return None;
+        }
+        let el = self.elem_type(e)?;
+        if is_any(&el) || matches!(el.kind, TypeKind::Infer) {
+            return None;
+        }
+        let v = self.expr_with(e, None);
+        if kind == 1 {
+            // (lazily, as the sequence is: each pass maps a fresh iterator of a copy)
+            let src = "{ let __ts_s = __ts_v; ::rustyswift_rt::AnySequence::from_fn(move || ::std::iter::Iterator::map(::std::iter::IntoIterator::into_iter(::std::clone::Clone::clone(&__ts_s)), ::rustyswift_rt::ts_any)) }";
+            let body = super::assoc_exist::parse_expr_src(self, src, sp)?;
+            let arm = self.rb.arm(self.rb.pat_ident("__ts_v", false, sp), None, body, sp);
+            return Some(self.rb.match_(v, thin_vec![arm], sp));
+        }
+        let r = self.rb.addr_of(false, v, sp);
+        let arr = self.rb.call_global(&["rustyswift_rt", "ts_array"], thin_vec![r], sp);
+        let it = self.rb.call_global(&["std", "iter", "IntoIterator", "into_iter"], thin_vec![arr], sp);
+        let boxed = self.rb.expr_path(self.rb.global_path(&["rustyswift_rt", "ts_any"], sp));
+        let mapped = self.rb.call_global(&["std", "iter", "Iterator", "map"], thin_vec![it, boxed], sp);
+        let vec = self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp);
+        Some(if kind == 0 { vec } else { self.rb.call_global(&["rustyswift_rt", "AnySequence", "new"], thin_vec![vec], sp) })
+    }
+
     /// An assignment target that goes through a setter: `(base, property)`.
     /// Whether a property set through `base` goes through a class-constrained protocol: `base`
     /// is an `any P` (or `P?` unwrapped) of a protocol whose conformers are all classes, or
@@ -5067,6 +5151,14 @@ impl<'a> Lcx<'a> {
                     TypeKind::Path(segs) if segs.len() == 1 => Some(segs[0].name.name.clone()),
                     _ => None,
                 }
+            })
+            // (a value of a generic type bound by a class-constrained protocol)
+            .or_else(|| match self.type_of(base).map(|t| t.kind) {
+                Some(TypeKind::Path(segs)) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name) => self
+                    .generic_protocols(&segs[0].name.name)
+                    .into_iter()
+                    .find(|p| self.ix.owners_for(p).iter().any(|o| self.ix.class_protocols.contains(o))),
+                _ => None,
             })
         };
         // only a `{ get set }` requirement has the hidden setter (a computed property that a
@@ -5698,6 +5790,7 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 }).collect();
                 let outer_roots = std::mem::replace(&mut self.call_inout_roots, inout_roots);
+                let saved_ptys = std::mem::replace(&mut self.callee_param_types, substituted.iter().map(|p| p.ty.clone()).collect());
                 for ((p, m), orig) in substituted.iter().zip(mapping).zip(&f.params) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
@@ -5869,6 +5962,7 @@ impl<'a> Lcx<'a> {
                 }
                 self.call_inout_roots = outer_roots;
                 self.callee_bounds = saved_bounds;
+                self.callee_param_types = saved_ptys;
                 self.hoist_inout_conflicts(&f.params, args, &mut out);
                 return (f.mangled.clone(), out, Some(f.clone()));
             }
@@ -6759,9 +6853,25 @@ impl<'a> Lcx<'a> {
     }
 
     pub(super) fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
+        // an `any P` opened for a generic parameter, whose static requirements (or initializers)
+        // the callee may call: what they are called on is remembered for the call
+        // (`ts_open_arg`, a temporary of the call's statement)
+        match self.note_opened_existential(&a.value, &p.ty) {
+            Some(key) => {
+                let v = self.arg_for_param_inner(a, p);
+                let sp = self.sp(a.span);
+                let g = self.rb.call_global(&["rustyswift_rt", "TsOpen", "new"], ThinVec::new(), sp);
+                let g = self.rb.addr_of(false, g, sp);
+                let Some(k) = super::assoc_exist::parse_expr_src(self, &key, sp) else { return v };
+                self.rb.call_global(&["rustyswift_rt", "ts_open_arg"], thin_vec![g, v, k], sp)
+            }
+            None => self.arg_for_param_inner(a, p),
+        }
+    }
+
+    fn arg_for_param_inner(&mut self, a: &Arg, p: &Param) -> PExpr {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
-        self.note_opened_existential(&a.value, &p.ty);
         let expect = if generic { None } else { Some(&p.ty) };
         // `pay(5)` with `pay(_ x: Money)`, `Money: ExpressibleByIntegerLiteral`
         if let Some(t) = expect

@@ -64,14 +64,39 @@ generic `AnyBoxer` helpers.
 - A generic value in an `Any` prints as itself: `any_value` picks its describer with a
   specialization trait (`TsDescriber`) of the runtime, which already uses `specialization`.
 
+## Round 3
+
+- An associated type whose name a Rust supertrait's associated type also has (`Iterator::Item`,
+  `Add::Output`, the runtime's `SubscriptGet::Value`) is projected as `<T as P>::Item`
+  (`Index::assoc_qualifier`): `T::Item` would be ambiguous (E0221) or, in a supertrait bound,
+  cyclic (E0391). Only protocols that refine a trait outside the program, or have a subscript
+  requirement, are qualified.
+- A class-constrained protocol's `any P` is `Rc<dyn __TsDyn_P>`, like `Rc<dyn P>` without
+  associated types: the companion refines `ClassObject`, its blanket impl is for the object
+  (`Leaf`, not `Rc<Leaf>`), and `impl P for dyn __TsDyn_P` lets the class protocol's own
+  `impl P for Rc<T>` cover the existential. Identity, casts and printing are the class
+  existential's.
+- `Identifiable`'s companion is written in the core, with the conformance glue whatever the core
+  uses. `any Sequence`, `any Collection` and `any IteratorProtocol` without an element are those
+  of `Any` (`AnySequence<Any>`, `[Any]`, `AnyIterator<Any>`), and a sequence passed for one has its
+  elements boxed (lazily for `any Sequence`).
+- A protocol with a generic requirement has a companion too. The box's own member is generic and
+  boxes the arguments of a type parameter as `Any`; the companion calls the value's member with
+  `Any` for the type parameter, so its constraints must be ones `Any` meets.
+- Static requirements and initializers of an opened `any P`: the call that opens it remembers
+  what to call them on in a thread-local stack (`ts_open_arg`, guarded by a temporary of the
+  call's statement): a copy of the box (whose companion has a member per static requirement), or
+  for a protocol without associated types the value's metatype (`__TsMeta_P`). The box's static
+  member calls the latest one (`ts_opened`). The stack is a field of the runtime's one
+  thread-local (`errors::TsLocals`): a second thread-local would add code of its own to the
+  runtime and move the code of every program.
+- A type parameter that another parameter mentions is not opened (Swift's error).
+
 ## Deviations (errors, Swift-style)
 
 - No `any P` when `P` has a `where` clause other than bounds on its own associated types or
-  `==` on an inherited one, is class-constrained, or is a standard library protocol
-  (`Identifiable`).
-- On `any P`, a member taking an associated type or `Self`: Swift's own error. A generic
-  requirement: an error (Swift calls it only on an opened value).
-- Opening an `any P` whose protocol has a static requirement without a default or an
-  initializer, or associated types and a generic requirement: an error. Opening the same
-  existential for two parameters of one type `T` is accepted, where Swift rejects it.
+  `==` on an inherited one, or is class-constrained with primary associated types or `Sendable`.
+- On `any P`, a member taking an associated type or `Self`: Swift's own error.
+- A generic requirement whose type parameter has a constraint `Any` does not meet: an error on
+  `any P`, and opening such an `any P` is one too.
 - `any Hashable` compares with `==` (Swift requires `AnyHashable`).
