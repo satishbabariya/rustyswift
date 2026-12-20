@@ -1,6 +1,7 @@
-// error: cannot assign to `total`, as it is a captured variable in a `Fn` closure
+// error: mutation of captured var 'total' in concurrently-executing code
+// not-error: `Fn` closure
 // A `@Sendable` closure may run concurrently with itself, so it cannot mutate what it captured
-// (Swift: "mutation of captured var 'total' in concurrently-executing code").
+// (Swift's message).
 func each(_ xs: [Int], _ body: @Sendable (Int) -> Void) {
     for x in xs { body(x) }
 }

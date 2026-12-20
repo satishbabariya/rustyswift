@@ -63,7 +63,7 @@ pub fn emitter(opts: &Options, sm: Arc<SourceMap>) -> Box<DynEmitter> {
         ),
     };
     let raw = std::env::var_os("RUSTYSWIFT_RUST_DIAGNOSTICS").is_some_and(|v| !v.is_empty() && v != "0");
-    Box::new(SwiftEmitter { inner, sm, raw, held: vec![], shown_warnings: 0 })
+    Box::new(SwiftEmitter { inner, sm, raw, held: vec![], shown_warnings: 0, sendable_shown: Default::default(), dropped_errors: 0 })
 }
 
 pub struct SwiftEmitter {
@@ -76,6 +76,12 @@ pub struct SwiftEmitter {
     /// warnings shown: rustc's closing count ("2 warnings emitted") also counts the warnings
     /// about generated code that are not shown, so it is replaced by this one
     shown_warnings: usize,
+    /// the Sendable errors shown, by message and primary span: in threaded mode a value that is
+    /// not Sendable fails `SwiftSendable`, `Send` and `Sync` at once, which is one Swift error
+    sendable_shown: std::collections::HashSet<(String, u32, u32)>,
+    /// errors not shown as duplicates of one already shown: rustc's "aborting due to N previous
+    /// errors" counts them
+    dropped_errors: usize,
 }
 
 /// A value passed where a Rust function takes a reference: a `String` for a `&str`, `&String`
@@ -149,6 +155,8 @@ impl SwiftEmitter {
         {
             // "1 warning emitted", "aborting due to 2 previous errors; 1 warning emitted"
             let (head, _) = rest;
+            let head = head.map(|h| self.recount(h));
+            let head = head.as_deref();
             let n = self.shown_warnings;
             let count = format!("{n} warning{} emitted", if n == 1 { "" } else { "s" });
             let text = match (head, n) {
@@ -162,12 +170,47 @@ impl SwiftEmitter {
             self.inner.emit_diagnostic(d);
             return;
         }
+        // "aborting due to 3 previous errors", less the duplicates not shown
+        if self.dropped_errors > 0
+            && diag.span.primary_spans().is_empty()
+            && let [(m, _)] = diag.messages.as_slice()
+            && let Some(text) = m.as_str()
+            && text.starts_with("aborting due to ")
+        {
+            let text = self.recount(text);
+            let mut d = diag;
+            d.messages = vec![(DiagMessage::from(text), Style::NoStyle)];
+            self.inner.emit_diagnostic(d);
+            return;
+        }
         if let Some(diag) = self.swiftify(diag) {
             if matches!(diag.level(), rustc_errors::Level::Warning(_)) {
                 self.shown_warnings += 1;
             }
+            // one Swift error for a value that fails `SwiftSendable`, `Send` and `Sync`
+            if diag.is_error()
+                && let [(m, _)] = diag.messages.as_slice()
+                && let Some(text) = m.as_str()
+                && (text.ends_with("does not conform to the 'Sendable' protocol") || text.contains("in a '@Sendable' closure"))
+                && let Some(sp) = diag.span.primary_span()
+                && !self.sendable_shown.insert((text.to_string(), sp.lo().0, sp.hi().0))
+            {
+                self.dropped_errors += 1;
+                return;
+            }
             self.inner.emit_diagnostic(diag);
         }
+    }
+
+    /// "aborting due to N previous errors" with N less the errors not shown as duplicates.
+    fn recount(&self, text: &str) -> String {
+        let Some(rest) = text.strip_prefix("aborting due to ").filter(|_| self.dropped_errors > 0) else { return text.to_string() };
+        let (n, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+        let Ok(n) = n.parse::<usize>() else { return text.to_string() };
+        let n = n.saturating_sub(self.dropped_errors).max(1);
+        let tail = tail.trim_start_matches("previous errors").trim_start_matches("previous error");
+        let what = if n == 1 { "previous error" } else { "previous errors" };
+        format!("aborting due to {n} {what}{tail}")
     }
 }
 
@@ -229,6 +272,13 @@ impl Emitter for SwiftEmitter {
     fn source_map(&self) -> Option<&SourceMap> {
         self.inner.source_map()
     }
+}
+
+/// Threaded mode: the type of rustc's "`Log` cannot be sent between threads safely" (or "shared"),
+/// which a `Sendable` bound's `Send + Sync` reports beside `SwiftSendable`.
+fn thread_safety_type(title: &str) -> Option<&str> {
+    let t = title.strip_suffix(" cannot be sent between threads safely").or_else(|| title.strip_suffix(" cannot be shared between threads safely"))?;
+    t.strip_prefix('`')?.strip_suffix('`')
 }
 
 /// A span label: like a message, but rustc also labels operands with a bare type
@@ -295,6 +345,26 @@ impl SwiftEmitter {
             diag.children.clear();
             diag.suggestions = Suggestions::Enabled(vec![]);
             diag.span = self.rewrite_multispan(&diag.span, &fmt, true);
+            diag.args = args;
+            return Some(diag);
+        }
+        // a `@Sendable` closure is `Fn` (it may run concurrently with itself): mutating what it
+        // captured is Swift's "mutation of captured var 'x' in concurrently-executing code"
+        if diag.is_error()
+            && let Some(name) = title
+                .strip_prefix("cannot assign to `")
+                .and_then(|r| r.strip_suffix("`, as it is a captured variable in a `Fn` closure"))
+                .or_else(|| title.strip_prefix("cannot borrow `").and_then(|r| r.strip_suffix("` as mutable, as it is a captured variable in a `Fn` closure")))
+            && !name.contains(['.', '*', '['])
+        {
+            diag.messages = vec![(DiagMessage::from(format!("mutation of captured var '{name}' in concurrently-executing code")), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            for sp in diag.span.primary_spans() {
+                span.push_primary_span(*sp);
+            }
+            diag.span = self.rewrite_multispan(&span, &fmt, true);
+            diag.children = vec![help(format!("the closure may run concurrently with itself (a '@Sendable' closure, or an escaping async one that tasks share), so it cannot change '{name}'; return the new value, or keep it in an actor"))];
+            diag.suggestions = Suggestions::Enabled(vec![]);
             diag.args = args;
             return Some(diag);
         }
@@ -404,7 +474,7 @@ impl SwiftEmitter {
             kept.clear();
         // `T: Sendable` (`rustyswift_rt::SwiftSendable`, an auto trait): rustc names the part
         // that is not Sendable, which for a class is its self pointer
-        } else if let Some(ty) = title.strip_prefix("type '").and_then(|r| r.strip_suffix("' does not conform to the 'Sendable' protocol")) {
+        } else if let Some(ty) = title.strip_prefix("type '").and_then(|r| r.strip_suffix("' does not conform to the 'Sendable' protocol")).or_else(|| thread_safety_type(&title)) {
             let ty = ty.strip_prefix("rustyswift_rt::SelfRef<").and_then(|t| t.strip_suffix('>')).unwrap_or(ty);
             let mut ty = rewrite_code(ty);
             // a trait object prints in parentheses: `((Int) -> Int)`
@@ -416,16 +486,37 @@ impl SwiftEmitter {
             {
                 ty = inner.to_string();
             }
-            diag.messages = vec![(DiagMessage::from(format!("type '{ty}' does not conform to the 'Sendable' protocol")), Style::NoStyle)];
+            // a `@Sendable` closure that captures it: "required because `c` is used within this
+            // closure", at the use
+            let capture = children.iter().find_map(|c| {
+                let m: String = c.messages.iter().map(|(m, _)| fmt(m)).collect();
+                let name = m.strip_prefix("required because `")?.strip_suffix("` is used within this closure")?.to_string();
+                Some((name, c.span.primary_span()?))
+            });
             let mut span = MultiSpan::new();
-            for sp in diag.span.primary_spans() {
-                span.push_primary_span(*sp);
-                span.push_span_label(*sp, format!("'{ty}' is not 'Sendable'"));
+            match &capture {
+                Some((name, at)) => {
+                    diag.messages = vec![(DiagMessage::from(format!("capture of '{name}' with non-Sendable type '{ty}' in a '@Sendable' closure")), Style::NoStyle)];
+                    span.push_primary_span(*at);
+                    span.push_span_label(*at, format!("'{ty}' is not 'Sendable'"));
+                }
+                None => {
+                    diag.messages = vec![(DiagMessage::from(format!("type '{ty}' does not conform to the 'Sendable' protocol")), Style::NoStyle)];
+                    for sp in diag.span.primary_spans() {
+                        span.push_primary_span(*sp);
+                        span.push_span_label(*sp, format!("'{ty}' is not 'Sendable'"));
+                    }
+                }
             }
             diag.span = span;
             children.retain(|c| {
                 let m: String = c.messages.iter().map(|(m, _)| fmt(m)).collect();
-                !m.contains("SwiftSendable") && !m.contains("RcInner") && !m.contains("pattern_type") && m != format!("required because it appears within the type `{ty}`")
+                !m.contains("SwiftSendable")
+                    && !m.contains("RcInner")
+                    && !m.contains("pattern_type")
+                    && !m.contains("is used within this closure")
+                    && !(m.starts_with("the trait `") && (m.contains("Send` is not implemented") || m.contains("Sync` is not implemented")))
+                    && m != format!("required because it appears within the type `{ty}`")
             });
             kept.clear();
         // the runtime's helper traits, in Swift's words (#317)

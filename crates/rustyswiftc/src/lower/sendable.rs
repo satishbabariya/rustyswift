@@ -189,6 +189,35 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// A `@Sendable` `async` closure (a closure for a `@Sendable () async -> T`): what it
+    /// captures must be Sendable, as Swift checks ("capture of 'log' with non-Sendable type
+    /// 'Log' in a '@Sendable' closure"). A synchronous one is `Fn + SwiftSendable`, so rustc
+    /// checks it (and the diagnostics say it in these words); an async one is still lowered as
+    /// any async closure (`is_send_fn`), so the check is made here.
+    pub fn check_sendable_async_captures(&mut self, c: &Closure) {
+        let Some(outer) = self.fns.last() else { return };
+        let mut own: Vec<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+        super::task::declared_names(&c.body, &mut own);
+        let mut used: Vec<(String, rustyswift_syntax::Span)> = vec![];
+        super::class::walk_block(&c.body, &mut |e| {
+            if let ExprKind::Ident(id, g) = &e.kind
+                && g.is_empty()
+                && !own.contains(&id.name)
+                && outer.locals.contains(&id.name)
+                && !used.iter().any(|(n, _)| *n == id.name)
+            {
+                used.push((id.name.clone(), id.span));
+            }
+            true
+        });
+        for (name, span) in used {
+            let Some(t) = self.var_type(&name) else { continue };
+            if let Some(ns) = self.non_sendable(&t, &[], &HashSet::default(), &mut vec![]) {
+                self.err_with_note(span, format!("capture of '{name}' with non-Sendable type '{}' in a '@Sendable' closure", super::globals::type_source(&t)), ns.note);
+            }
+        }
+    }
+
     /// Which references of classes conform to protocol `p` (not class-constrained) through a
     /// forwarding impl: (`Rc<__T>`, `Arc<__T>`). `Arc` when a `Sendable` class of this module
     /// conforms, and always for a protocol refining `Sendable`. (So a client's `Sendable` class

@@ -7547,6 +7547,10 @@ impl<'a> Lcx<'a> {
         }
         // a `@Sendable` closure is not isolated to the actor `self` is (`actor.rs`)
         let sendable_closure = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.sendable);
+        // (an async one's captures are checked here; rustc checks a synchronous one's)
+        if sendable_closure && is_async {
+            self.check_sendable_async_captures(c);
+        }
         let actor_turn = self.closure_actor_turn.take().or(if sendable_closure { Some(false) } else { None });
         let own_isolation = isolation.clone();
         self.fns.push(FnCtx {

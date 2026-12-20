@@ -905,6 +905,7 @@ impl<'a> Lcx<'a> {
         (self.actors, self.actor_free) = actor::collect(file);
         self.isolations = isolation::collect(file, &self.extern_items, &self.ix.types);
         self.check_global_actor_decls(file);
+        self.check_global_concurrency_safety(file);
         self.generic_protocols = file
             .items
             .iter()

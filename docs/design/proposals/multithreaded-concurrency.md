@@ -471,6 +471,30 @@ threads.
    and "future cannot be sent between threads safely" (where a `Send` bound is required:
    `@Sendable` closures, Sendable stored properties) into Swift's wording. Also "var 'x' is not
    concurrency-safe because it is nonisolated global shared mutable state", in threaded mode.
+   *Done* (`diagnostics/mod.rs`, `lower/sendable.rs`, `lower/isolation.rs`):
+   - rustc's "`X` cannot be sent/shared between threads safely" whose note names a captured
+     variable ("required because `c` is used within this closure") becomes "capture of 'c' with
+     non-Sendable type 'C' in a '@Sendable' closure" at the use, in both modes. Duplicates at
+     one span (rustc reports `Send` and `Sync` separately) are dropped, and the closing "aborting
+     due to N previous errors" counts what is shown.
+   - rustc's "cannot assign to `x`, as it is a captured variable in a `Fn` closure" (and the
+     "cannot borrow as mutable" form) becomes "mutation of captured var 'x' in
+     concurrently-executing code", as swiftc says for a `@Sendable` closure.
+   - An `async` `@Sendable` closure is not `Send` (stage 2 gap), so rustc says nothing about it;
+     the lowering checks its captures itself (`check_sendable_async_captures`): an outer local
+     whose type is not Sendable is the same "capture of …" error.
+   - In threaded mode, a `static var`, or a global `var` outside the main file, that is not
+     isolated to a global actor, not `@TaskLocal` and not `nonisolated` is "static property 'x'
+     is not concurrency-safe because it is nonisolated global shared mutable state" (or "var
+     'x' …"), with swiftc's notes. Main-file globals are exempt: swiftc treats them as
+     `@MainActor`, and the runtime keeps them on the main thread (stage 3).
+   - Deviation: "future cannot be sent between threads safely" has no case to rewrite. Nothing
+     the lowering emits requires a `Send` future: a task whose future is not `Send` runs on its
+     worker (§4) instead of being rejected. Its wording is left as rustc's.
+   - Tests: `tests/fail/sendable_closure_captures.swift`,
+     `sendable_async_closure_captures.swift`, `sendable_closure_mutation.swift`,
+     `shared_async_closure_mutation.swift`, `threads_sendable_bounds.swift`,
+     `threads_global_state.swift`; each was checked against swiftc 6.4.4 in Swift 6 mode.
 6. **`@unchecked Sendable` classes and `nonisolated(unsafe)`**, as trapping `Mutex` cells.
 7. **Optional.**
    - Region isolation's "sending … risks causing data races" checks (§4), so threaded mode

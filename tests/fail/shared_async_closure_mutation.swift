@@ -1,4 +1,5 @@
-// error: cannot borrow `n` as mutable, as it is a captured variable in a `Fn` closure
+// error: mutation of captured var 'n' in concurrently-executing code
+// not-error: `Fn` closure
 // An `@escaping` async closure that tasks call may run concurrently with itself, so it
 // cannot mutate what it captured (as a `@Sendable` closure cannot).
 func twice(_ op: @escaping () async -> Int) async -> Int {
