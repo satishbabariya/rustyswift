@@ -194,6 +194,9 @@ see: a concrete parameter type is preferred to a generic one, and an overload th
 defaulted arguments out is preferred. The differences:
 
 - A referenced but uncalled overloaded name (`let f = describe`) is an error.
+- Overloads that differ only in their result type are chosen by the type an annotation, a
+  parameter, an `as` coercion or a `return` gives the call; Swift also uses how the result is
+  used in a larger expression (`value() + 1`), which RustySwift reports as ambiguous.
 - Methods named like a protocol requirement must differ in labels: a witness is found by name.
 - Local functions (declared in a function body) cannot be overloaded by parameter type; give
   them different labels. Initializers can be (`init(_ x: Int)` and `init(_ x: String)`), except

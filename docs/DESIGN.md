@@ -3034,7 +3034,18 @@ no fit otherwise leaves the call to the ordinary label lookup.
   interface. `main.rs` renames each external interface with `rename_with` (which also sees the
   other modules' protocol requirements) and merges its overload sets into the client's.
 - *Still rejected.* Overloads of a protocol requirement's name (a witness is matched by name), and
-  two declarations with one signature ("invalid redeclaration").
+  two declarations with one signature and one result type ("invalid redeclaration").
+- *Overloads by result type.* Declarations with one signature and different result types
+  (`func value() -> Int`, `func value() -> String`) are an overload set too. Only these hash
+  their result into the name (`fnv(signature + " -> " + result)`), so every other overload keeps
+  its name; their `Candidate::ret` is set. When the argument fit leaves several, the lowering's
+  expected type for the call (`expr_with`'s `expected`: an annotation, a parameter's type, an
+  `as` coercion, a `return`) chooses the overload whose result is that type, else the one whose
+  result it makes optional. `as` and `borrowing` parameters pass the type through
+  (`Lcx::chosen_by_result`). With no context: Swift's "ambiguous use of 'value()'" (the base
+  name alone when every argument is unlabeled), and with a context no overload returns, "no
+  'value' candidates produce the expected contextual result type 'Double'", at the callee's
+  name. `type_of` has no expected type, so such a call types as unknown.
 - *What the user sees.* `diagnostics::text::demangle` drops the `_ts` + hash suffix.
 - *Closure arguments (#317).* A closure fits a function-typed parameter when its written
   parameter types match, or, for `$n` closures, when the highest `$n` it uses gives the

@@ -31,3 +31,7 @@ print(sum(1, 2, 3), sum(Shape.circle(radius: 1), Shape.rectangle(width: 1, heigh
 print(Shape.circle(radius: 1).scaled(by: 2).area, Shape.circle(radius: 1).scaled(by: 2.6).area)
 // the library's initializers overloaded by parameter type (#326)
 print(Shape(3).area, Shape(2.0).area)
+// the library's overloads by result type
+let un: Int = defaultUnit()
+let pn: Double = Point(x: 3, y: 4).norm()
+print(un, defaultUnit() as String, Point(x: 3, y: -4).norm() as Int, pn)

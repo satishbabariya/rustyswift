@@ -247,6 +247,45 @@ print(scale(3))
 ambiguous use of `scale(_:)`
 ```
 
+Functions, methods and static methods may also differ only in their result type. The call's
+context then picks one: a type annotation, the type of the parameter it is passed to, an `as`
+coercion, or the result type a `return` gives it:
+
+```swift
+func value() -> Int { 42 }
+func value() -> String { "forty-two" }
+
+struct Reading {
+    var celsius: Double
+    func shown() -> String { "\(celsius)°C" }
+    func shown() -> Double { celsius * 9 / 5 + 32 }
+}
+
+func twice(_ n: Int) -> Int { n * 2 }
+
+let n: Int = value()
+let r = Reading(celsius: 20)
+let f: Double = r.shown()
+print(n, value() as String, twice(value()), r.shown() as String, f)
+```
+
+```output
+42 forty-two 84 20.0°C 68.0
+```
+
+Without such a context the call is ambiguous, as in Swift (`let x = value()`); the result is
+not inferred from how it is used later (`value() + 1` needs `value() as Int`):
+
+```swift,fail
+func value() -> Int { 42 }
+func value() -> String { "forty-two" }
+let x = value()
+```
+
+```error
+ambiguous use of 'value()'
+```
+
 ## Structs
 
 A struct has stored properties, computed properties, methods, initializers, static members and

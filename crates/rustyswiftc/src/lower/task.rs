@@ -622,7 +622,7 @@ impl Lcx<'_> {
         !super::class::walk_expr(e, &mut |x| match &x.kind {
             // an overload by parameter type: the chosen function (#317)
             ExprKind::Call(c, args)
-                if let Some(Ok(call)) = self.resolve_overload(c, args, x.span)
+                if let Some(Ok(call)) = self.resolve_overload(c, args, x.span, None)
                     && let ExprKind::Call(rc, _) = &call.kind
                     && !std::ptr::eq(&**rc, &**c) =>
             {

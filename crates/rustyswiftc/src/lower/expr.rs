@@ -553,7 +553,7 @@ impl<'a> Lcx<'a> {
         }
         // a call of a function overloaded by parameter type: the overload its arguments choose (#266)
         if let ExprKind::Call(callee, args) = &e.kind
-            && let Some(r) = self.resolve_overload(callee, args, e.span)
+            && let Some(r) = self.resolve_overload(callee, args, e.span, expected)
         {
             return match r {
                 Ok(call) => self.expr_with_unguarded(&call, expected),
@@ -1477,6 +1477,11 @@ impl<'a> Lcx<'a> {
                     // `players as [Entity]`: each element upcast
                     if let Some(v) = self.hier_array_upcast(inner, ty, true, sp).or_else(|| self.hier_upcast(inner, ty, sp)) {
                         return v;
+                    }
+                    // `value() as Int` with `value` overloaded by result type: the coercion
+                    // chooses the overload, and the call already has the type
+                    if self.chosen_by_result(inner, ty) {
+                        return self.expr_with(inner, Some(ty));
                     }
                     // `5 as UInt8` types the literal; anything else is an explicit `as` conversion
                     let i = if is_literalish(inner) { self.expr_with(inner, Some(ty)) } else { self.expr(inner) };
@@ -6141,6 +6146,11 @@ impl<'a> Lcx<'a> {
                     let v = self.expr_with(&a.value, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
                 }
+                // a call of functions overloaded by result type: the parameter's type chooses
+                _ if self.chosen_by_result(&a.value, &p.ty) => {
+                    let v = self.expr_with(&a.value, Some(&p.ty));
+                    self.rb.addr_of(false, v, sp)
+                }
                 ExprKind::Call(c, _) if matches!(c.kind, ExprKind::ImplicitMember(_)) => {
                     let v = self.expr_with(&a.value, Some(&p.ty));
                     self.rb.addr_of(false, v, sp)
@@ -8639,7 +8649,7 @@ fn surely_nonthrowing(e: &Expr, cx: &Lcx<'_>) -> bool {
 
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
     if let ExprKind::Call(callee, args) = &e.kind
-        && let Some(Ok(call)) = cx.resolve_overload(callee, args, e.span)
+        && let Some(Ok(call)) = cx.resolve_overload(callee, args, e.span, None)
     {
         return contains_known_throwing(&call, cx);
     }
