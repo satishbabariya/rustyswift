@@ -239,6 +239,8 @@ fn scopes(file: &mut File) -> Vec<(Option<String>, &mut Vec<Item>)> {
     // the top level is handled through `file.items` directly by the caller; here the types
     let mut rest = vec![];
     for it in top {
+        // (an `extension Substring` is an `extension String` by now, `main.rs`, and a scope of its own)
+        let text = crate::index::text_extension_owner(it, "String").filter(|o| o != "String");
         match &mut it.kind {
             ItemKind::Struct(s) | ItemKind::Class(s) => rest.push((Some(s.name.name.clone()), &mut s.members)),
             ItemKind::Enum(e) => rest.push((Some(e.name.name.clone()), &mut e.members)),
@@ -248,7 +250,7 @@ fn scopes(file: &mut File) -> Vec<(Option<String>, &mut Vec<Item>)> {
                 {
                     // `extension Array where Element == Int` and `… == String` are separate
                     // scopes: their members are for different types (#304)
-                    let mut owner = segs[0].name.name.clone();
+                    let mut owner = text.unwrap_or_else(|| segs[0].name.name.clone());
                     for r in &x.where_clause {
                         if let Requirement::SameType(a, b) = r {
                             owner.push_str(&format!(" {} == {}", type_text(a), type_text(b)));

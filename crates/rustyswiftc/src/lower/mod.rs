@@ -378,6 +378,9 @@ pub struct Lcx<'a> {
     /// the extended type or protocol as written (`String`, `Collection`) while
     /// `foreign_ext_depth` is set
     pub foreign_ext_head: String,
+    /// the text type an `extension String` was written for (`Substring`, `StringProtocol`,
+    /// `String`; `crate::index::text_extension_owner`) while `foreign_ext_depth` is set
+    pub foreign_ext_text: String,
     /// set with `closure_escaping`: spell the closure's parameter types out (they come from a
     /// generic callee's parameter, with its type parameters inferred from the call's context)
     pub closure_annotate: bool,
@@ -735,6 +738,7 @@ impl<'a> Lcx<'a> {
             twin_probe_declared: false,
             foreign_ext_depth: None,
             foreign_ext_head: String::new(),
+            foreign_ext_text: String::new(),
             closure_annotate: false,
             generic_call_expected: None,
             callee_bounds: Vec::new(),
@@ -1466,6 +1470,79 @@ pub(super) fn mentions_self_value(t: &rustyswift_syntax::ast::Type) -> bool {
         K::Function { params, ret, .. } => params.iter().any(mentions_self_value) || mentions_self_value(ret),
         _ => false,
     }
+}
+
+/// Swift's "invalid redeclaration" for the `let`s and `var`s of one scope (a statement list, or
+/// the top level) that declare a name twice: Rust would let the second shadow the first.
+pub fn redeclared_vars<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<rustyswift_syntax::Diagnostic> {
+    let mut seen: crate::fx::HashMap<&str, rustyswift_syntax::Span> = Default::default();
+    let mut out = vec![];
+    for it in items {
+        let ItemKind::Var(v) = &it.kind else { continue };
+        let mut names = vec![];
+        pattern_names(&v.pattern, &mut names);
+        for id in names {
+            match seen.get(id.name.as_str()) {
+                // (a declaration a pass copied keeps its span: not the program's second one)
+                Some(prev) if *prev != id.span => out.push(
+                    rustyswift_syntax::Diagnostic::error(id.span, format!("invalid redeclaration of `{}`", id.name))
+                        .with_label(*prev, format!("`{}` previously declared here", id.name)),
+                ),
+                Some(_) => {}
+                None => {
+                    seen.insert(&id.name, id.span);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The names a declaration's pattern binds: `x`, or each of `(a, b)`.
+fn pattern_names<'a>(p: &'a Pattern, out: &mut Vec<&'a Ident>) {
+    match &p.kind {
+        PatternKind::Ident(id) if id.name != "_" => out.push(id),
+        PatternKind::Tuple(ps) => ps.iter().for_each(|p| pattern_names(p, out)),
+        PatternKind::Typed(p, _) => pattern_names(p, out),
+        _ => {}
+    }
+}
+
+/// The text types whose extensions the program may give a member of the same name. A `Substring`
+/// is a `String` in the lowering, so each extension is a trait implemented for `String`, and Rust
+/// would call a call of the member ambiguous; Swift picks the receiver's static type's member.
+const TEXT_EXT_OWNERS: [&str; 3] = ["String", "Substring", "StringProtocol"];
+
+/// The text types (`TEXT_EXT_OWNERS`) whose extensions declare the member `mangled` (base name
+/// `base`): a method, or a computed property.
+pub fn text_ext_owners(ix: &crate::index::Index, _base: &str, mangled: &str) -> Vec<&'static str> {
+    TEXT_EXT_OWNERS.into_iter().filter(|o| ix.text_ext_members.contains(&(o.to_string(), mangled.to_string()))).collect()
+}
+
+/// The lowered name of the member `mangled` (base name `base`) of an `extension String` or
+/// `extension Substring` when another text type's extension (`extension StringProtocol`)
+/// declares one with the same name: `ts_Substring_shout`. A call picks by the receiver's static
+/// type (`text_ext_pick`); the `StringProtocol` member keeps its name.
+pub fn text_ext_name(ix: &crate::index::Index, owner: &str, base: &str, mangled: &str) -> Option<String> {
+    if !matches!(owner, "String" | "Substring") {
+        return None;
+    }
+    let owners = text_ext_owners(ix, base, mangled);
+    (owners.len() > 1 && owners.contains(&owner)).then(|| format!("ts_{owner}_{mangled}"))
+}
+
+/// The member of the extensions `text_ext_owners` names that Swift calls on a receiver of static
+/// type `recv` (`String` or `Substring`): its own type's, else `StringProtocol`'s. `None` when
+/// only one text type declares it, or the receiver's type has none.
+pub fn text_ext_pick(ix: &crate::index::Index, recv: &str, base: &str, mangled: &str) -> Option<String> {
+    let owners = text_ext_owners(ix, base, mangled);
+    if owners.len() < 2 {
+        return None;
+    }
+    if owners.contains(&recv) {
+        return text_ext_name(ix, recv, base, mangled).or_else(|| Some(expr::rename_method(mangled).to_string()));
+    }
+    owners.contains(&"StringProtocol").then(|| expr::rename_method(mangled).to_string())
 }
 
 /// The lowered name of a method `mangled` (base name `base`) that the program declares in an

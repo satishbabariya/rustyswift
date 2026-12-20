@@ -34,6 +34,16 @@ impl<'a> Lcx<'a> {
         let f = self.fcx();
         let scope = DeferScope { blocks: vec![], breakables: f.breakables.len(), dos: f.do_labels.len() };
         f.defers.push(scope);
+        // two `let`s of one name in one scope: Swift's error (Rust would shadow); once per
+        // declaration, as a block can be lowered more than once
+        for d in super::redeclared_vars(stmts.iter().filter_map(|s| match &s.kind {
+            StmtKind::Item(it) => Some(&**it),
+            _ => None,
+        })) {
+            if !self.diags.iter().any(|e| e.span == d.span && e.message == d.message) {
+                self.diags.push(d);
+            }
+        }
         // the variables escaping closures share (`boxes.rs`)
         self.find_boxed_vars(stmts);
         for (i, s) in stmts.iter().enumerate() {

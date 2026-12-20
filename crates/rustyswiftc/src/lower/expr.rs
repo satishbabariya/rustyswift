@@ -297,6 +297,30 @@ impl<'a> Lcx<'a> {
 
     /// `ts_sum` when the program's extension of a standard type or protocol declares a method
     /// `sum` (mangled), which Rust would otherwise resolve to a std method (#347).
+    /// The lowered name of the text-type extension member `mangled` (base name `base`) that Swift
+    /// calls on `recv`, when several text types' extensions declare it (`super::text_ext_pick`).
+    pub fn text_ext_member(&self, recv: &Expr, base: &str, mangled: &str) -> Option<String> {
+        if super::text_ext_owners(self.ix, base, mangled).len() < 2 {
+            return None;
+        }
+        // (`self` in an `extension Substring` is a Substring; in an `extension StringProtocol`, the
+        // protocol's member is the one it calls)
+        let own = self.foreign_ext_depth == Some(self.self_types.len()) && matches!(recv.kind, ExprKind::SelfValue);
+        let t = if own && !self.foreign_ext_text.is_empty() {
+            return super::text_ext_pick(self.ix, &self.foreign_ext_text.clone(), base, mangled);
+        } else if matches!(recv.kind, ExprKind::Str(_)) { "String" } else {
+            let ty = self.type_of(recv)?;
+            if self.is_type_named(&ty, "Substring") {
+                "Substring"
+            } else if self.is_type_named(&ty, "String") {
+                "String"
+            } else {
+                return None;
+            }
+        };
+        super::text_ext_pick(self.ix, t, base, mangled)
+    }
+
     pub fn foreign_ext_member(&self, mangled: &str) -> Option<String> {
         if !super::STD_METHOD_NAMES.contains(&mangled) {
             return None;
@@ -2751,6 +2775,8 @@ impl<'a> Lcx<'a> {
                         _ => true,
                     });
             let reserved = program.then(|| crate::index::mangle(&name.name, &[])).filter(|m| *m != name.name);
+            // (`sub.shout` of an `extension Substring` beside an `extension StringProtocol`)
+            let renamed = renamed.or_else(|| self.text_ext_member(base, &name.name, &crate::index::mangle(&name.name, &[])));
             let mname = renamed.as_deref().or(reserved.as_deref()).unwrap_or(rename_method(&name.name));
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
         }
@@ -4705,6 +4731,8 @@ impl<'a> Lcx<'a> {
                 // a protocol-extension member another protocol's extension shadows: chosen by the
                 // receiver's static type (#198)
                 let key = info.as_ref().map_or_else(|| crate::index::mangle(&name.name, &args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>()), |f| f.mangled.clone());
+                // a member several text types' extensions declare: the receiver's static type's
+                let mname = self.text_ext_member(base, &name.name, &key).unwrap_or(mname);
                 let mname = match self.ext_dispatch(Some(base), &key, &name.name) {
                     super::dispatch::ExtPick::Root => mname,
                     super::dispatch::ExtPick::Named(n) => n,

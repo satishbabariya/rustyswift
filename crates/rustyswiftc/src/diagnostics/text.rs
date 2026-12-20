@@ -67,7 +67,32 @@ pub fn rewrite_message(msg: &str) -> String {
         }
     }
     out.push_str(rest);
-    rewrite_extension_traits(&rewrite_operator_traits(&rewrite_prose(&out)))
+    rewrite_conformance(&rewrite_extension_traits(&rewrite_operator_traits(&rewrite_prose(&out))))
+}
+
+/// A conformance's errors in Swift's words, once operator traits were named
+/// (`rewrite_operator_traits`): "conflicting implementations of trait `P` for type `T`" (E0119)
+/// is "redundant conformance of `T` to protocol `P`"; "cannot find trait `P` in this scope"
+/// (E0405) is Swift's "cannot find type `P` in scope".
+fn rewrite_conformance(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix("conflicting implementations of trait `")
+        && let Some((p, rest)) = rest.split_once('`')
+        && let Some(t) = rest.strip_prefix(" for type `").and_then(|r| r.strip_suffix('`'))
+    {
+        return format!("redundant conformance of `{t}` to protocol `{p}`");
+    }
+    if let Some(t) = s.strip_prefix("conflicting implementation for `").and_then(|r| r.strip_suffix('`')) {
+        return format!("redundant conformance of `{t}`");
+    }
+    if let Some(rest) = s.strip_prefix("cannot find trait `")
+        && let Some(p) = rest.strip_suffix("` in this scope")
+    {
+        return format!("cannot find type `{p}` in scope");
+    }
+    if s == "type in trait" {
+        return "the type the protocol requires".to_string();
+    }
+    s.to_string()
 }
 
 /// An extension's members are a trait `__Ext_String_1` (`__CoreExt_Array_3` in the core
@@ -198,6 +223,24 @@ fn rewrite_prose(s: &str) -> String {
         ("required by a bound introduced by this call", "required by this call"),
         ("private field", "inaccessible property"),
         ("this trait has no implementations, consider adding one", "no type conforms to this protocol yet"),
+        // a conformance's requirements (E0046, E0053, E0119, E0404, E0405): protocols, not traits
+        ("not all trait items implemented, missing: ", "type does not conform to protocol: missing "),
+        ("` from trait", "` is required by the protocol"),
+        (" in implementation", " in the conformance"),
+        ("has an incompatible type for trait", "does not match the protocol's requirement"),
+        ("change the output type to match the trait", "change the result type to match the protocol's requirement"),
+        ("change the parameter type to match the trait", "change the parameter type to match the protocol's requirement"),
+        ("change the self-receiver type to match the trait", "match the protocol's requirement (`mutating` or not)"),
+        ("first implementation here", "conformance declared here"),
+        ("expected a type, found a trait", "expected a type, found a protocol"),
+        ("expected trait, found ", "expected a protocol, found "),
+        ("not a trait", "not a protocol"),
+        ("must be defined only once in the value namespace of this trait", "must be declared only once in this protocol"),
+        ("must be defined only once in the type namespace of this trait", "must be declared only once in this protocol"),
+        ("the following trait bounds were not satisfied:", "the following protocol requirements are not met:"),
+        ("but its trait bounds were not satisfied", "but its protocol requirements are not met"),
+        ("a trait with a similar name exists", "a protocol with a similar name exists"),
+        ("similarly named trait `", "similarly named protocol `"),
         // class references are `Rc`s (docs/book/reference/classes.md)
         ("the type `Rc` does not implement `Copyable`", "a class reference is not `Copyable`: assigning or passing it moves it"),
         ("this move could be avoided by cloning the original `Rc`, which is inexpensive", "use `copy` to share the object"),
@@ -1154,6 +1197,14 @@ mod tests {
         assert!(has_generated_name("consider returning the local binding `__p6`"));
         assert!(!has_generated_name("there is a method `ts_count` with a similar name"));
         assert!(!has_generated_name("use `$0` (`__dollar0`)"));
+    }
+
+    #[test]
+    fn conformances() {
+        assert_eq!(rewrite_message("conflicting implementations of trait `Shape` for type `Circle`"), "redundant conformance of `Circle` to protocol `Shape`");
+        assert_eq!(rewrite_message("cannot find trait `Shap` in this scope"), "cannot find type `Shap` in scope");
+        assert_eq!(rewrite_message("method `area` has an incompatible type for trait"), "method `area` does not match the protocol's requirement");
+        assert_eq!(rewrite_message("`area` from trait"), "`area` is required by the protocol");
     }
 
     #[test]

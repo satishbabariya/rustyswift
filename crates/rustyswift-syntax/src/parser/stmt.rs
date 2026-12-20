@@ -87,7 +87,8 @@ impl<'a> Parser<'a> {
                 .with_note("trailing closures are not allowed in `if`, `guard`, `while`, `for` and `switch` heads; wrap the call in parentheses: `xs.filter({ ... })`"),
             "mut" if next_is_ident => Diagnostic::error(self.prev_span, "`let mut` is not valid rustyswift")
                 .with_suggestion(self.prev_span.to(sp.shrink_to_lo()), "", "declare the binding with `var` instead of `let` to make it mutable"),
-            _ => Diagnostic::error(sp, "consecutive statements on a line must be separated by `;`")
+            // (at the end of the first statement, where the `;` goes, as Swift reports it)
+            _ => Diagnostic::error(at, "consecutive statements on a line must be separated by `;`")
                 .with_label(at, "expected `;` or a newline here")
                 .with_suggestion(at, ";", "add `;`"),
         };

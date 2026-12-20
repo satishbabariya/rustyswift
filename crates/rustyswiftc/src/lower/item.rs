@@ -352,7 +352,11 @@ impl<'a> Lcx<'a> {
         // (#358); a static member (`static var max`) is not an instance method's twin
         let name = match (kind, self.foreign_ext_depth) {
             (_, Some(d)) if kind != FnKind::Free && d == self.self_types.len() && !it.mods.is_static => {
-                super::shadowing_ext_name(self.ix, &self.foreign_ext_head, &f.name.name, &mangle(&f.name.name, &param_labels(&f.params))).unwrap_or(name)
+                let mangled = mangle(&f.name.name, &param_labels(&f.params));
+                super::shadowing_ext_name(self.ix, &self.foreign_ext_head, &f.name.name, &mangled)
+                    // `extension Substring { var shout }` beside `extension StringProtocol { var shout }`
+                    .or_else(|| super::text_ext_name(self.ix, &self.foreign_ext_text, &f.name.name, &mangled))
+                    .unwrap_or(name)
             }
             _ => name,
         };
@@ -3677,6 +3681,8 @@ impl<'a> Lcx<'a> {
         self.self_types.push(if num_ext.is_some() { "Self".to_string() } else { head.clone() });
         let saved_foreign = self.foreign_ext_depth.replace(self.self_types.len());
         let saved_head = std::mem::replace(&mut self.foreign_ext_head, type_head_name(&x.ty).unwrap_or_default());
+        let text = crate::index::text_extension_owner(it, &self.foreign_ext_head).unwrap_or_default();
+        let saved_text = std::mem::replace(&mut self.foreign_ext_text, text);
         let mut impl_generics = self.generics(&gens, vec![]);
         let self_ty = match &coll_ext {
             // `impl<__N: ::rustyswift_core::BinaryInteger> Ext for __N` (the trait of `numeric_trait_path`)
@@ -3884,6 +3890,7 @@ impl<'a> Lcx<'a> {
         self.core_sequence_self = false;
         self.foreign_ext_depth = saved_foreign;
         self.foreign_ext_head = saved_head;
+        self.foreign_ext_text = saved_text;
         self.self_types.pop();
         self.generic_names.pop();
         out

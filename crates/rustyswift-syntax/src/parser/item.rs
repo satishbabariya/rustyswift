@@ -601,9 +601,8 @@ impl<'a> Parser<'a> {
             } else {
                 let t = self.tok();
                 if !(t.at_line_start || matches!(t.kind, TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof)) {
-                    let sp = self.span();
                     let at = self.prev_span.shrink_to_hi();
-                    let d = Diagnostic::error(sp, "consecutive declarations on a line must be separated by `;`")
+                    let d = Diagnostic::error(at, "consecutive declarations on a line must be separated by `;`")
                         .with_label(at, "expected `;` or a newline here")
                         .with_suggestion(at, ";", "add `;`");
                     self.emit(d);

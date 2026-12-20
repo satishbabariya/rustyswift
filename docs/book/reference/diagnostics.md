@@ -229,7 +229,7 @@ default: print("miss")
 bare identifier `target` in a pattern
 ```
 
-### `cannot find enum case`
+### `has no member`
 
 ```swift,fail
 enum Color { case red, green }
@@ -237,7 +237,7 @@ let c: Color = .purple
 ```
 
 ```error
-cannot find enum case `.purple`
+type `Color` has no member `purple`
 ```
 
 ## Syntax errors

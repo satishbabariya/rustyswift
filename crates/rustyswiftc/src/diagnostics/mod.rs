@@ -329,6 +329,22 @@ fn is_rust_only_note(msg: &str) -> bool {
         || msg.starts_with("required by a bound in")
         || msg.starts_with("the full name for the type has been written to")
         || msg.contains("closure form instead")
+        // E0053's "for that trait implementation, expected `fn(&Sq) -> f64`, found …": the
+        // signatures in Rust's spelling (the labels say it in Swift types)
+        || msg.starts_with("for that trait implementation, ")
+        // E0046's "implement the missing item: `fn area(&self) -> f64 { todo!() }`": a stub in
+        // Rust (the error itself suggests adding the protocol stubs)
+        || msg.contains("todo!()")
+        || msg.starts_with("expected signature `")
+        // E0308's "a type parameter was expected, but a different one was found; you might be
+        // missing a type parameter or trait bound" (and its link)
+        || msg.starts_with("a type parameter was expected")
+        // E0599's "items from traits can only be used if the trait is implemented and in scope"
+        // (every extension and protocol of the program is in scope)
+        || msg.starts_with("items from traits can only be used if")
+        // E0423's "a macro named `print` exists in another namespace" (`print!`)
+        || (msg.starts_with("a macro named `") && msg.ends_with("` exists in another namespace"))
+        || msg.starts_with("type parameters must be constrained to match other types")
         // which of the runtime's same-named trait methods a call reached (`append` on an Array
         // and on a String), and those not imported
         || msg.contains("call is resolved to the method in")
@@ -590,6 +606,33 @@ impl SwiftEmitter {
             })];
             kept.clear();
         }
+        // E0046: a conformance that misses requirements, in Swift's words: "type 'Sq' does not
+        // conform to protocol 'Shape'", with each missing requirement's declaration
+        if let Some(missing) = title.strip_prefix("type does not conform to protocol: missing ")
+            && let Some(primary) = diag.span.primary_span()
+            && let Some(ty) = self.snippet(primary).and_then(|d| decl_name(&d))
+            && let Some(proto) = diag.span.span_labels_raw().iter().find(|(sp, _)| *sp != primary).and_then(|(sp, _)| self.enclosing_protocol(*sp))
+        {
+            diag.messages = vec![(DiagMessage::from(format!("type '{ty}' does not conform to protocol '{proto}'")), Style::NoStyle)];
+            // (at the type's name, as Swift reports it)
+            let at = self.snippet(primary).and_then(|d| d.find(&format!(" {ty}")).map(|i| i + 1));
+            let named = at.map_or(primary, |i| primary.with_lo(primary.lo() + BytePos(i as u32)).with_hi(primary.lo() + BytePos((i + ty.len()) as u32)));
+            let mut span = MultiSpan::new();
+            span.push_primary_span(named);
+            span.push_span_label(named, format!("missing {missing}"));
+            for (sp, l) in diag.span.span_labels_raw() {
+                if *sp != primary {
+                    let name = fmt(l);
+                    let name = name.split('`').nth(1).unwrap_or("");
+                    span.push_span_label(*sp, format!("protocol requires `{name}`"));
+                }
+            }
+            diag.span = span;
+            diag.code = None;
+            children.retain(|c| c.level != Sublevel::Help);
+            children.push(help("do you want to add protocol stubs?".into()));
+            kept.clear();
+        }
         // E0072: a value type that stores itself (#371), in Swift's words
         if let Some(rest) = title.strip_prefix("recursive type").or_else(|| title.strip_prefix("recursive types"))
             && title.ends_with("infinite size")
@@ -722,7 +765,7 @@ impl SwiftEmitter {
             let n = rest.split('`').next()?.to_string();
             (if n == "init" || n.starts_with("init(") { "initializer" } else { "static method" }, n)
         } else if let Some(rest) = title.strip_prefix("the method `")
-            && title.contains("but its trait bounds were not satisfied")
+            && (title.contains("but its trait bounds were not satisfied") || title.contains("but its protocol requirements are not met"))
         {
             ("instance method", rest.split('`').next()?.to_string())
         } else {
@@ -746,7 +789,11 @@ impl SwiftEmitter {
                 return Some(format!("{kind} `{}` requires the types `{a}` and `{b}` be equivalent", full(&name)));
             }
             // a conformance requirement: "the following trait bounds were not satisfied: `NE: Hashable`"
-            if let Some(bound) = children.iter().find(|c| c.contains("bounds were not satisfied")).and_then(|c| code(c.split("satisfied").nth(1)?))
+            // (in Swift's words by now: "the following protocol requirements are not met:")
+            if let Some(bound) = children
+                .iter()
+                .find_map(|c| c.split_once("bounds were not satisfied").or_else(|| c.split_once("requirements are not met")).map(|(_, rest)| rest))
+                .and_then(code)
                 && let Some((ty, proto)) = bound.split_once(": ")
             {
                 return Some(format!("{kind} `{}` requires that `{ty}` conform to `{proto}`", full(&name)));
@@ -939,6 +986,24 @@ impl SwiftEmitter {
         out
     }
 
+    /// The name of the protocol whose body holds `sp` (a requirement's declaration): the last
+    /// `protocol Name` before it.
+    fn enclosing_protocol(&self, sp: Span) -> Option<String> {
+        let before = self.sm.span_to_prev_source(sp).ok()?;
+        let mut at = before.len();
+        while let Some(i) = before[..at].rfind("protocol") {
+            at = i;
+            let word_start = i == 0 || !before[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            if !word_start {
+                continue;
+            }
+            let rest = before[i + "protocol".len()..].strip_prefix(char::is_whitespace)?;
+            let name: String = rest.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            return (!name.is_empty()).then_some(name);
+        }
+        None
+    }
+
     fn snippet(&self, sp: Span) -> Option<String> {
         self.sm.span_to_snippet(sp).ok()
     }
@@ -979,6 +1044,10 @@ impl SwiftEmitter {
         let joined: String = parts.iter().map(|p| p.snippet.as_str()).collect();
         // a fix that writes or names a generated name (`return __p6`)
         if text::has_generated_name(&joined) || text::has_generated_name(&rewrite_message(&msg)) {
+            return Rewritten::Drop;
+        }
+        // a Rust stub for a missing protocol requirement (`fn area(&self) -> f64 { todo!() }`)
+        if joined.contains("todo!()") || msg.starts_with("implement the missing item") {
             return Rewritten::Drop;
         }
         // lifetimes (`&'static self`, `+ '_`) have no Swift spelling
@@ -1282,7 +1351,7 @@ fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> 
     // (with the program's own sequences also implementing it, rustc reports the method as missing)
     let array_without_joined = title.starts_with("no method named `joined")
         && title.split("found for type `").nth(1).is_some_and(|r| r.starts_with('[') || r.starts_with("Vec<"));
-    if (title.starts_with("the method `joined") && title.contains("but its trait bounds were not satisfied")) || array_without_joined {
+    if (title.starts_with("the method `joined") && (title.contains("but its trait bounds were not satisfied") || title.contains("but its protocol requirements are not met"))) || array_without_joined {
         let ty = title.split("exists for type `").nth(1).or_else(|| title.split("found for type `").nth(1)).and_then(|r| r.split('`').next()).unwrap_or("the sequence").to_string();
         return Some((
             format!("`joined` needs a sequence of strings; `{ty}` is not one"),
@@ -1376,6 +1445,15 @@ fn unmet_same_type(found: &str, actual: &str, params: &[String]) -> Option<(Stri
         }
     }
     None
+}
+
+/// The type a declaration's head names: `Sq` in `struct Sq`, `public final class Box<T>`,
+/// `extension Sq`.
+fn decl_name(decl: &str) -> Option<String> {
+    let mut words = decl.split(|c: char| c.is_whitespace() || c == '<' || c == ':' || c == '{');
+    words.find(|w| matches!(*w, "struct" | "class" | "enum" | "actor" | "extension"))?;
+    let name = words.find(|w| !w.is_empty())?;
+    name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.').then(|| name.to_string())
 }
 
 fn help(msg: String) -> Subdiag {
