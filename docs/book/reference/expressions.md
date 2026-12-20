@@ -290,11 +290,18 @@ print(n is Int)
 dynamic casts (`as?`, `as!`, `is`) are not supported
 ```
 
-## Key paths as functions
+## Key paths
+
+A key path names a path from a value of a *root* type to one of its parts: `\Person.name`,
+`\Person.address.city`. Its components are properties (stored or computed), tuple elements
+(`\.0`, `\.x`), subscripts (`\.[0]`, `\.scores["math"]`), optional chaining (`\.address?.city`),
+force unwraps (`\.address!.city`) and `.self`. The root can be left out when the context gives it
+(`\.name`).
+
+### Key paths as functions
 
 A key path where a function is expected is that function (Swift's SE-0249): `\.name` is
-`{ $0.name }`, and `\Person.age` is `{ (p: Person) in p.age }`. A path can go through several
-properties (`\.address.city`).
+`{ $0.name }`, and `\Person.age` is `{ (p: Person) in p.age }`.
 
 ```swift
 struct Person {
@@ -312,9 +319,105 @@ print(people.contains(where: \.name.isEmpty))
 false
 ```
 
-Key paths as values (`KeyPath<Root, Value>`, `x[keyPath: kp]`) are not supported.
+### Key paths as values
+
+Anywhere else a key path is a value: a `KeyPath<Root, Value>`, which reads, or a
+`WritableKeyPath<Root, Value>`, which also writes, or a `ReferenceWritableKeyPath<Root, Value>`,
+which writes through a class reference and so needs no mutable root. `x[keyPath: kp]` reads
+through it, and assigns, `+=`s or mutates through a writable one. Which kind a literal is follows
+Swift: a `let` property, a get-only computed property or an optional chain makes it read-only, and
+a `var` property of a class makes it reference-writable.
+
+```swift
+struct Address {
+    var city: String
+}
+
+struct Person {
+    var name: String
+    var age: Int
+    var address: Address?
+}
+
+var ana = Person(name: "Ana", age: 31, address: Address(city: "Oslo"))
+let name = \Person.name
+let city = \Person.address?.city
+ana[keyPath: name] = "Anna"
+ana[keyPath: \Person.age] += 1
+print(ana[keyPath: name], ana.age, ana[keyPath: city] ?? "none")
+
+class Counter {
+    var count = 0
+}
+
+let counter = Counter()
+let count: ReferenceWritableKeyPath<Counter, Int> = \.count
+counter[keyPath: count] += 5
+print(counter.count)
+```
+
+```output
+Anna 32 Oslo
+5
+```
+
+A key path is a value like any other: stored, kept in a collection (they are `Equatable` and
+`Hashable`), passed to a function, and extended with `appending(path:)`. A function can take one
+with a generic root:
+
+```swift
+struct Person {
+    var name: String
+    var age: Int
+}
+
+func sorted<T, V: Comparable>(_ xs: [T], by kp: KeyPath<T, V>) -> [T] {
+    return xs.sorted { $0[keyPath: kp] < $1[keyPath: kp] }
+}
+
+struct Team {
+    var lead: Person
+}
+
+let people = [Person(name: "Cy", age: 40), Person(name: "Ana", age: 31)]
+print(sorted(people, by: \.age).map(\.name), sorted(people, by: \.name).map(\.age))
+
+let columns: [KeyPath<Person, String>] = [\.name]
+var team = Team(lead: people[0])
+let leadName = (\Team.lead).appending(path: \.name)
+team[keyPath: leadName] = "Dee"
+print(columns.map { people[1][keyPath: $0] }, team.lead.name, leadName == \Team.lead.name, leadName)
+```
+
+```output
+["Ana", "Cy"] [31, 40]
+["Ana"] Dee true \Team.lead.name
+```
+
+Writing through a read-only key path is Swift's error:
+
+```swift,fail
+struct Person {
+    var name: String
+    let id: Int
+}
+
+var p = Person(name: "Ana", id: 1)
+let id = \Person.id
+p[keyPath: id] = 2
+```
+
+```error
+cannot assign through subscript: 'id' is a read-only key path
+```
+
+Writing through a key path replaces the value (a change below it, such as
+`p[keyPath: kp].append(x)`, reads the value, changes it and writes it back). `PartialKeyPath` and
+`AnyKeyPath` are not supported, and a key path's `description` differs from Swift's for class
+properties, computed properties and subscripts: see
+[Differences from Swift](../differences-from-swift.md#key-paths).
 
 ## Not supported
 
-Key paths as values, `#selector`, and `await` outside an `async` context. (Custom operators are
+`PartialKeyPath` and `AnyKeyPath`, `#selector`, and `await` outside an `async` context. (Custom operators are
 supported: see [Lexical structure](lexical-structure.md#custom-operators).)

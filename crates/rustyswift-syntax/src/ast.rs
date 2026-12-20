@@ -660,6 +660,36 @@ pub struct Closure {
     pub effects: Effects,
     pub ret: Option<Type>,
     pub body: Block,
+    /// `\Root.a.b`: the closure is a key path literal (its body is the path applied to `$0`,
+    /// or to the typed parameter). It is that closure where a function is expected (SE-0249),
+    /// and a `KeyPath` value elsewhere.
+    pub key_path: Option<Box<KeyPathExpr>>,
+}
+
+/// A key path literal, `\Person.address?.city` or `\.[0]`.
+#[derive(Clone, Debug)]
+pub struct KeyPathExpr {
+    /// the written root type (`\Person.name`); `None` for `\.name`
+    pub root: Option<Type>,
+    pub components: Vec<KeyPathComponent>,
+    /// written as an argument of a call (`xs.map(\.name)`): a function there, unless the
+    /// parameter is a key path type
+    pub call_arg: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum KeyPathComponent {
+    /// `.name`, `.0`
+    Member(Ident),
+    /// `.self`
+    SelfRef(Span),
+    /// `[args]`
+    Subscript(Vec<Arg>, Span),
+    /// `?` (optional chaining)
+    Optional(Span),
+    /// `!`
+    Force(Span),
 }
 
 /// One entry of a closure's capture list: `[x]`, `[weak self]`, `[unowned obj]`.

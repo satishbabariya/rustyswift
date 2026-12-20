@@ -54,6 +54,8 @@ pub fn builtin_type(name: &str) -> Option<&'static [&'static str]> {
         "IndexingIterator" => &["{{root}}", "rustyswift_rt", "IndexingIter"],
         "AnyIterator" => &["{{root}}", "rustyswift_rt", "AnyIterator"],
         "AnySequence" => &["{{root}}", "rustyswift_rt", "AnySequence"],
+        // the three classes of key path are one runtime type (`lower/key_path.rs`)
+        "KeyPath" | "WritableKeyPath" | "ReferenceWritableKeyPath" => &["{{root}}", "rustyswift_rt", "KeyPath"],
         // the storage of a `lazy var` (`crate::lazy_props`)
         crate::lazy_props::STORAGE => &["{{root}}", "rustyswift_rt", "LazyVar"],
         _ => return None,
@@ -132,6 +134,16 @@ impl<'a> Lcx<'a> {
             return out;
         }
         let sp = self.sp(t.span);
+        // the type-erased key paths read a value as `Any`, which rustyswift does not have
+        if let TypeKind::Path(segs) = &t.kind
+            && let [s] = segs.as_slice()
+            && matches!(s.name.name.as_str(), "PartialKeyPath" | "AnyKeyPath")
+            && !self.ix.types.contains(&s.name.name)
+            && !self.is_generic_name(&s.name.name)
+        {
+            self.err(s.name.span, format!("`{}` is not supported in rustyswift: it reads a value as `Any`; use `KeyPath<Root, Value>`", s.name.name));
+            return self.rb.ty_infer(sp);
+        }
         // `S.Element` of a `SequenceOf` parameter is its fixed element type
         if let TypeKind::Path(segs) = &t.kind
             && let [s, e] = segs.as_slice()

@@ -26,6 +26,7 @@ pub use globals::type_source;
 pub use dyncompat::EXT_SUFFIX;
 mod infer;
 mod item;
+mod key_path;
 mod meta;
 pub(crate) mod macros;
 pub(crate) mod lifted;

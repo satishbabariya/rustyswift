@@ -478,6 +478,7 @@ impl<'a> Lcx<'a> {
             let d = Expr { kind: ExprKind::Dollar(0, sp), span: sp };
             let call = Expr { kind: ExprKind::Call(base.clone(), vec![Arg { label: None, value: d, span: sp }]), span: sp };
             let c = Closure {
+                key_path: None,
                 captures: vec![],
                 params: None,
                 effects: Effects::default(),
@@ -576,6 +577,10 @@ impl<'a> Lcx<'a> {
         }
         // a change below a property with a setter: get, change, set (#366)
         if let Some(v) = self.writeback_mutation(e, expected) {
+            return v;
+        }
+        // a key path as a value, `x[keyPath: kp]` (`key_path.rs`)
+        if let Some(v) = self.key_path_hook(e, expected) {
             return v;
         }
         if let Some(t) = expected
@@ -723,7 +728,7 @@ impl<'a> Lcx<'a> {
                 let s = e.span;
                 let arg = |i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i, s), span: s }, span: s };
                 let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), vec![arg(0), arg(1)]), span: s };
-                let c = Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: s }], span: s } };
+                let c = Closure { key_path: None, captures: vec![], params: None, effects: Default::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: s }], span: s } };
                 self.expr_with(&Expr { kind: ExprKind::Closure(Box::new(c)), span: s }, expected)
             }
             ExprKind::Ident(id, gargs) if gargs.is_empty() && self.fns.last().is_some_and(|f| f.clone_caps.contains(&id.name)) => {
@@ -2515,6 +2520,13 @@ impl<'a> Lcx<'a> {
 
     fn place_unguarded(&mut self, e: &Expr, mutable: bool) -> PExpr {
         let sp = self.sp(e.span);
+        // `x[keyPath: kp]` is the getter's value (a change below it is written back, `writeback.rs`)
+        if super::key_path::key_path_subscript(e).is_some() {
+            if mutable && !self.type_of(e).is_some_and(|t| self.is_class_ref(&t)) {
+                self.err(e.span, "changing a value through a key path here is not supported in rustyswift; read it into a `var`, change that, and assign it back");
+            }
+            return self.expr(e);
+        }
         match &e.kind {
             ExprKind::Subscript(base, args) => {
                 if let Some(d) = default_arg(args) {
@@ -3298,6 +3310,7 @@ impl<'a> Lcx<'a> {
         let at = ty.span;
         let el = Expr { kind: ExprKind::Cast(Box::new(Expr { kind: ExprKind::Dollar(0, at), span: at }), kind, target), span: at };
         let clo = Closure {
+            key_path: None,
             captures: vec![],
             params: None,
             effects: Default::default(),
@@ -4860,6 +4873,16 @@ impl<'a> Lcx<'a> {
                                 && recv_self.as_ref().is_some_and(|t| self.generic_numeric(t).is_some()) =>
                         {
                             self.expr_with(&args[i].value, Some(&p.ty))
+                        }
+                        // a key path literal for a key path parameter: a `KeyPath` value, whose
+                        // root is what the other arguments bind (`sorted(people, by: \.age)`)
+                        ArgMap::Arg(i) if super::key_path::key_path_literal(&args[i].value).is_some() && self.key_path_type(&p.ty).is_some() => {
+                            let mut full = gmap.clone();
+                            for g in &f.generics {
+                                full.entry(g.clone()).or_insert(Type { kind: TypeKind::Infer, span: rustyswift_syntax::Span::DUMMY });
+                            }
+                            let t = super::tyenv::subst(&self.norm_cow(&p.ty), &full, None);
+                            self.expr_with(&args[i].value, Some(&t))
                         }
                         ArgMap::Arg(i) if matches!(args[i].value.kind, ExprKind::Closure(_)) && !gmap.is_empty() && p.mode == ParamMode::Owned => {
                             // type parameters the context does not bind stay for rustc to infer
@@ -8231,7 +8254,7 @@ fn init_refs_as_closures(callee: &Expr, args: &[Arg]) -> Option<Vec<Arg>> {
     let arg = Arg { label: None, value: Expr { kind: ExprKind::Dollar(0, sp), span: sp }, span: sp };
     let call = Expr { kind: ExprKind::Call(ty.clone(), vec![arg]), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
-    let closure = Closure { captures: vec![], params: None, effects: Default::default(), ret: None, body };
+    let closure = Closure { key_path: None, captures: vec![], params: None, effects: Default::default(), ret: None, body };
     Some(vec![Arg { label: None, value: Expr { kind: ExprKind::Closure(Box::new(closure)), span: sp }, span: sp }])
 }
 
@@ -8557,6 +8580,7 @@ fn operator_closure(op: BinOp, span: rustyswift_syntax::Span) -> Expr {
     let d = |i: u32| Box::new(Expr { kind: ExprKind::Dollar(i, span), span });
     let body = Expr { kind: ExprKind::Binary(op, d(0), d(1)), span };
     let c = Closure {
+        key_path: None,
         captures: vec![],
         params: None,
         effects: Effects::default(),
@@ -8859,7 +8883,7 @@ fn call_wrapper(e: &Expr, params: usize) -> Expr {
     let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
     let ps = named.then(|| (0..params).map(|i| ClosureParam { name: Some(name(i)), mode: ParamMode::Owned, ty: None, span: sp }).collect());
-    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
+    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
 }
 
 /// Is there an `a?` on the postfix spine of `e` (`a?.b`, `a?.f().c`, `a?[0]`)?
@@ -9376,7 +9400,7 @@ fn autoclosure(e: &Expr) -> Expr {
         e.clone()
     };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(value), span: e.span }], span: e.span };
-    Expr { kind: ExprKind::Closure(Box::new(Closure { captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
+    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
 }
 
 const SELF_COPY: &str = "__self_copy";

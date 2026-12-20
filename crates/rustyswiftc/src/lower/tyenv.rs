@@ -573,6 +573,9 @@ impl<'a> Lcx<'a> {
         {
             return Some(t);
         }
+        if let Some(t) = self.key_path_expr_type(e) {
+            return t;
+        }
         let t = match &e.kind {
             ExprKind::Int(_) => named_type("Int"),
             ExprKind::Float(_) => named_type("Double"),

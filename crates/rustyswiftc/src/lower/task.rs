@@ -521,6 +521,7 @@ impl Lcx<'_> {
         };
         let body_expr = if throws || tried { Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(inner)), span: init.span } } else { inner };
         let c = Closure {
+            key_path: None,
             captures: vec![],
             params: None,
             effects: Effects::default(),
