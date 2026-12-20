@@ -959,6 +959,13 @@ impl<'a> Parser<'a> {
             i += 2;
         }
         let (mode, sendable) = self.parse_param_mode_sendable();
+        // `c: isolated Counter` (SE-0313): the function runs isolated to the actor `c`
+        let isolated = self.at_contextual("isolated")
+            && !self.nth(1).at_line_start
+            && matches!(self.nth(1).kind, TokenKind::Ident { .. } | TokenKind::LParen | TokenKind::Keyword(Keyword::SelfType));
+        if isolated {
+            self.bump();
+        }
         let mut ty = self.parse_type();
         if sendable {
             super::ty::mark_sendable(&mut ty);
@@ -972,7 +979,7 @@ impl<'a> Parser<'a> {
             ty = Type { kind: TypeKind::Array(Box::new(ty)), span };
         }
         let default = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, builder, span: lo.to(self.prev_span) })
+        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, builder, isolated, span: lo.to(self.prev_span) })
     }
 
     /// Optional `<T: P & Q, U>`.

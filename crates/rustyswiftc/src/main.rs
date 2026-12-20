@@ -422,7 +422,7 @@ impl RustySwiftCallbacks {
             lcx.implicit_copies = implicit_copies;
             lcx.extern_crates = extern_crates.clone();
             lcx.with_core = !core_mode;
-            lcx.threads = threads;
+            lcx.set_threads(threads);
         };
         // `--implicit-copies`: parameters inferred `borrowing` (C2, `lower/copies.rs`). Every
         // candidate starts borrowed; a trial lowering reports the ones it had to copy, which

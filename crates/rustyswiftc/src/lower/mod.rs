@@ -175,6 +175,9 @@ pub struct FnCtx {
     pub await_depth: u32,
     /// the global actor this function or closure is isolated to (`isolation.rs`)
     pub isolation: isolation::Isolation,
+    /// threaded mode: does this code hold the turn of the actor `self` is (an actor's method, a
+    /// `Task { }` started in one)? `None`: as its context (`actor.rs`, `in_actor_turn`)
+    pub actor_turn: Option<bool>,
     /// `async let` names → whether the child throws: a use awaits the child's value
     pub async_lets: HashMap<String, bool>,
     /// recursive nested functions lifted to take their captures as parameters (`lifted.rs`)
@@ -310,6 +313,13 @@ pub struct Lcx<'a> {
     pub isolations: isolation::Isolations,
     /// the isolation of the next closure lowered (`Task.detached`, `MainActor.run`)
     pub closure_isolation_hint: isolation::Isolation,
+    /// threaded mode: the next closure's `FnCtx::actor_turn` (a task body's)
+    pub closure_actor_turn: Option<bool>,
+    /// threaded mode: the `Task { }` being lowered inherits the actor turn of its context
+    pub task_inherits_turn: bool,
+    /// threaded mode: the receivers already holding an actor's turn in the access being lowered
+    /// (`actor.rs`, `with_actor_turn`)
+    pub actor_turn_names: HashSet<String>,
     /// actor isolation errors already reported (by span)
     pub actor_reported: HashSet<(u32, u32)>,
     /// protocol → a requirement of it that is generic or returns `some` (not usable as `any P`, #360)
@@ -620,6 +630,9 @@ impl<'a> Lcx<'a> {
             actor_free: HashSet::default(),
             isolations: Default::default(),
             closure_isolation_hint: Default::default(),
+            closure_actor_turn: None,
+            task_inherits_turn: false,
+            actor_turn_names: HashSet::default(),
             actor_reported: HashSet::default(),
             generic_protocols: HashMap::default(),
             async_sequence_bound: false,
@@ -1101,8 +1114,9 @@ impl<'a> Lcx<'a> {
         ));
         // matching inside `indirect` payloads (`Box<T>`) uses deref patterns (#139)
         v.push(self.rb.attr_list(self.sess, "feature", &["deref_patterns"], true, sp));
-        // the globals that functions use live in a thread-local static (#220)
-        if self.own_cells {
+        // the globals that functions use live in a thread-local static (#220); in threaded mode,
+        // in a plain one, with only the task-local bindings thread-local
+        if self.own_cells && (self.threads.is_none() || !self.task_locals.is_empty()) {
             v.push(self.rb.attr_list(self.sess, "feature", &["thread_local"], true, sp));
         }
         v.push(self.rb.attr_list(self.sess, "allow", &["incomplete_features"], true, sp));

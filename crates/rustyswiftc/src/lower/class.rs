@@ -1718,9 +1718,18 @@ impl<'a> Lcx<'a> {
             let ty = self.prop_storage_ty(p);
             fields.push(self.rb.field_def(Some(self.rb.ident(&p.name, psp)), ty, public, psp));
         }
+        // threaded mode: an actor's serial executor (`actor.rs`)
+        let threaded_actor = self.is_threaded_actor(&name.name);
+        if threaded_actor {
+            let q = self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "task", "ActorQueue"], nsp));
+            fields.push(self.rb.field_def(Some(self.rb.ident("__ts_queue", nsp)), q, false, nsp));
+        }
         let mut out = ThinVec::new();
         let st = r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No });
         out.push(self.rb.item(st, r::AttrVec::new(), public, sp));
+        if threaded_actor {
+            out.push(self.actor_queue_impl(&g, self_ty.clone(), nsp));
+        }
 
         // `impl ::rustyswift_rt::Class for C`: the printed name
         let custom = conformances.iter().filter_map(|c| type_head_name(c)).any(|n| {
@@ -2076,7 +2085,9 @@ impl<'a> Lcx<'a> {
             self.err_with_note(p.span, format!("cannot infer the type of stored property `{}` from its initializer", p.name), format!("add a type annotation: `var {}: <Type> = …`", p.name));
             return self.rb.ty_infer(psp);
         };
-        let field = |this: &mut Self, inner: Box<r::Ty>| this.rb.ty_global_generic(&["rustyswift_rt", "Field"], thin_vec![inner], psp);
+        // threaded mode: an actor's `var`s are `SyncField`s (`actor.rs`)
+        let cell = if self.self_types.last().is_some_and(|c| self.is_threaded_actor(c)) { "SyncField" } else { "Field" };
+        let field = |this: &mut Self, inner: Box<r::Ty>| this.rb.ty_global_generic(&["rustyswift_rt", cell], thin_vec![inner], psp);
         match p.kind {
             PropKind::Let => self.ty(&t, TyPos::Other),
             PropKind::Var => {
@@ -2284,9 +2295,11 @@ impl<'a> Lcx<'a> {
         let cname = self.self_type_name().unwrap_or_default();
         let info = self.ix.classes.get(&cname).cloned().unwrap_or_default();
         let mut fields = vec![(self.rb.ident("__rustyswift_self", sp), self.rb.expr_ident("__this", sp))];
+        let threaded_actor = self.is_threaded_actor(&cname);
+        let cell = if threaded_actor { "SyncField" } else { "Field" };
         for p in &info.props {
             let local = self.rb.expr_ident(&format!("__self_{}", p.name), sp);
-            let field = |this: &mut Self, v: PExpr| this.rb.call_global(&["rustyswift_rt", "Field", "new"], thin_vec![v], sp);
+            let field = |this: &mut Self, v: PExpr| this.rb.call_global(&["rustyswift_rt", cell, "new"], thin_vec![v], sp);
             let v = match p.kind {
                 PropKind::Let => local,
                 PropKind::Var => field(self, local),
@@ -2301,6 +2314,10 @@ impl<'a> Lcx<'a> {
                 }
             };
             fields.push((self.rb.ident(&p.name, sp), v));
+        }
+        if threaded_actor {
+            let q = self.rb.call_global(&["rustyswift_rt", "task", "ActorQueue", "new"], ThinVec::new(), sp);
+            fields.push((self.rb.ident("__ts_queue", sp), q));
         }
         let lit = self.rb.struct_lit(self.rb.path(&["Self"], sp), fields, sp);
         let param = self.rb.param(self.rb.pat_ident("__this", false, sp), self.rb.ty_infer(sp), sp);

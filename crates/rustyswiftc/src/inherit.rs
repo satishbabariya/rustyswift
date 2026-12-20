@@ -1103,7 +1103,7 @@ pub fn subscripts_to_methods(file: &mut File) {
             if let Some(set) = &sd.setter {
                 let mut ps = params.clone();
                 let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
-                ps.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: sd.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, span: set.span });
+                ps.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: sd.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: set.span });
                 let f = FuncDecl { name: Ident { name: format!("{SUBSCRIPT_PREFIX}set_{stem}"), span: sp }, generics: Generics::default(), params: ps, effects: Effects::default(), ret: None, body: Some(set.body.clone()) };
                 members.push(Item { attrs: vec![], vis: m.vis, mods, kind: ItemKind::Func(f), span: m.span });
             }

@@ -521,9 +521,15 @@ impl<'a> Lcx<'a> {
         let class_description = in_class && (is_description || !track);
         let saved_any = std::mem::replace(&mut self.describe_any, class_description);
         let isolation = self.decl_isolation(it, kind != FnKind::Free);
+        // threaded mode: an actor's method (not `static`, not `nonisolated`) holds its turn
+        let actor_turn = Some(kind == FnKind::Method && !it.mods.is_static && !it.mods.is_nonisolated && self.self_types.last().is_some_and(|c| self.is_threaded_actor(c)));
+        // `c: isolated Counter`: the body holds `c`'s turn
+        let isolated_param = self.isolated_param(&f.params);
         let body = f.body.as_ref().map(|b| {
+            let new_turn = isolated_param.as_ref().is_some_and(|p| self.actor_turn_names.insert(p.clone()));
             self.fns.push(FnCtx {
-                isolation,
+                isolation: isolation.clone(),
+                actor_turn,
                 throws: f.effects.throws.is_some(),
                 throws_ty: f.effects.throws.clone().flatten().map(|t| *t),
                 ret: f.ret.clone(),
@@ -552,6 +558,9 @@ impl<'a> Lcx<'a> {
             });
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
+            if new_turn && let Some(p) = &isolated_param {
+                self.actor_turn_names.remove(p);
+            }
             // the standard library's `borrowing` parameters (`impl Borrow<T>`, `lower_params`)
             // are read as `&T`: `let x: &T = ::core::borrow::Borrow::borrow(&x);`
             if self.core_sequence_self {
@@ -586,6 +595,10 @@ impl<'a> Lcx<'a> {
                 let helper = if *is_async { format!("ts_{send}_async_fn{arity}") } else { format!("ts_{send}_fn{arity}") };
                 let v = self.rb.call_global(&["rustyswift_rt", &helper], thin_vec![self.rb.expr_ident(n, bsp)], bsp);
                 body.stmts.insert(i, self.rb.local(self.rb.pat_ident(n, false, bsp), None, Some(v), None, bsp));
+            }
+            // threaded mode: an actor-isolated `async` body runs on its actor's queue
+            if f.effects.is_async && kind != FnKind::TraitItem {
+                body = self.isolate_async_body(it, kind == FnKind::Method, &isolation, isolated_param.as_deref(), body);
             }
             body
         });
@@ -2029,7 +2042,7 @@ impl<'a> Lcx<'a> {
         let f = FuncDecl {
             name: Ident { name: format!("ts_set_{}", prop.name), span: prop.span },
             generics: Generics::default(),
-            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, span: prop.span }],
+            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: prop.span }],
             effects: Effects::default(),
             ret: None,
             body: Some(body),
@@ -2084,7 +2097,7 @@ impl<'a> Lcx<'a> {
         if let Some(set) = &s.setter {
             let mut params = s.params.clone();
             let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
-            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, span: set.span });
+            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: set.span });
             let f = FuncDecl {
                 name: Ident { name: format!("ts_subscript_set{n}"), ..kw },
                 generics: s.generics.clone(),
@@ -2911,7 +2924,7 @@ impl<'a> Lcx<'a> {
                         let f = FuncDecl {
                             name: Ident { name: format!("ts_set_{}", id.name), span: id.span },
                             generics: Generics::default(),
-                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, span: id.span }],
+                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: id.span }],
                             effects: Effects::default(),
                             ret: None,
                             body: default_set.map(|a| a.body),
@@ -3818,7 +3831,7 @@ impl<'a> Lcx<'a> {
         let id = |n: &str| Ident { name: n.to_string(), span };
         let e = |kind: ExprKind| Expr { kind, span };
         let self_ty = Type { kind: TypeKind::SelfType, span };
-        let param = |n: &str| Param { label: None, name: Some(id(n)), mode: ParamMode::Borrowing, ty: self_ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, span };
+        let param = |n: &str| Param { label: None, name: Some(id(n)), mode: ParamMode::Borrowing, ty: self_ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span };
         [("==", BinOp::Eq), ("<", BinOp::Gt)]
             .into_iter()
             .filter(|(op, _)| !declared(op))

@@ -457,34 +457,54 @@ impl Lcx<'_> {
 
     /// Threaded mode (`--threads N`): does `e` reach code isolated to a global actor from outside
     /// it, with `await`, in asynchronous code (a call, a call of an isolated closure, a property
-    /// access)? Then the task moves to the main thread for it (`on_main_thread`): in stage 3
-    /// every global actor runs its code there (docs/design/proposals/multithreaded-concurrency.md
-    /// §8). Errors are `check_global_isolation`'s.
-    pub fn global_actor_hop(&self, e: &Expr) -> bool {
+    /// access)? Then the global actor and whether the code is an `async` function. Errors are
+    /// `check_global_isolation`'s.
+    pub fn global_actor_hop(&self, e: &Expr) -> Option<(String, bool)> {
         if self.isolations.funcs.is_empty() && self.isolations.vars.is_empty() && self.isolations.members.is_empty() && self.isolations.types.is_empty() && !self.isolations.any_fn_type {
-            return false;
+            return None;
         }
-        let Some(f) = self.fns.last() else { return false };
+        let f = self.fns.last()?;
         let in_async = if f.top_level { f.isolation != Isolation::Nonisolated } else { f.is_async };
         if !in_async || f.await_depth == 0 {
-            return false;
+            return None;
         }
         let here = self.context_isolation();
         let actor = match &e.kind {
             ExprKind::Call(c, args) => match self.isolated_call(c, args) {
-                Some(t) => t.map(|t| t.actor),
+                Some(t) => t.map(|t| (t.actor, t.is_async)),
                 None => self
                     .isolated_target(c)
                     .filter(|t| matches!(t.kind, DeclKind::GlobalFunction | DeclKind::InstanceMethod | DeclKind::StaticMethod))
-                    .map(|t| t.actor)
-                    .or_else(|| self.isolated_fn_value(c).map(|(a, _)| a)),
+                    .map(|t| (t.actor, t.is_async))
+                    .or_else(|| self.isolated_fn_value(c).map(|(a, _)| (a, false))),
             },
             ExprKind::Ident(..) | ExprKind::Member(..) => {
-                self.isolated_target(e).filter(|t| matches!(t.kind, DeclKind::GlobalVar | DeclKind::Property | DeclKind::StaticProperty)).map(|t| t.actor)
+                self.isolated_target(e).filter(|t| matches!(t.kind, DeclKind::GlobalVar | DeclKind::Property | DeclKind::StaticProperty)).map(|t| (t.actor, false))
             }
             _ => None,
         };
-        actor.is_some_and(|a| here.as_deref() != Some(a.as_str()))
+        actor.filter(|(a, _)| here.as_deref() != Some(a.as_str()))
+    }
+
+    /// Threaded mode: `v` reaches code isolated to global actor `actor` (`global_actor_hop`).
+    /// - `MainActor`: `{ let __ts_main = ::rustyswift_rt::task::hop_main().await; v }`, so `v` runs
+    ///   on the main thread.
+    /// - Another global actor, synchronous code: `{ let __ts_g = enter(global_actor("G")).await;
+    ///   v }`, so `v` runs holding that actor's turn (stage 4). An `async` function isolated to
+    ///   it takes the turn itself (`isolate_async_body`): `v` is unchanged.
+    pub fn on_global_actor(&mut self, actor: &str, is_async: bool, v: Box<rustc_ast::Expr>, sp: rustc_span::Span) -> Box<rustc_ast::Expr> {
+        if actor == "MainActor" {
+            return self.on_main_thread(v, sp);
+        }
+        if is_async {
+            return v;
+        }
+        let q = self.rb.call_global(&["rustyswift_rt", "task", "global_actor"], thin_vec::thin_vec![self.rb.str_lit(actor, sp)], sp);
+        let enter = self.rb.call_global(&["rustyswift_rt", "task", "enter"], thin_vec::thin_vec![q], sp);
+        let enter = self.rb.await_(enter, sp);
+        let guard = self.rb.local(self.rb.pat_ident("__ts_g", false, sp), None, Some(enter), None, sp);
+        let block = self.rb.block(thin_vec::thin_vec![guard, self.rb.tail(v)], sp);
+        self.rb.block_expr(block, None)
     }
 
     /// `{ let __ts_main = ::rustyswift_rt::task::hop_main().await; v }`: `v` runs on the main

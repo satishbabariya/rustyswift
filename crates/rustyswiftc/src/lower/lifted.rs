@@ -125,6 +125,7 @@ impl Lcx<'_> {
                 escaping: false,
                 autoclosure: false,
                 builder: None,
+                isolated: false,
                 span,
             });
         }
