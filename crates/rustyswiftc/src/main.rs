@@ -475,6 +475,10 @@ impl RustySwiftCallbacks {
         // candidate starts borrowed; a trial lowering reports the ones it had to copy, which
         // become owned, until none is copied (an owned parameter can make its callers' arguments
         // copies, so this repeats)
+        // (a trial lowered exactly as the final lowering would be, with no lints and no probe
+        // results, that copied nothing is the final lowering: it is kept, not done again)
+        let plain = self.copy_lint.is_none() && self.unneeded_lint.is_none() && self.borrow_args.is_empty() && self.hoist_args.is_empty();
+        let mut kept: Option<Lowered> = None;
         if implicit_copies {
             let mut inferred = {
                 let mut probe = lower::Lcx::new(rb, sess, &ix);
@@ -490,8 +494,14 @@ impl RustySwiftCallbacks {
                 let mut trial = lower::Lcx::new(rb, sess, &trial_ix);
                 setup(&mut trial);
                 trial.inferred_params = inferred.clone();
-                trial.lower_file(&trial_file, whole);
+                let k = trial.lower_file(&trial_file, whole);
                 if trial.param_copies.is_empty() {
+                    if plain {
+                        kept = Some(Lowered::take(k, &mut trial));
+                        drop(trial);
+                        file = trial_file;
+                        self.inferred_params = std::mem::take(&mut inferred);
+                    }
                     break;
                 }
                 inferred.retain(|p| !trial.param_copies.contains(p));
@@ -502,26 +512,33 @@ impl RustySwiftCallbacks {
                 self.inferred_params = inferred;
             }
         }
-        let mut lcx = lower::Lcx::new(rb, sess, &ix);
-        setup(&mut lcx);
-        lcx.inferred_params = std::mem::take(&mut self.inferred_params);
-        lcx.copy_lint = self.copy_lint;
-        lcx.unneeded_lint = self.unneeded_lint;
-        lcx.borrow_args = self.borrow_args.clone();
-        lcx.hoist_args = self.hoist_args.clone();
-        let k = lcx.lower_file(&file, whole);
+        let lowered = match kept {
+            Some(l) => l,
+            None => {
+                let mut lcx = lower::Lcx::new(rb, sess, &ix);
+                setup(&mut lcx);
+                lcx.inferred_params = std::mem::take(&mut self.inferred_params);
+                lcx.copy_lint = self.copy_lint;
+                lcx.unneeded_lint = self.unneeded_lint;
+                lcx.borrow_args = self.borrow_args.clone();
+                lcx.hoist_args = self.hoist_args.clone();
+                let k = lcx.lower_file(&file, whole);
+                Lowered::take(k, &mut lcx)
+            }
+        };
+        let Lowered { krate: k, diags: lowered_diags, borrow_candidates, lent_temps, public_globals } = lowered;
         // the candidates for rustc to confirm (`diagnostics::borrow_probe`)
         diagnostics::borrow_probe::with(|p| {
-            p.candidates = lcx.borrow_candidates.iter().filter(|s| !self.borrow_args.contains(s)).map(|&s| {
+            p.candidates = borrow_candidates.iter().filter(|s| !self.borrow_args.contains(s)).map(|&s| {
                 let r = rb.sp(s);
                 ((r.lo().0, r.hi().0), s)
             }).collect();
-            p.temps = lcx.lent_temps.iter().filter(|s| !self.hoist_args.contains(s)).map(|&s| {
+            p.temps = lent_temps.iter().filter(|s| !self.hoist_args.contains(s)).map(|&s| {
                 let r = rb.sp(s);
                 ((r.lo().0, r.hi().0), s)
             }).collect();
         });
-        if emit(sess, &rb, &lcx.diags) {
+        if emit(sess, &rb, &lowered_diags) {
             return Compilation::Stop;
         }
         timer.pass("rustyswift_lower");
@@ -546,12 +563,33 @@ impl RustySwiftCallbacks {
         }
         if types.iter().any(|t| matches!(format!("{t:?}").as_str(), "Rlib" | "Dylib")) {
             let name = sess.opts.crate_name.clone().unwrap_or_else(|| self.default_name.clone());
-            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &lcx.public_globals, &module::inferred_annotations(&file))));
+            self.interface = Some((module::interface_path(sess, &name), module::interface(&units, &name, &public_globals, &module::inferred_annotations(&file))));
         }
         timer.pass("rustyswift_interface");
         Compilation::Continue
     }
 
+}
+
+/// What the lowering of a crate produces, for the passes after it.
+struct Lowered {
+    krate: rustc_ast::Crate,
+    diags: Vec<rustyswift_syntax::Diagnostic>,
+    borrow_candidates: crate::fx::HashSet<rustyswift_syntax::Span>,
+    lent_temps: crate::fx::HashSet<rustyswift_syntax::Span>,
+    public_globals: Vec<String>,
+}
+
+impl Lowered {
+    fn take(krate: rustc_ast::Crate, lcx: &mut lower::Lcx) -> Self {
+        Lowered {
+            krate,
+            diags: std::mem::take(&mut lcx.diags),
+            borrow_candidates: std::mem::take(&mut lcx.borrow_candidates),
+            lent_temps: std::mem::take(&mut lcx.lent_temps),
+            public_globals: std::mem::take(&mut lcx.public_globals),
+        }
+    }
 }
 
 /// Diagnostics shown from one stage (see `emit`).

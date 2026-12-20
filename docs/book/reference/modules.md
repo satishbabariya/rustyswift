@@ -350,7 +350,9 @@ files change.
 Dependencies that do not depend on each other compile in parallel, up to one per CPU core
 (`RUSTYSWIFT_JOBS=<n>` sets the number). A debug build is incremental, as with Cargo: rustc keeps
 its work in `.build/debug/incremental/`, so a rebuild after a small change reuses most of the
-previous one. A `--release` build is not incremental.
+previous one, and splits each module into 32 codegen units (rather than rustc's 256 for an
+incremental build), which makes a clean build of a large module faster at no cost to a rebuild.
+A `--release` build is not incremental and keeps rustc's defaults.
 
 ### Several modules in one package
 
