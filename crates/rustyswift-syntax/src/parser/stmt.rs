@@ -352,7 +352,13 @@ impl<'a> Parser<'a> {
             return Condition::OptionalBinding { is_let, pattern, ty, init, span: lo.to(self.prev_span) };
         }
         if self.eat_kw(Keyword::Case) {
-            let pattern = self.parse_pattern();
+            let mut pattern = self.parse_pattern();
+            // `if case let s as String = x`
+            if self.eat_kw(Keyword::As) {
+                let ty = self.parse_type();
+                let span = pattern.span.to(ty.span);
+                pattern = Pattern { kind: PatternKind::Cast(Box::new(pattern), ty), span };
+            }
             let init = if self.expect_op_assign() { self.parse_expr_nc() } else { mk(ExprKind::Error, self.prev_span) };
             return Condition::Case { pattern, init, span: lo.to(self.prev_span) };
         }

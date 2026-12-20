@@ -136,34 +136,44 @@ integer type, such as `sync_channel(4)`, `std.process.exit(0)` and `Duration.fro
 Any other integer literal passed to a Rust function is an `Int`, so `Mutex.new(0)` holds an
 `Int`. Convert other values explicitly, with `UInt(n)` or `Int(s.len())`.
 
-### Dynamic casts look up a table the compiler builds
+### Dynamic casts ask the value, or a table the compiler builds
 
 Rust values carry no type metadata, so `is`, `as?` and `as!` work on the values that can be seen
-as Rust's `&dyn Any`: an `Any`, an `any P` (or `any A & B`), a value of a generic type `T`, or a
-value of a concrete type, optionally wrapped in an `Optional`. They also work on errors (an
-`any Error` is a `Box<dyn Error>`) and on class references, whose objects know their class; see
-[Classes](reference/classes.md#casts).
+as Rust's `&dyn Any`: an `Any`, an `any P` (or `any A & B`), a value of a generic type `T`, a
+function, or a value of a concrete type, optionally wrapped in an `Optional`. They also work on
+errors (an `any Error` is a `Box<dyn Error>`) and on class references, whose objects know their
+class; see [Classes](reference/classes.md#casts).
 
 - `Any` is a box (`Box<dyn SwiftAny>`) that holds a copy of any value. Putting an `any P` into an
-  `Any` puts in the value the existential holds, as Swift does.
-- A cast to a type (`x as? Int`, `x as! Point`, `x is [Int]`, `x as? T`) compares the exact
-  type. A cast to a class also accepts a subclass.
+  `Any` puts in the value the existential holds, as Swift does. A class object stays itself, so
+  the `Any` casts to its class.
+- A cast to a type (`x as? Int`, `x as! Point`, `x is [Int]`, `x as? T`,
+  `x as? (Int) -> Int`) compares the exact type. A cast to a class also accepts a subclass.
 - A cast to a protocol (`x as? any P`, `x is P`, `x as? any A & B`, a `typealias` of a
-  composition) tries each type of the program that conforms to all of them. The compiler emits
-  the table for each protocol the program casts to. A conformer is a struct, enum or class, or
-  a standard type such as `Int` that an extension makes conform. Conformances inherited through
-  a refined protocol or a superclass count.
+  composition) first asks the value. Every struct and enum, generic ones too, lists the
+  protocols it conforms to for every type argument; an `any P` and an `Any` holding one answer
+  through it. Then the cast tries a table the compiler emits for each protocol the program casts
+  to: the non-generic types that conform, of this module or another (a class, or a standard type
+  such as `Int` that an extension makes conform). Conformances inherited through a refined
+  protocol or a superclass count.
+- `x is Equatable`, `Hashable`, `Comparable` and `CustomStringConvertible` work the same way.
+  The standard types answer for themselves (`[1, 2]` is `Equatable`, `[Any]` is not), and so does
+  an enum without payloads, which is `Hashable` without saying so.
 
 Differences:
 
-- A generic type (`struct Box<T>: P`) and a type of another module are not in the table, so a cast
-  of one of their values to a protocol fails.
+- A few conformances are seen by neither the value nor the table. The compiler warns at the cast
+  about each:
+  - a conformance that depends on the type arguments (`extension Box: P where T: Equatable`);
+  - a generic class's conformance;
+  - the conformance of a generic type, for a value of a generic parameter type `T` or an `Any`
+    made from one;
+  - the conformance this module gives a generic type of another module;
+  - a generic type, in a cast to a composition with `as?`.
 - `x is P` works for any protocol of the program, one with associated types too. `x as? any P`
-  needs `P` usable as `any P`. `x as? any Container` for a protocol with associated types is an
-  error, as is any cast to a standard-library protocol (`as? CustomStringConvertible`,
-  `is Equatable`).
-- An `any P` holding a class object turns into an `Any` that holds only the reference, so a cast of
-  that `Any` to a class fails. Cast the `any P` itself instead.
+  needs `P` usable as `any P`. There is no `any Container` value for a protocol with associated
+  types, nor an `any CustomStringConvertible` or `any Equatable`, so casting to one with `as?`
+  is an error; test with `is`.
 - A value of a type that does not print (such as a struct with a closure property) prints as
   `<value>` inside an `Any`.
 - There is no `Mirror`. `type(of: x)` is the static type of `x` (printing it prints the type's
@@ -175,22 +185,25 @@ Differences:
 ```swift
 protocol Named { var name: String { get } }
 struct Robot: Named { var name: String }
+struct Crate<T>: Named { var items: [T]; var name: String { "crate of \(items.count)" } }
 extension Int: Named { var name: String { "number \(self)" } }
-let things: [Any] = [Robot(name: "R2"), 7, "text"]
+let things: [Any] = [Robot(name: "R2"), Crate(items: ["a", "b"]), 7, "text"]
 for t in things {
-    if let n = t as? any Named { print(n.name) } else { print("not named:", t) }
+    if let n = t as? any Named { print(n.name) } else { print("not named:", t, t is any Equatable) }
 }
 ```
 
 ```output
 R2
+crate of 2
 number 7
-not named: text
+not named: text true
 ```
 
 **Why:** Generics are compiled per type, and `any P` is a trait object with a vtable for `P` only.
-A cast cannot ask a value which protocols its type conforms to, so the compiler lists the
-conformers itself.
+A Rust value cannot be asked which traits its type implements, so each type lists its
+conformances itself, and the compiler lists the rest in the tables. A generic impl cannot list a
+conformance that holds only for some type arguments.
 
 ```swift,fail
 let x: Any = 3

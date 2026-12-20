@@ -253,13 +253,15 @@ test a value's type at run time:
 
 - From a class existential (`any P` for a class-constrained `P`, or `AnyObject`) to a class; see
   [Classes](classes.md#casts).
-- From an `Any`, an `any P`, an `any A & B`, a generic `T` or a value of a concrete type (or an
-  optional one) to a type: a struct, enum or class, a standard type such as `Int`, an Array or a
-  generic parameter. A value type comes out as a copy.
+- From an `Any`, an `any P`, an `any A & B`, a generic `T`, a function or a value of a concrete
+  type (or an optional one) to a type: a struct, enum or class, a standard type such as `Int`, an
+  Array, a function type or a generic parameter. A value type comes out as a copy.
 - From the same values to a protocol of the program, or a composition of protocols: `as? any P`,
-  `is P`, `as! any A & B`. The compiler lists the program's conforming types for each protocol
-  cast to. See [Differences from Swift](../differences-from-swift.md#dynamic-casts-look-up-a-table-the-compiler-builds)
-  for what the list leaves out.
+  `is P`, `as! any A & B`; and with `is`, to `Equatable`, `Hashable`, `Comparable` and
+  `CustomStringConvertible`. A struct or enum lists its own conformances, and the compiler lists
+  the other conforming types for each protocol cast to. See
+  [Differences from Swift](../differences-from-swift.md#dynamic-casts-ask-the-value-or-a-table-the-compiler-builds)
+  for what neither sees.
 
 ```swift
 protocol Event { var t: Int { get } }
