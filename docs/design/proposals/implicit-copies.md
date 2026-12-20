@@ -305,6 +305,15 @@ variable, last use included**, and let the variable's own reference end at its s
 reassignment. A copy is an `Rc` increment, and the measured cost is nil (below). For value types,
 moving at last use is invisible, since a value has no identity and no `deinit`.
 
+*As implemented:* a capture by a `move` closure (a task body, an escaping closure) at its last
+use is the same case, and a value that holds class references (an array of objects, a struct
+that stores one) can observe it too: the closure would take the variable's references and drop
+them when it ends, a task when it finishes. The variable keeps a copy until its scope ends when
+the end of the objects' lives can be observed: a class with a `deinit`, or any class in a program
+that writes `weak` or `unowned` (`lower/copies.rs`, `lifetime_observable`). Other captures still
+move, so such programs lower as before. Conformance program 274,
+`tests/threads/capture_lifetimes.swift`.
+
 **Swift code that compiles unchanged.** All 221 app errors but one (the `Collection` `Index`
 `Copyable` requirement, which needs C4). All 339 conformance errors. In the emulation, 88 of 110
 programs converged using rustc's suggestions alone. The rest need copies at positions B's pass

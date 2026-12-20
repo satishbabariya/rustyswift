@@ -72,6 +72,11 @@ pub struct Analysis {
     /// created, or that the enclosing function does not own. A closure that owns its captures
     /// (`move`) must get copies of them.
     pub capture_copies: HashMap<Span, Vec<String>>,
+    /// per closure (its body's span): the owned bindings of the enclosing function that it
+    /// captures at their last use, which a `move` closure takes. The lowering copies those whose
+    /// object's lifetime can be observed (`copies.rs`, `capture_copy_stmts`), so that the
+    /// binding keeps its object until its scope ends, as Swift's lexical lifetimes do.
+    pub capture_moves: HashMap<Span, Vec<String>>,
     /// the sequences of `for` loops that borrow (C1 in the proposal): the sequence is used again
     /// after the loop, or is not owned, and the loop body does not change it. The loop iterates
     /// it as `for x in borrow xs`, and its element is a borrow. Also the subjects of `switch`es
@@ -1131,6 +1136,7 @@ struct Analyzer<'a> {
     ctx: u32,
     sites: &'a mut HashMap<Span, MoveSite>,
     capture_copies: &'a mut HashMap<Span, Vec<String>>,
+    capture_moves: &'a mut HashMap<Span, Vec<String>>,
     capture_origins: &'a mut HashMap<Span, Vec<(String, Span)>>,
     /// the member paths moved so far (`MoveSite::field`)
     member_spans: HashSet<Span>,
@@ -1678,6 +1684,21 @@ impl Analyzer<'_> {
                             }
                         }
                     }
+                    let mut moved: Vec<String> = caps
+                        .iter()
+                        .filter(|&&v| self.tracked(v))
+                        .filter(|&&v| {
+                            let var = self.var(v);
+                            var.owner == Owner::Owned && var.ctx == self.ctx && !self.is_live(v, &live)
+                        })
+                        .map(|&v| self.var(v).name.clone())
+                        .collect();
+                    if !moved.is_empty() {
+                        let entry = self.capture_moves.entry(c.body.span).or_default();
+                        moved.retain(|n| !entry.contains(n));
+                        entry.extend(moved);
+                        entry.sort();
+                    }
                     if !copies.is_empty() {
                         let entry = self.capture_copies.entry(c.body.span).or_default();
                         copies.retain(|n| !entry.contains(n));
@@ -1890,6 +1911,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     let for_origins = std::mem::take(&mut r.for_origins);
     let mut sites = HashMap::default();
     let mut capture_copies = HashMap::default();
+    let mut capture_moves = HashMap::default();
     let mut capture_origins = HashMap::default();
     let mut for_candidates = vec![];
     let mut copy_sites = HashMap::default();
@@ -1900,6 +1922,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
             ctx: b.ctx,
             sites: &mut sites,
             capture_copies: &mut capture_copies,
+            capture_moves: &mut capture_moves,
             capture_origins: &mut capture_origins,
             member_spans: HashSet::default(),
             arg_spans: HashSet::default(),
@@ -1947,7 +1970,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
     let last_copies = copy_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
     let last_captures = capture_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
-    (Analysis { moves, capture_copies, borrowed_fors: HashSet::default(), capture_origins, for_origins, last_copies, last_captures }, for_candidates)
+    (Analysis { moves, capture_copies, capture_moves, borrowed_fors: HashSet::default(), capture_origins, for_origins, last_copies, last_captures }, for_candidates)
 }
 
 /// Whether span `a` lies within `b`.
