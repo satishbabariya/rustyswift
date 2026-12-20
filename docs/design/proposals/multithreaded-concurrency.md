@@ -651,9 +651,15 @@ threads.
        `-swift-version 6`; `tests/threads/run.sh` passes a test's `// flags:`). With
        `-swift-version 6`, every program of `tests/run`, `tests/threads`, `tests/apps` and the
        conformance corpus that awaits, starts a task or declares an actor gets exactly swiftc
-       6.4.4's region-isolation errors (positions and notes included), except conformance
-       program 214, where RustySwift reports a task group's closure that captures a value of a
-       generic type and swiftc does not.
+       6.4.4's region-isolation errors (positions and notes included).
+     - A task group's child type must be Sendable: `withTaskGroup(of: (Int, R).self)` with an
+       unconstrained `R` is "type 'R' does not conform to the 'Sendable' protocol" (a warning
+       with `-strict-concurrency=complete`) at `withTaskGroup` (and at its body, for a concrete
+       type such as a class), at each use of the group and twice at a `for await` over it, as
+       swiftc reports it (`sendable.rs`, `check_group_child`; conformance program 214,
+       `tests/fail/task_group_child_not_sendable.swift`). swiftc stops at these errors before
+       region isolation; RustySwift does too (`check_regions` runs only on a program without
+       errors).
    - A tokio multi-thread backend (DESIGN.md "Concurrency" §2.4).
 
 Stages 1 and 2 are a few hundred lines each in `lower/`. Stage 3 is the bulk: the runtime's

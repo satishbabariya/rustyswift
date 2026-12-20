@@ -555,6 +555,9 @@ pub struct Lcx<'a> {
     pub region_mode: region::RegionMode,
     /// the task spawns the lowering saw, for `check_regions`
     pub spawn_sites: Vec<region::SpawnSite>,
+    /// the `withTaskGroup` bodies being lowered: the child type, when it is not Sendable and
+    /// the group's own type does not say it (`sendable.rs`, `check_group_child`)
+    pub group_children: Vec<Option<Type>>,
     /// the calls (by span) inside a `try` whose error is a class object (`Result<T, C>.get()`, a
     /// `throws(C)` function): `apply_try_inner` makes it a `ClassError` for an untyped catch
     pub class_error_calls: HashSet<(u32, u32)>,
@@ -799,6 +802,7 @@ impl<'a> Lcx<'a> {
             threads: None,
             region_mode: Default::default(),
             spawn_sites: vec![],
+            group_children: Vec::new(),
             class_error_calls: HashSet::default(),
             detached_closures: vec![],
             region_ret: vec![],

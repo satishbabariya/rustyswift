@@ -67,7 +67,104 @@ pub fn rewrite_message(msg: &str) -> String {
         }
     }
     out.push_str(rest);
-    rewrite_prose(&out)
+    rewrite_extension_traits(&rewrite_operator_traits(&rewrite_prose(&out)))
+}
+
+/// An extension's members are a trait `__Ext_String_1` (`__CoreExt_Array_3` in the core
+/// library): "candidate #1 is defined in an impl of the trait `__Ext_String_1` for the type
+/// `String`" is "candidate #1 is defined in an extension of `String`".
+fn rewrite_extension_traits(s: &str) -> String {
+    const MARK: &str = " is defined in an impl of the trait `";
+    let Some(at) = s.find(MARK) else { return s.to_string() };
+    let rest = &s[at + MARK.len()..];
+    let Some((tr, rest)) = rest.split_once('`') else { return s.to_string() };
+    if !(tr.starts_with("__Ext_") || tr.starts_with("__CoreExt_")) {
+        return s.to_string();
+    }
+    let Some(ty) = rest.strip_prefix(" for the type `").and_then(|r| r.split('`').next()) else { return s.to_string() };
+    let tail = &rest[" for the type `".len() + ty.len() + 1..];
+    format!("{} is defined in an extension of `{ty}`{tail}", &s[..at])
+}
+
+/// The operator a runtime operator trait's method stands for: `add` → `+`, `add_assign` → `+=`
+/// (`lower/item.rs`, `operator_trait`).
+fn operator_of_method(m: &str) -> Option<String> {
+    let (base, assign) = match m.strip_suffix("_assign") {
+        Some(b) => (b, true),
+        None => (m, false),
+    };
+    let op = match base {
+        "add" => "+",
+        "sub" | "neg" => "-",
+        "mul" => "*",
+        "div" => "/",
+        "rem" => "%",
+        "bitand" => "&",
+        "bitor" => "|",
+        "bitxor" => "^",
+        "shl" => "<<",
+        "shr" => ">>",
+        "not" => "!",
+        "eq" => "==",
+        "lt" | "partial_cmp" => "<",
+        _ => return None,
+    };
+    Some(if assign { format!("{op}=") } else { op.to_string() })
+}
+
+/// A class operator is a crate-local trait `__TsOp_add` (`lower/class.rs`): rustc's
+/// "type `A` does not conform to protocol `__TsOp_add<B>`" is Swift's "binary operator '+'
+/// cannot be applied to operands of type 'A' and 'B'".
+fn rewrite_operator_traits(s: &str) -> String {
+    const MARK: &str = "`__TsOp_";
+    let Some(at) = s.find(MARK) else { return s.to_string() };
+    let rest = &s[at + MARK.len()..];
+    let Some(close) = rest.find('`') else { return s.to_string() };
+    let inner = &rest[..close];
+    let (method, arg) = match inner.split_once('<') {
+        Some((m, a)) => (m, a.strip_suffix('>').unwrap_or(a)),
+        None => (inner, "_"),
+    };
+    let Some(op) = operator_of_method(method) else { return s.to_string() };
+    let tail = rewrite_operator_traits(&rest[close + 1..]);
+    let head = &s[..at];
+    // "type `A` does not conform to protocol `__TsOp_add<B>`"
+    if let Some(h) = head.strip_suffix(" does not conform to protocol ")
+        && let Some(t) = h.rfind("type `")
+        && let Some(lhs) = h[t + 6..].strip_suffix('`')
+    {
+        let what = if arg == "_" || arg.is_empty() {
+            format!("an operand of type `{lhs}`")
+        } else {
+            format!("operands of type `{lhs}` and `{arg}`")
+        };
+        let kind = if op.ends_with('=') && !matches!(op.as_str(), "==" | "<=" | ">=") { "operator" } else { "binary operator" };
+        return format!("{}{kind} `{op}` cannot be applied to {what}{tail}", &h[..t]);
+    }
+    // "conflicting implementations of trait `__TsOp_add_assign<Money>` for type `Money`"
+    if let Some(h) = head.strip_suffix("conflicting implementations of trait ") {
+        return format!("{h}invalid redeclaration of operator `{op}`{tail}");
+    }
+    format!("{head}operator `{op}`{tail}")
+}
+
+/// Text that still names something the lowering generated: a runtime path
+/// (`rustyswift_rt::Character`), an extension or operator trait (`__CoreExt_Array_92`,
+/// `__TsOp_add`) or a generated local (`__p6`). Notes and suggestions that do are Rust
+/// detail; an error says it in Swift terms instead.
+pub fn has_generated_name(s: &str) -> bool {
+    if s.contains("rustyswift_rt::") || s.contains("rustyswift_core::") {
+        return true;
+    }
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // (a name the diagnostics demangle, `ts_count` or `__dollar0`, reads as its source name)
+    s.split(|c: char| !is_ident(c)).any(|w| {
+        let generated = w.strip_prefix("__").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric())) || w.strip_prefix("ts_").is_some_and(|r| !r.is_empty());
+        generated && {
+            let d = demangle(w);
+            d.starts_with("__") || d.starts_with("ts_")
+        }
+    })
 }
 
 /// The two types of "expected `A`, found `B`".
@@ -939,6 +1036,34 @@ pub fn demangle(id: &str) -> String {
     {
         return format!("{}.{}", demangle(class), demangle(member));
     }
+    // `__op_lt_gt`, `__opp_plus_slash_minus`: a custom operator's function is the operator
+    if id.starts_with("__op")
+        && let Some((op, _)) = rustyswift_syntax::token::operator_of_fn_name(id)
+    {
+        return op;
+    }
+    // `__ts_s_named`: the glue of a protocol's static requirement (`lower/exist_meta.rs`);
+    // `__ts_rc_init__slow`, `__ts_obj_make`, `__ts_any_m`: a `Self`-returning requirement's
+    // forms (`lower/self_reqs.rs`); `__ts_set_ref_balance`: a settable property's setter
+    for prefix in ["__ts_s_", "__ts_rc_", "__ts_arc_", "__ts_obj_", "__ts_any_", "__ts_set_ref_"] {
+        if let Some(m) = id.strip_prefix(prefix)
+            && !m.is_empty()
+        {
+            return demangle(m);
+        }
+    }
+    // `__TsClone_Named`: the copy helper of a protocol's existential (`lower/self_reqs.rs`)
+    if let Some(p) = id.strip_prefix("__TsClone_")
+        && !p.is_empty()
+    {
+        return demangle(p);
+    }
+    // `__TsMeta_Shape`: the metatype of an existential (`any Shape.Type`)
+    if let Some(p) = id.strip_prefix("__TsMeta_")
+        && !p.is_empty()
+    {
+        return format!("{}.Type", demangle(p));
+    }
     if let Some(n) = id.strip_prefix("__dollar")
         && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())
@@ -1001,6 +1126,34 @@ mod tests {
     #[track_caller]
     fn code(from: &str, to: &str) {
         assert_eq!(rewrite_code(from), to, "rewriting `{from}`");
+    }
+
+    #[test]
+    fn generated_names() {
+        assert_eq!(demangle("__op_lt_gt"), "<>");
+        assert_eq!(demangle("__opp_plus_slash_minus"), "+/-");
+        assert_eq!(demangle("__ts_s_named"), "named");
+        assert_eq!(demangle("__ts_rc_init__slow"), "init(slow:)");
+        assert_eq!(demangle("__ts_set_ref_balance"), "balance");
+        assert_eq!(demangle("__TsMeta_Shape"), "Shape.Type");
+        assert_eq!(demangle("__TsClone_Named"), "Named");
+        assert_eq!(
+            rewrite_message("the trait bound `Hub: __TsOp_add<Money>` is not satisfied"),
+            "binary operator `+` cannot be applied to operands of type `Hub` and `Money`"
+        );
+        assert_eq!(
+            rewrite_message("conflicting implementations of trait `__TsOp_add_assign<Money>` for type `Money`"),
+            "invalid redeclaration of operator `+=` for type `Money`"
+        );
+        assert_eq!(
+            rewrite_message("candidate #1 is defined in an impl of the trait `__Ext_String_1` for the type `String`"),
+            "candidate #1 is defined in an extension of `String`"
+        );
+        assert!(has_generated_name("std::convert::From<&rustyswift_rt::Character>"));
+        assert!(has_generated_name("which is required by `Bool: __CoreExt_Array_92<_, _>`"));
+        assert!(has_generated_name("consider returning the local binding `__p6`"));
+        assert!(!has_generated_name("there is a method `ts_count` with a similar name"));
+        assert!(!has_generated_name("use `$0` (`__dollar0`)"));
     }
 
     #[test]

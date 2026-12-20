@@ -1724,6 +1724,31 @@ impl<'a> Lcx<'a> {
 
     // ───────────────────────────────────────────── declarations
 
+    /// A class inherits from a class and conforms to protocols: a value type in its inheritance
+    /// clause (`class C: [String: Int]`, `class C: Int`) is Swift's error.
+    fn check_class_inherits(&mut self, s: &StructDecl) {
+        const VALUE_TYPES: &[&str] = &[
+            "Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "Double", "Float", "Bool", "String", "Character",
+            "Substring", "Array", "Dictionary", "Set", "Optional", "Range", "ClosedRange", "Result",
+        ];
+        for t in &s.inherits {
+            let value = match &t.kind {
+                TypeKind::Array(_) | TypeKind::Dictionary(..) | TypeKind::Optional(_) | TypeKind::Tuple(..) | TypeKind::Function { .. } => true,
+                TypeKind::Path(segs) if segs.len() == 1 => {
+                    let n = segs[0].name.name.as_str();
+                    // (`ix.structs` has the classes too)
+                    (self.ix.structs.contains_key(n) && !self.ix.classes.contains_key(n))
+                        || self.ix.enums.contains_key(n)
+                        || (VALUE_TYPES.contains(&n) && !self.ix.types.contains(n) && !self.ix.protocols.contains_key(n))
+                }
+                _ => false,
+            };
+            if value {
+                self.err(s.name.span, format!("inheritance from non-protocol, non-class type '{}'", super::globals::type_source(t)));
+            }
+        }
+    }
+
     /// A `class` declaration and its extensions.
     pub fn class_item(&mut self, it: &Item, s: &StructDecl, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
         let sp = self.sp(it.span);
@@ -1731,6 +1756,7 @@ impl<'a> Lcx<'a> {
         let public = it.vis == Visibility::Public;
         let info = self.ix.classes.get(&name.name).cloned().unwrap_or_default();
         self.check_sendable_class(s);
+        self.check_class_inherits(s);
         self.self_types.push(name.name.clone());
         self.push_generics(&s.generics);
 

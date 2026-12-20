@@ -1111,6 +1111,14 @@ impl<'a> Lcx<'a> {
             let b = self.block(body);
             return self.rb.block_expr(b, label.as_deref());
         }
+        // a body with no `try` or `throw` (`do {} catch E.x {}`): Swift warns, and the clauses
+        // never run (there is no error type to match them against)
+        if !super::task::body_throws(body) {
+            let at = rustyswift_syntax::Span { lo: catches[0].span.lo, hi: catches[0].span.lo + "catch".len() as u32 };
+            self.diags.push(rustyswift_syntax::Diagnostic::warning(at, "'catch' block is unreachable because no errors are thrown in 'do' block"));
+            let b = self.block(body);
+            return self.rb.block_expr(b, label.as_deref());
+        }
         // typed when any catch clause matches a specific error pattern
         // (a `let e as T` / `is T` clause downcasts the untyped `any Error` instead)
         let casts = catches.iter().any(|c| c.patterns.iter().any(|p| matches!(p.kind, PatternKind::Cast(..) | PatternKind::Is(_))));
