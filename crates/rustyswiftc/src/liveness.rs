@@ -95,6 +95,10 @@ pub struct Analysis {
     /// capture-list entries `[x]` (the name's span) of an owned local `x` that is not used after
     /// the closure is created: the closure can take `x` itself instead of a copy (#443)
     pub last_captures: HashSet<Span>,
+    /// receivers `x` of `x.map { … }`/`x.flatMap { … }` (the name's span) of an owned local that
+    /// is not used after the call: an `Optional`'s `map`, which consumes it, can take `x` itself
+    /// instead of a copy
+    pub last_receivers: HashSet<Span>,
 }
 
 impl MoveSite {
@@ -1156,6 +1160,8 @@ struct Analyzer<'a> {
     copy_sites: &'a mut HashMap<Span, bool>,
     /// capture-list entries of an owned local (the name's span): whether it is used afterwards
     capture_sites: &'a mut HashMap<Span, bool>,
+    /// `map`/`flatMap` receivers of an owned local (the name's span): whether it is used afterwards
+    receiver_sites: &'a mut HashMap<Span, bool>,
 }
 
 impl Analyzer<'_> {
@@ -1526,6 +1532,18 @@ impl Analyzer<'_> {
                     ExprKind::Member(base, _) => self.path_root(base),
                     _ => None,
                 };
+                // (`x.map { … }` at `x`'s last use: `Analysis::last_receivers`)
+                if let ExprKind::Member(base, m) = &callee.kind
+                    && matches!(m.name.as_str(), "map" | "flatMap")
+                    && let ExprKind::Ident(id, _) = &strip_parens(base).kind
+                    && let Some(&v) = self.r.uses.get(&id.span)
+                    && self.tracked(v)
+                    && self.var(v).ctx == self.ctx
+                    && self.var(v).owner == Owner::Owned
+                {
+                    let used_later = self.is_live(v, &live);
+                    *self.receiver_sites.entry(id.span).or_insert(false) |= used_later;
+                }
                 if let Some(v) = receiver {
                     live.insert(v);
                 }
@@ -1916,6 +1934,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     let mut for_candidates = vec![];
     let mut copy_sites = HashMap::default();
     let mut capture_sites = HashMap::default();
+    let mut receiver_sites = HashMap::default();
     for b in &bodies {
         let mut an = Analyzer {
             r: &r,
@@ -1933,6 +1952,7 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
             for_candidates: &mut for_candidates,
             copy_sites: &mut copy_sites,
             capture_sites: &mut capture_sites,
+            receiver_sites: &mut receiver_sites,
         };
         if let Some(p) = r.pinned.get(&b.ctx) {
             an.pinned.push(p.clone());
@@ -1970,7 +1990,8 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
     moves.sort_by_key(|s| (s.span.lo, s.span.hi));
     let last_copies = copy_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
     let last_captures = capture_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
-    (Analysis { moves, capture_copies, capture_moves, borrowed_fors: HashSet::default(), capture_origins, for_origins, last_copies, last_captures }, for_candidates)
+    let last_receivers = receiver_sites.into_iter().filter(|(_, later)| !later).map(|(sp, _)| sp).collect();
+    (Analysis { moves, capture_copies, capture_moves, borrowed_fors: HashSet::default(), capture_origins, for_origins, last_copies, last_captures, last_receivers }, for_candidates)
 }
 
 /// Whether span `a` lies within `b`.

@@ -168,7 +168,7 @@ pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};
 pub use slice::ArraySlice;
 pub use collection::{
-    BidirectionalCollection, Collection, IndexingIter, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array, Slice, SliceBounds, ts_slice,
+    BidirectionalCollection, Collection, IndexingIter, IndexingIterator, MutableCollection, RandomAccessCollection, RangeReplaceableCollection, ts_collection_array, Slice, SliceBounds, ts_slice, ts_string_of_chars,
 };
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};

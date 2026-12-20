@@ -95,7 +95,7 @@ extension Ring {
     }
 }
 
-extension Ring: CustomStringConvertible where Element: CustomStringConvertible {
+extension Ring: CustomStringConvertible {
     var description: String {
         "Ring(\(count)/\(capacity))[" + map { "\($0)" }.joined(separator: ", ") + "]"
     }

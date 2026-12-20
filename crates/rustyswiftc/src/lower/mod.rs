@@ -643,6 +643,8 @@ pub struct Lcx<'a> {
     pub last_copies: HashSet<rustyswift_syntax::Span>,
     /// `[x]` capture-list entries whose `x` is not used afterwards (`liveness::Analysis::last_captures`)
     pub last_captures: HashSet<rustyswift_syntax::Span>,
+    /// `x.map { … }` at `x`'s last use (`liveness::Analysis::last_receivers`)
+    pub last_receivers: HashSet<rustyswift_syntax::Span>,
     /// with `implicit_copies`: per closure body, the captures a `move` closure takes at their last
     /// use (`liveness::Analysis::capture_moves`)
     pub capture_moves: HashMap<rustyswift_syntax::Span, Vec<String>>,
@@ -831,6 +833,7 @@ impl<'a> Lcx<'a> {
             unneeded_lint_noted: false,
             last_copies: HashSet::default(),
             last_captures: HashSet::default(),
+            last_receivers: HashSet::default(),
             capture_moves: HashMap::default(),
             weak_refs_used: false,
             capture_precopied: Vec::new(),

@@ -295,7 +295,7 @@ fn func(it: &mut Item) {
 /// `typealias Codec = Serializable & Deserializable`, as Swift's `Codable` is: a conformance to
 /// the alias (`extension Int: Codec`, `protocol Model: Codec`) or a constraint by it
 /// (`T: Codec`, `where T: Codec`) is to each of its protocols. Those uses are expanded here and
-/// the alias goes away (as a value's type, `any Codec`, it is not supported).
+/// the alias goes away; as a value's type (`any Codec`) it is the composition.
 fn composition_aliases(units: &mut [Unit], externals: &mut [Unit]) {
     let mut aliases: HashMap<String, Vec<Type>> = HashMap::default();
     for u in units.iter().chain(externals.iter()) {
@@ -367,5 +367,8 @@ fn composition_aliases(units: &mut [Unit], externals: &mut [Unit]) {
         for it in &mut u.file.items {
             walk(it, &expand);
         }
+        // and a value's type, `any Codec` (or a bare `Codec`): the composition itself
+        let types: HashMap<String, Type> = aliases.iter().map(|(n, ps)| (n.clone(), Type { kind: TypeKind::Composition(ps.clone()), span: rustyswift_syntax::Span::DUMMY })).collect();
+        crate::file_private::substitute_in(&mut u.file.items, &mut [], &HashMap::default(), &types);
     }
 }
