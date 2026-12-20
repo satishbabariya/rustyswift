@@ -1182,6 +1182,10 @@ impl<'a> Lcx<'a> {
     fn requirement_method_ret(&self, o: &Type, name: &str, args: &[Arg]) -> Option<Type> {
         let (f, owners, gname) = self.requirement_method_of(o, name, args)?;
         let ret = f.ret.as_ref()?;
+        // on an `any P` of a protocol with associated types: erased, as Swift erases them
+        if let Some(map) = self.pat_assoc_map(o) {
+            return Some(self.norm_ty(&subst(ret, &map, Some(o))));
+        }
         let map: HashMap<String, Type> = owners
             .iter()
             .filter_map(|p| self.ix.protocols.get(p))
@@ -1280,6 +1284,12 @@ impl<'a> Lcx<'a> {
                 }
             }
             // `shapes.reduce(0) { $0 + $1.area }` over `[any Shape]`: a protocol's property requirement
+            // (of a protocol with associated types: erased, `Self` the existential)
+            TypeKind::Any(_) if let Some(map) = self.pat_assoc_map(&o) => {
+                let (pn, _) = self.pat_of(&o)?;
+                let t = self.ix.property_type(&pn, name)?.clone();
+                return Some(self.norm_ty(&subst(&t, &map, Some(&o))));
+            }
             TypeKind::Any(ps) => ps.iter().find_map(|p| match &p.kind {
                 TypeKind::Path(segs) if let [seg] = segs.as_slice() && self.ix.protocols.contains_key(&seg.name.name) => {
                     self.ix.property_type(&seg.name.name, name).filter(|t| !super::mentions_self(t)).cloned()
@@ -1387,7 +1397,8 @@ impl<'a> Lcx<'a> {
             for g in &f.generics {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
-                    && !mentions(&t, &f.generics)
+                    // (an `any P` opened for `T`, SE-0352: the result's `T` is `any P` again)
+                    && (!mentions(&t, &f.generics) || matches!(&t.kind, TypeKind::Any(ps) if ps.iter().all(|q| !mentions(q, &f.generics))))
                 {
                     map.insert(g.clone(), t);
                 }

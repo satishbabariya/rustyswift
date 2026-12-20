@@ -428,6 +428,8 @@ impl<'a> Lcx<'a> {
                 let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsMeta_{p}")], sp), false)], sp);
                 self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp)
             }
+            // `any Container`, `any Container<Int>`: a companion trait's box (`assoc_exist.rs`)
+            TypeKind::Any(ps) if let Some(b) = self.pat_any_ty(t, ps, sp) => b,
             TypeKind::Any(ps) => {
                 for p in ps {
                     if let TypeKind::Path(segs) = &p.kind

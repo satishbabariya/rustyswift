@@ -108,6 +108,13 @@ impl<'a> Lcx<'a> {
             let m = if self.proto_has_conforms(&p) { "__ts_dyn_to_any".to_string() } else { format!("__ts_to_any_{p}") };
             return Some(self.rb.method(v, &m, sp, ThinVec::new(), sp));
         }
+        // an `any Container` (`assoc_exist.rs`): the value it holds, from the object (the box
+        // has the method through two traits)
+        if self.pat_of(&vt).is_some() {
+            let v = if is_place_like(e) { self.place(e, false) } else { self.expr(e) };
+            let o = self.rb.paren(self.rb.deref(v, sp), sp);
+            return Some(self.rb.method(o, "__ts_dyn_to_any", sp, ThinVec::new(), sp));
+        }
         // a value of a generic parameter type: it does not say which protocols it conforms to
         if let TypeKind::Path(segs) = &vt.kind
             && let [seg] = segs.as_slice()
@@ -247,11 +254,17 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Can a value be boxed as `any P` at run time: `P` usable as a copyable existential
+    /// (`clone_protos`), or one with associated types rustyswift has an `any P` for
+    /// (`assoc_exist.rs`)?
+    pub fn cast_boxable(&self, p: &str) -> bool {
+        (self.clone_protos.contains(p) && !self.ix.class_protocols.contains(p)) || self.pat_exist.get(p).is_some_and(|i| i.unsupported.is_none() && (i.emit || self.ix.external.contains(p)))
+    }
+
     /// Does `any P` answer conformance questions (`__ts_dyn_conforms`)?
     pub fn proto_has_conforms(&self, p: &str) -> bool {
         self.conformance_glue
-            && self.clone_protos.contains(p)
-            && !self.ix.class_protocols.contains(p)
+            && self.cast_boxable(p)
             && (self.ix.types.contains(p) || self.ix.external.contains(p))
     }
 
@@ -377,6 +390,12 @@ impl<'a> Lcx<'a> {
         if let Some(p) = self.boxed_existential(vt) {
             return Some(AnyHow::Existential(self.proto_has_conforms(&p)));
         }
+        // (an `any Container`, `any Container<Int>`: `assoc_exist.rs`)
+        if let Some((p, _)) = self.pat_of(vt)
+            && self.cast_boxable(&p)
+        {
+            return Some(AnyHow::Existential(self.proto_has_conforms(&p)));
+        }
         match &vt.kind {
             TypeKind::Any(ps) if ps.len() > 1 && ps.iter().all(|p| self.cast_protocols(p).is_some()) => {
                 Some(AnyHow::Composition(super::ty::composed_protocols(ps).iter().any(|p| self.proto_has_conforms(p))))
@@ -453,8 +472,33 @@ impl<'a> Lcx<'a> {
             }
         };
         let test = kind == CastKind::Is;
+        // `as? any Container<Int>`: the value as an `any Container`, then its copy typed by its
+        // associated types (`__ts_dyn_typed`), if they are the ones asked for
+        if let Some((p, args)) = self.pat_of(&target)
+            && !args.is_empty()
+            && self.cast_boxable(&p)
+        {
+            let erased = Type { kind: TypeKind::Any(vec![crate::index::named_type(&p)]), span: ty.span };
+            let c = self.dyn_cast(inner, CastKind::AsOptional, &erased, sp)?;
+            let typed = self.ty(&target, TyPos::Other);
+            let b = self.rb.expr_ident("__ts_b", sp);
+            let any = self.rb.method(b, "__ts_dyn_typed", sp, ThinVec::new(), sp);
+            // (`typed` is `Box<dyn __TsDynC_P<…>>`, the value inside the `Box<dyn Any>`)
+            let down = self.rb.method_seg(any, self.rb.segment("downcast", sp, Some(thin_vec![typed])), ThinVec::new(), sp);
+            let ok = self.rb.method(down, "ok", sp, ThinVec::new(), sp);
+            let unbox = {
+                let param = self.rb.param(self.rb.pat_ident("__ts_b", false, sp), self.rb.ty_infer(sp), sp);
+                let body = self.rb.deref(self.rb.expr_ident("__ts_b", sp), sp);
+                self.rb.closure(thin_vec![param], None, body, false, sp)
+            };
+            let body = self.rb.method(ok, "map", sp, thin_vec![unbox], sp);
+            let param = self.rb.param(self.rb.pat_ident("__ts_b", false, sp), self.rb.ty_infer(sp), sp);
+            let clo = self.rb.closure(thin_vec![param], None, body, false, sp);
+            let c = self.rb.method(c, "and_then", sp, thin_vec![clo], sp);
+            return Some(if test { self.rb.method(c, "is_some", sp, ThinVec::new(), sp) } else { force(self, c) });
+        }
         if let Some(ps) = self.cast_protocols(&target) {
-            if !test && !ps.iter().all(|p| self.clone_protos.contains(p) && !self.ix.class_protocols.contains(p)) {
+            if !test && !ps.iter().all(|p| self.cast_boxable(p)) {
                 return None;
             }
             // a value of a standard or concrete type tested for a standard protocol: its type
@@ -586,12 +630,14 @@ impl<'a> Lcx<'a> {
         let from = self.type_of(inner).map(|t| super::globals::type_source(&t));
         let from_txt = from.as_deref().map(|f| format!("from '{f}' ")).unwrap_or_default();
         if let Some(ps) = self.cast_protocols(&target)
-            && let Some(p) = ps.iter().find(|p| !self.clone_protos.contains(*p) || self.ix.class_protocols.contains(*p))
+            && let Some(p) = ps.iter().find(|p| !self.cast_boxable(p))
         {
             self.diags.push(
                 rustyswift_syntax::Diagnostic::error(span, format!("dynamic cast {from_txt}to '{written}' is not supported in rustyswift"))
                     .with_note(if self.is_std_cast_proto(p) {
                         format!("rustyswift has no 'any {p}' value to cast to; test the value with `is {p}`, or cast it to a concrete type")
+                    } else if let Some(why) = self.pat_exist.get(p.as_str()).and_then(|i| i.unsupported.clone()) {
+                        format!("rustyswift has no 'any {p}' value to cast to: {why}; test the value with `is {p}`, or cast it to a concrete type that conforms")
                     } else if self.ix.protocols.get(p.as_str()).is_some_and(|i| !i.assoc_types.is_empty()) {
                         format!("protocol '{p}' has associated types, so rustyswift has no 'any {p}' value to cast to; test the value with `is {p}`, or cast it to a concrete type that conforms")
                     } else {
@@ -847,7 +893,7 @@ impl<'a> Lcx<'a> {
             ps.dedup();
             let mut arms = String::new();
             for p in &ps {
-                let value = if clone && self.clone_protos.contains(p) && !self.ix.class_protocols.contains(p) {
+                let value = if clone && self.cast_boxable(p) {
                     let any_t = Type { kind: TypeKind::Any(vec![crate::index::named_type(p)]), span: Span::default() };
                     let b = pprust::ty_to_string(&self.ty(&any_t, TyPos::Other));
                     format!("::std::boxed::Box::new(::std::clone::Clone::clone(self)) as {b}")

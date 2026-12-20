@@ -309,10 +309,14 @@ area 9.0
 1
 ```
 
-A protocol with associated types has no `any P` value to cast to; test it with `is` instead:
+A protocol with associated types casts like any other (`as? any Container`), and a cast to a
+constrained existential (`as? any Container<Int>`) also checks the associated types; see
+[`any P` of a protocol with associated types](generics-and-protocols.md#any-p-of-a-protocol-with-associated-types).
+When rustyswift has no `any P` for the protocol (its associated type has a bound such as
+`Equatable`), the cast is an error; test with `is` instead:
 
 ```swift,fail
-protocol Container { associatedtype Item; var items: [Item] { get } }
+protocol Container { associatedtype Item: Equatable; var items: [Item] { get } }
 struct Bag: Container { var items: [Int] }
 let x: Any = Bag(items: [1])
 if let c = x as? any Container { print(c) }

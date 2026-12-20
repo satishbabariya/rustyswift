@@ -199,6 +199,34 @@ impl SwiftDescription for Box<dyn SwiftAny> {
     }
 }
 
+/// A value of a type the caller may not know is printable, to box as an `Any`
+/// (`(&&AnyBoxer(v, conforms)).ts_any_box()`): described when its type is printable. The choice
+/// is made where the type is concrete (a conformance's erasure of an associated type,
+/// `assoc_exist.rs`).
+pub struct AnyBoxer<T>(pub T, pub Option<fn(&T, &str) -> Option<Box<dyn Any>>>);
+
+/// `AnyBoxer` of a printable value: the first probe step.
+pub trait AnyBoxDescribed {
+    fn ts_any_box(&self) -> Box<dyn SwiftAny>;
+}
+
+impl<T: Any + Clone + SwiftDescription> AnyBoxDescribed for &AnyBoxer<T> {
+    fn ts_any_box(&self) -> Box<dyn SwiftAny> {
+        Box::new(AnyValue { describe: Some(describe::<T>), conforms: self.1, ..any_value(self.0.clone()) })
+    }
+}
+
+/// `AnyBoxer` of any other value.
+pub trait AnyBoxPlain {
+    fn ts_any_box(&self) -> Box<dyn SwiftAny>;
+}
+
+impl<T: Any + Clone> AnyBoxPlain for AnyBoxer<T> {
+    fn ts_any_box(&self) -> Box<dyn SwiftAny> {
+        Box::new(AnyValue { conforms: self.1, ..any_value(self.0.clone()) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +251,9 @@ mod tests {
         assert_eq!(ts_conformance::<String>(ys[3].__ts_dyn_conforms("Named")).as_deref(), Some("kid"));
         assert!(ys[3].__ts_dyn_conforms("Aged").is_none());
         assert!(ys[0].__ts_dyn_conforms("Named").is_none());
+        let d = (&&AnyBoxer(3i64, None)).ts_any_box();
+        let p = (&&AnyBoxer(Kid, None)).ts_any_box();
+        assert_eq!(d.description(), "3");
+        assert_eq!(p.description(), "<value>");
     }
 }
