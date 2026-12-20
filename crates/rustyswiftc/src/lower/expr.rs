@@ -801,6 +801,13 @@ impl<'a> Lcx<'a> {
             && !vargs.is_empty()
         {
             let v = if is_place_like(e) { self.place(e, false) } else { self.expr(e) };
+            // (a class-constrained one's: the same object, through another reference)
+            let v = if self.pat_exist.get(&pn).is_some_and(|i| i.class) {
+                let r_ = self.rb.addr_of(false, v, sp);
+                self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r_], sp)
+            } else {
+                v
+            };
             return self.rb.method(v, "__ts_dyn_erase", sp, ThinVec::new(), sp);
         }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)

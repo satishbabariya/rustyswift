@@ -523,7 +523,10 @@ impl<'a> Lcx<'a> {
         // impls call them): a value of one prints through `ts_describe_any`
         let in_class = kind == FnKind::Method && self.self_types.last().is_some_and(|c| self.is_class(c));
         let class_description = in_class && (is_description || !track);
-        let saved_any = std::mem::replace(&mut self.describe_any, class_description);
+        // nor can a generic method meeting a protocol's requirement (its impl must not be
+        // stricter than the requirement)
+        let generic_witness = kind == FnKind::Method && !f.generics.params.is_empty() && self.generic_witness(it);
+        let saved_any = std::mem::replace(&mut self.describe_any, class_description || generic_witness);
         let isolation = self.decl_isolation(it, kind != FnKind::Free);
         // an actor's method (not `static`, not `nonisolated`) is isolated to it, and in threaded
         // mode holds its turn; a local function is as its context
@@ -658,6 +661,14 @@ impl<'a> Lcx<'a> {
             strip_param_mut(&mut params);
         }
         Some(self.rb.fn_(name_id, generics, params, ret, body, f.effects.is_async, sp))
+    }
+
+    /// Is method `it` of the type being lowered a witness of a requirement of a protocol the
+    /// type conforms to?
+    fn generic_witness(&self, it: &Item) -> bool {
+        let Some(t) = self.self_types.last() else { return false };
+        let Some(k) = member_key(it) else { return false };
+        self.ix.conformances.get(t).into_iter().flatten().flat_map(|p| self.ix.owners_for(p)).any(|p| self.ix.protocols.get(&p).is_some_and(|pi| pi.is_witness(&k)))
     }
 
     /// Function-typed parameters (`impl FnMut`): a use stores them through `ts_shared_fn`
@@ -893,6 +904,7 @@ impl<'a> Lcx<'a> {
 
         // all members and conformances (decl + extensions)
         let mut all_members: Vec<&Item> = members.iter().collect();
+        let implied: Vec<Type>;
         let mut conformances: Vec<&Type> = inherits.iter().collect();
         // conditional extensions (`extension Stack where Element: Equatable`) get their own impls
         let mut conditional: Vec<(&Item, &ExtensionDecl)> = vec![];
@@ -913,6 +925,21 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // the standard protocols the type's protocols refine (`struct K: Keyed` with
+        // `protocol Keyed: Hashable`), as if it named them
+        {
+            let named: Vec<String> = conformances.iter().filter_map(|c| type_head_name(c)).collect();
+            let mut more: Vec<String> = vec![];
+            for p in named.iter().filter(|p| self.ix.protocols.contains_key(*p)) {
+                for q in self.ix.owners_for(p) {
+                    if !self.ix.protocols.contains_key(&q) && !named.contains(&q) && !more.contains(&q) {
+                        more.push(q);
+                    }
+                }
+            }
+            implied = more.iter().map(|q| Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: q.clone(), span: name.span }, generic_args: vec![] }]), span: name.span }).collect();
+        }
+        conformances.extend(implied.iter());
 
         // `extension Box: CustomStringConvertible where T: CustomStringConvertible`: the type
         // prints through `description` when the condition holds (its `Display` and
@@ -2934,6 +2961,8 @@ impl<'a> Lcx<'a> {
         let mut forward: Vec<Box<r::Fn>> = vec![];
         let mut forwardable = !core_numeric;
         let mut generic_req = false;
+        // an instance requirement of a class-constrained protocol that takes or returns `Self`
+        let mut class_self_req: Option<rustyswift_syntax::Span> = None;
         // a class conforms through its reference, which forwards static requirements and
         // initializers too (`self_reqs.rs`)
         let mut class_forwardable = !core_numeric;
@@ -3009,6 +3038,9 @@ impl<'a> Lcx<'a> {
                         ret: Some(ty.clone()),
                         body,
                     };
+                    if class_proto && !m.mods.is_static && super::mentions_self_value(ty) {
+                        class_self_req.get_or_insert(id.span);
+                    }
                     if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
                         if m.mods.is_static {
                             forwardable = false;
@@ -3066,6 +3098,9 @@ impl<'a> Lcx<'a> {
                         // Self`) is left out of `dyn P` the same way, so `any P` still exists, as
                         // in Swift (the member is then not called on an existential)
                         let sig = || f.params.iter().map(|p| &p.ty).chain(&f.ret);
+                        if class_proto && !m.mods.is_static && sig().any(super::mentions_self_value) {
+                            class_self_req.get_or_insert(f.name.span);
+                        }
                         if (m.mods.is_static && f.body.is_some() && sig().any(super::mentions_self)) || (!m.mods.is_static && sig().any(super::mentions_self_value)) {
                             let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                             let pred = self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp);
@@ -3462,7 +3497,10 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
-        if class_proto {
+        if class_proto && let Some(at) = class_self_req {
+            // (its conformers' objects implement it, and `Self` is their reference, `Rc<C>`)
+            self.err(at, format!("a requirement of class-constrained protocol '{}' that takes or returns 'Self' is not supported in rustyswift yet", p.name.name));
+        } else if class_proto {
             if forwardable && !generic_req {
                 // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)
                 let reference: &[&str] = if self.is_arc_class_protocol(&p.name.name) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] };

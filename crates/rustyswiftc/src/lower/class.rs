@@ -1546,16 +1546,29 @@ impl<'a> Lcx<'a> {
                 let TypeKind::Path(segs) = &inner.kind else { return None };
                 // (a class-constrained protocol with associated types: its companion, `assoc_exist.rs`)
                 if let Some(info) = self.pat_exist.get(&segs[0].name.name) {
-                    if info.unsupported.is_some() || !segs[0].generic_args.is_empty() {
-                        let n = &segs[0].name.name;
-                        let why = info.unsupported.clone().unwrap_or_else(|| format!("protocol '{n}' is class-constrained and has primary associated types"));
+                    let n = &segs[0].name.name;
+                    let args = &segs[0].generic_args;
+                    if args.len() != info.primary.len() && !args.is_empty() {
+                        self.err(t.span, format!("protocol type '{n}' specialized with {} arguments, but it has {} primary associated types", args.len(), info.primary.len()));
+                        return Some(self.rb.ty_infer(sp));
+                    }
+                    if let Some(why) = info.unsupported.clone() {
                         self.diags.push(
                             rustyswift_syntax::Diagnostic::error(t.span, format!("'{}' is not supported in rustyswift: {why}", super::globals::type_source(t)))
                                 .with_note(format!("use a generic parameter or `some {n}` instead")),
                         );
                         return Some(self.rb.ty_infer(sp));
                     }
-                    let d = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsDyn_{}", segs[0].name.name)], sp), false)], sp);
+                    // (`any P<Int>`: the companion with the primary associated types)
+                    let path = if args.is_empty() {
+                        self.rb.path(&[&format!("__TsDyn_{n}")], sp)
+                    } else {
+                        let rargs: ThinVec<Box<r::Ty>> = args.clone().iter().map(|a| self.ty(a, super::ty::TyPos::Other)).collect();
+                        let mut path = self.rb.path(&[], sp);
+                        path.segments.push(self.rb.segment(&format!("__TsDynC_{n}"), sp, Some(rargs)));
+                        path
+                    };
+                    let d = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(path, false)], sp);
                     return Some(self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![d], sp));
                 }
                 let path = if segs[0].name.name == "AnyObject" && !self.ix.types.contains("AnyObject") {

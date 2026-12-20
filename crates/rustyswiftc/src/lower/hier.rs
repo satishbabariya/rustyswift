@@ -408,7 +408,7 @@ impl<'a> Lcx<'a> {
     ///
     /// Only the classes of `D`'s own crate count, so a library and its clients agree on the name.
     pub fn slot_alias(&self, c: &str, key: &str) -> Option<String> {
-        if self.ix.hierarchy.superclass.is_empty() || !self.in_hierarchy(c) {
+        if !self.in_hierarchy(c) {
             return None;
         }
         let mut up = self.ix.hierarchy.ancestors(c);

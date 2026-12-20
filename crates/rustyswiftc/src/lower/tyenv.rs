@@ -1080,6 +1080,10 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 };
             }
+            // `T.zero` with `T: P`: the static property requirement's type, `Self` as `T`
+            if self.is_generic_name(&tname) && tname != "Self" && name.name != "self" {
+                return self.generic_requirement_type(&tname, &name.name);
+            }
             return self.ix.property_type(&tname, &name.name).filter(|t| !mentions(t, &[])).map(|t| self.norm_ty(t));
         }
         // a local initialized from a labeled tuple literal: `t.a` is element `i` of its type,
@@ -2064,6 +2068,10 @@ impl<'a> Lcx<'a> {
                         && (super::ty::is_primitive_numeric(b) || b == "Bool")
                     {
                         return Some(named_type(b));
+                    }
+                    // `T.make()` with `T: P`: the static requirement's result, `Self` as `T`
+                    if self.is_generic_name(&tname) && tname != "Self" {
+                        return self.requirement_method_ret(&named_type(&tname), &name.name, args);
                     }
                     let f = self.method_on(&tname, &name.name, args)?;
                     return self.ret_of(&f, Some(&named_type(&tname)));
