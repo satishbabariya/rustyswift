@@ -440,8 +440,8 @@ A variable no escaping closure captures, or that nothing changes once one has, i
 keeps the plain lowering. A `[n]` capture-list entry copies the value when the closure is made.
 The box is not shared between threads: a `@Sendable` closure, or an escaping `async` one, cannot
 change what it captures, as in Swift 6 ("mutation of captured var in concurrently-executing
-code"). A variable that a recursive nested function uses is not boxed (the function takes it as a
-parameter, which a closure that escapes cannot share).
+code"). A recursive nested function that uses a boxed variable takes the box as a parameter, so
+it shares the variable too.
 
 ## How this differs from Swift
 
@@ -449,7 +449,6 @@ parameter, which a closure that escapes cannot share).
   not escape borrows its captures as a Rust closure does; an escaping one shares, through a box,
   the variables it or the enclosing code changes, and copies the others.
 - A closure that does not escape and mutates its captures borrows them mutably while it is alive.
-- A variable that a recursive nested function uses is not shared with an escaping closure.
 - A global variable is not captured: a closure that names one reads and writes the global itself,
   as in Swift. A top-level `var` that a stored closure in top-level code names (assigned to a
   property, put in an array, or passed to an `@escaping` parameter: `button.onTap = { taps += 1 }`)

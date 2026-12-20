@@ -2264,6 +2264,11 @@ impl<'a> Lcx<'a> {
             let m = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }), Ident { name: p, span: id.span }), span: id.span };
             return self.expr(&m);
         }
+        // a lifted function's argument for a box: a new reference to it (`lifted.rs`)
+        if let Some(n) = name.strip_prefix(super::boxes::BOX_RC_PREFIX) {
+            let r = self.rb.addr_of(false, self.rb.expr_ident(n, sp), sp);
+            return self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp);
+        }
         // a variable an escaping closure shares: a read of its box (`boxes.rs`)
         if gargs.is_empty() && self.boxed_var(name).is_some() {
             let m = self.box_member(id);
@@ -7614,7 +7619,27 @@ impl<'a> Lcx<'a> {
             c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).chain(c.captures.iter().map(|k| k.name.name.clone())).collect();
         let mut inner_boxed = parent_boxed.clone();
         inner_boxed.retain(|n, _| !own_names.contains(n));
-        let shared_boxes = if inner_boxed.is_empty() { vec![] } else { self.nested_captures(c, &inner_boxed.keys().cloned().collect()) };
+        let mut shared_boxes = if inner_boxed.is_empty() { vec![] } else { self.nested_captures(c, &inner_boxed.keys().cloned().collect()) };
+        // (and those of the lifted functions it calls, which take the boxes as arguments; the
+        // values those borrow, it gets copies of when it owns its captures)
+        let mut lifted_copies: Vec<String> = vec![];
+        if !inner_boxed.is_empty() {
+            let lifted: crate::fx::HashSet<String> = self.fns.iter().flat_map(|f| f.lifted_fns.keys().cloned()).filter(|n| !own_names.contains(n)).collect();
+            let named: crate::fx::HashSet<String> = self.nested_captures(c, &locals).into_iter().collect();
+            for n in self.nested_captures(c, &lifted) {
+                let caps = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&n)).map(|l| l.caps.clone()).unwrap_or_default();
+                if !caps.iter().any(|(cap, m)| *m == ParamMode::Owned && inner_boxed.contains_key(cap)) {
+                    continue;
+                }
+                for (cap, m) in caps {
+                    if m == ParamMode::Owned && inner_boxed.contains_key(&cap) && !shared_boxes.contains(&cap) {
+                        shared_boxes.push(cap);
+                    } else if m == ParamMode::Borrowing && !named.contains(&cap) && !own_names.contains(&cap) && !lifted_copies.contains(&cap) {
+                        lifted_copies.push(cap);
+                    }
+                }
+            }
+        }
         // (and the local closures that share them: copies)
         let mut box_fns = self.fns.last().map(|f| f.box_fns.clone()).unwrap_or_default();
         box_fns.retain(|n| !own_names.contains(n));
@@ -7629,7 +7654,13 @@ impl<'a> Lcx<'a> {
         // (a closure that borrows its captures borrows the boxes too: only one that owns its
         // captures, or escapes as the analysis found, gets its own references)
         let owns = boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty() || shares_escaping;
-        let (shared_boxes, shared_fns) = if owns { (shared_boxes, shared_fns) } else { (vec![], vec![]) };
+        let (shared_boxes, shared_fns, lifted_copies) = if owns { (shared_boxes, shared_fns, lifted_copies) } else { (vec![], vec![], vec![]) };
+        for n in &lifted_copies {
+            let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
+            let cl = self.rb.method(v, "clone", sp, ThinVec::new(), sp);
+            capture_pre.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(cl), None, sp));
+            parent_deref.remove(n);
+        }
         for n in &shared_boxes {
             let r = self.rb.addr_of(false, self.rb.expr_ident(n, sp), sp);
             let cl = self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp);
