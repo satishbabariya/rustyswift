@@ -7,6 +7,7 @@
 //! - `stmt.rs` – statements and control flow
 
 mod access;
+mod async_rec;
 mod actor;
 mod attr;
 mod class;
@@ -97,6 +98,8 @@ pub struct FnCtx {
     pub named_params: bool,
     /// nested functions declared in this body: name → return type (`func kind(_:) -> Kind?`)
     pub local_fn_rets: HashMap<String, Type>,
+    /// nested `async` functions declared in this body (a call is awaited)
+    pub local_async_fns: HashSet<String>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
     /// locals initialized from a labeled tuple literal: `t.second` → `t.1`
@@ -179,6 +182,9 @@ pub struct FnCtx {
     /// with the scope (a lifted function's call checks that its captures are not shadowed)
     pub binding_gen: HashMap<String, u32>,
     pub gen_counter: u32,
+    /// an `async` function or method: its node in the call graph of awaited calls
+    /// (`async_rec.rs`)
+    pub async_key: Option<async_rec::AsyncKey>,
 }
 
 /// How `self` is reached inside a class's code (`class.rs`).
@@ -223,6 +229,10 @@ pub struct Lcx<'a> {
     pub diags: Vec<Diagnostic>,
     gensym: u32,
     pub fns: Vec<FnCtx>,
+    /// the functions the next awaited call may call (`async_rec.rs`). Consumed by `awaited`.
+    pub async_callees: Vec<async_rec::AsyncKey>,
+    /// each awaited call of a known function: caller, callee and the call's span
+    pub async_edges: Vec<(async_rec::AsyncKey, async_rec::AsyncKey, rustc_span::Span)>,
     /// name of the type whose members are being lowered (for `Self`, `.case`)
     pub self_types: Vec<String>,
     /// generic parameter names in scope (never treated as constructors)
@@ -555,6 +565,8 @@ impl<'a> Lcx<'a> {
             diags: vec![],
             gensym: 0,
             fns: vec![FnCtx::default()],
+            async_callees: vec![],
+            async_edges: vec![],
             self_types: vec![],
             generic_names: vec![],
             describe_needs: vec![],
@@ -932,6 +944,8 @@ impl<'a> Lcx<'a> {
         items.extend(self.class_op_trait_items(sp));
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);
+        // after every body is lowered: box the awaited calls of recursive async functions
+        self.box_recursive_awaits(&mut items);
         let attrs = self.crate_attrs(sp);
         r::Crate {
             id: r::DUMMY_NODE_ID,

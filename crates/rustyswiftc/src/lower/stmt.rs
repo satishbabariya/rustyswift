@@ -684,6 +684,9 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.local(pat, ty, init, None, sp));
             }
             ItemKind::Func(f) => {
+                if f.effects.is_async {
+                    self.fcx().local_async_fns.insert(f.name.name.clone());
+                }
                 // its result type, for `switch kind(x)` over a local function's optional (#317)
                 if let Some(r) = &f.ret
                     && f.generics.params.is_empty()

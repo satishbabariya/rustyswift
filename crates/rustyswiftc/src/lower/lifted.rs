@@ -61,7 +61,6 @@ impl Lcx<'_> {
         if fcx.top_level
             || fcx.self_ref
             || !f.generics.params.is_empty()
-            || f.effects.is_async
             || f.params.iter().any(|p| p.variadic)
         {
             return None;

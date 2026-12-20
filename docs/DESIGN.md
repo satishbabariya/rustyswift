@@ -1134,7 +1134,8 @@ the variable, `borrowing` otherwise), declares the enclosing scopes' generic par
 it names one, and every call passes the captures on (`visit(m)` → `visit::<G>(m, borrow g, &seen,
 &out)`). The extra parameters keep the captured names, so the body is lowered unchanged. A
 captured function value (a closure parameter, a local closure) is lent `inout`, since calling a Rust
-closure takes `&mut`. Functions that use `self` or are `async` are not lifted. A call passes the captures
+closure takes `&mut`. Functions that use `self` are not lifted; an `async` one is (an `async fn`
+that takes its captures `inout`). A call passes the captures
 by name, so it checks that each still means the captured declaration (`FnCtx::binding_gen`, a
 number per binding, saved and restored with the scope): a local of the function's own name declared
 later is called instead, and a local that shadows a capture at the call is an error. A nested
@@ -2220,6 +2221,21 @@ lowering it, each call whose callee the index marks `async` (`FuncInfo::is_async
 `.await`, before the `try` (`f().await?`). An `await` around a synchronous call emits nothing.
 An async call outside an `await` operand, or in a function that is not `async`, is reported
 (§7) before rustc sees it.
+
+**Recursive async functions** (`lower/async_rec.rs`). An `async fn`'s future holds the futures of
+the calls it awaits, so a function that awaits itself, directly or through other functions, would
+be an infinitely large future, and rustc rejects it ("recursion in an async fn requires boxing").
+Swift allows it. While lowering, each awaited call of a function the lowering resolved (a free
+function, a nested one, a method or static method, by owner type and mangled name; every async
+candidate for a receiver of unknown type) is an edge of a call graph, from the `async` function
+whose body (or closure inside it) makes the call. When every body is lowered, the calls on a
+cycle of that graph (inside one strongly connected component, or a function calling itself) are
+boxed, `Box::pin(fib(n - 1)).await`; one boxed call per cycle is enough, and boxing every call on
+it keeps the rule simple. Only those calls change: code without async recursion lowers exactly
+as before (the pass does not run when no call is on a cycle). Boxing at the call site rather than
+returning `Pin<Box<dyn Future>>` keeps the function's signature, its callers and the futures of
+its non-recursive calls as they are. A call the lowering cannot resolve (a protocol requirement
+through a generic parameter) is not in the graph; a cycle through one is still rustc's error.
 
 ### 0. Decisions at a glance
 

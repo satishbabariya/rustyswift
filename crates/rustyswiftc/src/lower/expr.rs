@@ -3850,7 +3850,15 @@ impl<'a> Lcx<'a> {
                 let seg = self.rb.segment(&name, self.sp(id.span), Some(targs));
                 let f = self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], self.sp(id.span)));
                 let c = self.rb.call(f, lowered, sp);
-                let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
+                // (a nested `async` function is not in the index)
+                let local_async = info.is_none() && self.fns.iter().any(|f| f.local_async_fns.contains(&id.name));
+                self.async_callees = if local_async {
+                    let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                    vec![(String::new(), crate::index::mangle(&id.name, &labels))]
+                } else {
+                    info.iter().map(|f| (f.owner.clone(), f.mangled.clone())).collect()
+                };
+                let c = self.awaited(c, local_async || info.as_ref().is_some_and(|f| f.is_async), sp);
                 if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
             }
             ExprKind::SelfType => {
@@ -3925,6 +3933,7 @@ impl<'a> Lcx<'a> {
                     p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, self.sp(name.span))));
                     p.span = self.sp(callee.span);
                     let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+                    self.async_callees = info.iter().map(|f| (f.owner.clone(), f.mangled.clone())).collect();
                     let c = self.awaited(c, info.as_ref().is_some_and(|f| f.is_async), sp);
                     return if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                 }
@@ -4130,6 +4139,11 @@ impl<'a> Lcx<'a> {
                     (None, Recv::Unknown) => self.ix.candidates(&mname, true).iter().any(|f| f.is_async),
                     (None, _) => false,
                 };
+                let async_callees: Vec<super::async_rec::AsyncKey> = match (&info, &recv) {
+                    (Some(f), _) => vec![(f.owner.clone(), f.mangled.clone())],
+                    (None, Recv::Unknown) => self.ix.candidates(&mname, true).iter().filter(|f| f.is_async).map(|f| (f.owner.clone(), f.mangled.clone())).collect(),
+                    (None, _) => vec![],
+                };
                 let mname = match &info {
                     Some(f) => super::shadowing_ext_name(self.ix, &f.owner, &f.base, &f.mangled)
                         .or_else(|| super::std_collision_name(self.ix, &f.owner, &f.mangled))
@@ -4226,12 +4240,14 @@ impl<'a> Lcx<'a> {
                         vals.push(if h { self.hoist(v, &mut st, sp) } else { v });
                     }
                     let c = self.rb.method(r, &mname, self.sp(name.span), vals, sp);
+                    self.async_callees = async_callees;
                     let c = self.awaited(c, is_async, sp);
                     let c = if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c };
                     st.push(self.rb.tail(c));
                     return self.rb.block_expr(self.rb.block(st, sp), None);
                 }
                 let c = self.rb.method(r, &mname, self.sp(name.span), lowered, sp);
+                self.async_callees = async_callees;
                 let c = self.awaited(c, is_async, sp);
                 if throws { self.apply_try_inner(c, sp) } else if rethrows { self.rb.method(c, "unwrap", sp, ThinVec::new(), sp) } else { c }
             }
@@ -6653,9 +6669,11 @@ impl<'a> Lcx<'a> {
     /// Applied before the `try` (`f().await?`).
     pub fn awaited(&mut self, c: PExpr, is_async: bool, sp: rustc_span::Span) -> PExpr {
         if !is_async {
+            self.async_callees.clear();
             return c;
         }
         // top-level code may always `await` (it then runs on the executor)
+        self.record_async_call(&c);
         let (in_async, depth) = self.fns.last().map_or((false, 0), |f| (f.is_async || f.top_level, f.await_depth));
         if !in_async {
             self.diags.push(
