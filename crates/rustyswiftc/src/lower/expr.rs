@@ -413,6 +413,7 @@ impl<'a> Lcx<'a> {
     }
 
     pub fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        self.check_private(e);
         let outer = self.copied.take();
         let v = self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected));
         // the lowering of `e` lowered `e` itself again, and copied it there (`Promote::new(x.clone())`)
@@ -2509,6 +2510,7 @@ impl<'a> Lcx<'a> {
 
     /// Lower an expression used as a place (assignment target, `&x`, subscripts).
     pub fn place(&mut self, e: &Expr, mutable: bool) -> PExpr {
+        self.check_private(e);
         // a place is borrowed, never copied (`ts_set(&xs)`, not `ts_set(&xs.clone())`)
         let fresh = self.implicit_copies && self.borrowed_args.insert(e.span);
         let v = self.depth_guarded(e, |l| l.place_unguarded(e, mutable));

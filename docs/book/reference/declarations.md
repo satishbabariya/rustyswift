@@ -1075,8 +1075,9 @@ print(ledger)
   `@available`, `@objc`, …) are accepted and ignored. See
   [Rust interop](rust-interop.md#attributes).
 - `public`, `internal` (the default), `fileprivate` and `private` control what other files and
-  other modules see; see [Modules, access control and packages](modules.md#access-control).
-  `private(set)` is accepted and ignored.
+  other modules see, and `private` members are visible only in their type's declaration and its
+  extensions in the same file; see [Modules, access control and packages](modules.md#access-control).
+  `private(set)` is accepted and does not restrict the setter.
 - `final`, `convenience`, `override`, `required`, `weak` and `unowned` are for classes; see
   [Classes](classes.md).
 - `@propertyWrapper` declares a property wrapper; `@Name(…)` on a variable wraps it (see

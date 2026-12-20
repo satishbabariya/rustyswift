@@ -411,6 +411,7 @@ impl RustySwiftCallbacks {
             if units.len() > 1 {
                 lcx.main_file = Some((main.lo, main.hi()));
             }
+            lcx.access.files = units.iter().map(|u| (u.lo, u.hi())).collect();
             lcx.extern_items = extern_items.clone();
             lcx.core_shared_protocols = core_shared.iter().cloned().collect();
             lcx.core_hidden = core_hidden.clone();

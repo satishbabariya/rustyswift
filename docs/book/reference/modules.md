@@ -93,17 +93,45 @@ RustySwift has Swift's four access levels, and each one is a Rust visibility:
 | `public` | every module that imports this one | `pub` |
 | `internal` (the default) | every file of this module | `pub(crate)` |
 | `fileprivate` | this file | private to the file's Rust module |
-| `private` | this file | private to the file's Rust module |
+| `private` | the enclosing declaration and its extensions in this file (a top-level `private` declaration: this file) | private to the file's Rust module, and checked by the compiler |
 
 In a module of several files, each file is lowered to its own (private) Rust module, and each one
 imports the names the other files declare without `private` or `fileprivate`. Two files may
 therefore each have a `private` constant, global variable, function or type with the same name,
 and each file uses its own; two internal declarations with the same name are an "invalid
-redeclaration". A one-file program is a single Rust module, so `private` has no
-effect there.
+redeclaration".
 
-As in Swift, `private` on a member is file-wide, not limited to the type's declaration (Swift's
-`private` also admits extensions in the same file), and `private(set)` is accepted and ignored.
+A `private` member is Swift's (SE-0169): it is visible in the declaration of its type, in the
+types nested in it, and in the extensions of the type in the same file, and nowhere else, even in
+the same file. A superclass's private members are not visible in a subclass, nor a protocol
+extension's in a conforming type. A struct with a private stored property has a private
+memberwise initializer (the one without arguments, when every property has a default, is not).
+`fileprivate` makes a member visible in the whole file.
+`private(set)` is accepted and does not restrict the setter.
+
+```swift,fail
+struct Counter {
+    private var count = 0
+    struct Report {
+        func text(_ c: Counter) -> String { "count \(c.count)" }  // a nested type: visible
+    }
+}
+
+extension Counter {
+    mutating func bump() { count += 1 }  // an extension in the same file: visible
+}
+
+func peek(_ c: Counter) -> Int {
+    c.count
+}
+```
+
+```error
+'count' is inaccessible due to 'private' protection level
+a `private` member is visible only in the declaration of `Counter` and its extensions in the same file; use `fileprivate` for the whole file
+```
+
+Across files, a declaration that is `private` or `fileprivate` is not visible at all:
 
 ```swift,fail
 // file: main.swift
@@ -113,7 +141,7 @@ print(secret())
 
 // file: vault.swift
 struct Vault {
-    private var code = 1234
+    fileprivate var code = 1234
 }
 
 fileprivate func secret() -> Int { 42 }
@@ -357,8 +385,6 @@ library's declaration (`tests/modules/packages/UnitsApp`).
 
 ## What is not there yet
 
-- A `private` member declared in an extension in another file than its type is lowered into the
-  type's `impl`, so it is visible in both files (looser than Swift).
 - Public extensions of types from other crates (`extension Int { public func … }`) are not
   exported, and a class's stored properties are exported with the class.
 - The interface is the source of the public declarations, bodies included. There is no binary

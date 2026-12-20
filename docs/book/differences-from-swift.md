@@ -230,6 +230,14 @@ in the first file mean its private `x`, and uses elsewhere mean the internal one
 an ambiguous use in the first file. **Why:** the private declaration is renamed per file before
 the files are combined.
 
+### `private(set)` does not restrict the setter
+
+`private(set) var total = 0` (and `fileprivate(set)`, `internal(set)`) is accepted, and the
+property's setter has the property's own access level. `private` itself is Swift's: see
+[Access control](reference/modules.md#access-control). **Why:** a Rust field has one visibility
+for reading and writing, and the compiler does not check assignments against the setter's level
+yet.
+
 ### A bare name in a pattern is an error
 
 `case x:` is rejected; write `case let x:` to bind, or `.x` for an enum case. **Why:** in Rust a
@@ -548,7 +556,6 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 |---|---|---|
 | `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
-| `private` limited to the declaration and its same-file extensions | `private` is `fileprivate` | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |
 | a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |

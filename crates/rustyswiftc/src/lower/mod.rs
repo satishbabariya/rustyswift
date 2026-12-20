@@ -6,6 +6,7 @@
 //! - `expr.rs` – expressions (calls, literals, closures, operators)
 //! - `stmt.rs` – statements and control flow
 
+mod access;
 mod actor;
 mod attr;
 mod class;
@@ -531,6 +532,8 @@ pub struct Lcx<'a> {
     pub copied: Option<rustyswift_syntax::Span>,
     /// with `implicit_copies`: the crate's `~Copyable` types, which are never copied implicitly
     pub noncopyable: HashSet<String>,
+    /// Swift's `private` members and where each is visible (`access.rs`)
+    pub access: access::Access,
 }
 
 impl<'a> Lcx<'a> {
@@ -660,6 +663,7 @@ impl<'a> Lcx<'a> {
             borrowed_args: HashSet::default(),
             copied: None,
             noncopyable: HashSet::default(),
+            access: access::Access::default(),
             generic_bounds: HashMap::default(),
             clone_protos: HashSet::default(),
             extern_items: Vec::new(),
@@ -794,6 +798,7 @@ impl<'a> Lcx<'a> {
             }
         }
         self.async_sequence_bound = false;
+        self.access.collect(&file.items, &self.overloads);
 
         if self.implicit_copies {
             self.collect_moves(file);
