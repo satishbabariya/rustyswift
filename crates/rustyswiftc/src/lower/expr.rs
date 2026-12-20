@@ -709,7 +709,9 @@ impl<'a> Lcx<'a> {
             return v;
         }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
+        // (`c ? A() : B()`: each branch is converted, by the ternary's lowering)
         if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
+            && !matches!(e.kind, ExprKind::Ternary(..))
             && self.type_of(e).is_some_and(|vt| !matches!(self.norm_cow(&vt).kind, TypeKind::Any(_) | TypeKind::Infer))
         {
             let t = t.clone();

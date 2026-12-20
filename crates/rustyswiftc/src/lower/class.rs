@@ -1253,7 +1253,8 @@ impl<'a> Lcx<'a> {
         if matches!(self.norm_cow(expected).kind, TypeKind::Optional(_)) || !self.is_class_existential(expected) {
             return None;
         }
-        if matches!(e.kind, ExprKind::Nil) || self.class_of_expr(e).is_none() {
+        // `c ? A() : B()`: each branch is upcast (the ternary's lowering passes `expected` on)
+        if matches!(e.kind, ExprKind::Nil | ExprKind::Ternary(..)) || self.class_of_expr(e).is_none() {
             return None;
         }
         // a `Sendable` class is an `Arc`, which no `Rc<dyn P>` can hold (`sendable.rs`); an
@@ -1621,8 +1622,13 @@ impl<'a> Lcx<'a> {
         // `--implicit-copies`: a `move` closure gets its own copy of a capture that is used
         // after it is created (`copies.rs`)
         if is_move && self.implicit_copies {
-            for (n, id) in self.capture_copy_stmts(c) {
-                self.note_implicit_copy(c.body.span, &n, None, format!("the closure gets its own copy of `{n}`, which is used after the closure is created, or not owned here"));
+            for (n, id, lifetime) in self.capture_copy_stmts(c) {
+                let why = if lifetime {
+                    format!("the closure gets its own copy of `{n}`, so that `{n}` keeps its object alive until its scope ends, as in Swift")
+                } else {
+                    format!("the closure gets its own copy of `{n}`, which is used after the closure is created, or not owned here")
+                };
+                self.note_implicit_copy(c.body.span, &n, None, why);
                 let v = self.place(&id, false);
                 let r = self.rb.addr_of(false, v, sp);
                 let val = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
@@ -2293,6 +2299,11 @@ impl<'a> Lcx<'a> {
             ExprKind::Ident(id, g) if g.is_empty() && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => id.name.clone(),
             _ => return,
         };
+        // (a `weak` store does not move: its local is an `Option`, which a read of the
+        // parameter must not see)
+        if self.self_types.last().and_then(|c| self.ix.classes.get(c)).and_then(|i| i.prop(&prop)).is_some_and(|p| p.kind == PropKind::Weak) {
+            return;
+        }
         let Some(t) = self.var_type(&param.name) else { return };
         if self.non_copy(&t) && self.fns.last().is_some_and(|f| f.init.as_ref().is_some_and(|i| i.fields.contains(&prop))) {
             self.fcx().init_moved.insert(param.name.clone(), prop);

@@ -1,0 +1,11 @@
+deinit probe
+probe: true
+count: 1
+after task, alive: true shared
+end of scope
+deinit shared
+closure: 4
+still alive: true
+deinit held
+[0, 2, 4, 6] 25 8 9
+done
