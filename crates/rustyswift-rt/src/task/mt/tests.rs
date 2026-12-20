@@ -680,8 +680,11 @@ mod actors {
                 };
                 (x, y)
             });
-            // each read the other before or after (part of) the other's update
-            assert!([31, 51, 52].contains(&x) && [31, 41, 42].contains(&y) && (x == 31 || y == 31), "{n} workers: {x} {y}");
+            // one of them read the other before its update (and ends as 10 + 20 + 1 or
+            // 20 + 10 + 1 = 31); the other read it before, during or after that update: `b` ends
+            // as 20 + (10, 30 or 31) + 1 when `a` read first, `a` as 10 + (20, 30 or 31) + 1
+            // when `b` did
+            assert!((x == 31 && [31, 51, 52].contains(&y)) || (y == 31 && [31, 41, 42].contains(&x)), "{n} workers: {x} {y}");
         }
     }
 

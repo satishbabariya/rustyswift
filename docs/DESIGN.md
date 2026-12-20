@@ -2666,8 +2666,11 @@ the default executor prints (`tests/threads/run.sh` checks this for every async 
 `tests/run` and the conformance corpus). Timers are one heap; an idle worker waits on a condvar
 until the earliest deadline. Deadlock (every worker idle, nothing queued, no timer) traps as in
 §2.1; a trap on a worker ends the process with status 101. A task that holds actors is `Send`
-and runs on any worker; one that holds a non-Sendable class, a stream or a continuation (still
-`Rc`) stays on its spawner's worker. Deviations of stage 4 (non-`Send` globals tied to the main
+and runs on any worker, and so is one that holds an `AsyncStream` of `Send` elements, its
+continuation or a non-throwing checked continuation (`Arc<SyncCell>` state in this runtime,
+`task/stream.rs`); one that holds a non-Sendable class or an `AsyncThrowingStream` (whose stored
+`any Error` is `Rc`; its continuation is `ThrowingContinuation` here) stays on its spawner's
+worker. Deviations of stage 4 (non-`Send` globals tied to the main
 thread, `@Sendable` async closures not yet `Send`) are listed in the proposal's §8.
 
 #### 2.4 Plugging in tokio (optional, last phase)
@@ -2803,7 +2806,7 @@ print(await c.increment())
 - global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - distributed actors; the isolation of a global actor type's own members;
-- multi-threaded execution beyond the opt-in executor of §2.3.1: `@Sendable` async closures, `Send` streams and continuations, Swift 6's region-isolation errors. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md) (Sendable classes, `@Sendable` closures, the threaded executor and actors on their own queues are done);
+- multi-threaded execution beyond the opt-in executor of §2.3.1: `@Sendable` async closures, `Send` throwing streams, Swift 6's region-isolation errors. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md) (Sendable classes, `@Sendable` closures, the threaded executor and actors on their own queues are done);
 - the tokio backend (§2.4).
 
 ### 7. Diagnostics

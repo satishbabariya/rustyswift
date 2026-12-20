@@ -38,6 +38,8 @@ pub use stream::{
     AsyncIteratorProtocol, AsyncSequence, AsyncStream, AsyncStreamIterator, AsyncThrowingStream, AsyncThrowingStreamIterator, BufferingPolicy, CheckedContinuation, Continuation, Termination, ThrowingTermination, YieldResult, with_checked_continuation,
     with_checked_throwing_continuation,
 };
+#[cfg(feature = "mt")]
+pub use stream::ThrowingContinuation;
 
 // The single-threaded executor (the default). Its code is unchanged by the threaded one, which
 // replaces it when the runtime is built with the `mt` feature.

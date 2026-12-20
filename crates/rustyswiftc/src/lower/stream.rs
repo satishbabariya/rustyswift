@@ -220,6 +220,9 @@ impl<'a> Lcx<'a> {
         };
         let name = match (part, throwing) {
             (StreamPart::Stream, _) => stream_name(throwing),
+            // threaded mode: an `AsyncThrowingStream`'s continuation has its own (`Rc`) type, so
+            // that an `AsyncStream`'s can be `Send` (`task/stream.rs`)
+            (StreamPart::Continuation, true) if self.threads.is_some() => "ThrowingContinuation",
             (StreamPart::Continuation, _) => "Continuation",
             (StreamPart::Iterator, false) => "AsyncStreamIterator",
             (StreamPart::Iterator, true) => "AsyncThrowingStreamIterator",
