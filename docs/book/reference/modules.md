@@ -137,18 +137,27 @@ Across files, a declaration that is `private` or `fileprivate` is not visible at
 // file: main.swift
 let v = Vault()
 print(v.code)
-print(secret())
 
 // file: vault.swift
 struct Vault {
     fileprivate var code = 1234
 }
+```
 
+```error
+'code' is inaccessible due to 'fileprivate' protection level
+a `fileprivate` member of `Vault` is visible only in the file that declares it
+```
+
+```swift,fail
+// file: main.swift
+print(secret())
+
+// file: vault.swift
 fileprivate func secret() -> Int { 42 }
 ```
 
 ```error
-property `code` of `Vault` is inaccessible due to its protection level
 cannot find function `secret` in this scope
 `secret` exists but is inaccessible due to its protection level
 ```

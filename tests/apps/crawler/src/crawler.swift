@@ -104,13 +104,13 @@ final class Crawler: Sendable {
         await withTaskGroup(of: [String].self) { group in
             var running = 0
             while running < config.concurrency, let url = pending.popFirst() {
-                group.addTask { [frontier, events] in await self.fetchOne(url, depth: depth, frontier: frontier, events: events) }
+                group.addTask { await self.fetchOne(url, depth: depth, frontier: frontier, events: events) }
                 running += 1
             }
             while let links = await group.next() {
                 found.formUnion(links)
                 if let url = pending.popFirst() {
-                    group.addTask { [frontier, events] in await self.fetchOne(url, depth: depth, frontier: frontier, events: events) }
+                    group.addTask { await self.fetchOne(url, depth: depth, frontier: frontier, events: events) }
                 }
             }
         }

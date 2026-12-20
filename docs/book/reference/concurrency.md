@@ -956,6 +956,13 @@ print(try await collect(Doubled(base: numbers)))
 [2, 4, 6]
 ```
 
+The standard operators work on any async sequence (your own, a stream, a generic `S`):
+`map`, `filter`, `compactMap`, `prefix(_:)`, `prefix(while:)`, `dropFirst(_:)` and
+`drop(while:)` return a new sequence, read lazily each time it is iterated, and
+`reduce(_:_:)`, `reduce(into:_:)`, `first(where:)`, `contains(_:)`, `contains(where:)`,
+`allSatisfy(_:)`, `min()` and `max()` are `await`ed (`try await` over a sequence whose
+iterator throws). Their closures are synchronous: one that `await`s is an error.
+
 An `AsyncStream` is fed through its continuation:
 - `yield(_:)` adds an element.
 - `finish()` ends the stream. So does releasing the last copy of the continuation.

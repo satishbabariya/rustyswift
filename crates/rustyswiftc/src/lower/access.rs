@@ -29,6 +29,8 @@ struct MemberDecl {
     /// a function's or an initializer's argument labels; `None` for a property or a subscript
     labels: Option<Vec<Option<String>>>,
     private: bool,
+    /// `fileprivate`: visible in the file that declares it
+    fileprivate: bool,
     /// the member's own declaration
     span: Span,
 }
@@ -42,8 +44,9 @@ pub struct Access {
     /// the names of the private members (most uses need no further look)
     private_names: HashSet<String>,
     /// the structs whose memberwise initializer is private: no initializer in the declaration,
-    /// and a private stored property (each with its declaration's span)
-    private_memberwise: HashMap<String, Span>,
+    /// and a private stored property (each with its declaration's span, and whether the
+    /// properties are only `fileprivate`, so the initializer is visible in the file)
+    private_memberwise: HashMap<String, (Span, bool)>,
     /// the byte range of each file of the module
     pub files: Vec<(u32, u32)>,
     /// uses already checked (the lowering may meet an expression more than once)
@@ -79,15 +82,17 @@ impl Access {
                 };
                 let names: Vec<String> = sd.members.iter().flat_map(stored).collect();
                 // (a property wrapper's storage `_x` is private, its `x` is not, `wrappers.rs`)
-                let private = sd.members.iter().filter(|m| m.vis == Visibility::Private).flat_map(stored).any(|n| !n.strip_prefix('_').is_some_and(|w| names.iter().any(|x| x == w)));
-                if private && !sd.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))) {
+                let hidden = |vis: Visibility| sd.members.iter().filter(|m| m.vis == vis).flat_map(stored).any(|n| !n.strip_prefix('_').is_some_and(|w| names.iter().any(|x| x == w)));
+                let (private, fileprivate) = (hidden(Visibility::Private), hidden(Visibility::FilePrivate));
+                if (private || fileprivate) && !sd.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_))) {
                     self.private_names.insert("init".to_string());
-                    self.private_memberwise.insert(ty.to_string(), it.span);
+                    self.private_memberwise.insert(ty.to_string(), (it.span, !private));
                 }
             }
             let table = self.members.entry(ty.to_string()).or_default();
             for m in members {
                 let private = m.vis == Visibility::Private;
+                let fileprivate = m.vis == Visibility::FilePrivate;
                 let labels = |ps: &[Param]| Some(ps.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>());
                 let decls: Vec<(String, Option<Vec<Option<String>>>)> = match &m.kind {
                     ItemKind::Func(f) => {
@@ -100,10 +105,10 @@ impl Access {
                     _ => vec![],
                 };
                 for (n, labels) in decls {
-                    if private {
+                    if private || fileprivate {
                         self.private_names.insert(n.clone());
                     }
-                    table.entry(n).or_default().push(MemberDecl { labels, private, span: m.span });
+                    table.entry(n).or_default().push(MemberDecl { labels, private, fileprivate, span: m.span });
                 }
             }
         }
@@ -117,6 +122,12 @@ impl Access {
     /// declares it (the innermost one; a member a pass copied into another type keeps the span
     /// of its declaration)?
     fn visible(&self, d: &MemberDecl, at: Span) -> bool {
+        if d.fileprivate {
+            return self.file_of(d.span) == self.file_of(at);
+        }
+        if !d.private {
+            return true;
+        }
         let inside = |r: &Span, s: Span| r.lo <= s.lo && s.hi <= r.hi;
         let Some((owner, region)) = self
             .regions
@@ -224,12 +235,13 @@ impl Lcx<'_> {
         // (the one without arguments, when every property has a default, is not)
         if init
             && labels.as_ref().is_some_and(|l| !l.is_empty())
-            && let Some(&decl) = self.access.private_memberwise.get(owner)
+            && let Some(&(decl, file_only)) = self.access.private_memberwise.get(owner)
             && !self.access.members.get(owner).and_then(|m| m.get("init")).is_some_and(|ds| ds.iter().any(|d| d.labels == labels))
-            && !self.access.visible(&MemberDecl { labels: None, private: true, span: decl }, at)
+            && !self.access.visible(&MemberDecl { labels: None, private: !file_only, fileprivate: file_only, span: decl }, at)
         {
-            let msg = format!("'{}' initializer is inaccessible due to 'private' protection level", crate::nested::qualified_name(owner));
-            let note = format!("the memberwise initializer of `{}` is `private`, as a stored property is; declare an `init` for other code to call", crate::nested::qualified_name(owner));
+            let level = if file_only { "fileprivate" } else { "private" };
+            let msg = format!("'{}' initializer is inaccessible due to '{level}' protection level", crate::nested::qualified_name(owner));
+            let note = format!("the memberwise initializer of `{}` is `{level}`, as a stored property is; declare an `init` for other code to call", crate::nested::qualified_name(owner));
             self.diags.push(rustyswift_syntax::Diagnostic::error(at, msg).with_note(note));
             return;
         }
@@ -256,18 +268,25 @@ impl Lcx<'_> {
             }
             None => decls,
         };
-        if decls.is_empty() || !decls.iter().all(|d| d.private && !self.access.visible(d, at)) {
+        if decls.is_empty() || !decls.iter().all(|d| (d.private || d.fileprivate) && !self.access.visible(d, at)) {
             return;
         }
+        let file_only = decls.iter().all(|d| d.fileprivate);
+        let level = if file_only { "fileprivate" } else { "private" };
         let msg = if init {
-            format!("'{}' initializer is inaccessible due to 'private' protection level", crate::nested::qualified_name(&decl_owner))
+            format!("'{}' initializer is inaccessible due to '{level}' protection level", crate::nested::qualified_name(&decl_owner))
         } else {
-            format!("'{name}' is inaccessible due to 'private' protection level")
+            format!("'{name}' is inaccessible due to '{level}' protection level")
         };
-        let d = rustyswift_syntax::Diagnostic::error(at, msg).with_note(format!(
-            "a `private` member is visible only in the declaration of `{}` and its extensions in the same file; use `fileprivate` for the whole file",
-            crate::nested::qualified_name(&decl_owner)
-        ));
+        let note = if file_only {
+            format!("a `fileprivate` member of `{}` is visible only in the file that declares it", crate::nested::qualified_name(&decl_owner))
+        } else {
+            format!(
+                "a `private` member is visible only in the declaration of `{}` and its extensions in the same file; use `fileprivate` for the whole file",
+                crate::nested::qualified_name(&decl_owner)
+            )
+        };
+        let d = rustyswift_syntax::Diagnostic::error(at, msg).with_note(note);
         self.diags.push(d);
     }
 }

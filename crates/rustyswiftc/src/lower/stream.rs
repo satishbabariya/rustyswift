@@ -111,6 +111,66 @@ fn type_arg(e: &Expr) -> Option<Type> {
     }
 }
 
+/// The type rustyswift gives what an `AsyncSequence` operator returns (`s.map { … }`; Swift's
+/// `AsyncMapSequence<Base, T>` & co.): `AsyncOps<T>`, or `AsyncThrowingOps<T>` over a sequence
+/// whose iterator throws. They lower to `::rustyswift_rt::task::ops` and behave as a stream
+/// does here (`makeAsyncIterator`, `next`, `for await`).
+const OPS: &str = "AsyncOps";
+const THROWING_OPS: &str = "AsyncThrowingOps";
+
+fn is_ops(n: &str) -> bool {
+    n == OPS || n == THROWING_OPS
+}
+
+fn ops_ty(throwing: bool, elem: Option<Type>) -> Type {
+    path_ty(vec![seg(if throwing { THROWING_OPS } else { OPS }, vec![elem.unwrap_or_else(super::tyenv::infer_ty)])])
+}
+
+/// An `AsyncSequence` operator or reduction rustyswift has, by name and argument labels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AsyncOp {
+    Map,
+    Filter,
+    CompactMap,
+    Prefix,
+    DropFirst,
+    PrefixWhile,
+    DropWhile,
+    Reduce,
+    ReduceInto,
+    FirstWhere,
+    Contains,
+    ContainsWhere,
+    AllSatisfy,
+    Min,
+    Max,
+}
+
+fn async_op(name: &str, args: &[Arg]) -> Option<AsyncOp> {
+    let labels: Vec<Option<&str>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.as_str())).collect();
+    let closure = |i: usize| matches!(args.get(i).map(|a| &a.value.kind), Some(ExprKind::Closure(_)));
+    Some(match (name, labels.as_slice()) {
+        ("map", [None]) => AsyncOp::Map,
+        ("filter", [None]) => AsyncOp::Filter,
+        ("compactMap", [None]) => AsyncOp::CompactMap,
+        ("prefix", [None]) if !closure(0) => AsyncOp::Prefix,
+        // (a trailing closure takes the `while:` / `where:` parameter)
+        ("prefix", [Some("while")] | [None]) => AsyncOp::PrefixWhile,
+        ("dropFirst", [] | [None]) => AsyncOp::DropFirst,
+        ("drop", [Some("while")] | [None]) => AsyncOp::DropWhile,
+        ("reduce", [None, None]) => AsyncOp::Reduce,
+        ("reduce", [Some("into"), None]) => AsyncOp::ReduceInto,
+        ("first", [Some("where")]) => AsyncOp::FirstWhere,
+        ("first", [None]) if closure(0) => AsyncOp::FirstWhere,
+        ("contains", [None]) if !closure(0) => AsyncOp::Contains,
+        ("contains", [Some("where")] | [None]) => AsyncOp::ContainsWhere,
+        ("allSatisfy", [None]) => AsyncOp::AllSatisfy,
+        ("min", []) => AsyncOp::Min,
+        ("max", []) => AsyncOp::Max,
+        _ => return None,
+    })
+}
+
 const STREAM_METHODS: &str = "(rustyswift has `yield`, `finish`, `finish(throwing:)` on a continuation, `makeAsyncIterator` on a stream, `next` on an iterator)";
 
 impl<'a> Lcx<'a> {
@@ -123,14 +183,18 @@ impl<'a> Lcx<'a> {
         let TypeKind::Path(segs) = &t.kind else { return None };
         let first = segs.first()?;
         let throwing = match first.name.name.as_str() {
-            "AsyncStream" => false,
-            "AsyncThrowingStream" => true,
+            "AsyncStream" | OPS => false,
+            "AsyncThrowingStream" | THROWING_OPS => true,
             _ => return None,
         };
         if !self.stream_free(&first.name.name) {
             return None;
         }
         let elem = first.generic_args.first().filter(|t| !matches!(t.kind, TypeKind::Infer)).cloned();
+        // an operator's sequence has no continuation
+        if is_ops(&first.name.name) && segs.len() > 2 {
+            return None;
+        }
         let part = match (segs.get(1).map(|s| s.name.name.as_str()), segs.get(2).map(|s| s.name.name.as_str())) {
             (None, _) => StreamPart::Stream,
             (Some("Continuation"), None) => StreamPart::Continuation,
@@ -218,6 +282,18 @@ impl<'a> Lcx<'a> {
             Some(e) => self.ty(e, super::ty::TyPos::Other),
             None => self.rb.ty_infer(sp),
         };
+        if let TypeKind::Path(segs) = &t.kind
+            && is_ops(&segs[0].name.name)
+        {
+            let m = if throwing { "throwing" } else { "plain" };
+            let name = match (part, throwing) {
+                (StreamPart::Iterator, false) => "AsyncOpsIterator",
+                (StreamPart::Iterator, true) => "AsyncThrowingOpsIterator",
+                (_, false) => "AsyncOps",
+                (_, true) => "AsyncThrowingOps",
+            };
+            return Some(self.rb.ty_global_generic(&["rustyswift_rt", "task", "ops", m, name], thin_vec![e], sp));
+        }
         let name = match (part, throwing) {
             (StreamPart::Stream, _) => stream_name(throwing),
             // threaded mode: an `AsyncThrowingStream`'s continuation has its own (`Rc`) type, so
@@ -290,6 +366,11 @@ impl<'a> Lcx<'a> {
         }
         let ExprKind::Member(b, n) = &callee.kind else { return None };
         let bt = self.type_of(b)?;
+        if let Some(op) = async_op(&n.name, args)
+            && let Some((throwing, elem)) = self.async_seq(&bt)
+        {
+            return self.async_op_type(op, throwing, elem, args);
+        }
         if let Some((part, elem)) = self.generic_async_part(&bt) {
             return match (part, n.name.as_str()) {
                 (StreamPart::Stream, "makeAsyncIterator") => Some(match &bt.kind {
@@ -311,9 +392,12 @@ impl<'a> Lcx<'a> {
 
     /// Does this call throw (`try await it.next()` on a throwing stream, a throwing continuation)?
     pub fn stream_call_throws(&self, e: &Expr) -> bool {
-        let ExprKind::Call(callee, _) = &e.kind else { return false };
+        let ExprKind::Call(callee, args) = &e.kind else { return false };
         if let Some(t) = self.continuation_fn(callee) {
             return t;
+        }
+        if let Some(throwing) = self.async_reduction(callee, args) {
+            return throwing;
         }
         matches!(&callee.kind, ExprKind::Member(b, n) if n.name == "next"
             && self.type_of(b).is_some_and(|t| {
@@ -377,6 +461,11 @@ impl<'a> Lcx<'a> {
         let nsp = self.sp(name.span);
         if let Some(throwing) = self.checked_part(&bt) {
             return Some(self.resume_call(base, name, args, throwing, sp));
+        }
+        if let Some(op) = async_op(&name.name, args)
+            && let Some((throwing, elem)) = self.async_seq(&bt)
+        {
+            return Some(self.async_op_call(op, base, args, throwing, elem, sp));
         }
         // `s.makeAsyncIterator()` / `try await it.next()` through the runtime traits
         if let Some((part, _)) = self.generic_async_part(&bt) {
@@ -555,6 +644,176 @@ impl<'a> Lcx<'a> {
     /// The `try` of a throwing stream operation, when the enclosing `try` targets each call.
     fn stream_try(&mut self, v: Box<r::Expr>, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
         if throws && self.fns.last().is_some_and(|f| f.known_try > 0) { self.apply_try_inner(v, sp) } else { v }
+    }
+}
+
+impl AsyncOp {
+    /// Does it read the sequence to the end (or to an answer), rather than return a sequence?
+    fn is_reduction(self) -> bool {
+        !matches!(self, AsyncOp::Map | AsyncOp::Filter | AsyncOp::CompactMap | AsyncOp::Prefix | AsyncOp::DropFirst | AsyncOp::PrefixWhile | AsyncOp::DropWhile)
+    }
+
+    fn rt_name(self) -> &'static str {
+        match self {
+            AsyncOp::Map => "map",
+            AsyncOp::Filter => "filter",
+            AsyncOp::CompactMap => "compactMap",
+            AsyncOp::Prefix => "prefix",
+            AsyncOp::DropFirst => "dropFirst",
+            AsyncOp::PrefixWhile => "prefix_while",
+            AsyncOp::DropWhile => "drop_while",
+            AsyncOp::Reduce => "reduce",
+            AsyncOp::ReduceInto => "reduce_into",
+            AsyncOp::FirstWhere => "first_where",
+            AsyncOp::Contains => "contains",
+            AsyncOp::ContainsWhere => "contains_where",
+            AsyncOp::AllSatisfy => "all_satisfy",
+            AsyncOp::Min | AsyncOp::Max => "extreme",
+        }
+    }
+}
+
+impl<'a> Lcx<'a> {
+    /// `(throwing, element)` of a value the `AsyncSequence` operators apply to: a stream, an
+    /// operator's sequence, a generic `S: AsyncSequence` (whose iterator may throw), or a type
+    /// of the program's with `makeAsyncIterator()` (throwing when its iterator's `next` does).
+    fn async_seq(&self, t: &Type) -> Option<(bool, Option<Type>)> {
+        let t = self.norm_cow(t);
+        if let Some((part, throwing, elem)) = self.stream_part(&t) {
+            return (part == StreamPart::Stream).then_some((throwing, elem));
+        }
+        if let Some((part, elem)) = self.generic_async_part(&t) {
+            return (part == StreamPart::Stream).then_some((true, elem));
+        }
+        let n = crate::index::type_head_name(&t)?;
+        if !self.ix.is_local_type(&n) {
+            return None;
+        }
+        let make = self.method_on(&n, "makeAsyncIterator", &[])?;
+        let it = crate::index::type_head_name(make.ret.as_ref()?)?;
+        let next = [format!("{n}.{it}"), it].iter().find_map(|i| self.method_on(i, "next", &[]))?;
+        let elem = match next.ret.as_ref().map(|r| self.norm_ty(r)) {
+            Some(Type { kind: TypeKind::Optional(e), .. }) => Some(*e),
+            _ => None,
+        };
+        Some((next.throws, elem))
+    }
+
+    /// `Some(throwing)` for a reduction over an async sequence (`await s.reduce(0, +)`): whether
+    /// the sequence's iterator throws.
+    pub fn async_reduction(&self, callee: &Expr, args: &[Arg]) -> Option<bool> {
+        let ExprKind::Member(b, n) = &callee.kind else { return None };
+        let op = async_op(&n.name, args)?;
+        if !op.is_reduction() {
+            return None;
+        }
+        self.type_of(b).and_then(|t| self.async_seq(&t)).map(|(t, _)| t)
+    }
+
+    /// The Swift type of `s.op(args)` on a sequence of `elem`.
+    fn async_op_type(&self, op: AsyncOp, throwing: bool, elem: Option<Type>, args: &[Arg]) -> Option<Type> {
+        let opt = |t: Type| Type { kind: TypeKind::Optional(Box::new(t)), span: Span::DUMMY };
+        let closure_ret = || match (&args.last()?.value.kind, &elem) {
+            (ExprKind::Closure(c), Some(e)) => self.closure_result_type(c, std::slice::from_ref(e)),
+            _ => None,
+        };
+        Some(match op {
+            AsyncOp::Map => ops_ty(throwing, closure_ret()),
+            AsyncOp::CompactMap => ops_ty(throwing, closure_ret().and_then(|r| match self.norm_ty(&r).kind {
+                TypeKind::Optional(i) => Some(*i),
+                _ => None,
+            })),
+            AsyncOp::Filter | AsyncOp::Prefix | AsyncOp::DropFirst | AsyncOp::PrefixWhile | AsyncOp::DropWhile => ops_ty(throwing, elem),
+            AsyncOp::Reduce | AsyncOp::ReduceInto => self.type_of(&args[0].value).map(|t| self.norm_ty(&t))?,
+            AsyncOp::FirstWhere | AsyncOp::Min | AsyncOp::Max => opt(elem?),
+            AsyncOp::Contains | AsyncOp::ContainsWhere | AsyncOp::AllSatisfy => crate::index::named_type("Bool"),
+        })
+    }
+
+    /// `s.map { … }`, `await s.reduce(0, +)`, …: `::rustyswift_rt::task::ops::{plain,throwing}::op(s, …)`.
+    fn async_op_call(&mut self, op: AsyncOp, base: &Expr, args: &[Arg], throwing: bool, elem: Option<Type>, sp: rustc_span::Span) -> Box<r::Expr> {
+        // Swift's operator closures may be `async`; rustyswift's are not
+        if let Some(c) = args.iter().find_map(|a| match &a.value.kind {
+            ExprKind::Closure(c) if !super::class::walk_block(&c.body, &mut |e| !matches!(e.kind, ExprKind::Await(_))) => Some(c),
+            _ => None,
+        }) {
+            self.err(c.body.span, "an `AsyncSequence` operator's closure cannot `await` in rustyswift; iterate with `for await` instead");
+            return self.rb.err_expr(sp);
+        }
+        // the sequence is a value: a variable is copied (iterating it again starts over)
+        let b = self.expr(base);
+        let b = if matches!(base.kind, ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::SelfValue) {
+            let r = self.rb.addr_of(false, b, sp);
+            self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp)
+        } else {
+            b
+        };
+        let fn_of = |params: Vec<Type>, ret: Type| Type { kind: TypeKind::Function { params, effects: Default::default(), ret: Box::new(ret) }, span: Span::DUMMY };
+        let bool_ty = crate::index::named_type("Bool");
+        let mut rargs = thin_vec![b];
+        let elem_hint = elem.clone();
+        // an operator keeps its closure (a `move` closure over copies of what it captures); a
+        // reduction calls it before it returns; `reduce(into:)`'s accumulator is `inout`
+        let reduction = op.is_reduction();
+        let closure = |cx: &mut Self, a: &Arg, params: Vec<Option<Type>>, expected: Option<Type>| {
+            let is_closure = matches!(a.value.kind, ExprKind::Closure(_));
+            cx.closure_param_hint = params;
+            cx.closure_escaping = !reduction && is_closure;
+            cx.closure_inout_first = op == AsyncOp::ReduceInto && is_closure;
+            let v = cx.expr_unboxed(&a.value, expected.as_ref());
+            cx.closure_param_hint = Vec::new();
+            cx.closure_escaping = false;
+            cx.closure_inout_first = false;
+            v
+        };
+        match op {
+            AsyncOp::Map | AsyncOp::CompactMap => {
+                let v = closure(self, &args[0], vec![elem_hint.clone()], None);
+                rargs.push(v);
+            }
+            AsyncOp::Filter | AsyncOp::PrefixWhile | AsyncOp::DropWhile | AsyncOp::FirstWhere | AsyncOp::ContainsWhere | AsyncOp::AllSatisfy => {
+                let exp = elem_hint.clone().map(|e| fn_of(vec![e], bool_ty.clone()));
+                let v = closure(self, &args[0], vec![elem_hint.clone()], exp);
+                rargs.push(v);
+            }
+            AsyncOp::Prefix | AsyncOp::DropFirst => {
+                let n = match args.first() {
+                    Some(a) => self.expr_expect(&a.value, Some(&crate::index::named_type("Int"))),
+                    None => self.expr_expect(&Expr { kind: ExprKind::Int("1".into()), span: base.span }, Some(&crate::index::named_type("Int"))),
+                };
+                rargs.push(n);
+            }
+            AsyncOp::Reduce | AsyncOp::ReduceInto => {
+                let init_ty = self.type_of(&args[0].value).map(|t| self.norm_ty(&t));
+                let init = self.expr_expect(&args[0].value, init_ty.as_ref());
+                rargs.push(init);
+                let exp = match (&init_ty, &elem_hint) {
+                    (Some(r), Some(e)) if op == AsyncOp::Reduce => Some(fn_of(vec![r.clone(), e.clone()], r.clone())),
+                    _ => None,
+                };
+                let v = closure(self, &args[1], vec![init_ty.clone(), elem_hint.clone()], exp);
+                rargs.push(v);
+            }
+            AsyncOp::Contains => {
+                let v = self.expr_expect(&args[0].value, elem_hint.as_ref());
+                rargs.push(v);
+            }
+            AsyncOp::Min | AsyncOp::Max => {
+                // `true` when the new element `a` replaces the kept one `b`
+                let (a, bb) = (self.gensym("a"), self.gensym("b"));
+                let (x, y) = if op == AsyncOp::Min { (&a, &bb) } else { (&bb, &a) };
+                let lt = self.rb.call_global(&["std", "cmp", "PartialOrd", "lt"], thin_vec![self.rb.expr_ident(x, sp), self.rb.expr_ident(y, sp)], sp);
+                let p = |cx: &Self, n: &str| cx.rb.param(cx.rb.pat_ident(n, false, sp), cx.rb.ty_infer(sp), sp);
+                rargs.push(self.rb.closure(thin_vec![p(self, &a), p(self, &bb)], None, lt, false, sp));
+            }
+        }
+        let m = if throwing { "throwing" } else { "plain" };
+        let call = self.rb.call_global(&["rustyswift_rt", "task", "ops", m, op.rt_name()], rargs, sp);
+        if !op.is_reduction() {
+            return call;
+        }
+        let call = self.awaited(call, true, sp);
+        self.stream_try(call, throwing, sp)
     }
 }
 
