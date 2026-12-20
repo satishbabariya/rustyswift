@@ -1527,6 +1527,151 @@ pub fn redeclared_vars<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<rustysw
     out
 }
 
+/// Swift's "missing return in global function expected to return 'Int'": a function, method or
+/// getter with a result whose body can reach its end, reported at its closing brace (Rust's
+/// E0308 points at the result type and names `Void`). Only what certainly reaches the end is
+/// reported: a loop, a `fallthrough` or a labeled statement at the end is left to rustc.
+pub fn missing_returns(items: &[Item]) -> Vec<rustyswift_syntax::Diagnostic> {
+    // the program's never-returning functions (`func fail() -> Never`)
+    let mut never: crate::fx::HashSet<String> = ["fatalError", "preconditionFailure", "exit", "abort"].iter().map(|s| s.to_string()).collect();
+    fn collect_never(items: &[Item], out: &mut crate::fx::HashSet<String>) {
+        for it in items {
+            match &it.kind {
+                ItemKind::Func(f) if f.ret.as_ref().is_some_and(|t| crate::index::type_head_name(t).as_deref() == Some("Never")) => {
+                    out.insert(f.name.name.clone());
+                }
+                ItemKind::Struct(d) | ItemKind::Class(d) => collect_never(&d.members, out),
+                ItemKind::Enum(d) => collect_never(&d.members, out),
+                ItemKind::Extension(d) => collect_never(&d.members, out),
+                _ => {}
+            }
+        }
+    }
+    collect_never(items, &mut never);
+    let mut out = vec![];
+    check_returns(items, None, &never, &mut out);
+    out
+}
+
+fn check_returns(items: &[Item], owner: Option<&str>, never: &crate::fx::HashSet<String>, out: &mut Vec<rustyswift_syntax::Diagnostic>) {
+    for it in items {
+        let (kind, ret, body) = match &it.kind {
+            ItemKind::Func(f) => {
+                // (a result builder's body has no `return`s)
+                if it.attrs.iter().any(|a| a.name.name.starts_with(|c: char| c.is_ascii_uppercase())) {
+                    continue;
+                }
+                let kind = if !f.name.name.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    "operator function"
+                } else if owner.is_none() {
+                    "global function"
+                } else if it.mods.is_static {
+                    "static method"
+                } else {
+                    "instance method"
+                };
+                (kind, f.ret.as_ref(), f.body.as_ref())
+            }
+            ItemKind::Var(v) if v.setter.is_none() && !it.attrs.iter().any(|a| a.name.name.starts_with(|c: char| c.is_ascii_uppercase())) => ("getter", v.ty.as_ref(), v.getter.as_ref()),
+            ItemKind::Struct(d) | ItemKind::Class(d) => {
+                check_returns(&d.members, Some(&d.name.name), never, out);
+                continue;
+            }
+            ItemKind::Enum(d) => {
+                check_returns(&d.members, Some(&d.name.name), never, out);
+                continue;
+            }
+            ItemKind::Extension(d) => {
+                check_returns(&d.members, Some("extension"), never, out);
+                continue;
+            }
+            _ => continue,
+        };
+        let (Some(ret), Some(body)) = (ret, body) else { continue };
+        let returns_nothing = match &ret.kind {
+            TypeKind::Tuple(ts, _) => ts.is_empty(),
+            TypeKind::Path(segs) => segs.len() == 1 && matches!(segs[0].name.name.as_str(), "Void" | "Never"),
+            _ => false,
+        };
+        // (a body of one expression returns it; an `if` without a final `else` is no expression)
+        let single_expr = matches!(body.stmts.as_slice(), [s] if matches!(&s.kind, StmtKind::Expr(e) if !is_partial_if(e)));
+        if returns_nothing || body.span.hi <= body.span.lo || single_expr {
+            continue;
+        }
+        if falls_through(&body.stmts, never) {
+            // (at the closing brace; at the last statement when it is an expression whose value
+            // was left unused, as Swift reports it)
+            let brace = match body.stmts.last().map(|s| &s.kind) {
+                // (a free function's call, like `print(x)`, is most likely a `Void` one)
+                Some(StmtKind::Expr(e))
+                    if !matches!(&e.kind, ExprKind::If(_) | ExprKind::Switch(_) | ExprKind::Assign(..))
+                        && !matches!(&e.kind, ExprKind::Call(c, _) if matches!(c.kind, ExprKind::Ident(..))) =>
+                {
+                    e.span
+                }
+                _ => rustyswift_syntax::Span::new(body.span.hi - 1, body.span.hi),
+            };
+            let ty = globals::type_source(ret);
+            out.push(rustyswift_syntax::Diagnostic::error(brace, format!("missing return in {kind} expected to return `{ty}`")).with_note("add a `return` of the result before the end of the body"));
+        }
+    }
+}
+
+/// Does running `stmts` certainly reach their end (no `return`, `throw` or never-returning call
+/// on every path)? `false` when unsure.
+fn falls_through(stmts: &[Stmt], never: &crate::fx::HashSet<String>) -> bool {
+    // (a `return` before the last statement ends the body too)
+    stmts.iter().all(|s| stmt_falls_through(s, never))
+}
+
+fn stmt_falls_through(s: &Stmt, never: &crate::fx::HashSet<String>) -> bool {
+    match &s.kind {
+        StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Fallthrough => false,
+        StmtKind::Expr(e) => expr_falls_through(e, never),
+        StmtKind::Do { body, catches } => falls_through(&body.stmts, never) || catches.iter().any(|c| falls_through(&c.body.stmts, never)),
+        StmtKind::Item(_) | StmtKind::Guard { .. } | StmtKind::For { .. } => true,
+        // (a loop ends unless it is `while true`, which only a `break` ends)
+        StmtKind::While { conds, .. } => !matches!(conds.as_slice(), [Condition::Expr(e)] if matches!(e.kind, ExprKind::Bool(true))),
+        StmtKind::Repeat { cond, .. } => !matches!(cond.kind, ExprKind::Bool(true)),
+        StmtKind::Defer(_) => true,
+        StmtKind::Labeled(..) => false,
+    }
+}
+
+/// Whether `e` is an `if` chain with no final `else`, which is a statement, not an expression.
+fn is_partial_if(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If(x) => match &x.else_branch {
+            None => true,
+            Some(ElseBranch::Block(_)) => false,
+            Some(ElseBranch::If(e)) => is_partial_if(e),
+        },
+        _ => false,
+    }
+}
+
+fn expr_falls_through(e: &Expr, never: &crate::fx::HashSet<String>) -> bool {
+    match &e.kind {
+        ExprKind::If(x) => {
+            falls_through(&x.then_block.stmts, never)
+                || match &x.else_branch {
+                    None => true,
+                    Some(ElseBranch::Block(b)) => falls_through(&b.stmts, never),
+                    Some(ElseBranch::If(e)) => expr_falls_through(e, never),
+                }
+        }
+        ExprKind::Switch(sw) => sw.cases.iter().any(|c| falls_through(&c.body, never)),
+        ExprKind::Try(_, x) | ExprKind::Await(x) | ExprKind::Paren(x) => expr_falls_through(x, never),
+        ExprKind::Call(callee, _) => match &callee.kind {
+            ExprKind::Ident(id, _) => !never.contains(&id.name),
+            ExprKind::Member(_, m) => !never.contains(&m.name),
+            _ => false,
+        },
+        ExprKind::Error => false,
+        _ => true,
+    }
+}
+
 /// The names a declaration's pattern binds: `x`, or each of `(a, b)`.
 fn pattern_names<'a>(p: &'a Pattern, out: &mut Vec<&'a Ident>) {
     match &p.kind {

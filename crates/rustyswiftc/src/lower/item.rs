@@ -3808,7 +3808,7 @@ impl<'a> Lcx<'a> {
                 let path = self.type_path(segs, csp);
                 out.push(self.rb.impl_(impl_generics.clone(), Some(path), self_ty.clone(), assoc, sp));
             } else if (KNOWN_PROTOCOLS.contains(&cname.as_str()) || builtin_protocol(&cname).is_some()) && !self.ix.protocols.contains_key(&cname) {
-                self.err(c.span, format!("cannot add conformance to `{cname}` for a type from another crate (Rust's orphan rule); wrap it in a struct"));
+                self.err(c.span, format!("cannot add a conformance to `{cname}` to `{}`, a type from another module; wrap it in a struct", type_head_name(&x.ty).unwrap_or_default()));
             }
         }
         // remaining members → extension trait

@@ -3286,7 +3286,18 @@ impl<'a> Lcx<'a> {
             let v = self.rb.addr_of(false, v, vsp);
             return self.rb.call_global(&["rustyswift_rt", "ts_pattern_match"], thin_vec![p, v], sp);
         }
-        let op_sp = self.sp(l.span.shrink_to_hi().to(r_.span.shrink_to_lo()));
+        // (the operator itself, without the whitespace around it: an error points at it, as
+        // Swift's does)
+        let gap = l.span.shrink_to_hi().to(r_.span.shrink_to_lo());
+        let gap = match self.sess.source_map().span_to_snippet(self.sp(gap)) {
+            Ok(text) if !text.trim().is_empty() => {
+                let lead = (text.len() - text.trim_start().len()) as u32;
+                let trail = (text.len() - text.trim_end().len()) as u32;
+                rustyswift_syntax::Span::new(gap.lo + lead, gap.hi - trail)
+            }
+            _ => gap,
+        };
+        let op_sp = self.sp(gap);
         // x == nil / x != nil
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             let (subject, nil) = match (&l.kind, &r_.kind) {
@@ -5404,10 +5415,24 @@ impl<'a> Lcx<'a> {
         let want: Vec<Option<&str>> = f.params.iter().map(|p| p.label.as_ref().map(|l| l.name.as_str())).collect();
         let text = |ls: &[Option<&str>]| ls.iter().map(|l| format!("{}:", l.unwrap_or("_"))).collect::<String>();
         let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
+        // where Swift reports it: the argument list's `(` and `)` (a call written with them)
+        let call = self.tsp(sp);
+        let text_of = |sp: rustyswift_syntax::Span| self.sess.source_map().span_to_snippet(self.sp(sp)).unwrap_or_default();
+        let open = args.first().and_then(|a| {
+            let before = rustyswift_syntax::Span::new(call.lo, a.span.lo);
+            text_of(before).trim_end().strip_suffix('(').map(|t| rustyswift_syntax::Span::new(call.lo + t.len() as u32, call.lo + t.len() as u32 + 1))
+        });
+        let close = text_of(call).ends_with(')').then(|| rustyswift_syntax::Span::new(call.hi - 1, call.hi));
+        let mut at = span;
         let msg = if !f.params.iter().any(|p| p.variadic) && have.len() == want.len() {
             let diff: Vec<usize> = (0..have.len()).filter(|&i| have[i] != want[i]).collect();
             let picked = |ls: &[Option<&str>]| diff.iter().map(|&i| format!("{}:", ls[i].unwrap_or("_"))).collect::<String>();
+            // (at the `(`; a lone argument that lacks its label, at the argument)
+            at = open.unwrap_or(span);
             if diff.iter().all(|&i| have[i].is_none()) {
+                if let [a] = args {
+                    at = a.span;
+                }
                 format!("missing argument {} '{}' in call", plural(diff.len(), "label", "labels"), picked(&want))
             } else if diff.iter().all(|&i| want[i].is_none()) {
                 format!("extraneous argument {} '{}' in call", plural(diff.len(), "label", "labels"), picked(&have))
@@ -5418,6 +5443,7 @@ impl<'a> Lcx<'a> {
             // match the arguments to the parameters in order, by label
             let mut ai = 0;
             let mut missing = vec![];
+            let mut first_missing_at = None;
             for (pi, p) in f.params.iter().enumerate() {
                 if have.get(ai).is_some_and(|l| *l == want[pi]) {
                     ai += 1;
@@ -5425,12 +5451,18 @@ impl<'a> Lcx<'a> {
                         ai += 1;
                     }
                 } else if p.default.is_none() && !p.variadic {
+                    // (Swift reports it where the first goes: before the next argument, or at the `)`)
+                    if missing.is_empty() {
+                        first_missing_at = args.get(ai).map(|a| a.span).or(close);
+                    }
                     missing.push(want[pi].map_or(format!("#{}", pi + 1), |l| format!("'{l}'")));
                 }
             }
             if ai == have.len() && !missing.is_empty() {
+                at = first_missing_at.unwrap_or(span);
                 format!("missing {} for {} {} in call", plural(missing.len(), "argument", "arguments"), plural(missing.len(), "parameter", "parameters"), missing.join(", "))
             } else if ai < have.len() && missing.is_empty() {
+                at = args[ai].span;
                 match &have[ai..] {
                     [Some(l)] => format!("extra argument '{l}' in call"),
                     [None] => "extra argument in call".to_string(),
@@ -5440,7 +5472,7 @@ impl<'a> Lcx<'a> {
                 format!("no exact matches in call to `{}`", sig(f))
             }
         };
-        self.diags.push(rustyswift_syntax::Diagnostic::error(span, msg).with_note(format!("declared as `{}`", sig(f))));
+        self.diags.push(rustyswift_syntax::Diagnostic::error(at, msg).with_note(format!("declared as `{}`", sig(f))));
     }
 
     /// Does a receiver of crate type `owner` see only its own methods (no standard-library

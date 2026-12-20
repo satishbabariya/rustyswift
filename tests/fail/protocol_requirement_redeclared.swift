@@ -1,6 +1,6 @@
 // A protocol that declares one initializer requirement twice: the helpers the lowering adds for
 // it (`__ts_rc_init__slow`) are named as the requirement, `init(slow:)`.
-// error: the name `init(slow:)` is defined multiple times
+// error: invalid redeclaration of `init(slow:)`
 // not-error: __ts_
 protocol Risky {
     init(slow: Int) async

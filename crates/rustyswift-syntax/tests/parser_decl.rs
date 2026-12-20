@@ -34,8 +34,10 @@ fn functions() {
 
 #[test]
 fn initializers() {
-    assert_eq!(sexp("init(x: Int) { self.x = x }"), "(init ([x x: Int]) {(= (. self x) x)})");
-    assert_eq!(sexp("init?(raw: Int) throws {}"), "(init? ([raw raw: Int]) throws {})");
+    // (in a type: Swift's "initializers may only be declared within a type" at the top level)
+    assert_eq!(sexp("struct S { init(x: Int) { self.x = x } }"), "(struct S [(init ([x x: Int]) {(= (. self x) x)})])");
+    assert_eq!(sexp("struct S { init?(raw: Int) throws {} }"), "(struct S [(init? ([raw raw: Int]) throws {})])");
+    assert_eq!(errors("init() {}"), vec!["initializers may only be declared within a type"]);
 }
 
 #[test]

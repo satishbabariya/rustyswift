@@ -221,6 +221,7 @@ impl Lcx<'_> {
         let mut wanted: HashSet<String> = cands.iter().filter(|(id, _)| used(&id.name) || public.contains(&id.name)).map(|(id, _)| id.name.clone()).collect();
         let vars: HashSet<&str> = cands.iter().filter(|(_, v)| !v.is_let).map(|(id, _)| id.name.as_str()).collect();
         wanted.extend(self.stored_closure_uses(file, &vars));
+        wanted.extend(early_uses(file, &cand_names));
         if wanted.is_empty() {
             out.extend(self.global_cells_items(statics, file));
             return out;
@@ -848,6 +849,33 @@ fn escaped(n: &str) -> String {
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// The top-level variables (`cands`) that top-level code uses before their declaration:
+/// Swift accepts it, as they are globals. They are lowered as the variables functions use are:
+/// a `let` with a constant initializer is a function of its value, any other a global cell,
+/// whose read before the declaration has run stops the program (Swift reads uninitialized
+/// memory).
+fn early_uses(file: &File, cands: &HashSet<&str>) -> HashSet<String> {
+    let mut out = HashSet::default();
+    // the top-level code so far: its dumps and the identifiers each mentions
+    let mut before: Vec<(String, HashSet<String>)> = vec![];
+    for item in &file.items {
+        if !matches!(item.kind, ItemKind::Stmt(_) | ItemKind::Var(_)) {
+            continue;
+        }
+        if let ItemKind::Var(v) = &item.kind
+            && let Some(id) = simple_binding(&v.pattern)
+            && cands.contains(id.name.as_str())
+            && before.iter().any(|(d, m)| m.contains(&escaped(&id.name)) && used_before_bound(d, &id.name))
+        {
+            out.insert(id.name.clone());
+        }
+        let d = format!("{item:?}");
+        let m = dump_idents(&d).into_iter().map(str::to_string).collect();
+        before.push((d, m));
+    }
+    out
 }
 
 /// The names a debug dump mentions as identifiers (`Ident(Ident { name: "x", …`).

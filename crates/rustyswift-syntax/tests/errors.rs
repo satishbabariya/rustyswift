@@ -21,7 +21,8 @@ fn expected_messages() {
     assert_eq!(first_error("guard x { }").0, "expected one of `,` or `else`, found `{`");
     assert_eq!(first_error("let x: = 1").0, "expected type, found `=`");
     assert_eq!(first_error("let if = 1").0, "expected one of identifier, `_`, or `(`, found keyword `if`");
-    assert_eq!(first_error("x.").0, "expected member name, found end of file");
+    assert_eq!(first_error("x.").0, "expected member name following `.`");
+    assert_eq!(first_error("f(1 2)"), ("expected `,` separator".into(), "2".into()));
 }
 
 #[test]
@@ -101,7 +102,7 @@ let ok = 1
 ";
     let (f, d) = parse(src);
     let lines: Vec<usize> = d.iter().map(|d| src[..d.span.lo as usize].matches('\n').count() + 1).collect();
-    assert_eq!(lines, vec![1, 3, 5, 8, 13, 16, 17], "{}", fmt_diags(src, &d));
+    assert_eq!(lines, vec![1, 3, 5, 8, 12, 16, 17], "{}", fmt_diags(src, &d));
     // the last declaration survived
     let last = f.items.last().unwrap();
     assert_eq!(item(last), "(let ok = 1)");

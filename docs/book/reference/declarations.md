@@ -77,8 +77,10 @@ hi hi  6765 39
 The rules follow Swift's `main.swift`:
 
 - A global of `main.swift` (or of a one-file program) is initialized when its declaration runs,
-  in source order. A function that uses it before that traps with "global variable 'x' used
-  before its declaration ran" (Swift reads zeroed memory there).
+  in source order. A function, or a top-level statement above the declaration, that uses it
+  before that traps with "global variable 'x' used before its declaration ran" (Swift reads
+  zeroed memory there). A `let` whose initializer is a constant expression is its value
+  wherever it is used.
 - A global declared in another file of the module, or in a library, is initialized the first
   time it is used, once.
 - Accesses are checked at run time, as for class properties. A read copies the value out at

@@ -398,6 +398,10 @@ impl<'a> Parser<'a> {
                 vec![]
             }
             TokenKind::Keyword(Keyword::Init) => {
+                if ctx == DeclCtx::Local {
+                    // (where Swift reports it: after `init`)
+                    self.error(Span::new(tok.span.hi, tok.span.hi + 1), "initializers may only be declared within a type");
+                }
                 let f = self.parse_init();
                 vec![item(self, ItemKind::Init(f), attrs, mods)]
             }
@@ -440,6 +444,9 @@ impl<'a> Parser<'a> {
                 vec![item(self, ItemKind::Protocol(p), attrs, mods)]
             }
             TokenKind::Keyword(Keyword::Extension) => {
+                if ctx != DeclCtx::Local {
+                    self.error(tok.span, "declaration is only valid at file scope");
+                }
                 let e = self.parse_extension();
                 let mut mods = mods;
                 mods.unchecked_sendable = self.unchecked.take();
@@ -620,6 +627,13 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         loop {
             let pattern = self.parse_irrefutable_pattern();
+            // `var st Stack<Int>()`: Swift's error, at the second name
+            if matches!(self.tok().kind, TokenKind::Ident { .. }) && !self.tok().at_line_start && matches!(&pattern.kind, PatternKind::Ident(id) if id.name != "mut") {
+                let what = if is_let { "constant" } else { "variable" };
+                let sp = self.span();
+                self.error(sp, format!("found an unexpected second identifier in {what} declaration; is there an accidental break?"));
+                self.recover_to_stmt_end();
+            }
             let ty = if self.eat(TokenKind::Colon) { Some(self.parse_type()) } else { None };
             let init = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
             let mut acc = Accessors::default();
