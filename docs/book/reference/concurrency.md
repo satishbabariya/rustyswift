@@ -107,8 +107,8 @@ print(total())
 
 `Task { … }` starts a task. It runs when the current task next suspends, and `await t.value` waits
 for its result. A body containing `try` makes a throwing task, and its value is read with
-`try await`. `Task.detached { … }` is the same on one thread. A priority argument is accepted
-and ignored.
+`try await`. `Task.detached { … }` is the same on one thread, except that it does not inherit
+task-local values. A priority argument is accepted and ignored.
 
 A task body owns what it captures, like any escaping closure. Write `copy x` inside it to give
 the task its own copy and keep using `x` outside. Mutating a captured `var` is an error, as in
@@ -226,6 +226,61 @@ with `for try await`. When the body throws, the other children are cancelled.
 
 Completion order is the same on every run here, but not in Swift. Portable code prints
 order-independent results: sums, counts, sorted arrays.
+
+## Task-local values
+
+A `@TaskLocal static var` is a value that each task sees for itself. It reads as its default
+until code binds it with `withValue` on its `$` projection, for the duration of a body:
+
+- `Trace.$id.withValue(v) { … }` runs the body with `Trace.id` equal to `v`, and returns what
+  the body returns. Bindings nest, and the old value is back when the body ends.
+- A body that awaits is `async`, so the call is awaited: `await Trace.$id.withValue(v) { … }`.
+  A throwing body makes the call throw.
+- A task created inside the body inherits the values: `Task { … }`, `async let` and the children
+  of a task group see them. `Task.detached { … }` does not.
+- A binding belongs to its task. Other tasks that run while the body is suspended still see their
+  own values.
+- Assigning the variable is an error ("'id' is a get-only property"), as in Swift.
+
+```swift
+enum Trace {
+    @TaskLocal static var requestID: String = "none"
+}
+
+func log(_ message: String) {
+    print("[\(Trace.requestID)] \(message)")
+}
+
+func load(_ item: Int) async -> String {
+    await Task.yield()
+    return "item \(item) for \(Trace.requestID)"
+}
+
+log("starting")
+await Trace.$requestID.withValue("r1") {
+    log("handling")
+    async let a = load(1)
+    let b = Task { await load(2) }
+    let c = Task.detached { await load(3) }
+    print(await a)
+    print(await b.value)
+    print(await c.value)
+}
+log("done")
+```
+
+```output
+[none] starting
+[r1] handling
+item 1 for r1
+item 2 for r1
+item 3 for none
+[none] done
+```
+
+A task-local must be a `static var` of a type. A global `@TaskLocal var` is not supported yet,
+and neither is a library's `public` one: a library keeps its task-locals internal and gives its
+clients functions that bind and read them.
 
 ## Actors
 

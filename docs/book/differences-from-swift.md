@@ -558,7 +558,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
+| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |
 | a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |

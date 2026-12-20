@@ -1,0 +1,4 @@
+# A public task-local value of a library: not supported yet.
+[package]
+name = "BadTraced"
+type = "lib"

@@ -1,0 +1,7 @@
+# A client of Traced: its task-local value as bound by the library's functions.
+[package]
+name = "TracedApp"
+type = "bin"
+
+[dependencies]
+Traced = { path = "../Traced" }

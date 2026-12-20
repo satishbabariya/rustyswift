@@ -2281,7 +2281,7 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 | Swift | Lowering |
 |---|---|
 | `let t = Task { body }` | `let t = ::rustyswift_rt::task::Task::spawn(async move { body })` (the body's `throws` makes it `Task<T, E>`) |
-| `Task.detached { body }` | the same on one thread (no inherited priority or task-locals to drop) |
+| `Task.detached { body }` | `::rustyswift_rt::task::Task::detached(async move { body })`: the same (in a program with task-local values, the body is wrapped in `local::detach`, §1.3.1) |
 | `await t.value` / `try await t.value` | `t.value().await` (returns `T`, or `Result<T, E>` for a throwing task) |
 | `t.cancel()` | `t.cancel()` |
 | `Task.isCancelled` | `::rustyswift_rt::task::is_cancelled()` (the *current* task's flag) |
@@ -2301,6 +2301,49 @@ A `Task` body captures by `move`, as every escaping closure in RustySwift alread
 ("Closures do not share captured variables"). Swift 6 rejects mutating a captured `var` inside
 a `Task` ("mutation of captured var 'x' in concurrently-executing code"). RustySwift reports the same
 error rather than silently mutating a copy.
+
+#### 1.3.1 Task-local values (`lower/task_local.rs`, runtime `task::local`)
+
+```swift
+enum Trace { @TaskLocal static var id: Int = 0 }
+await Trace.$id.withValue(7) { await work() }
+```
+
+- The `static var` stays an ordinary global cell, holding the default. Its cell field
+  (`Trace__static__id`, unique in the module) is the key of the binding.
+- A read (`Trace.id`, `Self.id`, `id` in the type) is
+  `task_local_get(__TsTaskLocals, "Trace__static__id", || <the cell's value>)`: the innermost
+  binding in effect, downcast from an `Rc<dyn Any>`, else the default.
+- `Trace.$id.withValue(v) { body }` is `with_task_local(__TsTaskLocals, key, v, || body)`. A body
+  that awaits is an `async` closure that borrows its captures, and the call is
+  `with_task_local_async(__TsTaskLocals, key, v, async || body).await`. A throwing body's
+  `Result` gets `?`.
+- The bindings in effect are a persistent list (`Option<Rc<Binding>>`, newest first) in a
+  thread-local. `withValue` pushes one and restores the old list when the body ends (a guard,
+  so also on unwinding).
+- That thread-local is a field of the module's static of global cells (`__tsG_<crate>`), present
+  only when the module declares a task-local, and `__TsTaskLocals` is a unit struct emitted beside
+  it that implements `task::local::Cell` to reach it. The runtime has no static of its own for
+  this, and the executor is unchanged. Both matter: a new static in the runtime, or a new
+  `TaskState` field, changes how the runtime is compiled and so the machine code of every program,
+  even ones without tasks. As built, a program without task-local values is instruction for
+  instruction what it was (all 12 benchmarks compared).
+- Each task has its own list. In a module with task-local values, the body of every task it
+  starts is wrapped: `local::inherit(__TsTaskLocals, fut)` for `Task { }`, `async let` and a
+  group's `addTask` (the creating task's list, an `Rc` clone), `local::detach(__TsTaskLocals,
+  fut)` for `Task.detached` (none). The wrapper (`Scoped`) installs the task's list in the
+  thread-local while the task is polled, and takes it back, with whatever the task bound
+  meanwhile, when it suspends. So a binding alive across a suspension is seen by neither the
+  tasks that run meanwhile nor, for a task's binding, the main task. The main task and
+  synchronous code use the thread-local's list directly.
+- Limits: task-local values are per module. A `public` `@TaskLocal` of a library is an error
+  (its clients would read only the default); the library binds and reads its internal ones
+  through its own functions (`tests/modules/packages/Traced`). The wrapping is per module too,
+  so a task that a library without task-local values starts runs with the bindings of the task
+  that polls it, not its creator's.
+- Errors: assigning a task-local ("cannot assign to property: 'id' is a get-only property"),
+  `@TaskLocal` on an instance property (Swift's wording), `$id` used other than for
+  `withValue`, a global `@TaskLocal var` and a library's `public` one (not supported yet).
 
 #### 1.4 `async let`
 
@@ -2610,7 +2653,7 @@ print(await c.increment())
 - stream buffering policies, `onTermination`,
   `yield`'s result, `resume(with:)` (the rest of `AsyncSequence`, `AsyncStream` and
   continuations is v1.1, §1.6);
-- task-local values, priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
+- global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - global actors other than `@MainActor`; distributed actors;
 - multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking;
