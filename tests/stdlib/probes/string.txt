@@ -479,3 +479,25 @@ s.removeAll(keepingCapacity: true)
 print(s.isEmpty)
 ---
 true
+
+=== String | elementsEqual(_:)
+let cs: [Character] = ["a", "b"]
+print("ab".elementsEqual("ab"), "ab".elementsEqual("abc"), "ab".elementsEqual(cs), cs.elementsEqual("ab"))
+---
+true false true true
+
+=== String | starts(with:) of a sequence of Characters
+let cs: [Character] = ["a", "b"]
+print("abc".starts(with: cs), "abc".starts(with: "ab".dropFirst()), cs.starts(with: "a"))
+---
+true false true
+
+=== String | lexicographicallyPrecedes(_:)
+print("ab".lexicographicallyPrecedes("b"), "b".lexicographicallyPrecedes("ab"), "ab".lexicographicallyPrecedes("abc"))
+---
+true false true
+
+=== String | elementsEqual(_:by:)
+print("ab".elementsEqual("AB", by: { $0.uppercased() == $1.uppercased() }))
+---
+true
