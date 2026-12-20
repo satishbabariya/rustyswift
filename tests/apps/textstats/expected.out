@@ -1,0 +1,50 @@
+== words
+count: 49 distinct: 21
+first 8: it was the best of times it was
+longest: foolishness
+with apostrophes: ["cat\'s", "weren\'t"]
+== frequency
+1. times         4 ####
+2. age           2 ##
+3. change        2 ##
+4. epoch         2 ##
+5. belief        1 #
+6. best          1 #
+7. bowls         1 #
+8. cat's         1 #
+length 6: belief, change, wisdom
+length 7: weren't
+length 11: foolishness, incredulity
+== characters
+characters: 25 scalars: 27 utf8: 42
+letters: 17 uppercase: CSP
+non-ascii: éï👍🏽ã🇯🇵 1,1,2,1,2
+scalars of é👍: U+E9 U+1F44D
+reversed: !🇯🇵 oluaP oãS 👍🏽 evïan éfaC
+== substrings
+  name -> Ada Lovelace
+  born -> 1815
+  field -> mathematics
+  note -> a=b
+5 readme.txt usr|local|share|doc
+stem: readme ext: txt
+3 5
+[a][,b,c,]
+[padded   with   spaces] padded_with_spaces
+== transforms
+yes A man, a plan, a canal: Panama
+no  Not a palindrome
+yes Was it a car or a cat I saw?
+Khoor, Zruog! abc -> Hello, World! xyz
+a3b1c2d5e1  👍2x1
+PNG REPL
+Hello Hello Hello 42 Times
+== wrap
+ 1 |It was the best of times, it was the|
+ 2 |worst of times, it was the age of   |
+ 3 |wisdom, it was the age of           |
+ 4 |foolishness, it was the epoch of    |
+ 5 |belief, it was the epoch of         |
+ 6 |incredulity. The dogs' bowls were   |
+ 7 |empty; the cat's weren't. Times     |
+ 8 |change -- times DO change!          |

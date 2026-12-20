@@ -311,8 +311,18 @@ pub fn declared_types(units: &[Unit]) -> HashSet<String> {
 
 /// Spans of the `private`/`fileprivate` declarations (top level and members).
 pub fn private_spans(rb: &Rb, items: &[Item], out: &mut HashSet<(BytePos, BytePos)>) {
+    // the (hoisted) nested types of such a struct, which its defaults may construct there
+    // too (`private var heap = Heap<Entry>(…)`)
+    let built: Vec<String> = items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Struct(s) if implicit_init_builds_private(s) => Some(format!("{}__nested__", s.name.name)),
+            _ => None,
+        })
+        .collect();
     for it in items {
-        if matches!(it.vis, Visibility::Private | Visibility::FilePrivate) {
+        let nested_in_built = type_item_name(it).is_some_and(|n| built.iter().any(|b| n.starts_with(b.as_str())));
+        if matches!(it.vis, Visibility::Private | Visibility::FilePrivate) && !nested_in_built {
             let sp = rb.sp(it.span);
             out.insert((sp.lo(), sp.hi()));
         }
@@ -332,6 +342,14 @@ pub fn private_spans(rb: &Rb, items: &[Item], out: &mut HashSet<(BytePos, BytePo
             ItemKind::Extension(x) => private_spans(rb, &x.members, out),
             _ => {}
         }
+    }
+}
+
+fn type_item_name(it: &Item) -> Option<&str> {
+    match &it.kind {
+        ItemKind::Struct(s) | ItemKind::Class(s) => Some(&s.name.name),
+        ItemKind::Enum(e) => Some(&e.name.name),
+        _ => None,
     }
 }
 

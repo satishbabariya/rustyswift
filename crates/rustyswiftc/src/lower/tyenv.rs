@@ -813,6 +813,17 @@ impl<'a> Lcx<'a> {
                 mk(TypeKind::Function { params, effects, ret: Box::new(ret) })
             }
             ExprKind::Call(callee, args) => {
+                // `Node(key: k)` with a member `typealias Node = ListNode<Key, Value>` (see `call`)
+                if let ExprKind::Ident(id, g) = &callee.kind
+                    && g.is_empty()
+                    && self.var_type(&id.name).is_none()
+                    && self.implicit_member(&id.name).is_none()
+                    && let Some(target) = self.own_member_alias(&id.name)
+                    && let Some(callee) = super::expr::type_as_expr(&target, callee.span)
+                {
+                    let c = Expr { kind: ExprKind::Call(Box::new(callee), args.clone()), span: e.span };
+                    return self.type_of(&c);
+                }
                 if let Some(r) = self.resolve_overload(callee, args, e.span, None) {
                     let ExprKind::Call(callee, args) = r.ok()?.kind else { return None };
                     return self.call_type(&callee, &args);
@@ -1111,6 +1122,12 @@ impl<'a> Lcx<'a> {
                     ("String", "count") => named_type("Int"),
                     ("String", "isEmpty") => named_type("Bool"),
                     ("String", "first" | "last") => mk(TypeKind::Optional(Box::new(named_type("Character")))),
+                    // the runtime's `SwiftCharacter` properties
+                    ("Character", "isNumber" | "isLetter" | "isWhitespace" | "isNewline" | "isUppercase" | "isLowercase" | "isPunctuation" | "isASCII" | "isHexDigit") => named_type("Bool"),
+                    // (the runtime's copy of the scalars)
+                    ("Character", "unicodeScalars") => mk(TypeKind::Array(Box::new(named_type("UnicodeScalar")))),
+                    ("Character", "asciiValue") => mk(TypeKind::Optional(Box::new(named_type("UInt8")))),
+                    ("Character", "wholeNumberValue" | "hexDigitValue") => mk(TypeKind::Optional(Box::new(named_type("Int")))),
                     // an integer's `Magnitude`, the runtime's unsigned type of its width
                     ("Int" | "Int64" | "UInt64", "magnitude") => named_type("UInt64"),
                     ("Int32" | "UInt32", "magnitude") => named_type("UInt32"),

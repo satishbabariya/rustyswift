@@ -1,0 +1,8 @@
+var q = Queue<String>()
+q.add("c", rank: 3)
+q.add("a", rank: 1)
+q.add("b", rank: 2)
+print(q.ordered, q.count)
+var box = Inbox()
+box.post("hi")
+print(box.texts)

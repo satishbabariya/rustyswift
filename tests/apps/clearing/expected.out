@@ -1,0 +1,59 @@
+opening total: $180.00
+== requests
+ok   #1 deposit $250.00 to A-1 -> balance $350.00
+ok   #2 transfer $100.50 A-1 -> B-2 -> moved $100.50
+fail #3 withdraw $500.00 from B-2 -> B-2 has $150.50, needs $500.00
+ok   #4 transfer $80.00 C-3 -> A-1 -> moved $80.00
+fail #5 transfer $1.00 A-1 -> Z-9 -> unknown account Z-9
+fail #6 deposit $0.00 to D-4 -> invalid amount $0.00
+ok   #7 freeze D-4 -> frozen
+fail #8 transfer $20.00 B-2 -> D-4 -> account D-4 is frozen
+fail #9 withdraw $40.05 from C-3 -> C-3 has $40.00, needs $40.05
+fail #10 transfer $5.00 B-2 -> B-2 -> transfer from B-2 to itself
+ok   #11 transfer $30.00 C-3 -> B-2 -> moved $30.00
+failed ids: [3, 5, 6, 8, 9, 10]
+#3 was short; B-2 had $150.50
+#5 unknown account? true
+== payroll (concurrent deposits)
+paid: A-1, B-2, C-3
+total after payroll: $2620.00
+== month end
+settlement at -5 failed: invalid amount -$0.05
+A-1 +$19.12
+B-2 +$14.13
+C-3 -$15.00
+D-4 +$0.00
+== statements
+A-1 Ada: $1548.62
+    deposit    $250.00 -> $350.00
+    withdrawal $100.50 -> $249.50 (to B-2 #2)
+    deposit    $80.00 -> $329.50 (from C-3 #4)
+    deposit    $1200.00 -> $1529.50 (payroll)
+    interest   $19.12 -> $1548.62
+B-2 Brook: $1144.63
+    deposit    $100.50 -> $150.50 (from A-1 #2)
+    withdrawal $20.00 -> $130.50 (to D-4 #8)
+    reversal   $20.00 -> $150.50 (#8 bounced)
+    deposit    $30.00 -> $180.50 (from C-3 #11)
+    deposit    $950.00 -> $1130.50 (payroll)
+    interest   $14.13 -> $1144.63
+C-3 Cyd: -$65.00
+    withdrawal $80.00 -> -$60.00 (to A-1 #4)
+    withdrawal $30.00 -> -$90.00 (to B-2 #11)
+    deposit    $40.00 -> -$50.00 (payroll)
+    fee        $15.00 -> -$65.00 (overdraft)
+D-4 Dee: $10.00 [frozen]
+== audit
+ok   #1 deposit $250.00 to A-1
+ok   #2 transfer $100.50 A-1 -> B-2
+FAIL #3 withdraw $500.00 from B-2: B-2 has $150.50, needs $500.00
+ok   #4 transfer $80.00 C-3 -> A-1
+FAIL #5 transfer $1.00 A-1 -> Z-9: unknown account Z-9
+FAIL #6 deposit $0.00 to D-4: invalid amount $0.00
+ok   #7 freeze D-4
+FAIL #8 transfer $20.00 B-2 -> D-4: account D-4 is frozen
+FAIL #9 withdraw $40.05 from C-3: C-3 has $40.00, needs $40.05
+FAIL #10 transfer $5.00 B-2 -> B-2: transfer from B-2 to itself
+ok   #11 transfer $30.00 C-3 -> B-2
+processed 11, audited 11, failures 6
+closing total: $2638.25

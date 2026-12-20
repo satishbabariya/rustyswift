@@ -3840,6 +3840,31 @@ impl<'a> Lcx<'a> {
             let callee = Expr { kind: ExprKind::Closure(Box::new(c)), span: callee.span };
             return self.call(&callee, args, expected, sp);
         }
+        // `let q: PQ<String, Int> = PQ()`, where a default of `PQ` names its generic
+        // parameters: the default's function needs them, so they are the expected type's
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && self.defaults_name_generics(&id.name)
+            && let Some(t) = expected.map(|t| self.norm_ty(t))
+            && let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && seg.name.name == id.name
+            && !seg.generic_args.is_empty()
+        {
+            let callee = Expr { kind: ExprKind::Ident(id.clone(), seg.generic_args.clone()), span: callee.span };
+            return self.call(&callee, args, expected, sp);
+        }
+        // `Node(key: k)` with a member `typealias Node = ListNode<Key, Value>`: its target's
+        // initializer
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && self.var_type(&id.name).is_none()
+            && self.implicit_member(&id.name).is_none()
+            && let Some(target) = self.own_member_alias(&id.name)
+            && let Some(callee) = type_as_expr(&target, callee.span)
+        {
+            return self.call(&callee, args, expected, sp);
+        }
         if let Some(v) = self.task_call(callee, args, sp) {
             return v;
         }
@@ -4141,6 +4166,18 @@ impl<'a> Lcx<'a> {
                     return v;
                 }
                 self.construct(&TypeRef::SelfType, args, callee.span, sp)
+            }
+            // `.init(x: 1)` where a `P` is expected: `P(x: 1)`
+            ExprKind::ImplicitMember(name)
+                if name.name == "init"
+                    && let Some(t) = expected.map(|t| self.norm_ty(t))
+                    && let Some(ty_expr) = type_as_expr(match &t.kind {
+                        TypeKind::Optional(inner) => inner,
+                        _ => &t,
+                    }, name.span) =>
+            {
+                let call = Expr { kind: ExprKind::Call(Box::new(ty_expr), args.to_vec()), span: callee.span };
+                self.expr_with(&call, expected)
             }
             ExprKind::ImplicitMember(name) => {
                 // `.failure(NetError.timeout)` against `Result<T, any Error>`: the payload is lowered
@@ -6799,7 +6836,15 @@ impl<'a> Lcx<'a> {
         let mut fields = vec![];
         let mut ai = 0;
         for (fname, fty) in &info.fields {
-            let matches = args.get(ai).is_some_and(|a| a.label.as_ref().is_some_and(|l| &l.name == fname));
+            // a trailing closure is the closure-typed field it is written for
+            // (`Builtin(name: "len") { … }`)
+            let trailing = |a: &Arg| {
+                a.label.is_none()
+                    && ai + 1 == args.len()
+                    && matches!(a.value.kind, ExprKind::Closure(_))
+                    && fty.as_ref().is_some_and(|t| matches!(self.norm_ty(t).kind, TypeKind::Function { .. }))
+            };
+            let matches = args.get(ai).is_some_and(|a| a.label.as_ref().is_some_and(|l| &l.name == fname) || trailing(a));
             if matches {
                 let a = &args[ai];
                 ai += 1;
@@ -8064,7 +8109,8 @@ impl<'a> Lcx<'a> {
                         }
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
-                            PatternKind::Ident(id) => self.ident_expr(id, &[], self.sp(id.span)),
+                            // (copied when used later, as `if let p = p` is)
+                            PatternKind::Ident(id) => self.expr(&Expr { kind: ExprKind::Ident(id.clone(), vec![]), span: id.span }),
                             _ => {
                                 self.err(pattern.span, "shorthand `if let` needs a simple name");
                                 self.rb.err_expr(csp)
@@ -9297,6 +9343,21 @@ fn place_root_name(e: &Expr) -> Option<String> {
         ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) | ExprKind::OptionalChain(b) => place_root_name(b),
         _ => None,
     }
+}
+
+/// A named type as the expression that names it (`G<Int>.E` → `G<Int>.E`), to call its
+/// initializer.
+pub(super) fn type_as_expr(t: &Type, span: rustyswift_syntax::Span) -> Option<Expr> {
+    let TypeKind::Path(segs) = &t.kind else { return None };
+    let (first, rest) = segs.split_first()?;
+    let mut e = Expr { kind: ExprKind::Ident(Ident { name: first.name.name.clone(), span }, first.generic_args.clone()), span };
+    for s in rest {
+        if !s.generic_args.is_empty() {
+            return None;
+        }
+        e = Expr { kind: ExprKind::Member(Box::new(e), Ident { name: s.name.name.clone(), span }), span };
+    }
+    Some(e)
 }
 
 pub(super) fn type_is_generic(t: &Type, cx: &Lcx<'_>) -> bool {

@@ -62,15 +62,22 @@ impl Lcx<'_> {
     pub(super) fn lift_nested_func(&self, f: &FuncDecl, span: Span) -> Option<(Item, Lifted)> {
         let fcx = self.fns.last()?;
         let body = f.body.as_ref()?;
-        if fcx.top_level
-            || fcx.self_ref
-            || !f.generics.params.is_empty()
-            || f.params.iter().any(|p| p.variadic)
-        {
+        if fcx.top_level || !f.generics.params.is_empty() || f.params.iter().any(|p| p.variadic) {
             return None;
         }
         let dump = format!("{body:?}");
         let uses = |n: &str| dump.contains(&format!("Ident(Ident {{ name: {n:?}, span: Span {{"));
+        // in a method, a function that uses `self`, `Self` or a member (`count`, `step()`)
+        // stays a closure; one that uses only locals is lifted like any other
+        if fcx.self_ref {
+            let params: Vec<&str> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).collect();
+            let mut own = vec![];
+            super::task::declared_names(body, &mut own);
+            let member = ident_names(&dump).any(|n| n != f.name.name && !params.contains(&n) && !own.iter().any(|o| o == n) && self.implicit_member(n).is_some());
+            if member || dump.contains("SelfType") {
+                return None;
+            }
+        }
         let recursive = uses(&f.name.name);
         let call_only = self.call_only_nested_fn.as_deref() == Some(f.name.name.as_str());
         if !(recursive || call_only) || dump.contains("SelfValue") {
@@ -111,7 +118,15 @@ impl Lcx<'_> {
         // (every call passes every argument: `lifted_call` fills in the defaults)
         let mut new_params: Vec<Param> = f.params.iter().map(|p| Param { default: None, ..p.clone() }).collect();
         for n in &names {
-            let t = self.var_type(n).map(|t| self.norm_ty(&t))?;
+            // an enclosing local out of scope here (`for c in …` before the declaration),
+            // which the body declares again: not a capture
+            let Some(t) = self.var_type(n) else {
+                if own.contains(n) {
+                    continue;
+                }
+                return None;
+            };
+            let t = self.norm_ty(&t);
             if matches!(t.kind, TypeKind::Infer) {
                 return None;
             }
@@ -468,4 +483,13 @@ fn nested_in_expr(e: &Expr, out: &mut Vec<FuncDecl>) {
         done = Some(x.span);
         true
     });
+}
+
+/// The names a dumped body uses as identifiers.
+fn ident_names(dump: &str) -> impl Iterator<Item = &str> {
+    const PAT: &str = "Ident(Ident { name: \"";
+    dump.match_indices(PAT).filter_map(|(i, _)| {
+        let rest = &dump[i + PAT.len()..];
+        rest.find('"').map(|e| &rest[..e])
+    })
 }
