@@ -45,10 +45,16 @@
 //! the threaded executor keeps such a task on the worker that started it (§4). Without either,
 //! nothing is reported, as in swiftc's Swift 5 mode.
 //!
-//! Not covered (no error, where swiftc may report one): `Task { @MainActor in … }` closures,
-//! values merged through a local function, a task body whose result type the lowering does not
-//! know, the receiver of a `@concurrent` method, and calls of closure values or protocol
-//! requirements.
+//! A method's receiver is sent with its arguments when the method has another isolation (a
+//! `@concurrent` method or protocol requirement from isolated code, a global actor's method); a
+//! closure value's call has its type's isolation; a protocol requirement, its protocol's. A
+//! closure isolated to a global actor (`Task { @MainActor in … }`) sends each value it captures
+//! on its own (`SpawnSite::parts`). A nested function uses what it captures wherever it is
+//! called or used as a value (`Flow::local_fns`). Code in a detached task's closure, a task
+//! group child's or a `@Sendable` closure is nonisolated.
+//!
+//! Not covered (no error, where swiftc may report one): a task body whose result type the
+//! lowering does not know.
 
 use rustyswift_syntax::ast::*;
 use rustyswift_syntax::{Diagnostic, Span};
@@ -92,6 +98,12 @@ pub struct SendInfo {
     /// a `@concurrent` function called from isolated code: swiftc reports only a value that
     /// code's isolation holds
     pub isolated_only: bool,
+    /// a value a `Task { @MainActor in … }` closure captures: the closure's isolation
+    /// (`main actor-isolated`), and for a capture list entry (`[b] in`), the value's type
+    pub captured_by: Option<(String, Option<String>)>,
+    /// the receiver is a class-bound existential (`any Q`): swiftc sends the value it opens,
+    /// which has no name
+    pub opened: bool,
 }
 
 /// The isolation of the code that starts the task.
@@ -125,19 +137,31 @@ pub struct SpawnSite {
     pub send: Option<SendInfo>,
     /// `SpawnKind::AsyncLet`'s name: reading it awaits the child, which ends the send
     pub async_let: Option<String>,
+    /// the captured values whose type is a tuple or a (not class-bound) existential: a
+    /// closure captures a copy, so swiftc reports them as values the code's isolation can reach
+    pub boxed_caps: HashSet<String>,
+    /// a closure isolated to a global actor (`Task { @MainActor in … }`): each value it
+    /// captures is sent on its own, by these sites (`SendInfo::captured_by`)
+    pub parts: Vec<usize>,
+    /// such a site's spawn
+    pub part_of: Option<usize>,
 }
 
 impl Lcx<'_> {
     /// Record a spawn (`task.rs`) before its closure is lowered; returns its index, for the
     /// closure's type (`set_spawn_type`).
     pub(super) fn record_spawn(&mut self, kind: SpawnKind, at: Span, closure: Span, c: &Closure) -> Option<usize> {
-        if self.region_mode == RegionMode::Off || self.fns.last().is_none_or(|f| f.top_level) || c.global_actor.is_some() {
+        if self.region_mode == RegionMode::Off || self.fns.last().is_none_or(|f| f.top_level) {
             return None;
         }
-        let ctx = match self.context_isolation() {
-            Some(g) => SpawnCtx::Global(g),
-            None if self.in_actor_code() => SpawnCtx::SelfActor,
-            None => SpawnCtx::Nonisolated,
+        let ctx = self.spawn_ctx(at);
+        // `{ @MainActor in … }`: the closure runs on that actor (nothing is sent when the code
+        // that starts it does too)
+        let actor = match &c.global_actor {
+            Some(a) if !self.isolations.actors.contains(&a.name) => return None,
+            Some(a) if matches!(&ctx, SpawnCtx::Global(g) if *g == a.name) => return None,
+            Some(a) => Some(a.name.clone()),
+            None => None,
         };
         let outer: HashSet<String> = self.fns.last().map(|f| f.locals.iter().cloned().collect()).unwrap_or_default();
         let mut own: HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
@@ -146,8 +170,11 @@ impl Lcx<'_> {
         own.extend(c.captures.iter().map(|k| k.name.name.clone()));
         let src = |a: Span, b: Span| self.eq_position(a, b);
         let mut fl = Flow::collecting(&src);
+        fl.local_fns = self.local_fns_in_scope();
         fl.block(&c.body, &mut State::live());
         let collected = std::mem::take(&mut fl.collected);
+        // (the values used through a nested function, which is a nonisolated closure)
+        let via_fn = std::mem::take(&mut fl.via_fn);
         drop(fl);
         let mut uses: Vec<(String, Span, Span)> = collected.into_iter().filter(|(n, _, _)| !own.contains(n)).collect();
         // a capture list entry (`[c] in`) of a local captures it, used where the body first
@@ -184,13 +211,96 @@ impl Lcx<'_> {
         }
         // `Task { }` inherits a global actor's isolation, and an actor's when it uses `self`:
         // its closure then runs on that actor, and nothing is sent
-        if kind == SpawnKind::Task && (matches!(ctx, SpawnCtx::Global(_)) || matches!(ctx, SpawnCtx::SelfActor) && uses_self) {
+        let inherits = kind == SpawnKind::Task && (matches!(ctx, SpawnCtx::Global(_)) || matches!(ctx, SpawnCtx::SelfActor) && uses_self);
+        if actor.is_none() && !inherits && !matches!(ctx, SpawnCtx::Nonisolated) {
+            self.detached_closures.push(closure);
+        }
+        if actor.is_none() && inherits {
             return None;
         }
         let nonsendable = self.nonsendable_in_scope();
         let async_let = None;
-        self.spawn_sites.push(SpawnSite { at, closure, kind, ctx, ty: None, caps, nonsendable, send: None, async_let });
-        Some(self.spawn_sites.len() - 1)
+        let site = self.spawn_sites.len();
+        let boxed_caps = caps
+            .iter()
+            .filter(|(n, _, _)| {
+                self.fns.last().and_then(|f| f.vars.get(n)).is_some_and(|t| {
+                    let t = self.norm_ty(t);
+                    let class_bound = |ps: &[Type]| ps.iter().any(|p| crate::index::type_head_name(p).is_some_and(|p| p == "AnyObject" || self.ix.class_protocols.contains(&p)));
+                    match &t.kind {
+                        TypeKind::Tuple(ts, _) => !ts.is_empty(),
+                        TypeKind::Any(ps) => !class_bound(ps),
+                        TypeKind::Path(segs) if segs.len() == 1 => self.ix.protocols.contains_key(&segs[0].name.name) && !class_bound(std::slice::from_ref(&t)),
+                        _ => false,
+                    }
+                })
+            })
+            .map(|(n, _, _)| n.clone())
+            .collect();
+        self.spawn_sites.push(SpawnSite { at, closure, kind, ctx: ctx.clone(), ty: None, caps: caps.clone(), nonsendable: nonsendable.clone(), send: None, async_let, boxed_caps, parts: vec![], part_of: None });
+        if let Some(a) = actor {
+            // each captured value is sent to the closure's actor, reported at its first use there
+            let words = super::isolation::isolated_words(&a);
+            for (n, ident, _) in caps {
+                // (a value a nested function uses is captured by that function, which has the
+                // isolation of the code around it)
+                let words = if via_fn.contains(&n) {
+                    match &ctx {
+                        SpawnCtx::Nonisolated => "nonisolated".to_string(),
+                        SpawnCtx::Global(g) => super::isolation::isolated_words(g),
+                        SpawnCtx::SelfActor => "actor-isolated".to_string(),
+                    }
+                } else {
+                    words.clone()
+                };
+                let listed = c.captures.iter().any(|k| k.name.name == n).then(|| {
+                    let t = self.fns.last().and_then(|f| f.vars.get(&n).cloned());
+                    t.map_or_else(|| "_".into(), |t| super::globals::type_source(&self.norm_ty(&t)))
+                });
+                let arg = match &listed {
+                    Some(t) => format!("value of non-Sendable type '{t}'"),
+                    None => format!("'{n}'"),
+                };
+                let info = SendInfo { arg, callee: String::new(), callee_iso: String::new(), isolated_only: false, captured_by: Some((words, listed)), opened: false };
+                let k = self.spawn_sites.len();
+                self.spawn_sites[site].parts.push(k);
+                self.spawn_sites.push(SpawnSite {
+                    at: ident,
+                    closure,
+                    kind: SpawnKind::Send,
+                    ctx: ctx.clone(),
+                    ty: None,
+                    caps: vec![(n, ident, ident)],
+                    nonsendable: nonsendable.clone(),
+                    send: Some(info),
+                    async_let: None,
+                    boxed_caps: HashSet::default(),
+                    parts: vec![],
+                    part_of: Some(site),
+                });
+            }
+        }
+        Some(site)
+    }
+
+    /// A nested function: what it uses from outside, for the closures and calls that use it.
+    pub(super) fn note_local_fn(&mut self, f: &FuncDecl) {
+        if self.region_mode == RegionMode::Off {
+            return;
+        }
+        let src = |a: Span, b: Span| self.eq_position(a, b);
+        let caps = local_fn_captures(f, &src, &self.local_fns_in_scope());
+        if let Some(fcx) = self.fns.last_mut() {
+            fcx.local_fn_caps.insert(f.name.name.clone(), caps);
+        }
+    }
+
+    fn local_fns_in_scope(&self) -> HashMap<String, Vec<(String, Span)>> {
+        let mut m = HashMap::default();
+        for f in &self.fns {
+            m.extend(f.local_fn_caps.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        m
     }
 
     /// The names in scope whose type is not Sendable (`self` too, when it is not).
@@ -210,12 +320,38 @@ impl Lcx<'_> {
     }
 
     /// The isolation of the code being lowered, as region isolation sees it.
-    fn spawn_ctx(&self) -> SpawnCtx {
+    fn spawn_ctx(&self, pos: Span) -> SpawnCtx {
+        if self.in_detached(pos) {
+            return SpawnCtx::Nonisolated;
+        }
         match self.context_isolation() {
             Some(g) => SpawnCtx::Global(g),
             None if self.in_actor_code() => SpawnCtx::SelfActor,
             None => SpawnCtx::Nonisolated,
         }
+    }
+
+    /// Is `pos` in the closure of a task that does not take its starter's isolation?
+    /// (or in a `@Sendable` closure, which is nonisolated unless it names a global actor)
+    fn in_detached(&self, pos: Span) -> bool {
+        if self.detached_closures.iter().any(|c| c.lo < pos.lo && pos.hi <= c.hi) {
+            return true;
+        }
+        for f in self.fns.iter().rev() {
+            if !matches!(f.isolation, super::isolation::Isolation::Inherit) {
+                return false;
+            }
+            if f.sendable_closure {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The isolation of the code at `pos`, as `context_isolation` (`None` in a detached task's
+    /// closure).
+    fn isolation_at(&self, pos: Span) -> Option<String> {
+        if self.in_detached(pos) { None } else { self.context_isolation() }
     }
 
     /// Record `async let x = init` (`task.rs`), its initializer wrapped as the child's closure `c`.
@@ -240,8 +376,8 @@ impl Lcx<'_> {
         if self.spawn_sites.iter().any(|s| s.kind == SpawnKind::Send && s.at == at) {
             return;
         }
-        let here = self.context_isolation();
-        let ctx = self.spawn_ctx();
+        let here = self.isolation_at(at);
+        let ctx = self.spawn_ctx(at);
         // (callee, its isolation, whether only isolated values are reported)
         let mut target: Option<(String, String, bool)> = None;
         let local = |n: &str| self.fns.iter().any(|f| f.locals.contains(n));
@@ -271,12 +407,42 @@ impl Lcx<'_> {
             }
         }
         let func = self.callee_func(c, args);
+        // a protocol requirement called on an existential or generic value: its protocol's
+        // isolation
+        if target.is_none()
+            && let Some(f) = &func
+            && self.ix.protocols.contains_key(&f.owner)
+            && let Some(actor) = self.isolations.requirements.get(&(f.owner.clone(), f.base.clone())).cloned()
+            && here.as_deref() != Some(actor.as_str())
+        {
+            let w = super::isolation::isolated_words(&actor);
+            target = Some((format!("{w} instance method '{}'", swift_fn_name(f)), w, false));
+        }
+        // a closure value called: its type's isolation (`@MainActor (Box) async -> Void`), or a
+        // nonisolated `async` one that runs on the global executor
+        if target.is_none()
+            && func.is_none()
+            && !matches!(&c.kind, ExprKind::Ident(t, _) if self.ix.types.contains(&t.name) && !local(&t.name))
+            && let Some(TypeKind::Function { effects, .. }) = self.type_of(c).map(|t| self.norm_ty(&t).kind)
+        {
+            match &effects.global_actor {
+                Some(g) if here.as_deref() != Some(g.as_str()) => {
+                    let w = super::isolation::isolated_words(g);
+                    target = Some((format!("{w} callee"), w, false));
+                }
+                None if effects.is_async && !matches!(ctx, SpawnCtx::Nonisolated) => {
+                    target = Some(("@concurrent callee".into(), "@concurrent".into(), true));
+                }
+                _ => {}
+            }
+        }
         // a nonisolated `async` function runs on the global executor (`@concurrent`): calling it
         // from isolated code sends its arguments
         if target.is_none()
             && !matches!(ctx, SpawnCtx::Nonisolated)
             && let Some(f) = &func
             && f.is_async
+            && !self.isolations.requirements.contains_key(&(f.owner.clone(), f.base.clone()))
             && !self.actors.contains(&f.owner)
             && !self.isolations.types.contains_key(&f.owner)
             && self.isolated_call(c, args).is_none_or(|t| t.is_none())
@@ -289,7 +455,7 @@ impl Lcx<'_> {
             } else {
                 "instance method"
             };
-            target = Some((format!("@concurrent {what} '{}'", f.base), "@concurrent".into(), true));
+            target = Some((format!("@concurrent {what} '{}'", swift_fn_name(f)), "@concurrent".into(), true));
         }
         let sending: Vec<bool> = match &func {
             Some(f) if f.params.len() == args.len() => f.params.iter().map(|p| p.sending).collect(),
@@ -299,15 +465,59 @@ impl Lcx<'_> {
             return;
         }
         let nonsendable = self.nonsendable_in_scope();
-        for (i, a) in args.iter().enumerate() {
-            let is_sending = sending.get(i) == Some(&true);
+        // an instance method's receiver is sent too (not an actor), after its arguments
+        let receiver = match (&c.kind, &target) {
+            (ExprKind::Member(b, _), Some((callee, w, _)))
+                if w != "actor-isolated" && callee.contains("instance method") && !matches!(&b.kind, ExprKind::Ident(t, _) if self.ix.types.contains(&t.name) && !local(&t.name)) =>
+            {
+                Some(Arg { label: None, value: (**b).clone(), span: b.span })
+            }
+            _ => None,
+        };
+        for (i, a) in args.iter().chain(receiver.iter()).enumerate() {
+            let is_sending = i < args.len() && sending.get(i) == Some(&true);
             let (callee, callee_iso, isolated_only) = match &target {
                 Some((c, w, only)) => (c.clone(), w.clone(), *only && !is_sending),
                 None if is_sending => (String::new(), String::new(), false),
                 None => continue,
             };
-            let Some((arg, root, ident)) = self.sent_arg(&a.value) else { continue };
-            let info = SendInfo { arg, callee, callee_iso, isolated_only };
+            // a closure literal made in isolated code is that isolation's (unless `@Sendable`):
+            // sent to a `@concurrent` callee as a value without a name
+            if isolated_only
+                && let ExprKind::Closure(cl) = &a.value.kind
+                && !cl.sendable
+                && let Some(t) = func.as_ref().and_then(|f| f.param_types.get(i)).map(|t| self.norm_ty(t))
+                && matches!(&t.kind, TypeKind::Function { effects, .. } if !effects.sendable)
+            {
+                let arg = format!("value of non-Sendable type '{}'", super::globals::type_source(&t));
+                let info = SendInfo { arg, callee, callee_iso, isolated_only, captured_by: None, opened: true };
+                self.spawn_sites.push(SpawnSite {
+                    at,
+                    closure: at,
+                    kind: SpawnKind::Send,
+                    ctx: ctx.clone(),
+                    ty: None,
+                    caps: vec![(String::new(), at, at)],
+                    nonsendable: nonsendable.clone(),
+                    send: Some(info),
+                    async_let: None,
+                    boxed_caps: HashSet::default(),
+                    parts: vec![],
+                    part_of: None,
+                });
+                continue;
+            }
+            let Some((mut arg, root, ident)) = self.sent_arg(&a.value) else { continue };
+            let mut opened = false;
+            if i == args.len()
+                && let Some(t) = self.type_of(&a.value).map(|t| self.norm_ty(&t))
+                && let TypeKind::Any(ps) = &t.kind
+                && ps.iter().any(|p| crate::index::type_head_name(p).is_some_and(|p| p == "AnyObject" || self.ix.class_protocols.contains(&p)))
+            {
+                opened = true;
+                arg = format!("value of non-Sendable type '{}'", super::globals::type_source(&t));
+            }
+            let info = SendInfo { arg, callee, callee_iso, isolated_only, captured_by: None, opened };
             self.spawn_sites.push(SpawnSite {
                 at,
                 closure: at,
@@ -318,6 +528,9 @@ impl Lcx<'_> {
                 nonsendable: nonsendable.clone(),
                 send: Some(info),
                 async_let: None,
+                boxed_caps: HashSet::default(),
+                parts: vec![],
+                part_of: None,
             });
         }
     }
@@ -329,7 +542,8 @@ impl Lcx<'_> {
         while let ExprKind::Paren(b) | ExprKind::Ownership(_, b) = &x.kind {
             x = b;
         }
-        let local = |n: &str| self.fns.last().is_some_and(|f| f.locals.contains(n));
+        // (a closure's `$0` too)
+        let local = |n: &str| n.starts_with("__dollar") || self.fns.last().is_some_and(|f| f.locals.contains(n));
         let p = place_root(x)?;
         if matches!(x.kind, ExprKind::OptionalChain(_) | ExprKind::ForceUnwrap(_)) {
             return None;
@@ -348,6 +562,7 @@ impl Lcx<'_> {
         };
         let (arg, root) = if local(&p.name) || p.name == "self" {
             let arg = if matches!(x.kind, ExprKind::Ident(..) | ExprKind::SelfValue) { format!("'{}'", p.name) } else { snippet()? };
+            let arg = if let ExprKind::Dollar(n, _) = &x.kind { format!("'${n}'") } else { arg };
             (arg, p.name.clone())
         } else if matches!(self.implicit_member(&p.name), Some(crate::index::MemberKind::Field)) && !element {
             let s = snippet()?;
@@ -378,7 +593,19 @@ impl Lcx<'_> {
                 let owner = match &b.kind {
                     ExprKind::Ident(t, _) if self.ix.types.contains(&t.name) && !local(&t.name) => t.name.clone(),
                     ExprKind::SelfValue => self.self_types.last()?.clone(),
-                    _ => crate::index::type_head_name(&self.norm_cow(&self.type_of(b)?))?,
+                    _ => {
+                        let t = self.norm_ty(&self.type_of(b)?);
+                        // `any P`, `some P`, a generic `T: P`: a requirement of `P`
+                        let protos: Vec<String> = match &t.kind {
+                            TypeKind::Any(ts) | TypeKind::Some(ts) | TypeKind::Composition(ts) => ts.iter().filter_map(crate::index::type_head_name).collect(),
+                            TypeKind::Path(segs) if segs.len() == 1 && !self.generic_protocols(&segs[0].name.name).is_empty() => self.generic_protocols(&segs[0].name.name),
+                            _ => vec![],
+                        };
+                        if let Some(f) = protos.iter().filter(|p| self.ix.protocols.contains_key(*p)).find_map(|p| self.method_on(p, &m.name, args)) {
+                            return Some(f);
+                        }
+                        crate::index::type_head_name(&t)?
+                    }
                 };
                 self.method_on(&owner, &m.name, args)
             }
@@ -443,6 +670,10 @@ impl Lcx<'_> {
         // each site belongs to the innermost body around it
         let mut by_body: HashMap<usize, Vec<usize>> = HashMap::default();
         for (i, s) in self.spawn_sites.iter().enumerate() {
+            // (a closure's captures belong to its spawn's body)
+            if s.part_of.is_some() {
+                continue;
+            }
             let inner = bodies
                 .iter()
                 .enumerate()
@@ -461,7 +692,8 @@ impl Lcx<'_> {
             let b = &bodies[j];
             let mine = &by_body[&j];
             let mut nonsendable: HashSet<String> = HashSet::default();
-            for &i in mine {
+            let mine: Vec<usize> = mine.iter().flat_map(|&i| std::iter::once(i).chain(sites[i].parts.iter().copied())).collect();
+            for &i in &mine {
                 nonsendable.extend(sites[i].nonsendable.iter().filter(|n| !sendable_closures.contains(*n)).cloned());
             }
             let mut declared: HashSet<String> = HashSet::default();
@@ -470,7 +702,10 @@ impl Lcx<'_> {
             declared.extend(b.sending.iter().cloned());
             let src = |a: Span, b: Span| self.eq_position(a, b);
             let mut fl = Flow::checking(&src, &sites, HashMap::default());
-            for &i in mine {
+            for &i in &mine {
+                if sites[i].part_of.is_some() {
+                    continue;
+                }
                 match sites[i].kind {
                     SpawnKind::Send => fl.sends.entry(sites[i].at.lo).or_default().push(i),
                     SpawnKind::AsyncLet => {
@@ -481,6 +716,7 @@ impl Lcx<'_> {
                     }
                 }
             }
+            fl.isolated_ctx = mine.iter().any(|&i| !matches!(sites[i].ctx, SpawnCtx::Nonisolated));
             fl.tracked = nonsendable.iter().filter(|n| declared.contains(*n) && (!b.params.contains(*n) || b.sending.contains(*n))).cloned().collect();
             let mut st = State::live();
             for n in &nonsendable {
@@ -506,7 +742,33 @@ impl Lcx<'_> {
         };
         let mut sent = vec![];
         let mut closures = vec![];
-        for r in reports {
+        // the reports for a global-actor closure's captures go in the order of the captures, at
+        // the place of the first
+        let mut reports = reports;
+        // (and so do a call's sends: its arguments', then its receiver's)
+        let part_key = |r: &Report| match r {
+            Report::Sent { site, .. } | Report::Isolated { site, .. } => match sites[*site].part_of {
+                Some(p) => Some((p, *site)),
+                None if sites[*site].kind == SpawnKind::Send => Some((usize::MAX - sites[*site].at.lo as usize, *site)),
+                None => None,
+            },
+        };
+        let first_of: HashMap<usize, usize> = {
+            let mut m = HashMap::default();
+            for (i, r) in reports.iter().enumerate() {
+                if let Some((p, _)) = part_key(r) {
+                    m.entry(p).or_insert(i);
+                }
+            }
+            m
+        };
+        // (stable: other reports keep their order)
+        let mut keyed: Vec<(usize, usize, Report)> = reports.drain(..).enumerate().map(|(i, r)| match part_key(&r) {
+            Some((p, k)) => (first_of[&p], k, r),
+            None => (i, 0, r),
+        }).collect();
+        keyed.sort_by_key(|(a, b, _)| (*a, *b));
+        for (_, _, r) in keyed {
             match r {
                 Report::Sent { site, use_at } => {
                     let s = &sites[site];
@@ -533,6 +795,11 @@ impl Lcx<'_> {
                 }
                 Report::Isolated { site, name, at, ident, merged } => {
                     let s = &sites[site];
+                    if let Some(Some((_, Some(_)))) = s.send.as_ref().map(|i| &i.captured_by) {
+                        // a capture list's copy of a value the calling code holds
+                        sent.push(make("task or actor-isolated value cannot be sent".into(), at_char(s.closure.lo)));
+                        continue;
+                    }
                     if let Some(note) = isolated_note(s, &name) {
                         let (name, pos) = match &s.send {
                             Some(info) => (info.arg.clone(), s.at),
@@ -565,6 +832,17 @@ impl Lcx<'_> {
     }
 }
 
+/// A function as swiftc names it in these notes: `load()`, `take`, `put(into:)`.
+fn swift_fn_name(f: &crate::index::FuncInfo) -> String {
+    if f.labels.is_empty() {
+        format!("{}()", f.base)
+    } else if f.labels.iter().all(|l| l.is_none()) {
+        f.base.clone()
+    } else {
+        format!("{}({})", f.base, f.labels.iter().map(|l| format!("{}:", l.as_deref().unwrap_or("_"))).collect::<String>())
+    }
+}
+
 /// How a send site's use-after-send note reads (`None` for a task's closure).
 fn sent_note(s: &SpawnSite) -> Option<String> {
     let here = match &s.ctx {
@@ -572,6 +850,12 @@ fn sent_note(s: &SpawnSite) -> Option<String> {
         SpawnCtx::Global(g) => super::isolation::isolated_words(g),
         SpawnCtx::SelfActor => "actor-isolated".to_string(),
     };
+    if let Some(SendInfo { arg, captured_by: Some((c, listed)), .. }) = &s.send {
+        return Some(match listed {
+            Some(_) => format!("sending {arg} to {c} closure due to closure capture risks causing races in between {c} and {here} uses"),
+            None => format!("{arg} is captured by a {c} closure. {c} uses in closure may race against later {here} uses"),
+        });
+    }
     match (&s.kind, &s.send) {
         (SpawnKind::AsyncLet, _) => {
             let name = s.caps.first().map(|c| c.0.as_str()).unwrap_or_default();
@@ -594,6 +878,20 @@ fn isolated_note(s: &SpawnSite, name: &str) -> Option<String> {
         SpawnCtx::Global(g) => Some(super::isolation::isolated_words(g)),
         SpawnCtx::SelfActor => Some("'self'-isolated".to_string()),
     };
+    if let Some(SendInfo { arg, captured_by: Some((c, _)), .. }) = &s.send {
+        let here = match &s.ctx {
+            SpawnCtx::Nonisolated => return Some(format!("{arg} is captured by a {c} closure. {c} uses in closure may race against code in the current isolation context")),
+            SpawnCtx::Global(g) => super::isolation::isolated_words(g),
+            SpawnCtx::SelfActor => "actor-isolated".to_string(),
+        };
+        return Some(format!("{} {arg} is captured by a {c} closure. {c} uses in closure may race against later {here} uses", holder.unwrap_or_default()));
+    }
+    if let Some(info) = s.send.as_ref().filter(|i| i.opened) {
+        return Some(match &holder {
+            None => format!("sending {} to {} risks causing races in between code in the current isolation context and {} uses", info.arg, info.callee, info.callee_iso),
+            Some(h) => format!("sending {h} {} to {} risks causing races in between {h} and {} uses", info.arg, info.callee, info.callee_iso),
+        });
+    }
     match (&s.kind, &s.send) {
         (SpawnKind::AsyncLet, _) => Some(match &holder {
             None => format!("sending '{name}' into async let risks causing data races between nonisolated code and code in the current isolation context"),
@@ -1126,6 +1424,26 @@ struct Flow<'a> {
     second_runs: Vec<Span>,
     reports: Vec<Report>,
     reported: HashSet<usize>,
+    /// the nested functions in scope: what each uses from outside, with the first use there
+    local_fns: HashMap<String, Vec<(String, Span)>>,
+    /// (collecting) the values used only through a nested function
+    via_fn: HashSet<String>,
+    /// the body runs with an actor's isolation: a closure it makes is that actor's
+    isolated_ctx: bool,
+}
+
+/// What a nested function uses from outside (through the nested functions it uses too), each
+/// with its first use.
+fn local_fn_captures(f: &FuncDecl, eq: &dyn Fn(Span, Span) -> Span, fns: &HashMap<String, Vec<(String, Span)>>) -> Vec<(String, Span)> {
+    let Some(body) = &f.body else { return vec![] };
+    let mut own: HashSet<String> = f.params.iter().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+    declared_in_block(body, &mut own);
+    let mut fl = Flow::collecting(eq);
+    fl.local_fns = fns.clone();
+    // (a recursive call is not a use of anything else)
+    fl.local_fns.insert(f.name.name.clone(), vec![]);
+    fl.block(body, &mut State::live());
+    fl.collected.into_iter().filter(|(n, _, _)| !own.contains(n) && *n != f.name.name).map(|(n, pos, _)| (n, pos)).collect()
 }
 
 /// The position of the first use of `name` in `b` (`[c] in` closures).
@@ -1156,7 +1474,22 @@ impl<'a> Flow<'a> {
             second_runs: vec![],
             reports: vec![],
             reported: HashSet::default(),
+            local_fns: HashMap::default(),
+            via_fn: HashSet::default(),
+            isolated_ctx: false,
         }
+    }
+
+    /// The tracked names `name` stands for: a nested function's, the values it uses.
+    fn names_of(&self, names: &[String]) -> Vec<String> {
+        let mut out = vec![];
+        for n in names {
+            match self.local_fns.get(n) {
+                Some(caps) => out.extend(caps.iter().map(|(c, _)| c.clone())),
+                None => out.push(n.clone()),
+            }
+        }
+        out
     }
 
     fn checking(eq: &'a dyn Fn(Span, Span) -> Span, sites: &'a [SpawnSite], at: HashMap<u32, usize>) -> Flow<'a> {
@@ -1169,6 +1502,20 @@ impl<'a> Flow<'a> {
 
     /// A use of `name` at `pos`; `ident` is where the name itself is written.
     fn use_at(&mut self, name: &str, pos: Span, ident: Span, st: &mut State) {
+        // a nested function, called or used as a value, uses what it captures (written in it)
+        if let Some(caps) = self.local_fns.get(name).cloned() {
+            for (c, cpos) in caps {
+                if self.collect {
+                    if !self.collected.iter().any(|(n, _, _)| *n == c) {
+                        self.via_fn.insert(c.clone());
+                        self.collected.push((c, cpos, cpos));
+                    }
+                } else {
+                    self.use_at(&c, pos, cpos, st);
+                }
+            }
+            return;
+        }
         if self.collect {
             if !self.collected.iter().any(|(n, _, _)| n == name) {
                 self.collected.push((name.to_string(), pos, ident));
@@ -1189,8 +1536,9 @@ impl<'a> Flow<'a> {
 
     fn report_sent(&mut self, site: usize, pos: Span, st: &mut State) {
         // a value a spawn in a loop sent, used again in the loop's next iteration: swiftc
-        // reports the spawn itself
-        let at = self.sites[site].at;
+        // reports the spawn itself (a global-actor closure's capture: the closure)
+        let s = &self.sites[site];
+        let at = if s.part_of.is_some() { at_char(s.closure.lo) } else { s.at };
         let pos = if self.second_runs.iter().any(|l| l.lo <= at.lo && at.hi <= l.hi) { at } else { pos };
         if self.reported.insert(site) {
             self.reports.push(Report::Sent { site, use_at: pos });
@@ -1209,8 +1557,8 @@ impl<'a> Flow<'a> {
             return;
         }
         st.fresh(name);
-        for f in flows {
-            st.merge(name, f);
+        for f in self.names_of(flows) {
+            st.merge(name, &f);
         }
     }
 
@@ -1218,7 +1566,7 @@ impl<'a> Flow<'a> {
         if self.collect || !st.live {
             return;
         }
-        let ns: Vec<String> = names.iter().filter(|n| st.region.contains_key(*n)).cloned().collect();
+        let ns: Vec<String> = self.names_of(names).into_iter().filter(|n| st.region.contains_key(n)).collect();
         st.merge_all(&ns);
     }
 
@@ -1230,6 +1578,7 @@ impl<'a> Flow<'a> {
         for s in b.stmts.iter().rev() {
             if let StmtKind::Defer(d) = &s.kind {
                 let mut inner = Flow::collecting(self.eq);
+                inner.local_fns = self.local_fns.clone();
                 inner.block(d, &mut State::live());
                 let mut own = HashSet::default();
                 declared_in_block(d, &mut own);
@@ -1264,6 +1613,9 @@ impl<'a> Flow<'a> {
                     if let Some(n) = &self.sites[i].async_let {
                         self.let_names.insert(n.clone(), i);
                     }
+                } else if let ItemKind::Func(f) = &it.kind {
+                    let caps = local_fn_captures(f, self.eq, &self.local_fns);
+                    self.local_fns.insert(f.name.name.clone(), caps);
                 } else if let ItemKind::Var(v) = &it.kind {
                     let flows = match &v.init {
                         Some(e) => self.init_flows(e, st),
@@ -1278,8 +1630,32 @@ impl<'a> Flow<'a> {
                     {
                         self.tracked.extend(super::expr::bound_names(&v.pattern));
                     }
+                    // (and so is a nested function's value, `let g = work`)
+                    if let Some(Expr { kind: ExprKind::Ident(id, _), .. }) = &v.init
+                        && !self.collect
+                        && self.local_fns.get(&id.name).is_some_and(|c| !c.is_empty())
+                    {
+                        self.tracked.extend(super::expr::bound_names(&v.pattern));
+                    }
                     for n in super::expr::bound_names(&v.pattern) {
                         self.bind(&n, &flows, st);
+                    }
+                    // a closure isolated code makes is in that code's region
+                    if self.isolated_ctx
+                        && !self.collect
+                        && st.live
+                        && matches!(&v.init, Some(Expr { kind: ExprKind::Closure(c), .. }) if !c.sendable)
+                        && !sendable_ty
+                    {
+                        for n in super::expr::bound_names(&v.pattern) {
+                            if let Some(&r) = st.region.get(&n) {
+                                for x in st.region.values_mut() {
+                                    if *x == r {
+                                        *x = ISOLATED;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1438,6 +1814,11 @@ impl<'a> Flow<'a> {
                 self.use_name("self", e.span, st);
                 vec!["self".into()]
             }
+            ExprKind::Dollar(n, _) => {
+                let name = format!("__dollar{n}");
+                self.use_name(&name, e.span, st);
+                vec![name]
+            }
             ExprKind::Member(b, name) => {
                 match place_root(b) {
                     // a property read of a local: at the property's name (at the `?` of `c?.n`)
@@ -1465,8 +1846,19 @@ impl<'a> Flow<'a> {
                 flows
             }
             ExprKind::Assign(op, lhs, rhs) => {
-                if matches!(lhs.kind, ExprKind::Discard) && matches!(rhs.kind, ExprKind::Ident(..)) {
-                    // `_ = x` does nothing with `x`
+                if !self.collect && matches!(lhs.kind, ExprKind::Discard) && matches!(rhs.kind, ExprKind::Ident(..)) {
+                    // `_ = x` does nothing with `x` (a closure still captures it)
+                    return vec![];
+                }
+                // `_ = x.n` reads `x` at the `=`
+                if matches!(lhs.kind, ExprKind::Discard)
+                    && let ExprKind::Member(b, _) = &rhs.kind
+                    && super::class::walk_expr(b, &mut |e| !matches!(e.kind, ExprKind::OptionalChain(_)))
+                    && let Some(p) = place_root(rhs)
+                {
+                    self.chain_inner(b, st);
+                    let pos = (self.eq)(lhs.span, rhs.span);
+                    self.use_at(&p.name, pos, p.ident, st);
                     return vec![];
                 }
                 let flows = self.expr(rhs, st);
@@ -1619,6 +2011,7 @@ impl<'a> Flow<'a> {
         let mut own: HashSet<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
         declared_in_block(&c.body, &mut own);
         let mut inner = Flow::collecting(self.eq);
+        inner.local_fns = self.local_fns.clone();
         inner.block(&c.body, &mut State::live());
         let at = at_char(span.lo);
         let mut flows = vec![];
@@ -1739,8 +2132,8 @@ impl<'a> Flow<'a> {
         let (root, _, ident) = site.caps[0].clone();
         match st.region.get(&root) {
             Some(&ISOLATED) => {}
-            // an actor's `self`
-            None if root == "self" => {}
+            // an actor's `self`; a closure literal of isolated code (`""`)
+            None if root == "self" || root.is_empty() => {}
             Some(&r) if !info.isolated_only => {
                 let all: Vec<String> = st.region.iter().filter(|(_, x)| **x == r).map(|(n, _)| n.clone()).collect();
                 for n in all {
@@ -1771,13 +2164,22 @@ impl<'a> Flow<'a> {
                 self.report_sent(s, pos, st);
             }
         }
+        // a closure isolated to a global actor: each value it captures is sent on its own
+        if !site.parts.is_empty() {
+            for k in site.parts.clone() {
+                if st.region.contains_key(&self.sites[k].caps[0].0) || self.sites[k].caps[0].0 == "self" {
+                    self.send(k, st);
+                }
+            }
+            return;
+        }
         if caps.is_empty() {
             return;
         }
         let names: Vec<String> = caps.iter().map(|(n, _, _)| n.clone()).collect();
         if let Some((n, pos, ident)) = caps.iter().find(|(n, _, _)| st.region.get(n) == Some(&ISOLATED)) {
             if self.reported.insert(usize::MAX - i) {
-                self.reports.push(Report::Isolated { site: i, name: n.clone(), at: *pos, ident: *ident, merged: self.tracked.contains(n) });
+                self.reports.push(Report::Isolated { site: i, name: n.clone(), at: *pos, ident: *ident, merged: self.tracked.contains(n) || site.boxed_caps.contains(n) });
             }
             for n in &names {
                 st.region.insert(n.clone(), ISOLATED);
@@ -1811,6 +2213,7 @@ fn place_root(e: &Expr) -> Option<RootOf> {
         match &x.kind {
             ExprKind::Ident(id, _) => return Some(RootOf { name: id.name.clone(), first: first.filter(|_| depth > 0), ident: id.span }),
             ExprKind::SelfValue => return Some(RootOf { name: "self".into(), first: first.filter(|_| depth > 0), ident: x.span }),
+            ExprKind::Dollar(n, _) => return Some(RootOf { name: format!("__dollar{n}"), first: first.filter(|_| depth > 0), ident: x.span }),
             ExprKind::Member(b, n) => {
                 first = Some(n.span);
                 depth += 1;
@@ -1826,3 +2229,4 @@ fn place_root(e: &Expr) -> Option<RootOf> {
         }
     }
 }
+

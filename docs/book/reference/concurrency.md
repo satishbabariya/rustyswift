@@ -918,6 +918,40 @@ In top-level code, swiftc checks the closures (a `Task { }`, a task group's body
 the main actor, and in which the top-level variables are the main actor's: a task may not send
 one. It does not check the top-level statements themselves, and neither does `rustyswiftc`.
 
+The receiver of a method is sent along with its arguments when the method has another
+isolation: a nonisolated `async` method (or protocol requirement) called from isolated code, or
+a method isolated to a global actor called on a value that is not Sendable. So is a closure
+value's argument, by the closure's type (`@MainActor (Box) async -> Void` runs on the main
+actor; a plain `(Box) async -> Void`, called from isolated code, on the global executor), and a
+closure literal that isolated code passes to such a function. A requirement of a protocol
+isolated to a global actor (`@MainActor protocol Screen`) is that actor's:
+
+```swift,fail,swift6
+final class Box {
+    var n = 0
+    func load() async -> Int { n }
+}
+protocol Job { func run(_ b: Box) async -> Int }
+
+@MainActor func show(_ b: Box, _ job: any Job) async {
+    _ = await b.load()        // error: sending 'b' risks causing data races
+    _ = await job.run(Box())  // error: sending 'job' risks causing data races
+}
+```
+
+```error
+error: sending 'b' risks causing data races
+error: sending 'job' risks causing data races
+```
+
+A closure isolated to a global actor (`Task { @MainActor in … }`) sends each value it captures to
+that actor on its own, unless the code that starts it already runs there: a later use is
+"sending 'b' risks causing data races" at the value's first use in the closure, with "'b' is
+captured by a main actor-isolated closure. main actor-isolated uses in closure may race against
+later nonisolated uses". A nested function uses what it captures wherever it is called or used
+as a value: a task that calls it captures those values, and a call merges them with its
+arguments and result.
+
 ## Async protocol requirements and function parameters
 
 A protocol can require `async` methods. Structs, classes and actors conform with `async`

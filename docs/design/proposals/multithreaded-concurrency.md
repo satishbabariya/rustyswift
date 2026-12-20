@@ -612,15 +612,42 @@ threads.
      - Top-level code: swiftc checks the closures in it (a `Task { }`, a task group's body),
        which run on the main actor and in which top-level variables are main-actor-isolated
        values; not the top-level statements themselves. RustySwift does the same.
-     - Deviations (no error where swiftc reports one): `Task { @MainActor in }` closures; merges
-       through local functions; a task body whose result type the lowering does not know; the
-       receiver of a `@concurrent` method called from isolated code; a call of a closure value
-       or a protocol requirement. When one function has several errors, swiftc's order among
-       them is not always source order; RustySwift's is.
+     - The receiver of an instance method is sent with its arguments, after them: a
+       `@concurrent` method or protocol requirement called from isolated code ("sending main
+       actor-isolated 'p' to @concurrent instance method 'load()' …"), a global actor's method
+       on a value that is not Sendable. A class-bound existential receiver (`any Q`) is the
+       value it opens ("sending value of non-Sendable type 'any Q' …", "… risks causing races in
+       between main actor-isolated and @concurrent uses"). A protocol requirement takes its
+       protocol's global actor (`@MainActor protocol P`). A closure value called runs with its
+       type's isolation ("sending 'b' to main actor-isolated callee …", "… to @concurrent
+       callee …"); a closure literal that isolated code passes to a `@concurrent` function, and
+       a local closure isolated code makes, are that code's. Code in a detached task's closure,
+       a task group child's and a `@Sendable` closure is nonisolated.
+     - `Task { @MainActor in … }` (or another global actor; `Task.detached`, `addTask`): each
+       value the closure captures is sent to that actor on its own, reported at its first use
+       in the closure ("'b' is captured by a main actor-isolated closure. main actor-isolated
+       uses in closure may race against later nonisolated uses"; "global actor 'G'-isolated
+       'p' is captured by …" for a value the calling code holds; a capture list's copy is a
+       "value of non-Sendable type 'Box'", and one of a held value is "task or actor-isolated
+       value cannot be sent"). Code already isolated to that actor sends nothing.
+     - A nested function uses what it captures (through the nested functions it calls too)
+       where it is called or used as a value, at that position: a task's closure that calls it
+       captures those values (reported where the nested function uses them, as a capture of a
+       "nonisolated closure" for a global-actor task), and a call merges them with its
+       arguments and result. A captured tuple or non-class existential is reported as
+       "accessible to" the calling code, as swiftc does for a value a closure copies.
+     - Deviations (no error where swiftc reports one): a task body whose result type the
+       lowering does not know. With `--threads` or `-strict-concurrency=complete` (Swift 5
+       mode), swiftc also warns about `Task.detached { @MainActor in … }` started from the main
+       actor; RustySwift does not. When one function has several errors, swiftc's order among
+       them is not always source order; RustySwift's is, except that the sends of one call and
+       the captures of one global-actor closure are reported in their order.
      - Tests: `tests/fail/region_isolation_sent.swift`, `region_isolation_captured.swift`,
        `region_isolation_sends.swift`, `region_isolation_sending.swift`,
-       `region_isolation_top_level.swift`, `tests/run/region_isolation_warnings.swift`,
-       `tests/threads/region_isolation.swift` and `region_isolation_sends.swift` (built with
+       `region_isolation_top_level.swift`, `region_isolation_global_actor_closures.swift`,
+       `region_isolation_local_functions.swift`, `region_isolation_callees.swift`,
+       `tests/run/region_isolation_warnings.swift`, `tests/threads/region_isolation.swift`,
+       `region_isolation_sends.swift` and `region_isolation_callees.swift` (built with
        `-swift-version 6`; `tests/threads/run.sh` passes a test's `// flags:`). With
        `-swift-version 6`, every program of `tests/run`, `tests/threads`, `tests/apps` and the
        conformance corpus that awaits, starts a task or declares an actor gets exactly swiftc

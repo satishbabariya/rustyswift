@@ -7079,6 +7079,9 @@ impl<'a> Lcx<'a> {
             }
             return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
         }
+        // `try r.get() + load(k)`: a Result's `get()` beside a known throwing call throws too
+        let with_gets = if known { self.try_on_result_get(inner) } else { None };
+        let inner = with_gets.as_ref().unwrap_or(inner);
         if known && kind == TryKind::Plain {
             self.fcx().known_try += 1;
             let v = self.expr_with(inner, expected);
@@ -7775,8 +7778,27 @@ impl<'a> Lcx<'a> {
         }
         // `copy x` in a closure that owns its captures: the closure gets its own copy, made when
         // it is created, and the enclosing scope keeps `x` (a task body does this itself)
+        let copies_all = std::mem::take(&mut self.closure_copies_all);
         if (boxed || escapes) && !escaping_async {
-            let copied = self.copied_captures(c, false);
+            let mut copied = self.copied_captures(c, false);
+            if copies_all {
+                // every local the body uses that it does not share through a box
+                let own: Vec<String> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).collect();
+                let mut own = own;
+                super::task::declared_names(&c.body, &mut own);
+                super::class::walk_block(&c.body, &mut |e| {
+                    if let ExprKind::Ident(id, g) = &e.kind
+                        && g.is_empty()
+                        && locals.contains(&id.name)
+                        && !own.contains(&id.name)
+                        && !parent_boxed.contains_key(&id.name)
+                        && !copied.iter().any(|c| c.name == id.name)
+                    {
+                        copied.push(id.clone());
+                    }
+                    true
+                });
+            }
             let pre = self.clone_captures(&copied);
             for (i, st) in pre.into_iter().enumerate() {
                 capture_pre.insert(i, st);

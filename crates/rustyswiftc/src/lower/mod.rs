@@ -106,6 +106,15 @@ pub struct FnCtx {
     pub local_fn_rets: HashMap<String, Type>,
     /// nested `async` functions declared in this body (a call is awaited)
     pub local_async_fns: HashSet<String>,
+    /// nested functions declared in this body: name → the outer values they use, each with
+    /// its first use there (region isolation, `region.rs`)
+    pub local_fn_caps: HashMap<String, Vec<(String, rustyswift_syntax::Span)>>,
+    /// nested functions and local closures (`let f = { … }`) declared in this body that
+    /// return nothing
+    pub local_void_fns: HashSet<String>,
+    /// nested functions a task in this body uses, lowered as closures that own what they
+    /// capture: the task takes a clone (`copied_captures`)
+    pub task_nested_fns: HashSet<String>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
     /// local `var`s an escaping closure shares (`boxes.rs`): name → Swift type; uses go
@@ -310,6 +319,10 @@ pub struct Lcx<'a> {
     /// set right before lowering a closure argument of an `@escaping` parameter: the closure is
     /// `move`. Consumed by the next closure.
     pub closure_escaping: bool,
+    /// with `closure_escaping`: the closure (a nested function a task uses) takes a copy of
+    /// every local it uses that it does not share, so the enclosing code keeps its own.
+    /// Consumed by the next closure.
+    pub closure_copies_all: bool,
     /// set right before lowering a task body (`Task { … }`, `async let`): the closure is the
     /// body of an `async move` block. Consumed by the next closure.
     pub closure_async: bool,
@@ -539,6 +552,9 @@ pub struct Lcx<'a> {
     /// the calls (by span) inside a `try` whose error is a class object (`Result<T, C>.get()`, a
     /// `throws(C)` function): `apply_try_inner` makes it a `ClassError` for an untyped catch
     pub class_error_calls: HashSet<(u32, u32)>,
+    /// the closures of the tasks that do not run with the isolation of the code that starts
+    /// them (`Task.detached { }`, `group.addTask { }`): code in them is nonisolated
+    pub detached_closures: Vec<rustyswift_syntax::Span>,
     /// a task body being lowered: the depth of its function context, and the type of the
     /// first value it returns (for `region.rs`'s message)
     pub region_ret: Vec<(usize, Option<Type>)>,
@@ -685,6 +701,7 @@ impl<'a> Lcx<'a> {
             in_param_ty: false,
             class_conformed: std::cell::OnceCell::new(),
             closure_escaping: false,
+            closure_copies_all: false,
             closure_async: false,
             closure_force_throws: false,
             try_closures: HashMap::default(),
@@ -776,6 +793,7 @@ impl<'a> Lcx<'a> {
             region_mode: Default::default(),
             spawn_sites: vec![],
             class_error_calls: HashSet::default(),
+            detached_closures: vec![],
             region_ret: vec![],
             hop_spans: Default::default(),
             implicit_copies: false,
