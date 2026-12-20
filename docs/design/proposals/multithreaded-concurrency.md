@@ -3,7 +3,9 @@
 **Status:** stage 1 (Sendable classes), stage 2 (synchronous `@Sendable` closures), stage 3
 (the threaded executor, opt-in with `--threads N`), stage 4 (actors and global actors on the
 threaded executor), stage 5 (Sendable diagnostics in Swift's wording) and stage 6 (`@unchecked
-Sendable` and `nonisolated(unsafe)`) are implemented; the optional stage 7 is design only. The
+Sendable` and `nonisolated(unsafe)`) are implemented, and so are the common cases of the
+optional stage 7 (region isolation's "sending … risks causing data races" errors, with
+`-swift-version 6`); its tokio backend is design only. The
 single-threaded, deterministic executor ([DESIGN.md](../../DESIGN.md), "Concurrency", §2) stays
 the default, and no step below changes the code that programs get by default.
 
@@ -132,6 +134,19 @@ The check Swift does is still wanted, since a program that passes here can be re
 swiftc. It would be a later pass over `lower/`'s data: a captured non-Sendable binding that is
 used after the spawn. That pass is stage 7, and it is optional: without it, the difference is
 only that such a program runs that one task on fewer threads.
+
+*As implemented (stage 7):* `lower/region.rs`. The lowering records each `Task { }`,
+`Task.detached { }` and `group.addTask { }` with what it knows there (the isolation of the
+code, the types of the locals in scope, the closure's type); after lowering, a pass follows each
+body that starts one, in evaluation order, with SE-0414's regions where the syntax shows them.
+It reports swiftc's two errors with swiftc's positions and notes; the tests were checked
+against swiftc 6.4.4. They are Swift 6's errors, so they need `-swift-version 6` (or
+`-language-mode 6`). With `--threads` or `-strict-concurrency=complete` they are warnings with
+"; this is an error in the Swift 6 language mode", as swiftc's Swift 5 mode reports them: such a
+task still compiles, and runs on its worker as described above. Without either flag nothing is
+reported, as swiftc's default Swift 5 mode reports nothing; the conformance programs are
+written for that mode (program 255 changes a class object from tasks while its creator still
+uses it).
 
 ## 5. The executor
 
@@ -526,7 +541,49 @@ threads.
      - conformance program 269
 7. **Optional.**
    - Region isolation's "sending … risks causing data races" checks (§4), so threaded mode
-     rejects what swiftc rejects.
+     rejects what swiftc rejects. *Done* for the common cases (`lower/region.rs`; §4 "as
+     implemented"):
+     - Modes: errors with `-swift-version 6` / `-language-mode 6`; warnings ending "; this is an
+       error in the Swift 6 language mode" with `--threads` or `-strict-concurrency=complete`;
+       nothing otherwise (swiftc's Swift 5 mode).
+     - A spawn's closure that captures a non-Sendable parameter, a value the enclosing closure
+       captured (`group.addTask { shared.n += 1 }` in a task group's body), or a non-Sendable
+       `self`: "passing closure as a 'sending' parameter risks causing data races between code
+       in the current isolation context and concurrent execution of the closure", with "closure
+       captures 'c' which is accessible to code in the current isolation context" at the first
+       use in the closure. In code isolated to the main actor, a global actor or an actor, the
+       wording is swiftc's ("main actor-isolated code", "global actor 'G'-isolated code",
+       "'self'-isolated code").
+     - A spawn's closure that captures a non-Sendable local (directly, or through a value made
+       from it: a struct that stores it, a closure that captures it, an element of an array)
+       which the code that started the task uses afterwards, on any path (a later iteration of
+       a loop included): "sending value of non-Sendable type '() async -> ()' risks causing data
+       races", with "Passing value of non-Sendable type '() async -> ()' as a 'sending' argument
+       to initializer 'init(name:priority:operation:)' risks causing races in between local and
+       caller code" at the spawn (`static method 'detached(name:priority:operation:)'`,
+       `instance method 'addTask(priority:operation:)'`) and "access can happen concurrently" at
+       the first use after it.
+     - Not reported: `Task { }` in code isolated to a global actor, or in an actor's code when
+       its closure uses `self` (it runs on that actor); captures of Sendable values (numbers,
+       strings, structs of them, Sendable and `@unchecked Sendable` classes, actors, classes
+       isolated to a global actor, `@Sendable` closures, task handles); `_ = c`.
+     - Positions follow swiftc's SIL locations: a method call at the method's name, a property
+       read at the property, a plain argument at the callee (at the argument for `print`),
+       `x = v` at the `=`, `x.n += v` and a mutating method through a property at the root, a
+       closure at its `{`, a tuple at its `(`, `c?.f()` at the `?`, a `defer` at `defer`, and a
+       loop's next iteration at the spawn.
+     - Deviations (no error where swiftc reports one): top-level code (its variables are globals
+       of the main actor; swiftc reports "sending 'x' risks causing data races" for calls there);
+       sending a value to an actor's method or a global-actor function; `Task { @MainActor in }`
+       closures; `async let`; merges through local functions; `sending` parameters; a task body
+       whose result type the lowering does not know. When one function has several errors,
+       swiftc's order among them is not always source order; RustySwift's is.
+     - Tests: `tests/fail/region_isolation_sent.swift`, `region_isolation_captured.swift`,
+       `tests/run/region_isolation_warnings.swift`, `tests/threads/region_isolation.swift` (built
+       with `-swift-version 6`; `tests/threads/run.sh` passes a test's `// flags:`). With
+       `-swift-version 6`, every program of `tests/run`, `tests/threads` and the conformance
+       corpus that starts a task gets exactly swiftc 6.4.4's region-isolation errors (positions
+       and notes included), except two whose tasks start in top-level code.
    - A tokio multi-thread backend (DESIGN.md "Concurrency" §2.4).
 
 Stages 1 and 2 are a few hundred lines each in `lower/`. Stage 3 is the bulk: the runtime's
@@ -536,7 +593,7 @@ Stages 1 and 2 are a few hundred lines each in `lower/`. Stage 3 is the bulk: th
 
 - **Should threaded mode require Swift 6's strict rules everywhere?** The plan only rejects
   what would be unsound in Rust, and keeps non-`Send` tasks local (§4). Swift 6 rejects more
-  (stage 7).
+  (stage 7): threaded mode warns about it, and `-swift-version 6` rejects it.
 - **`deinit` order.** The last `Arc` release may run on any worker, so a `deinit`'s `print`
   can move. Swift has the same behaviour; tests must not depend on it.
 - **Libraries.** A library and its clients must agree on the mode, since a Sendable class or an

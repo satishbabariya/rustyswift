@@ -1,6 +1,6 @@
 //! `rustyswiftc` – the rustyswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `rustyswiftc file.swift [-o out] [-D NAME] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `rustyswiftc file.swift [-o out] [-D NAME] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [-swift-version <5 | 6>] [-strict-concurrency=complete] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.swift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -92,6 +92,9 @@ struct RustySwiftCallbacks {
     defines: Vec<String>,
     /// `--threads N`: the threaded executor with `N` workers (`0`: one per CPU)
     threads: Option<usize>,
+    /// region isolation's checks: Swift 6's errors with `-swift-version 6`, warnings with
+    /// `--threads` or `-strict-concurrency=complete` (`lower/region.rs`)
+    region_mode: lower::region::RegionMode,
 }
 
 impl Callbacks for RustySwiftCallbacks {
@@ -423,6 +426,7 @@ impl RustySwiftCallbacks {
         let implicit_copies = self.implicit_copies;
         let core_mode = self.core_mode;
         let threads = self.threads;
+        let region_mode = self.region_mode;
         let setup = |lcx: &mut lower::Lcx| {
             lcx.qualified = qualified.keys().copied().collect();
             lcx.qualifier = qualified.iter().map(|(k, (q, _))| (*k, q.clone())).collect();
@@ -439,6 +443,7 @@ impl RustySwiftCallbacks {
             lcx.extern_crates = extern_crates.clone();
             lcx.with_core = !core_mode;
             lcx.set_threads(threads);
+            lcx.region_mode = region_mode;
         };
         // `--implicit-copies`: parameters inferred `borrowing` (C2, `lower/copies.rs`). Every
         // candidate starts borrowed; a trial lowering reports the ones it had to copy, which
@@ -692,7 +697,7 @@ fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [-D <condition>]... [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [-D <condition>]... [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [-swift-version <5 | 6>] [-strict-concurrency=complete] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -858,6 +863,50 @@ fn take_threads(args: &mut Vec<String>) -> Result<Option<usize>, String> {
     Ok(out)
 }
 
+/// Take swiftc's `-swift-version N` / `-language-mode N` (`5` or `6`, default `5`) and
+/// `-strict-concurrency=minimal|targeted|complete`: the language mode, and whether the
+/// concurrency checks are complete. They decide how region isolation reports
+/// (`lower/region.rs`).
+fn take_language_mode(args: &mut Vec<String>) -> Result<(u32, bool), String> {
+    let mut mode = 5;
+    let mut strict = false;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].clone();
+        let (flag, value, width) = match a.as_str() {
+            "-swift-version" | "-language-mode" => match args.get(i + 1) {
+                Some(v) => (a.clone(), v.clone(), 2),
+                None => return Err(format!("`{a}` needs a language mode (`5` or `6`)")),
+            },
+            "-strict-concurrency" => match args.get(i + 1) {
+                Some(v) => (a.clone(), v.clone(), 2),
+                None => return Err("`-strict-concurrency` needs `minimal`, `targeted` or `complete`".into()),
+            },
+            _ => match a.split_once('=') {
+                Some((f @ ("-swift-version" | "-language-mode" | "-strict-concurrency"), v)) => (f.to_string(), v.to_string(), 1),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            },
+        };
+        if flag == "-strict-concurrency" {
+            strict = match value.as_str() {
+                "complete" => true,
+                "minimal" | "targeted" => false,
+                _ => return Err(format!("`-strict-concurrency` takes `minimal`, `targeted` or `complete`, not `{value}`")),
+            };
+        } else {
+            mode = match value.as_str() {
+                "5" | "6" => value.parse().unwrap_or(5),
+                _ => return Err(format!("`{flag}` takes a language mode, `5` or `6`, not `{value}`")),
+            };
+        }
+        args.drain(i..i + width);
+    }
+    Ok((mode, strict))
+}
+
 /// A worker count: a positive number, or `auto` (`0`: one per CPU).
 fn parse_threads(v: &str) -> Result<usize, String> {
     match v {
@@ -934,6 +983,15 @@ fn main() -> ExitCode {
     };
     let threads = match take_threads(&mut args) {
         Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return usage();
+        }
+    };
+    let region_mode = match take_language_mode(&mut args) {
+        Ok((6, _)) => lower::region::RegionMode::Error,
+        Ok((_, strict)) if strict || threads.is_some() => lower::region::RegionMode::Warn,
+        Ok(_) => lower::region::RegionMode::Off,
         Err(e) => {
             eprintln!("error: {e}");
             return usage();
@@ -1044,6 +1102,7 @@ fn main() -> ExitCode {
         core_interface,
         defines,
         threads,
+        region_mode,
     };
     // A value passed where a Rust function takes a reference (#427): when rustc's errors say an
     // argument must be borrowed, the crate is lowered and checked again with it borrowed; the

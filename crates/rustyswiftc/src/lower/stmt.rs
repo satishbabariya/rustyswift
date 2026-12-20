@@ -161,6 +161,15 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.semi(v));
             }
             StmtKind::Return(v) => {
+                // a task body's value, for region isolation's message (`region.rs`)
+                if let Some(x) = v
+                    && self.region_ret.last().is_some_and(|(d, t)| *d == self.fns.len() && t.is_none())
+                {
+                    let t = self.type_of(x);
+                    if let Some(slot) = self.region_ret.last_mut() {
+                        slot.1 = t;
+                    }
+                }
                 let e = self.return_expr(v.as_ref(), sp);
                 out.push(self.rb.semi(e));
             }
