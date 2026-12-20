@@ -691,7 +691,7 @@ impl<'a> Lcx<'a> {
                 mk(TypeKind::Function { params, effects, ret: Box::new(ret) })
             }
             ExprKind::Call(callee, args) => {
-                if let Some(r) = self.resolve_overload(callee, args, e.span) {
+                if let Some(r) = self.resolve_overload(callee, args, e.span, None) {
                     let ExprKind::Call(callee, args) = r.ok()?.kind else { return None };
                     return self.call_type(&callee, &args);
                 }

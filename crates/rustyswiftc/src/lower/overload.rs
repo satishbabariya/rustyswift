@@ -440,7 +440,16 @@ impl Lcx<'_> {
 
     /// `callee(args)` with an overloaded name: the call of the overload its argument types
     /// choose, or the error when none or several fit.
-    pub fn resolve_overload(&self, callee: &Expr, args: &[Arg], span: rustyswift_syntax::Span) -> Option<Result<Expr, Diagnostic>> {
+    /// Whether `e` is a call of functions overloaded by result type that only the context type
+    /// `t` decides (`value()` for an `Int` with `value() -> Int` and `value() -> String`).
+    pub fn chosen_by_result(&self, e: &Expr, t: &Type) -> bool {
+        let ExprKind::Call(callee, args) = &e.kind else { return false };
+        matches!(self.resolve_overload(callee, args, e.span, None), Some(Err(_))) && matches!(self.resolve_overload(callee, args, e.span, Some(t)), Some(Ok(_)))
+    }
+
+    /// `expected`, the type the call's context gives its result (an annotation, a parameter, an
+    /// `as` coercion), chooses among overloads that differ only by result type.
+    pub fn resolve_overload(&self, callee: &Expr, args: &[Arg], span: rustyswift_syntax::Span, expected: Option<&Type>) -> Option<Result<Expr, Diagnostic>> {
         let (set, exact, shown, rebuild) = self.overload_set(callee, args)?;
         // (fit, fewer defaults used, fewer generic parameters): Swift's ranking, roughly
         // (fit, fewer bare generic parameters taking arguments: `[T]` is more specialized than
@@ -486,7 +495,59 @@ impl Lcx<'_> {
             }
         }
         let top = best.iter().map(|(s, _)| *s).max();
-        let winners: Vec<&Candidate> = best.iter().filter(|(s, _)| Some(*s) == top).map(|(_, c)| *c).collect();
+        let mut winners: Vec<&Candidate> = best.iter().filter(|(s, _)| Some(*s) == top).map(|(_, c)| *c).collect();
+        // overloads by result type (`func value() -> Int`, `func value() -> String`): the one
+        // whose result is the expected type, else the one whose result it makes optional; with
+        // no context that decides, Swift's error
+        if winners.len() > 1 && winners.iter().any(|c| c.ret.is_some()) {
+            // (a generic type's method: its parameters as the receiver's type binds them,
+            // `T` → `String` for a `G<String>`)
+            let owner_map = match &callee.kind {
+                ExprKind::Member(b, _) => self.type_of(b).map(|t| self.norm_ty(&t)).map(|t| self.owner_subst(&t, |_| true)).unwrap_or_default(),
+                _ => HashMap::default(),
+            };
+            let ret_of = |c: &Candidate| c.ret.as_ref().map(|t| type_text(&self.norm_ty(&super::tyenv::subst(t, &owner_map, None))));
+            // (Swift's error when a concrete expected type fits none of them)
+            let mut fits_none: Option<String> = None;
+            if let Some(exp) = expected.map(|t| self.norm_ty(t)).filter(|t| !type_text(t).contains('_')) {
+                let exact: Vec<&Candidate> = winners.iter().copied().filter(|c| ret_of(c).as_deref() == Some(type_text(&exp).as_str())).collect();
+                let promoted: Vec<&Candidate> = match &exp.kind {
+                    TypeKind::Optional(i) => {
+                        let i = type_text(&self.norm_cow(i));
+                        winners.iter().copied().filter(|c| ret_of(c).as_deref() == Some(i.as_str())).collect()
+                    }
+                    _ => vec![],
+                };
+                let concrete = |t: &Type| {
+                    let txt = type_text(t);
+                    let words: Vec<&str> = txt.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+                    !words.iter().any(|w| matches!(*w, "Any" | "AnyObject" | "Self" | "any" | "some") || self.is_generic_name(w) || self.ix.protocols.contains_key(*w))
+                };
+                if !exact.is_empty() {
+                    winners = exact;
+                } else if !promoted.is_empty() {
+                    winners = promoted;
+                } else if winners.iter().all(|c| c.ret.is_some()) && concrete(&exp) {
+                    fits_none = Some(type_text(&exp));
+                }
+            }
+            if winners.len() > 1 && winners.iter().all(|c| c.ret.is_some()) {
+                let base = shown.split('(').next().unwrap_or_default().rsplit('.').next().unwrap_or_default().to_string();
+                let at = match &callee.kind {
+                    ExprKind::Member(_, n) => n.span,
+                    _ => callee.span,
+                };
+                let found = |d: Diagnostic| winners.iter().fold(d, |d, c| d.with_note(format!("found candidate returning {}", ret_of(c).unwrap_or_default())));
+                if let Some(exp) = fits_none {
+                    return Some(Err(found(Diagnostic::error(at, format!("no '{base}' candidates produce the expected contextual result type '{exp}'")))));
+                }
+                // (Swift: the base name alone when every argument is unlabeled)
+                let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                let quoted = if !labels.is_empty() && labels.iter().all(Option::is_none) { base } else { signature(&base, &labels) };
+                let d = found(Diagnostic::error(at, format!("ambiguous use of '{quoted}'")));
+                return Some(Err(d.with_note("give the result a type: an annotation (`let x: Int = …`) or a coercion (`… as Int`)")));
+            }
+        }
         let listed = |cs: &[&Candidate], d: Diagnostic| {
             cs.iter().fold(d, |d, c| {
                 let ps: Vec<String> = c.params.iter().zip(&c.shape).map(|(t, (_, _, variadic))| format!("{}{}", type_text(t), if *variadic { "..." } else { "" })).collect();
