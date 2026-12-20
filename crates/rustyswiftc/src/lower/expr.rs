@@ -154,6 +154,12 @@ impl<'a> Lcx<'a> {
     }
 
     /// Lower a value for an `impl Fn` slot (parameter, return value): closures stay unboxed.
+    /// Is `t` an `async` function type? Outside a parameter list one is always stored as a
+    /// shared closure, `Rc<dyn Fn(A) -> AsyncFnFuture<R>>` (`ty.rs`), never as `impl AsyncFn`.
+    pub fn is_async_fn_type(&self, t: &Type) -> bool {
+        matches!(&self.norm_cow(t).kind, TypeKind::Function { effects, .. } if effects.is_async)
+    }
+
     pub fn expr_unboxed(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
         self.unboxed_fn = true;
         let v = self.expr_with(e, expected);
@@ -628,11 +634,17 @@ impl<'a> Lcx<'a> {
         }
         // a Rust closure value (`impl FnMut`) stored where Swift stores a closure (`Rc<dyn Fn>`)
         if !unboxed
-            && let Some(Type { kind: TypeKind::Function { params, .. }, .. }) = expected
+            && let Some(Type { kind: TypeKind::Function { params, effects, .. }, .. }) = expected
             && params.len() <= 6
             && self.impl_fn_value(e)
         {
             let n = params.len();
+            // (an `@escaping` async parameter is an `impl AsyncFn`, shared as an `Rc` of a
+            // closure returning a boxed future)
+            if effects.is_async {
+                let v = self.expr_with(e, None);
+                return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_async_fn{n}")], thin_vec![v], sp);
+            }
             // a call keeps the expected type (it infers a generic callee's type parameters); a
             // parameter or local moves in as it is
             let v = if matches!(e.kind, ExprKind::Call(..)) { self.expr_unboxed(e, expected) } else { self.expr_with(e, None) };
@@ -651,6 +663,19 @@ impl<'a> Lcx<'a> {
             let v = self.expr_with(e, None);
             let r_ = self.rb.addr_of(false, v, sp);
             return self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r_], sp);
+        }
+        // a stored async closure that a call returns, passed for an async parameter
+        // (`apply(makeStep())`): `ts_async_fn_ref<N>(v)`, a plain closure that calls it
+        if unboxed
+            && let Some(TypeKind::Function { params, effects, .. }) = expected.map(|t| self.norm_ty(t).kind)
+            && effects.is_async
+            && params.len() <= 6
+            && !matches!(e.kind, ExprKind::Closure(_) | ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::Subscript(..) | ExprKind::Dollar(..))
+            && self.type_of(e).is_some_and(|t| self.is_async_fn_type(&t))
+        {
+            let n = params.len();
+            let v = self.expr_with(e, None);
+            return self.rb.call_global(&["rustyswift_rt", &format!("ts_async_fn_ref{n}")], thin_vec![v], sp);
         }
         if unboxed && let Some(w) = self.fn_value_wrapper(e, expected) {
             self.unboxed_fn = true;
@@ -1603,6 +1628,13 @@ impl<'a> Lcx<'a> {
                 let v = self.closure(c, expected, boxed, sp);
                 if !boxed {
                     return v;
+                }
+                // a stored async closure: `ts_shared_async_fn<N>(async move |a| body)`, an `Rc`
+                // of a closure returning a boxed future (`ty.rs`)
+                if let Some(TypeKind::Function { params, effects, .. }) = expected.map(|t| &t.kind)
+                    && effects.is_async
+                {
+                    return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_async_fn{}", params.len())], thin_vec![v], sp);
                 }
                 let b = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![v], sp);
                 let t = self.ty(expected.expect("function type"), TyPos::Other);
@@ -3899,7 +3931,15 @@ impl<'a> Lcx<'a> {
                     let f = self.place(callee, false);
                     let f = self.rb.paren(f, self.sp(callee.span));
                     let a = args.iter().zip(ptys).map(|(a, t)| self.expr_with(&a.value, t.as_ref())).collect();
-                    return self.rb.call(f, a, sp);
+                    let c = self.rb.call(f, a, sp);
+                    // a stored async closure: `(s.op)(x).await`
+                    return match self.type_of(callee).map(|t| self.norm_ty(&t).kind) {
+                        Some(TypeKind::Function { effects, .. }) if effects.is_async => {
+                            let c = self.awaited(c, true, sp);
+                            if effects.throws.is_some() && self.in_known_try() { self.apply_try_inner(c, sp) } else { c }
+                        }
+                        _ => c,
+                    };
                 }
                 // a mutating method on a class's stored property (`class.rs`)
                 if let Some(v) = self.class_mutating_call(base, name, args, expected, sp) {
@@ -4182,9 +4222,22 @@ impl<'a> Lcx<'a> {
                 // `f!(x)` borrows the optional closure instead of moving it out (#108)
                 let in_place = matches!(callee.kind, ExprKind::Subscript(..))
                     || matches!(&callee.kind, ExprKind::ForceUnwrap(i) if is_place_like(i));
+                // a stored async closure (`ops[i](x)`, `(f ?? g)(x)`): its future is awaited, and a
+                // throwing one's `Result` propagates
+                let async_fn = match self.type_of(callee).map(|t| self.norm_ty(&t).kind) {
+                    Some(TypeKind::Function { effects, .. }) if effects.is_async => Some(effects.throws.is_some()),
+                    _ => None,
+                };
                 let f = if in_place { self.place(callee, false) } else { self.expr(callee) };
                 let a = args.iter().map(|a| self.expr_with(&a.value, Some(&infer_ty()))).collect();
-                self.rb.call(f, a, sp)
+                let c = self.rb.call(f, a, sp);
+                match async_fn {
+                    Some(throws) => {
+                        let c = self.awaited(c, true, sp);
+                        if throws && self.in_known_try() { self.apply_try_inner(c, sp) } else { c }
+                    }
+                    None => c,
+                }
             }
         }
     }
@@ -7085,7 +7138,11 @@ impl<'a> Lcx<'a> {
         let escaping_async = std::mem::take(&mut self.closure_async);
         // a closure for an `async` function parameter: an `async` closure (`AsyncFnMut`)
         let async_expected = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.is_async);
-        let is_async = escaping_async || std::mem::take(&mut self.closure_scoped_async) || async_expected;
+        let scoped_async = std::mem::take(&mut self.closure_scoped_async);
+        // an unannotated closure that awaits (`let f = { await work() }`): an `async` closure,
+        // as Swift infers
+        let inferred_async = !escaping_async && !scoped_async && expected.is_none_or(|t| matches!(t.kind, TypeKind::Infer)) && super::task::closure_is_async(c);
+        let is_async = escaping_async || scoped_async || async_expected || inferred_async;
         let force_throws = std::mem::take(&mut self.closure_force_throws);
         // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
         let closure_throws = force_throws
@@ -7168,7 +7225,7 @@ impl<'a> Lcx<'a> {
         // captures from the enclosing closure, so that one can run again (#163)
         // (but one the stored closure changes lives in its own cell, below:
         // `{ var n = 0; return { n += 1; return n } }`)
-        let changed_caps = if boxed && !is_async { super::lifted::changed_outer(&c.body.stmts, &crate::fx::HashSet::default(), self) } else { Default::default() };
+        let changed_caps = if boxed { super::lifted::changed_outer(&c.body.stmts, &crate::fx::HashSet::default(), self) } else { Default::default() };
         let mut nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
         nested_caps.retain(|n| !changed_caps.contains(n) || self.fns.last().is_some_and(|f| f.vars.get(n).is_some_and(|t| self.class_of_type(t).is_some())));
         // capture lists, and `self` in a class (`class.rs`)
@@ -7210,7 +7267,7 @@ impl<'a> Lcx<'a> {
         // closure owns, and the body reaches it through a borrow, `*total`
         let mut parent_deref = parent_deref;
         let mut cell_caps: Vec<String> = vec![];
-        if boxed && !is_async {
+        if boxed {
             let own: crate::fx::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();
             // the captures the body changes: a `var rx` the body declares (at any depth) hides
             // the capture for the rest of its scope (`{ if c { var rx = 0; rx += 1 } }`)
@@ -7259,7 +7316,7 @@ impl<'a> Lcx<'a> {
         {
             let rt = ret_swift.as_ref().filter(|t| !is_void(Some(t)));
             let fn_ret = rt.is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
-            let v = if c.ret.is_none() && !fn_ret { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
+            let v = if c.ret.is_none() && !fn_ret && !rt.is_some_and(|t| self.is_async_fn_type(t)) { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
             if closure_throws { self.ok(v) } else { v }
         } else {
             let b = self.fn_body(&c.body, ret_swift.as_ref(), closure_throws);
@@ -7377,7 +7434,7 @@ impl<'a> Lcx<'a> {
             }
         }
         let mut clo = self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty(), sp);
-        if async_expected && let r::ExprKind::Closure(cl) = &mut clo.kind {
+        if (async_expected || inferred_async) && let r::ExprKind::Closure(cl) = &mut clo.kind {
             cl.coroutine_marker = Some(r::CoroutineMarker::new(r::CoroutineKind::Async, sp));
         }
         if capture_pre.is_empty() {
@@ -8850,10 +8907,15 @@ impl<'a> Lcx<'a> {
             ExprKind::Member(..) | ExprKind::Subscript(..) | ExprKind::Dollar(..) => true,
             _ => false,
         };
-        if !named || !matches!(own.map(|t| t.kind), Some(TypeKind::Function { .. })) {
+        let own = own.map(|t| self.norm_ty(&t).kind);
+        if !named || !matches!(own, Some(TypeKind::Function { .. })) {
             return None;
         }
-        Some(call_wrapper(e, params))
+        // a stored async closure passed for an async parameter: `{ try await f($0) }`
+        match own {
+            Some(TypeKind::Function { effects, .. }) if effects.is_async => Some(effects_wrapper(call_wrapper(e, params), &effects)),
+            _ => Some(call_wrapper(e, params)),
+        }
     }
 }
 
@@ -9002,7 +9064,8 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Call(callee, _) => {
                 let returns_fn = |fs: Option<&Vec<crate::index::FuncInfo>>| {
-                    fs.is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(self.norm_cow(r).kind, TypeKind::Function { .. }))))
+                    // (a returned async closure is a stored one, `ty.rs`)
+                    fs.is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f.ret.as_ref().is_some_and(|r| matches!(&self.norm_cow(r).kind, TypeKind::Function { effects, .. } if !effects.is_async))))
                 };
                 match &callee.kind {
                     ExprKind::Ident(id, _) => !local(&id.name) && returns_fn(self.ix.funcs_by_base.get(&id.name)),
@@ -9032,6 +9095,24 @@ fn call_wrapper(e: &Expr, params: usize) -> Expr {
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
     let ps = named.then(|| (0..params).map(|i| ClosureParam { name: Some(name(i)), mode: ParamMode::Owned, ty: None, span: sp }).collect());
     Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
+}
+
+/// `{ f($0) }` (`call_wrapper`) for an `async` (and maybe throwing) `f`: `{ try await f($0) }`,
+/// an async closure with the same effects.
+fn effects_wrapper(mut w: Expr, effects: &Effects) -> Expr {
+    if let ExprKind::Closure(c) = &mut w.kind
+        && let Some(Stmt { kind: StmtKind::Expr(call), .. }) = c.body.stmts.first_mut()
+    {
+        let sp = call.span;
+        let inner = std::mem::replace(call, Expr { kind: ExprKind::Error, span: sp });
+        let mut v = Expr { kind: ExprKind::Await(Box::new(inner)), span: sp };
+        if effects.throws.is_some() {
+            v = Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(v)), span: sp };
+        }
+        *call = v;
+        c.effects = effects.clone();
+    }
+    w
 }
 
 /// Is there an `a?` on the postfix spine of `e` (`a?.b`, `a?.f().c`, `a?[0]`)?

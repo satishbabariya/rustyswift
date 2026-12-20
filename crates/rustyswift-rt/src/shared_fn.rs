@@ -39,10 +39,14 @@ shared_fn!(ts_shared_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
 /// an `AsyncFn` (an escaping async closure, like a `@Sendable` one, does not mutate what it
 /// captured), so the calls may overlap: each one is a boxed future that holds the closure.
 /// The parameter is `impl AsyncFn` rather than `AsyncFnMut` exactly when it is shared.
+/// The future a stored async closure returns: a Swift value of type `(A) async -> R` is an
+/// `Rc<dyn Fn(A) -> AsyncFnFuture<R>>`, called as `f(a).await`.
+pub type AsyncFnFuture<R> = std::pin::Pin<Box<dyn std::future::Future<Output = R>>>;
+
 macro_rules! shared_async_fn {
     ($name:ident, $($a:ident : $t:ident),*) => {
         /// Store an `AsyncFn` closure as a shared closure returning a boxed future.
-        pub fn $name<$($t: 'static,)* R: 'static, F: AsyncFn($($t),*) -> R + 'static>(f: F) -> Rc<dyn Fn($($t),*) -> std::pin::Pin<Box<dyn std::future::Future<Output = R>>>> {
+        pub fn $name<$($t: 'static,)* R: 'static, F: AsyncFn($($t),*) -> R + 'static>(f: F) -> Rc<dyn Fn($($t),*) -> AsyncFnFuture<R>> {
             let f = Rc::new(f);
             Rc::new(move |$($a: $t),*| {
                 let f = Rc::clone(&f);
@@ -59,6 +63,25 @@ shared_async_fn!(ts_shared_async_fn3, a: A, b: B, c: C);
 shared_async_fn!(ts_shared_async_fn4, a: A, b: B, c: C, d: D);
 shared_async_fn!(ts_shared_async_fn5, a: A, b: B, c: C, d: D, e: E);
 shared_async_fn!(ts_shared_async_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
+
+/// A stored async closure (`Rc<dyn Fn(A) -> AsyncFnFuture<R>>`) passed where an `impl AsyncFn`
+/// parameter is expected (`apply(makeStep())`): an async closure that calls it and awaits.
+macro_rules! async_fn_ref {
+    ($name:ident, $($a:ident : $t:ident),*) => {
+        /// Pass a stored async closure as an `impl AsyncFn` (see the macro's docs).
+        pub fn $name<$($t: 'static,)* R: 'static>(f: Rc<dyn Fn($($t),*) -> AsyncFnFuture<R>>) -> impl AsyncFn($($t),*) -> R + 'static {
+            async move |$($a: $t),*| f($($a),*).await
+        }
+    };
+}
+
+async_fn_ref!(ts_async_fn_ref0,);
+async_fn_ref!(ts_async_fn_ref1, a: A);
+async_fn_ref!(ts_async_fn_ref2, a: A, b: B);
+async_fn_ref!(ts_async_fn_ref3, a: A, b: B, c: C);
+async_fn_ref!(ts_async_fn_ref4, a: A, b: B, c: C, d: D);
+async_fn_ref!(ts_async_fn_ref5, a: A, b: B, c: C, d: D, e: E);
+async_fn_ref!(ts_async_fn_ref6, a: A, b: B, c: C, d: D, e: E, g: G);
 
 #[cfg(test)]
 mod tests {

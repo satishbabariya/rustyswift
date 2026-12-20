@@ -286,9 +286,7 @@ methods, and generic code and `any P` values call them with `await`. Used as `an
 the value it is called on).
 
 A parameter of `async` function type is called with `await`. A closure passed to it can
-`await` and can update the variables it captures, as a non-escaping closure can. Async function
-types are supported only as parameter types: a stored or returned async closure is not
-supported yet.
+`await` and can update the variables it captures, as a non-escaping closure can.
 
 ```swift
 protocol Source {
@@ -319,9 +317,71 @@ print(await repeatTwice {
 3
 ```
 
-An `@escaping` async parameter is shared, so the calls of tasks that use it may overlap
-(`group.addTask { await transform(x) }`). Such a closure cannot update the variables it
+An `@escaping` async parameter may be stored or shared, so the calls of tasks that use it may
+overlap (`group.addTask { await transform(x) }`). Such a closure cannot update the variables it
 captures, just like a `@Sendable` one.
+
+## Stored and returned async closures
+
+An async closure is a value like any other closure. It can be stored in a variable, a property,
+an array or a dictionary, returned from a function, and passed on. Each call is awaited, with
+`try` for a throwing one. A closure literal that awaits is `async` without being annotated, as
+in Swift: `let f = { await work() }` is a `() async -> Int`.
+
+```swift
+enum CheckError: Error { case tooLow(Int) }
+
+func minimum(_ floor: Int) -> (Int) async throws -> Int {
+    return { x in
+        if x < floor { throw CheckError.tooLow(x) }
+        return x
+    }
+}
+
+func makeCounter() -> () async -> Int {
+    var n = 0
+    return {
+        n += 1
+        return n
+    }
+}
+
+struct Rule {
+    let name: String
+    let check: (Int) async throws -> Int
+}
+
+let rules = [Rule(name: "min 5", check: minimum(5)), Rule(name: "any", check: { $0 })]
+for rule in rules {
+    do {
+        print(rule.name, try await rule.check(3))
+    } catch {
+        print(rule.name, "failed: \(error)")
+    }
+}
+
+let next = makeCounter()
+print(await next(), await next())
+
+let steps: [(Int) async -> Int] = [{ $0 + 1 }, { $0 * 10 }]
+var v = 1
+for step in steps {
+    v = await step(v)
+}
+print(v)
+```
+
+```output
+min 5 failed: tooLow(3)
+any 3
+1 2
+20
+```
+
+A stored closure is shared, as in Swift: copying it copies a reference, and a task that calls it
+holds its own reference. A closure that changes a variable it captured keeps that variable
+itself (`makeCounter` above); two calls of it that overlap in different tasks trap, where Swift
+6 would reject the program.
 
 ## Async sequences and streams
 

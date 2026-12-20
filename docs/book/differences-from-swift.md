@@ -473,9 +473,12 @@ is part of the RustySwift runtime:
   `MainActor.run { … }` runs its body.
 - Task group results arrive in the order the children finish, which here is the same on every
   run; in Swift it is not, so portable code should not depend on it.
-- An `@escaping` async closure parameter that a task or another closure calls is shared, and
-  its calls may overlap, so it cannot mutate what it captured (Swift allows that for a closure
-  that is not `@Sendable`). Each task that calls it holds its own reference.
+- An `@escaping` async closure parameter may be stored or shared, and its calls may overlap, so
+  it cannot mutate what it captured (Swift allows that for a closure that is not `@Sendable`).
+  Each task that calls it holds its own reference.
+- A stored async closure that changes a variable it captured holds that variable for the whole
+  call, so two calls that overlap (in two tasks, across an `await`) trap. Swift 6 rejects
+  calling such a closure from two tasks.
 - `copy x` inside an escaping closure (not only a task body) gives the closure its own copy when
   the closure is created, so `x` stays usable afterwards.
 - `for await` over a concrete type checks the `AsyncSequence` conformance by shape: it calls
@@ -555,7 +558,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, stored or returned async closures, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
+| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, task-local values, multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |
 | a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |

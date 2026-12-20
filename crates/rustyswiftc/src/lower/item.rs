@@ -432,7 +432,7 @@ impl<'a> Lcx<'a> {
                 })
                 // (and one the body copies, `let first = copy change`: a second reference to the
                 // shared closure, as Swift closures are reference values, #396)
-                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) } else { used_in_nested_closure(b, n) || copied_in(b, n) || self.implicitly_copied_in(b, n) })
+                .filter(|(n, _, is_async)| if *is_async { used_in_closure(b, n) || used_as_value(b, n) } else { used_in_nested_closure(b, n) || copied_in(b, n) || self.implicitly_copied_in(b, n) })
                 .collect(),
             None => vec![],
         };
@@ -740,6 +740,17 @@ impl<'a> Lcx<'a> {
                 && let r::TyKind::ImplTrait(_, bounds) = &mut ty.kind
             {
                 bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, psp) }));
+                // an `@escaping` async closure may be stored or shared (`ts_shared_async_fn<N>`),
+                // and the calls of a shared one may overlap: it is `impl AsyncFn`, so it cannot
+                // mutate what it captured (as a `@Sendable` closure cannot)
+                for b in bounds.iter_mut() {
+                    if let r::GenericBound::Trait(poly) = b
+                        && let Some(seg) = poly.trait_ref.path.segments.last_mut()
+                        && seg.ident.name.as_str() == "AsyncFnMut"
+                    {
+                        seg.ident.name = rustc_span::Symbol::intern("AsyncFn");
+                    }
+                }
             }
             let ty = match p.mode {
                 // the standard library's `extension Sequence`: `borrowing Element` is
@@ -800,7 +811,11 @@ impl<'a> Lcx<'a> {
             let StmtKind::Expr(e) = &b.stmts[0].kind else { unreachable!() };
             // `var title: String { name }`: a copy of the borrowed `self`'s property (#348)
             let copied = self.copy_self_result(e);
-            let v = self.expr_unboxed(copied.as_ref().unwrap_or(e), ret);
+            let v = if ret.is_some_and(|t| self.is_async_fn_type(t)) {
+                self.expr_expect(copied.as_ref().unwrap_or(e), ret)
+            } else {
+                self.expr_unboxed(copied.as_ref().unwrap_or(e), ret)
+            };
             // `func keep(_ f: any Filter) -> (Int) -> Bool { f.accepts }` (#395)
             let v = match ret {
                 Some(rt) if copied.is_none() && matches!(self.norm_cow(rt).kind, TypeKind::Function { .. }) && self.borrowed_fn_value(e) => self.box_dyn_fn(v, rt),
@@ -2442,7 +2457,7 @@ impl<'a> Lcx<'a> {
                 TypeKind::Function { params, effects, .. } if params.len() <= 6 => Some((p.name.as_ref()?.name.clone(), params.len(), effects.is_async)),
                 _ => None,
             })
-            .filter(|(n, _, _)| dump.matches(&format!("Ident(Ident {{ name: {n:?}, span")).count() >= 2)
+            .filter(|(n, _, is_async)| dump.matches(&format!("Ident(Ident {{ name: {n:?}, span")).count() >= 2 || (*is_async && used_as_value(body, n)))
             .collect();
         let mut fn_params = self.fn_param_names(&init.params);
         fn_params.retain(|n| !shared.iter().any(|(s, _, _)| s == n));
@@ -3953,6 +3968,22 @@ fn copied_in(b: &Block, name: &str) -> bool {
         !found
     });
     found
+}
+
+/// Whether `b` uses `name` other than by calling it (`self.op = op`, `ops.append(op)`,
+/// `return op`): an `@escaping` async parameter used so is shared from the start
+/// (`ts_shared_async_fn<N>`), since a stored async closure is an `Rc` (`ty.rs`).
+fn used_as_value(b: &Block, name: &str) -> bool {
+    let (mut uses, mut calls) = (0, 0);
+    super::class::walk_block(b, &mut |e| {
+        match &e.kind {
+            ExprKind::Ident(id, _) if id.name == name => uses += 1,
+            ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Ident(id, _) if id.name == name) => calls += 1,
+            _ => {}
+        }
+        true
+    });
+    uses > calls
 }
 
 /// Whether a closure in `b` (at any depth) uses `name`.

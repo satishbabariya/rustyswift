@@ -113,6 +113,26 @@ fn is_task_ident(e: &Expr) -> bool {
 }
 
 /// Does this code start tasks (so `main` must run on the executor)?
+/// Is `c` an `async` closure: marked `async`, or (as Swift infers) its own body awaits, outside
+/// the closures nested in it (`let f = { await work() }`)?
+pub fn closure_is_async(c: &Closure) -> bool {
+    if c.effects.is_async {
+        return true;
+    }
+    let (mut closures, mut awaits) = (vec![], vec![]);
+    for s in &c.body.stmts {
+        super::class::walk_stmt(s, &mut |e| {
+            match &e.kind {
+                ExprKind::Closure(_) => closures.push(e.span),
+                ExprKind::Await(_) => awaits.push(e.span),
+                _ => {}
+            }
+            true
+        });
+    }
+    awaits.iter().any(|a| !closures.iter().any(|c| c.lo <= a.lo && a.hi <= c.hi))
+}
+
 pub fn starts_tasks(s: &Stmt) -> bool {
     if let StmtKind::Item(it) = &s.kind
         && it.mods.is_async
@@ -362,9 +382,11 @@ impl Lcx<'_> {
             }
             // a shared async closure parameter is a reference (Swift closures are): the task
             // holds its own
+            // (and so is a stored async closure, an `Rc`, `ty.rs`)
             if let ExprKind::Ident(id, g) = &e.kind
                 && g.is_empty()
-                && shared_fns.contains(&id.name)
+                && (shared_fns.contains(&id.name)
+                    || task && outer.contains(&id.name) && self.fns.last().and_then(|f| f.vars.get(&id.name)).is_some_and(|t| self.is_async_fn_type(t)))
                 && !own.contains(&id.name)
                 && !copied.iter().any(|c| c.name == id.name)
             {
@@ -557,6 +579,8 @@ impl Lcx<'_> {
             {
                 !self.has_async_call(&Expr { kind: ExprKind::Call(rc.clone(), vec![]), span: x.span })
             }
+            // a stored async closure (`async let a = op()`)
+            ExprKind::Call(c, _) if self.type_of(c).is_some_and(|t| self.is_async_fn_type(&t)) => false,
             ExprKind::Call(c, args) => !match &c.kind {
                 ExprKind::Ident(id, _) => self.ix.candidates(&id.name, false).iter().any(|f| f.is_async),
                 ExprKind::Member(b, n) if is_task_ident(b) => matches!(n.name.as_str(), "sleep" | "yield"),

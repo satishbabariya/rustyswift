@@ -593,7 +593,12 @@ impl<'a> Lcx<'a> {
                     (None, PatternKind::Ident(_), Some(init))
                         if (matches!(init.kind, ExprKind::Call(..)) && self.impl_fn_value(init)) || (matches!(init.kind, ExprKind::Ident(..)) && !self.impl_fn_value(init)) =>
                     {
-                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| shareable_fn_type(t))
+                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| fn_type_known(t, true))
+                    }
+                    // `let f = { await work() }`: an async closure (Swift infers `async` from the
+                    // `await`), stored as one, `Rc<dyn Fn() -> AsyncFnFuture<T>>`, when its type is known
+                    (None, PatternKind::Ident(_), Some(init @ Expr { kind: ExprKind::Closure(c), .. })) if super::task::closure_is_async(c) => {
+                        self.type_of(init).map(|t| self.norm_ty(&t)).filter(|t| fn_type_known(t, true))
                     }
                     _ => None,
                 };
@@ -787,7 +792,9 @@ impl<'a> Lcx<'a> {
         let copied = copied.or_else(|| v.and_then(|e| self.copy_self_result(e)));
         let v = copied.as_ref().or(v);
         // `return { b in … }` from a closure whose result is a function type: an `Rc<dyn Fn>` (#142)
-        let boxed = self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. }));
+        // (and an async function type, which is always stored as an `Rc`, `ty.rs`)
+        let boxed = (self.fns.last().is_some_and(|f| f.boxed_ret) && matches!(ret.as_ref().map(|t| &t.kind), Some(TypeKind::Function { .. })))
+            || ret.as_ref().is_some_and(|t| self.is_async_fn_type(t));
         let val = v.map(|e| if boxed { self.expr_expect(e, ret.as_ref()) } else { self.expr_unboxed(e, ret.as_ref()) });
         // a closure read from a property, or returned by a method, of a borrowed value has an
         // opaque type tied to that borrow: boxed, it is a plain `'static` closure (#395)
@@ -1688,6 +1695,12 @@ fn expr_throws(e: &Expr) -> bool {
 /// A function type a closure value of which can be shared (`ts_shared_fn<N>`): fully known, not
 /// `async`, at most six parameters, none `inout`.
 fn shareable_fn_type(t: &Type) -> bool {
+    fn_type_known(t, false)
+}
+
+/// A function type with at most six parameters, none `inout`, fully known (an `async` one only
+/// when `allow_async`).
+fn fn_type_known(t: &Type, allow_async: bool) -> bool {
     fn known(t: &Type) -> bool {
         match &t.kind {
             TypeKind::Infer => false,
@@ -1699,7 +1712,7 @@ fn shareable_fn_type(t: &Type) -> bool {
             _ => true,
         }
     }
-    matches!(&t.kind, TypeKind::Function { params, effects, .. } if !effects.is_async && params.len() <= 6) && known(t)
+    matches!(&t.kind, TypeKind::Function { params, effects, .. } if (allow_async || !effects.is_async) && params.len() <= 6) && known(t)
 }
 
 impl super::Lcx<'_> {

@@ -155,7 +155,8 @@ pub use numeric_protocols::{
     ts_int_convert, ts_int_literal,
 };
 pub use shared_fn::{ts_shared_fn0, ts_shared_fn1, ts_shared_fn2, ts_shared_fn3, ts_shared_fn4, ts_shared_fn5, ts_shared_fn6};
-pub use shared_fn::{ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
+pub use shared_fn::{ts_async_fn_ref0, ts_async_fn_ref1, ts_async_fn_ref2, ts_async_fn_ref3, ts_async_fn_ref4, ts_async_fn_ref5, ts_async_fn_ref6};
+pub use shared_fn::{AsyncFnFuture, ts_shared_async_fn0, ts_shared_async_fn1, ts_shared_async_fn2, ts_shared_async_fn3, ts_shared_async_fn4, ts_shared_async_fn5, ts_shared_async_fn6};
 pub use convert::{ConvertFrom, ts_bool_init, ts_convert};
 pub use promote::{Promote, PromoteOptional, PromoteValue};
 pub use unref::{Owned, OwnedKeep, OwnedRef, Unref, UnrefCopy, UnrefKeep};

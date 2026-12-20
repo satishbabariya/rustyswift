@@ -673,13 +673,22 @@ impl<'a> Lcx<'a> {
             ExprKind::Member(base, name) => return self.member_expr_type(base, name),
             // `{ (a: Int) -> String in … }`: its function type, as far as it is written (#317)
             ExprKind::Closure(c) => {
+                // (an unannotated closure that awaits is `async`, as Swift infers: `{ await f() }`
+                // is a `() async -> T`)
+                let is_async = super::task::closure_is_async(c);
                 let ret = match &c.ret {
                     Some(t) => t.clone(),
                     None if c.params.as_ref().is_some_and(|ps| ps.iter().all(|p| p.ty.is_some())) => self.body_result_type(c)?,
+                    None if c.params.is_none() && is_async => self.body_result_type(c).unwrap_or_else(infer_ty),
                     None => return None,
                 };
-                let params = c.params.as_ref()?.iter().map(|p| p.ty.clone().unwrap_or_else(infer_ty)).collect();
-                mk(TypeKind::Function { params, effects: c.effects.clone(), ret: Box::new(ret) })
+                let params = match &c.params {
+                    Some(ps) => ps.iter().map(|p| p.ty.clone().unwrap_or_else(infer_ty)).collect(),
+                    None if is_async => vec![],
+                    None => return None,
+                };
+                let effects = Effects { is_async, ..c.effects.clone() };
+                mk(TypeKind::Function { params, effects, ret: Box::new(ret) })
             }
             ExprKind::Call(callee, args) => {
                 if let Some(r) = self.resolve_overload(callee, args, e.span) {
