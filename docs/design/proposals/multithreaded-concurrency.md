@@ -1,6 +1,7 @@
 # Proposal: multi-threaded concurrency and `Sendable` classes
 
-**Status:** stage 1 (Sendable classes) is implemented; the rest is design only. The
+**Status:** stage 1 (Sendable classes) and stage 2 (synchronous `@Sendable` closures) are
+implemented; the rest is design only. The
 single-threaded, deterministic executor ([DESIGN.md](../../DESIGN.md), "Concurrency", §2) stays
 the default, and no step below changes the code that programs get by default.
 
@@ -67,8 +68,8 @@ Non-goals:
 | `class C: @unchecked Sendable` with `var`s | `Arc<C>`, each `var` a `SyncField<T>` | `SyncField` is `Field` over a `Mutex`: `try_lock` and Swift's exclusivity trap when it is held, so a race traps as an overlapping access does today. Swift trusts the programmer here; without `unsafe` we cannot, so we check. |
 | `actor A` | `Arc<A>`, `SyncField`s, plus an `ActorQueue` (§5) | The queue gives one job at a time, so the `try_lock` never fails, and costs one uncontended atomic operation. |
 | Other classes | `Rc<C>`, unchanged | `!Send`: such a value stays on its thread. |
-| `@Sendable` function type | `Arc<dyn Fn(..) + Send + Sync>` | Non-Sendable function types stay `Rc<dyn Fn>`. |
-| `@Sendable` `async` function type | `Arc<dyn Fn(..) -> SendAsyncFnFuture + Send + Sync>`, with `SendAsyncFnFuture = Pin<Box<dyn Future + Send>>` | The non-Sendable form (PR #556) stays as it is. |
+| `@Sendable` function type | `Arc<dyn Fn(..) + Send + Sync>`; a parameter or result is `impl Fn(..) + Send + Sync`. Until stage 4, `SwiftSendable` in place of `Send + Sync` (stage 2) | Non-Sendable function types stay `Rc<dyn Fn>`. |
+| `@Sendable` `async` function type | `Arc<dyn Fn(..) -> SendAsyncFnFuture + Send + Sync>`, with `SendAsyncFnFuture = Pin<Box<dyn Future + Send>>` (stage 3) | The non-Sendable form (PR #556) stays as it is. Until stage 3 a `@Sendable` async type is lowered as the non-Sendable one (§8, stage 2). |
 | Global `var` | a cell of a `static` (not thread-local) behind the global actor it is isolated to | Swift 6 requires a global `var` to be isolated to a global actor or `nonisolated(unsafe)`: "var 'counter' is not concurrency-safe because it is nonisolated global shared mutable state". `lower/isolation.rs` already knows each global's actor. `nonisolated(unsafe) var` becomes a `Mutex` cell that traps on overlap. |
 | `AsyncStream.Continuation` | `Sendable` in Swift, so `Arc<Mutex<StreamState>>` in threaded mode | The element type must be `Sendable` for the continuation to cross threads; rustc checks that through `T: Send`. |
 
@@ -278,8 +279,27 @@ threads.
    - Tests: `tests/run/sendable_classes.swift`, `tests/run/sendable_actors.swift`,
      `tests/fail/sendable_class_*.swift`, `tests/fail/sendable_constraint.swift`,
      conformance program 253.
-2. **`@Sendable` closure types as `Arc`**, including stored `async` ones (`SendAsyncFnFuture`).
-   Non-Sendable function types stay `Rc`.
+2. **`@Sendable` closure types as `Arc`**. *Done* for synchronous ones (`lower/sendable.rs`,
+   `is_send_fn`). Non-Sendable function types stay `Rc`.
+   - A stored `@Sendable (A) -> R` is `Arc<dyn Fn(A) -> R + SwiftSendable>`; a parameter or
+     result is `impl Fn(A) -> R + SwiftSendable`. `SwiftSendable` (stage 1) becomes
+     `Send + Sync` once actors are `Send` (stage 4). It is `Fn`, not `FnMut`, so mutating a
+     captured variable is an error, as in Swift. Capturing a non-Sendable value (a plain class,
+     a non-Sendable closure) is "type 'C' does not conform to the 'Sendable' protocol";
+     capturing an actor is fine.
+   - `ts_send_fn<N>` stores a returned or `@escaping` one; `ts_unsend_fn<N>` wraps a stored one
+     where a plain closure is expected (Swift converts implicitly). A struct or Sendable class
+     that stores one is Sendable.
+   - Deferred to stage 3: `@Sendable` *async* function types (`SendAsyncFnFuture`). Their
+     futures await the runtime's (`Task.sleep`, task handles, actor calls), which are not `Send`
+     until the threaded runtime exists (conformance program 215 awaits `Task.sleep`). So a
+     `@Sendable` async type lowers exactly as a non-Sendable one, and a Sendable class cannot
+     store one yet (an error that says so).
+   - `Task {}` / `Task.detached {}` closures do not change: their `Send` bound belongs to the
+     spawn probe of §4 (stage 3). Programs that do not write `@Sendable` lower byte for byte as
+     before, and the benchmarks' code is unchanged.
+   - Tests: `tests/run/sendable_closures.swift`, `tests/fail/sendable_closure_*.swift`,
+     conformance program 258.
 3. **The threaded executor**, `task::mt` behind a feature, with `--threads N` /
    `[async] threads = N`.
    - Covers tasks, groups, `async let`, timers, cancellation, task-locals as `Arc`, and the

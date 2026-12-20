@@ -249,6 +249,14 @@ impl<'a> Lcx<'a> {
                 // and so may non-escaping closure parameters (`runTwice { hits += 1 }`); the
                 // parameter binding is `mut` (`lower_params`)
                 let tr = if matches!(pos, TyPos::Return | TyPos::Param) { "FnMut" } else { "Fn" };
+                // a `@Sendable` one is `Fn + SwiftSendable`: it may run concurrently with
+                // itself, so it cannot mutate what it captured (Swift's rule), and what it
+                // captured is Sendable; stored, it is an `Arc`
+                // (docs/design/proposals/multithreaded-concurrency.md §3, stage 2). An async
+                // one stays as any async closure until the runtime's futures and actors are
+                // `Send` (stages 3 and 4; `Lcx::is_send_fn`).
+                let sendable = super::sendable::is_send_fn(effects);
+                let tr = if sendable { "Fn" } else { tr };
                 // an async function parameter is `impl AsyncFnMut(A) -> R` (#async); a stored or
                 // returned one is a shared closure returning a boxed future,
                 // `Rc<dyn Fn(A) -> AsyncFnFuture<R>>` (`ts_shared_async_fn<N>`)
@@ -266,6 +274,9 @@ impl<'a> Lcx<'a> {
                 let bound = self.rb.trait_bound(path, false);
                 if pos == TyPos::Param || pos == TyPos::Return {
                     let mut bounds = thin_vec::thin_vec![bound];
+                    if sendable {
+                        bounds.push(self.swift_sendable_bound(sp));
+                    }
                     if pos == TyPos::Return
                         && let Some(u) = self.precise_capture_bound(sp)
                     {
@@ -278,6 +289,12 @@ impl<'a> Lcx<'a> {
                         bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
                     }
                     self.rb.ty_impl(bounds, sp)
+                } else if sendable {
+                    // a stored `@Sendable` closure: `Arc<dyn Fn(A) -> R + SwiftSendable>`
+                    let mut bounds = thin_vec::thin_vec![bound];
+                    bounds.push(self.swift_sendable_bound(sp));
+                    let dynt = self.rb.ty_dyn(bounds, sp);
+                    self.rb.ty_global_generic(&["std", "sync", "Arc"], thin_vec::thin_vec![dynt], sp)
                 } else {
                     // Swift closures are reference types: a stored one is shared, not copied
                     let dynt = self.rb.ty_dyn(thin_vec::thin_vec![bound], sp);

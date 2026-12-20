@@ -34,6 +34,47 @@ shared_fn!(ts_shared_fn4, a: A, b: B, c: C, d: D);
 shared_fn!(ts_shared_fn5, a: A, b: B, c: C, d: D, e: E);
 shared_fn!(ts_shared_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
 
+/// A `@Sendable` closure stored where Swift stores it is an `Arc<dyn Fn + SwiftSendable>`
+/// (docs/design/proposals/multithreaded-concurrency.md §3, stage 2): it does not mutate what it
+/// captured, so it needs no `RefCell`, and what it captured is Sendable (`SwiftSendable`, which
+/// becomes `Send + Sync` once actors are, stage 4). `ts_send_fn<N>`
+/// stores a `@Sendable` function's returned closure or `@escaping @Sendable` parameter.
+macro_rules! send_fn {
+    ($name:ident, $($a:ident : $t:ident),*) => {
+        /// Store a `Fn + SwiftSendable` closure as a shared `Arc<dyn Fn + SwiftSendable>`.
+        pub fn $name<$($t: 'static,)* R: 'static, F: Fn($($t),*) -> R + crate::SwiftSendable + 'static>(f: F) -> std::sync::Arc<dyn Fn($($t),*) -> R + crate::SwiftSendable> {
+            std::sync::Arc::new(f)
+        }
+    };
+}
+
+send_fn!(ts_send_fn0,);
+send_fn!(ts_send_fn1, a: A);
+send_fn!(ts_send_fn2, a: A, b: B);
+send_fn!(ts_send_fn3, a: A, b: B, c: C);
+send_fn!(ts_send_fn4, a: A, b: B, c: C, d: D);
+send_fn!(ts_send_fn5, a: A, b: B, c: C, d: D, e: E);
+send_fn!(ts_send_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
+
+/// A stored `@Sendable` closure used as a plain one (`let g: (Int) -> Int = sendableF`): Swift
+/// converts implicitly; the `Arc<dyn Fn + SwiftSendable>` is wrapped in an `Rc<dyn Fn>` that calls it.
+macro_rules! unsend_fn {
+    ($name:ident, $($a:ident : $t:ident),*) => {
+        /// Use a stored `@Sendable` closure as a plain stored closure.
+        pub fn $name<$($t: 'static,)* R: 'static>(f: std::sync::Arc<dyn Fn($($t),*) -> R + crate::SwiftSendable>) -> Rc<dyn Fn($($t),*) -> R> {
+            Rc::new(move |$($a: $t),*| f($($a),*))
+        }
+    };
+}
+
+unsend_fn!(ts_unsend_fn0,);
+unsend_fn!(ts_unsend_fn1, a: A);
+unsend_fn!(ts_unsend_fn2, a: A, b: B);
+unsend_fn!(ts_unsend_fn3, a: A, b: B, c: C);
+unsend_fn!(ts_unsend_fn4, a: A, b: B, c: C, d: D);
+unsend_fn!(ts_unsend_fn5, a: A, b: B, c: C, d: D, e: E);
+unsend_fn!(ts_unsend_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
+
 /// A shared `async` closure: what `ts_shared_fn<N>` is for an `@escaping` async function
 /// parameter that several tasks call (`group.addTask { await transform(x) }`). The parameter is
 /// an `AsyncFn` (an escaping async closure, like a `@Sendable` one, does not mutate what it

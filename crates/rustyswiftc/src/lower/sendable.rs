@@ -22,8 +22,19 @@ use rustyswift_syntax::ast::*;
 use crate::fx::HashSet;
 use rustc_ast as r;
 
+
 use super::Lcx;
 use crate::index::{Index, PropKind, type_head_name};
+
+/// Is a function type with these effects lowered as a `@Sendable` closure (stage 2): `Fn +
+/// SwiftSendable`, stored as an `Arc`? Only a synchronous one, for now. An `async` one is lowered
+/// as any async closure (`Rc<dyn Fn(A) -> AsyncFnFuture<R>>`, `impl AsyncFnMut`) until the
+/// threaded runtime (stage 3) gives it the proposal's `Send` futures (`SendAsyncFnFuture`): its
+/// futures await the runtime's (`Task.sleep`, task handles, actor calls), which are not `Send`
+/// yet (conformance program 215).
+pub fn is_send_fn(effects: &Effects) -> bool {
+    effects.sendable && !effects.is_async
+}
 
 /// Does class `n` conform to `Sendable` (directly, in an extension, or through a protocol that
 /// refines it)?
@@ -74,6 +85,20 @@ impl<'a> Lcx<'a> {
     /// `@Sendable`)?
     fn mentions_sendable(&mut self) -> bool {
         *self.mentions_sendable.get_or_insert_with(|| self.sess.source_map().files().iter().any(|f| f.src.as_ref().is_some_and(|s| s.contains("Sendable"))))
+    }
+
+    /// `SwiftSendable`, the extra bound of a `@Sendable` closure (stage 2): `Send + Sync` once
+    /// actors are (stage 4).
+    pub fn swift_sendable_bound(&mut self, sp: rustc_span::Span) -> r::GenericBound {
+        self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftSendable"], sp), false)
+    }
+
+    /// Is parameter `n` of a `@Sendable` function type?
+    pub fn sendable_fn_param(&self, params: &[Param], n: &str) -> bool {
+        params
+            .iter()
+            .filter(|p| p.name.as_ref().is_some_and(|id| id.name == n))
+            .any(|p| matches!(self.norm_ty(&p.ty).kind, TypeKind::Function { effects, .. } if is_send_fn(&effects)))
     }
 
     /// Is class `n` lowered to `Arc<C>` (a valid `Sendable` class)?
@@ -199,6 +224,12 @@ impl<'a> Lcx<'a> {
                 ty: super::globals::type_source(&t),
                 nested: false,
                 note: "a function type must be marked '@Sendable' to conform to 'Sendable'".into(),
+            }),
+            // an async `@Sendable` closure is still an `Rc` (`is_send_fn`)
+            TypeKind::Function { effects, .. } if effects.is_async => Some(NonSendable {
+                ty: super::globals::type_source(&t),
+                nested: false,
+                note: "rustyswift does not support 'async' '@Sendable' function types in 'Sendable' classes yet".into(),
             }),
             TypeKind::Function { .. } => None,
             TypeKind::Any(ps) | TypeKind::Composition(ps) => {
