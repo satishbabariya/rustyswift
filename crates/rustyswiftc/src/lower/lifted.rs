@@ -20,6 +20,10 @@
 //!     for r in roots { visit(r, borrow g, &seen, &out) }
 //! ```
 //!
+//! A captured variable that an escaping closure shares (`boxes.rs`) is passed as its box,
+//! `__TsBoxParam<T>` (`Rc<rustyswift_rt::Field<T>>`): the function and the closures change one
+//! variable.
+//!
 //! Every call of the function, in its own body and after it in the enclosing one, passes the
 //! captures on (`Lcx::lifted_call`). The parameters keep the captured names, so the body is
 //! unchanged and, inside it, the extra arguments name its own parameters.
@@ -82,9 +86,7 @@ impl Lcx<'_> {
         }
         names.sort();
         names.dedup();
-        // (a variable an escaping closure shares is reached through its box, `boxes.rs`: the
-        // function stays a closure that shares it too)
-        if names.is_empty() || names.iter().any(|n| fcx.boxed_vars.contains_key(n)) {
+        if names.is_empty() {
             return None;
         }
         // a name the body also declares may be a capture used outside that declaration's
@@ -115,7 +117,21 @@ impl Lcx<'_> {
             }
             // a function value is lent as `inout` (calling a Rust closure needs `&mut`)
             let is_fn = matches!(t.kind, TypeKind::Function { .. }) || self.fcx_ref().fn_params.contains(n);
-            let mode = if mutated.contains(n) || is_fn { ParamMode::Inout } else { ParamMode::Borrowing };
+            // a variable an escaping closure shares (`boxes.rs`): the function gets a reference
+            // to its box (an owned parameter, `__TsBoxParam<T>`)
+            let boxed = fcx.boxed_vars.contains_key(n);
+            let mode = if boxed {
+                ParamMode::Owned
+            } else if mutated.contains(n) || is_fn {
+                ParamMode::Inout
+            } else {
+                ParamMode::Borrowing
+            };
+            let t = if boxed {
+                Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: super::boxes::BOX_PARAM_TYPE.into(), span }, generic_args: vec![t] }]), span }
+            } else {
+                t
+            };
             caps.push((n.clone(), mode));
             new_params.push(Param {
                 label: None,
@@ -202,6 +218,8 @@ impl Lcx<'_> {
             let v = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: sp }, vec![]), span: sp };
             let value = match mode {
                 ParamMode::Inout => Expr { kind: ExprKind::InOut(Box::new(v)), span: sp },
+                // a boxed variable's box (`boxes.rs`)
+                ParamMode::Owned => Expr { kind: ExprKind::Ident(Ident { name: format!("{}{n}", super::boxes::BOX_RC_PREFIX), span: sp }, vec![]), span: sp },
                 _ => Expr { kind: ExprKind::Ownership(OwnershipOp::Borrow, Box::new(v)), span: sp },
             };
             out.push(Arg { label: None, value, span: sp });
