@@ -1,8 +1,9 @@
 # Closures
 
 Closures have Swift's syntax and Rust's semantics. A closure is a Rust closure; it captures
-variables by borrowing them or by moving them into itself, and there are no shared, mutable capture
-boxes.
+variables by borrowing them or by moving them into itself. A variable that an escaping closure
+changes, or that changes after an escaping closure captured it, is shared through a box, as in
+Swift ([below](#escaping-closures-share-the-variables-they-change)).
 
 ## Syntax
 
@@ -371,9 +372,8 @@ print(count)
 2
 ```
 
-A returned closure owns its own copy of what it captured. There is no shared box: two counters made
-by the same function are independent, and the closure's state is not visible to the code that
-created it.
+Each call of a function that returns a closure makes a new variable for it: two counters made by
+the same function are independent.
 
 ```swift
 func makeCounter(start: Int) -> () -> Int {
@@ -400,16 +400,56 @@ print(greet())
 hi ann
 ```
 
-While a closure that changes `count` is alive, `count` itself is borrowed by it: reading `count`
-between two calls of `increment` is a borrow error, because Rust closures do not share a box with
-the enclosing scope.
+While a closure that does not escape and changes `count` is alive, `count` itself is borrowed by
+it: reading `count` between two calls of `increment` is a borrow error.
+
+## Escaping closures share the variables they change
+
+A closure that escapes (one that is returned, stored, or passed to an `@escaping` parameter, and a
+nested function used that way) shares a variable it captures with the code that made it when
+either side changes it. The variable lives in a box, `Rc<rustyswift_rt::Field<T>>`, that both
+use, so a change on one side is seen on the other, as in Swift:
+
+```swift
+final class Button {
+    var actions: [() -> Void] = []
+    func onTap(_ f: @escaping () -> Void) { actions.append(f) }
+    func tap() { for a in actions { a() } }
+}
+
+func run() {
+    var taps = 0
+    let b = Button()
+    b.onTap { taps += 1 }
+    b.onTap { print("seen", taps) }
+    b.tap()
+    taps += 10
+    b.tap()
+    print("taps", taps)
+}
+run()
+```
+
+```output
+seen 1
+seen 12
+taps 12
+```
+
+A variable no escaping closure captures, or that nothing changes once one has, is not boxed: it
+keeps the plain lowering. A `[n]` capture-list entry copies the value when the closure is made.
+The box is not shared between threads: a `@Sendable` closure, or an escaping `async` one, cannot
+change what it captures, as in Swift 6 ("mutation of captured var in concurrently-executing
+code"). A variable that a recursive nested function uses is not boxed (the function takes it as a
+parameter, which a closure that escapes cannot share).
 
 ## How this differs from Swift
 
-- Swift closures are reference types that share captured variables through heap boxes; changes
-  made by the closure are visible outside it, and the other way round. RustySwift closures own or
-  borrow their captures as Rust closures do, and there is no shared box.
-- A closure that mutates its captures borrows them mutably while it is alive.
+- Swift closures share every captured variable through a heap box. A RustySwift closure that does
+  not escape borrows its captures as a Rust closure does; an escaping one shares, through a box,
+  the variables it or the enclosing code changes, and copies the others.
+- A closure that does not escape and mutates its captures borrows them mutably while it is alive.
+- A variable that a recursive nested function uses is not shared with an escaping closure.
 - A global variable is not captured: a closure that names one reads and writes the global itself,
   as in Swift. A top-level `var` that a stored closure in top-level code names (assigned to a
   property, put in an array, or passed to an `@escaping` parameter: `button.onTap = { taps += 1 }`)

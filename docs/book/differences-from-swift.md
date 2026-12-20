@@ -82,15 +82,18 @@ variable) is a compile-time error. Swift checks some of these statically and the
 Class `var` properties and global variables are the exception: they are checked at run time, as
 in Swift.
 
-### Closures do not share captured variables
+### Only escaping closures share captured variables
 
-A Swift closure captures variables by reference, through a shared box: changes are visible on both
-sides. A RustySwift closure borrows its captures (if it does not escape) or moves them into itself (if
-it is stored or returned). A closure that changes its captures borrows them mutably while it is alive.
+A Swift closure captures every variable by reference, through a shared box. A RustySwift closure
+that does not escape borrows its captures, and one that changes them borrows them mutably while it is
+alive. An escaping closure (stored, returned, or passed to an `@escaping` parameter) shares a
+variable through a box, `Rc<rustyswift_rt::Field<T>>`, when it or the enclosing code changes the
+variable after the closure is made, so changes are visible on both sides as in Swift; it copies the
+variables nobody changes. A variable that a recursive nested function uses is not boxed.
 
-**Why:** shared mutable boxes are reference-counted, mutable shared state, which Rust only allows
-through `Rc<RefCell<…>>`. Rust closures give the same expressiveness for the common cases without
-any allocation. See [Closures](reference/closures.md).
+**Why:** a box is reference-counted, mutable shared state, which costs an allocation and a check
+on each access. Rust closures give the same behaviour without it wherever no one can see the
+difference. See [Closures](reference/closures.md#escaping-closures-share-the-variables-they-change).
 
 ### A stored closure is reference-counted
 

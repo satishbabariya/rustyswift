@@ -2264,6 +2264,11 @@ impl<'a> Lcx<'a> {
             let m = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: id.span.shrink_to_lo() }), Ident { name: p, span: id.span }), span: id.span };
             return self.expr(&m);
         }
+        // a variable an escaping closure shares: a read of its box (`boxes.rs`)
+        if gargs.is_empty() && self.boxed_var(name).is_some() {
+            let m = self.box_member(id);
+            return self.expr(&m);
+        }
         // `[weak x]` / `[unowned x]` captures read through the reference
         if gargs.is_empty() && self.fns.last().is_some_and(|f| f.ref_captures.contains_key(name)) {
             let v = self.rb.expr_ident(name, sp);
@@ -2839,6 +2844,11 @@ impl<'a> Lcx<'a> {
             ExprKind::Paren(inner) => {
                 let i = self.place(inner, mutable);
                 self.rb.paren(i, sp)
+            }
+            // a boxed variable (`boxes.rs`): as a class property, `__tsBox.x`
+            ExprKind::Ident(id, ga) if ga.is_empty() && self.boxed_var(&id.name).is_some() => {
+                let m = self.box_member(id);
+                self.place(&m, mutable)
             }
             // a global cell (#220): as a class property, `__tsG.x`
             ExprKind::Ident(id, ga) if ga.is_empty() && (self.global_cell(&id.name).is_some() || self.qualified_extern_cell(id)) => {
@@ -7598,11 +7608,39 @@ impl<'a> Lcx<'a> {
         // `{ var n = 0; return { n += 1; return n } }`)
         let changed_caps = if boxed { super::lifted::changed_outer(&c.body.stmts, &crate::fx::HashSet::default(), self) } else { Default::default() };
         let mut nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
+        // the boxed variables the closure uses (`boxes.rs`): it shares their boxes
+        let parent_boxed = self.fns.last().map(|f| f.boxed_vars.clone()).unwrap_or_default();
+        let own_names: crate::fx::HashSet<String> =
+            c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.clone())).chain(c.captures.iter().map(|k| k.name.name.clone())).collect();
+        let mut inner_boxed = parent_boxed.clone();
+        inner_boxed.retain(|n, _| !own_names.contains(n));
+        let shared_boxes = if inner_boxed.is_empty() { vec![] } else { self.nested_captures(c, &inner_boxed.keys().cloned().collect()) };
+        // (and the local closures that share them: copies)
+        let mut box_fns = self.fns.last().map(|f| f.box_fns.clone()).unwrap_or_default();
+        box_fns.retain(|n| !own_names.contains(n));
+        let shared_fns = if box_fns.is_empty() { vec![] } else { self.nested_captures(c, &box_fns) };
+        nested_caps.retain(|n| !parent_boxed.contains_key(n));
         nested_caps.retain(|n| !changed_caps.contains(n) || self.fns.last().is_some_and(|f| f.vars.get(n).is_some_and(|t| self.class_of_type(t).is_some())));
         // capture lists, and `self` in a class (`class.rs`)
         self.capture_precopied.extend(nested_caps.iter().cloned());
-        let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
+        let shares_escaping = self.box_escaping.contains(&c.body.span);
+        let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes || shares_escaping, sp);
         self.capture_precopied.clear();
+        // (a closure that borrows its captures borrows the boxes too: only one that owns its
+        // captures, or escapes as the analysis found, gets its own references)
+        let owns = boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty() || shares_escaping;
+        let (shared_boxes, shared_fns) = if owns { (shared_boxes, shared_fns) } else { (vec![], vec![]) };
+        for n in &shared_boxes {
+            let r = self.rb.addr_of(false, self.rb.expr_ident(n, sp), sp);
+            let cl = self.rb.call_global(&["std", "rc", "Rc", "clone"], thin_vec![r], sp);
+            capture_pre.push(self.rb.local(self.rb.pat_ident(n, false, sp), None, Some(cl), None, sp));
+        }
+        for n in &shared_fns {
+            let r = self.rb.addr_of(false, self.rb.expr_ident(n, sp), sp);
+            let cl = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], sp);
+            capture_pre.push(self.rb.local(self.rb.pat_ident(n, true, sp), None, Some(cl), None, sp));
+        }
+        let shares = !shared_boxes.is_empty() || !shared_fns.is_empty();
         let in_class = class_self.is_some();
         for n in &nested_caps {
             let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);
@@ -7651,7 +7689,7 @@ impl<'a> Lcx<'a> {
                 .filter(|n| n != "self" && !own.contains(n.as_str()))
                 .filter(|n| parent.is_some_and(|f| f.locals.contains(n) && !f.deref_names.contains(n) && !f.fn_params.contains(n)))
                 .filter(|n| !self.fns.last().and_then(|f| f.vars.get(n)).is_some_and(|t| self.class_of_type(t).is_some()))
-                .filter(|n| !nested_caps.contains(n))
+                .filter(|n| !nested_caps.contains(n) && !parent_boxed.contains_key(n))
                 .collect();
             names.sort();
             for n in names {
@@ -7699,6 +7737,8 @@ impl<'a> Lcx<'a> {
             is_static: parent_static,
             boxed_ret: !is_async,
             clone_caps: nested_caps.iter().filter(|n| !vars_fn.contains(*n)).cloned().collect(),
+            boxed_vars: inner_boxed,
+            box_fns,
             is_async,
             shared_async_fns,
             named_params: c.params.is_some(),
@@ -7835,6 +7875,7 @@ impl<'a> Lcx<'a> {
                 capture_pre.push(self.rb.local(self.rb.pat_ident(SELF_COPY, false, sp), None, Some(cl), None, sp));
             }
         }
+        self.closure_shares_boxes = shares;
         let mut clo = self.rb.closure(params, ret, body, boxed || escapes || !c.captures.is_empty() || !capture_pre.is_empty(), sp);
         if (async_expected || inferred_async) && let r::ExprKind::Closure(cl) = &mut clo.kind {
             cl.coroutine_marker = Some(r::CoroutineMarker::new(r::CoroutineKind::Async, sp));
@@ -9574,6 +9615,17 @@ impl<'a> Lcx<'a> {
             || matches!(&e.kind, ExprKind::Call(c, _) if matches!(&c.kind, ExprKind::Member(_, n)
                 if MUTATING_BUILTINS.contains(&n.name.as_str())
                     || self.ix.methods_by_base.get(&n.name).is_some_and(|v| v.iter().any(|(_, f)| f.mutating))));
+        // `obj.p?.x = v`: the chain changes a class's (or a global's, or a shared variable's)
+        // property: the whole chain is one `modify` access, so the change is to the property
+        // (when the property is reached before the chain's `?`: `head?.prev = n` changes the
+        // object's `prev`, which the assignment itself reaches)
+        if assign
+            && let Some(root) = self.class_place_root(top)
+            && root.prop.kind == crate::index::PropKind::Var
+            && super::class::walk_expr(&root.base, &mut |x| !matches!(x.kind, ExprKind::OptionalChain(_)))
+        {
+            return self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.optional_chain(e, sp));
+        }
         self.chain_labels.push((label.clone(), mutable));
         // every step of the spine belongs to this chain (`a?.b.f()`: `a?.b` is not a chain of its own)
         let mark = self.chain_tops.len();

@@ -82,7 +82,9 @@ impl Lcx<'_> {
         }
         names.sort();
         names.dedup();
-        if names.is_empty() {
+        // (a variable an escaping closure shares is reached through its box, `boxes.rs`: the
+        // function stays a closure that shares it too)
+        if names.is_empty() || names.iter().any(|n| fcx.boxed_vars.contains_key(n)) {
             return None;
         }
         // a name the body also declares may be a capture used outside that declaration's

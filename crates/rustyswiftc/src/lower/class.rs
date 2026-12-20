@@ -377,6 +377,11 @@ impl<'a> Lcx<'a> {
     /// `base.name` / an implicit member, split into (base, name).
     fn as_member(&self, e: &Expr) -> Option<(Expr, Ident)> {
         match &e.kind {
+            // a variable an escaping closure shares is a property of its box (`boxes.rs`)
+            ExprKind::Ident(id, g) if g.is_empty() && self.boxed_var(&id.name).is_some() => {
+                let ExprKind::Member(b, n) = self.box_member(id).kind else { unreachable!() };
+                Some((*b, n))
+            }
             // a global cell is a property of the globals (#220)
             ExprKind::Ident(id, g) if g.is_empty() && (self.global_cell(&id.name).is_some() || self.qualified_extern_cell(id)) => {
                 let ExprKind::Member(b, n) = self.cell_member(id).kind else { unreachable!() };
@@ -414,6 +419,11 @@ impl<'a> Lcx<'a> {
         if super::globals::is_cell_marker(base) {
             return self.global_cells.get(name).map(|p| (String::new(), p.clone()));
         }
+        if super::boxes::is_box_marker(base) {
+            let ty = self.boxed_var(name)?.clone();
+            let prop = ClassProp { name: name.to_string(), kind: PropKind::Var, ty, default: None, span: base.span };
+            return Some((super::boxes::BOX_CLASS.to_string(), prop));
+        }
         if matches!(base.kind, ExprKind::SelfValue) && self.fns.last().is_some_and(|f| f.init.is_some()) {
             return None; // phase 1: the `__self_<p>` locals
         }
@@ -432,7 +442,7 @@ impl<'a> Lcx<'a> {
     /// The class property a place is rooted at (the one nearest the place).
     pub fn class_place_root(&self, e: &Expr) -> Option<ClassRoot> {
         match &e.kind {
-            ExprKind::Paren(i) | ExprKind::ForceUnwrap(i) => self.class_place_root(i),
+            ExprKind::Paren(i) | ExprKind::ForceUnwrap(i) | ExprKind::OptionalChain(i) => self.class_place_root(i),
             ExprKind::Subscript(b, _) => self.class_place_root(b),
             _ => {
                 let (base, name) = self.as_member(e)?;
@@ -518,6 +528,10 @@ impl<'a> Lcx<'a> {
     /// the reference when it can be borrowed (`obj.child.name`, `opt!.m()`).
     pub fn class_recv(&mut self, e: &Expr) -> PExpr {
         let sp = self.sp(e.span);
+        // (a boxed variable is its own receiver: `class_field`)
+        if super::boxes::is_box_marker(e) {
+            return self.rb.unit(sp);
+        }
         match &e.kind {
             ExprKind::Paren(i) => return self.class_recv(i),
             ExprKind::SelfValue => {
@@ -575,6 +589,9 @@ impl<'a> Lcx<'a> {
     }
 
     fn prop_label(class: &str, prop: &str) -> String {
+        if class == super::boxes::BOX_CLASS {
+            return prop.to_string();
+        }
         if class.is_empty() {
             // a global (#220), or a `static var` (#241)
             return super::globals::cell_label(prop);
@@ -642,7 +659,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// `recv.p.<method>("C.p", |__p| inner)`, where `inner` sees the property as `(*__p)`.
-    fn class_access(
+    pub(super) fn class_access(
         &mut self,
         base: &Expr,
         class: &str,
@@ -1605,6 +1622,8 @@ impl<'a> Lcx<'a> {
             let val = match cap.ownership {
                 // `[rx]` of a local not used after the closure is created: the closure takes it
                 // (a `Receiver` cannot be copied, #443)
+                // `[n]` of a boxed variable (`boxes.rs`): its value now
+                None if self.boxed_var(&cap.name.name).is_some() => self.expr(&id),
                 None if self.last_captures.contains(&cap.name.span) => self.place(&id, false),
                 None => self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![r], csp),
                 Some(RefOwnership::Weak) => {

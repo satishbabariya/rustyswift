@@ -34,6 +34,8 @@ impl<'a> Lcx<'a> {
         let f = self.fcx();
         let scope = DeferScope { blocks: vec![], breakables: f.breakables.len(), dos: f.do_labels.len() };
         f.defers.push(scope);
+        // the variables escaping closures share (`boxes.rs`)
+        self.find_boxed_vars(stmts);
         for (i, s) in stmts.iter().enumerate() {
             // a nested function the rest of the block returns (`return next`, or `next` as the
             // last expression): it escapes, so its closure owns what it captures
@@ -690,6 +692,7 @@ impl<'a> Lcx<'a> {
                 };
                 let var_ty = var_ty.or(fn_literal_annot.clone());
                 let impl_fn = annot.is_none() && v.init.as_ref().is_some_and(|e| matches!(e.kind, ExprKind::Closure(_)) || self.impl_fn_value(e));
+                self.closure_shares_boxes = false;
                 let mut init = match &fn_literal_annot {
                     // (the declared result type stays on the closure, which an unboxed closure
                     // otherwise leaves to inference)
@@ -723,13 +726,33 @@ impl<'a> Lcx<'a> {
                 self.unshadow(&v.pattern);
                 self.bind_pattern(&v.pattern, var_ty.as_ref());
                 if let PatternKind::Ident(n) = &v.pattern.kind {
+                    let shares = std::mem::take(&mut self.closure_shares_boxes) && matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Closure(_)));
                     let f = self.fcx();
                     if impl_fn { f.impl_fns.insert(n.name.clone()); } else { f.impl_fns.remove(&n.name); }
+                    if shares { f.box_fns.insert(n.name.clone()); }
                 }
                 if let (PatternKind::Ident(n), Some(Expr { kind: ExprKind::Tuple(args), .. })) = (&v.pattern.kind, v.init.as_ref()) {
                     let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
                     let f = self.fcx();
                     if labels.iter().any(Option::is_some) { f.tuple_labels.insert(n.name.clone(), labels); } else { f.tuple_labels.remove(&n.name); }
+                }
+                // a variable an escaping closure shares: `let n = Rc::new(Field::new(v));`
+                if let Some(id) = super::globals::simple_binding(&v.pattern)
+                    && self.box_decls.contains(&id.span)
+                    && let Some(init) = init.take()
+                {
+                    let isp = init.span;
+                    let field = match &ty {
+                        Some(t) => self.rb.ty_global_generic(&["rustyswift_rt", "Field"], thin_vec![t.clone()], isp),
+                        None => self.rb.ty_infer(isp),
+                    };
+                    let rc_ty = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![field], isp);
+                    let cell = self.rb.call_global(&["rustyswift_rt", "Field", "new"], thin_vec![init], isp);
+                    let rc = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![cell], isp);
+                    let pat = self.rb.pat_ident(&id.name, false, self.sp(id.span));
+                    out.push(self.rb.local(pat, Some(rc_ty), Some(rc), None, sp));
+                    self.fcx().boxed_vars.insert(id.name.clone(), var_ty.clone());
+                    return;
                 }
                 out.push(self.rb.local(pat, ty, init, None, sp));
             }
