@@ -60,6 +60,43 @@ pub fn parse_facts(text: &str, texts: &HashMap<PathBuf, String>) -> FactsDb {
     db
 }
 
+/// The edit between two texts: the lengths of their common prefix and common suffix (which do
+/// not overlap).
+pub fn diff_bounds(old: &str, new: &str) -> (usize, usize) {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut p = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    while !old.is_char_boundary(p) {
+        p -= 1;
+    }
+    let max = a.len().min(b.len()) - p;
+    let mut s = a.iter().rev().zip(b.iter().rev()).take(max).take_while(|(x, y)| x == y).count();
+    while !old.is_char_boundary(a.len() - s) || !new.is_char_boundary(b.len() - s) {
+        s -= 1;
+    }
+    (p, s)
+}
+
+/// The bytes `lo..hi` of the new text as offsets in the old one, when the edit between them
+/// (`diff_bounds`) leaves them alone.
+pub fn map_through(bounds: (usize, usize), old_len: usize, new_len: usize, lo: usize, hi: usize) -> Option<(usize, usize)> {
+    let (p, s) = bounds;
+    if hi <= p {
+        Some((lo, hi))
+    } else if lo >= new_len - s {
+        Some((lo + old_len - new_len, hi + old_len - new_len))
+    } else {
+        None
+    }
+}
+
+/// The bytes `lo..hi` of `current` as offsets in `checked` (see `map_through`).
+pub fn map_span(checked: &str, current: &str, lo: usize, hi: usize) -> Option<(usize, usize)> {
+    if checked == current {
+        return Some((lo, hi));
+    }
+    map_through(diff_bounds(checked, current), checked.len(), current.len(), lo, hi)
+}
+
 /// The identifier at byte `off` (or just before it, at its end): `(lo, hi, name)`.
 pub fn ident_at(text: &str, off: usize) -> Option<(usize, usize, &str)> {
     let is_id = |c: char| c.is_alphanumeric() || c == '_';
@@ -92,6 +129,25 @@ pub struct Binding {
     pub decl: String,
     /// written with a type annotation
     pub annotated: bool,
+    /// the annotated type as written (`Int`, `[String]`)
+    pub ty: Option<String>,
+    /// where its value comes from, when it has no annotation (for completion's types)
+    pub origin: Origin,
+}
+
+/// Where a binding's value comes from.
+#[derive(Clone, Debug, Default)]
+pub enum Origin {
+    #[default]
+    Unknown,
+    /// `let x = e`
+    Init(Expr),
+    /// `if let x = e`: `e` unwrapped
+    Unwrap(Expr),
+    /// `if let x`: the variable `x` outside, unwrapped
+    UnwrapName(String),
+    /// `for x in e`: an element of `e`
+    Element(Expr),
 }
 
 struct Collector<'a> {
@@ -115,6 +171,10 @@ impl Collector<'_> {
     }
 
     fn pattern(&mut self, p: &Pattern, bound: bool, kind: BindKind, scope: Span, ann: Option<&Type>) {
+        self.pattern_from(p, bound, kind, scope, ann, Origin::Unknown)
+    }
+
+    fn pattern_from(&mut self, p: &Pattern, bound: bool, kind: BindKind, scope: Span, ann: Option<&Type>, origin: Origin) {
         match &p.kind {
             PatternKind::Ident(id) if bound => {
                 let kw = if kind == BindKind::Var { "var" } else { "let" };
@@ -122,13 +182,14 @@ impl Collector<'_> {
                     Some(t) => format!("{kw} {}: {}", id.name, self.text(t.span)),
                     None => format!("{kw} {}", id.name),
                 };
-                self.out.push(Binding { name: id.name.clone(), span: id.span, scope, decl, annotated: ann.is_some() });
+                let ty = ann.map(|t| self.text(t.span));
+                self.out.push(Binding { name: id.name.clone(), span: id.span, scope, decl, annotated: ann.is_some(), ty, origin });
             }
             PatternKind::Binding { is_let, inner } => {
                 let k = if *is_let { BindKind::Let } else { BindKind::Var };
-                self.pattern(inner, true, k, scope, ann)
+                self.pattern_from(inner, true, k, scope, ann, origin)
             }
-            PatternKind::Typed(inner, t) => self.pattern(inner, bound, kind, scope, Some(t)),
+            PatternKind::Typed(inner, t) => self.pattern_from(inner, bound, kind, scope, Some(t), origin),
             PatternKind::Tuple(ps) => ps.iter().for_each(|q| self.pattern(q, bound, kind, scope, None)),
             PatternKind::OptionalSome(inner) | PatternKind::Cast(inner, _) => self.pattern(inner, bound, kind, scope, ann),
             PatternKind::EnumCase { payload: Some(args), .. } => {
@@ -141,7 +202,8 @@ impl Collector<'_> {
     fn params(&mut self, ps: &[Param], scope: Span) {
         for p in ps {
             if let Some(n) = &p.name {
-                self.out.push(Binding { name: n.name.clone(), span: n.span, scope, decl: self.text(p.span), annotated: true });
+                let ty = Some(self.text(p.ty.span));
+                self.out.push(Binding { name: n.name.clone(), span: n.span, scope, decl: self.text(p.span), annotated: true, ty, origin: Origin::Unknown });
             }
         }
     }
@@ -171,7 +233,8 @@ impl Collector<'_> {
                 let kind = if v.is_let { BindKind::Let } else { BindKind::Var };
                 // a variable is visible from its declaration on
                 let vis = Span::new(it.span.lo, scope.hi.max(it.span.hi));
-                self.pattern(&v.pattern, true, kind, vis, v.ty.as_ref());
+                let origin = v.init.clone().map_or(Origin::Unknown, Origin::Init);
+                self.pattern_from(&v.pattern, true, kind, vis, v.ty.as_ref(), origin);
                 if let Some(e) = &v.init {
                     self.expr(e);
                 }
@@ -204,7 +267,12 @@ impl Collector<'_> {
                         self.expr(e);
                     }
                     let k = if *is_let { BindKind::Let } else { BindKind::Var };
-                    self.pattern(pattern, true, k, Span::new(span.lo, scope_hi), ty.as_ref());
+                    let origin = match (init, &pattern.kind) {
+                        (Some(e), _) => Origin::Unwrap(e.clone()),
+                        (None, PatternKind::Ident(id)) => Origin::UnwrapName(id.name.clone()),
+                        _ => Origin::Unknown,
+                    };
+                    self.pattern_from(pattern, true, k, Span::new(span.lo, scope_hi), ty.as_ref(), origin);
                 }
                 Condition::Case { pattern, init, span } => {
                     self.expr(init);
@@ -232,7 +300,7 @@ impl Collector<'_> {
             }
             StmtKind::For { pattern, seq, where_clause, body, is_case, .. } => {
                 self.expr(seq);
-                self.pattern(pattern, !*is_case, BindKind::Let, Span::new(pattern.span.lo, body.span.hi), None);
+                self.pattern_from(pattern, !*is_case, BindKind::Let, Span::new(pattern.span.lo, body.span.hi), None, Origin::Element(seq.clone()));
                 if let Some(w) = where_clause {
                     self.expr(w);
                 }
@@ -298,7 +366,8 @@ impl Collector<'_> {
             ExprKind::Closure(c) => {
                 for p in c.params.iter().flatten() {
                     if let Some(n) = &p.name {
-                        self.out.push(Binding { name: n.name.clone(), span: n.span, scope: e.span, decl: self.text(p.span), annotated: p.ty.is_some() });
+                        let ty = p.ty.as_ref().map(|t| self.text(t.span));
+                        self.out.push(Binding { name: n.name.clone(), span: n.span, scope: e.span, decl: self.text(p.span), annotated: p.ty.is_some(), ty, origin: Origin::Unknown });
                     }
                 }
                 self.block(&c.body);
@@ -342,7 +411,7 @@ impl Collector<'_> {
 }
 
 /// The binding that `name` at `off` refers to: visible there, innermost, latest.
-fn resolve_local<'a>(bs: &'a [Binding], name: &str, off: u32) -> Option<&'a Binding> {
+pub fn resolve_local<'a>(bs: &'a [Binding], name: &str, off: u32) -> Option<&'a Binding> {
     bs.iter()
         .filter(|b| b.name == name && b.scope.lo <= off && off <= b.scope.hi && b.span.lo <= off)
         .max_by_key(|b| (b.scope.lo, b.span.lo))
@@ -467,6 +536,18 @@ pub fn decl_at(def: &Loc, text: &str) -> Option<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spans_map_around_an_edit() {
+        let old = "let a = 1\nlet b = a\n";
+        let new = "let a = 1\nlet c = 2\nlet b = a\n";
+        assert_eq!(map_span(old, new, 4, 5), Some((4, 5)));
+        let b_new = new.find("b =").unwrap();
+        assert_eq!(map_span(old, new, b_new, b_new + 1), Some((old.find("b =").unwrap(), old.find("b =").unwrap() + 1)));
+        let c = new.find("c =").unwrap();
+        assert_eq!(map_span(old, new, c, c + 1), None);
+        assert_eq!(diff_bounds("abc", "abc"), (3, 0));
+    }
 
     #[test]
     fn identifiers_at_a_position() {

@@ -62,13 +62,19 @@ fn is_notification(method: &str) -> bool {
 
 /// Every field of `want` is in `got` and matches; arrays match element by element and have the
 /// same length.
-fn matches(want: &Json, got: &Json) -> bool {
+/// With `some` (`<~`), an array matches when its expected elements match some of its elements,
+/// in order.
+fn matches_in(want: &Json, got: &Json, some: bool) -> bool {
     match (want, got) {
         (Json::Obj(w), Json::Obj(_)) => w.iter().all(|(k, v)| {
             let g = got.get(k);
-            if v.is_null() { matches!(got, Json::Obj(m) if m.iter().any(|(gk, gv)| gk == k && gv.is_null())) } else { matches(v, g) }
+            if v.is_null() { matches!(got, Json::Obj(m) if m.iter().any(|(gk, gv)| gk == k && gv.is_null())) } else { matches_in(v, g, some) }
         }),
-        (Json::Arr(w), Json::Arr(g)) => w.len() == g.len() && w.iter().zip(g).all(|(a, b)| matches(a, b)),
+        (Json::Arr(w), Json::Arr(g)) if some => {
+            let mut it = g.iter();
+            w.iter().all(|a| it.any(|b| matches_in(a, b, some)))
+        }
+        (Json::Arr(w), Json::Arr(g)) => w.len() == g.len() && w.iter().zip(g).all(|(a, b)| matches_in(a, b, some)),
         _ => want == got,
     }
 }
@@ -128,7 +134,7 @@ impl Session {
 
     /// Wait for a message matching `want`. Notifications that don't match are skipped; a
     /// response that doesn't match fails.
-    fn expect(&mut self, want: &Json) -> Result<(), String> {
+    fn expect(&mut self, want: &Json, some: bool) -> Result<(), String> {
         let deadline = Instant::now() + WAIT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -138,7 +144,7 @@ impl Session {
                 Err(RecvTimeoutError::Disconnected) => return Err(format!("the server closed its output; wanted {}", want.dump())),
             };
             self.seen.push(got.dump());
-            if matches(want, &got) {
+            if matches_in(want, &got, some) {
                 return Ok(());
             }
             if got.get("method").is_null() {
@@ -215,9 +221,9 @@ fn play_in(dir: &Path, script: &str) -> Result<(), String> {
         if let Some(rest) = line.strip_prefix("->") {
             let msg = Json::parse(&expand(rest, dir)).map_err(|e| at(format!("bad JSON: {e}")))?;
             s.send(msg);
-        } else if let Some(rest) = line.strip_prefix("<-") {
+        } else if let Some((rest, some)) = line.strip_prefix("<-").map(|r| (r, false)).or_else(|| line.strip_prefix("<~").map(|r| (r, true))) {
             let want = Json::parse(&expand(rest, dir)).map_err(|e| at(format!("bad JSON: {e}")))?;
-            s.expect(&want).map_err(|e| at(format!("{e}\n     (received so far: {})", s.seen.join("\n       "))))?;
+            s.expect(&want, some).map_err(|e| at(format!("{e}\n     (received so far: {})", s.seen.join("\n       "))))?;
         } else if let Some(rest) = line.strip_prefix("copy ") {
             let (from, to) = rest.trim().split_once(' ').ok_or_else(|| at("`copy <from> <to>`".into()))?;
             std::fs::copy(dir.join(from), dir.join(to.trim())).map_err(|e| at(format!("copy: {e}")))?;

@@ -5,7 +5,13 @@ gives you:
 - errors and warnings when a file is opened or saved;
 - the outline;
 - go to definition;
-- hover, with the types the compiler inferred.
+- hover, with the types the compiler inferred;
+- completion, including the standard library's members and protocol requirement stubs;
+- signature help;
+- find references and rename, across the package;
+- workspace symbols;
+- formatting (indentation only);
+- semantic highlighting, on top of the grammar's.
 
 The extension is not published. Install it from this directory. It needs an installed `rustyswift`
 (see the main README's "Install" section) and Node.js with npm.
