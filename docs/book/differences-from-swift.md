@@ -89,7 +89,7 @@ that does not escape borrows its captures, and one that changes them borrows the
 alive. An escaping closure (stored, returned, or passed to an `@escaping` parameter) shares a
 variable through a box, `Rc<rustyswift_rt::Field<T>>`, when it or the enclosing code changes the
 variable after the closure is made, so changes are visible on both sides as in Swift; it copies the
-variables nobody changes. A variable that a recursive nested function uses is not boxed.
+variables nobody changes.
 
 **Why:** a box is reference-counted, mutable shared state, which costs an allocation and a check
 on each access. Rust closures give the same behaviour without it wherever no one can see the

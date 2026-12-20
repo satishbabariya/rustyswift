@@ -137,6 +137,12 @@ impl<'a> Lcx<'a> {
             return out;
         }
         let sp = self.sp(t.span);
+        // a lifted function's parameter for a boxed variable (`boxes.rs`)
+        if let Some(inner) = super::boxes::box_param_inner(t) {
+            let inner = self.ty(inner, TyPos::Other);
+            let field = self.rb.ty_global_generic(&["rustyswift_rt", "Field"], thin_vec::thin_vec![inner], sp);
+            return self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![field], sp);
+        }
         // the type-erased key paths read a value as `Any`, which rustyswift does not have
         if let TypeKind::Path(segs) = &t.kind
             && let [s] = segs.as_slice()

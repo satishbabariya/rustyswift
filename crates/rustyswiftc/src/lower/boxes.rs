@@ -23,6 +23,21 @@ pub const BOX_MARKER: &str = "__tsBox";
 /// The "class" a boxed variable is a property of (`class_prop_of`).
 pub const BOX_CLASS: &str = "$box";
 
+/// The type of a lifted nested function's parameter that receives a box (`lifted.rs`):
+/// `__TsBoxParam<T>` is `Rc<rustyswift_rt::Field<T>>`.
+pub const BOX_PARAM_TYPE: &str = "__TsBoxParam";
+/// `__tsBoxRc_n`: a new reference to the box of `n` (`Rc::clone(&n)`), the argument a lifted
+/// function's call passes for it.
+pub const BOX_RC_PREFIX: &str = "__tsBoxRc_";
+
+/// `__TsBoxParam<T>`'s `T`.
+pub fn box_param_inner(t: &Type) -> Option<&Type> {
+    match &t.kind {
+        TypeKind::Path(segs) if segs.len() == 1 && segs[0].name.name == BOX_PARAM_TYPE => segs[0].generic_args.first(),
+        _ => None,
+    }
+}
+
 /// Is `e` the marker base of a boxed variable (`__tsBox` in `__tsBox.n`)?
 pub fn is_box_marker(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name == BOX_MARKER)
@@ -174,8 +189,6 @@ struct Scan<'a, 'c, 'l> {
     at: usize,
     /// collecting `escaping_names` (pass 1) or `found` (pass 2)
     collect: bool,
-    /// nested functions that call themselves (lifted, `lifted.rs`)
-    recursive: Vec<&'a FuncDecl>,
 }
 
 impl<'a> Scan<'a, '_, '_> {
@@ -221,9 +234,6 @@ impl<'a> Scan<'a, '_, '_> {
                     self.expr(init, esc);
                 }
                 ItemKind::Func(f) => {
-                    if self.collect && !self.recursive.iter().any(|r| std::ptr::eq(*r, f)) && names(&Escaping::Func(f), &f.name.name) {
-                        self.recursive.push(f);
-                    }
                     if self.escaping_names.contains(&f.name.name) {
                         if self.collect {
                             f.body.iter().for_each(|b| self.uses_escape(b));
@@ -514,7 +524,7 @@ impl Lcx<'_> {
         if !any_body {
             return;
         }
-        let mut scan = Scan { cx: self, escaping_names: HashSet::default(), found: vec![], at: 0, collect: true, recursive: vec![] };
+        let mut scan = Scan { cx: self, escaping_names: HashSet::default(), found: vec![], at: 0, collect: true };
         // (aliases: `let f = h; return f`, to a fixed point)
         for _ in 0..4 {
             let before = scan.escaping_names.len();
@@ -535,16 +545,10 @@ impl Lcx<'_> {
             scan.stmt(s);
         }
         let found = std::mem::take(&mut scan.found);
-        let recursive = std::mem::take(&mut scan.recursive);
         let mut boxed = vec![];
         let mut escaping = vec![];
         for (i, id) in candidates {
             let x = id.name.as_str();
-            // (a recursive nested function is lifted, and takes its captures as parameters: one
-            // it uses keeps the plain lowering, `lifted.rs`)
-            if recursive.iter().any(|f| names(&Escaping::Func(f), x)) {
-                continue;
-            }
             let sharing: Vec<&Escaping<'_>> = found
                 .iter()
                 .filter(|(j, _)| *j > i)

@@ -561,6 +561,15 @@ impl<'a> Lcx<'a> {
                 shared_fns: shared.iter().map(|s| s.0.clone()).collect(),
                 ..Default::default()
             });
+            // a lifted function's boxes (`lifted.rs`): its parameter is the box itself
+            for p in &f.params {
+                if let (Some(n), Some(t)) = (&p.name, super::boxes::box_param_inner(&p.ty)) {
+                    let t = self.norm_ty(t);
+                    let fcx = self.fcx();
+                    fcx.vars.insert(n.name.clone(), t.clone());
+                    fcx.boxed_vars.insert(n.name.clone(), Some(t));
+                }
+            }
             let mut body = self.fn_body(b, f.ret.as_ref(), f.effects.throws.is_some());
             self.fns.pop();
             if new_turn && let Some(p) = &isolated_param {
