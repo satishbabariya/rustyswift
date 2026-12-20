@@ -600,9 +600,46 @@ print(await task.value, hits)
 20 2
 ```
 
+`weak` and `unowned` references to a Sendable class work as for any class: properties, locals,
+`[weak self]` and `[unowned x]` captures, and an `unowned let` stored in a Sendable class. So does
+a class-constrained protocol that refines `Sendable`: its classes are all Sendable, so an
+`any P` can hold them, be sent to other tasks, be held weakly, and be cast back with `as?`:
+
+```swift
+protocol Job: AnyObject, Sendable {
+    func run() -> Int
+}
+
+final class Square: Job {
+    let n: Int
+    init(n: Int) { self.n = n }
+    func run() -> Int { n * n }
+}
+
+final class Board {
+    weak var current: (any Job)?
+}
+
+let board = Board()
+var job: Square? = Square(n: 4)
+board.current = job
+let jobs: [any Job] = [job!, Square(n: 5)]
+print(board.current?.run() ?? 0, jobs.map { $0.run() }, jobs[0] is Square)
+let total = await Task.detached { jobs.reduce(0) { $0 + $1.run() } }.value
+job = nil
+print(total, board.current == nil, jobs.count)
+```
+
+```output
+16 [16, 25] true
+41 false 2
+```
+
+(`jobs` still holds the first object, so `board.current` is not `nil` yet.)
+
 What is not supported yet:
-- `weak` and `unowned` references to a Sendable class, and `[weak self]` inside one;
-- a Sendable class as `AnyObject`, conforming to a class-constrained protocol, or to `Error`;
+- a Sendable class as `AnyObject`, conforming to a class-constrained protocol that does not
+  refine `Sendable`, or to `Error`;
 - `@unchecked Sendable` on a class with a superclass or subclasses, or with `weak` or
   `unowned` properties; with `--threads`, an `@unchecked Sendable` class
   whose stored properties are not all Sendable, or that has a `lazy var`;

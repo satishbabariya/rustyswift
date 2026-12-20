@@ -179,7 +179,7 @@ impl<'a> Lcx<'a> {
             .collect();
         // a class-constrained protocol's existential is an `Rc<dyn P>`
         for p in self.ix.owners_for(name).into_iter().skip(1) {
-            if self.ix.class_protocols.contains(&p) {
+            if self.ix.class_protocols.contains(&p) && !self.is_arc_class_protocol(&p) {
                 self.err(s.name.span, format!("'Sendable' class '{name}' cannot conform to class-constrained protocol '{p}' yet"));
             }
         }
@@ -190,15 +190,7 @@ impl<'a> Lcx<'a> {
         let generic_word = if s.generics.params.is_empty() { "class" } else { "generic class" };
         for p in &info.props {
             match p.kind {
-                PropKind::Let => {}
-                PropKind::UnownedLet => {
-                    self.err_with_note(
-                        prop_span(s, &p.name, p.span),
-                        format!("an 'unowned' stored property of 'Sendable' class '{name}' is not supported yet"),
-                        "store a strong reference (`let`) instead",
-                    );
-                    continue;
-                }
+                PropKind::Let | PropKind::UnownedLet => {}
                 PropKind::Var if info.unsafe_props.contains(&p.name) => {}
                 PropKind::Var | PropKind::Weak | PropKind::UnownedVar => {
                     // (a `lazy var` is stored as `__lazy·x`, `crate::lazy_props`)

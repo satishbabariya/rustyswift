@@ -126,6 +126,8 @@ pub trait ClassObject: Any {
     fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any>;
     /// [`Class::ts_cast`] of the dynamic class.
     fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>>;
+    /// The `TypeId` of the dynamic class's storage (for [`ts_downcast_arc`]).
+    fn ts_object_type_id(&self) -> std::any::TypeId;
 }
 
 impl<T: Class> ClassObject for T {
@@ -140,6 +142,9 @@ impl<T: Class> ClassObject for T {
     }
     fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>> {
         Class::ts_cast(self, target)
+    }
+    fn ts_object_type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<T>()
     }
 }
 
@@ -159,6 +164,43 @@ impl<T: ?Sized + ClassObject> ClassObject for Rc<T> {
     fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>> {
         ClassObject::ts_cast(Rc::clone(&*self), target)
     }
+    fn ts_object_type_id(&self) -> std::any::TypeId {
+        (**self).ts_object_type_id()
+    }
+}
+
+/// A `Sendable` class reference (or an `any P` of a class-constrained protocol that refines
+/// `Sendable`, `Arc<dyn P>`) is a class object too, for the blanket impl of a class-constrained
+/// protocol for `Arc<T>`. It is never inside an `Rc<dyn ClassObject>`, so the `Rc` conversions
+/// only describe the reference itself.
+impl<T: ?Sized + ClassObject> ClassObject for Arc<T> {
+    fn ts_class_name(&self) -> &'static str {
+        (**self).ts_class_name()
+    }
+    fn ts_object_description(&self) -> String {
+        (**self).ts_object_description()
+    }
+    fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+    fn ts_cast(self: Rc<Self>, _target: std::any::TypeId) -> Option<Box<dyn Any>> {
+        None
+    }
+    fn ts_object_type_id(&self) -> std::any::TypeId {
+        (**self).ts_object_type_id()
+    }
+}
+
+/// `x as? C` / `x is C` for a `Sendable` class `C` and an `x` of a class-constrained protocol
+/// that refines `Sendable` (`Arc<dyn P>`): `::rustyswift_rt::ts_downcast_arc::<C, _>(&x)`.
+pub fn ts_downcast_arc<T: Class, U: ?Sized + ClassObject>(object: &Arc<U>) -> Option<Arc<T>> {
+    if (**object).ts_object_type_id() != std::any::TypeId::of::<T>() {
+        return None;
+    }
+    let raw = Arc::into_raw(Arc::clone(object)) as *const T;
+    // SAFETY: the object's dynamic type is `T` (checked above), so the allocation is an
+    // `Arc<T>`'s, which `Arc<U>` was unsized from.
+    Some(unsafe { Arc::from_raw(raw) })
 }
 
 /// Allocates a class object: the lowering of the point in an `init` where every stored
@@ -331,11 +373,11 @@ impl<T> Field<T> {
     }
 }
 
-impl<T: ?Sized> Field<WeakRef<T>> {
+impl<T: ?Sized, P: RefPtr<Target = T>> Field<WeakRef<T, P>> {
     /// Reads a `weak var`: the object, or `nil` once it is gone.
     #[track_caller]
     #[inline]
-    pub fn load(&self, at: &'static str) -> Option<Rc<T>> {
+    pub fn load(&self, at: &'static str) -> Option<P> {
         self.shared(at).get()
     }
 }
@@ -433,8 +475,7 @@ impl<T: ?Sized> fmt::Debug for SelfRef<T> {
     }
 }
 /// The self pointer of a `Sendable` class object (an `Arc`, [`alloc_sendable`]): a
-/// [`SelfRef`] that can cross threads. `weak` and `unowned` references to a `Sendable` class are
-/// not supported yet, so it has only [`SendableSelfRef::get`] and [`SendableSelfRef::id`].
+/// [`SelfRef`] that can cross threads.
 pub struct SendableSelfRef<T: ?Sized>(std::sync::Weak<T>);
 
 impl<T: ?Sized> SendableSelfRef<T> {
@@ -456,6 +497,18 @@ impl<T: ?Sized> SendableSelfRef<T> {
     #[inline]
     pub fn id(&self) -> ObjectIdentifier {
         ObjectIdentifier(self.0.as_ptr() as *const () as usize)
+    }
+
+    /// `[weak self]`: a weak reference to this object.
+    #[inline]
+    pub fn weak(&self) -> WeakRef<T, Arc<T>> {
+        WeakRef(Some(self.0.clone()))
+    }
+
+    /// `[unowned self]`: an unowned reference to this object.
+    #[inline]
+    pub fn unowned(&self) -> Unowned<T, Arc<T>> {
+        Unowned(self.0.clone())
     }
 }
 
@@ -485,18 +538,67 @@ impl<T: ?Sized> Hash for SelfRef<T> {
     fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
+/// A strong reference a `weak` or `unowned` reference can point through: an `Rc` (a class
+/// object, a class existential) or an `Arc` (a `Sendable` class object, an actor with
+/// `--threads`). [`WeakRef`] and [`Unowned`] take it as their second parameter, `Rc` by default.
+pub trait RefPtr: Clone {
+    /// The class (or `dyn` protocol) the reference points to.
+    type Target: ?Sized;
+    /// The matching weak pointer (`rc::Weak` / `sync::Weak`).
+    type WeakPtr: Clone;
+    /// A weak pointer to the same object.
+    fn ts_weak_ptr(&self) -> Self::WeakPtr;
+    /// A strong reference, if the object is alive.
+    fn ts_upgrade_ptr(weak: &Self::WeakPtr) -> Option<Self>;
+    /// The object's address (its identity), alive or not.
+    fn ts_weak_addr(weak: &Self::WeakPtr) -> *const ();
+}
+impl<T: ?Sized> RefPtr for Rc<T> {
+    type Target = T;
+    type WeakPtr = Weak<T>;
+    #[inline]
+    fn ts_weak_ptr(&self) -> Weak<T> {
+        Rc::downgrade(self)
+    }
+    #[inline]
+    fn ts_upgrade_ptr(weak: &Weak<T>) -> Option<Self> {
+        weak.upgrade()
+    }
+    #[inline]
+    fn ts_weak_addr(weak: &Weak<T>) -> *const () {
+        weak.as_ptr() as *const ()
+    }
+}
+impl<T: ?Sized> RefPtr for Arc<T> {
+    type Target = T;
+    type WeakPtr = std::sync::Weak<T>;
+    #[inline]
+    fn ts_weak_ptr(&self) -> std::sync::Weak<T> {
+        Arc::downgrade(self)
+    }
+    #[inline]
+    fn ts_upgrade_ptr(weak: &std::sync::Weak<T>) -> Option<Self> {
+        weak.upgrade()
+    }
+    #[inline]
+    fn ts_weak_addr(weak: &std::sync::Weak<T>) -> *const () {
+        weak.as_ptr() as *const ()
+    }
+}
+
 /// A `weak` reference: Swift `weak var x: C?`. Reading it gives `nil` once the object
-/// is gone. `WeakRef<dyn P>` holds any object of a class-constrained protocol `P`.
+/// is gone. `WeakRef<dyn P>` holds any object of a class-constrained protocol `P`;
+/// `WeakRef<C, Arc<C>>` points to a `Sendable` class object (it is `Send + Sync` when `C` is).
 ///
 /// Construction from a strong reference is by value, so an `Rc<C>` coerces to
 /// `Rc<dyn P>` at the call site: `WeakRef::new(obj)` where a `WeakRef<dyn P>` is expected.
-pub struct WeakRef<T: ?Sized>(Option<Weak<T>>);
+pub struct WeakRef<T: ?Sized, P: RefPtr<Target = T> = Rc<T>>(Option<P::WeakPtr>);
 
-impl<T: ?Sized> WeakRef<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> WeakRef<T, P> {
     /// `weak var x: C? = obj`.
     #[inline]
-    pub fn new(strong: Rc<T>) -> Self {
-        WeakRef(Some(Rc::downgrade(&strong)))
+    pub fn new(strong: P) -> Self {
+        WeakRef(Some(strong.ts_weak_ptr()))
     }
 
     /// `weak var x: C? = nil`.
@@ -507,43 +609,43 @@ impl<T: ?Sized> WeakRef<T> {
 
     /// `weak var x: C? = optionalObj`.
     #[inline]
-    pub fn from_optional(strong: Option<Rc<T>>) -> Self {
-        WeakRef(strong.map(|s| Rc::downgrade(&s)))
+    pub fn from_optional(strong: Option<P>) -> Self {
+        WeakRef(strong.map(|s| s.ts_weak_ptr()))
     }
 
     /// Reads the reference: `Some` while the object is alive.
     #[inline]
-    pub fn get(&self) -> Option<Rc<T>> {
-        self.0.as_ref().and_then(Weak::upgrade)
+    pub fn get(&self) -> Option<P> {
+        self.0.as_ref().and_then(P::ts_upgrade_ptr)
     }
 }
 
-impl<T: ?Sized> Clone for WeakRef<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> Clone for WeakRef<T, P> {
     fn clone(&self) -> Self {
         WeakRef(self.0.clone())
     }
 }
-impl<T: ?Sized> Default for WeakRef<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> Default for WeakRef<T, P> {
     fn default() -> Self {
         WeakRef(None)
     }
 }
-impl<T: ?Sized> From<Rc<T>> for WeakRef<T> {
-    fn from(strong: Rc<T>) -> Self {
+impl<T: ?Sized, P: RefPtr<Target = T>> From<P> for WeakRef<T, P> {
+    fn from(strong: P) -> Self {
         WeakRef::new(strong)
     }
 }
-impl<T: ?Sized> From<&Rc<T>> for WeakRef<T> {
-    fn from(strong: &Rc<T>) -> Self {
-        WeakRef(Some(Rc::downgrade(strong)))
+impl<T: ?Sized, P: RefPtr<Target = T>> From<&P> for WeakRef<T, P> {
+    fn from(strong: &P) -> Self {
+        WeakRef(Some(strong.ts_weak_ptr()))
     }
 }
-impl<T: ?Sized> From<Option<Rc<T>>> for WeakRef<T> {
-    fn from(strong: Option<Rc<T>>) -> Self {
+impl<T: ?Sized, P: RefPtr<Target = T>> From<Option<P>> for WeakRef<T, P> {
+    fn from(strong: Option<P>) -> Self {
         WeakRef::from_optional(strong)
     }
 }
-impl<T: ?Sized> fmt::Debug for WeakRef<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> fmt::Debug for WeakRef<T, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.get() {
             Some(_) => f.write_str("(weak)"),
@@ -551,7 +653,10 @@ impl<T: ?Sized> fmt::Debug for WeakRef<T> {
         }
     }
 }
-impl<T: ?Sized + ClassObject> SwiftDescription for WeakRef<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> SwiftDescription for WeakRef<T, P>
+where
+    Option<P>: SwiftDescription,
+{
     fn description(&self) -> String {
         self.get().description()
     }
@@ -560,26 +665,38 @@ impl<T: ?Sized + ClassObject> SwiftDescription for WeakRef<T> {
 /// Anything that can be stored into a `weak` slot: a class reference, an optional one,
 /// or another weak reference. See [`ts_strong`].
 pub trait StrongRef {
-    /// The class (or `dyn` protocol) the reference points to.
-    type Object: ?Sized;
+    /// The strong reference (`Rc<C>`, `Arc<C>`, `Rc<dyn P>`).
+    type Ptr: RefPtr;
     /// A new strong reference, or `None` for `nil` (or a dead weak reference).
-    fn ts_strong(&self) -> Option<Rc<Self::Object>>;
+    fn ts_strong(&self) -> Option<Self::Ptr>;
 }
 impl<T: ?Sized> StrongRef for Rc<T> {
-    type Object = T;
+    type Ptr = Rc<T>;
     fn ts_strong(&self) -> Option<Rc<T>> {
         Some(Rc::clone(self))
     }
 }
+impl<T: ?Sized> StrongRef for Arc<T> {
+    type Ptr = Arc<T>;
+    fn ts_strong(&self) -> Option<Arc<T>> {
+        Some(Arc::clone(self))
+    }
+}
 impl<T: ?Sized> StrongRef for Option<Rc<T>> {
-    type Object = T;
+    type Ptr = Rc<T>;
     fn ts_strong(&self) -> Option<Rc<T>> {
         self.clone()
     }
 }
-impl<T: ?Sized> StrongRef for WeakRef<T> {
-    type Object = T;
-    fn ts_strong(&self) -> Option<Rc<T>> {
+impl<T: ?Sized> StrongRef for Option<Arc<T>> {
+    type Ptr = Arc<T>;
+    fn ts_strong(&self) -> Option<Arc<T>> {
+        self.clone()
+    }
+}
+impl<T: ?Sized, P: RefPtr<Target = T>> StrongRef for WeakRef<T, P> {
+    type Ptr = P;
+    fn ts_strong(&self) -> Option<P> {
         self.get()
     }
 }
@@ -594,56 +711,57 @@ impl<T: ?Sized> StrongRef for WeakRef<T> {
 ///   → obj.delegate.set("C.delegate", ::rustyswift_rt::WeakRef::from_optional(
 ///         ::rustyswift_rt::ts_strong(&d).map(|__o| -> ::std::rc::Rc<dyn P> { __o })))
 /// ```
-pub fn ts_strong<R: StrongRef + ?Sized>(r: &R) -> Option<Rc<R::Object>> {
+pub fn ts_strong<R: StrongRef + ?Sized>(r: &R) -> Option<R::Ptr> {
     r.ts_strong()
 }
 
 /// An `unowned` reference: Swift `unowned let owner: C`. It does not keep the object
-/// alive, and reading it after the object is gone traps, as in Swift.
-pub struct Unowned<T: ?Sized>(Weak<T>);
+/// alive, and reading it after the object is gone traps, as in Swift. `Unowned<C, Arc<C>>`
+/// points to a `Sendable` class object.
+pub struct Unowned<T: ?Sized, P: RefPtr<Target = T> = Rc<T>>(P::WeakPtr);
 
-impl<T: ?Sized> Unowned<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> Unowned<T, P> {
     /// `unowned let x: C = obj` (takes the strong reference by value, like [`WeakRef::new`]).
     #[inline]
-    pub fn new(strong: Rc<T>) -> Self {
-        Unowned(Rc::downgrade(&strong))
+    pub fn new(strong: P) -> Self {
+        Unowned(strong.ts_weak_ptr())
     }
 
     /// Reads the reference: the object, or a trap if it was deallocated.
     #[track_caller]
     #[inline]
-    pub fn get(&self) -> Rc<T> {
-        match self.0.upgrade() {
-            Some(rc) => rc,
+    pub fn get(&self) -> P {
+        match P::ts_upgrade_ptr(&self.0) {
+            Some(p) => p,
             None => panic!(
                 "Fatal error: Attempted to read an unowned reference but object {:p} was already deallocated",
-                self.0.as_ptr() as *const ()
+                P::ts_weak_addr(&self.0)
             ),
         }
     }
 }
 
-impl<T: ?Sized> Clone for Unowned<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> Clone for Unowned<T, P> {
     fn clone(&self) -> Self {
         Unowned(self.0.clone())
     }
 }
-impl<T: ?Sized> From<Rc<T>> for Unowned<T> {
-    fn from(strong: Rc<T>) -> Self {
+impl<T: ?Sized, P: RefPtr<Target = T>> From<P> for Unowned<T, P> {
+    fn from(strong: P) -> Self {
         Unowned::new(strong)
     }
 }
-impl<T: ?Sized> From<&Rc<T>> for Unowned<T> {
-    fn from(strong: &Rc<T>) -> Self {
-        Unowned(Rc::downgrade(strong))
+impl<T: ?Sized, P: RefPtr<Target = T>> From<&P> for Unowned<T, P> {
+    fn from(strong: &P) -> Self {
+        Unowned(strong.ts_weak_ptr())
     }
 }
-impl<T: ?Sized> fmt::Debug for Unowned<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> fmt::Debug for Unowned<T, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("(unowned)")
     }
 }
-impl<T: ?Sized + ClassObject> SwiftDescription for Unowned<T> {
+impl<T: ?Sized, P: RefPtr<Target = T> + SwiftDescription> SwiftDescription for Unowned<T, P> {
     #[track_caller]
     fn description(&self) -> String {
         self.get().description()
@@ -703,14 +821,14 @@ impl<T: ?Sized> ObjectRef for SelfRef<T> {
         Some(addr(self.0.as_ptr()))
     }
 }
-impl<T: ?Sized> ObjectRef for WeakRef<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> ObjectRef for WeakRef<T, P> {
     fn ts_object_id(&self) -> Option<ObjectIdentifier> {
-        self.get().map(|rc| addr(Rc::as_ptr(&rc)))
+        self.get().map(|p| ObjectIdentifier(P::ts_weak_addr(&p.ts_weak_ptr()) as usize))
     }
 }
-impl<T: ?Sized> ObjectRef for Unowned<T> {
+impl<T: ?Sized, P: RefPtr<Target = T>> ObjectRef for Unowned<T, P> {
     fn ts_object_id(&self) -> Option<ObjectIdentifier> {
-        Some(addr(self.0.as_ptr()))
+        Some(ObjectIdentifier(P::ts_weak_addr(&self.0) as usize))
     }
 }
 impl<R: ObjectRef> ObjectRef for Option<R> {

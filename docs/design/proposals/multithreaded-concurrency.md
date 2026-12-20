@@ -354,9 +354,20 @@ threads.
    - Existing programs keep `Rc`, and lower byte for byte as before
      (`tests/lowering/same_as_base.sh`). The exception is a program whose non-final class
      declares `Sendable`: Swift 6 rejects it, and so does RustySwift now (Swift 5 warns).
-   - Not yet: `weak`/`unowned` references to a Sendable class, one as `AnyObject` or conforming
-     to a class-constrained protocol or `Error`; each is an error that says so. Actors stay
-     `Rc` (stage 4), but are `SwiftSendable`.
+   - `weak`/`unowned` references to a Sendable class (properties, locals, capture lists, and an
+     `unowned let` in a Sendable class) are `WeakRef<C, Arc<C>>` / `Unowned<C, Arc<C>>`: the
+     runtime's weak and unowned references take the strong reference type as a second
+     parameter (`RefPtr`: `Rc` by default, or `Arc`), so they are `Send + Sync` when `C` is.
+     A class-constrained protocol that refines `Sendable` (`protocol P: AnyObject, Sendable`)
+     has only Sendable classes, so its `any P` is `Arc<dyn P>`: Sendable classes conform
+     (`impl P for Arc<__T>`), convert to it, are held weakly through it, and come back with
+     `as?`/`is`/`as!` (`ts_downcast_arc`). Tests: conformance program 273,
+     `tests/threads/sendable_weak_refs.swift`.
+   - Not yet: a Sendable class as `AnyObject` (an `Rc<dyn ClassObject>`; holding an `Arc` there
+     would need a second representation, since a weak `AnyObject` must point at the object
+     itself), or conforming to a class-constrained protocol that does not refine `Sendable`, or
+     to `Error`; each is an error that says so. Actors stay `Rc` (stage 4), but are
+     `SwiftSendable`.
    - Tests: `tests/run/sendable_classes.swift`, `tests/run/sendable_actors.swift`,
      `tests/fail/sendable_class_*.swift`, `tests/fail/sendable_constraint.swift`,
      conformance program 253.
@@ -459,8 +470,8 @@ threads.
        is not `Send`, so it cannot leave its worker; a call of it while another task holds the
        turn would trap in a `SyncField`). Tests: `tests/threads/global_actor_closures.swift`,
        `tests/fail/actor_self_nonisolated.swift`, conformance program 268.
-     - `weak`/`unowned` references to an actor, and an actor as `AnyObject`, are errors in
-       threaded mode, as for a Sendable class (stage 1).
+     - `weak`/`unowned` references to an actor are `Arc`-backed in threaded mode, as for a
+       Sendable class (stage 1); an actor as `AnyObject` is an error there.
    - The default mode is unchanged: programs built without `--threads` lower byte for byte as
      before (`tests/lowering/same_as_base.sh`), and the 12 benchmarks keep their opcodes.
    - Tests: `tests/threads/` (actor bank transfers, reentrancy, actors made on one worker and

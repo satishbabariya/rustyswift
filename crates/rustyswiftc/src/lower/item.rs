@@ -3360,7 +3360,9 @@ impl<'a> Lcx<'a> {
         }
         if class_proto {
             if forwardable && !generic_req && !has_assoc {
-                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false, &["std", "rc", "Rc"]));
+                // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)
+                let reference: &[&str] = if self.is_arc_class_protocol(&p.name.name) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] };
+                out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false, reference));
             } else {
                 self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");
             }
