@@ -10,21 +10,147 @@ use std::future::Future;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
+use crate::describe::{Mirror, SwiftDescription, TypeName};
+use crate::errors::SwiftError;
+
 type AnyError = Box<dyn Error>;
+
+// Everything here is generic or `#[inline]`: code the runtime does not itself call is compiled
+// into the programs that use it, so programs without streams keep their machine code.
+
+/// `AsyncStream<T>.Continuation.BufferingPolicy` (also the throwing stream's): how many
+/// elements the stream keeps while no one is waiting for one.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub enum BufferingPolicy {
+    /// `.unbounded`: every element (the default)
+    unbounded,
+    /// `.bufferingOldest(n)`: the first `n`; a newer element is dropped
+    bufferingOldest(i64),
+    /// `.bufferingNewest(n)`: the last `n`; the oldest is dropped to make room
+    bufferingNewest(i64),
+}
+
+/// `Continuation.YieldResult`, what `yield` returns: `.enqueued(remaining:)` (room left in the
+/// buffer; `Int.max` when unbounded), `.dropped(element)` (the element the policy dropped: this
+/// one, or with `.bufferingNewest` the oldest buffered one), `.terminated` (the stream ended).
+#[allow(non_camel_case_types)]
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub enum YieldResult<T> {
+    enqueued(i64),
+    dropped(T),
+    terminated,
+}
+
+impl<T: SwiftDescription> SwiftDescription for YieldResult<T> {
+    #[inline]
+    fn ts_reflect(&self, m: &mut Mirror) {
+        m.ts_enum::<Self>();
+        match self {
+            YieldResult::enqueued(n) => {
+                m.case("enqueued");
+                m.field("remaining", n);
+            }
+            YieldResult::dropped(v) => {
+                m.case("dropped");
+                m.field("", v);
+            }
+            YieldResult::terminated => m.case("terminated"),
+        }
+    }
+    #[inline]
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("AsyncStream<_>.Continuation.YieldResult")
+    }
+}
+
+/// `AsyncStream<T>.Continuation.Termination`, what `onTermination` is called with.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Termination {
+    /// `finish()` was called (or the last continuation went away)
+    finished,
+    /// the consumer went away: its task was cancelled, or the stream and its iterator were dropped
+    cancelled,
+}
+
+impl SwiftDescription for Termination {
+    #[inline]
+    fn ts_reflect(&self, m: &mut Mirror) {
+        m.ts_enum::<Self>();
+        m.case(match self {
+            Termination::finished => "finished",
+            Termination::cancelled => "cancelled",
+        });
+    }
+    #[inline]
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("AsyncStream<_>.Continuation.Termination")
+    }
+}
+
+/// `AsyncThrowingStream<T, Error>.Continuation.Termination`: `.finished(error)` carries the
+/// error `finish(throwing:)` was given (`nil` for `finish()`).
+#[allow(non_camel_case_types)]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum ThrowingTermination {
+    finished(Option<SwiftError>),
+    cancelled,
+}
+
+impl SwiftDescription for ThrowingTermination {
+    #[inline]
+    fn ts_reflect(&self, m: &mut Mirror) {
+        m.ts_enum::<Self>();
+        match self {
+            ThrowingTermination::finished(e) => {
+                m.case("finished");
+                m.field("", e);
+            }
+            ThrowingTermination::cancelled => m.case("cancelled"),
+        }
+    }
+    #[inline]
+    fn ts_type_name(n: &mut TypeName) {
+        n.std("AsyncThrowingStream<_, Error>.Continuation.Termination")
+    }
+}
+
+/// How a stream ended, for its `onTermination` handler.
+enum Ended {
+    Finished(Option<SwiftError>),
+    Cancelled,
+}
+
+type Handler = Box<dyn FnOnce(Ended)>;
 
 struct StreamState<T> {
     buf: VecDeque<T>,
+    /// an element handed to the consumer that was waiting for one when it was yielded (it does
+    /// not take room in the buffer, as in Swift)
+    handed: Option<T>,
+    policy: BufferingPolicy,
     finished: bool,
     error: Option<AnyError>,
     waiter: Option<Waker>,
     /// live `Continuation` copies: when the last one goes, the stream finishes
     senders: usize,
+    /// live copies of the stream and its iterator: when the last one goes, the stream is cancelled
+    consumers: usize,
     /// an iterator was made (a stream has one consumer)
     iterated: bool,
+    on_termination: Option<Handler>,
 }
 
 impl<T> StreamState<T> {
-    fn finish(&mut self, error: Option<AnyError>) {
+    /// Ends the stream; returns the `onTermination` handler to call (after the borrow ends:
+    /// it may use the continuation).
+    #[inline]
+    fn finish(&mut self, error: Option<AnyError>) -> Option<Handler> {
         if !self.finished {
             self.finished = true;
             self.error = error;
@@ -32,18 +158,114 @@ impl<T> StreamState<T> {
         if let Some(w) = self.waiter.take() {
             w.wake();
         }
+        self.on_termination.take()
+    }
+
+    /// The consumer went away (or its task was cancelled): the stream ends. What it buffered
+    /// is still delivered to a consumer that asks.
+    #[inline]
+    fn cancel(&mut self) -> Option<Handler> {
+        let h = self.on_termination.take();
+        self.finish(None);
+        h
+    }
+
+    /// `yield(v)` under the buffering policy (Swift's `_Storage.yield`).
+    #[inline]
+    fn push(&mut self, value: T) -> YieldResult<T> {
+        if self.finished {
+            return YieldResult::terminated;
+        }
+        // a waiting consumer takes the element at once
+        if self.buf.is_empty() && self.handed.is_none() && self.waiter.is_some() {
+            self.handed = Some(value);
+            self.waiter.take().expect("waiter").wake();
+            return YieldResult::enqueued(match self.policy {
+                BufferingPolicy::unbounded => i64::MAX,
+                BufferingPolicy::bufferingOldest(n) | BufferingPolicy::bufferingNewest(n) => n,
+            });
+        }
+        let count = self.buf.len() as i64;
+        match self.policy {
+            BufferingPolicy::unbounded => {
+                self.buf.push_back(value);
+                YieldResult::enqueued(i64::MAX)
+            }
+            BufferingPolicy::bufferingOldest(n) => {
+                if count < n {
+                    self.buf.push_back(value);
+                    YieldResult::enqueued(n - (count + 1))
+                } else {
+                    YieldResult::dropped(value)
+                }
+            }
+            BufferingPolicy::bufferingNewest(n) => {
+                if count < n {
+                    self.buf.push_back(value);
+                    YieldResult::enqueued(n - (count + 1))
+                } else if count > 0 {
+                    let old = self.buf.pop_front().expect("element");
+                    self.buf.push_back(value);
+                    YieldResult::dropped(old)
+                } else {
+                    YieldResult::dropped(value)
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn run_handler(h: Option<Handler>, how: Ended) {
+    if let Some(h) = h {
+        h(how);
     }
 }
 
 type Shared<T> = Rc<RefCell<StreamState<T>>>;
 
-fn new_state<T>() -> Shared<T> {
-    Rc::new(RefCell::new(StreamState { buf: VecDeque::new(), finished: false, error: None, waiter: None, senders: 0, iterated: false }))
+#[inline]
+fn new_state<T>(policy: BufferingPolicy) -> Shared<T> {
+    // a negative limit is Swift's precondition failure
+    if let BufferingPolicy::bufferingOldest(n) | BufferingPolicy::bufferingNewest(n) = policy
+        && n < 0
+    {
+        panic!("Fatal error: a stream's buffering limit cannot be negative");
+    }
+    Rc::new(RefCell::new(StreamState {
+        buf: VecDeque::new(),
+        handed: None,
+        policy,
+        finished: false,
+        error: None,
+        waiter: None,
+        senders: 0,
+        consumers: 0,
+        iterated: false,
+        on_termination: None,
+    }))
 }
 
+#[inline]
 fn continuation<T>(state: &Shared<T>) -> Continuation<T> {
     state.borrow_mut().senders += 1;
     Continuation { state: state.clone() }
+}
+
+#[inline]
+fn consumer<T>(state: &Shared<T>) -> Shared<T> {
+    state.borrow_mut().consumers += 1;
+    state.clone()
+}
+
+#[inline]
+fn drop_consumer<T>(state: &Shared<T>) {
+    let h = {
+        let mut s = state.borrow_mut();
+        s.consumers -= 1;
+        if s.consumers == 0 && !s.finished { s.cancel() } else { None }
+    };
+    run_handler(h, Ended::Cancelled);
 }
 
 /// The producer side of a stream (`AsyncStream<T>.Continuation`). Copies share the stream;
@@ -60,35 +282,68 @@ impl<T> Clone for Continuation<T> {
 
 impl<T> Drop for Continuation<T> {
     fn drop(&mut self) {
-        let mut s = self.state.borrow_mut();
-        s.senders -= 1;
-        if s.senders == 0 {
-            s.finish(None);
-        }
+        let h = {
+            let mut s = self.state.borrow_mut();
+            s.senders -= 1;
+            if s.senders == 0 { s.finish(None) } else { None }
+        };
+        run_handler(h, Ended::Finished(None));
     }
 }
 
 impl<T> Continuation<T> {
-    /// `continuation.yield(v)`: buffered for the consumer; dropped once the stream finished.
-    pub fn r#yield(&self, value: T) {
-        let mut s = self.state.borrow_mut();
-        if s.finished {
-            return;
-        }
-        s.buf.push_back(value);
-        if let Some(w) = s.waiter.take() {
-            w.wake();
-        }
+    /// `continuation.yield(v)`: buffered for the consumer under the stream's buffering policy.
+    pub fn r#yield(&self, value: T) -> YieldResult<T> {
+        self.state.borrow_mut().push(value)
     }
 
-    /// `continuation.finish()`
+    /// `continuation.finish()`: the consumer still gets what is buffered, then `nil`.
     pub fn finish(&self) {
-        self.state.borrow_mut().finish(None);
+        let h = self.state.borrow_mut().finish(None);
+        run_handler(h, Ended::Finished(None));
     }
 
     /// `continuation.finish(throwing: e)` (an `AsyncThrowingStream`)
     pub fn finish_throwing(&self, error: AnyError) {
-        self.state.borrow_mut().finish(Some(error));
+        let e = SwiftError::from_box(error);
+        let h = self.state.borrow_mut().finish(Some(Box::new(e.clone())));
+        run_handler(h, Ended::Finished(Some(e)));
+    }
+
+    /// `continuation.onTermination = { termination in … }` on an `AsyncStream`: called once,
+    /// when the stream finishes or its consumer goes away; at once if it already ended.
+    pub fn set_on_termination(&self, f: impl FnOnce(Termination) + 'static) {
+        self.on_termination(Box::new(move |how| {
+            f(match how {
+                Ended::Finished(_) => Termination::finished,
+                Ended::Cancelled => Termination::cancelled,
+            })
+        }));
+    }
+
+    /// `continuation.onTermination = { … }` on an `AsyncThrowingStream`
+    pub fn set_on_termination_throwing(&self, f: impl FnOnce(ThrowingTermination) + 'static) {
+        self.on_termination(Box::new(move |how| {
+            f(match how {
+                Ended::Finished(e) => ThrowingTermination::finished(e),
+                Ended::Cancelled => ThrowingTermination::cancelled,
+            })
+        }));
+    }
+
+    #[inline]
+    fn on_termination(&self, h: Handler) {
+        let mut s = self.state.borrow_mut();
+        if s.finished {
+            // Swift: a handler set after the stream ended is not called
+            return;
+        }
+        s.on_termination = Some(h);
+    }
+
+    /// `continuation.onTermination = nil`
+    pub fn clear_on_termination(&self) {
+        self.state.borrow_mut().on_termination = None;
     }
 }
 
@@ -105,8 +360,17 @@ fn start_iterating<T>(state: &Shared<T>) {
 fn next<T>(state: &Shared<T>) -> impl Future<Output = Result<Option<T>, AnyError>> + use<T> {
     let state = state.clone();
     std::future::poll_fn(move |cx| {
+        // a cancelled consumer ends the stream (`onTermination` gets `.cancelled`) and then
+        // takes what is buffered, as Swift's cancellation handler does
+        if super::is_cancelled() {
+            let h = {
+                let mut s = state.borrow_mut();
+                if s.finished { None } else { s.cancel() }
+            };
+            run_handler(h, Ended::Cancelled);
+        }
         let mut s = state.borrow_mut();
-        if let Some(v) = s.buf.pop_front() {
+        if let Some(v) = s.handed.take().or_else(|| s.buf.pop_front()) {
             return Poll::Ready(Ok(Some(v)));
         }
         if s.finished {
@@ -114,10 +378,6 @@ fn next<T>(state: &Shared<T>) -> impl Future<Output = Result<Option<T>, AnyError
                 Some(e) => Err(e),
                 None => Ok(None),
             });
-        }
-        if super::is_cancelled() {
-            s.finish(None);
-            return Poll::Ready(Ok(None));
         }
         s.waiter = Some(cx.waker().clone());
         Poll::Pending
@@ -134,22 +394,33 @@ macro_rules! stream_type {
             /// `Stream<T> { continuation in … }`: runs `build` at once (a one-expression body's
             /// value, such as a `Task`, is dropped).
             pub fn new<R>(build: impl FnOnce(Continuation<T>) -> R) -> Self {
-                let state = new_state();
+                Self::with_policy(BufferingPolicy::unbounded, build)
+            }
+
+            /// `Stream<T>(bufferingPolicy: p) { continuation in … }`
+            pub fn with_policy<R>(policy: BufferingPolicy, build: impl FnOnce(Continuation<T>) -> R) -> Self {
+                let state = new_state(policy);
+                let s = $stream { state: consumer(&state) };
                 let _ = build(continuation(&state));
-                $stream { state }
+                s
             }
 
             /// `Stream.makeStream(of: T.self)`: the stream and its continuation.
             pub fn makeStream() -> (Self, Continuation<T>) {
-                let state = new_state();
+                Self::make_stream_with_policy(BufferingPolicy::unbounded)
+            }
+
+            /// `Stream.makeStream(of: T.self, bufferingPolicy: p)`
+            pub fn make_stream_with_policy(policy: BufferingPolicy) -> (Self, Continuation<T>) {
+                let state = new_state(policy);
                 let c = continuation(&state);
-                ($stream { state }, c)
+                ($stream { state: consumer(&state) }, c)
             }
 
             /// `stream.makeAsyncIterator()` (what `for await` calls)
             pub fn makeAsyncIterator(self) -> $iter<T> {
                 start_iterating(&self.state);
-                $iter { state: self.state }
+                $iter { state: consumer(&self.state) }
             }
         }
 
@@ -161,13 +432,27 @@ macro_rules! stream_type {
         // generic code needs `Clone` (Swift generic parameters are copyable)
         impl<T> Clone for $stream<T> {
             fn clone(&self) -> Self {
-                $stream { state: self.state.clone() }
+                $stream { state: consumer(&self.state) }
             }
         }
 
         impl<T> Clone for $iter<T> {
             fn clone(&self) -> Self {
-                $iter { state: self.state.clone() }
+                $iter { state: consumer(&self.state) }
+            }
+        }
+
+        // when the stream and its iterator are gone, the stream is cancelled: `yield` returns
+        // `.terminated` and `onTermination` gets `.cancelled`
+        impl<T> Drop for $stream<T> {
+            fn drop(&mut self) {
+                drop_consumer(&self.state);
+            }
+        }
+
+        impl<T> Drop for $iter<T> {
+            fn drop(&mut self) {
+                drop_consumer(&self.state);
             }
         }
     };
@@ -382,6 +667,71 @@ mod tests {
             (a, b, c)
         });
         assert_eq!(out, (Some(1), Err("bad".to_string()), None));
+    }
+
+    #[test]
+    fn buffering_policies_and_yield_results() {
+        let (_s, c) = AsyncStream::<i64>::make_stream_with_policy(BufferingPolicy::bufferingOldest(2));
+        assert_eq!((c.r#yield(1), c.r#yield(2), c.r#yield(3)), (YieldResult::enqueued(1), YieldResult::enqueued(0), YieldResult::dropped(3)));
+        let (s, c) = AsyncStream::<i64>::make_stream_with_policy(BufferingPolicy::bufferingNewest(2));
+        assert_eq!((c.r#yield(1), c.r#yield(2), c.r#yield(3)), (YieldResult::enqueued(1), YieldResult::enqueued(0), YieldResult::dropped(1)));
+        c.finish();
+        assert_eq!(c.r#yield(4), YieldResult::terminated);
+        let got = block_on(async {
+            let mut it = s.makeAsyncIterator();
+            (it.next().await, it.next().await, it.next().await)
+        });
+        assert_eq!(got, (Some(2), Some(3), None));
+        let (_s, c) = AsyncStream::<i64>::make_stream_with_policy(BufferingPolicy::bufferingNewest(0));
+        assert_eq!(c.r#yield(1), YieldResult::dropped(1));
+        let (_s, c) = AsyncStream::<i64>::makeStream();
+        assert_eq!(c.r#yield(1), YieldResult::enqueued(i64::MAX));
+    }
+
+    #[test]
+    fn a_waiting_consumer_takes_the_element_without_buffering_it() {
+        let got = block_on(async {
+            let (s, c) = AsyncStream::<i64>::make_stream_with_policy(BufferingPolicy::bufferingOldest(1));
+            let consumer = crate::task::Task::spawn(async move {
+                let mut it = s.makeAsyncIterator();
+                let mut v = vec![];
+                while let Some(x) = it.next().await {
+                    v.push(x);
+                }
+                v
+            });
+            yield_now().await;
+            let r = (c.r#yield(1), c.r#yield(2), c.r#yield(3));
+            c.finish();
+            (r, consumer.value().await)
+        });
+        assert_eq!(got, ((YieldResult::enqueued(1), YieldResult::enqueued(0), YieldResult::dropped(3)), vec![1, 2]));
+    }
+
+    #[test]
+    fn on_termination() {
+        let log = Rc::new(RefCell::new(vec![]));
+        let (s, c) = AsyncStream::<i64>::makeStream();
+        let l = log.clone();
+        c.set_on_termination(move |t| l.borrow_mut().push(t));
+        c.finish();
+        c.finish();
+        drop(s);
+        // the consumer going away cancels a stream that has not finished
+        let (s, c) = AsyncStream::<i64>::makeStream();
+        let l = log.clone();
+        c.set_on_termination(move |t| l.borrow_mut().push(t));
+        let it = s.makeAsyncIterator();
+        drop(it);
+        assert_eq!(c.r#yield(1), YieldResult::terminated);
+        assert_eq!(*log.borrow(), vec![Termination::finished, Termination::cancelled]);
+        // a throwing stream's handler gets the error
+        let (_s, c) = AsyncThrowingStream::<i64>::makeStream();
+        let got = Rc::new(RefCell::new(String::new()));
+        let g = got.clone();
+        c.set_on_termination_throwing(move |t| *g.borrow_mut() = t.description());
+        c.finish_throwing("bad".into());
+        assert_eq!(*got.borrow(), "finished(Optional(bad))");
     }
 
     #[test]

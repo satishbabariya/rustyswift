@@ -17,6 +17,12 @@ pub enum StreamPart {
     Stream,
     Continuation,
     Iterator,
+    /// `AsyncStream<T>.Continuation.YieldResult`, what `yield` returns
+    YieldResult,
+    /// `AsyncStream<T>.Continuation.Termination`, what `onTermination` is called with
+    Termination,
+    /// `AsyncStream<T>.Continuation.BufferingPolicy`
+    Policy,
 }
 
 fn seg(n: &str, g: Vec<Type>) -> PathSegment {
@@ -42,8 +48,50 @@ fn stream_ty(part: StreamPart, throwing: bool, elem: Option<Type>) -> Type {
         StreamPart::Stream => {}
         StreamPart::Continuation => segs.push(seg("Continuation", vec![])),
         StreamPart::Iterator => segs.push(seg("Iterator", vec![])),
+        StreamPart::YieldResult | StreamPart::Termination | StreamPart::Policy => {
+            segs.push(seg("Continuation", vec![]));
+            segs.push(seg(continuation_member(part), vec![]));
+        }
     }
     path_ty(segs)
+}
+
+/// `AsyncStream<Int>` / `AsyncThrowingStream<Int, any Error>`, as Swift spells it in diagnostics.
+fn stream_type_name(throwing: bool, elem: Option<&Type>) -> String {
+    let e = elem.map_or("_".to_string(), super::globals::type_source);
+    if throwing { format!("AsyncThrowingStream<{e}, any Error>") } else { format!("AsyncStream<{e}>") }
+}
+
+fn continuation_member(part: StreamPart) -> &'static str {
+    match part {
+        StreamPart::YieldResult => "YieldResult",
+        StreamPart::Termination => "Termination",
+        _ => "BufferingPolicy",
+    }
+}
+
+/// The marker `expect_enum` gives a stream's enum, for `resolve_case_target`.
+pub const YIELD_RESULT: &str = "$YieldResult";
+pub const TERMINATION: &str = "$Termination";
+pub const THROWING_TERMINATION: &str = "$ThrowingTermination";
+pub const POLICY: &str = "$BufferingPolicy";
+
+/// The runtime variant of a case of a stream's enum (by its `expect_enum` marker): the path and
+/// whether it has a payload.
+pub fn stream_case(marker: &str, case: &str) -> Option<(&'static [&'static str], bool)> {
+    Some(match (marker, case) {
+        (YIELD_RESULT, "enqueued") => (&["rustyswift_rt", "task", "YieldResult", "enqueued"], true),
+        (YIELD_RESULT, "dropped") => (&["rustyswift_rt", "task", "YieldResult", "dropped"], true),
+        (YIELD_RESULT, "terminated") => (&["rustyswift_rt", "task", "YieldResult", "terminated"], false),
+        (TERMINATION, "finished") => (&["rustyswift_rt", "task", "Termination", "finished"], false),
+        (TERMINATION, "cancelled") => (&["rustyswift_rt", "task", "Termination", "cancelled"], false),
+        (THROWING_TERMINATION, "finished") => (&["rustyswift_rt", "task", "ThrowingTermination", "finished"], true),
+        (THROWING_TERMINATION, "cancelled") => (&["rustyswift_rt", "task", "ThrowingTermination", "cancelled"], false),
+        (POLICY, "unbounded") => (&["rustyswift_rt", "task", "BufferingPolicy", "unbounded"], false),
+        (POLICY, "bufferingOldest") => (&["rustyswift_rt", "task", "BufferingPolicy", "bufferingOldest"], true),
+        (POLICY, "bufferingNewest") => (&["rustyswift_rt", "task", "BufferingPolicy", "bufferingNewest"], true),
+        _ => return None,
+    })
 }
 
 fn checked_ty(throwing: bool) -> Type {
@@ -83,10 +131,13 @@ impl<'a> Lcx<'a> {
             return None;
         }
         let elem = first.generic_args.first().filter(|t| !matches!(t.kind, TypeKind::Infer)).cloned();
-        let part = match segs.get(1).map(|s| s.name.name.as_str()) {
-            None => StreamPart::Stream,
-            Some("Continuation") if segs.len() == 2 => StreamPart::Continuation,
-            Some("Iterator" | "AsyncIterator") if segs.len() == 2 => StreamPart::Iterator,
+        let part = match (segs.get(1).map(|s| s.name.name.as_str()), segs.get(2).map(|s| s.name.name.as_str())) {
+            (None, _) => StreamPart::Stream,
+            (Some("Continuation"), None) => StreamPart::Continuation,
+            (Some("Iterator" | "AsyncIterator"), None) => StreamPart::Iterator,
+            (Some("Continuation"), Some("YieldResult")) if segs.len() == 3 => StreamPart::YieldResult,
+            (Some("Continuation"), Some("Termination")) if segs.len() == 3 => StreamPart::Termination,
+            (Some("Continuation"), Some("BufferingPolicy")) if segs.len() == 3 => StreamPart::Policy,
             _ => return None,
         };
         Some((part, throwing, elem))
@@ -119,6 +170,19 @@ impl<'a> Lcx<'a> {
             TypeKind::Some(ps) if ps.iter().any(|p| crate::index::type_head_name(p).as_deref() == Some("AsyncSequence")) => Some((StreamPart::Stream, None)),
             // the iterator of a `some AsyncSequence`
             TypeKind::Some(ps) if ps.iter().any(|p| crate::index::type_head_name(p).as_deref() == Some("AsyncIteratorProtocol")) => Some((StreamPart::Iterator, None)),
+            _ => None,
+        }
+    }
+
+    /// The payload type of a case of a stream's enum: `.enqueued(remaining: Int)`,
+    /// `.dropped(T)`, a throwing stream's `.finished(Error?)`.
+    pub fn stream_case_payload(&self, t: &Type, case: &str) -> Option<Type> {
+        let (part, throwing, elem) = self.stream_part(&self.norm_cow(t))?;
+        match (part, case) {
+            (StreamPart::YieldResult, "enqueued") => Some(crate::index::named_type("Int")),
+            (StreamPart::YieldResult, "dropped") => elem,
+            (StreamPart::Termination, "finished") if throwing => Some(Type { kind: TypeKind::Optional(Box::new(crate::index::named_type("Error"))), span: Span::DUMMY }),
+            (StreamPart::Policy, "bufferingOldest" | "bufferingNewest") => Some(crate::index::named_type("Int")),
             _ => None,
         }
     }
@@ -159,6 +223,10 @@ impl<'a> Lcx<'a> {
             (StreamPart::Continuation, _) => "Continuation",
             (StreamPart::Iterator, false) => "AsyncStreamIterator",
             (StreamPart::Iterator, true) => "AsyncThrowingStreamIterator",
+            (StreamPart::YieldResult, _) => "YieldResult",
+            (StreamPart::Termination, false) => return Some(self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "task", "Termination"], sp))),
+            (StreamPart::Termination, true) => return Some(self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "task", "ThrowingTermination"], sp))),
+            (StreamPart::Policy, _) => return Some(self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "task", "BufferingPolicy"], sp))),
         };
         Some(self.rb.ty_global_generic(&["rustyswift_rt", "task", name], thin_vec![e], sp))
     }
@@ -232,6 +300,7 @@ impl<'a> Lcx<'a> {
         let (part, throwing, elem) = self.stream_part(&bt)?;
         match (part, n.name.as_str()) {
             (StreamPart::Stream, "makeAsyncIterator") => Some(stream_ty(StreamPart::Iterator, throwing, elem)),
+            (StreamPart::Continuation, "yield") => Some(stream_ty(StreamPart::YieldResult, throwing, elem)),
             (StreamPart::Iterator, "next") => Some(Type { kind: TypeKind::Optional(Box::new(elem?)), span: Span::DUMMY }),
             _ => None,
         }
@@ -258,17 +327,31 @@ impl<'a> Lcx<'a> {
                 self.err(c.body.span, "a stream's body takes its continuation: `{ continuation in … }`");
                 return Some(self.rb.err_expr(sp));
             }
-            if args.len() > 2 || args.iter().any(|a| a.label.as_ref().is_some_and(|l| l.name == "bufferingPolicy")) {
-                self.err(callee.span, "a stream's buffering policy is not supported (rustyswift streams buffer every element)");
-            }
+            let policy = self.policy_arg(callee, &args[..args.len() - 1], &["", "bufferingPolicy"], &stream_type_name(throwing, elem.as_ref()));
             self.closure_param_hint = vec![Some(stream_ty(StreamPart::Continuation, throwing, elem.clone()))];
             let clo = self.closure(c, None, false, sp);
-            let f = self.stream_path(throwing, elem.as_ref(), "new", sp);
-            return Some(self.rb.call(f, thin_vec![clo], sp));
+            return Some(match policy {
+                Some(p) => {
+                    let f = self.stream_path(throwing, elem.as_ref(), "with_policy", sp);
+                    self.rb.call(f, thin_vec![p, clo], sp)
+                }
+                None => {
+                    let f = self.stream_path(throwing, elem.as_ref(), "new", sp);
+                    self.rb.call(f, thin_vec![clo], sp)
+                }
+            });
         }
         if let Some((throwing, elem)) = self.make_stream(callee, args) {
-            let f = self.stream_path(throwing, elem.as_ref(), "makeStream", sp);
-            return Some(self.rb.call(f, ThinVec::new(), sp));
+            return Some(match self.policy_arg(callee, args, &["of", "throwing", "bufferingPolicy"], &stream_type_name(throwing, elem.as_ref())) {
+                Some(p) => {
+                    let f = self.stream_path(throwing, elem.as_ref(), "make_stream_with_policy", sp);
+                    self.rb.call(f, thin_vec![p], sp)
+                }
+                None => {
+                    let f = self.stream_path(throwing, elem.as_ref(), "makeStream", sp);
+                    self.rb.call(f, ThinVec::new(), sp)
+                }
+            });
         }
         if let Some(throwing) = self.continuation_fn(callee) {
             let Some(Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }) = args.last() else {
@@ -342,6 +425,88 @@ impl<'a> Lcx<'a> {
             }
         };
         Some(v)
+    }
+
+    /// The `bufferingPolicy:` argument of a stream's construction, lowered; other arguments
+    /// must have one of the `allowed` labels (`""`: none).
+    fn policy_arg(&mut self, callee: &Expr, args: &[Arg], allowed: &[&str], stream: &str) -> Option<Box<r::Expr>> {
+        let mut policy = None;
+        for a in args {
+            let label = a.label.as_ref().map_or("", |l| l.name.as_str());
+            if label == "bufferingPolicy" {
+                policy = Some(self.policy_expr(&a.value, stream));
+            } else if !allowed.contains(&label) {
+                self.err(a.value.span, format!("extraneous argument label '{label}:' in call"));
+            }
+        }
+        if policy.is_none() && args.iter().filter(|a| a.label.is_none()).count() > 1 {
+            self.err(callee.span, "a stream takes its element type and then `bufferingPolicy:`");
+        }
+        policy
+    }
+
+    /// `.unbounded`, `.bufferingOldest(n)`, `.bufferingNewest(n)`
+    fn policy_expr(&mut self, e: &Expr, stream: &str) -> Box<r::Expr> {
+        let sp = self.sp(e.span);
+        let (name, arg) = match &e.kind {
+            ExprKind::ImplicitMember(n) => (n, None),
+            ExprKind::Call(c, a) if matches!(&c.kind, ExprKind::ImplicitMember(_)) && a.len() == 1 && a[0].label.is_none() => {
+                let ExprKind::ImplicitMember(n) = &c.kind else { unreachable!() };
+                (n, Some(&a[0].value))
+            }
+            _ => {
+                self.err_with_note(e.span, "a buffering policy that is not written in the call is not supported yet", "write it in the call: `.unbounded`, `.bufferingOldest(n)` or `.bufferingNewest(n)`");
+                return self.rb.err_expr(sp);
+            }
+        };
+        match (name.name.as_str(), arg) {
+            ("unbounded", None) => self.rb.expr_global(&["rustyswift_rt", "task", "BufferingPolicy", "unbounded"], sp),
+            (n @ ("bufferingOldest" | "bufferingNewest"), Some(a)) => {
+                let f = self.rb.expr_global(&["rustyswift_rt", "task", "BufferingPolicy", n], sp);
+                let v = self.expr_expect(a, Some(&crate::index::named_type("Int")));
+                self.rb.call(f, thin_vec![v], sp)
+            }
+            _ => {
+                let known = matches!(name.name.as_str(), "unbounded" | "bufferingOldest" | "bufferingNewest");
+                let msg = if known {
+                    format!("`.{}` takes {}", name.name, if name.name == "unbounded" { "no argument" } else { "the buffer's limit: `.bufferingOldest(n)`" })
+                } else {
+                    format!("type '{stream}.Continuation.BufferingPolicy' has no member '{}'", name.name)
+                };
+                self.err(e.span, msg);
+                self.rb.err_expr(sp)
+            }
+        }
+    }
+
+    /// `continuation.onTermination = { termination in … }` / `= nil`
+    pub fn stream_assign(&mut self, l: &Expr, rhs: &Expr, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        let ExprKind::Member(base, name) = &l.kind else { return None };
+        if name.name != "onTermination" {
+            return None;
+        }
+        let (StreamPart::Continuation, throwing, elem) = self.stream_part(&self.type_of(base)?)? else { return None };
+        let nsp = self.sp(name.span);
+        let b = self.expr(base);
+        if matches!(rhs.kind, ExprKind::Nil) {
+            return Some(self.rb.method(b, "clear_on_termination", nsp, ThinVec::new(), sp));
+        }
+        let handler = format!("@Sendable ({}.Continuation.Termination) -> Void", stream_type_name(throwing, elem.as_ref()));
+        let ExprKind::Closure(c) = &rhs.kind else {
+            match self.type_of(rhs).filter(|t| !matches!(t.kind, TypeKind::Infer | TypeKind::Function { .. })) {
+                Some(t) => self.err(rhs.span, format!("cannot assign value of type '{}' to type '{handler}'", super::globals::type_source(&t))),
+                None => self.err(rhs.span, "`onTermination` is set to a closure literal (`{ termination in … }`) or `nil` (a stored closure is not supported yet)"),
+            }
+            return Some(self.rb.err_expr(sp));
+        };
+        if let Some(n) = c.params.as_ref().map(|p| p.len()).filter(|n| *n != 1) {
+            self.err(c.body.span, format!("contextual closure type '{handler}' expects 1 argument, but {n} were used in closure body"));
+            return Some(self.rb.err_expr(sp));
+        }
+        self.closure_param_hint = vec![Some(stream_ty(StreamPart::Termination, throwing, elem))];
+        let clo = self.closure(c, None, false, sp);
+        let f = if throwing { "set_on_termination_throwing" } else { "set_on_termination" };
+        Some(self.rb.method(b, f, nsp, thin_vec![clo], sp))
     }
 
     /// `continuation.resume(returning: v)` / `resume()` / `resume(throwing: e)`

@@ -1,0 +1,15 @@
+latest ended: finished
+kept ["temp=21", "temp=24", "temp=22"]
+enqueued 3 dropped [18, 19] terminated 1
+door 1 queued, room for 1
+door 2 queued, room for 0
+door 3 dropped (door=3)
+handled door=1
+handled door=2
+monitor saw [1, 2, 3]
+alarms finished, failed: true
+alarm smoke=1
+alarms failed: disconnected
+ticks ended: cancelled
+listener counted 1
+ticks no longer accepted

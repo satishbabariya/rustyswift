@@ -244,7 +244,7 @@ impl<'a> Lcx<'a> {
                     "some" => optional_inner(self, expected),
                     "success" => result_part(self, expected, 0),
                     "failure" => result_part(self, expected, 1),
-                    _ => None,
+                    _ => expected.and_then(|t| self.stream_case_payload(t, &case.name)),
                 };
                 match (payload, has_payload) {
                     (Some(args), true) => {
@@ -403,6 +403,9 @@ impl<'a> Lcx<'a> {
             };
         }
         if let Some(e) = expected_enum {
+            if let Some((path, payload)) = super::stream::stream_case(e, &case.name) {
+                return Some(CaseTarget::Builtin(path, payload));
+            }
             if matches!(e, "Optional" | "Result")
                 && let Some(t) = builtin(&case.name)
             {

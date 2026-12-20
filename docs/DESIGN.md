@@ -2479,8 +2479,30 @@ executor and its deadlock trap apply as they are.
   - Construction:
     - `AsyncStream<Int> { continuation in … }` runs the closure at once, as Swift does.
     - `AsyncStream.makeStream(of: Int.self)` returns `(stream:, continuation:)`.
-  - `continuation.yield(v)` appends and wakes the consumer. After `finish()` the value is
-    dropped, as Swift reports `.terminated`. The value of `yield` is not supported.
+  - `continuation.yield(v)` follows Swift's `_Storage.yield` and returns its
+    `YieldResult` (runtime `task::YieldResult<T>`: `enqueued(i64)`, `dropped(T)`,
+    `terminated`):
+    - with the consumer waiting and nothing buffered, the value is handed over in a slot of its own
+      (`handed`) and wakes it: `.enqueued(remaining: limit)`;
+    - otherwise the buffering policy (`task::BufferingPolicy`, given to `with_policy` /
+      `make_stream_with_policy`) decides: `.unbounded` appends (`.enqueued(Int.max)`),
+      `.bufferingOldest(n)` drops the new value when full, `.bufferingNewest(n)` drops the oldest;
+    - after the stream ended, `.terminated`.
+  - The enums (`YieldResult`, `Termination`, `ThrowingTermination`, `BufferingPolicy`) are
+    `#[non_exhaustive]`, as Swift's are not frozen. Their cases resolve through the scrutinee's
+    Swift type (`AsyncStream<T>.Continuation.YieldResult`: `expect_enum` gives a `$YieldResult`
+    marker, `stream::stream_case` the variant). A `switch` without `@unknown default` gets an arm
+    `_ => abort()` that is never reached.
+  - `continuation.onTermination = { how in … }` is `set_on_termination(…)` (a throwing stream's
+    handler gets `.finished(Error?)`), and `= nil` clears it. The handler runs once, outside
+    the state's borrow:
+    - with `.finished`, from `finish()` or when the last continuation is dropped;
+    - with `.cancelled`, when the consumer goes away. That is when the consuming task polls `next()`
+      after being cancelled, or when the last `AsyncStream`/iterator copy is dropped (the state
+      counts them, `consumers`).
+    - A handler set after the end is not called, as in Swift.
+  - Everything in `task/stream.rs` is generic or `#[inline]`. A non-generic function or static in the
+    runtime changes how the runtime is compiled, and so every program's machine code.
   - `finish()` / `finish(throwing: e)` end the stream. Dropping the last continuation copy
     finishes it too, as releasing it does in Swift.
   - `next()` returns, in order:
@@ -2488,10 +2510,10 @@ executor and its deadlock trap apply as they are.
     2. the stored error, once;
     3. `nil` once finished;
     4. `nil` if the consuming task is cancelled (Swift ends iteration on cancellation; the
-       cancel wakes the task);
+       cancel wakes the task). Elements buffered before the cancellation are still delivered
+       first, as in Swift;
     5. otherwise it suspends.
   - A second iterator over one stream traps, as Swift's single-consumer streams do.
-  - `onTermination` and buffering policies are not supported (an error).
 - **`withCheckedContinuation` / `withCheckedThrowingContinuation`** (and the `Unsafe`
   spellings).
   - The body runs at once with a `CheckedContinuation<T, E>` handle. The call then suspends
@@ -2650,9 +2672,8 @@ print(await c.increment())
    - Book chapter "Concurrency" and differences entries.
 
 **Deferred:**
-- stream buffering policies, `onTermination`,
-  `yield`'s result, `resume(with:)` (the rest of `AsyncSequence`, `AsyncStream` and
-  continuations is v1.1, §1.6);
+- `resume(with:)`, a stream's buffering policy held in a variable (the rest of `AsyncSequence`,
+  `AsyncStream` and continuations is v1.1, §1.6);
 - global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - global actors other than `@MainActor`; distributed actors;

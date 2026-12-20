@@ -40,7 +40,7 @@ pub mod local;
 pub mod stream;
 pub use local::{task_local_get, with_task_local, with_task_local_async};
 pub use stream::{
-    AsyncIteratorProtocol, AsyncSequence, AsyncStream, AsyncStreamIterator, AsyncThrowingStream, AsyncThrowingStreamIterator, CheckedContinuation, Continuation, with_checked_continuation,
+    AsyncIteratorProtocol, AsyncSequence, AsyncStream, AsyncStreamIterator, AsyncThrowingStream, AsyncThrowingStreamIterator, BufferingPolicy, CheckedContinuation, Continuation, Termination, ThrowingTermination, YieldResult, with_checked_continuation,
     with_checked_throwing_continuation,
 };
 

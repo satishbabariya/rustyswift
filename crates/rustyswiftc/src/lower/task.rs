@@ -740,7 +740,7 @@ impl Lcx<'_> {
                 return Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Error, span }), span };
             }
             let ok = generic == Some(true)
-                || self.stream_part(&t).is_some()
+                || self.stream_part(&t).is_some_and(|(p, _, _)| p == super::stream::StreamPart::Stream)
                 || crate::index::type_head_name(&t).is_some_and(|n| self.ix.is_local_type(&n) && self.method_on(&n, "makeAsyncIterator", &[]).is_some());
             if !ok {
                 self.err(

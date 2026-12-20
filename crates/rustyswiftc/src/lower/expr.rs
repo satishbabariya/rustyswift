@@ -1097,6 +1097,7 @@ impl<'a> Lcx<'a> {
             }
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
             ExprKind::Assign(_, l, _) if self.task_local_assign(l) => self.rb.err_expr(sp),
+            ExprKind::Assign(AssignOp::Assign, l, rhs) if let Some(v) = self.stream_assign(l, rhs, sp) => v,
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.generic_subscript_assign(*op, l, rhs, sp) => v,
             ExprKind::Assign(op, l, rhs)
                 if let Some(t) = compound_op_text(*op)
@@ -1844,6 +1845,16 @@ impl<'a> Lcx<'a> {
 
     pub fn expect_enum(&self, expected: Option<&Type>, case: &str) -> Option<String> {
         let t = self.norm_cow(expected?);
+        // a stream's `YieldResult`, `Termination`, `BufferingPolicy` (`stream.rs`)
+        if let Some((part, throwing, _)) = self.stream_part(&t) {
+            use super::stream::{POLICY, StreamPart, TERMINATION, THROWING_TERMINATION, YIELD_RESULT};
+            return match part {
+                StreamPart::YieldResult => Some(YIELD_RESULT.into()),
+                StreamPart::Termination => Some(if throwing { THROWING_TERMINATION } else { TERMINATION }.into()),
+                StreamPart::Policy => Some(POLICY.into()),
+                _ => None,
+            };
+        }
         match &t.kind {
             TypeKind::Optional(_) if matches!(case, "none" | "some") => Some("Optional".into()),
             TypeKind::Optional(inner) => self.expect_enum(Some(inner), case),
@@ -7329,6 +7340,10 @@ impl<'a> Lcx<'a> {
             let rt = ret_swift.as_ref().filter(|t| !is_void(Some(t)));
             let fn_ret = rt.is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));
             let v = if c.ret.is_none() && !fn_ret && !rt.is_some_and(|t| self.is_async_fn_type(t)) { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
+            // a call whose result is discarded where the closure returns `Void`
+            // (`hub.start(onReading: { continuation.yield($0) })`)
+            let discard = ret_swift.as_ref().is_some_and(|t| is_void(Some(t))) && matches!(e.kind, ExprKind::Call(..)) && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer));
+            let v = if discard { self.rb.block_expr(self.rb.block(thin_vec![self.rb.semi(v)], sp), None) } else { v };
             if closure_throws { self.ok(v) } else { v }
         } else {
             let b = self.fn_body(&c.body, ret_swift.as_ref(), closure_throws);
@@ -7825,6 +7840,14 @@ impl<'a> Lcx<'a> {
                     arms.push(self.rb.arm(pat, guard, b, csp));
                 }
             }
+        }
+        // a stream's enums are not frozen (`#[non_exhaustive]` in the runtime): a switch that
+        // covers their cases without `@unknown default` gets an arm for the unknown ones
+        if !s.cases.iter().any(|c| c.items.is_empty())
+            && self.expect_enum(subject_ty, "").is_some_and(|e| e.starts_with('$'))
+        {
+            let trap = self.rb.call_global(&["std", "process", "abort"], ThinVec::new(), sp);
+            arms.push(self.rb.arm(self.rb.pat_wild(sp), None, trap, sp));
         }
         self.fcx().breakables.pop();
         let m = self.rb.match_(subject, arms, sp);

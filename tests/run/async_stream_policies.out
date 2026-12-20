@@ -1,0 +1,36 @@
+oldest enqueued 1
+oldest enqueued 0
+oldest dropped 3
+oldest dropped 4
+oldest after finish terminated
+got 1
+got 2
+newest enqueued 1
+newest enqueued 0
+newest dropped 1
+newest dropped 2
+[3, 4]
+room
+a
+terminated: finished
+finished normally
+s1 1
+throwing stream finished, error: true
+s2 10
+caught broken
+s3 ended: cancelled
+consumed 1
+after cancel: terminated
+s4 ended: cancelled
+first 7
+after drop: terminated
+dropped(3)
+terminated
+4
+enqueued(remaining: 0)
+dropped("b")
+dropped c
+ended finished
+a
+u: finished(nil)
+terminated
