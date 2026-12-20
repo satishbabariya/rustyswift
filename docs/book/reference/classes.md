@@ -841,20 +841,59 @@ Triangle triangle with 3 sides
 - Metatypes are values: a `Shape.Type` can be stored, passed, returned, put in an Array or a
   Dictionary, compared with `==` and printed. `Triangle.self` converts to `Shape.Type` where
   that type is expected, and `c ? Triangle.self : RightTriangle.self` is a `Triangle.Type`.
-- Constructing through a metatype needs a `required init`, as in Swift; for now not a failable
-  or throwing one.
+- Constructing through a metatype needs a `required init`, as in Swift. A failable one gives an
+  optional (`t.init(size: 3)?.area()`), a throwing one needs `try`, and an `async` one `await`.
+- A type member declared in an extension of the class cannot be overridden, as in Swift, but
+  `Self` in it is the class it was called on, so it calls the overrides of the others.
+- An `async` `class func` can be overridden like any other.
+- A closure over metatypes needs no annotation: `types.map { $0.init() }`.
+
+```swift
+class Loader {
+    let name: String
+    required init?(name: String) {
+        if name.isEmpty { return nil }
+        self.name = name
+    }
+    required init(remote: String) async { name = "remote " + remote }
+    class func kind() -> String { "loader" }
+    class func warmUp() async -> String { "warm " + kind() }
+}
+
+extension Loader {
+    class func banner() -> String { "<\(kind())>" }
+}
+
+final class Cache: Loader {
+    override class func kind() -> String { "cache" }
+    override class func warmUp() async -> String { "cache then " + (await super.warmUp()) }
+}
+
+let kinds: [Loader.Type] = [Loader.self, Cache.self]
+print(kinds.map { $0.banner() }, kinds.map { $0.init(name: "")?.name ?? "nil" })
+for k in kinds {
+    let l = await k.init(remote: "db")
+    print(type(of: l), l.name, await k.warmUp())
+}
+```
+
+```output
+["<loader>", "<cache>"] ["nil", "nil"]
+Loader remote db warm loader
+Cache remote db cache then warm cache
+```
 - An `open class func` or `open class var` of a library can be overridden by another module's
   subclass, and the library's code that calls it through `Self` or a metatype calls the
   override.
 
 These are errors or differ for now:
-- overriding a generic or `async` `class func`, and overriding a `class` member in a hierarchy
-  of generic classes, are errors (calling them works, statically);
-- a type member declared in an extension of the class calls the others statically: there,
-  `Self` is the class that the extension extends, not the class the member was called on;
-- a call through a metatype needs the metatype's class to be known: in
-  `types.map { $0.init() }`, annotate the closure's parameter
-  (`types.map { (t: Shape.Type) in t.init() }`).
+- overriding a generic `class func`, or an `async` one with an `inout` parameter, and overriding
+  a `class` member in a hierarchy of generic classes, are errors (calling them works,
+  statically);
+- constructing through a metatype with a generic `required init` is an error (calling it on a
+  class works);
+- a method or type member returning `Self` returns the class that declares it:
+  `let t: Triangle = Triangle.make()` is a type error when `make` is declared in `Shape`.
 
 ### `open` and other modules
 
@@ -1019,8 +1058,8 @@ body, so a method can call other methods on the same object.
 
 ## How this differs from Swift
 
-- A few shapes of inheritance are still errors, and a type member declared in an extension
-  dispatches statically; see [Inheritance](#inheritance) and
+- A few shapes of inheritance are still errors, among them overriding a generic `class func`;
+  see [Inheritance](#inheritance) and
   [Type members and metatypes](#type-members-and-metatypes).
 - A reference held in a variable moves; `copy` makes a second reference.
 - A class is `Sendable` only under Swift 6's rules (a `final class` with only `let`s of Sendable

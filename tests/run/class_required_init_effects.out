@@ -1,0 +1,15 @@
+shape(3) shape(7) nil
+shape(5)
+shape(60)
+triangle(3) nil nil
+triangle(10)
+error: bad("too big")
+triangle(3) nil nil
+triangle(10)
+error: bad("too big")
+Loader x
+y code3 nil
+code9
+Cache cache x
+cache y code4 nil
+error tooBig

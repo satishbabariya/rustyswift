@@ -5589,7 +5589,9 @@ impl<'a> Lcx<'a> {
                     // an associated type a protocol extension constrains (`where Item: Numeric`)
                     || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.assoc_bounds.iter().any(|(a, _)| *a == segs[0].name.name))
                     // stored closures: `fs.map { apply($0, to: 1) }`
-                    || matches!(e.kind, TypeKind::Function { .. }))
+                    || matches!(e.kind, TypeKind::Function { .. })
+                    // metatypes of a class hierarchy: `types.map { $0.init() }` (#553)
+                    || self.metatype_class(e).is_some())
                     && self.class_of_type(e).is_none()
             });
             // `Dictionary(grouping: accounts, by: { $0.owner })`: the key closure takes an element
@@ -6411,10 +6413,12 @@ impl<'a> Lcx<'a> {
                     format!("available: {}", available.join(", ")),
                 );
             }
-            let throws = finfo.is_some_and(|f| f.throws) && self.in_known_try();
+            let throws = finfo.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
             let mut p = self.type_ref_path(t, csp);
             p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
             let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+            // an `async` initializer is awaited (#553)
+            let c = if finfo.as_ref().is_some_and(|f| f.is_async) { self.awaited(c, true, sp) } else { c };
             return if throws { self.apply_try_inner(c, sp) } else { c };
         }
         // an enum with a matching `init` (#133)

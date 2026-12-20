@@ -291,9 +291,9 @@ and subscripts, `super`, upcasts and dynamic dispatch, with Swift's initializer 
 generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`), subclasses of a
 library's `open` classes, generic ones included, and overridden `class func` and `class var`
 members dispatched through metatypes (`type(of: obj).make()`, `Self.make()`, `t.init()` with
-`t: Base.Type`). Overriding a generic or `async` `class func`, or a `class` member of a generic
-class, is an error for now, and a type member declared in an extension calls the others
-statically.
+`t: Base.Type`), failable, throwing and `async` ones included. Overriding a generic `class func`,
+or a `class` member of a generic class, is an error for now, and a result of type `Self` has the
+type of the class that declares the member.
 These are errors for now: a hierarchy's conformances to the standard library protocols other
 than `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable` and
 the description protocols (those work, generic classes included), or to protocols with associated types or

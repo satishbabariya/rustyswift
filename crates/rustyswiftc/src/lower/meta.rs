@@ -38,8 +38,19 @@ pub struct MetaClass {
     slots: Vec<Box<r::Fn>>,
     /// the type members it declares a body for (`C::__C__m`), by Rust name
     bodies: HashSet<String>,
-    /// the slots of its `required` initializers, with each initializer's Rust name
-    inits: Vec<(Box<r::Fn>, String)>,
+    /// the slots of `slots` that are `async`: each returns a boxed future
+    async_slots: HashSet<String>,
+    /// the slots of its `required` initializers, with each initializer's Rust name and shape
+    inits: Vec<(Box<r::Fn>, String, InitShape)>,
+}
+
+/// What a `required` initializer's slot converts its result through (#553): `init?` gives an
+/// `Option`, `throws` a `Result`, `async` a boxed future.
+#[derive(Clone, Copy, Default)]
+pub struct InitShape {
+    failable: bool,
+    throws: bool,
+    is_async: bool,
 }
 
 /// What a type member is called on (`meta_base`).
@@ -103,6 +114,11 @@ impl Lcx<'_> {
                 let mut slot = f.clone();
                 slot.body = None;
                 slot.sig.decl.inputs.insert(0, self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), sp));
+                // an `async` one: a boxed future, which keeps the trait dyn-compatible
+                if slot.sig.header.coroutine_marker.take().is_some() {
+                    self.box_future_output(&mut slot, sp);
+                    meta.async_slots.insert(n.clone());
+                }
                 meta.slots.push(slot);
             }
             // `C::n(…)` keeps its meaning: the member called on `C` (what a call that does not
@@ -165,7 +181,7 @@ impl Lcx<'_> {
         );
         let mut items: ThinVec<Box<r::Item>> = crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect();
         if let Some(r::ItemKind::Trait(t)) = items.first_mut().map(|i| &mut i.kind) {
-            for f in meta.slots.iter().chain(meta.inits.iter().map(|(f, _)| f)) {
+            for f in meta.slots.iter().chain(meta.inits.iter().map(|(f, _, _)| f)) {
                 t.items.push(self.rb.assoc(r::AssocItemKind::Fn(f.clone()), false, f.sig.span));
             }
         }
@@ -174,23 +190,31 @@ impl Lcx<'_> {
 
     /// The slots of class `c`'s `required` initializers (among `members`):
     /// `fn __init_C_<key>(&self, params…) -> Rc<dyn C__Class>` (`Rc<C>` for a class without
-    /// subclasses), with each initializer's Rust name.
-    pub fn meta_init_slots(&mut self, c: &str, dispatch: bool, members: &[&Item]) -> Vec<(Box<r::Fn>, String)> {
+    /// subclasses), with each initializer's Rust name. An `init?` returns an `Option` of it, one
+    /// that `throws` a `Result`, and an `async` one a boxed future of that
+    /// (`Pin<Box<dyn Future<Output = …> + '_>>`), since a trait object's method cannot be `async`.
+    pub fn meta_init_slots(&mut self, c: &str, _dispatch: bool, members: &[&Item]) -> Vec<(Box<r::Fn>, String, InitShape)> {
         let keys = self.ix.hierarchy.meta_inits.get(c).cloned().unwrap_or_default();
         let mut out = vec![];
         for m in members {
             let ItemKind::Init(i) = &m.kind else { continue };
             let key = crate::index::init_mangled(i);
-            if !keys.contains(&key) || out.iter().any(|(_, k)| *k == key) {
+            if !keys.contains(&key) || out.iter().any(|(_, k, _)| *k == key) {
                 continue;
             }
-            // the parameters, lowered as a static function's
+            // the parameters, lowered as a static function's, and the result: the class (its
+            // `Rc`, or `Rc<dyn C__Class>`), optional for an `init?`, in a `Result` for one that
+            // throws
+            let span = i.kw_span;
+            let class_ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: c.to_string(), span }, generic_args: vec![] }]), span };
+            let ret = if i.failable { Type { kind: TypeKind::Optional(Box::new(class_ty)), span } } else { class_ty };
+            let shape = InitShape { failable: i.failable, throws: i.effects.throws.is_some(), is_async: i.effects.is_async };
             let f = FuncDecl {
                 name: Ident { name: "__init".into(), span: i.kw_span },
                 generics: Generics::default(),
                 params: i.params.clone(),
-                effects: Effects::default(),
-                ret: None,
+                effects: Effects { is_async: false, ..i.effects.clone() },
+                ret: Some(ret),
                 body: Some(Block { stmts: vec![], span: i.kw_span }),
             };
             let item = Item { attrs: vec![], vis: m.vis, mods: Modifiers { is_static: true, ..Default::default() }, kind: ItemKind::Func(f), span: m.span };
@@ -204,9 +228,10 @@ impl Lcx<'_> {
             slot.body = None;
             slot.ident = self.rb.ident(&format!("__init_{c}_{key}"), fsp);
             slot.sig.decl.inputs.insert(0, self.rb.self_param(r::SelfKind::Region(None, r::Mutability::Not), fsp));
-            let obj = if dispatch { format!("::std::rc::Rc<dyn {c}__Class>") } else { format!("::std::rc::Rc<{c}>") };
-            slot.sig.decl.output = r::FnRetTy::Ty(self.parse_ty(&obj, fsp));
-            out.push((slot, key));
+            if shape.is_async {
+                self.box_future_output(&mut slot, fsp);
+            }
+            out.push((slot, key, shape));
         }
         out
     }
@@ -248,6 +273,15 @@ impl Lcx<'_> {
         meta
     }
 
+    /// `-> T` to `-> Pin<Box<dyn Future<Output = T> + '_>>`: an `async` slot of a metatype.
+    fn box_future_output(&self, f: &mut r::Fn, sp: rustc_span::Span) {
+        let out = match &f.sig.decl.output {
+            r::FnRetTy::Ty(t) => rustc_ast_pretty::pprust::ty_to_string(t),
+            r::FnRetTy::Default(_) => "()".to_string(),
+        };
+        f.sig.decl.output = r::FnRetTy::Ty(self.parse_ty(&format!("::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = {out}> + '_>>"), sp));
+    }
+
     fn parse_ty(&self, src: &str, sp: rustc_span::Span) -> Box<r::Ty> {
         match crate::tokens::parse_items(&self.sess.psess, &format!("type __T = {src};"), sp).pop().map(|i| i.kind) {
             Some(r::ItemKind::TyAlias(t)) => t.ty.expect("a type"),
@@ -264,7 +298,7 @@ impl Lcx<'_> {
         }
         for d in up.iter().rev() {
             let Some(h) = self.hier_class(d) else { continue };
-            let (slots, inits) = (h.meta.slots.clone(), h.meta.inits.clone());
+            let (slots, inits, async_slots) = (h.meta.slots.clone(), h.meta.inits.clone(), h.meta.async_slots.clone());
             let mut items = ThinVec::new();
             for slot in slots {
                 let n = slot.ident.name.to_string();
@@ -273,16 +307,46 @@ impl Lcx<'_> {
                 let mut args = thin_vec![self.rb.addr_of(false, self.rb.expr_ident(&format!("{x}__Type"), fsp), fsp)];
                 args.extend(forwarded_args(&self.rb, &slot, 1, fsp));
                 let callee = self.rb.expr_path(self.rb.path(&[y, &format!("__{y}__{n}")], fsp));
+                let call = self.rb.call(callee, args, fsp);
+                let e = rustc_ast_pretty::pprust::expr_to_string(&call);
                 let mut f = slot.clone();
-                f.body = Some(self.rb.block_of_expr(self.rb.call(callee, args, fsp)));
+                f.body = Some(self.rb.block_of_expr(call));
+                if async_slots.contains(&n) {
+                    // `Box::pin(async move { Y::__Y__n(&X__Type, …).await })`
+                    let src = format!("fn __t() {{ ::std::boxed::Box::pin(async move {{ {e}.await }}) }}");
+                    f.body = match crate::tokens::parse_items(&self.sess.psess, &src, fsp).pop().map(|i| i.kind) {
+                        Some(r::ItemKind::Fn(g)) => g.body,
+                        _ => None,
+                    };
+                }
                 items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
             }
-            for (slot, key) in inits {
+            for (slot, key, shape) in inits {
                 let fsp = slot.sig.span;
-                let args = forwarded_args(&self.rb, &slot, 1, fsp);
-                let callee = self.rb.expr_path(self.rb.path(&[x, &key], fsp));
+                let args: Vec<String> = forwarded_args(&self.rb, &slot, 1, fsp).iter().map(|a| rustc_ast_pretty::pprust::expr_to_string(a)).collect();
+                // the object, upcast to the slot's class: Rust coerces a returned `Rc<X>`, but
+                // not one inside an `Option` or a `Result`
+                let obj = if self.is_dispatch_class(d) { format!("::std::rc::Rc<dyn {d}__Class>") } else { format!("::std::rc::Rc<{d}>") };
+                let up = format!("|__v| -> {obj} {{ __v }}");
+                let mut e = format!("{x}::{key}({})", args.join(", "));
+                if shape.is_async {
+                    e.push_str(".await");
+                }
+                e = match (shape.throws, shape.failable) {
+                    (false, false) if shape.is_async => format!("{{ let __v: {obj} = {e}; __v }}"),
+                    (false, false) => e,
+                    (true, true) => format!("{e}.map(|__o| __o.map({up}))"),
+                    _ => format!("{e}.map({up})"),
+                };
+                if shape.is_async {
+                    e = format!("::std::boxed::Box::pin(async move {{ {e} }})");
+                }
                 let mut f = slot.clone();
-                f.body = Some(self.rb.block_of_expr(self.rb.call(callee, args, fsp)));
+                let src = format!("fn __t() {{ {e} }}");
+                f.body = match crate::tokens::parse_items(&self.sess.psess, &src, fsp).pop().map(|i| i.kind) {
+                    Some(r::ItemKind::Fn(g)) => g.body,
+                    _ => None,
+                };
                 items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
             }
             let src = format!("impl {d}__Meta for {x}__Type {{}}");
@@ -484,22 +548,25 @@ impl Lcx<'_> {
     /// A construction through a metatype of class `x` (`t.init()`, `Self()` in a type member,
     /// `type(of: obj).init()`): the `required` initializer's slot.
     pub fn meta_init_call(&mut self, x: &str, recv: &MetaRecv, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> Option<PExpr> {
-        let built = self.construct(&TypeRef::Named(x.to_string(), vec![]), args, callee_span, sp);
-        let r::ExprKind::Call(f, lowered) = built.kind else { return Some(built) };
-        let key = match &f.kind {
-            r::ExprKind::Path(None, p) => p.segments.last().map(|s| s.ident.name.to_string()).unwrap_or_default(),
-            _ => String::new(),
-        };
-        let Some(callee) = self.meta_init_callee(x, &key, sp) else {
+        let mut built = self.construct(&TypeRef::Named(x.to_string(), vec![]), args, callee_span, sp);
+        // the call of `x`'s initializer (`X::init(…)`), maybe inside the handling of an `init?`,
+        // a `throws` or an `async` one: it becomes a call of the initializer's slot
+        let recv = self.meta_recv_expr(recv, sp);
+        let mut v = InitCall { x, lcx: self, recv: Some(recv), missing: None };
+        r::mut_visit::MutVisitor::visit_expr(&mut v, &mut built);
+        let generic = v.missing.as_ref().is_some_and(|k| self.ix.inits.get(x).is_some_and(|fs| fs.iter().any(|f| f.mangled == *k && !f.generics.is_empty())));
+        if generic {
+            self.err(callee_span, format!("constructing an object through a metatype with a generic 'required' initializer is not supported in rustyswift yet {}", super::hier::IN_PROGRESS));
+            return Some(self.rb.err_expr(sp));
+        }
+        if v.missing.is_some() || v.recv.is_some() {
             self.err(
                 callee_span,
                 format!("constructing an object of class type '{x}' with a metatype value must use a 'required' initializer"),
             );
             return Some(self.rb.err_expr(sp));
-        };
-        let mut a = thin_vec![self.meta_recv_expr(recv, sp)];
-        a.extend(lowered);
-        Some(self.rb.call(callee, a, sp))
+        }
+        Some(built)
     }
 
     /// `x.name` where `x` is a type member access of a class with a metatype: `Sub.self`
@@ -560,6 +627,41 @@ impl Lcx<'_> {
             }
             _ => None,
         }
+    }
+}
+
+/// Replaces the first call of an initializer of class `x` (`X::init(…)`) with the call of its slot
+/// through the metatype `recv` (`meta_init_call`); `missing` (the initializer's Rust name) when
+/// it has none (it is not `required`, or generic).
+struct InitCall<'a, 'b> {
+    x: &'a str,
+    lcx: &'a Lcx<'b>,
+    recv: Option<PExpr>,
+    missing: Option<String>,
+}
+
+impl r::mut_visit::MutVisitor for InitCall<'_, '_> {
+    fn visit_expr(&mut self, e: &mut r::Expr) {
+        if self.recv.is_some()
+            && let r::ExprKind::Call(f, args) = &mut e.kind
+            && let r::ExprKind::Path(None, p) = &f.kind
+            && let [owner, key] = p.segments.as_slice()
+            && owner.ident.name.as_str() == self.x
+        {
+            let key = key.ident.name.to_string();
+            match self.lcx.meta_init_callee(self.x, &key, f.span) {
+                Some(callee) => {
+                    *f = callee;
+                    args.insert(0, self.recv.take().expect("recv"));
+                }
+                None => {
+                    self.missing = Some(key);
+                    self.recv = None;
+                }
+            }
+            return;
+        }
+        r::mut_visit::walk_expr(self, e);
     }
 }
 
