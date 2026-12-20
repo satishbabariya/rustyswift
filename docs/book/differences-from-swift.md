@@ -484,8 +484,20 @@ is part of the RustySwift runtime:
 - `for await` over a concrete type checks the `AsyncSequence` conformance by shape: it calls
   `makeAsyncIterator()` and `next()` directly. Over a generic `S: AsyncSequence`, `next()` always
   throws, as in Swift 5, so the loop is `for try await`. `any AsyncSequence` is not supported.
-  An `AsyncStream` buffers every element (no buffering policies or `onTermination`). A
-  continuation that is never resumed ends in the deadlock trap rather than a leak warning.
+  A continuation that is never resumed ends in the deadlock trap rather than a leak warning.
+- An `AsyncStream` and its continuation are Swift's, with buffering policies, `yield`'s result
+  and `onTermination`. The differences:
+  - A buffering policy is written in the call that makes the stream, not passed in a variable.
+  - Dropping the last copy of a stream's continuation finishes the stream (`onTermination` gets
+    `.finished`).
+  - A stream is cancelled when the last copy of it and of its iterator is dropped. A stream
+    passed to a function is dropped when that function is done with it, which can be earlier
+    than Swift releases it.
+  - When the consuming task is cancelled, `onTermination` gets `.cancelled` when that task next
+    runs, not inside `cancel()`.
+  - A one-expression closure that yields, written where its type is not known
+    (`xs.forEach { continuation.yield($0) }`), does not compile, because the result is not
+    discarded. Write `_ = continuation.yield($0)`, or use a `for` loop.
 
 ### Conditional compilation follows the Rust target
 
@@ -558,7 +570,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| `@MainActor` isolation checks, other global actors, `AsyncStream` buffering policies and `onTermination`, a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
+| `@MainActor` isolation checks, other global actors, a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |
 | a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |

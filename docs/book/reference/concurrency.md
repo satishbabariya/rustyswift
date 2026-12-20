@@ -530,7 +530,6 @@ An `AsyncStream` is fed through its continuation:
   rethrows.
 - `AsyncStream.makeStream(of:)` returns the stream and its continuation as a pair.
 
-A stream buffers every element: buffering policies and `onTermination` are not supported.
 Cancelling the consuming task ends its loop.
 
 ```swift
@@ -563,6 +562,65 @@ for await e in events {
 start
 stop
 ```
+
+A stream keeps the elements that no one is waiting for in a buffer. Its buffering policy, given
+when it is made (`AsyncStream(Int.self, bufferingPolicy: …) { … }` or
+`makeStream(of:bufferingPolicy:)`), limits that buffer:
+- `.unbounded` keeps every element. This is the default.
+- `.bufferingOldest(n)` keeps the first `n`. A newer element is dropped.
+- `.bufferingNewest(n)` keeps the last `n`. The oldest one is dropped to make room.
+
+An element yielded while the consumer waits goes straight to it and takes no room. `yield`
+returns what happened, which a program can switch over or ignore:
+- `.enqueued(remaining:)` gives the room left (`Int.max` when unbounded).
+- `.dropped(element)` gives the element the policy dropped.
+- `.terminated` means the stream has ended, so the element went nowhere.
+
+`continuation.onTermination` is called once, when the stream ends:
+- `.finished` after `finish()`. A throwing stream's `.finished(error)` carries the error that
+  `finish(throwing:)` was given.
+- `.cancelled` when the consumer goes away: its task is cancelled, or the last copy of the
+  stream and its iterator is gone.
+
+```swift
+let (readings, sensor) = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(2))
+sensor.onTermination = { how in
+    print("ended:", how)
+}
+for value in [10, 11, 12] {
+    switch sensor.yield(value) {
+    case .enqueued(let remaining):
+        print(value, "kept, room for", remaining)
+    case .dropped(let old):
+        print(value, "kept, dropped", old)
+    case .terminated:
+        print(value, "too late")
+    @unknown default:
+        break
+    }
+}
+sensor.finish()
+if case .terminated = sensor.yield(13) {
+    print("13 too late")
+}
+for await value in readings {
+    print("read", value)
+}
+```
+
+```output
+10 kept, room for 1
+11 kept, room for 0
+12 kept, dropped 10
+ended: finished
+13 too late
+read 11
+read 12
+```
+
+The enums are Swift's, and they are not frozen. A `switch` over one without
+`@unknown default:` compiles, as in Swift 5. In this case Swift 5 warns and Swift 6 rejects the
+switch.
 
 `withCheckedContinuation` and `withCheckedThrowingContinuation` bridge callback-based code.
 The body runs at once, and the call waits until the continuation is resumed with
