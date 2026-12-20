@@ -1,8 +1,9 @@
 # Proposal: multi-threaded concurrency and `Sendable` classes
 
 **Status:** stage 1 (Sendable classes), stage 2 (synchronous `@Sendable` closures), stage 3
-(the threaded executor, opt-in with `--threads N`) and stage 4 (actors and global actors on the
-threaded executor) are implemented; the rest is design only. The
+(the threaded executor, opt-in with `--threads N`), stage 4 (actors and global actors on the
+threaded executor), stage 5 (Sendable diagnostics in Swift's wording) and stage 6 (`@unchecked
+Sendable` and `nonisolated(unsafe)`) are implemented; the optional stage 7 is design only. The
 single-threaded, deterministic executor ([DESIGN.md](../../DESIGN.md), "Concurrency", §2) stays
 the default, and no step below changes the code that programs get by default.
 
@@ -66,12 +67,12 @@ Non-goals:
 | `struct`/`enum` whose stored values are Sendable | the same type; `Send + Sync` comes from the auto traits | Swift infers `Sendable` for non-`public` value types; Rust infers it for all. Rust is more permissive for a `public` type that does not declare it, which loses no safety. |
 | `T: Sendable` (constraint) | `T: Send + Sync` in threaded mode (stage 4: `SwiftSendable + Send + Sync`). Until then `T: SwiftSendable` (`rustyswift_rt::sendable`, stage 1): an auto trait, so a value type has it when what it stores does, like `Send`; no class but a Sendable class has it (every class stores a `SelfRef`, which is `!SwiftSendable`); actors, task handles and continuations implement it explicitly | A Sendable value is shared as well as moved. Without `--threads` actors are `Rc`, so they cannot be `Send`, but Swift counts them Sendable; in threaded mode they are `Arc` (stage 4). |
 | `final class C: Sendable` with only `let`s of Sendable types | `Arc<C>`, plain fields, `alloc_sendable` (`classes.md` §17) | Swift's own rule. Otherwise Swift says "stored property 'x' of 'Sendable'-conforming class 'C' is mutable". |
-| `class C: @unchecked Sendable` with `var`s | `Arc<C>`, each `var` a `SyncField<T>` | `SyncField` is `Field` over a `Mutex`: `try_lock` and Swift's exclusivity trap when it is held, so a race traps as an overlapping access does today. Swift trusts the programmer here; without `unsafe` we cannot, so we check. |
+| `class C: @unchecked Sendable` with `var`s | `Arc<C>`, each `var` a `SyncField<T>`, in both modes (stage 6) | `SyncField` is `Field` over a `RwLock`: `try_read`/`try_write` and Swift's exclusivity trap when it is held, so a race traps as an overlapping access does today, and concurrent reads are allowed. Swift trusts the programmer here; without `unsafe` we cannot, so we check. A `nonisolated(unsafe) var` of a `final class C: Sendable` is a `SyncField` too. |
 | `actor A` | `Arc<A>`, `SyncField`s, plus an `ActorQueue` (§5) | The queue gives one job at a time, so the `try_lock` never fails, and costs one uncontended atomic operation. |
 | Other classes | `Rc<C>`, unchanged | `!Send`: such a value stays on its thread. |
 | `@Sendable` function type | `Arc<dyn Fn(..) + Send + Sync>`; a parameter or result is `impl Fn(..) + Send + Sync`. By default, `SwiftSendable` in place of `Send + Sync` (stage 2); in threaded mode both (stage 4) | Non-Sendable function types stay `Rc<dyn Fn>`. |
 | `@Sendable` `async` function type | `Arc<dyn Fn(..) -> SendAsyncFnFuture + Send + Sync>`, with `SendAsyncFnFuture = Pin<Box<dyn Future + Send>>` (not yet) | The non-Sendable form (PR #556) stays as it is. A `@Sendable` async type is still lowered as the non-Sendable one (§8, stages 2 to 4). |
-| Global `var` | a cell of a `static` (not thread-local) behind the global actor it is isolated to | Swift 6 requires a global `var` to be isolated to a global actor or `nonisolated(unsafe)`: "var 'counter' is not concurrency-safe because it is nonisolated global shared mutable state". `lower/isolation.rs` already knows each global's actor. `nonisolated(unsafe) var` becomes a `Mutex` cell that traps on overlap. |
+| Global `var` | a cell of a `static` (not thread-local) behind the global actor it is isolated to | Swift 6 requires a global `var` to be isolated to a global actor or `nonisolated(unsafe)`: "var 'counter' is not concurrency-safe because it is nonisolated global shared mutable state". `lower/isolation.rs` already knows each global's actor. `nonisolated(unsafe) var` is exempt from that check; its cell is the one every global of a Sendable type has in threaded mode, which traps on overlap (stage 6). |
 | `AsyncStream.Continuation` | `Sendable` in Swift, so `Arc<Mutex<StreamState>>` in threaded mode | The element type must be `Sendable` for the continuation to cross threads; rustc checks that through `T: Send`. Done (stage 4 leftovers), except for `AsyncThrowingStream`, whose stored `any Error` is `Rc`. |
 
 Two representations of a class depending on the mode would double the class lowering. The plan
@@ -496,6 +497,33 @@ threads.
      `shared_async_closure_mutation.swift`, `threads_sendable_bounds.swift`,
      `threads_global_state.swift`; each was checked against swiftc 6.4.4 in Swift 6 mode.
 6. **`@unchecked Sendable` classes and `nonisolated(unsafe)`**, as trapping `Mutex` cells.
+   *Done* (parser: `Modifiers::unchecked_sendable` and `nonisolated_unsafe`; `lower/sendable.rs`):
+   - `class C: @unchecked Sendable` (or `extension C: @unchecked Sendable`) without a superclass
+     or subclasses is an `Arc` in both modes, like a Sendable class, and its `var`s are
+     `SyncField`s (now built without the `mt` feature too). The compiler emits
+     `impl SwiftSendable for C`, since Swift takes the programmer's word. `SyncField` uses a
+     `RwLock` that is only tried, not `Mutex`: several threads may read at once, and an access
+     that overlaps a modification traps with Swift's exclusivity message.
+   - `nonisolated(unsafe) var` in a `final class C: Sendable` is allowed and is a `SyncField`.
+     A `nonisolated(unsafe)` global or `static var` is exempt from stage 5's
+     global-shared-state error. Plain `nonisolated` is not exempt, as in swiftc. In an actor, a
+     `nonisolated(unsafe) var` is reached without `await`; in threaded mode it is a `SyncField`
+     like the actor's other `var`s.
+   - Deviations, each reported as "not supported yet":
+     - an `@unchecked Sendable` class with a superclass or subclasses (its objects are `Rc`s);
+     - one with `weak` or `unowned` properties;
+     - with `--threads`, one that stores a non-Sendable value (an `Rc` cannot cross threads;
+       swiftc accepts it) or has a `lazy var` (its storage is a `OnceCell`).
+   - Also a deviation: a `nonisolated(unsafe)` local is parsed, but a `@Sendable` closure still
+     cannot mutate it.
+   - Single-threaded programs that use neither feature lower exactly as before.
+   - Tests:
+     - `tests/run/unchecked_sendable.swift`
+     - `tests/run/unchecked_sendable_exclusivity.swift` (the trap)
+     - `tests/threads/unchecked_sendable.swift`
+     - `tests/fail/unchecked_sendable_unsupported.swift`
+     - `tests/fail/threads_unchecked_sendable.swift`
+     - conformance program 269
 7. **Optional.**
    - Region isolation's "sending … risks causing data races" checks (§4), so threaded mode
      rejects what swiftc rejects.

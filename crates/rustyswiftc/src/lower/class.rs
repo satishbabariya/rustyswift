@@ -2106,8 +2106,9 @@ impl<'a> Lcx<'a> {
             self.err_with_note(p.span, format!("cannot infer the type of stored property `{}` from its initializer", p.name), format!("add a type annotation: `var {}: <Type> = …`", p.name));
             return self.rb.ty_infer(psp);
         };
-        // threaded mode: an actor's `var`s are `SyncField`s (`actor.rs`)
-        let cell = if self.self_types.last().is_some_and(|c| self.is_threaded_actor(c)) { "SyncField" } else { "Field" };
+        // the `var`s of an `Arc` class (a threaded actor's, `actor.rs`; an `@unchecked
+        // Sendable` class's, `sendable.rs`) are `SyncField`s
+        let cell = if self.self_types.last().is_some_and(|c| self.is_sendable_class(c)) { "SyncField" } else { "Field" };
         let field = |this: &mut Self, inner: Box<r::Ty>| this.rb.ty_global_generic(&["rustyswift_rt", cell], thin_vec![inner], psp);
         match p.kind {
             PropKind::Let => self.ty(&t, TyPos::Other),
@@ -2317,7 +2318,7 @@ impl<'a> Lcx<'a> {
         let info = self.ix.classes.get(&cname).cloned().unwrap_or_default();
         let mut fields = vec![(self.rb.ident("__rustyswift_self", sp), self.rb.expr_ident("__this", sp))];
         let threaded_actor = self.is_threaded_actor(&cname);
-        let cell = if threaded_actor { "SyncField" } else { "Field" };
+        let cell = if self.is_sendable_class(&cname) { "SyncField" } else { "Field" };
         for p in &info.props {
             let local = self.rb.expr_ident(&format!("__self_{}", p.name), sp);
             let field = |this: &mut Self, v: PExpr| this.rb.call_global(&["rustyswift_rt", cell, "new"], thin_vec![v], sp);

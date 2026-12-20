@@ -205,3 +205,18 @@ fn spans_of_items_and_exprs() {
     let rustyswift_syntax::ast::ItemKind::Stmt(s) = &f.items[0].kind else { panic!() };
     assert_eq!(s.span.hi as usize, src.len());
 }
+
+#[test]
+fn unchecked_sendable_and_nonisolated_unsafe() {
+    let f = parse_ok("final class C: @unchecked Sendable { nonisolated(unsafe) var n = 0 }\nstruct S: Equatable {}\nclass D {}");
+    let rustyswift_syntax::ast::ItemKind::Class(c) = &f.items[0].kind else { panic!() };
+    assert!(f.items[0].mods.unchecked_sendable.is_some());
+    assert_eq!(c.inherits.len(), 1);
+    assert!(c.members[0].mods.nonisolated_unsafe && c.members[0].mods.is_nonisolated);
+    // the attribute belongs to the class that wrote it only
+    assert!(f.items[2].mods.unchecked_sendable.is_none());
+    let f = parse_ok("nonisolated(unsafe) var hits = 0\nnonisolated func f() {}");
+    assert!(f.items[0].mods.nonisolated_unsafe);
+    assert!(f.items[1].mods.is_nonisolated && !f.items[1].mods.nonisolated_unsafe);
+    assert_eq!(errors("nonisolated(safe) var x = 0"), vec!["expected `unsafe` in `nonisolated(…)`"]);
+}

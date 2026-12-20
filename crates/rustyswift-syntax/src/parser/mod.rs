@@ -78,6 +78,9 @@ pub(crate) struct Parser<'a> {
     pub(crate) inactive: Vec<Span>,
     /// `File::actor_fn_types`
     actor_fn_types: bool,
+    /// the span of `@unchecked` in the inheritance list just parsed (`class C: @unchecked
+    /// Sendable`), taken by the declaration that owns the list
+    unchecked: Option<Span>,
 }
 
 /// How far above (or below) its only bound a `precedencegroup` is placed.
@@ -287,6 +290,7 @@ impl<'a> Parser<'a> {
             speculating: 0,
             custom_ops: std::collections::HashMap::new(),
             fn_names: Vec::new(),
+            unchecked: None,
             config: crate::ifconfig::current(),
             if_config_depth: 0,
             inactive: Vec::new(),

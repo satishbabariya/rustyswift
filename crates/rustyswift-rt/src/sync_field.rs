@@ -1,6 +1,6 @@
 //! [`SyncField`]: a `var` stored property of an actor in threaded mode (`--threads N`;
-//! docs/design/proposals/multithreaded-concurrency.md §3, stage 4). Built only with the `mt`
-//! feature.
+//! docs/design/proposals/multithreaded-concurrency.md §3, stage 4), and of an `@unchecked
+//! Sendable` class or a `nonisolated(unsafe) var` of a `Sendable` class in either mode (stage 6).
 //!
 //! It is [`crate::Field`] over a `RwLock` instead of a `RefCell`, with the same accessors and the
 //! same traps, so the class lowering of property accesses applies to it unchanged. Its lock is

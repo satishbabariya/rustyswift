@@ -345,7 +345,7 @@ impl Lcx<'_> {
         let stored_var = |m: &Item| matches!(&m.kind, ItemKind::Var(v) if !v.is_let && v.getter.is_none() && v.init.is_some());
         for it in &file.items {
             match &it.kind {
-                ItemKind::Var(v) if stored_var(it) && !self.in_main_file(it.span) && actor_attr(&it.attrs, &self.isolations.actors).is_none() && !it.mods.is_nonisolated => {
+                ItemKind::Var(v) if stored_var(it) && !self.in_main_file(it.span) && actor_attr(&it.attrs, &self.isolations.actors).is_none() && !it.mods.nonisolated_unsafe => {
                     for n in super::expr::bound_names(&v.pattern) {
                         bad.push((simple_name_span(&v.pattern).unwrap_or(it.span), "var".into(), n));
                     }
@@ -375,7 +375,7 @@ impl Lcx<'_> {
     fn unsafe_statics(&self, owner: &str, members: &[Item], bad: &mut Vec<(Span, String, String)>) {
         for m in members {
             let ItemKind::Var(v) = &m.kind else { continue };
-            if !m.mods.is_static || v.is_let || v.getter.is_some() || v.init.is_none() || m.mods.is_nonisolated || super::task_local::is_task_local(m) {
+            if !m.mods.is_static || v.is_let || v.getter.is_some() || v.init.is_none() || m.mods.nonisolated_unsafe || super::task_local::is_task_local(m) {
                 continue;
             }
             for n in super::expr::bound_names(&v.pattern) {

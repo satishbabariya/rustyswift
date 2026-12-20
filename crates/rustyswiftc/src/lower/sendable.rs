@@ -42,19 +42,24 @@ pub fn conforms_sendable(ix: &Index, n: &str) -> bool {
     !ix.protocols.contains_key("Sendable") && ix.owners_for(n).iter().skip(1).any(|p| p == "Sendable")
 }
 
-/// The classes that lower to `Arc<C>`: final, not an actor, without a superclass or subclasses,
-/// conforming to `Sendable`, and with only `let` stored properties. A class that conforms but
-/// breaks a rule is reported by [`Lcx::check_sendable_class`] and keeps `Rc`.
+/// The classes that lower to `Arc<C>`: not an actor, without a superclass or subclasses,
+/// conforming to `Sendable`, and either final with only `let` stored properties (and
+/// `nonisolated(unsafe) var`s), or `@unchecked Sendable` with `let`s and `var`s (stage 6 of
+/// docs/design/proposals/multithreaded-concurrency.md). Their `var`s are `SyncField`s. A class
+/// that conforms but breaks a rule is reported by [`Lcx::check_sendable_class`] and keeps `Rc`.
 pub fn sendable_classes(ix: &Index) -> HashSet<String> {
     ix.classes
         .iter()
         .filter(|(n, info)| {
-            info.is_final
-                && !info.is_actor
+            !info.is_actor
                 && !ix.hierarchy.superclass.contains_key(*n)
                 && !ix.hierarchy.subclasses.contains_key(*n)
-                && info.props.iter().all(|p| p.kind == PropKind::Let)
                 && conforms_sendable(ix, n)
+                && if info.unchecked_sendable {
+                    info.props.iter().all(|p| matches!(p.kind, PropKind::Let | PropKind::Var))
+                } else {
+                    info.is_final && info.props.iter().all(|p| p.kind == PropKind::Let || (p.kind == PropKind::Var && info.unsafe_props.contains(&p.name)))
+                }
         })
         .map(|(n, _)| n.clone())
         .collect()
@@ -73,8 +78,12 @@ impl<'a> Lcx<'a> {
     /// actor is still an `Rc` of storage holding a `SelfRef` (which is not `SwiftSendable`) until
     /// the threaded runtime (stage 4). Emitted for a public actor and in a program that mentions
     /// `Sendable`, so other programs lower as before.
+    ///
+    /// Also for an `@unchecked Sendable` class lowered to `Arc` (stage 6): Swift takes the
+    /// programmer's word that it is Sendable, whatever it stores.
     pub fn actor_sendable_impl(&mut self, name: &str, public: bool, g: &r::Generics, self_ty: Box<r::Ty>, sp: rustc_span::Span) -> Option<Box<r::Item>> {
-        if !self.ix.classes.get(name).is_some_and(|c| c.is_actor) || !(public || self.mentions_sendable()) {
+        let unchecked = self.is_unchecked_sendable(name);
+        if !unchecked && (!self.ix.classes.get(name).is_some_and(|c| c.is_actor) || !(public || self.mentions_sendable())) {
             return None;
         }
         let path = self.rb.global_path(&["rustyswift_rt", "SwiftSendable"], sp);
@@ -117,12 +126,29 @@ impl<'a> Lcx<'a> {
         self.sendable_classes.contains(n)
     }
 
+    /// Is class `n` an `@unchecked Sendable` class lowered to `Arc<C>`?
+    pub fn is_unchecked_sendable(&self, n: &str) -> bool {
+        self.sendable_classes.contains(n) && self.ix.classes.get(n).is_some_and(|c| c.unchecked_sendable && !c.is_actor)
+    }
+
     /// Swift's errors for a class that conforms to `Sendable` (actors are Sendable already).
     pub fn check_sendable_class(&mut self, s: &StructDecl) {
         let name = &s.name.name;
         let Some(info) = self.ix.classes.get(name).cloned() else { return };
         if info.is_actor || !conforms_sendable(self.ix, name) {
             return;
+        }
+        if info.unchecked_sendable {
+            self.check_unchecked_sendable_class(s, &info);
+            return;
+        }
+        // a subclass of an `@unchecked Sendable` class (reported there)
+        let mut sup = self.ix.hierarchy.superclass.get(name);
+        while let Some(c) = sup {
+            if self.ix.classes.get(c).is_some_and(|i| i.unchecked_sendable) {
+                return;
+            }
+            sup = self.ix.hierarchy.superclass.get(c);
         }
         if let Some(sup) = self.ix.hierarchy.superclass.get(name).filter(|sup| !conforms_sendable(self.ix, sup)) {
             self.diags.push(
@@ -173,6 +199,7 @@ impl<'a> Lcx<'a> {
                     );
                     continue;
                 }
+                PropKind::Var if info.unsafe_props.contains(&p.name) => {}
                 PropKind::Var | PropKind::Weak | PropKind::UnownedVar => {
                     // (a `lazy var` is stored as `__lazy·x`, `crate::lazy_props`)
                     let shown = p.name.strip_prefix(crate::lazy_props::STORAGE_PREFIX).unwrap_or(&p.name);
@@ -185,6 +212,51 @@ impl<'a> Lcx<'a> {
             if let Some(ns) = self.non_sendable(&t, &own, &sendable_params, &mut vec![]) {
                 let how = if ns.nested { "contains" } else { "has" };
                 self.err_with_note(prop_span(s, &p.name, p.span), format!("stored property '{}' of 'Sendable'-conforming {generic_word} '{name}' {how} non-Sendable type '{}'", p.name, ns.ty), ns.note);
+            }
+        }
+    }
+
+    /// `class C: @unchecked Sendable` (stage 6): Swift checks nothing. Here it is an `Arc` whose
+    /// `var`s are `SyncField`s, which trap on an overlapping access instead of racing. What
+    /// cannot be lowered that way is reported: a class hierarchy (its objects are `Rc`s),
+    /// `weak` and `unowned` properties, and with `--threads`, a stored property whose type is
+    /// not Sendable (an `Rc` cannot cross threads).
+    fn check_unchecked_sendable_class(&mut self, s: &StructDecl, info: &crate::index::ClassInfo) {
+        let name = &s.name.name;
+        if self.ix.hierarchy.superclass.contains_key(name) || self.ix.hierarchy.subclasses.contains_key(name) {
+            self.err_with_note(
+                s.name.span,
+                format!("'@unchecked Sendable' class '{name}' with a superclass or subclasses is not supported yet"),
+                "only a class without a superclass or subclasses can be shared between tasks",
+            );
+            return;
+        }
+        let own: Vec<String> = s.generics.params.iter().map(|g| g.name.name.clone()).collect();
+        for p in &info.props {
+            match p.kind {
+                PropKind::Let | PropKind::Var => {}
+                PropKind::Weak | PropKind::UnownedLet | PropKind::UnownedVar => {
+                    let what = if p.kind == PropKind::Weak { "a 'weak'" } else { "an 'unowned'" };
+                    self.err(prop_span(s, &p.name, p.span), format!("{what} stored property of '@unchecked Sendable' class '{name}' is not supported yet"));
+                    continue;
+                }
+            }
+            if self.threads.is_none() {
+                continue;
+            }
+            // (its storage is a `OnceCell`)
+            if let Some(shown) = p.name.strip_prefix(crate::lazy_props::STORAGE_PREFIX) {
+                self.err(prop_span(s, shown, p.span), format!("a 'lazy' stored property of '@unchecked Sendable' class '{name}' is not supported with `--threads` yet"));
+                continue;
+            }
+            let Some(t) = p.ty.clone() else { continue };
+            if let Some(ns) = self.non_sendable(&t, &own, &own.iter().cloned().collect(), &mut vec![]) {
+                let shown = &p.name;
+                self.err_with_note(
+                    prop_span(s, shown, p.span),
+                    format!("stored property '{shown}' of '@unchecked Sendable' class '{name}' has non-Sendable type '{}', which cannot be shared between threads", ns.ty),
+                    "with `--threads`, RustySwift shares the object between threads; store a Sendable value, or make the class an actor",
+                );
             }
         }
     }
