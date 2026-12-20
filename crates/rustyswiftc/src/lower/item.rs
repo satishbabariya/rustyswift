@@ -542,6 +542,10 @@ impl<'a> Lcx<'a> {
                 borrow_params: borrow_param_names(&f.params),
                 box_fn_ret,
                 is_async: f.effects.is_async,
+                async_key: f.effects.is_async.then(|| {
+                    let owner = if kind == FnKind::Free { String::new() } else { self.self_types.last().cloned().unwrap_or_default() };
+                    (owner, crate::index::mangle(&f.name.name, &crate::index::param_labels(&f.params)))
+                }),
                 shared_async_fns: shared.iter().filter(|s| s.2).map(|s| s.0.clone()).collect(),
                 shared_fns: shared.iter().map(|s| s.0.clone()).collect(),
                 ..Default::default()

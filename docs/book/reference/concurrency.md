@@ -86,6 +86,39 @@ true
 caught refused
 ```
 
+An `async` function can call itself, directly or through other functions and methods:
+
+```swift
+indirect enum Expr {
+    case number(Int)
+    case sum(Expr, Expr)
+}
+
+func evaluate(_ e: Expr) async -> Int {
+    switch e {
+    case .number(let n):
+        return n
+    case .sum(let a, let b):
+        return await evaluate(a) + evaluate(b)
+    }
+}
+
+func isEven(_ n: Int) async -> Bool { n == 0 ? true : await isOdd(n - 1) }
+func isOdd(_ n: Int) async -> Bool { n == 0 ? false : await isEven(n - 1) }
+
+print(await evaluate(.sum(.number(1), .sum(.number(2), .number(3)))))
+print(await isEven(10))
+```
+
+```output
+6
+true
+```
+
+Each awaited call on such a cycle allocates its callee's state on the heap (`Box::pin`), since
+an `async` function's state would otherwise have to contain itself. Calls that are not on a cycle
+are unchanged.
+
 The compiler rejects:
 - an `async` call outside an `async` function: "'async' call in a function that does not support concurrency";
 - an `async` call without `await`: "expression is 'async' but is not marked with 'await'";

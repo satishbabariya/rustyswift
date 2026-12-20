@@ -464,6 +464,7 @@ impl Lcx<'_> {
     fn finish_type_call(&mut self, c: PExpr, info: Option<&crate::index::FuncInfo>, sp: rustc_span::Span) -> PExpr {
         let rethrows = info.is_some_and(|f| f.rethrows) && !self.fns.last().is_some_and(|f| f.any_try > 0);
         let throws = info.is_some_and(|f| f.throws) && self.in_known_try();
+        self.async_callees = info.iter().map(|f| (f.owner.clone(), f.mangled.clone())).collect();
         let c = self.awaited(c, info.is_some_and(|f| f.is_async), sp);
         if throws {
             self.apply_try_inner(c, sp)
