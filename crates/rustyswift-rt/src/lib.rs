@@ -142,8 +142,8 @@ pub use errors::{
 pub use compare::{Cmp, StringKey, ts_cmp, ts_eq, ts_hash, ts_matches};
 pub use string::{Characters, ForIn, IntoCharacters, ts_byte_slice};
 pub use describe::{
-    AnyDescription, CharacterSequence, ts_describe_any, ts_conditional_description, TsConditionalDescription, DebugDescribe, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
-    DescribeDebug, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of, ErasedMetatype, ts_erased_type_of, ClassMetatype, ts_object_type_of, ts_metatype, ts_erased_metatype,
+    AnyDescription, CharacterSequence, ts_describe_any, ts_conditional_description, TsConditionalDescription, DebugDescribe, DebugDescribeContainer, DebugDescribeDebug, DebugDescribeDisplay, DebugDescribeSwift, Describe,
+    DescribeContainer, DescribeDebug, RustContainer, DescribeDisplay, DescribeSwift, MODULE_NAME, Mirror, StringInit, SwiftDescription, TypeName, Metatype, ts_type_of, ErasedMetatype, ts_erased_type_of, ClassMetatype, ts_object_type_of, ts_metatype, ts_erased_metatype,
 };
 pub use concat::{Plus, PlusAssign, SwiftConcat, SwiftConcatAssign, ts_concat, ts_concat_assign};
 pub use numeric::{
@@ -192,8 +192,8 @@ pub mod prelude {
         SwiftConcatAssign as _,
     };
     pub use crate::describe::{
-        DebugDescribeDebug as _, DebugDescribeDisplay as _, DebugDescribeSwift as _, Describe, DescribeDebug,
-        DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
+        DebugDescribeContainer as _, DebugDescribeDebug as _, DebugDescribeDisplay as _, DebugDescribeSwift as _, Describe,
+        DescribeContainer as _, DescribeDebug, DescribeDisplay, DescribeSwift, StringInitChars as _, StringInitDebug as _,
         StringInitDisplay as _, StringInitSwift as _, SwiftDescription as _,
     };
     pub use crate::errors::{CatchDyn as _, CatchSame as _, ErrorCastClone as _, ErrorCastRef as _};

@@ -247,9 +247,19 @@ here are not handled".
    `s.trim_matches { $0 == "," }`) is adapted to one, each Unicode scalar becoming the `Character`
    it sees ([decision note](../decisions/427-str-closure-patterns.md)); `s.split { … }` with only a
    closure stays Swift's `split(whereSeparator:)`.
-5. **Printing.** Done for std's error types: a `Result` holding one prints `success(7)` /
-   `failure(<Debug form>)` (`SwiftDescription` impls in `rustyswift_rt::describe`). Other Rust
-   types without a Swift description still print with `Debug` as a whole.
+5. **Printing.** Done. A Rust type has no Swift description, so the closest Rust trait stands in,
+   the way Swift prefers `CustomStringConvertible` to reflection: `print`, interpolation and
+   `String(describing:)` use `Display` when the type has one, else `Debug`; `debugPrint`, and an
+   element, payload or stored property, use `Debug` (Rust's `debugDescription`). Swift types
+   print as before. Std's common value types (paths and OS strings print their text, `Duration`,
+   `Instant`, the `std.net` addresses, `Ordering`, the error types) have `SwiftDescription` impls
+   in `rustyswift_rt::describe`, so they print Swift-style inside Swift containers and the
+   program's structs too, and `BTreeMap`, `BTreeSet`, `VecDeque` and `LinkedList` print like
+   Swift's collections. An `Optional`, `Result`, dictionary or set of a crate's values prints in
+   Swift's format with each value's `Debug` form (`Optional(Null)`); deeper nesting falls back to
+   `Debug` as a whole, because choosing per element needs specialization. The dispatch is autoref
+   dispatch in the runtime; the lowered print calls are unchanged
+   ([decision note](../decisions/427-rust-type-printing.md)).
 6. **Formatting.** Done: `"\(x, format: ".2")"` and `String(x, format: ".2")` take Rust's format
    spec and lower to `format!` ([decision note](../decisions/427-format-spec.md)). Done for every
    Rust expression and statement macro: `#name(args)` and `#path.name(args)`, Swift's
