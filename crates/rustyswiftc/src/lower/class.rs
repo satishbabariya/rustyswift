@@ -682,7 +682,9 @@ impl<'a> Lcx<'a> {
                 let args2 = args
                     .iter()
                     .map(|a| {
-                        if self.simple_operand(&a.value) {
+                        // (a dictionary's `default:` is an autoclosure, evaluated only for a
+                        // missing key, and typed by the dictionary's values: `[k, default: .zero]`)
+                        if self.simple_operand(&a.value) || a.label.as_ref().is_some_and(|l| l.name == "default") {
                             return a.clone();
                         }
                         let ty = self.type_of(&a.value);
@@ -835,13 +837,26 @@ impl<'a> Lcx<'a> {
         let b2 = self.hoist_indices(base, &mut st);
         let callee = mk(ExprKind::Member(Box::new(b2), name.clone()), name.span);
         let call = mk(ExprKind::Call(Box::new(callee), args2), name.span);
-        let expected = expected.cloned();
-        let v = self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.expr_expect(&call, expected.as_ref()));
+        let v = self.class_modify_call(&root, &call, expected, sp);
         if st.is_empty() {
             return Some(v);
         }
         st.push(self.rb.tail(v));
         Some(self.rb.block_expr(self.rb.block(st, sp), None))
+    }
+
+    /// `call` inside one modify access of a class's property. A `try` of a throwing `call` goes
+    /// on the access, not inside its closure: `obj.p.modify("C.p", |__p| (*__p).take(n))?`.
+    fn class_modify_call(&mut self, root: &ClassRoot, call: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        let throws = self.in_known_try() && super::expr::contains_known_throwing_pub(call, self);
+        let saved = if throws { std::mem::take(&mut self.fcx().known_try) } else { 0 };
+        let expected = expected.cloned();
+        let v = self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.expr_expect(call, expected.as_ref()));
+        if !throws {
+            return v;
+        }
+        self.fcx().known_try = saved;
+        self.apply_try_inner(v, sp)
     }
 
     /// A call passing (part of) a class's `var` property `inout`:
@@ -874,8 +889,7 @@ impl<'a> Lcx<'a> {
             })
             .collect();
         let call = mk(ExprKind::Call(Box::new(callee.clone()), args2), callee.span);
-        let expected = expected.cloned();
-        let v = self.class_access(&root.base, &root.class, &root.prop, &root.name, "modify", sp, |this| this.expr_expect(&call, expected.as_ref()));
+        let v = self.class_modify_call(&root, &call, expected, sp);
         if st.is_empty() {
             return Some(v);
         }

@@ -1,0 +1,4 @@
+# An order-fulfilment system: catalog, warehouse stock, orders, invoices and reports.
+[package]
+name = "orders"
+type = "bin"

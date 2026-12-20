@@ -308,6 +308,22 @@ impl RustySwiftCallbacks {
         let mut file = file;
         // `Swift.min`, `Lib.f`: module qualification is dropped (#265)
         let qualified = file_private::strip_module_qualifiers(&mut file, &libraries, &module::declared_types(&externals));
+        // `extension StringProtocol { … }` (or `Substring`): a substring is a `String`, so the
+        // members are `String`'s (docs/book/reference/strings.md)
+        let mut declared = module::declared_types(&externals);
+        declared.extend(module::declared_types(&units));
+        for item in &mut file.items {
+            if let rustyswift_syntax::ast::ItemKind::Extension(x) = &mut item.kind
+                && x.where_clause.is_empty()
+                && let rustyswift_syntax::ast::TypeKind::Path(segs) = &mut x.ty.kind
+                && let [seg] = segs.as_mut_slice()
+                && seg.generic_args.is_empty()
+                && matches!(seg.name.name.as_str(), "StringProtocol" | "Substring")
+                && !declared.contains(&seg.name.name)
+            {
+                seg.name.name = "String".into();
+            }
+        }
         // the core's functions with fixed Rust names (`@_silgen_name`)
         if emit(sess, &rb, &stdlib_core::apply_silgen_names(&mut file, self.core_mode)) {
             return Compilation::Stop;

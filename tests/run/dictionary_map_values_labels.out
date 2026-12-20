@@ -1,0 +1,5 @@
+[(key: "apple", value: 6), (key: "fig", value: 24), (key: "pear", value: 0)]
+[(key: "a", value: 1), (key: "c", value: 3)]
+[(key: "apple", value: 3), (key: "fig", value: 12)]
+fig 12
+apple 3

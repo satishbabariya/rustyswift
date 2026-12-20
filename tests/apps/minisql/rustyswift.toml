@@ -1,0 +1,4 @@
+# A tiny SQL engine: lexer, recursive-descent parser, filtering, grouping, aggregates, ordering.
+[package]
+name = "minisql"
+type = "bin"

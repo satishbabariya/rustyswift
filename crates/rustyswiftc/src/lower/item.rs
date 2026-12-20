@@ -1097,25 +1097,6 @@ impl<'a> Lcx<'a> {
         if derives.contains(&"Hash")
             && let Nominal::Struct(_) = n
         {
-            // (at any depth: `[Double]?` holds floats, `[String: Set<Int>]` sets)
-            fn kind(t: &Type) -> FieldHash {
-                let parts: Vec<&Type> = match &t.kind {
-                    TypeKind::Optional(i) | TypeKind::Array(i) => vec![&**i],
-                    TypeKind::Dictionary(k, v) => vec![&**k, &**v],
-                    TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.iter().collect()).unwrap_or_default(),
-                    _ => vec![],
-                };
-                let own = match (&t.kind, type_head_name(t).as_deref()) {
-                    (_, Some("Double" | "Float" | "Float32" | "Float64")) => FieldHash::Float,
-                    (TypeKind::Dictionary(..), _) | (_, Some("Set" | "Dictionary")) => FieldHash::Unordered,
-                    _ => FieldHash::Plain,
-                };
-                parts.into_iter().map(kind).chain([own]).fold(FieldHash::Plain, |a, b| match (a, b) {
-                    (FieldHash::Float, _) | (_, FieldHash::Float) => FieldHash::Float,
-                    (FieldHash::Unordered, _) | (_, FieldHash::Unordered) => FieldHash::Unordered,
-                    _ => FieldHash::Plain,
-                })
-            }
             let fields: Vec<(String, FieldHash, Option<Type>)> = members
                 .iter()
                 .filter_map(|m| match &m.kind {
@@ -1124,8 +1105,8 @@ impl<'a> Lcx<'a> {
                 })
                 .flatten()
                 .map(|(f, t)| {
-                    let k = t.as_ref().map_or(FieldHash::Plain, |t| match kind(t) {
-                        FieldHash::Plain => kind(&self.norm_cow(t)),
+                    let k = t.as_ref().map_or(FieldHash::Plain, |t| match field_hash_kind(t) {
+                        FieldHash::Plain => field_hash_kind(&self.norm_cow(t)),
                         k => k,
                     });
                     (f, k, t)
@@ -1135,6 +1116,51 @@ impl<'a> Lcx<'a> {
             if floats || fields.iter().any(|(_, k, _)| *k == FieldHash::Unordered) {
                 derives.retain(|d| *d != "Hash" && (!floats || *d != "Eq"));
                 float_hash = Some((fields, floats));
+            }
+        }
+        // the same for an enum whose payloads hold them (`case number(Double)`): its case, then
+        // each payload value
+        let mut enum_hash: Option<(String, bool)> = None;
+        if derives.contains(&"Hash")
+            && let Nominal::Enum(e) = n
+        {
+            let hk = |t: &Type| match field_hash_kind(t) {
+                FieldHash::Plain => field_hash_kind(&self.norm_cow(t)),
+                k => k,
+            };
+            let kinds: Vec<FieldHash> = e.cases.iter().flat_map(|c| c.payload.iter().flatten()).map(|p| hk(&p.ty)).collect();
+            let floats = kinds.contains(&FieldHash::Float);
+            if floats || kinds.contains(&FieldHash::Unordered) {
+                let mut n = 0;
+                let mut arms = String::new();
+                for c in &e.cases {
+                    let info = self.ix.case_in(&name.name, &c.name.name).map(|(_, i)| i.clone());
+                    let Some(ps) = &c.payload else {
+                        arms.push_str(&format!("Self::r#{} => {{}}", c.name.name));
+                        continue;
+                    };
+                    let all_labeled = !ps.is_empty() && ps.iter().all(|p| p.label.is_some());
+                    let binds: Vec<String> = (0..ps.len()).map(|i| format!("__p{i}")).collect();
+                    let pat = if all_labeled {
+                        let fs: Vec<String> = ps.iter().zip(&binds).map(|(p, b)| format!("r#{}: {b}", p.label.as_ref().map_or("", |l| l.name.as_str()))).collect();
+                        format!("Self::r#{} {{ {} }}", c.name.name, fs.join(", "))
+                    } else {
+                        format!("Self::r#{}({})", c.name.name, binds.join(", "))
+                    };
+                    let body: String = ps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            // (a boxed `indirect` payload hashes as its value does)
+                            let boxed = info.as_ref().is_some_and(|info| info.is_boxed(i));
+                            let v = if boxed { format!("(&**{})", binds[i]) } else { binds[i].clone() };
+                            self.hash_code(Some(&p.ty), &v, "state", &mut n)
+                        })
+                        .collect();
+                    arms.push_str(&format!("{pat} => {{ {body} }}"));
+                }
+                derives.retain(|d| *d != "Hash" && (!floats || *d != "Eq"));
+                enum_hash = Some((format!("::std::hash::Hash::hash(&::std::mem::discriminant(self), state); match self {{ {arms} }}"), floats));
             }
         }
 
@@ -1439,6 +1465,24 @@ impl<'a> Lcx<'a> {
             // every type parameter is `Hash`, as a derive makes it (a conditional conformance,
             // `extension Bag: Hashable where T: Hashable`, has no other bound here); `Eq`
             // needs the derived `PartialEq`, which bounds each parameter by `PartialEq`
+            let bounded = |this: &mut Self, tr: [&str; 3]| {
+                let mut hg = g.clone();
+                for p in &generics.params {
+                    let b = this.rb.trait_bound(this.rb.global_path(&tr, sp), false);
+                    let pred = this.rb.where_bound(this.rb.ty_name(&p.name.name, sp), thin_vec![b], sp);
+                    hg.where_clause.predicates.push(pred);
+                }
+                hg
+            };
+            let hg = bounded(self, ["std", "hash", "Hash"]);
+            out.extend(self.glue_impl(&src, &hg, &self_ty, |_, _| {}, sp));
+            if floats {
+                let eg = bounded(self, ["std", "cmp", "PartialEq"]);
+                out.extend(self.glue_impl("impl ::std::cmp::Eq for __TsSelf {}", &eg, &self_ty, |_, _| {}, sp));
+            }
+        }
+        if let Some((body, floats)) = enum_hash {
+            let src = format!("impl ::std::hash::Hash for __TsSelf {{ fn hash<__H: ::std::hash::Hasher>(&self, state: &mut __H) {{ {body} }} }}");
             let bounded = |this: &mut Self, tr: [&str; 3]| {
                 let mut hg = g.clone();
                 for p in &generics.params {
@@ -3148,9 +3192,23 @@ impl<'a> Lcx<'a> {
             }
         }
         if existential || (hier_conformed && self.proto_static_reqs.contains_key(&p.name.name)) {
+            let mut statics: Vec<String> = vec![];
             for a in items.iter_mut() {
                 let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
                 if f.sig.decl.has_self() {
+                    continue;
+                }
+                statics.push(format!("Self::{}(", f.ident.name));
+                let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], f.sig.span), false);
+                f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", f.sig.span), thin_vec![sized], f.sig.span));
+                f.generics.where_clause.has_where_token = true;
+            }
+            // a default that calls one of them (`"\(Self.kind) \(name)"` in an extension) needs
+            // a sized `Self` too: it is not part of `dyn P` either
+            for a in items.iter_mut() {
+                let text = rustc_ast_pretty::pprust::assoc_item_to_string(a);
+                let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
+                if !f.sig.decl.has_self() || f.body.is_none() || !statics.iter().any(|s| text.contains(s.as_str())) {
                     continue;
                 }
                 let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], f.sig.span), false);
@@ -4428,6 +4486,27 @@ enum FieldHash {
     Float,
     /// `Set`, `Dictionary`: independently of their order
     Unordered,
+}
+
+/// How a value of type `t` is hashed in a synthesized `Hashable` conformance
+/// (at any depth: `[Double]?` holds floats, `[String: Set<Int>]` sets)
+fn field_hash_kind(t: &Type) -> FieldHash {
+    let parts: Vec<&Type> = match &t.kind {
+        TypeKind::Optional(i) | TypeKind::Array(i) => vec![&**i],
+        TypeKind::Dictionary(k, v) => vec![&**k, &**v],
+        TypeKind::Path(segs) => segs.last().map(|s| s.generic_args.iter().collect()).unwrap_or_default(),
+        _ => vec![],
+    };
+    let own = match (&t.kind, type_head_name(t).as_deref()) {
+        (_, Some("Double" | "Float" | "Float32" | "Float64")) => FieldHash::Float,
+        (TypeKind::Dictionary(..), _) | (_, Some("Set" | "Dictionary")) => FieldHash::Unordered,
+        _ => FieldHash::Plain,
+    };
+    parts.into_iter().map(field_hash_kind).chain([own]).fold(FieldHash::Plain, |a, b| match (a, b) {
+        (FieldHash::Float, _) | (_, FieldHash::Float) => FieldHash::Float,
+        (FieldHash::Unordered, _) | (_, FieldHash::Unordered) => FieldHash::Unordered,
+        _ => FieldHash::Plain,
+    })
 }
 
 /// Is `t` the path `n.Element`?

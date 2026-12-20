@@ -1047,6 +1047,8 @@ impl<'a> Lcx<'a> {
                 (Some(seg.name.name.as_str()), self.generic_protocols(&seg.name.name))
             }
             TypeKind::Some(ps) => (None, ps.iter().filter_map(|p| single_name(p).map(|(n, _)| n.to_string())).collect()),
+            // `rules[0].adjustment(for: o)` on an `any P`: the requirement's declared result
+            TypeKind::Any(ps) => (None, ps.iter().filter_map(|p| single_name(p).map(|(n, _)| n.to_string())).collect()),
             _ => return None,
         };
         let owners: Vec<String> = protos.iter().filter(|p| self.ix.protocols.contains_key(*p)).flat_map(|p| self.ix.owners_for(p)).collect();
@@ -1538,6 +1540,18 @@ impl<'a> Lcx<'a> {
             let t = if (numeric && from_text) || failable_init { mk(TypeKind::Optional(Box::new(t))) } else { t };
             return Some(mk(TypeKind::Array(Box::new(t))));
         }
+        // `counts.mapValues { $0 * 2 }`, `compactMapValues`: a Dictionary of the closure's results
+        if let (TypeKind::Dictionary(k, v), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, label: None, .. }]) = (&o.kind, args)
+            && matches!(name, "mapValues" | "compactMapValues")
+        {
+            let r = self.closure_result_type(c, &[(**v).clone()])?;
+            let r = match (name, self.norm_ty(&r).kind) {
+                ("compactMapValues", TypeKind::Optional(i)) => *i,
+                ("compactMapValues", _) => return None,
+                _ => r,
+            };
+            return Some(mk(TypeKind::Dictionary(k.clone(), Box::new(r))));
+        }
         // `logs.flatMap { $0.entries }`: an Array, of the closure's elements when they are known
         if let (TypeKind::Array(e), [Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }]) = (&o.kind, args)
             && name == "flatMap"
@@ -1606,6 +1620,8 @@ impl<'a> Lcx<'a> {
             (TypeKind::Dictionary(k, v), "first" | "min" | "max" | "randomElement") if args.len() <= 1 && args.iter().all(|a| matches!(a.value.kind, ExprKind::Closure(_))) => {
                 mk(TypeKind::Optional(Box::new(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())])))))
             }
+            // `d.filter { … }` is a Dictionary, as in Swift 4
+            (TypeKind::Dictionary(..), "filter") => o.clone(),
             (TypeKind::Dictionary(k, v), "sorted" | "shuffled") => {
                 mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(vec![(**k).clone(), (**v).clone()], vec![Some("key".into()), Some("value".into())])))))
             }
