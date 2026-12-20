@@ -582,6 +582,47 @@ impl<T: SwiftDescription + ?Sized> SwiftDescription for Box<T> {
     }
 }
 
+/// A value of a type parameter constrained by `CustomStringConvertible`, erased (#423). An
+/// `open` generic method `func m<T: CustomStringConvertible>(_ t: T)` dispatches through a slot
+/// of its class's trait that takes this in place of `T`, so another module's subclass can
+/// override it; the bodies run with `T = AnyDescription`. It describes itself as its value does.
+#[derive(Clone)]
+pub struct AnyDescription(std::rc::Rc<dyn DescriptionValue>);
+
+#[doc(hidden)]
+pub trait DescriptionValue: Display + SwiftDescription {}
+impl<T: Display + SwiftDescription + ?Sized> DescriptionValue for T {}
+
+impl AnyDescription {
+    pub fn new<T: Display + SwiftDescription + 'static>(v: T) -> Self {
+        AnyDescription(std::rc::Rc::new(v))
+    }
+}
+
+impl Display for AnyDescription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&*self.0, f)
+    }
+}
+
+impl Debug for AnyDescription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.debugDescription())
+    }
+}
+
+impl SwiftDescription for AnyDescription {
+    fn description(&self) -> String {
+        self.0.description()
+    }
+    fn debugDescription(&self) -> String {
+        self.0.debugDescription()
+    }
+    fn ts_reflect(&self, m: &mut Mirror) {
+        self.0.ts_reflect(m)
+    }
+}
+
 /// Wrapper for the `print`/interpolation hook:
 /// `(&::rustyswift_rt::Describe(&x)).ts_describe()`.
 pub struct Describe<'a, T: ?Sized>(pub &'a T);

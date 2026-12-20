@@ -272,8 +272,12 @@ for p in borrow pets {
   'Dog' outside of its defining module", "overriding non-open instance method outside of its
   defining module".
 - A client can override a library's `open` `async` method, and the library's own calls reach
-  the override (`tests/modules/packages/CopiersApp`). It cannot override a library's generic
-  method yet: the library dispatches those among the classes it was compiled with.
+  the override (`tests/modules/packages/CopiersApp`). It can override an `open` generic method
+  too when each of the method's type parameters is constrained by one protocol,
+  `CustomStringConvertible` or one of the library's whose `any P` exists, and is only the type of
+  parameters passed by value (`func tag<L: Labeled>(_ l: L, times: Int) -> String`). Other generic
+  methods cannot be overridden from another module yet: the library dispatches those among the
+  classes it was compiled with, and the error says which part of the signature is the problem.
 - The client compiles the library's classes from its interface with the same rules the library
   used (inherited initializers, subscripts and overridable properties), so both agree on the Rust
   names. Changing a class from `public` to `open` changes its Rust type, like any interface

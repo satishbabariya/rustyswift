@@ -494,6 +494,7 @@ differs from it:
 - [covariant overrides](decisions/350-covariant-overrides.md);
 - [overridden `class func` / `class var`, metatypes and `required init` through them](decisions/346-class-member-overrides.md);
 - [generic and `async` methods](decisions/346-generic-async-methods.md);
+- [a client's override of an `open` generic method](decisions/423-open-generic-methods.md);
 - [the lowering-identity check](decisions/346-inheritance-lowering-check.md).
 
 This section summarizes the result.

@@ -1,0 +1,29 @@
+plain:
+  status=200
+  ratio=0.25
+  user=ann
+  took: 42ms
+  at: /api/v1
+  a=true b: 7ms
+quoted:
+  status="200"
+  ratio="0.25"
+  user="ann"
+  took: 42ms
+  at: /api/v1
+  a="true" b: 7ms
+bracketed:
+  status="200"
+  ratio="0.25"
+  user="ann"
+  [took: 42ms]
+  [at: /api/v1]
+  a="true" [b: 7ms]
+bracketed:
+  STATUS="200"
+  RATIO="0.25"
+  USER="ann"
+  [took: 42ms]
+  [at: /api/v1]
+  <A="true" [b: 7ms]>
+ID="9" [p: /]

@@ -17,10 +17,12 @@ draft of f
 doc#7 doc#x <a>
 memo memo#7 memo memo#x [<b>]
 memo note#7 memo note#x [<c>]
-memo memo#7 memo memo#x letter [<d>]
-memo memo#7 memo memo#x postcard(letter [<e>])
-memo memo#7 memo memo#x letter [<f>]
+letter(7) memo memo#7 letter(x) memo memo#x letter [<d>]
+letter(7) memo memo#7 letter(x) memo memo#x postcard(letter [<e>])
+letter(7) memo memo#7 letter(x) memo memo#x letter [<f>]
 postcard(letter [<p>])
 <a>[<b>][<c>]letter [<d>]postcard(letter [<e>])letter [<f>]
-postcard(letter [<q>]) memo memo#0 [<r>] memo memo#0
-letter [<s>] memo memo#0
+postcard(letter [<q>]) letter(0) memo memo#0 [<r>] memo memo#0
+letter [<s>] letter(0) memo memo#0
+doc#1 tt, memo memo#1 memo:tt, memo note#1 memo:tt, letter(1) memo memo#1 memo:tt, letter(1) memo memo#1 postcard:memo:ttt, letter(1) memo memo#1 memo:tt
+postcard:memo:nn letter(2.5) memo memo#2.5
