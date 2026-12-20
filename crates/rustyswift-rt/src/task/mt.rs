@@ -32,10 +32,15 @@
 //! **Traps.** A trap (a panic) in a task on another worker ends the whole process with the
 //! status a trap on the main thread has (101), after the panic message is printed.
 //!
-//! **Global variables** stay where they are: in the main thread's thread-local cells, which trap
-//! when another thread uses them ([`crate::Global`]). A task that inherits an actor's isolation
-//! (`Task { }` in top-level code, in a `@MainActor` function or in an actor) is started with
-//! [`Task::spawn_local`], so it runs on its creator's thread, as Swift runs it on its actor.
+//! **Actors** (stage 4, `actor.rs`): each actor, and each global actor but `MainActor`, has an
+//! [`ActorQueue`]; [`isolated`] and [`enter`] give its code one job at a time on any worker,
+//! reentrant at suspension points. `MainActor` code runs on the main thread ([`hop_main`]).
+//!
+//! **Global variables** are one plain `static` of cells, shared by every worker
+//! ([`crate::Global`]): a `Send + Sync` value is one value for the process, any other stays with
+//! the main thread, which traps when another thread uses it. A task that inherits the main
+//! actor's isolation (`Task { }` in top-level code or in a `@MainActor` function) is started with
+//! [`Task::spawn_local`], so it runs on the main thread, as Swift runs it on the main actor.
 
 #![forbid(unsafe_code)]
 
@@ -49,6 +54,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
+
+mod actor;
+pub use actor::{Actor, ActorGuard, ActorQueue, enter, global_actor, isolated};
 
 type LocalFuture = Pin<Box<dyn Future<Output = ()>>>;
 type SendFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -291,6 +299,12 @@ pub fn current_task() -> Arc<TaskState> {
     worker().current.borrow().clone().unwrap_or_default()
 }
 
+/// A key of the task that is running now (its state's address), for an actor's turn; `0`
+/// outside a task.
+fn current_task_key() -> usize {
+    WORKER.with(|w| w.borrow().as_ref().and_then(|w| w.current.borrow().as_ref().map(|s| Arc::as_ptr(s) as usize))).unwrap_or(0)
+}
+
 /// Ends the process when the thread that owns it unwinds: a trap in a task on a worker stops
 /// the program, as one on the main thread does (the panic message is already printed).
 struct ExitOnTrap;
@@ -338,7 +352,7 @@ pub fn block_on_threads<T>(threads: usize, main: impl Future<Output = T>) -> T {
         let ex = ex.clone();
         let spawned = std::thread::Builder::new().name(format!("rustyswift-worker-{i}")).stack_size(WORKER_STACK).spawn(move || {
             let _exit = ExitOnTrap;
-            let w = enter(i, ex);
+            let w = enter_worker(i, ex);
             run(&w, None);
             leave(w);
         });
@@ -346,7 +360,7 @@ pub fn block_on_threads<T>(threads: usize, main: impl Future<Output = T>) -> T {
             panic!("Fatal error: cannot start a worker thread: {e}");
         }
     }
-    let w = enter(0, ex.clone());
+    let w = enter_worker(0, ex.clone());
     let main_state = Arc::new(TaskState::default());
     let main_waker =
         Arc::new(TaskWaker { id: MAIN, home: Home::Local(0), ex: ex.clone(), queued: AtomicBool::new(true), main_pins: main_state.main_pins.clone() });
@@ -378,7 +392,7 @@ pub fn block_on_threads<T>(threads: usize, main: impl Future<Output = T>) -> T {
     result.expect("the main task finished")
 }
 
-fn enter(index: usize, ex: Arc<Executor>) -> Rc<Worker> {
+fn enter_worker(index: usize, ex: Arc<Executor>) -> Rc<Worker> {
     let w = Rc::new(Worker { index, ex, local: RefCell::new(HashMap::new()), current: RefCell::new(None), current_moves: std::cell::Cell::new(false) });
     WORKER.with(|c| *c.borrow_mut() = Some(w.clone()));
     w

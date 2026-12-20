@@ -13,18 +13,31 @@
 //!   access traps, as Swift's dynamic enforcement does.
 //! * **Threads.** The struct is thread-local. The thread that initializes the first global (the
 //!   main thread, which runs top-level code) owns them all; another thread that uses one traps,
-//!   rather than silently getting its own copy.
+//!   rather than silently getting its own copy. In the threaded runtime (the `mt` feature,
+//!   `--threads N`) the struct is a plain `static` and its cells are shared (`global/mt.rs`).
 //! * **Exit.** A global's value is never destroyed when the program ends, as in Swift. A value
 //!   replaced by an assignment is dropped at once.
 
+#[cfg(not(feature = "mt"))]
 use std::cell::{Ref, RefCell, RefMut};
+#[cfg(not(feature = "mt"))]
 use std::mem::ManuallyDrop;
+#[cfg(not(feature = "mt"))]
 use std::sync::OnceLock;
+#[cfg(not(feature = "mt"))]
 use std::thread::ThreadId;
 
+// The threaded runtime's cells (`--threads N`): a plain `static` of them is shared by every worker.
+#[cfg(feature = "mt")]
+mod mt;
+#[cfg(feature = "mt")]
+pub use mt::Global;
+
+#[cfg(not(feature = "mt"))]
 /// The thread that ran the first global initialization: the main thread.
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
+#[cfg(not(feature = "mt"))]
 enum State<T> {
     Uninit,
     /// A lazy global whose initializer is running.
@@ -32,46 +45,20 @@ enum State<T> {
     Init(ManuallyDrop<T>),
 }
 
-/// Threaded runtime: may each thread have its own copy of a constant of this type? Only when it
-/// is `Send + Sync`: a class object (`Rc`) or an actor stays on the main thread, where its one
-/// identity lives.
-#[cfg(feature = "mt")]
-trait PerThread {
-    fn per_thread() -> bool;
-}
-
-#[cfg(feature = "mt")]
-impl<T> PerThread for T {
-    default fn per_thread() -> bool {
-        false
-    }
-}
-
-#[cfg(feature = "mt")]
-impl<T: Send + Sync> PerThread for T {
-    fn per_thread() -> bool {
-        true
-    }
-}
-
+#[cfg(not(feature = "mt"))]
 /// One global variable. See the module documentation.
 pub struct Global<T> {
     cell: RefCell<State<T>>,
     lazy: Option<fn() -> T>,
-    /// threaded runtime: a lazy constant (`static let`, a `let` of another file), which every
-    /// thread initializes for itself ([`Global::lazy_let`])
-    #[cfg(feature = "mt")]
-    any_thread: bool,
 }
 
+#[cfg(not(feature = "mt"))]
 impl<T> Global<T> {
     /// A global of `main.swift`, set by its declaration ([`Global::init`]).
     pub const fn new() -> Self {
         Global {
             cell: RefCell::new(State::Uninit),
             lazy: None,
-            #[cfg(feature = "mt")]
-            any_thread: false,
         }
     }
 
@@ -80,18 +67,7 @@ impl<T> Global<T> {
         Global {
             cell: RefCell::new(State::Uninit),
             lazy: Some(init),
-            #[cfg(feature = "mt")]
-            any_thread: false,
         }
-    }
-
-    /// Threaded runtime (`--threads N`): a lazy constant. A task on another worker that reads it
-    /// gets that thread's own copy, initialized there on first use (the same value, since it is
-    /// never assigned), where a variable would trap. Only a `Send + Sync` value is copied so; a
-    /// class object or an actor still belongs to the main thread.
-    #[cfg(feature = "mt")]
-    pub const fn lazy_let(init: fn() -> T) -> Self {
-        Global { cell: RefCell::new(State::Uninit), lazy: Some(init), any_thread: true }
     }
 
     /// The declaration ran: `var counter = 0` → `__G.counter.init("counter", 0)`.
@@ -161,11 +137,6 @@ impl<T> Global<T> {
             panic!("Fatal error: global variable '{at}' is used by its own initializer");
         }
         let Some(init) = self.lazy else { self.uninit(at) };
-        #[cfg(feature = "mt")]
-        if !(self.any_thread && <T as PerThread>::per_thread()) {
-            Self::claim_thread(at);
-        }
-        #[cfg(not(feature = "mt"))]
         Self::claim_thread(at);
         *self.cell.borrow_mut() = State::Initializing;
         let v = init();
@@ -256,6 +227,7 @@ impl<T> Global<T> {
     }
 }
 
+#[cfg(not(feature = "mt"))]
 impl<T> Default for Global<T> {
     fn default() -> Self {
         Global::new()

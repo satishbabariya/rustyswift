@@ -117,6 +117,10 @@ pub mod set;
 pub mod slice;
 pub mod sendable;
 pub use sendable::SwiftSendable;
+#[cfg(feature = "mt")]
+pub mod sync_field;
+#[cfg(feature = "mt")]
+pub use sync_field::SyncField;
 pub mod shared_fn;
 pub mod string;
 pub mod subscript;

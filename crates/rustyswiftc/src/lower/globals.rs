@@ -456,7 +456,7 @@ impl Lcx<'_> {
                 inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::new(), ", c.field));
             } else {
                 let f = format!("__gi_{}", c.field);
-                // threaded mode: a constant can be read on any worker (`Global::lazy_let`)
+                // threaded mode: a constant (`Global::lazy_let`, the same as `lazy` since stage 4)
                 let ctor = if self.threads.is_some() && c.decl.is_let { "lazy_let" } else { "lazy" };
                 inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::{ctor}({f}), ", c.field));
                 self.fns.push(FnCtx { top_level: c.owner.is_none(), is_static: c.owner.is_some(), ..FnCtx::default() });
@@ -480,21 +480,36 @@ impl Lcx<'_> {
         // the bindings of the task-local values in effect, and `__TsTaskLocals` to reach them
         // (`rustyswift_rt::task::local`), only in a program that declares one
         let mut locals_cell = String::new();
+        // threaded mode (`--threads N`): the cells are one plain `static`, shared by every worker
+        // (`rustyswift_rt::global`, docs/design/proposals/multithreaded-concurrency.md stage 4);
+        // the task-local bindings stay per thread, in a thread-local of their own
+        let threaded = self.threads.is_some();
+        let mut extra = 0;
         if !self.task_locals.is_empty() {
             const L: &str = "::std::cell::RefCell<::rustyswift_rt::task::local::TaskLocals>";
-            fields.push_str(&format!("pub(crate) __task_locals: {L}, "));
-            inits.push_str("__task_locals: ::std::cell::RefCell::new(::rustyswift_rt::task::local::TaskLocals::EMPTY), ");
-            locals_cell = format!(
+            const EMPTY: &str = "::std::cell::RefCell::new(::rustyswift_rt::task::local::TaskLocals::EMPTY)";
+            let cell = if threaded {
+                extra = 1;
+                let tl = format!("__tsL_{}", self.module_name());
+                locals_cell.push_str(&format!("#[doc(hidden)] #[thread_local] pub(crate) static {tl}: {L} = {EMPTY};\n"));
+                tl
+            } else {
+                fields.push_str(&format!("pub(crate) __task_locals: {L}, "));
+                inits.push_str(&format!("__task_locals: {EMPTY}, "));
+                format!("{own}.__task_locals")
+            };
+            locals_cell.push_str(&format!(
                 "#[doc(hidden)] #[derive(Clone, Copy)] pub(crate) struct {TASK_LOCALS};\n\
-                 impl ::rustyswift_rt::task::local::Cell for {TASK_LOCALS} {{ #[inline] fn with<R>(self, f: impl FnOnce(&{L}) -> R) -> R {{ f(&{own}.__task_locals) }} }}\n"
-            );
+                 impl ::rustyswift_rt::task::local::Cell for {TASK_LOCALS} {{ #[inline] fn with<R>(self, f: impl FnOnce(&{L}) -> R) -> R {{ f(&{cell}) }} }}\n"
+            ));
         }
+        let tl = if threaded { "" } else { "#[thread_local] " };
         let src = format!(
             "#[doc(hidden)] {vis} struct __TsGlobals {{ {fields} }}\n\
-             #[doc(hidden)] #[thread_local] {vis} static {own}: __TsGlobals = __TsGlobals {{ {inits} }};\n{locals_cell}"
+             #[doc(hidden)] {tl}{vis} static {own}: __TsGlobals = __TsGlobals {{ {inits} }};\n{locals_cell}"
         );
         let items = crate::tokens::parse_items(&self.sess.psess, &src, sp);
-        if items.len() != if locals_cell.is_empty() { 2 } else { 4 } {
+        if items.len() != extra + if locals_cell.is_empty() { 2 } else { 4 } {
             self.err(file.span, "internal error: could not build the storage of the global variables");
         }
         self.own_cells = true;
