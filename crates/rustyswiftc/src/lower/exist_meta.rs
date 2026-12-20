@@ -189,11 +189,29 @@ impl Lcx<'_> {
                 }
                 let sep = if m.args.is_empty() { "" } else { ", " };
                 format!("{r}__Meta::__init_{c}_{}(self.0{sep}{})", m.name, m.args)
+            } else if let Some((slot, body)) = self.meta_target(r, &m.name) {
+                // a type member: through the metatype's slot (an override's) or its body
+                let sep = if m.args.is_empty() { "" } else { ", " };
+                match slot {
+                    Some(s) => format!("{s}__Meta::{}(self.0{sep}{})", m.name, m.args),
+                    None => format!("{body}::__{body}__{}(self.0{sep}{})", m.name, m.args),
+                }
             } else {
                 format!("<{rc} as {p}>::{}({})", m.name, m.args)
             };
             let call = if m.is_async { format!("{call}.await") } else { call };
-            let body = if m.conv == "__MAP" { format!("::std::boxed::Box::new({call}) as {boxed}") } else { format!("{call}{}", m.conv) };
+            // an object made by an initializer: an `any P` of its own class's reference, so its
+            // `Self` is the dynamic class's (`__ts_any_P`)
+            let up = format!("|__v| ::std::boxed::Box::new(__v) as {boxed}");
+            let any = format!(
+                "|__v: {rc}| <dyn {r}__Class as {p}>::__ts_any_{p}(::std::rc::Rc::clone(&__v)).unwrap_or_else(|| ::std::boxed::Box::new(__v) as {boxed})"
+            );
+            let body = match (m.is_init, m.conv.as_str()) {
+                (true, "__MAP") => format!("({any})({call})"),
+                (true, conv) => format!("{call}{}", conv.replace(&up, &any)),
+                (false, "__MAP") => format!("::std::boxed::Box::new({call}) as {boxed}"),
+                (false, conv) => format!("{call}{conv}"),
+            };
             let body = if m.is_async { format!("::std::boxed::Box::pin(async move {{ {body} }})") } else { body };
             impls.push_str(&format!("#[allow(unused_variables)] fn {}(&self{}) -> {} {{ {body} }}\n", m.name, m.params, m.ret));
         }
@@ -298,8 +316,9 @@ impl Lcx<'_> {
         let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsMeta_{p}")], sp), false)], sp);
         let target = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp);
         // a class of a hierarchy: its metatype as the root conformer's, `ClassType<dyn R__Meta>`
-        if self.in_hierarchy(&x) {
-            let root = self.existential_meta_root(&x, &p)?;
+        // (one without a metatype, whose type members are not overridden: its object's
+        // `Metatype`, below, `impl P for X` meeting the static requirements)
+        if self.in_hierarchy(&x) && let Some(root) = self.existential_meta_root(&x, &p) {
             let v = self.expr_with(e, Some(&super::meta::metatype_of(&root)));
             let rc = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec::thin_vec![v], sp);
             return Some(self.rb.cast(rc, target, sp));
@@ -307,7 +326,13 @@ impl Lcx<'_> {
         if self.ix.protocols.contains_key(&x) || !self.ix.structs.get(&x).is_none_or(|s| s.generic_params.is_empty()) {
             return None;
         }
-        let m = if matches!(&e.kind, ExprKind::Member(_, n) if n.name == "self") {
+        if self.in_hierarchy(&x) && self.ix.classes.get(&x).is_some_and(|c| !c.generic_params.is_empty()) {
+            return None;
+        }
+        let m = if self.in_hierarchy(&x) {
+            let f = self.turbofish(&["rustyswift_rt", "ts_metatype"], self.rb.ty_name(&x, sp), sp);
+            self.rb.call(f, ThinVec::new(), sp)
+        } else if matches!(&e.kind, ExprKind::Member(_, n) if n.name == "self") {
             let ty = self.ty(&crate::index::named_type(&x), super::ty::TyPos::Other);
             let f = self.turbofish(&["rustyswift_rt", "ts_metatype"], ty, sp);
             self.rb.call(f, ThinVec::new(), sp)

@@ -541,6 +541,9 @@ pub struct Lcx<'a> {
     /// per protocol of `existential_protos`: the members of `__TsMeta_P` (`exist_meta.rs`), for
     /// the implementation for a class hierarchy's metatype
     pub exist_meta_members: HashMap<String, Vec<exist_meta::MetaMember>>,
+    /// per protocol that a class of a hierarchy conforms to: its static requirements (not
+    /// initializers), as lowered in its trait (`hier.rs`, `hier_static_reqs`)
+    pub proto_static_reqs: HashMap<String, Vec<Box<rustc_ast::Fn>>>,
     /// the `open` generic methods of the classes of this crate and its imports, by class and
     /// member key; the protocols whose `any P` can conform to `P`; and those of this crate that
     /// an `open` generic method here may erase a type parameter to, which get
@@ -762,6 +765,7 @@ impl<'a> Lcx<'a> {
             clone_protos: HashSet::default(),
             existential_protos: HashSet::default(),
             exist_meta_members: HashMap::default(),
+            proto_static_reqs: HashMap::default(),
             open_generics: HashMap::default(),
             erased_protos: HashSet::default(),
             erasable_protos: HashSet::default(),

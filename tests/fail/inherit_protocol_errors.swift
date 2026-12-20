@@ -1,6 +1,6 @@
 // error: the conformance of a class in a hierarchy to 'Sequence' is not supported in rustyswift yet
 // not-error: which a superclass declares before adopting it
-// error: a static protocol requirement of a class in a hierarchy is not supported in rustyswift yet
+// error: 'Box' conforms to 'Maker': a static requirement whose type mentions 'Self' ('make') met by a class in a hierarchy is not supported in rustyswift yet
 // error: 'Animal' is not convertible to 'Dog'; did you mean to use 'as!' to force downcast?
 // error: a generic constraint to 'Puppy', a class without subclasses, is not supported in rustyswift
 // not-error: __Class

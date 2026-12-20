@@ -971,7 +971,8 @@ meeting an initializer requirement must be `required` (`initializer requirement 
 can only be satisfied by a 'required' initializer in non-final class 'Doc'`), and `Self(…)`
 needs a `required` initializer. Still errors: a class relying on a protocol extension's
 implementation of such a requirement, and, for a class in a hierarchy, a static or `async`
-requirement returning `Self` and one with `Self` inside another type (`-> [Self]`).
+method requirement returning `Self` and one with `Self` inside another type (`-> [Self]`). An
+`async` initializer requirement works in a hierarchy, throwing or not.
 
 `Self` works the same in a class with no superclass or subclass, generic ones included:
 `func copy() -> Self { Self(v) }`, `Self.init(v)` and `return self`. In such a class
@@ -1005,7 +1006,9 @@ subscript or property override cannot narrow its type yet. These shapes are erro
 - conformances of a class in a hierarchy to the standard library protocols other than
   `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable`,
   `CustomStringConvertible` and `CustomDebugStringConvertible` (`Sequence`, …); protocols with
-  associated types or static requirements;
+  associated types; a static requirement whose type mentions `Self` (`static func make() ->
+  Self`), and any static requirement met by a generic class (other static requirements work,
+  see [initializer requirements and metatypes](generics-and-protocols.md#initializer-requirements-and-metatypes));
 - a client's subclass adopting a protocol whose requirement is met by a member of a library's
   class (declare the conformance in the library);
 - a generic constraint to a class without subclasses (`T: Puppy`): use the type itself;
