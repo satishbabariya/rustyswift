@@ -1213,7 +1213,7 @@ has an `any` too, with the parent's members and requirements such as `Hashable`,
 an inherited one (`where Item == Int`) is supported. `async` requirements are awaited on `any P`,
 and subscript requirements work on it (a setter only with `var`). A class-constrained protocol
 (`protocol Node: AnyObject`) has an `any` that is a shared reference to the object, as for a
-protocol without associated types. The standard library's `any Identifiable` exists too, and
+protocol without associated types, `any Node<Int>` included. The standard library's `any Identifiable` exists too, and
 `any Sequence`, `any Collection` and `any IteratorProtocol` without their element type have
 elements of type `Any`. An `any P` prints the value inside.
 
@@ -1240,8 +1240,9 @@ bob 25
 ```
 
 Some protocols still have no `any P` in rustyswift, and using one is an error that says why: a
-`where` clause other than the ones above, or a class-constrained protocol with primary associated
-types (`any Node<Int>`) or that refines `Sendable`. Calling a generic requirement whose type
+`where` clause other than the ones above, or a class-constrained protocol that refines
+`Sendable`. A class-constrained protocol with a requirement that takes or returns `Self` is an
+error too, `any` or not. Calling a generic requirement whose type
 parameter has another constraint (`func put<T: Hashable>`) on `any P` is an error, and so is
 opening such an `any P` for a generic parameter.
 

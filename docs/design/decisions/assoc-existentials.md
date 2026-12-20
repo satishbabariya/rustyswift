@@ -75,7 +75,8 @@ generic `AnyBoxer` helpers.
   associated types: the companion refines `ClassObject`, its blanket impl is for the object
   (`Leaf`, not `Rc<Leaf>`), and `impl P for dyn __TsDyn_P` lets the class protocol's own
   `impl P for Rc<T>` cover the existential. Identity, casts and printing are the class
-  existential's.
+  existential's. `any P<Int>` is `Rc<dyn __TsDynC_P<i64>>`, which converts to `any P` through
+  `__ts_dyn_erase(self: Rc<Self>)`, the same object.
 - `Identifiable`'s companion is written in the core, with the conformance glue whatever the core
   uses. `any Sequence`, `any Collection` and `any IteratorProtocol` without an element are those
   of `Any` (`AnySequence<Any>`, `[Any]`, `AnyIterator<Any>`), and a sequence passed for one has its
@@ -95,7 +96,10 @@ generic `AnyBoxer` helpers.
 ## Deviations (errors, Swift-style)
 
 - No `any P` when `P` has a `where` clause other than bounds on its own associated types or
-  `==` on an inherited one, or is class-constrained with primary associated types or `Sendable`.
+  `==` on an inherited one, or is class-constrained and refines `Sendable`.
+- A class-constrained protocol with an instance requirement that takes or returns `Self`: an
+  error. Its conformers' objects implement it, so its `Self` would be the object (`L`) where
+  Swift's is the reference (`Rc<L>`), which generic code holds.
 - On `any P`, a member taking an associated type or `Self`: Swift's own error.
 - A generic requirement whose type parameter has a constraint `Any` does not meet: an error on
   `any P`, and opening such an `any P` is one too.

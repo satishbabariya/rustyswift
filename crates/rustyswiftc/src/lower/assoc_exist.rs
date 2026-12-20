@@ -274,9 +274,6 @@ impl<'a> Lcx<'a> {
             let mut info = PatExist { primary: p.primary.iter().map(|i| i.name.clone()).collect(), ..Default::default() };
             let mut why: Option<String> = None;
             info.class = self.ix.owners_for(n).iter().any(|q| self.ix.class_protocols.contains(q));
-            if info.class && !info.primary.is_empty() {
-                why = Some(format!("protocol '{n}' is class-constrained and has primary associated types"));
-            }
             // (the standard library's own, which it builds no companion for)
             if !*local && !self.is_core_shared_protocol(n) && super::is_core_numeric_protocol(n) {
                 why = Some(format!("'{n}' is a standard library protocol"));
@@ -1253,7 +1250,11 @@ impl<'a> Lcx<'a> {
                      fn __ts_dyn_to_any(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> {{ <__T as {n}>::__ts_to_any_value(self) }} "
                     )
                 };
-                if typed {
+                if typed && info.class {
+                    // (the same reference, as an `any P`)
+                    tr_items.push_str(&format!("fn __ts_dyn_erase(self: ::std::rc::Rc<Self>) -> ::std::rc::Rc<dyn __TsDyn_{n}>; "));
+                    im_items.push_str(&format!("fn __ts_dyn_erase(self: ::std::rc::Rc<Self>) -> ::std::rc::Rc<dyn __TsDyn_{n}> {{ self }} "));
+                } else if typed {
                     tr_items.push_str(&format!("fn __ts_dyn_erase(&self) -> ::std::boxed::Box<dyn __TsDyn_{n}>; "));
                     im_items.push_str(&format!("fn __ts_dyn_erase(&self) -> ::std::boxed::Box<dyn __TsDyn_{n}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} "));
                 } else if !anames.is_empty() && !info.class {
@@ -1420,7 +1421,7 @@ impl<'a> Lcx<'a> {
                     src.push_str(&format!(
                         "#[doc(hidden)] #[allow(non_camel_case_types, dead_code, non_snake_case)] {pub_}trait {tdecl}: ::rustyswift_rt::ClassObject {{ {tr_items} }}\n\
                          impl<__T: {n} + 'static> {tuse_impl} for __T {blanket_where} {{ {im_items} }}\n\
-                         impl dyn {tuse} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_dyn_as_any() }} {conforms_inh} }}\n"
+                         impl{bounds} dyn {tuse} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_dyn_as_any() }} {conforms_inh} }}\n"
                     ));
                     continue;
                 }
@@ -1488,7 +1489,8 @@ impl<'a> Lcx<'a> {
                     let gparams: Vec<String> = (0..anames.len()).map(|i| format!("__A{i}")).collect();
                     let (head, target) = if typed {
                         let ps: Vec<String> = anames.iter().enumerate().map(|(i, a)| format!("__A{i}: {}", abounds.get(a).cloned().unwrap_or_else(|| "'static".into()))).collect();
-                        (format!("impl<{}>", ps.join(", ")), format!("::std::boxed::Box<dyn __TsDynC_{n}<{}>>", gparams.join(", ")))
+                        let target = if info.class { format!("dyn __TsDynC_{n}<{}>", gparams.join(", ")) } else { format!("::std::boxed::Box<dyn __TsDynC_{n}<{}>>", gparams.join(", ")) };
+                        (format!("impl<{}>", ps.join(", ")), target)
                     } else {
                         ("impl".to_string(), if info.class { format!("dyn __TsDyn_{n}") } else { format!("::std::boxed::Box<dyn __TsDyn_{n}>") })
                     };
@@ -1511,7 +1513,7 @@ impl<'a> Lcx<'a> {
                     } else if o_pat && glue {
                         body.push_str("fn __ts_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> { self.__ts_dyn_conf(__p) } ");
                     }
-                    if o == n && !anames.is_empty() {
+                    if o == n && !anames.is_empty() && !info.class {
                         body.push_str(if typed {
                             "fn __ts_typed_value(&self) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> { ::std::option::Option::Some(::std::boxed::Box::new(::std::clone::Clone::clone(self))) } "
                         } else {
