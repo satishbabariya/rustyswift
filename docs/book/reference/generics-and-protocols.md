@@ -1141,9 +1141,10 @@ print(shapes[1].area())
 ```
 
 An `any P` passed for a generic parameter (`func f<T: P>(_ x: T)`, `func f(_ x: some P)`) is
-opened, as in Swift (SE-0352): the function runs with the value inside. This works for a
-protocol without `Self` requirements, static requirements or initializers; for one with them it
-is an error for now (pass a concrete value, or make the parameter `any P`).
+opened, as in Swift (SE-0352): the function runs with the value inside. Requirements that take or
+return `Self` work on the opened value; for a protocol with a static requirement without a
+default, or an initializer, opening is an error for now (pass a concrete value, or make the
+parameter `any P`).
 
 ### `any P` of a protocol with associated types
 
@@ -1199,12 +1200,43 @@ print(anything is any Container<Int>, (anything as? any Container)?.count ?? 0)
 false 3
 ```
 
-Some protocols with associated types have no `any P` in rustyswift yet, and using one is an
-error that says why: an associated type with a bound other than one protocol whose `any` exists
-(`associatedtype Key: Hashable`), a protocol that refines another, has a `where` clause, a
-generic, `async` or subscript requirement, or is class-constrained. A member whose result mentions
-an associated type other than as itself, an Optional or an Array of it (`-> [(Item, Int)]`) is an
-error on `any P` too. A value of a generic type inside an erased result prints as `<value>`.
+The associated types' bounds carry over: one bounded by `Hashable`, `Equatable` or `Comparable`
+erases to `any Hashable` (or `any Equatable`, `any Comparable`), one
+bounded by a protocol whose `any` exists to `any Q`, and any other to `Any`. A result built from
+associated types (`-> [(Item, Int)]`, `-> [Key: Item]`) is erased piece by piece, and an argument
+of such a type is converted back. A protocol that refines another (`protocol Shelf: Container`)
+has an `any` too, with the parent's members and requirements such as `Hashable`, and converts to
+`any Container`; a `where` clause that bounds its associated types (`where Key: Hashable`) or fixes
+an inherited one (`where Item == Int`) is supported. `async` requirements are awaited on `any P`,
+and subscript requirements work on it (a setter only with `var`).
+
+```swift
+protocol Store {
+    associatedtype Key: Hashable
+    associatedtype Entry
+    func pairs() -> [(Key, Entry)]
+}
+struct Ages: Store {
+    var d: [String: Int]
+    func pairs() -> [(String, Int)] { d.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
+}
+let s: any Store = Ages(d: ["ann": 30, "bob": 25])
+for (k, v) in s.pairs() { print(k, v) }
+let ks = s.pairs().map { $0.0 }
+print(ks)
+```
+
+```output
+ann 30
+bob 25
+["ann", "bob"]
+```
+
+Some protocols still have no `any P` in rustyswift, and using one is an error that says why: a
+`where` clause other than the ones above, a class-constrained protocol, a standard library
+protocol with associated types (`any Identifiable`). Calling a generic requirement
+(`func put<T>`) on `any P` is an error too. Passing an `any P` for a generic parameter opens it;
+this is an error when `P` has associated types and a generic or static requirement.
 
 When the set of types is closed, an enum with one case per type is the alternative without boxing:
 

@@ -171,16 +171,17 @@ Differences:
   - the conformance this module gives a generic type of another module;
   - a generic type, in a cast to a composition with `as?`.
 - `x is P` works for any protocol of the program, one with associated types too. `x as? any P`
-  needs `P` usable as `any P`. There is no `any CustomStringConvertible` or `any Equatable`, nor
-  an `any P` for some protocols with associated types (see below), so casting to one with `as?`
-  is an error; test with `is`.
-- `any P` of a protocol with associated types: an associated type bounded by anything but one
-  protocol whose `any` exists (`associatedtype Key: Hashable`), or a protocol that refines
-  another, has a `where` clause, or a generic, `async` or subscript requirement, has no `any P`
-  yet (an error). On `any P`, a member whose result mentions an associated type other than as
-  itself, an Optional or an Array of it is an error. Passing an `any P` for a generic parameter
-  (opening it) is an error when `P` has no associated types but has `Self`, static or
-  initializer requirements.
+  needs `P` usable as `any P`. There is no `any CustomStringConvertible`, a cast to `any Equatable` or `any Hashable` is not
+  supported, and some protocols with associated types have no `any P` (see below), so casting to
+  one with `as?` is an error; test with `is`.
+- `any P` of a protocol with associated types: a protocol with a `where` clause other than
+  bounds on its associated types or `==` on an inherited one, or a class-constrained one, has no
+  `any P` yet (an error), nor do standard library protocols with associated types
+  (`any Identifiable`). Calling a generic requirement on `any P` is an error. Passing an `any P`
+  for a generic parameter (opening it) is an error when `P` has a static requirement without a default or an initializer, or has
+  associated types and a generic requirement; opening an `any P` for two parameters of the same
+  type `T` is accepted, where Swift rejects it. `any Hashable` (and `any Equatable`,
+  `any Comparable`) values compare with `==`, which Swift does not allow on them.
 - A value of a type that does not print (such as a struct with a closure property) prints as
   `<value>` inside an `Any`.
 - There is no `Mirror`. `type(of: x)` is the static type of `x` (printing it prints the type's

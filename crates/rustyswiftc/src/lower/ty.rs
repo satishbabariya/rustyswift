@@ -429,6 +429,8 @@ impl<'a> Lcx<'a> {
                 self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp)
             }
             // `any Container`, `any Container<Int>`: a companion trait's box (`assoc_exist.rs`)
+            // `any Hashable`, `any Equatable`, `any Comparable` (`assoc_exist.rs`)
+            TypeKind::Any(ps) if self.std_eq_existential(ps).is_some() => self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "SwiftAnyEq"], sp)),
             TypeKind::Any(ps) if let Some(b) = self.pat_any_ty(t, ps, sp) => b,
             TypeKind::Any(ps) => {
                 for p in ps {

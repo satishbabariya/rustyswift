@@ -776,6 +776,14 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.any_value_coerce(e, expected, sp) {
             return v;
         }
+        // a value where an `any Hashable` is expected (`assoc_exist.rs`)
+        if let Some(v) = self.std_eq_coerce(e, expected, sp) {
+            return v;
+        }
+        // an `any Q` where `any P` of a protocol it refines is expected (`assoc_exist.rs`)
+        if let Some(v) = self.pat_upcast(e, expected, sp) {
+            return v;
+        }
         // an `any P<Int>` where `any P` is expected: erased (`assoc_exist.rs`)
         if let Some(t) = expected
             && let Some((pn, targs)) = self.pat_of(&self.norm_cow(t))
