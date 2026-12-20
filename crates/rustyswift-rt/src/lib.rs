@@ -83,7 +83,7 @@
 //! `docs/DESIGN.md` ("Unicode strings").
 
 #![allow(non_snake_case, incomplete_features, internal_features)]
-#![feature(specialization, core_intrinsics, rustc_attrs, trusted_len, unboxed_closures, fn_traits, coerce_unsized, unsize)]
+#![feature(auto_traits, negative_impls, specialization, core_intrinsics, rustc_attrs, trusted_len, unboxed_closures, fn_traits, coerce_unsized, unsize)]
 // `_isDebugAssertConfiguration()` is evaluated in the program that inlines it (`functions.rs`)
 #![rustc_preserve_ub_checks]
 
@@ -115,6 +115,8 @@ pub mod lazy_var;
 pub mod sequence;
 pub mod set;
 pub mod slice;
+pub mod sendable;
+pub use sendable::SwiftSendable;
 pub mod shared_fn;
 pub mod string;
 pub mod subscript;

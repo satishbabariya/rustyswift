@@ -408,6 +408,8 @@ pub struct Lcx<'a> {
     pub class_hashers: HashSet<String>,
     /// the `Sendable` classes, lowered to `Arc<C>` (`sendable.rs`)
     pub sendable_classes: HashSet<String>,
+    /// does the module's source mention `Sendable` (`sendable.rs`, `mentions_sendable`)
+    pub mentions_sendable: Option<bool>,
     /// lowering the `self.m(…)` a `super.m(…)` was rewritten to (`hier.rs`, `super_member`)
     pub super_call: bool,
     /// lowering a type member of class `C` that has a metatype (`meta.rs`): `Self` is the
@@ -639,6 +641,7 @@ impl<'a> Lcx<'a> {
             lowered_classes: vec![],
             class_hashers: HashSet::default(),
             sendable_classes: sendable::sendable_classes(ix),
+            mentions_sendable: None,
             super_call: false,
             meta_self: None,
             static_owner_args: None,
@@ -973,7 +976,7 @@ impl<'a> Lcx<'a> {
             let bounds: ThinVec<r::GenericBound> = self
                 .bounds(&ps)
                 .into_iter()
-                .filter(|b| !matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync"))))
+                .filter(|b| !matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync" | "SwiftSendable"))))
                 .collect();
             let src = format!(
                 "#[doc(hidden)] #[allow(non_camel_case_types, private_bounds)] pub trait {name} {{ fn __ts_clone_any(&self) -> ::std::boxed::Box<dyn {name}>; }}\n\

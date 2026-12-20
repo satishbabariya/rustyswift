@@ -1734,6 +1734,7 @@ impl<'a> Lcx<'a> {
         }
         let class_path = self.rb.global_path(&["rustyswift_rt", "Class"], nsp);
         out.push(self.rb.impl_(g.clone(), Some(class_path), self_ty.clone(), class_items, sp));
+        out.extend(self.actor_sendable_impl(&name.name, public, &g, self_ty.clone(), sp));
 
         // route members: crate-protocol requirements into `impl P for C`
         // conforming to `P: Q` conforms to `Q` too, as for structs

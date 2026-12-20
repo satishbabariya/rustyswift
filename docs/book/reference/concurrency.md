@@ -447,8 +447,10 @@ value is allowed to be, as in Swift 6:
   extension), and its stored properties are all `let`s of Sendable types. Such a class is an
   `Arc` rather than an `Rc` (see [Classes](classes.md)). Anything else is an error, with Swift's
   messages.
-- A generic constraint `T: Sendable` is Rust's `T: Send + Sync`, so a non-Sendable class (an
-  `Rc`) cannot be passed for `T`.
+- Actors are Sendable.
+- A generic constraint `T: Sendable` accepts all of these, and not a class that is not
+  Sendable or a value that holds one ("type 'C' does not conform to the 'Sendable'
+  protocol").
 
 ```swift
 final class Settings: Sendable {
@@ -488,7 +490,7 @@ What is not supported yet:
 - `weak` and `unowned` references to a Sendable class, and `[weak self]` inside one;
 - a Sendable class as `AnyObject`, conforming to a class-constrained protocol, or to `Error`;
 - `@unchecked Sendable`;
-- actors, which are Sendable in Swift, are still `Rc`s: `T: Sendable` does not accept one.
+- Sendable values do not cross threads yet: every task runs on the main thread.
 
 ## Async protocol requirements and function parameters
 

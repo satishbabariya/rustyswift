@@ -733,7 +733,7 @@ fn needs_parens_for_postfix(t: &Ty) -> bool {
 fn is_marker_bound(t: &Ty) -> bool {
     match t {
         Ty::Lifetime => true,
-        Ty::Path { segs, .. } => matches!(segs.last().map(String::as_str), Some("Send" | "Sync" | "Sized" | "Unpin")),
+        Ty::Path { segs, .. } => matches!(segs.last().map(String::as_str), Some("Send" | "Sync" | "SwiftSendable" | "Sized" | "Unpin")),
         _ => false,
     }
 }

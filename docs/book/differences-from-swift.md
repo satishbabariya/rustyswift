@@ -464,8 +464,9 @@ is part of the RustySwift runtime:
   traps with `Fatal error: all tasks are suspended; nothing can resume them`. Swift would hang.
 - A class that conforms to `Sendable` is checked with Swift 6's rules and messages (Swift 5 only
   warns): it must be `final`, and its stored properties `let`s of Sendable types. A
-  `T: Sendable` constraint is `Send + Sync`. Nothing crosses a thread yet, so `Sendable` changes
-  what compiles, not what runs ([Sendable](reference/concurrency.md#sendable)).
+  `T: Sendable` constraint accepts value types of Sendable values, Sendable classes and
+  actors. Nothing crosses a thread yet, so `Sendable` changes what compiles, not what runs
+  ([Sendable](reference/concurrency.md#sendable)).
 - A task body owns what it captures, like any escaping closure: write `copy x` inside it to
   give the task its own copy and keep using `x` outside. Mutating a captured `var` is an error,
   as in Swift 6. Changing a property of a captured class object is not: the task shares the

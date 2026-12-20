@@ -3,7 +3,9 @@
 //!
 //! A `final class C: Sendable` whose stored properties are all `let`s of Sendable types is
 //! `Arc<C>`, built with `::rustyswift_rt::alloc_sendable`, so it is `Send + Sync` when its
-//! properties are. Any other class keeps `Rc`. The checks here are Swift's own:
+//! properties are. Any other class keeps `Rc`. `T: Sendable` is `T: SwiftSendable`
+//! (`rustyswift_rt::sendable`), an auto trait that actors implement too (`actor_sendable_impl`).
+//! The checks here are Swift's own:
 //! - "non-final class 'C' cannot conform to the 'Sendable' protocol";
 //! - "stored property 'x' of 'Sendable'-conforming class 'C' is mutable";
 //! - "stored property 'x' of 'Sendable'-conforming class 'C' has non-Sendable type 'K'" (or
@@ -18,6 +20,7 @@
 
 use rustyswift_syntax::ast::*;
 use crate::fx::HashSet;
+use rustc_ast as r;
 
 use super::Lcx;
 use crate::index::{Index, PropKind, type_head_name};
@@ -55,6 +58,24 @@ struct NonSendable {
 }
 
 impl<'a> Lcx<'a> {
+    /// `impl SwiftSendable for A {}` for actor `A`: Swift's actors are Sendable, but here an
+    /// actor is still an `Rc` of storage holding a `SelfRef` (which is not `SwiftSendable`) until
+    /// the threaded runtime (stage 4). Emitted for a public actor and in a program that mentions
+    /// `Sendable`, so other programs lower as before.
+    pub fn actor_sendable_impl(&mut self, name: &str, public: bool, g: &r::Generics, self_ty: Box<r::Ty>, sp: rustc_span::Span) -> Option<Box<r::Item>> {
+        if !self.ix.classes.get(name).is_some_and(|c| c.is_actor) || !(public || self.mentions_sendable()) {
+            return None;
+        }
+        let path = self.rb.global_path(&["rustyswift_rt", "SwiftSendable"], sp);
+        Some(self.rb.impl_(g.clone(), Some(path), self_ty, thin_vec::ThinVec::new(), sp))
+    }
+
+    /// Does a source file of this module mention `Sendable` (a constraint, a conformance,
+    /// `@Sendable`)?
+    fn mentions_sendable(&mut self) -> bool {
+        *self.mentions_sendable.get_or_insert_with(|| self.sess.source_map().files().iter().any(|f| f.src.as_ref().is_some_and(|s| s.contains("Sendable"))))
+    }
+
     /// Is class `n` lowered to `Arc<C>` (a valid `Sendable` class)?
     pub fn is_sendable_class(&self, n: &str) -> bool {
         self.sendable_classes.contains(n)
@@ -134,12 +155,13 @@ impl<'a> Lcx<'a> {
 
     /// Which references of classes conform to protocol `p` (not class-constrained) through a
     /// forwarding impl: (`Rc<__T>`, `Arc<__T>`). `Arc` when a `Sendable` class of this module
-    /// conforms, or for a protocol refining `Sendable`, which never has `Rc`: its trait is
-    /// `Send + Sync`. (So a client's `Sendable` class conforms to a library's public protocol
-    /// through `T: P` only when that protocol refines `Sendable`.)
+    /// conforms, and always for a protocol refining `Sendable`. (So a client's `Sendable` class
+    /// conforms to a library's public protocol through `T: P` only when that protocol refines
+    /// `Sendable`.) `Rc<__T>` meets such a protocol's `SwiftSendable` supertrait when `__T`
+    /// does: an actor.
     pub fn class_forwarder_references(&self, p: &str) -> (bool, bool) {
         if self.is_sendable_protocol(p) {
-            return (false, true);
+            return (true, true);
         }
         let arc = self.sendable_classes.iter().any(|c| self.ix.owners_for(c).iter().any(|o| o == p));
         (true, arc)

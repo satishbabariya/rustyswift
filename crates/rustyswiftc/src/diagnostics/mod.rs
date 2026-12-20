@@ -402,6 +402,23 @@ impl SwiftEmitter {
             diag.span = span;
             children.retain(|c| c.level == Sublevel::Help && c.messages.iter().any(|(m, _)| fmt(m).contains("does not conform to protocol")));
             kept.clear();
+        // `T: Sendable` (`rustyswift_rt::SwiftSendable`, an auto trait): rustc names the part
+        // that is not Sendable, which for a class is its self pointer
+        } else if let Some(ty) = title.strip_prefix("type '").and_then(|r| r.strip_suffix("' does not conform to the 'Sendable' protocol")) {
+            let ty = ty.strip_prefix("rustyswift_rt::SelfRef<").and_then(|t| t.strip_suffix('>')).unwrap_or(ty);
+            let ty = rewrite_code(ty);
+            diag.messages = vec![(DiagMessage::from(format!("type '{ty}' does not conform to the 'Sendable' protocol")), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            for sp in diag.span.primary_spans() {
+                span.push_primary_span(*sp);
+                span.push_span_label(*sp, format!("'{ty}' is not 'Sendable'"));
+            }
+            diag.span = span;
+            children.retain(|c| {
+                let m: String = c.messages.iter().map(|(m, _)| fmt(m)).collect();
+                !m.contains("SwiftSendable") && !m.contains("RcInner") && !m.contains("pattern_type")
+            });
+            kept.clear();
         // the runtime's helper traits, in Swift's words (#317)
         } else if let Some((msg, label, note)) = runtime_trait_error(&title) {
             diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];

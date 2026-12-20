@@ -97,8 +97,10 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
         "CustomDebugStringConvertible" => &[&["{{root}}", "std", "fmt", "Debug"]],
         "Error" => &[&["{{root}}", "std", "error", "Error"]],
         "Copyable" => &[&["{{root}}", "std", "marker", "Copy"]],
-        // a Sendable value is shared as well as moved (docs/design/proposals/multithreaded-concurrency.md §3)
-        "Sendable" => &[&["{{root}}", "std", "marker", "Send"], &["{{root}}", "std", "marker", "Sync"]],
+        // an auto trait: a value type is Sendable when what it stores is, a class only when it
+        // is a `Sendable` class or an actor (`rustyswift_rt::sendable`,
+        // docs/design/proposals/multithreaded-concurrency.md §3)
+        "Sendable" => &[&["{{root}}", "rustyswift_rt", "SwiftSendable"]],
         // a generic constraint `S: Sequence`, with `S.Element` its element type (#120)
         "Sequence" => &[&["{{root}}", "rustyswift_rt", "Sequence"]],
         // `I: IteratorProtocol`, with `I.Element` (#359)
@@ -339,7 +341,7 @@ impl<'a> Lcx<'a> {
                 if protos.len() > 1 {
                     let name = format!("__TsAny_{}", protos.join("_"));
                     self.any_compositions.insert(name.clone(), ps.clone());
-                    let auto: ThinVec<r::GenericBound> = bounds.into_iter().filter(|b| matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync")))).collect();
+                    let auto: ThinVec<r::GenericBound> = bounds.into_iter().filter(|b| matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync" | "SwiftSendable")))).collect();
                     let mut bs = thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&name], sp), false)];
                     bs.extend(auto);
                     let dynt = self.rb.ty_dyn(bs, sp);

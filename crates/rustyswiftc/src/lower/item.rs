@@ -3126,8 +3126,7 @@ impl<'a> Lcx<'a> {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
             // too (for `T: P`), when every requirement can be forwarded through a shared reference.
             // A public protocol gets it for the classes of client modules too (#201)
-            // `Arc<C>` for a `Sendable` class (`sendable.rs`); a protocol refining `Sendable` (a
-            // `Send + Sync` trait) has only that one, since no `Rc` is `Send`
+            // `Arc<C>` for a `Sendable` class (`sendable.rs`)
             let (rc, arc) = self.class_forwarder_references(&p.name.name);
             for (want, reference) in [(rc, &["std", "rc", "Rc"][..]), (arc, &["std", "sync", "Arc"][..])] {
                 if want && let Some(f) = self.class_conformance_forwarder(&p.name, &p.members, forward.clone(), sp, it.vis == Visibility::Public, reference) {
