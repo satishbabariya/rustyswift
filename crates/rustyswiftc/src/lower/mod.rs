@@ -536,6 +536,9 @@ pub struct Lcx<'a> {
     pub region_mode: region::RegionMode,
     /// the task spawns the lowering saw, for `check_regions`
     pub spawn_sites: Vec<region::SpawnSite>,
+    /// the calls (by span) inside a `try` whose error is a class object (`Result<T, C>.get()`, a
+    /// `throws(C)` function): `apply_try_inner` makes it a `ClassError` for an untyped catch
+    pub class_error_calls: HashSet<(u32, u32)>,
     /// a task body being lowered: the depth of its function context, and the type of the
     /// first value it returns (for `region.rs`'s message)
     pub region_ret: Vec<(usize, Option<Type>)>,
@@ -772,6 +775,7 @@ impl<'a> Lcx<'a> {
             threads: None,
             region_mode: Default::default(),
             spawn_sites: vec![],
+            class_error_calls: HashSet::default(),
             region_ret: vec![],
             hop_spans: Default::default(),
             implicit_copies: false,

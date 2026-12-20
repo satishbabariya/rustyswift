@@ -817,6 +817,15 @@ found while implementing:
   gets a getter in the protocol impl.
 - **Upcasts.** A class value flowing into a class existential (an annotated `let`, an element of
   `[any P]`, an argument) is cast with `(v) as Rc<dyn P>`.
+  An Array of a class (or of a class existential) where an Array of a class existential is
+  expected (`[AnyObject]`, `[any P]`; an annotation, an argument, `as`, `+=`,
+  `append(contentsOf:)`) is a new Array of its elements upcast:
+  `Vec::from_iter(xs.iter().map(|o| -> Rc<dyn P> { o.clone() as Rc<dyn P> }))`, as an Array of
+  a subclass becomes one of its superclass.
+- **Class errors from a `try`.** `Rc<C>` cannot implement `Error`, so a thrown class is a
+  `ClassError(v as Rc<dyn ClassObject>)`. A `try` of a call whose error is a class object (a
+  `Result<T, C>`'s `get()`, a `throws(C)` function) that passes the error on to an untyped
+  `catch` or function adds `.map_err(|x| ClassError(x as Rc<dyn ClassObject>))` before `?`.
 - **Failed `as!`.** It traps with `Could not cast value to 'module.C'`; Swift's message also
   names the source type.
 - **Diagnostics.**

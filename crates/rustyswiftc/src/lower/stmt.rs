@@ -1426,7 +1426,7 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
+    pub(super) fn callee_throws(&self, callee: &Expr, args: &[Arg]) -> Result<Option<Type>, ()> {
         // a local of function type (`body: () throws(E) -> T`): its type says what it throws
         if let ExprKind::Ident(..) = &callee.kind
             && let Some(Type { kind: TypeKind::Function { effects, .. }, .. }) = self.type_of(callee)
