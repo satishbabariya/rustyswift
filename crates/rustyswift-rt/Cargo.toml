@@ -8,3 +8,7 @@ license.workspace = true
 [lib]
 name = "rustyswift_rt"
 crate-type = ["rlib"]
+
+[features]
+# The threaded executor (`task::mt`, `--threads N`); off by default.
+mt = []

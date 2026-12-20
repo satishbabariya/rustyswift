@@ -23,6 +23,8 @@ jobs:
           key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tests/interop/deps/Cargo.lock') }}
       - name: Unit tests (parser, runtime, diagnostics rewriting)
         run: cargo test -p rustyswift-syntax -p rustyswift-rt -p rustyswiftc -p rustyswift
+      - name: Runtime unit tests with the threaded executor (`--threads N`)
+        run: cargo test -p rustyswift-rt --features mt
       - name: End-to-end tests
         run: ./tests/run.sh
       - name: Doc tests (every sample in docs/book)
