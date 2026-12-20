@@ -556,7 +556,7 @@ impl<'a> Parser<'a> {
         let key_path = Some(Box::new(KeyPathExpr { root: root_ty.clone(), components, call_arg: false, span }));
         let params = root_ty.map(|t| vec![ClosureParam { name: Some(root), mode: ParamMode::Owned, ty: Some(t), span: lo }]);
         let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(e), span }], span };
-        let closure = Closure { key_path, global_actor: None, captures: vec![], params, effects: Default::default(), ret: None, body };
+        let closure = Closure { key_path, global_actor: None, sendable: false, captures: vec![], params, effects: Default::default(), ret: None, body };
         mk(ExprKind::Closure(Box::new(closure)), span)
     }
 
@@ -632,7 +632,7 @@ impl<'a> Parser<'a> {
                     let span = lo.to(self.prev_span);
                     let call = mk(ExprKind::Call(Box::new(init_callee(e)), args), span);
                     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span }], span };
-                    let closure = Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body };
+                    let closure = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Effects::default(), ret: None, body };
                     e = mk(ExprKind::Closure(Box::new(closure)), span);
                 }
                 TokenKind::LParen if !tok.at_line_start => {
@@ -811,6 +811,7 @@ impl<'a> Parser<'a> {
             let c = Closure {
                 key_path: None,
                 global_actor: None,
+                sendable: false,
                 captures: vec![],
                 params: None,
                 effects: Effects::default(),
@@ -1223,7 +1224,7 @@ impl<'a> Parser<'a> {
     /// `{ [captures] (params) throws -> R in stmts }`
     pub(crate) fn parse_closure(&mut self) -> Expr {
         let open = self.bump().span;
-        let mut closure = Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![], span: open } };
+        let mut closure = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![], span: open } };
         // `{ @MainActor in … }`, `{ @Sendable (x: Int) -> Int in … }`: attributes before the
         // signature (a global actor isolates the closure; `@Sendable` changes nothing here)
         let mut attrs = 0;
@@ -1235,6 +1236,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let t = self.bump();
                 let TokenKind::Ident { name, .. } = t.kind else { unreachable!() };
+                closure.sendable |= name == "Sendable";
                 if name != "Sendable" && closure.global_actor.is_none() {
                     closure.global_actor = Some(Ident { name, span: t.span });
                 }

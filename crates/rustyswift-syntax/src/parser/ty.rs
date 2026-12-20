@@ -275,6 +275,7 @@ impl<'a> Parser<'a> {
                     format!("`{}` in function types is not supported in rustyswift", self.token_text(&mode_tok)),
                 );
             }
+            self.eat_sending();
             let mut t = self.parse_type();
             if sendable {
                 mark_sendable(&mut t);
@@ -316,6 +317,7 @@ impl<'a> Parser<'a> {
             let effects = self.parse_effects();
             let ret = if self.check_op(Op::Arrow) {
                 self.bump();
+                self.eat_sending();
                 self.parse_type()
             } else {
                 self.error_expected();

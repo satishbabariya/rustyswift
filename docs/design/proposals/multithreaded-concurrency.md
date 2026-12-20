@@ -583,18 +583,44 @@ threads.
        `x = v` at the `=`, `x.n += v` and a mutating method through a property at the root, a
        closure at its `{`, a tuple at its `(`, `c?.f()` at the `?`, a `defer` at `defer`, and a
        loop's next iteration at the spawn.
-     - Deviations (no error where swiftc reports one): top-level code (its variables are globals
-       of the main actor; swiftc reports "sending 'x' risks causing data races" for calls there);
-       sending a value to an actor's method or a global-actor function; `Task { @MainActor in }`
-       closures; `async let`; merges through local functions; `sending` parameters; a task body
-       whose result type the lowering does not know. When one function has several errors,
-       swiftc's order among them is not always source order; RustySwift's is.
+     - A call that sends a non-Sendable argument: to an actor's method or initializer, to a
+       function, method or initializer isolated to a global actor (from code not isolated to
+       it), to a nonisolated `async` (`@concurrent`) function from isolated code, or for a
+       `sending` parameter (SE-0430). The argument (a local, a stored property of one or of
+       `self`, an element) is sent: a later use of its region is "sending 'b' risks causing data
+       races" at the callee, with "sending 'b' to actor-isolated instance method 'keep' risks
+       causing data races between actor-isolated and local nonisolated uses" ("'b' used after
+       being passed as a 'sending' parameter; Later uses could race") and "access can happen
+       concurrently". Each argument is a send of its own. A value the calling code's isolation
+       holds (a parameter, an actor's state, a value made from one) is reported at once, in
+       swiftc's words for that isolation ("between actor-isolated code and code in the current
+       isolation context", "sending main actor-isolated 'p' to …", "'p' is passed as a
+       'sending' parameter; Uses in callee may race with …"). For a `@concurrent` callee only
+       such a value is reported, as swiftc does.
+     - `async let x = e`: the values `e` uses are sent into the child until `x` is read; a use
+       before that is "sending 'b' risks causing data races" at `e`, with "sending 'b' into
+       async let risks causing data races between async let uses and local uses". A value the
+       calling code holds is reported at its use in `e`.
+     - A `sending` parameter is a value nothing else holds, like a local: a task may take it
+       when nothing uses it afterwards.
+     - Top-level code: swiftc checks the closures in it (a `Task { }`, a task group's body),
+       which run on the main actor and in which top-level variables are main-actor-isolated
+       values; not the top-level statements themselves. RustySwift does the same.
+     - Deviations (no error where swiftc reports one): `Task { @MainActor in }` closures; merges
+       through local functions; a task body whose result type the lowering does not know; the
+       receiver of a `@concurrent` method called from isolated code; a call of a closure value
+       or a protocol requirement. When one function has several errors, swiftc's order among
+       them is not always source order; RustySwift's is.
      - Tests: `tests/fail/region_isolation_sent.swift`, `region_isolation_captured.swift`,
-       `tests/run/region_isolation_warnings.swift`, `tests/threads/region_isolation.swift` (built
-       with `-swift-version 6`; `tests/threads/run.sh` passes a test's `// flags:`). With
-       `-swift-version 6`, every program of `tests/run`, `tests/threads` and the conformance
-       corpus that starts a task gets exactly swiftc 6.4.4's region-isolation errors (positions
-       and notes included), except two whose tasks start in top-level code.
+       `region_isolation_sends.swift`, `region_isolation_sending.swift`,
+       `region_isolation_top_level.swift`, `tests/run/region_isolation_warnings.swift`,
+       `tests/threads/region_isolation.swift` and `region_isolation_sends.swift` (built with
+       `-swift-version 6`; `tests/threads/run.sh` passes a test's `// flags:`). With
+       `-swift-version 6`, every program of `tests/run`, `tests/threads`, `tests/apps` and the
+       conformance corpus that awaits, starts a task or declares an actor gets exactly swiftc
+       6.4.4's region-isolation errors (positions and notes included), except conformance
+       program 214, where RustySwift reports a task group's closure that captures a value of a
+       generic type and swiftc does not.
    - A tokio multi-thread backend (DESIGN.md "Concurrency" §2.4).
 
 Stages 1 and 2 are a few hundred lines each in `lower/`. Stage 3 is the bulk: the runtime's

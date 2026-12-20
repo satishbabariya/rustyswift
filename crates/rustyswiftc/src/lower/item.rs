@@ -1297,7 +1297,7 @@ impl<'a> Lcx<'a> {
                     let args = names.iter().map(|n| Arg { label: None, value: Expr { kind: ExprKind::Ident(n.clone(), vec![]), span: sp }, span: sp }).collect();
                     let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(f, vec![]), span: sp }), args), span: sp };
                     let cparams = names.into_iter().map(|n| ClosureParam { name: Some(n), mode: ParamMode::Owned, ty: None, span: sp }).collect();
-                    let c = Closure { key_path: None, global_actor: None, captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
+                    let c = Closure { key_path: None, global_actor: None, sendable: false, captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
                     let clo = Expr { kind: ExprKind::Closure(Box::new(c)), span: sp };
                     vec![Stmt { kind: StmtKind::Item(Box::new(bind)), span: sp }, Stmt { kind: StmtKind::Return(Some(clo)), span: sp }]
                 } else {
@@ -2099,7 +2099,7 @@ impl<'a> Lcx<'a> {
         let f = FuncDecl {
             name: Ident { name: format!("ts_set_{}", prop.name), span: prop.span },
             generics: Generics::default(),
-            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: prop.span }],
+            params: vec![Param { label: None, name: Some(param), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: prop.span }],
             effects: Effects::default(),
             ret: None,
             body: Some(body),
@@ -2154,7 +2154,7 @@ impl<'a> Lcx<'a> {
         if let Some(set) = &s.setter {
             let mut params = s.params.clone();
             let pname = set.param.clone().unwrap_or(Ident { name: "newValue".into(), span: set.span });
-            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: set.span });
+            params.push(Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: s.ret.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: set.span });
             let f = FuncDecl {
                 name: Ident { name: format!("ts_subscript_set{n}"), ..kw },
                 generics: s.generics.clone(),
@@ -2976,7 +2976,7 @@ impl<'a> Lcx<'a> {
                         let f = FuncDecl {
                             name: Ident { name: format!("ts_set_{}", id.name), span: id.span },
                             generics: Generics::default(),
-                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: id.span }],
+                            params: vec![Param { label: None, name: Some(pname), mode: ParamMode::Owned, ty: ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: id.span }],
                             effects: Effects::default(),
                             ret: None,
                             body: default_set.map(|a| a.body),
@@ -3947,7 +3947,7 @@ impl Lcx<'_> {
                     let id = |n: &str| Ident { name: n.to_string(), span: sp };
                     let ps = params
                         .iter()
-                        .map(|(n, t)| Param { label: Some(id(n)), name: Some(id(n)), mode: ParamMode::Owned, ty: t.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: sp })
+                        .map(|(n, t)| Param { label: Some(id(n)), name: Some(id(n)), mode: ParamMode::Owned, ty: t.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: sp })
                         .collect();
                     let stmts = params
                         .iter()
@@ -4111,7 +4111,7 @@ impl<'a> Lcx<'a> {
         let id = |n: &str| Ident { name: n.to_string(), span };
         let e = |kind: ExprKind| Expr { kind, span };
         let self_ty = Type { kind: TypeKind::SelfType, span };
-        let param = |n: &str| Param { label: None, name: Some(id(n)), mode: ParamMode::Borrowing, ty: self_ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span };
+        let param = |n: &str| Param { label: None, name: Some(id(n)), mode: ParamMode::Borrowing, ty: self_ty.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span };
         [("==", BinOp::Eq), ("<", BinOp::Gt)]
             .into_iter()
             .filter(|(op, _)| !declared(op))
