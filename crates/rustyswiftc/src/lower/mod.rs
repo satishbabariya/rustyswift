@@ -137,6 +137,8 @@ pub struct FnCtx {
     /// inside an instance method with a `&self` / `&mut self` receiver (and closures in it):
     /// `self` as a value is `(*self)`
     pub self_ref: bool,
+    /// inside a `mutating` method (`&mut self`)
+    pub mutating_self: bool,
     /// the synthesized `main` of top-level code: an unhandled `try` ends the program
     pub top_level: bool,
     /// innermost `try!` (`None`) / `try?` (`Some(label)`) whose operand is more than one call
@@ -311,6 +313,9 @@ pub struct Lcx<'a> {
     pub returned_nested_fn: Option<String>,
     /// the nested function being declared, when the rest of its block only calls it
     pub call_only_nested_fn: Option<String>,
+    /// the lifted function whose rewritten call is being lowered (it is not rewritten again:
+    /// one that captures only `self` has the same arguments, `lifted.rs`)
+    pub lowering_lifted_call: Option<rustyswift_syntax::Span>,
     /// lowering a parameter's type (`ty.rs`: a nested `some P` is allowed)
     pub in_param_ty: bool,
     /// the protocols some class conforms to (directly or by inheritance), and those some class
@@ -698,6 +703,7 @@ impl<'a> Lcx<'a> {
             assoc_bounds: Vec::new(),
             returned_nested_fn: None,
             call_only_nested_fn: None,
+            lowering_lifted_call: None,
             in_param_ty: false,
             class_conformed: std::cell::OnceCell::new(),
             closure_escaping: false,

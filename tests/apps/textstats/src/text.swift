@@ -78,7 +78,7 @@ func isPalindrome(_ s: String) -> Bool {
 
 /// Caesar shift of ASCII letters, by their Unicode scalars.
 func caesar(_ s: String, by k: Int) -> String {
-    var out = ""
+    var out = String.UnicodeScalarView()
     for u in s.unicodeScalars {
         let v = Int(u.value)
         let shifted: Int
@@ -89,9 +89,9 @@ func caesar(_ s: String, by k: Int) -> String {
         } else {
             shifted = v
         }
-        out.unicodeScalars.append(Unicode.Scalar(UInt32(shifted))!)
+        out.append(Unicode.Scalar(UInt32(shifted))!)
     }
-    return out
+    return String(out)
 }
 
 /// Each run of equal characters as the character and its length (`aaab` → `a3b1`).

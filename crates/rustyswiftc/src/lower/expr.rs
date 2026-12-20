@@ -2369,6 +2369,17 @@ impl<'a> Lcx<'a> {
         match &e.kind {
             ExprKind::Ident(id, gargs) => self.type_ref_of_ident(id, gargs),
             ExprKind::SelfType => Some(TypeRef::SelfType),
+            // `String.UnicodeScalarView`: the scalars, as an Array (as the runtime's
+            // `unicodeScalars` is)
+            ExprKind::Member(b, n)
+                if n.name == "UnicodeScalarView"
+                    && let ExprKind::Ident(id, g) = &b.kind
+                    && matches!(id.name.as_str(), "String" | "Substring")
+                    && g.is_empty()
+                    && !self.ix.types.contains(&id.name) =>
+            {
+                Some(TypeRef::Builtin("Array".into(), vec![crate::index::named_type("UnicodeScalar")]))
+            }
             // nested standard types: `Unicode.Scalar` is `UnicodeScalar` (`char`), `Unicode.UTF8`
             // is the runtime's `UTF8` codec
             ExprKind::Member(b, n)
@@ -4041,7 +4052,15 @@ impl<'a> Lcx<'a> {
                 // a lifted nested function: its captures go along (`lifted.rs`)
                 if gargs.is_empty() {
                     match self.lifted_call(id, args) {
-                        Some(super::lifted::LiftedCall::Call(callee2, args2)) => return self.call(&callee2, &args2, expected, sp),
+                        Some(super::lifted::LiftedCall::Call(callee2, args2)) => {
+                            let saved = self.lowering_lifted_call.replace(id.span);
+                            let mut c = self.call(&callee2, &args2, expected, sp);
+                            self.lowering_lifted_call = saved;
+                            if self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name)).is_some_and(|l| l.with_self) {
+                                self.add_self_arg(&mut c, &id.name);
+                            }
+                            return c;
+                        }
                         Some(super::lifted::LiftedCall::Shadowed(n)) => {
                             self.err(
                                 id.span,
@@ -4667,7 +4686,9 @@ impl<'a> Lcx<'a> {
             Some(_) => return None,
         };
         let v = self.expr(&args[0].value);
-        let v = self.foreign_copy(&args[0].value, v);
+        // (another string's `unicodeScalars` is a new Array already)
+        let fresh = matches!(&args[0].value.kind, ExprKind::Member(_, n) if n.name == "unicodeScalars");
+        let v = if fresh { v } else { self.foreign_copy(&args[0].value, v) };
         let p = self.place(s, true);
         Some(self.rb.method(p, method, self.sp(name.span), thin_vec![v], sp))
     }
@@ -5184,6 +5205,16 @@ impl<'a> Lcx<'a> {
     /// that builtin. An unknown receiver (generic, protocol-typed, not in the environment)
     /// sees every crate method with that name, as before.
     pub(super) fn resolve_args(&mut self, base: &str, args: &[Arg], callee: Callee) -> (String, ThinVec<PExpr>, Option<FuncInfo>) {
+        // `Heap(xs, by: desc ? { $0 > $1 } : { $0 < $1 })`: one closure choosing between the two
+        // bodies (`{ desc ? $0 > $1 : $0 < $1 }`), typed as any closure argument (two closure
+        // literals would be two Rust types, and their parameters the callee's)
+        let merged: Vec<Arg>;
+        let args = if args.iter().any(|a| merge_closure_ternary(&a.value).is_some()) {
+            merged = args.iter().map(|a| merge_closure_ternary(&a.value).map_or_else(|| a.clone(), |value| Arg { value, ..a.clone() })).collect();
+            &merged[..]
+        } else {
+            args
+        };
         let call_labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         // (every type's method of this name: only the ones the arguments can match are copied,
         // as the loop below takes the first of those; a large program has many same-named
@@ -6656,8 +6687,9 @@ impl<'a> Lcx<'a> {
                 }
                 ("UnicodeScalar", [a]) if a.label.is_none() => {
                     // `UnicodeScalar(65 as UInt8)` is a `char`; a wider integer gives
-                    // `Option<char>` (Swift's failable init) → `::rustyswift_rt::ts_unicode_scalar(v)`
-                    let v = self.expr(&a.value);
+                    // `Option<char>` (Swift's failable init) → `::rustyswift_rt::ts_unicode_scalar(v)`;
+                    // an integer literal is a `UInt8` (`Unicode.Scalar(72)`)
+                    let v = if byte_literal(&a.value) { self.expr_expect(&a.value, Some(&crate::index::named_type("UInt8"))) } else { self.expr(&a.value) };
                     return self.rb.call_global(&["rustyswift_rt", "ts_unicode_scalar"], thin_vec![v], sp);
                 }
                 // `Array(s)` with `S: Sequence`: `::rustyswift_rt::ts_sequence_array(&s)` (#305)
@@ -8109,7 +8141,9 @@ impl<'a> Lcx<'a> {
                         }
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
-                            // (copied when used later, as `if let p = p` is)
+                            // (copied when used later, as `if let p = p` is; a `[weak p]` capture
+                            // reads to an owned value already)
+                            PatternKind::Ident(id) if self.fns.last().is_some_and(|f| f.ref_captures.contains_key(&id.name)) => self.ident_expr(id, &[], self.sp(id.span)),
                             PatternKind::Ident(id) => self.expr(&Expr { kind: ExprKind::Ident(id.clone(), vec![]), span: id.span }),
                             _ => {
                                 self.err(pattern.span, "shorthand `if let` needs a simple name");
@@ -10056,6 +10090,7 @@ impl Lcx<'_> {
                 match (segs[0].name.name.as_str(), name, ga.as_slice()) {
                     ("String" | "Substring", "Element", []) => return Some(named("Character", vec![])),
                     ("String" | "Substring" | "ArraySlice", "Index", _) => return Some(named("Int", vec![])),
+                    ("String" | "Substring", "UnicodeScalarView", []) => return Some(Type { kind: TypeKind::Array(Box::new(named("UnicodeScalar", vec![]))), span: t.span }),
                     ("Set" | "ArraySlice" | "Range" | "ClosedRange", "Element", [e]) => return Some(e.clone()),
                     ("Range", "Index", [e]) => return Some(e.clone()),
                     _ => {}
@@ -10266,6 +10301,57 @@ const STD_INT_PARAM_FNS: &[&str] = &[
 ];
 
 /// `4`, `-1`, `(4)`: an integer literal, possibly negated or parenthesized.
+/// `c ? { body1 } : { body2 }` → `{ c ? body1 : body2 }`, for two closures with the same
+/// parameters and one expression each, and a condition that only reads values (so evaluating
+/// it at each call, from the closure's copies, is evaluating it once).
+fn merge_closure_ternary(e: &Expr) -> Option<Expr> {
+    fn unparen(e: &Expr) -> &Expr {
+        match &e.kind {
+            ExprKind::Paren(i) => unparen(i),
+            _ => e,
+        }
+    }
+    fn pure(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(_, g) => g.is_empty(),
+            ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Nil => !matches!(&e.kind, ExprKind::Str(ps) if ps.iter().any(|p| matches!(p, StrPart::Interp(_)))),
+            ExprKind::Paren(i) | ExprKind::Unary(UnOp::Not, i) => pure(i),
+            ExprKind::Binary(op, a, b) => matches!(op, BinOp::And | BinOp::Or | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) && pure(a) && pure(b),
+            _ => false,
+        }
+    }
+    fn single(c: &Closure) -> Option<&Expr> {
+        let plain = c.captures.is_empty() && c.key_path.is_none() && c.global_actor.is_none() && c.ret.is_none() && !c.effects.is_async && c.effects.throws.is_none();
+        match c.body.stmts.as_slice() {
+            [Stmt { kind: StmtKind::Expr(x) | StmtKind::Return(Some(x)), .. }] if plain => Some(x),
+            _ => None,
+        }
+    }
+    let ExprKind::Ternary(c, x, y) = &unparen(e).kind else { return None };
+    let (ExprKind::Closure(cx), ExprKind::Closure(cy)) = (&unparen(x).kind, &unparen(y).kind) else { return None };
+    // (the same parameters: both `$n`, or the same names and types)
+    let same = match (&cx.params, &cy.params) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.name.as_ref().map(|n| &n.name) == q.name.as_ref().map(|n| &n.name) && format!("{:?}", p.ty.as_ref().map(|t| &t.kind)) == format!("{:?}", q.ty.as_ref().map(|t| &t.kind))),
+        _ => false,
+    };
+    if !same || !pure(c) {
+        return None;
+    }
+    let (bx, by) = (single(cx)?, single(cy)?);
+    let t = Expr { kind: ExprKind::Ternary(c.clone(), Box::new(bx.clone()), Box::new(by.clone())), span: e.span };
+    let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(t), span: e.span }], span: e.span };
+    Some(Expr { kind: ExprKind::Closure(Box::new(Closure { body, ..(**cx).clone() })), span: e.span })
+}
+
+/// An integer literal that fits a `UInt8` (`72`, `0x41`).
+pub(super) fn byte_literal(e: &Expr) -> bool {
+    let ExprKind::Int(t) = &e.kind else { return false };
+    let t = t.replace('_', "");
+    let v = if let Some(h) = t.strip_prefix("0x") { u64::from_str_radix(h, 16).ok() } else { t.parse::<u64>().ok() };
+    v.is_some_and(|v| v <= 255)
+}
+
 fn is_int_literal(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) => true,
