@@ -36,6 +36,7 @@ mod pat;
 mod stmt;
 mod stream;
 mod task;
+mod task_local;
 mod ty;
 pub(crate) mod tyenv;
 mod writeback;
@@ -451,6 +452,8 @@ pub struct Lcx<'a> {
     pub cell_base: HashMap<String, String>,
     /// `static var`s: (type, name) → cell field (#241)
     pub static_cells: HashMap<(String, String), String>,
+    /// `@TaskLocal static var`s: cell field → declared type (`task_local.rs`)
+    pub task_locals: HashMap<String, Type>,
     /// this crate declares global cells (it needs `#![feature(thread_local)]`)
     pub own_cells: bool,
     /// a library's public global variables, as interface declarations (`public var x: [Int]`)
@@ -634,6 +637,7 @@ impl<'a> Lcx<'a> {
             generic_decls: HashMap::default(),
             cell_base: HashMap::default(),
             static_cells: HashMap::default(),
+            task_locals: HashMap::default(),
             own_cells: false,
             public_globals: Vec::new(),
             extern_crates: Vec::new(),

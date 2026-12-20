@@ -36,7 +36,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
+pub mod local;
 pub mod stream;
+pub use local::{task_local_get, with_task_local, with_task_local_async};
 pub use stream::{
     AsyncIteratorProtocol, AsyncSequence, AsyncStream, AsyncStreamIterator, AsyncThrowingStream, AsyncThrowingStreamIterator, CheckedContinuation, Continuation, with_checked_continuation,
     with_checked_throwing_continuation,
@@ -321,6 +323,12 @@ impl<T: 'static> Task<T> {
     /// `Task { body }`: starts `body` as a new top-level task (not a child of the current task:
     /// cancelling the current task does not cancel it, as in Swift).
     pub fn spawn(body: impl Future<Output = T> + 'static) -> Task<T> {
+        Self::start(body, None)
+    }
+
+    /// `Task.detached { body }`: like [`Task::spawn`]; the compiler wraps the body in
+    /// [`local::detach`] when the program has task-local values, so it starts without them.
+    pub fn detached(body: impl Future<Output = T> + 'static) -> Task<T> {
         Self::start(body, None)
     }
 

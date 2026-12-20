@@ -1,0 +1,4 @@
+# A library with an internal task-local value and public functions that bind and read it.
+[package]
+name = "Traced"
+type = "lib"

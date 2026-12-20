@@ -38,6 +38,8 @@ const IGNORED: &[&str] = &[
     "usableFromInline",
     "testable",
     "MainActor",
+    // a task-local value (`task_local.rs`)
+    "TaskLocal",
     "preconcurrency",
     "Sendable",
     "escaping",

@@ -20,6 +20,9 @@ use super::{FnCtx, Lcx};
 /// `__tsG_<crate>`, so a library's (#241) and its client's do not collide.
 pub const CELLS: &str = "__tsG_";
 
+/// The program's `rustyswift_rt::task::local::Cell` (when it declares a task-local value).
+pub const TASK_LOCALS: &str = "__TsTaskLocals";
+
 /// Is `e` the marker base of a global cell (`__tsG_app` in `__tsG_app.x`)?
 pub fn is_cell_marker(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name.starts_with(CELLS))
@@ -142,6 +145,7 @@ impl Lcx<'_> {
             }
         }
         let statics = self.static_cell_specs(file);
+        self.reject_global_task_locals(file);
         self.register_extern_cells();
         if cands.is_empty() {
             out.extend(self.global_cells_items(statics, file));
@@ -469,12 +473,24 @@ impl Lcx<'_> {
         }
         let Some(sp) = sp0 else { return out };
         let vis = if any_public { "pub" } else { "pub(crate)" };
+        // the bindings of the task-local values in effect, and `__TsTaskLocals` to reach them
+        // (`rustyswift_rt::task::local`), only in a program that declares one
+        let mut locals_cell = String::new();
+        if !self.task_locals.is_empty() {
+            const L: &str = "::std::cell::RefCell<::rustyswift_rt::task::local::TaskLocals>";
+            fields.push_str(&format!("pub(crate) __task_locals: {L}, "));
+            inits.push_str("__task_locals: ::std::cell::RefCell::new(::rustyswift_rt::task::local::TaskLocals::EMPTY), ");
+            locals_cell = format!(
+                "#[doc(hidden)] #[derive(Clone, Copy)] pub(crate) struct {TASK_LOCALS};\n\
+                 impl ::rustyswift_rt::task::local::Cell for {TASK_LOCALS} {{ #[inline] fn with<R>(self, f: impl FnOnce(&{L}) -> R) -> R {{ f(&{own}.__task_locals) }} }}\n"
+            );
+        }
         let src = format!(
             "#[doc(hidden)] {vis} struct __TsGlobals {{ {fields} }}\n\
-             #[doc(hidden)] #[thread_local] {vis} static {own}: __TsGlobals = __TsGlobals {{ {inits} }};\n"
+             #[doc(hidden)] #[thread_local] {vis} static {own}: __TsGlobals = __TsGlobals {{ {inits} }};\n{locals_cell}"
         );
         let items = crate::tokens::parse_items(&self.sess.psess, &src, sp);
-        if items.len() != 2 {
+        if items.len() != if locals_cell.is_empty() { 2 } else { 4 } {
             self.err(file.span, "internal error: could not build the storage of the global variables");
         }
         self.own_cells = true;
@@ -576,6 +592,10 @@ impl Lcx<'_> {
             };
             for m in members {
                 let ItemKind::Var(v) = &m.kind else { continue };
+                let task_local = super::task_local::is_task_local(m);
+                if task_local && (!m.mods.is_static || v.is_let || v.getter.is_some()) {
+                    self.task_local_misuse(m);
+                }
                 if !m.mods.is_static || v.is_let || v.getter.is_some() {
                     continue;
                 }
@@ -590,6 +610,25 @@ impl Lcx<'_> {
                 }
                 let field = static_field(&owner, &id.name);
                 self.static_cells.insert((owner.clone(), id.name.clone()), field.clone());
+                if task_local {
+                    match v.ty.as_ref().or(match &v.pattern.kind {
+                        PatternKind::Typed(_, t) => Some(t),
+                        _ => None,
+                    }) {
+                        Some(t) => {
+                            self.task_locals.insert(field.clone(), t.clone());
+                        }
+                        None => self.err(id.span, "a task-local value needs a type annotation: `@TaskLocal static var name: Type = …`"),
+                    }
+                    // a client of the library would not know it as a task-local
+                    if exported && type_public && m.vis == Visibility::Public {
+                        self.err_with_note(
+                            id.span,
+                            "a public '@TaskLocal' of a library is not supported yet",
+                            "its clients would read only its default value; make it internal, and give the library public functions that read it and bind it",
+                        );
+                    }
+                }
                 out.push(CellSpec { field, span: id.span, decl: v, owner: Some(owner.clone()), public: exported && type_public && m.vis == Visibility::Public });
             }
         }

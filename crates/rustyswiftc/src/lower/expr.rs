@@ -1096,6 +1096,7 @@ impl<'a> Lcx<'a> {
                 }
             }
             ExprKind::Binary(op, l, r_) => self.binary(*op, l, r_, expected, sp),
+            ExprKind::Assign(_, l, _) if self.task_local_assign(l) => self.rb.err_expr(sp),
             ExprKind::Assign(op, l, rhs) if let Some(v) = self.generic_subscript_assign(*op, l, rhs, sp) => v,
             ExprKind::Assign(op, l, rhs)
                 if let Some(t) = compound_op_text(*op)
@@ -2292,8 +2293,16 @@ impl<'a> Lcx<'a> {
         if let Some(t) = self.type_ref_of(base) {
             // a `static var`: a global cell (#241)
             if let Some(field) = self.static_cell(&self.type_ref_name(&t), &name.name) {
-                let m = self.cell_member(&Ident { name: field, span: name.span });
-                return self.expr(&m);
+                let m = self.cell_member(&Ident { name: field.clone(), span: name.span });
+                let v = self.expr(&m);
+                // a task-local: the running task's binding, else the cell's value (`task_local.rs`)
+                return if self.task_locals.contains_key(&field) { self.task_local_read(&field, v, sp) } else { v };
+            }
+            // `Trace.$id` other than in `Trace.$id.withValue(…)`
+            if name.name.starts_with('$')
+                && let Some(v) = self.task_local_projection_value(&Expr { kind: ExprKind::Member(Box::new(base.clone()), name.clone()), span: name.span }, sp)
+            {
+                return v;
             }
             // `UTF8.self`: a metatype argument is the type's (unit) value; the runtime's codecs
             // (`UTF8`, `UTF16`, `UTF32`) are unit structs
@@ -3577,6 +3586,9 @@ impl<'a> Lcx<'a> {
             return v;
         }
         if let Some(v) = self.main_actor_run(callee, args, sp) {
+            return v;
+        }
+        if let Some(v) = self.task_local_call(callee, args, sp) {
             return v;
         }
         if let Some(v) = self.init_delegation(callee, args, sp) {

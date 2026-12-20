@@ -258,7 +258,11 @@ impl Lcx<'_> {
             };
             let throws = c.effects.throws.is_some() || body_throws(&c.body);
             let fut = self.task_body(c, throws, sp);
-            return Some(self.spawn_call("Task", "spawn", fut, throws, sp));
+            // a detached task does not inherit the task-local values
+            let detached = matches!(callee.kind, ExprKind::Member(..));
+            let fut = self.task_local_scope(fut, detached, sp);
+            let ctor = if detached { "detached" } else { "spawn" };
+            return Some(self.spawn_call("Task", ctor, fut, throws, sp));
         }
         if let ExprKind::Ident(id, g) = &callee.kind
             && g.is_empty()
@@ -552,6 +556,7 @@ impl Lcx<'_> {
         };
         let var_ty = self.type_of(init);
         let fut = self.task_body(&c, throws, sp);
+        let fut = self.task_local_scope(fut, false, sp);
         let spawn = self.spawn_call("AsyncLet", "spawn", fut, throws, sp);
         self.unshadow(&v.pattern);
         self.bind_pattern(&v.pattern, var_ty.as_ref());
@@ -689,6 +694,7 @@ impl Lcx<'_> {
                     return Some(self.rb.err_expr(sp));
                 };
                 let fut = self.task_body(c, throws, sp);
+                let fut = self.task_local_scope(fut, false, sp);
                 let b = self.expr(base);
                 Some(self.rb.method(b, "addTask", nsp, thin_vec![fut], sp))
             }
