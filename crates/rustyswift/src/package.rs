@@ -10,6 +10,9 @@
 //!
 //! [rust]
 //! deps = "rust-deps"        # a Cargo package whose [dependencies] the module can import (`--deps`)
+//!
+//! [async]
+//! threads = 4               # the threaded executor with 4 workers (or "auto"); see `--threads`
 //! ```
 //!
 //! The module is every `.swift` file under `src/`; test programs live in `tests/`. Builds go to
@@ -19,7 +22,12 @@
 //! library of the graph.
 //!
 //! The manifest is read by a small reader for the subset of TOML above (the CLI has no
-//! dependencies): `[section]` headers, `key = "string"` and `key = { key = "string", … }`.
+//! dependencies): `[section]` headers, `key = "string"`, `key = 123` and
+//! `key = { key = "string", … }`.
+//!
+//! `[async] threads` is the root package's: every module of the build (its dependencies too) is
+//! compiled for the threaded executor, since a library and its client must link the same runtime.
+//! `rustyswift build|run|test --threads N` overrides it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
@@ -44,6 +52,8 @@ pub struct Manifest {
     pub deps: Vec<(String, Source)>,
     /// a Cargo package for `--deps`
     pub cargo: Option<PathBuf>,
+    /// `[async] threads`: the threaded executor's worker count (`0`: one per CPU)
+    pub threads: Option<usize>,
 }
 
 /// Where a dependency comes from.
@@ -62,6 +72,7 @@ pub(crate) type Table = BTreeMap<String, BTreeMap<String, Value>>;
 #[derive(Debug, Clone)]
 pub(crate) enum Value {
     Str(String),
+    Int(i64),
     Inline(BTreeMap<String, String>),
 }
 
@@ -129,8 +140,10 @@ pub(crate) fn parse_toml(text: &str, file: &Path) -> Result<Table, String> {
                 rest = r.trim().strip_prefix(',').unwrap_or(r).trim();
             }
             Value::Inline(map)
+        } else if let Ok(n) = value.parse::<i64>() {
+            Value::Int(n)
         } else {
-            return Err(err("expected a string (`\"…\"`) or an inline table (`{ … }`)"));
+            return Err(err("expected a string (`\"…\"`), a number or an inline table (`{ … }`)"));
         };
         table.entry(section.clone()).or_default().insert(key, v);
     }
@@ -213,8 +226,19 @@ impl Manifest {
             deps.push((dname.clone(), src));
         }
         let cargo = get("rust", "deps")?.map(|p| dir.join(p));
+        let threads = match t.get("async").and_then(|a| a.get("threads")) {
+            None => None,
+            Some(Value::Int(n)) if *n > 0 => Some(*n as usize),
+            Some(Value::Str(s)) if s == "auto" => Some(0),
+            Some(_) => return Err(format!("{}: `threads` in [async] must be a positive number of worker threads or \"auto\"", file.display())),
+        };
+        for k in t.get("async").into_iter().flat_map(|p| p.keys()) {
+            if k != "threads" {
+                return Err(format!("{}: unknown key `{k}` in [async] (expected `threads`)", file.display()));
+            }
+        }
         for sec in t.keys() {
-            if !matches!(sec.as_str(), "" | "package" | "dependencies" | "rust" | "targets") {
+            if !matches!(sec.as_str(), "" | "package" | "dependencies" | "rust" | "targets" | "async") {
                 return Err(format!("{}: unknown section [{sec}]", file.display()));
             }
         }
@@ -261,7 +285,7 @@ impl Manifest {
         }
         // the package's own module can import each of its targets
         deps.extend(targets.into_iter().map(|tm| (tm.name.clone(), Source::Target(tm))));
-        Ok(Manifest { dir: dir.to_path_buf(), src, name, kind, deps, cargo })
+        Ok(Manifest { dir: dir.to_path_buf(), src, name, kind, deps, cargo, threads })
     }
 
     /// The modules of `[targets]`: libraries with their own source directories, each able to
@@ -336,7 +360,7 @@ impl Manifest {
         let mk = |n: &str, path: &Path, tdeps: Vec<(String, Source)>| {
             let mut deps = pkg_deps.to_vec();
             deps.extend(tdeps);
-            Manifest { dir: dir.to_path_buf(), src: path.to_path_buf(), name: n.to_string(), kind: Kind::Lib, deps, cargo: cargo.clone() }
+            Manifest { dir: dir.to_path_buf(), src: path.to_path_buf(), name: n.to_string(), kind: Kind::Lib, deps, cargo: cargo.clone(), threads: None }
         };
         for n in decl.keys() {
             go(n, &decl, &mut built, &mut order, &mut vec![], &mk).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -455,7 +479,31 @@ pub fn plan(
         }
     }
     git.finish()?;
+    // the root's executor, for every module: they all link one runtime
+    if let Some(n) = root.threads {
+        for s in &mut steps {
+            s.flags.push("--threads".into());
+            s.flags.push(threads_arg(n).into());
+        }
+    }
     Ok(steps)
+}
+
+/// `--threads`' value for a worker count (`0`: `auto`).
+pub fn threads_arg(n: usize) -> String {
+    if n == 0 { "auto".into() } else { n.to_string() }
+}
+
+/// `--threads N` (`auto`) on the command line of `build`, `run` and `test`.
+pub fn parse_threads(v: Option<&std::ffi::OsStr>) -> Result<usize, String> {
+    match v.and_then(|v| v.to_str()) {
+        Some("auto") => Ok(0),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(format!("`--threads` takes a positive number of worker threads or `auto`, not `{v}`")),
+        },
+        None => Err("`--threads` needs a number of worker threads (or `auto`)".into()),
+    }
 }
 
 fn visit(
@@ -561,6 +609,22 @@ mod tests {
         assert!(matches!(t["package"]["name"], Value::Str(ref s) if s == "App"));
         assert!(matches!(t["dependencies"]["Geo"], Value::Inline(ref m) if m["path"] == "../Geo"));
         assert!(matches!(t["rust"]["deps"], Value::Str(ref s) if s == "rust-deps"));
+    }
+
+    #[test]
+    fn reads_the_async_section() {
+        let dir = std::env::temp_dir().join(format!("rustyswift-async-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |text: &str| {
+            std::fs::write(dir.join(MANIFEST), text).unwrap();
+            Manifest::load(&dir)
+        };
+        assert_eq!(load("[package]\nname = \"App\"\n").unwrap().threads, None);
+        assert_eq!(load("[package]\nname = \"App\"\n[async]\nthreads = 4\n").unwrap().threads, Some(4));
+        assert_eq!(load("[package]\nname = \"App\"\n[async]\nthreads = \"auto\"\n").unwrap().threads, Some(0));
+        assert!(load("[package]\nname = \"App\"\n[async]\nthreads = 0\n").is_err());
+        assert!(load("[package]\nname = \"App\"\n[async]\nworkers = 2\n").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

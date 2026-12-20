@@ -474,6 +474,18 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        // threaded mode: an awaited call or access isolated to a global actor runs on the main
+        // thread (`isolation.rs`, `global_actor_hop`)
+        if self.threads.is_some() && self.hop_spans.insert((e.span.lo, e.span.hi)) {
+            let hop = self.global_actor_hop(e);
+            let v = self.expr_with_unguarded(e, expected);
+            self.hop_spans.remove(&(e.span.lo, e.span.hi));
+            if hop {
+                let sp = self.sp(e.span);
+                return self.on_main_thread(v, sp);
+            }
+            return v;
+        }
         // `W(wrappedValue: "zz")` where a `W<String?>` is expected: the type arguments come from
         // the context, as in `W<String?>(wrappedValue: "zz")`, so the argument is promoted
         if let Some(call) = self.construction_from_context(e, expected) {

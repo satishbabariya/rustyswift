@@ -33,8 +33,18 @@ fn rlib_name() -> String {
     format!("lib{CRATE}.rlib")
 }
 
-/// The core's rlib for programs linked against the runtime in `rt_dir`: built now if needed.
-pub fn rlib(rt_dir: &Path) -> Result<PathBuf, String> {
+/// The name of the core's directory: `core-<key>`, `core-mt-<key>` for the threaded runtime
+/// (`--threads N`), so that the two can share the cache directory.
+fn dir_name(threaded: bool) -> String {
+    if threaded { format!("{MT_PREFIX}{KEY}") } else { format!("{PREFIX}{KEY}") }
+}
+
+const PREFIX: &str = "core-";
+const MT_PREFIX: &str = "core-mt-";
+
+/// The core's rlib for programs linked against the runtime in `rt_dir` (the threaded one when
+/// `threaded`): built now if needed.
+pub fn rlib(rt_dir: &Path, threaded: bool) -> Result<PathBuf, String> {
     if let Ok(d) = std::env::var("RUSTYSWIFT_CORE_DIR") {
         let p = PathBuf::from(d).join(rlib_name());
         return if p.is_file() { Ok(p) } else { Err(format!("RUSTYSWIFT_CORE_DIR has no {}", rlib_name())) };
@@ -44,14 +54,14 @@ pub fn rlib(rt_dir: &Path) -> Result<PathBuf, String> {
         dirs.push(c);
     }
     for d in &dirs {
-        let p = d.join(format!("core-{KEY}")).join(rlib_name());
+        let p = d.join(dir_name(threaded)).join(rlib_name());
         if p.is_file() {
             return Ok(p);
         }
     }
     let mut last = String::new();
     for d in &dirs {
-        match build(d, rt_dir) {
+        match build(d, rt_dir, threaded) {
             Ok(p) => return Ok(p),
             Err(e) => last = e,
         }
@@ -71,9 +81,10 @@ fn cache_dir() -> Option<PathBuf> {
 
 /// Compile the core into `<parent>/core-<key>/`: into a private directory first, renamed into
 /// place when complete, so concurrent compilers never see half a core.
-fn build(parent: &Path, rt_dir: &Path) -> Result<PathBuf, String> {
-    let fin = parent.join(format!("core-{KEY}"));
-    let tmp = parent.join(format!(".core-{KEY}-{}", std::process::id()));
+fn build(parent: &Path, rt_dir: &Path, threaded: bool) -> Result<PathBuf, String> {
+    let own = dir_name(threaded);
+    let fin = parent.join(&own);
+    let tmp = parent.join(format!(".{own}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let src = tmp.join("src");
     std::fs::create_dir_all(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
@@ -111,7 +122,9 @@ fn build(parent: &Path, rt_dir: &Path) -> Result<PathBuf, String> {
     if let Ok(rd) = std::fs::read_dir(parent) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with("core-") && n != format!("core-{KEY}") {
+            // (only this kind: a cache directory can hold both kinds)
+            let kind = if threaded { n.starts_with(MT_PREFIX) } else { n.starts_with(PREFIX) && !n.starts_with(MT_PREFIX) };
+            if kind && n != own {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }

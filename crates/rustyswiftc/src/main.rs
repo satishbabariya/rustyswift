@@ -1,6 +1,6 @@
 //! `rustyswiftc` – the rustyswift compiler: a Swift-syntax frontend running inside rustc.
 //!
-//! Usage: `rustyswiftc file.swift [-o out] [-D NAME] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [any rustc flags…]`
+//! Usage: `rustyswiftc file.swift [-o out] [-D NAME] [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [--ide-facts <file>] [any rustc flags…]`
 //!
 //! Our parser builds a `rustc_ast::Crate` in memory (spans point into the `.swift`
 //! file); rustc does expansion, resolution, type checking, borrow checking and codegen.
@@ -90,6 +90,8 @@ struct RustySwiftCallbacks {
     core_interface: Option<PathBuf>,
     /// `-D NAME`: the custom conditions of `#if` (`DEBUG` is added in a debug build)
     defines: Vec<String>,
+    /// `--threads N`: the threaded executor with `N` workers (`0`: one per CPU)
+    threads: Option<usize>,
 }
 
 impl Callbacks for RustySwiftCallbacks {
@@ -404,6 +406,7 @@ impl RustySwiftCallbacks {
             .collect();
         let implicit_copies = self.implicit_copies;
         let core_mode = self.core_mode;
+        let threads = self.threads;
         let setup = |lcx: &mut lower::Lcx| {
             lcx.qualified = qualified.keys().copied().collect();
             lcx.qualifier = qualified.iter().map(|(k, (q, _))| (*k, q.clone())).collect();
@@ -419,6 +422,7 @@ impl RustySwiftCallbacks {
             lcx.implicit_copies = implicit_copies;
             lcx.extern_crates = extern_crates.clone();
             lcx.with_core = !core_mode;
+            lcx.threads = threads;
         };
         // `--implicit-copies`: parameters inferred `borrowing` (C2, `lower/copies.rs`). Every
         // candidate starts borrowed; a trial lowering reports the ones it had to copy, which
@@ -584,6 +588,20 @@ fn runtime_dir() -> Option<PathBuf> {
     None
 }
 
+/// The runtime directory for the executor asked for: `dir` itself, or with `--threads N` its `mt/`
+/// subdirectory, which holds the runtime built with the threaded executor (`build.rs`).
+fn threaded_runtime(dir: PathBuf, threads: Option<usize>) -> Result<PathBuf, String> {
+    if threads.is_none() {
+        return Ok(dir);
+    }
+    let mt = dir.join("mt");
+    if mt.join("librustyswift_rt.rlib").is_file() {
+        Ok(mt)
+    } else {
+        Err(format!("`--threads` needs the threaded runtime, which is missing ({})", mt.join("librustyswift_rt.rlib").display()))
+    }
+}
+
 /// The `implicit-copy` lint's level, from rustc-style lint flags naming it (`-W implicit-copy`,
 /// `-Dimplicit-copy`, `--allow=implicit-copy`, …; the last one wins), which are taken out of
 /// `args` since rustc does not know the lint, or else from `RUSTYSWIFT_IMPLICIT_COPY_LINT`
@@ -658,7 +676,7 @@ fn print_implicit_copies(units: &[module::Unit], file: &rustyswift_syntax::ast::
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [-D <condition>]... [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--ide-facts <file>] [rustc options…]");
+    eprintln!("usage: rustyswiftc <file.swift | dir>... [-o <out>] [-D <condition>]... [--emit-ast-debug] [--emit-implicit-copies] [--no-implicit-copies] [-W implicit-copy] [-W unneeded-copy] [--threads <N | auto>] [--ide-facts <file>] [rustc options…]");
     eprintln!("Several files (or a directory of them) are compiled together as one module.");
     ExitCode::from(2)
 }
@@ -801,6 +819,40 @@ fn take_defines(args: &mut Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Take `--threads N` (`--threads=N`): the threaded executor with `N` workers, `auto` (`0`) for
+/// one per CPU (docs/design/proposals/multithreaded-concurrency.md). The last one wins.
+fn take_threads(args: &mut Vec<String>) -> Result<Option<usize>, String> {
+    let mut out = None;
+    let mut i = 1;
+    while i < args.len() {
+        let (value, width) = match args[i].as_str() {
+            "--threads" => match args.get(i + 1) {
+                Some(v) => (v.clone(), 2),
+                None => return Err("`--threads` needs a number of worker threads (or `auto`)".into()),
+            },
+            a if a.starts_with("--threads=") => (a["--threads=".len()..].to_string(), 1),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out = Some(parse_threads(&value)?);
+        args.drain(i..i + width);
+    }
+    Ok(out)
+}
+
+/// A worker count: a positive number, or `auto` (`0`: one per CPU).
+fn parse_threads(v: &str) -> Result<usize, String> {
+    match v {
+        "auto" => Ok(0),
+        _ => match v.parse::<usize>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(format!("`--threads` takes a positive number of worker threads or `auto`, not `{v}`")),
+        },
+    }
+}
+
 /// Remove every `flag` from `args`; was it there?
 fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     let n = args.len();
@@ -864,6 +916,13 @@ fn main() -> ExitCode {
             return usage();
         }
     };
+    let threads = match take_threads(&mut args) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return usage();
+        }
+    };
     let core_mode = take_flag(&mut args, stdlib_core::CORE_FLAG);
     let build_core = take_flag(&mut args, stdlib_core::BUILD_FLAG);
     let ide_facts = match args.iter().position(|a| a == "--ide-facts") {
@@ -880,7 +939,10 @@ fn main() -> ExitCode {
     };
     if build_core {
         // build the standard library's RustySwift part now (an install does this once)
-        let built = runtime_dir().ok_or_else(|| "cannot find the rustyswift runtime (librustyswift_rt.rlib); set RUSTYSWIFT_RT_DIR".to_string()).and_then(|d| stdlib_core::rlib(&d));
+        let built = runtime_dir()
+            .ok_or_else(|| "cannot find the rustyswift runtime (librustyswift_rt.rlib); set RUSTYSWIFT_RT_DIR".to_string())
+            .and_then(|d| threaded_runtime(d, threads))
+            .and_then(|d| stdlib_core::rlib(&d, threads.is_some()));
         return match built {
             Ok(p) => {
                 println!("{}", p.display());
@@ -908,14 +970,18 @@ fn main() -> ExitCode {
     if let Some(n) = frontend_threads(&inputs, &args) {
         rustc_args.extend(["-Z".into(), format!("threads={n}")]);
     }
-    match runtime_dir() {
-        Some(dir) => {
+    match runtime_dir().map(|d| threaded_runtime(d, threads)) {
+        Some(Err(e)) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+        Some(Ok(dir)) => {
             let rlib = dir.join("librustyswift_rt.rlib");
             rustc_args.push("--extern".into());
             rustc_args.push(format!("rustyswift_rt={}", rlib.display()));
             // the standard library's RustySwift part, built with this compiler on first use
             if !core_mode {
-                match stdlib_core::rlib(&dir) {
+                match stdlib_core::rlib(&dir, threads.is_some()) {
                     Ok(core) => {
                         rustc_args.push("--extern".into());
                         rustc_args.push(format!("{}={}", stdlib_core::CRATE, core.display()));
@@ -961,6 +1027,7 @@ fn main() -> ExitCode {
         core_mode,
         core_interface,
         defines,
+        threads,
     };
     // A value passed where a Rust function takes a reference (#427): when rustc's errors say an
     // argument must be borrowed, the crate is lowered and checked again with it borrowed; the

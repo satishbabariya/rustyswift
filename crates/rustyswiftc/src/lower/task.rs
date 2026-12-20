@@ -264,7 +264,14 @@ impl Lcx<'_> {
             }
             let fut = self.task_body(c, throws, sp);
             let fut = self.task_local_scope(fut, detached, sp);
-            let ctor = if detached { "detached" } else { "spawn" };
+            let ctor = if detached {
+                "detached"
+            } else if self.threads.is_some() && self.task_inherits_actor() {
+                // threaded mode: it runs on its creator's thread, as Swift runs it on the actor
+                "spawn_local"
+            } else {
+                "spawn"
+            };
             return Some(self.spawn_call("Task", ctor, fut, throws, sp));
         }
         if let ExprKind::Ident(id, g) = &callee.kind
@@ -516,6 +523,25 @@ impl Lcx<'_> {
             }
             kind => self.rb.expr(kind, sp),
         }
+    }
+
+    /// Does a `Task { }` here inherit an actor's isolation: in top-level code, in code isolated
+    /// to a global actor (`@MainActor`), or in an actor's method? In threaded mode such a task
+    /// stays on the thread that creates it (`Task::spawn_local`): the main thread for top-level
+    /// code, whose global variables live there, and the actor's thread for an actor, which is
+    /// not `Send` until stage 4 (docs/design/proposals/multithreaded-concurrency.md §8). Top-level
+    /// code counts as the main actor's even when it does not await (Swift 6 isolates top-level
+    /// variables to the main actor).
+    fn task_inherits_actor(&self) -> bool {
+        if self.fns.iter().any(|f| f.top_level) || self.context_isolation().is_some() {
+            return true;
+        }
+        let nonisolated = self.fns.iter().rev().find_map(|f| match f.isolation {
+            super::isolation::Isolation::Nonisolated => Some(true),
+            super::isolation::Isolation::Actor(_) => Some(false),
+            super::isolation::Isolation::Inherit => None,
+        });
+        nonisolated != Some(true) && self.self_types.last().is_some_and(|t| self.actors.contains(t))
     }
 
     /// `::rustyswift_rt::task::<ty>::<f>(fut)`, with the error type spelled for a throwing body.

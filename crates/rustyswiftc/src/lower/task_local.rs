@@ -93,9 +93,17 @@ impl Lcx<'_> {
         }
     }
 
-    /// A read of the task-local `field`, whose default (the cell's value) is `cell`.
+    /// A read of the task-local `field`, whose default (the cell's value) is `cell`. In threaded
+    /// mode a task can read it on any worker, while the cell belongs to the main thread
+    /// (`rustyswift_rt::Global`): the default is then the cell's initializer (`__gi_<field>()`, a
+    /// `static var`'s cell is lazy), evaluated where it is read. A task-local cannot be assigned,
+    /// so it is the same value.
     pub fn task_local_read(&mut self, field: &str, cell: PExpr, sp: rustc_span::Span) -> PExpr {
         let key = self.rb.str_lit(field, sp);
+        let cell = match self.global_cells.get(field) {
+            Some(c) if self.threads.is_some() && c.default.is_some() => self.rb.call(self.rb.expr_ident(&format!("__gi_{field}"), sp), thin_vec::ThinVec::new(), sp),
+            _ => cell,
+        };
         let default = self.rb.closure(thin_vec::ThinVec::new(), None, cell, false, sp);
         let cell = self.task_locals_cell(sp);
         self.rb.call_global(&["rustyswift_rt", "task", "task_local_get"], thin_vec![cell, key, default], sp)

@@ -18,7 +18,7 @@ RustySwift is a Rust dialect with Swift syntax ("Rust core"). It is production r
 - [x] Protocols with associated types, `where` extensions, conditional conformances, `some P`, `any P` values and arrays, protocol subscripts, statically dispatched extension members.
 - [x] Top-level variables usable from functions, as Swift script globals (#220); `static var`; a library's public globals (#241).
 - [x] async/await on a runtime-agnostic Future mapping: a deterministic single-threaded executor, `Task`, `async let`, task groups, actors, async protocol requirements (#245, #248, #250, #253, #254); see [Concurrency](book/reference/concurrency.md).
-- [ ] Concurrency v1.1: `AsyncSequence`, `AsyncStream`, continuations; later a multi-threaded backend with `Sendable` checking and `Sendable` classes (`Arc`).
+- [ ] Concurrency v1.1: `AsyncSequence`, `AsyncStream`, continuations; later a multi-threaded backend with `Sendable` checking and `Sendable` classes (`Arc`). Sendable classes and `@Sendable` closures, and an opt-in threaded executor (`--threads N`, `[async] threads`), are done; actors on their own queues remain ([proposal](design/proposals/multithreaded-concurrency.md) §8).
 - [x] Generic and subscript gaps (#233, #234, #235).
 
 ## 3. Usable

@@ -455,6 +455,48 @@ impl Lcx<'_> {
         self.actor_reported.insert((span.lo, span.hi))
     }
 
+    /// Threaded mode (`--threads N`): does `e` reach code isolated to a global actor from outside
+    /// it, with `await`, in asynchronous code (a call, a call of an isolated closure, a property
+    /// access)? Then the task moves to the main thread for it (`on_main_thread`): in stage 3
+    /// every global actor runs its code there (docs/design/proposals/multithreaded-concurrency.md
+    /// §8). Errors are `check_global_isolation`'s.
+    pub fn global_actor_hop(&self, e: &Expr) -> bool {
+        if self.isolations.funcs.is_empty() && self.isolations.vars.is_empty() && self.isolations.members.is_empty() && self.isolations.types.is_empty() && !self.isolations.any_fn_type {
+            return false;
+        }
+        let Some(f) = self.fns.last() else { return false };
+        let in_async = if f.top_level { f.isolation != Isolation::Nonisolated } else { f.is_async };
+        if !in_async || f.await_depth == 0 {
+            return false;
+        }
+        let here = self.context_isolation();
+        let actor = match &e.kind {
+            ExprKind::Call(c, args) => match self.isolated_call(c, args) {
+                Some(t) => t.map(|t| t.actor),
+                None => self
+                    .isolated_target(c)
+                    .filter(|t| matches!(t.kind, DeclKind::GlobalFunction | DeclKind::InstanceMethod | DeclKind::StaticMethod))
+                    .map(|t| t.actor)
+                    .or_else(|| self.isolated_fn_value(c).map(|(a, _)| a)),
+            },
+            ExprKind::Ident(..) | ExprKind::Member(..) => {
+                self.isolated_target(e).filter(|t| matches!(t.kind, DeclKind::GlobalVar | DeclKind::Property | DeclKind::StaticProperty)).map(|t| t.actor)
+            }
+            _ => None,
+        };
+        actor.is_some_and(|a| here.as_deref() != Some(a.as_str()))
+    }
+
+    /// `{ let __ts_main = ::rustyswift_rt::task::hop_main().await; v }`: `v` runs on the main
+    /// thread (`global_actor_hop`).
+    pub fn on_main_thread(&mut self, v: Box<rustc_ast::Expr>, sp: rustc_span::Span) -> Box<rustc_ast::Expr> {
+        let hop = self.rb.call_global(&["rustyswift_rt", "task", "hop_main"], thin_vec::ThinVec::new(), sp);
+        let hop = self.rb.await_(hop, sp);
+        let guard = self.rb.local(self.rb.pat_ident("__ts_main", false, sp), None, Some(hop), None, sp);
+        let block = self.rb.block(thin_vec::thin_vec![guard, self.rb.tail(v)], sp);
+        self.rb.block_expr(block, None)
+    }
+
     /// Swift's global-actor isolation rules for the expression about to be lowered.
     pub fn check_global_isolation(&mut self, e: &Expr) {
         if self.isolations.funcs.is_empty() && self.isolations.vars.is_empty() && self.isolations.members.is_empty() && self.isolations.types.is_empty() && !self.isolations.any_fn_type {

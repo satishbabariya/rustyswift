@@ -456,8 +456,10 @@ the library otherwise.
 ### Async code runs on one thread, in a fixed order
 
 `async` functions, `await`, tasks, `async let`, task groups and actors work as in Swift (see
-[Concurrency](reference/concurrency.md)). The program runs on a single-threaded executor that
-is part of the RustySwift runtime:
+[Concurrency](reference/concurrency.md)). By default the program runs on a single-threaded
+executor that is part of the RustySwift runtime (with `--threads N` it runs on several threads
+instead, and the points about order below no longer hold; see
+[Running tasks on several threads](reference/concurrency.md#running-tasks-on-several-threads)):
 
 - Ready tasks run in the order they became ready, and a task gives up the thread only at an
   `await` that suspends. Every run of a program therefore prints the same output. Swift makes
@@ -470,8 +472,9 @@ is part of the RustySwift runtime:
   warns): it must be `final`, and its stored properties `let`s of Sendable types. A
   `T: Sendable` constraint accepts value types of Sendable values, Sendable classes and
   actors, and a `@Sendable` closure cannot mutate what it captured or capture a non-Sendable
-  value. Nothing crosses a thread yet, so `Sendable` changes what compiles, not what runs
-  ([Sendable](reference/concurrency.md#sendable)). `@Sendable` on an `async` function type
+  value. On the default executor nothing crosses a thread, so `Sendable` changes what compiles,
+  not what runs ([Sendable](reference/concurrency.md#sendable)); with `--threads N` it decides
+  which tasks run in parallel. `@Sendable` on an `async` function type
   changes nothing yet.
 - A task body owns what it captures, like any escaping closure: write `copy x` inside it to
   give the task its own copy and keep using `x` outside. Mutating a captured `var` is an error,
@@ -483,7 +486,8 @@ is part of the RustySwift runtime:
 - An actor is shared between tasks like any class reference: `let a = copy account` before
   `Task { await a.deposit(1) }`, because a task body owns what it captures.
 - `@MainActor` and the program's own global actors are checked at compile time, with Swift's
-  messages. At run time they change nothing, since every task runs on the main thread. A global
+  messages. At run time they change nothing on the default executor, since every task runs on
+  the main thread (with `--threads N`, a global actor's code runs on the main thread). A global
   actor's own members, which are isolated to that actor instance, are not checked. Overloads
   that differ in isolation are told apart by their labels, then by the types of the arguments
   the compiler knows; where those do not decide, the first one declared is checked.

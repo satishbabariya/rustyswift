@@ -4,7 +4,8 @@
 //! 2. Compile the runtime crate (`rustyswift-rt`, no dependencies) with the *same* rustc into
 //!    `OUT_DIR`, and bake that directory in as `RUSTYSWIFT_RT_BUILTIN_DIR`. User programs link
 //!    against it with `--extern rustyswift_rt=…`; the rlib must come from the identical compiler.
-//!    It is only recompiled when its sources change.
+//!    It is only recompiled when its sources change. A second build with the `mt` feature (the
+//!    threaded executor, `--threads N`) goes into its `mt/` subdirectory.
 //! 3. Embed the RustySwift-written part of the standard library (`stdlib/*.swift`, the crate
 //!    `rustyswift_core`) in the compiler, with a key that changes whenever the compiler, the
 //!    runtime or those sources do (`RUSTYSWIFT_CORE_KEY`). `rustyswiftc` compiles the core with
@@ -80,18 +81,23 @@ fn main() {
     h.write(&version);
     hash_dirs(&mut h, &[&rt_src]);
     let rt_hash = format!("{:016x}", h.finish());
-    let stamp = out_dir.join("librustyswift_rt.stamp");
-    let fresh = out_dir.join("librustyswift_rt.rlib").is_file() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == rt_hash);
-    if !fresh {
-        let status = Command::new(&rustc)
-            .args(["--edition", "2024", "--crate-type", "rlib", "--crate-name", "rustyswift_rt", "-C", "opt-level=2", "-C", "overflow-checks=on"])
-            .arg("--out-dir")
-            .arg(&out_dir)
-            .arg(rt_src.join("lib.rs"))
-            .status()
-            .expect("run rustc for rustyswift-rt");
-        assert!(status.success(), "building the rustyswift runtime failed");
-        std::fs::write(&stamp, &rt_hash).expect("write the runtime stamp");
+    // the default runtime, and in `mt/` the one with the threaded executor (`--threads N`)
+    for (dir, features) in [(out_dir.clone(), &[][..]), (out_dir.join("mt"), &["--cfg", "feature=\"mt\""][..])] {
+        std::fs::create_dir_all(&dir).expect("create rt out dir");
+        let stamp = dir.join("librustyswift_rt.stamp");
+        let fresh = dir.join("librustyswift_rt.rlib").is_file() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == rt_hash);
+        if !fresh {
+            let status = Command::new(&rustc)
+                .args(["--edition", "2024", "--crate-type", "rlib", "--crate-name", "rustyswift_rt", "-C", "opt-level=2", "-C", "overflow-checks=on"])
+                .args(features)
+                .arg("--out-dir")
+                .arg(&dir)
+                .arg(rt_src.join("lib.rs"))
+                .status()
+                .expect("run rustc for rustyswift-rt");
+            assert!(status.success(), "building the rustyswift runtime failed");
+            std::fs::write(&stamp, &rt_hash).expect("write the runtime stamp");
+        }
     }
     println!("cargo:rerun-if-changed={}", rt_src.display());
     println!("cargo:rustc-env=RUSTYSWIFT_RT_BUILTIN_DIR={}", out_dir.display());

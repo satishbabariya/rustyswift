@@ -1,7 +1,7 @@
 # Proposal: multi-threaded concurrency and `Sendable` classes
 
-**Status:** stage 1 (Sendable classes) and stage 2 (synchronous `@Sendable` closures) are
-implemented; the rest is design only. The
+**Status:** stage 1 (Sendable classes), stage 2 (synchronous `@Sendable` closures) and stage 3
+(the threaded executor, opt-in with `--threads N`) are implemented; the rest is design only. The
 single-threaded, deterministic executor ([DESIGN.md](../../DESIGN.md), "Concurrency", §2) stays
 the default, and no step below changes the code that programs get by default.
 
@@ -69,7 +69,7 @@ Non-goals:
 | `actor A` | `Arc<A>`, `SyncField`s, plus an `ActorQueue` (§5) | The queue gives one job at a time, so the `try_lock` never fails, and costs one uncontended atomic operation. |
 | Other classes | `Rc<C>`, unchanged | `!Send`: such a value stays on its thread. |
 | `@Sendable` function type | `Arc<dyn Fn(..) + Send + Sync>`; a parameter or result is `impl Fn(..) + Send + Sync`. Until stage 4, `SwiftSendable` in place of `Send + Sync` (stage 2) | Non-Sendable function types stay `Rc<dyn Fn>`. |
-| `@Sendable` `async` function type | `Arc<dyn Fn(..) -> SendAsyncFnFuture + Send + Sync>`, with `SendAsyncFnFuture = Pin<Box<dyn Future + Send>>` (stage 3) | The non-Sendable form (PR #556) stays as it is. Until stage 3 a `@Sendable` async type is lowered as the non-Sendable one (§8, stage 2). |
+| `@Sendable` `async` function type | `Arc<dyn Fn(..) -> SendAsyncFnFuture + Send + Sync>`, with `SendAsyncFnFuture = Pin<Box<dyn Future + Send>>` (stage 4) | The non-Sendable form (PR #556) stays as it is. Until stage 4 a `@Sendable` async type is lowered as the non-Sendable one (§8, stages 2 and 3). |
 | Global `var` | a cell of a `static` (not thread-local) behind the global actor it is isolated to | Swift 6 requires a global `var` to be isolated to a global actor or `nonisolated(unsafe)`: "var 'counter' is not concurrency-safe because it is nonisolated global shared mutable state". `lower/isolation.rs` already knows each global's actor. `nonisolated(unsafe) var` becomes a `Mutex` cell that traps on overlap. |
 | `AsyncStream.Continuation` | `Sendable` in Swift, so `Arc<Mutex<StreamState>>` in threaded mode | The element type must be `Sendable` for the continuation to cross threads; rustc checks that through `T: Send`. |
 
@@ -114,6 +114,17 @@ specialization. Generated code calls `(&&SpawnProbe(fut)).spawn()`:
 Method resolution picks the first impl whose bound holds ("autoref specialization"). This works
 at concrete types, which every `Task { }` the compiler emits has. Inside a generic function it
 falls back to the local queue, which is safe.
+
+*As implemented (stage 3):* the probe is not emitted at the spawn site. Autoref specialization
+does not work there: whether an `async` block is `Send` depends on the types it captures and
+holds across `await`s, which rustc only knows once the body that defines it is type-checked, so
+method resolution in that same body picks the `Send` impl and then fails with "future cannot be
+sent between threads safely". The runtime makes the choice instead, by specialization
+(`impl<F: Future> Place for F` with a `default fn`, and a `F: Future + Send` impl), which rustc
+resolves at monomorphization, where the type is complete. The generated code does not change
+(`Task::spawn(fut)`), and generic code gets the right queue too. The runtime already uses the
+`specialization` feature elsewhere. Its known unsoundness concerns lifetimes, which do not apply
+to a `Send` bound on a `'static` future.
 
 The check Swift does is still wanted, since a program that passes here can be rejected by
 swiftc. It would be a later pass over `lower/`'s data: a captured non-Sendable binding that is
@@ -178,7 +189,25 @@ already finds every cross-actor access, the one place an `await` is required:
 point (DESIGN.md "Concurrency" §1) is what makes releasing the turn at `Pending` sound, so it
 carries over unchanged.
 
+*As implemented (stage 3, `task/mt.rs`):* the queues are as above, with a ticket on each entry
+so that one worker keeps the single-threaded executor's FIFO order (§6). The `Send` futures live
+in one `Mutex<HashMap>`, not a sharded slab: a poll takes a future out and puts it back, which
+the profiles so far do not show. A task woken while a worker polls it is queued again after that
+poll (a `running`/`notified` pair in its slot), so no wakeup is lost. Task-locals are installed
+per poll as planned, but the cell stays a field of the program's `#[thread_local]` globals,
+which is per worker already.
+
 ### 5.3 `MainActor` and global actors
+
+*Stage 3 (interim):* every global actor, `MainActor` included, runs its code on the main thread.
+The lowering wraps each awaited call or access that crosses into a global actor, and
+`MainActor.run`'s body, in `{ let _g = hop_main().await; … }`: the task's wakes go to the main
+thread's queue while it holds the guard, as `isolated_main` below does for the main actor alone.
+A non-`Send` task on another worker cannot move and runs the code where it is. `Task { }` that
+inherits an isolation (top-level code, global-actor code, an actor's method) is
+`Task::spawn_local`. Global variables stay in the main thread's thread-local cells, which trap
+on another thread; a lazy `let` of a `Send + Sync` type (`Global::lazy_let`) and a task-local's
+default can be read on any worker. Stage 4 replaces this with the queues below.
 
 - **A global actor** is an actor whose queue is a static: `G.shared`'s `ActorQueue`. Code
   isolated to it is wrapped like an actor's.
@@ -290,7 +319,7 @@ threads.
    - `ts_send_fn<N>` stores a returned or `@escaping` one; `ts_unsend_fn<N>` wraps a stored one
      where a plain closure is expected (Swift converts implicitly). A struct or Sendable class
      that stores one is Sendable.
-   - Deferred to stage 3: `@Sendable` *async* function types (`SendAsyncFnFuture`). Their
+   - Deferred (to stage 4, see stage 3): `@Sendable` *async* function types (`SendAsyncFnFuture`). Their
      futures await the runtime's (`Task.sleep`, task handles, actor calls), which are not `Send`
      until the threaded runtime exists (conformance program 215 awaits `Task.sleep`). So a
      `@Sendable` async type lowers exactly as a non-Sendable one, and a Sendable class cannot
@@ -301,11 +330,34 @@ threads.
    - Tests: `tests/run/sendable_closures.swift`, `tests/fail/sendable_closure_*.swift`,
      conformance program 258.
 3. **The threaded executor**, `task::mt` behind a feature, with `--threads N` /
-   `[async] threads = N`.
+   `[async] threads = N`. *Done* (`rustyswift-rt/src/task/mt.rs`, DESIGN.md "Concurrency"
+   §2.3.1).
    - Covers tasks, groups, `async let`, timers, cancellation, task-locals as `Arc`, and the
      spawn probe of §4.
-   - Tests: order-independent programs at 1, 2 and 4 threads, and the existing suites at
-     `--threads 1`.
+   - The runtime is built twice (`rustyswiftc/build.rs`): the default one, and `mt/` with the
+     `mt` feature; `--threads N` links the second and its own core (`core-mt-<key>`). The
+     single-threaded executor moved verbatim to `task/st.rs`; the 12 benchmarks keep their
+     opcodes, and programs without `--threads` lower byte for byte as before.
+   - Lowering in threaded mode: `block_on_threads(N, main)`; `Task::spawn_local` for a
+     `Task { }` that inherits an isolation; `hop_main` around global-actor code (§5.3, interim);
+     `Global::lazy_let` for lazy `let` cells, and a task-local's default read through its
+     initializer.
+   - Deviations: the probe of §4 is specialization in the runtime, not autoref specialization at
+     the spawn site (§4). Actors stay on their creator's thread (they are `Rc`, so a task that
+     holds one is not `Send`); global actors share the main thread (§5.3). A task-local value
+     must be `Send + Sync`. A trap on a worker ends the process with status 101.
+   - Not in this stage: `@Sendable` async function types (`SendAsyncFnFuture`). On the default
+     executor the runtime's futures (`Task.sleep`, task handles, streams) are not `Send`, so a
+     `@Sendable` async closure that awaits them could not be `Send` there; making its type
+     depend on the mode would split the closure lowering, so it waits for stage 4, where actors
+     and their calls become `Send` too.
+   - Tests: `tests/threads/run.sh` (in CI) compiles the order-independent programs of
+     `tests/threads/` (reductions, a cancellation stress test, a group stress test, a non-Sendable
+     capture, an actor counter, task-locals, timers, `Task { }` on the main actor, global-actor
+     hops) with `--threads 1`, `2` and `4` and without `--threads`, runs each binary several
+     times, and compares the output; and it runs every async program of `tests/run` and the
+     conformance corpus with `--threads 1`, whose output must be the default executor's exactly.
+     The runtime's own tests run with `cargo test -p rustyswift-rt --features mt`.
 4. **Actors and global actors on the threaded executor**: `ActorQueue`, `isolated`, the
    `MainActor` main-thread queue, `SyncField`, and global `var`s behind their actor.
 5. **Diagnostics.** The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely"
