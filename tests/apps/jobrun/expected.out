@@ -1,0 +1,12 @@
+plan: fetch -> compile -> docs -> announce -> lint -> test -> package
+ok    fetch    fetched 3 sources
+ok    compile  compiled ok
+FAIL  docs     cannot start rustyswift-no-such-tool: entity not found
+skip  announce (needs docs)
+ok    lint     lint clean
+FAIL  test     output '12 passed' lacks '0 failed'
+skip  package  (needs test)
+passed 3, failed 2, skipped 2
+timing: slowest job under 10s: true, whole run at least the slowest: true
+error: dependency cycle among: a, b
+error: job 'x' depends on unknown job 'y'

@@ -227,6 +227,50 @@ print(debugText([1, 2]))
 [1, 2]
 ```
 
+A parameter constrained by a Rust trait stands for Rust types, which are rarely copyable (a reader,
+a lock, a file), so it is not implicitly `Copyable` the way a Swift generic parameter is: a
+`BufReader`, a `StdinLock` or a `Cursor` can be passed to it. Add `& std.clone.Clone` to copy one.
+`enumerated()` on such an iterator reads it once:
+
+```swift
+import std.io
+import std.io.BufRead
+
+func numbered<R: BufRead>(_ reader: R) throws -> [String] {
+    var out: [String] = []
+    for (i, line) in reader.lines().enumerated() {
+        out.append("\(i + 1) \(try line)")
+    }
+    return out
+}
+print(try numbered(io.Cursor.new("a\nb\n")))
+```
+
+```output
+["1 a", "2 b"]
+```
+
+## Fields of Rust values
+
+A value of a Rust type has Rust's methods, called with parentheses, so a member read without them
+is one of its public fields. The compiler needs the value's type for that, so give it one when it
+comes from a Rust method:
+
+```swift
+import std.process.Command
+import std.process.Output
+
+let out: Output = try Command.new("echo").arg("hi").output()
+print(out.status.success(), String.from_utf8_lossy(borrow out.stdout).trim_end())
+```
+
+```output
+true hi
+```
+
+An element of a Rust collection (`for k in names.iter()`) is a borrow already: lend the value it
+refers to with `borrow k.pointee`, and copy it with `copy k`.
+
 ## Derives
 
 `@derive(…)` passes Rust's built-in derives through to a struct or enum. RustySwift already derives

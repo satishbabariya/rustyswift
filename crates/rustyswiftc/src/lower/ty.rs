@@ -801,6 +801,30 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Does the constraint name a trait of a Rust crate (`std.fmt.Debug`, `io.BufRead` after
+    /// `import std.io`, `BufRead` after `import std.io.BufRead`), rather than a Swift protocol?
+    fn is_rust_trait_bound(&self, t: &Type) -> bool {
+        match &t.kind {
+            TypeKind::Composition(ps) => ps.iter().any(|p| self.is_rust_trait_bound(p)),
+            _ => self.is_rust_path_type(t),
+        }
+    }
+
+    /// Does `t` name an item of a Rust crate by its path (`std.process.Output`, `fs.File` after
+    /// `import std.fs`, `Output` after `import std.process.Output`)?
+    pub(super) fn is_rust_path_type(&self, t: &Type) -> bool {
+        let TypeKind::Path(segs) = &t.kind else { return false };
+        let head = &segs[0].name.name;
+        if self.ix.protocols.contains_key(head) || self.ix.types.contains(head) || self.is_generic_name(head) {
+            return false;
+        }
+        if segs.len() == 1 {
+            self.ix.imported_items.contains(head) && !self.ix.external.contains(head)
+        } else {
+            matches!(head.as_str(), "std" | "core" | "alloc") || self.ix.imported_modules.contains_key(head)
+        }
+    }
+
     pub fn generics(&mut self, g: &Generics, extra_preds: Vec<&Requirement>) -> r::Generics {
         let sp = self.sp(g.span);
         let params: ThinVec<_> = g
@@ -819,7 +843,10 @@ impl<'a> Lcx<'a> {
                     p.bounds.iter().any(|t| matches!(&t.kind, TypeKind::Suppressed(inner) if crate::index::type_head_name(inner).as_deref() == Some(name)))
                 };
                 let psp = self.sp(p.name.span);
-                if !suppressed("Copyable") {
+                // a parameter constrained by a Rust trait (`R: io.BufRead`, `W: std.fmt.Write`)
+                // stands for Rust types, which are rarely `Clone` (a reader, a lock, a file): it
+                // is not implicitly copyable; `& std.clone.Clone` asks for it
+                if !suppressed("Copyable") && !p.bounds.iter().any(|t| self.is_rust_trait_bound(t)) {
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], psp);
                     b.push(self.rb.trait_bound(clone, false));
                 }

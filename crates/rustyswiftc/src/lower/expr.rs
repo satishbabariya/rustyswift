@@ -2765,6 +2765,11 @@ impl<'a> Lcx<'a> {
                 _ => {}
             }
         }
+        // a value of a Rust type has Rust's methods, called with parentheses: a member read
+        // without them is one of its public fields (`out.status` of a `std.process.Output`)
+        if self.type_of(base).is_some_and(|t| self.is_rust_path_type(&self.norm_ty(&t))) {
+            return true;
+        }
         match self.type_of(base).map(|t| self.recv_of(&t)) {
             Some(Recv::Crate(n)) => self.ix.structs.get(&n).is_some_and(|s| s.fields.iter().any(|(f, _)| f == name)),
             Some(Recv::Builtin(_)) => false,
@@ -3892,6 +3897,21 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.init_delegation(callee, args, sp) {
             return v;
         }
+        // `reader.lines().enumerated()`: a Rust method's result, of no Swift type, may be an
+        // iterator that cannot be copied (`io::Lines`); a Swift sequence keeps its
+        // `enumerated()`, any other iterator is read once (`rustyswift_rt::Enumerating`)
+        if let ExprKind::Member(b, n) = &callee.kind
+            && n.name == "enumerated"
+            && args.is_empty()
+            && matches!(b.kind, ExprKind::Call(..))
+            && self.type_of(b).is_none()
+        {
+            let bsp = self.sp(b.span);
+            let v = self.expr(b);
+            let w = self.rb.call_global(&["rustyswift_rt", "Enumerating", "new"], thin_vec![v], bsp);
+            let w = self.rb.addr_of(false, w, bsp);
+            return self.rb.method(w, "ts_enumerated", self.sp(n.span), thin_vec![], sp);
+        }
         // `e.copy()` on an `any P`, `copy` returning `Self` (`self_reqs.rs`)
         if let Some(v) = self.existential_self_call(callee, args, sp) {
             return v;
@@ -3935,6 +3955,18 @@ impl<'a> Lcx<'a> {
             let fname = path.last().map(|n| n.name.clone()).unwrap_or_default();
             let lowered = self.crate_fn_args(args, escaping, &fname);
             return self.rb.call(f, lowered, sp);
+        }
+        // `File.open(path)` after `import std.fs.File`: an associated function of an imported Rust
+        // type takes its arguments as a crate function does (moved at their last use, a string
+        // literal as a `&str`)
+        if let ExprKind::Member(b, n) = &callee.kind
+            && let ExprKind::Ident(t, _) = &b.kind
+            && self.is_imported_rust_type(b)
+        {
+            let csp = self.sp(callee.span);
+            let path = self.rb.path(&[t.name.as_str(), n.name.as_str()], csp);
+            let lowered = self.crate_fn_args(args, false, &n.name);
+            return self.rb.call(self.rb.expr_path(path), lowered, sp);
         }
         // `f(3)` on a value whose type declares `callAsFunction`: `f.callAsFunction(3)` (#154)
         if !matches!(callee.kind, ExprKind::Member(..) | ExprKind::SelfType)
@@ -6849,6 +6881,13 @@ impl<'a> Lcx<'a> {
                 let v = self.expr(&a.value);
                 self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp)
             }
+            // `Reverse(x)` after `import std.cmp.Reverse`: std's one-field tuple structs, which
+            // have no `From`, are built by their constructor
+            [a] if a.label.is_none() && matches!(tname.as_str(), "Reverse" | "Wrapping" | "Saturating") && self.ix.imported_items.contains(&tname) => {
+                let v = self.expr(&a.value);
+                let p = self.type_ref_path(t, csp);
+                self.rb.call(self.rb.expr_path(p), thin_vec![v], sp)
+            }
             [a] if a.label.is_none() => {
                 let v = self.expr_with(&a.value, Some(&infer_ty()));
                 let mut p = self.type_ref_path(t, csp);
@@ -7332,14 +7371,36 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is `e` an imported Rust type by its name (`File` after `import std.fs.File`)?
+    pub(super) fn is_imported_rust_type(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Ident(t, g) if g.is_empty()
+            && t.name.starts_with(|c: char| c.is_ascii_uppercase())
+            && self.ix.imported_items.contains(&t.name)
+            && !self.ix.types.contains(&t.name)
+            && !self.ix.external.contains(&t.name)
+            && self.crate_path(e).is_none()
+            && !self.fns.iter().any(|f| f.locals.contains(&t.name))
+            && !self.globals.contains_key(&t.name))
+    }
+
+    /// Is `callee` a Rust function by its path (`fs.File.open`, `std.fs.read_to_string`,
+    /// `File.open` for an imported Rust type)? Its errors are a Rust `Result`'s, whatever
+    /// functions of the program share its name.
+    fn is_rust_path_callee(&self, callee: &Expr) -> bool {
+        self.crate_path(callee).is_some_and(|p| p.len() >= 2) || matches!(&callee.kind, ExprKind::Member(b, _) if self.is_imported_rust_type(b))
+    }
+
     /// `e` with `try` put on the call of a Rust function by path (`std.fs.metadata(p)`,
     /// `fs.read_to_string(p)`, `File.open(p)` for an imported Rust type) that is the receiver of
     /// a method chain, other than `e` itself (#439); `None` when the chain has none.
     fn try_on_rust_call_in_chain(&self, e: &Expr, root: bool) -> Option<Expr> {
         let mk = |kind| Expr { kind, span: e.span };
+        // (`Command.new(p).arg(a).output()`: a Rust constructor does not fail, so the `?` goes
+        // on a later call, by default the whole chain's)
         if !root
             && let ExprKind::Call(callee, _) = &e.kind
-            && let ExprKind::Member(b, _) = &callee.kind
+            && let ExprKind::Member(b, n) = &callee.kind
+            && !matches!(n.name.as_str(), "new" | "default" | "with_capacity" | "now")
             && (self.crate_path(callee).is_some_and(|p| p.len() >= 2)
                 || matches!(&b.kind, ExprKind::Ident(t, g) if g.is_empty() && self.ix.imported_items.contains(&t.name) && !self.ix.types.contains(&t.name) && self.crate_path(b).is_none() && !self.fns.iter().any(|f| f.locals.contains(&t.name))))
         {
@@ -9160,6 +9221,8 @@ fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
         return contains_known_throwing(&call, cx);
     }
     let here = match &e.kind {
+        // `fs.File.open(p)` beside a throwing `open` of the program: a Rust call, not that one
+        ExprKind::Call(c, _) if cx.is_rust_path_callee(c) => false,
         // `xs.map { try f($0) }` (`try_closure_shape`)
         ExprKind::Call(c, args) if cx.try_closure_shape(c, args).is_some() => true,
         // `xs.sorted { try k($0) < k($1) }`: the call goes to the throwing twin (`rethrows_twin`)
