@@ -163,6 +163,67 @@ print(total([1, 2, 3], { $0 + $1 }))
 6
 ```
 
+### Initializer requirements and metatypes
+
+An initializer requirement may be failable (`init?`), `throws` or `async`, as in Swift. Static
+and initializer requirements are called on the type (`T.make()`, `T(text: s)`) or on a metatype
+value (`t.make()`, `t.init(text: s)` with `t: T.Type`). A protocol with such requirements has
+`any P` values like any other protocol, and `any P.Type` holds the metatype of any conforming
+type: its static and initializer requirements are called on it, and a `Self` result is an
+`any P`. `type(of: x)` of an `any P` is its dynamic type's metatype.
+
+```swift
+struct BadInput: Error {}
+protocol Unit {
+    init?(text: String) throws
+    static var symbol: String { get }
+    var amount: Int { get }
+}
+struct Meters: Unit {
+    let amount: Int
+    init?(text: String) throws {
+        guard text.hasSuffix("m") else { throw BadInput() }
+        guard let n = Int(text.dropLast()) else { return nil }
+        amount = n
+    }
+    static var symbol: String { "m" }
+}
+struct Grams: Unit {
+    let amount: Int
+    init?(text: String) throws {
+        guard text.hasSuffix("g") else { throw BadInput() }
+        guard let n = Int(text.dropLast()) else { return nil }
+        amount = n
+    }
+    static var symbol: String { "g" }
+}
+func parse<T: Unit>(_ t: T.Type, _ s: String) -> String {
+    do {
+        guard let v = try t.init(text: s) else { return "nil" }
+        return "\(v.amount)"
+    } catch {
+        return "bad"
+    }
+}
+print(parse(Meters.self, "12m"), parse(Meters.self, "xm"), parse(Grams.self, "12m"))
+
+let units: [any Unit.Type] = [Meters.self, Grams.self]
+for u in units {
+    if let v = try? u.init(text: "5\(u.symbol)") {
+        print(u, v.amount, type(of: v).symbol)
+    }
+}
+```
+
+```output
+12 nil bad
+Meters 5 m
+Grams 5 g
+```
+
+A static or initializer requirement is a member of the type: calling one on a value
+(`x.symbol`, `x.init(text: s)`) is an error, as in Swift.
+
 ### Standard protocols
 
 These Swift protocols map to Rust traits, and declaring them derives the implementation:

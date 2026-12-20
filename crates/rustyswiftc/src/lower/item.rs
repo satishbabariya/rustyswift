@@ -2995,9 +2995,18 @@ impl<'a> Lcx<'a> {
                     strip_param_mut(&mut params);
                     let self_ty = self.rb.ty_name("Self", msp);
                     let ret = if i.failable { self.rb.ty_global_generic(&["std", "option", "Option"], thin_vec![self_ty], msp) } else { self_ty };
+                    // a throwing or `async` requirement has its witnesses' signature:
+                    // `Result<Self, E>`, `async fn`
+                    let ret = if i.effects.throws.is_some() { self.result_ty(ret, &i.effects, msp) } else { ret };
                     let id = self.rb.ident(&crate::index::init_mangled(i), self.sp(i.kw_span));
                     let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
-                    let f = self.rb.fn_(id, g, params, Some(ret), None, false, msp);
+                    let mut f = self.rb.fn_(id, g, params, Some(ret), None, i.effects.is_async, msp);
+                    // (`Result<Self, E>` and a future of `Self` need a sized `Self`)
+                    if i.effects.throws.is_some() || i.effects.is_async {
+                        let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                        f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp));
+                        f.generics.where_clause.has_where_token = true;
+                    }
                     if !class_proto && i.generics.params.is_empty() && !i.params.iter().any(|q| super::mentions_self(&q.ty)) {
                         self_reqs.push(super::self_reqs::SelfReq {
                             name: f.ident.name.to_string(),
@@ -3105,9 +3114,23 @@ impl<'a> Lcx<'a> {
         }
         self.self_types.pop();
         self.self_req_trait_items(&p.name.name, self_reqs, it.vis == Visibility::Public, &mut items);
+        // a protocol whose `any P` exists although it has static or initializer requirements:
+        // those are `where Self: Sized`, not part of `dyn P` (they are called on a metatype)
+        let existential = self.existential_protos.contains(&p.name.name);
+        if existential {
+            for a in items.iter_mut() {
+                let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
+                if f.sig.decl.has_self() {
+                    continue;
+                }
+                let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], f.sig.span), false);
+                f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", f.sig.span), thin_vec![sized], f.sig.span));
+                f.generics.where_clause.has_where_token = true;
+            }
+        }
         // `[any P]` is `Vec<Box<dyn P>>`: Swift copies such values, so `Box<dyn P>` is `Clone`
         // through a hidden supertrait every conformer gets from a blanket impl (#123, #201)
-        let clone_glue = !class_proto && forwardable && !generic_req && self.clone_protos.contains(&p.name.name);
+        let clone_glue = !class_proto && (forwardable || existential) && !generic_req && self.clone_protos.contains(&p.name.name);
         let mut bounds = bounds;
         bounds.extend(subscript_bounds);
         let pub_ = if it.vis == Visibility::Public { "pub " } else { "" };
@@ -3115,13 +3138,39 @@ impl<'a> Lcx<'a> {
         if clone_glue {
             bounds.push(self.rb.trait_bound(self.rb.path(&[&glue_name], sp), false));
         }
+        // `any P.Type` (`exist_meta.rs`)
+        let (mut metas, stat_decls, stat_impls) = if existential && clone_glue { self.existential_meta_items(&p.name.name, &items, it.vis == Visibility::Public, sp) } else { (ThinVec::new(), String::new(), String::new()) };
+        // (an extension's instance member reads its type's static members through a hidden
+        // supertrait: `exist_meta.rs`, `existential_self_static`)
+        if !stat_decls.is_empty() {
+            let pn = &p.name.name;
+            let src = format!(
+                "#[doc(hidden)] #[allow(non_camel_case_types, non_snake_case)] {pub_}trait __TsStat_{pn} {{ {stat_decls} }}\n\
+                 #[allow(non_snake_case)] impl<__T: {pn}> __TsStat_{pn} for __T {{ {stat_impls} }}\n"
+            );
+            let stat = crate::tokens::parse_items(&self.sess.psess, &src, sp);
+            if stat.len() != 2 {
+                self.err(p.name.span, "internal error: could not build the static member support for `any` values of this protocol");
+            }
+            metas.extend(stat);
+            bounds.push(self.rb.trait_bound(self.rb.path(&[&format!("__TsStat_{pn}")], sp), false));
+        }
         let name = self.ident(&p.name);
         let mut out = thin_vec![self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)];
         if clone_glue {
             let pn = &p.name.name;
+            // (`type(of: x)` of an `any P`: its metatype)
+            let (meta_decl, meta_impl) = if existential {
+                (
+                    format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static;"),
+                    format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static {{ ::std::rc::Rc::new(::rustyswift_rt::ts_metatype::<__T>()) }}"),
+                )
+            } else {
+                (String::new(), String::new())
+            };
             let src = format!(
-                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; }}\n\
-                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} }}\n\
+                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; {meta_decl} }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} {meta_impl} }}\n\
                  impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n"
             );
             let glue = crate::tokens::parse_items(&self.sess.psess, &src, sp);
@@ -3129,6 +3178,7 @@ impl<'a> Lcx<'a> {
                 self.err(p.name.span, "internal error: could not build the copy support for `any` values of this protocol");
             }
             out.extend(glue);
+            out.extend(metas);
             // `any P` conforms to `P` where an `open` generic method erases a type parameter to
             // it (#423, `hier.rs`)
             if self.erased_protos.contains(&p.name.name) {
@@ -3255,15 +3305,53 @@ impl<'a> Lcx<'a> {
             ItemKind::Func(f) => !m.mods.is_static && f.generics.params.is_empty(),
             _ => member_ok(m),
         };
+        // a protocol with static or initializer requirements (or static extension members) whose
+        // existential the program uses (`any P`, or `P` as a value's type), or that is public (a
+        // client may use it): those members are `where Self: Sized`, so `any P` exists, and they
+        // are called on a metatype (`any P.Type`, `existential_metas`)
+        let statics = |p: &ProtocolDecl| {
+            let own = |ms: &[Item]| ms.iter().any(|m| m.mods.is_static || matches!(m.kind, ItemKind::Init(_)));
+            own(&p.members) || exts.iter().any(|x| type_head_name(&x.ty).as_deref() == Some(p.name.name.as_str()) && own(&x.members))
+        };
+        let public: HashSet<String> = file
+            .items
+            .iter()
+            .filter(|it| it.vis == Visibility::Public)
+            .filter_map(|it| match &it.kind {
+                ItemKind::Protocol(p) => Some(p.name.name.clone()),
+                _ => None,
+            })
+            .chain(extern_items.iter().filter_map(|it| match &it.kind {
+                ItemKind::Protocol(p) => Some(p.name.name.clone()),
+                _ => None,
+            }))
+            .collect();
+        let mut existential: HashSet<String> = HashSet::default();
+        if protos.iter().any(|p| statics(p)) {
+            let dump = format!("{:?}", file.items);
+            for p in &protos {
+                let n = &p.name.name;
+                if self.ix.class_protocols.contains(n) || !p.primary.is_empty() || !statics(p) {
+                    continue;
+                }
+                let head = format!("Type {{ kind: Path([PathSegment {{ name: Ident {{ name: {n:?}, ");
+                let used = ["Any([", "ty: Some(", "ty: ", "ret: Some(", "Array(", "Optional("].iter().any(|pre| dump.contains(&format!("{pre}{head}")));
+                if used || public.contains(n) {
+                    existential.insert(n.clone());
+                }
+            }
+        }
+        let static_ok = |m: &Item| m.mods.is_static || matches!(m.kind, ItemKind::Init(_));
         let mut set: HashSet<String> = HashSet::default();
         for p in &protos {
             let name = &p.name.name;
+            let ex = existential.contains(name);
             let mut own_exts = exts.iter().filter(|x| type_head_name(&x.ty).as_deref() == Some(name.as_str()));
             if !self.ix.class_protocols.contains(name)
                 && p.primary.is_empty()
                 && p.where_clause.is_empty()
-                && p.members.iter().all(requirement_ok)
-                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(member_ok))
+                && p.members.iter().all(|m| requirement_ok(m) || (ex && static_ok(m) && !matches!(&m.kind, ItemKind::Func(f) if !f.generics.params.is_empty())))
+                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(|m| member_ok(m) || (ex && m.mods.is_static && matches!(&m.kind, ItemKind::Func(f) if f.generics.params.is_empty()))))
             {
                 set.insert(name.clone());
             }
@@ -3288,6 +3376,7 @@ impl<'a> Lcx<'a> {
         }
         self.extern_items = extern_items;
         self.clone_protos = set;
+        self.existential_protos = existential;
     }
 
     /// `extension Int { … }` → private extension trait + impl (orphan rule).

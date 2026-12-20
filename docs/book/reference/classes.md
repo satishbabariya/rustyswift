@@ -935,8 +935,7 @@ reference too.
 A class meets a protocol *requirement* that returns `Self` (`func copied() -> Self`,
 `static func make() -> Self`) and an initializer requirement (`init(seed:)`) as in Swift, and
 is used through a generic `T: P` (`x.copied()`, `T.make()`, `T(seed: 1)`, `T.init(seed: 1)`)
-or an `any P` (when `any P` exists: a protocol with an initializer or static requirement has no
-`any P` yet), where the requirement's result is an `any P`. A subclass inherits the
+or an `any P`, where the requirement's result is an `any P`. A subclass inherits the
 conformance: a call through `T` or `any P` gives an object of the dynamic class.
 
 ```swift

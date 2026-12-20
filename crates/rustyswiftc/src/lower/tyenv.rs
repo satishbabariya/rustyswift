@@ -544,7 +544,120 @@ impl<'a> Lcx<'a> {
         t
     }
 
+    /// `t.make()`, `t.init(v: 1)`, `t.label` on a metatype value `t: T.Type` of a generic `T` or
+    /// of a struct or enum (no subclasses: its static type is its dynamic one): the same
+    /// expression on the type, `T.make()`. A class with a metatype has its own (`meta.rs`).
+    pub fn metatype_value_member(&self, e: &Expr) -> Option<Expr> {
+        if self.no_metatype_values.get() {
+            return None;
+        }
+        let (b, n, call) = match &e.kind {
+            ExprKind::Call(c, args) => match &c.kind {
+                ExprKind::Member(b, n) => (b, n, Some(args)),
+                _ => return None,
+            },
+            ExprKind::Member(b, n) => (b, n, None),
+            _ => return None,
+        };
+        if n.name == "self" || !matches!(b.kind, ExprKind::Ident(..) | ExprKind::Member(..) | ExprKind::Paren(_)) {
+            return None;
+        }
+        // (a written type, `S.make()`, is not a value)
+        if self.type_ref_of(b).is_some() {
+            return None;
+        }
+        // (no recursion through `type_of` of this expression)
+        self.no_metatype_values.set(true);
+        let bt = self.type_of(b).map(|t| self.norm_ty(&t));
+        self.no_metatype_values.set(false);
+        let TypeKind::Path(segs) = &bt?.kind else { return None };
+        let [x, ty] = segs.as_slice() else { return None };
+        if ty.name.name != "Type" || !x.generic_args.is_empty() {
+            return None;
+        }
+        let xn = &x.name.name;
+        let plain = self.is_generic_name(xn) || ((self.ix.structs.contains_key(xn) || self.ix.enums.contains_key(xn)) && !self.ix.classes.contains_key(xn));
+        if !plain {
+            return None;
+        }
+        // (synthesized nodes have empty spans, so `type_of` does not cache them by address)
+        let at = |s: Span| Span { lo: s.lo, hi: s.lo };
+        let tb = Expr { kind: ExprKind::Ident(Ident { name: xn.clone(), span: b.span }, vec![]), span: at(b.span) };
+        let m = Expr { kind: ExprKind::Member(Box::new(tb.clone()), n.clone()), span: at(e.span) };
+        Some(match call {
+            // (`t.init(v: 1)`: `T(v: 1)`)
+            Some(args) if n.name == "init" => Expr { kind: ExprKind::Call(Box::new(tb), args.clone()), span: at(e.span) },
+            Some(args) => Expr { kind: ExprKind::Call(Box::new(m), args.clone()), span: at(e.span) },
+            None => m,
+        })
+    }
+
+    /// Swift's error for a static member or an initializer used on a value (`s.kind`,
+    /// `s.unit()`, `s.init(size: 1)` for `s: any Shape` or `s: Sq`), at the value.
+    pub fn static_member_on_instance(&self, e: &Expr) -> Option<rustyswift_syntax::Diagnostic> {
+        let (b, n) = match &e.kind {
+            ExprKind::Call(c, _) => match &c.kind {
+                ExprKind::Member(b, n) => (b, n),
+                _ => return None,
+            },
+            ExprKind::Member(b, n) => (b, n),
+            _ => return None,
+        };
+        if matches!(b.kind, ExprKind::SelfValue | ExprKind::Super) || self.type_ref_of(b).is_some() {
+            return None;
+        }
+        let bt = self.norm_ty(&self.type_of(b)?);
+        let owner = match &bt.kind {
+            TypeKind::Any(ps) if ps.len() == 1 => crate::index::type_head_name(&ps[0])?,
+            TypeKind::Path(segs) if segs.len() == 1 => {
+                let n = &segs[0].name.name;
+                if self.ix.structs.contains_key(n) && !self.ix.classes.contains_key(n) || self.ix.enums.contains_key(n) || self.plain_existential(&bt).is_some() {
+                    n.clone()
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        let shown = crate::overloads::type_text(&bt);
+        let shown = if self.ix.protocols.contains_key(&owner) && !shown.starts_with("any ") { format!("any {shown}") } else { shown };
+        if n.name == "init" && self.ix.inits.get(&owner).is_some_and(|v| !v.is_empty()) {
+            return Some(rustyswift_syntax::Diagnostic::error(b.span, "'init' is a member of the type; use 'type(of: ...)' to initialize a new object of the same dynamic type"));
+        }
+        let owners = self.ix.owners_for(&owner);
+        let is_static = owners.iter().any(|o| matches!(self.ix.type_members.get(o).and_then(|m| m.get(&n.name)), Some(crate::index::MemberKind::StaticMethod | crate::index::MemberKind::StaticVar)));
+        let instance = owners.iter().any(|o| matches!(self.ix.type_members.get(o).and_then(|m| m.get(&n.name)), Some(crate::index::MemberKind::Method | crate::index::MemberKind::Computed | crate::index::MemberKind::Field)))
+            || self.ix.methods_by_base.get(&n.name).is_some_and(|v| v.iter().any(|(o, f)| owners.contains(o) && !f.is_static));
+        (is_static && !instance).then(|| rustyswift_syntax::Diagnostic::error(b.span, format!("static member '{}' cannot be used on instance of type '{shown}'", n.name)))
+    }
+
     fn type_of_unguarded(&self, e: &Expr) -> Option<Type> {
+        if let Some(r) = self.metatype_value_member(e) {
+            return self.type_of(&r);
+        }
+        if let Some(b) = self.disambiguate_by_operand(e, None) {
+            return self.type_of(&b);
+        }
+        if let Some(t) = self.existential_meta_member_type(e) {
+            return Some(t);
+        }
+        // `type(of: x)` of an `any P` with static requirements: `any P.Type` (`exist_meta.rs`)
+        if !self.existential_protos.is_empty()
+            && let ExprKind::Call(c, args) = &e.kind
+            && let ExprKind::Ident(id, g) = &c.kind
+            && id.name == "type"
+            && g.is_empty()
+            && let [a] = args.as_slice()
+            && a.label.as_ref().is_some_and(|l| l.name == "of")
+            && let Some(p) = self.type_of(&a.value).map(|t| self.norm_ty(&t)).and_then(|t| match &t.kind {
+                TypeKind::Any(ps) if ps.len() == 1 => crate::index::type_head_name(&ps[0]),
+                _ => self.plain_existential(&t),
+            })
+            && self.existential_protos.contains(&p)
+            && self.clone_protos.contains(&p)
+        {
+            return Some(Self::existential_meta_type(&p));
+        }
         // `a <> b` with a static operator function: `V.__op_lt_gt(a, b)`
         if let Some(call) = self.operator_member_call(e) {
             return self.type_of(&call);
@@ -803,6 +916,15 @@ impl<'a> Lcx<'a> {
                 TypeRef::Named(n, _) | TypeRef::Builtin(n, _) => n.clone(),
                 TypeRef::SelfType => self.self_type_name()?,
             };
+            // `S.self` of a struct, an enum or a class outside a hierarchy: its metatype, `S.Type`
+            // (`metatype_value_member`)
+            if name.name == "self"
+                && matches!(&t, TypeRef::Named(_, g) if g.is_empty())
+                && (self.ix.structs.contains_key(&tname) || self.ix.enums.contains_key(&tname))
+                && (!self.ix.classes.contains_key(&tname) || !self.in_hierarchy(&tname))
+            {
+                return Some(super::meta::metatype_of(&tname));
+            }
             if self.ix.case_in(&tname, &name.name).is_some() {
                 return Some(named_type(&tname));
             }
@@ -1499,6 +1621,16 @@ impl<'a> Lcx<'a> {
         Some(self.norm_ty(&t))
     }
 
+    /// The initializer requirement a construction `T(args)` of a generic parameter `T` (or
+    /// `Self` in a protocol extension) calls, by the arguments' labels.
+    pub fn generic_init_req(&self, n: &str, args: &[Arg]) -> Option<FuncInfo> {
+        if !self.is_generic_name(n) {
+            return None;
+        }
+        let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+        self.generic_protocols(n).iter().flat_map(|p| self.ix.owners_for(p)).find_map(|p| self.ix.inits.get(&p).and_then(|v| v.iter().find(|f| f.labels == labels).cloned()))
+    }
+
     fn call_type(&self, callee: &Expr, args: &[Arg]) -> Option<Type> {
         // `std.collections.BTreeMap<String, Int>()`, `std.collections.VecDeque<Int>.new()`: the
         // Rust type, by its path (#442, #444)
@@ -1869,6 +2001,10 @@ impl<'a> Lcx<'a> {
             };
         }
         let ty = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.clone(), span: Span::DUMMY }, generic_args: gargs }]), span: Span::DUMMY };
+        // `T(v: 1)` for a generic `T: P`: `P`'s initializer requirement (`init?` makes an optional)
+        if let Some(f) = self.generic_init_req(&n, args) {
+            return Some(if f.failable { mk(TypeKind::Optional(Box::new(ty))) } else { ty });
+        }
         if self.ix.enums.contains_key(&n)
             && let Some(f) = self.init_for(&n, args, pick).filter(|f| f.failable)
         {
