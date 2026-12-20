@@ -253,23 +253,38 @@ print(try numbered(io.Cursor.new("a\nb\n")))
 ## Fields of Rust values
 
 A value of a Rust type has Rust's methods, called with parentheses, so a member read without them
-is one of its public fields. The compiler needs the value's type for that, so give it one when it
-comes from a Rust method:
+is one of its public fields. The compiler needs the value's type for that. It knows what the
+common std calls return: a `Command`'s `output()` under `try` is an `Output`,
+`Instant.now().elapsed()` a `Duration`, `map.get(k)` an optional of the map's value type, and
+`map.entry(k).or_insert(v)` its value. A labeled tuple used as a type argument keeps its labels
+when its values come back from such calls. For other calls, give the value its type
+(`let out: Output = …`).
 
 ```swift
+import std.collections.HashMap
 import std.process.Command
-import std.process.Output
 
-let out: Output = try Command.new("echo").arg("hi").output()
+let out = try Command.new("echo").arg("hi").output()
 print(out.status.success(), String.from_utf8_lossy(borrow out.stdout).trim_end())
+
+var byExt = HashMap<String, (count: Int, bytes: Int)>()
+for (ext, size) in [("md", 10), ("swift", 4), ("md", 5)] {
+    let tally = byExt.entry(ext).or_insert((count: 0, bytes: 0))
+    tally.count += 1
+    tally.bytes += size
+}
+if let md = byExt.get("md") {
+    print(md.count, md.bytes)
+}
 ```
 
 ```output
 true hi
+2 15
 ```
 
-An element of a Rust collection (`for k in names.iter()`) is a borrow already: lend the value it
-refers to with `borrow k.pointee`, and copy it with `copy k`.
+An element of a Rust collection (`for k in names.iter()`) is a borrow already. Passed to a Rust
+function that takes a reference (`map.get(k)`), it is passed on as it is; `copy k` copies it.
 
 ## Derives
 

@@ -68,14 +68,10 @@ for _ in 0..<3 {
 }
 
 print("== by extension ==")
-struct Tally {
-    var count = 0
-    var bytes = 0
-}
-var byExt = HashMap<String, Tally>()
+var byExt = HashMap<String, (count: Int, bytes: Int)>()
 for (path, size) in all {
     let ext = path.split(separator: ".").count > 1 ? String(path.split(separator: ".").last!) : "-"
-    let e = byExt.entry(ext).or_insert(Tally())
+    let e = byExt.entry(ext).or_insert((count: 0, bytes: 0))
     e.count += 1
     e.bytes += size
 }

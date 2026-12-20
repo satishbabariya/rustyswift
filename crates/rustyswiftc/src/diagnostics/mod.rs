@@ -451,7 +451,7 @@ impl SwiftEmitter {
             children.retain(|c| c.level != Sublevel::Help);
             let arg = diag.span.primary_span().and_then(|sp| self.snippet(sp)).map(|t| t.trim_start_matches("borrow ").trim().to_string()).filter(|t| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
             let arg = arg.unwrap_or_else(|| "key".into());
-            children.push(help(format!("`{arg}` is already a borrow (an element of a Rust collection): lend the value it refers to, `borrow {arg}.pointee`")));
+            children.push(help(format!("`{arg}` is already a borrow (an element of a Rust collection): pass `{arg}` without `borrow`, and it is passed on as it is")));
         }
         // `out.status` on a Rust value whose type the compiler did not know: read as a getter
         if title.starts_with("no method named `") && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l) == "field, not a method") {
@@ -848,8 +848,14 @@ impl SwiftEmitter {
             }
         }
         for (sp, label) in ms.span_labels_raw() {
+            let text = fmt(label);
+            // ("this method is `ts_unref`": rustc naming the runtime's method that a loop
+            // binding's value went through)
+            if text.starts_with("this method is `") {
+                continue;
+            }
             if let Some(l) = self.local(*sp) {
-                out.push_span_label(l, rewrite_label(&fmt(label)));
+                out.push_span_label(l, rewrite_label(&text));
             }
         }
         for sp in ms.span_context() {

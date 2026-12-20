@@ -6132,7 +6132,17 @@ impl<'a> Lcx<'a> {
                     r::ExprKind::MethodCall(m) if m.seg.ident.name.as_str() == "clone" && m.args.is_empty() => m.receiver.clone(),
                     _ => v,
                 };
-                let v = self.lend_arg(a.value.span, v);
+                // a variable may hold a reference already (an element of a Rust collection,
+                // `for k in names.iter()`): that reference is passed on, not one to it
+                let v = if matches!(a.value.kind, ExprKind::Ident(..)) && !self.hoist_args.contains(&a.value.span) {
+                    let sp = v.span;
+                    let r_ = self.rb.addr_of(false, v, sp);
+                    let w = self.rb.call_global(&["rustyswift_rt", "Lent"], thin_vec![r_], sp);
+                    let w = self.rb.addr_of(false, w, sp);
+                    self.rb.method(w, "ts_lent", sp, thin_vec![], sp)
+                } else {
+                    self.lend_arg(a.value.span, v)
+                };
                 out.push(v);
                 self.closure_inout_first = false;
                 self.closure_tuple_param = false;

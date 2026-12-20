@@ -1,4 +1,4 @@
-// error: `k` is already a borrow (an element of a Rust collection): lend the value it refers to, `borrow k.pointee`
+// error: `k` is already a borrow (an element of a Rust collection): pass `k` without `borrow`
 // not-error: Borrow<&
 import std.collections.HashMap
 

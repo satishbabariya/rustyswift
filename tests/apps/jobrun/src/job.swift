@@ -1,7 +1,6 @@
 import std.collections.BTreeMap
 import std.collections.BTreeSet
 import std.process.Command
-import std.process.Output
 import std.time.Duration
 import std.time.Instant
 
@@ -57,7 +56,7 @@ func plan(_ jobs: [Job]) throws(PlanError) -> [String] {
         order.append(next)
         if let ds = dependents.get(borrow next) {
             for d in ds {
-                var left = waiting.get_mut(borrow d.pointee).unwrap()
+                var left = waiting.get_mut(d).unwrap()
                 left.pointee -= 1
                 if left.pointee == 0 {
                     ready.insert(copy d)
@@ -79,7 +78,7 @@ func execute(_ job: Job) -> (Outcome, Duration) {
         cmd.arg(a)
     }
     do {
-        let out: Output = try cmd.output()
+        let out = try cmd.output()
         let text = String.from_utf8_lossy(borrow out.stdout).trim_end().to_string()
         if !out.status.success() {
             return (.failed(reason: "exit status \(out.status.code().unwrap_or(-1))"), start.elapsed())

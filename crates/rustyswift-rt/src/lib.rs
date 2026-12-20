@@ -150,7 +150,7 @@ pub use numeric::{
     FloatingPointRoundingRule, FloatingPointSign, ts_masking_shl, ts_masking_shr, ts_wrapping_add, ts_wrapping_add_assign,
     ts_wrapping_mul, ts_wrapping_mul_assign, ts_wrapping_sub, ts_wrapping_sub_assign,
 };
-pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, SwiftElements, ViewRef, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_sequence_set, ts_range_contains, ts_range_is_empty, RangeIsEmpty, ts_set, ts_borrowed_seq, OwnedItem, SequenceOf, SequenceOnce, ElementOf, SeqOf, SeqOfIter, Enumerating, EnumeratingSeq, EnumeratingOnce};
+pub use sequence::{AnyIterator, AnySequence, ClassIter, ClassSeq, IteratorProtocol, SeqRef, Sequence, SequenceView, SwiftElements, ViewRef, StrSeq, IntoStrSeq, SeqCopy, ts_str_seq, SwiftClassIterator, SwiftClassSequence, SwiftPatternMatch, ToSwiftArray, ts_array, ts_pattern_match, ts_sequence_array, ts_sequence_set, ts_range_contains, ts_range_is_empty, RangeIsEmpty, ts_set, ts_borrowed_seq, OwnedItem, SequenceOf, SequenceOnce, ElementOf, SeqOf, SeqOfIter, Enumerating, EnumeratingSeq, EnumeratingOnce, Lent, LentRef, LentValue};
 pub use lazy::{Lazy, SwiftLazy};
 pub use lazy_var::LazyVar;
 pub use functions::ts_command_line_arguments;
@@ -215,7 +215,7 @@ pub mod prelude {
     pub use crate::slice::SwiftSliceOps as _;
     pub use crate::sequence::{
         SwiftCollection as _, SwiftIteratorSequence as _, SwiftJoinedArrays as _, SwiftRangeLower as _,
-        SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _, EnumeratingSeq as _, EnumeratingOnce as _,
+        SwiftRangeClamp as _, SwiftRangeOverlaps as _, SwiftRangeUpper as _, SwiftSequence as _, EnumeratingSeq as _, EnumeratingOnce as _, LentRef as _, LentValue as _,
     };
     pub use crate::lazy::{SwiftLazy as _, repeatElement___count, sequence__first_, sequence__first_next};
     pub use crate::set::{SwiftOptionSet as _, SwiftSet as _};

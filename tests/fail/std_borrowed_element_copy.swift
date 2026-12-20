@@ -8,7 +8,7 @@ import std.collections.BTreeMap
 var m = BTreeMap<String, Int>()
 m.insert("a", 1)
 var out: [String] = []
-for (k, _) in m.iter() {
+for k in m.keys().rev() {
     out.append(k)
 }
 print(out)
