@@ -246,13 +246,17 @@ impl<'a> Lcx<'a> {
                 // and so may non-escaping closure parameters (`runTwice { hits += 1 }`); the
                 // parameter binding is `mut` (`lower_params`)
                 let tr = if matches!(pos, TyPos::Return | TyPos::Param) { "FnMut" } else { "Fn" };
-                // an async function parameter is `impl AsyncFnMut(A) -> R` (#async)
+                // an async function parameter is `impl AsyncFnMut(A) -> R` (#async); a stored or
+                // returned one is a shared closure returning a boxed future,
+                // `Rc<dyn Fn(A) -> AsyncFnFuture<R>>` (`ts_shared_async_fn<N>`)
                 let tr = match (effects.is_async, pos) {
                     (false, _) => tr,
                     (true, TyPos::Param) => "AsyncFnMut",
                     (true, _) => {
-                        self.err(t.span, "an `async` function type is only supported as a parameter type (a stored or returned async closure is not supported yet)");
-                        tr
+                        let fut = self.rb.ty_global_generic(&["rustyswift_rt", "AsyncFnFuture"], thin_vec::thin_vec![ret_ty], sp);
+                        let path = self.rb.fn_trait_path("Fn", inputs, Some(fut), sp);
+                        let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(path, false)], sp);
+                        return self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp);
                     }
                 };
                 let path = self.rb.fn_trait_path(tr, inputs, Some(ret_ty), sp);

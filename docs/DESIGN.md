@@ -2149,8 +2149,27 @@ meets; the class forwarder (`impl P for Rc<T>`) awaits the object's method. Such
 has no `any P` (`Box<dyn P>` is not possible): it is left out of the copyable-existential glue,
 and `any P` is reported before rustc sees it. A parameter `() async -> T` is
 `impl AsyncFnMut() -> T`; a closure literal passed for it is an `async` closure that borrows
-its captures; a call of the parameter is awaited like any async call. An `async` function type
-anywhere else is reported (stored async closures are deferred).
+its captures; a call of the parameter is awaited like any async call.
+
+**Stored and returned async closures as built.** An `async` function type anywhere but a
+parameter (a variable, property, element, optional, or a function's result) is
+`Rc<dyn Fn(A) -> ::rustyswift_rt::AsyncFnFuture<R>>`, where `AsyncFnFuture<R>` is
+`Pin<Box<dyn Future<Output = R>>>` (`ty.rs`). A call is `f(a).await` (with `?` for a throwing
+one), for a local, a property (`(s.op)(x)`), an element (`ops[i](x)`) or any other callee whose
+type is known to be async (`expr.rs`).
+- A closure literal stored as one is `ts_shared_async_fn<N>(async move |a: A| -> R { body })`:
+  the runtime keeps the async closure in an `Rc` and each call boxes a future that holds its own
+  `Rc`, so calls may overlap. A variable the body changes lives in a `RefCell` the closure owns,
+  as for a stored synchronous closure, and the body holds it for the whole call (overlapping
+  calls trap).
+- An unannotated closure that awaits outside its nested closures is `async`, as Swift infers
+  (`task::closure_is_async`); `let f = { await g() }` is stored with its inferred type.
+- An `@escaping` async parameter is `impl AsyncFn` (not `AsyncFnMut`): it may be stored with
+  `ts_shared_async_fn<N>`, and one the body also names as a value is shared from the start.
+- A stored one passed for an async parameter is wrapped: a name as `async |a| f(a).await`
+  (`fn_value_wrapper`), any other expression with `ts_async_fn_ref<N>(v)`.
+- A task body (and `async let`) that names a stored async closure clones the `Rc` when it starts,
+  as for a shared parameter; `let g = f` is a second reference.
 
 **Tasks as built** (`lower/task.rs`). A task body is lowered as an escaping closure (it owns
 its captures) and turned into `async move { … }`; a `copy x` in the body copies `x` when the
@@ -2249,7 +2268,7 @@ An async call outside an `await` operand, or in a function that is not `async`, 
     - Because the calls may overlap, the closure is `AsyncFn` and cannot mutate its captures. That matches a `@Sendable` closure. A non-`Sendable` one that mutates is a rustc error ("captured variable in a `Fn` closure").
   - `copy x` inside any escaping closure is hoisted to `let x = x.clone();` before the closure, as in a task body. This gives the closure its own copy, and the enclosing scope keeps `x`.
   - A task body that ends with `throw` has no `Ok(())` tail: its value type comes from the context, as with a body that returns a value.
-  - A stored async closure (`Rc<dyn Fn() -> Pin<Box<dyn Future<Output = T>>>>`) is deferred (§6).
+  - A stored async closure is `Rc<dyn Fn() -> AsyncFnFuture<T>>` (see "Stored and returned async closures as built" above).
 
 #### 1.2 Entry points
 
@@ -2592,7 +2611,7 @@ print(await c.increment())
   `yield`'s result, `resume(with:)` (the rest of `AsyncSequence`, `AsyncStream` and
   continuations is v1.1, §1.6);
 - task-local values, priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
-- stored async closures; `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
+- `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - global actors other than `@MainActor`; distributed actors;
 - multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking;
 - the tokio backend (§2.4).

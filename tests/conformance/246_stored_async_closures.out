@@ -1,0 +1,6 @@
+ada min 30: ok 30
+ada even: tooLow(30)
+bob min 30: ok 100
+bob even: ok 50
+tally 12
+value 22

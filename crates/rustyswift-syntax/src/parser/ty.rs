@@ -38,6 +38,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_inner(&mut self) -> Type {
+        // `@Sendable () async -> Int`, `@MainActor () -> Void` as a stored function type: nothing
+        // crosses a thread, so the attribute changes nothing (as on a parameter)
+        while self.at(&TokenKind::At) && (self.nth(1).is_contextual("Sendable") || self.nth(1).is_contextual("MainActor")) {
+            self.bump();
+            self.bump();
+        }
         let first = self.parse_type_postfix();
         let lo = first.span;
         if !self.at_op(Op::Amp) {
