@@ -85,6 +85,9 @@ through hidden trait items (`lower/self_reqs.rs`):
 
 A protocol with an initializer or static requirement has `any P` and `any P.Type`
 (`exist_meta.rs`), and its initializer requirements may be `throws`, failable or `async`.
+A struct's memberwise initializer meets an initializer requirement with its labels (a witness
+`init` is synthesized in the conformance, `item.rs` `memberwise_witnesses`); a hierarchy's class
+and `async` members work on `any P.Type` too.
 
 ## Also fixed
 

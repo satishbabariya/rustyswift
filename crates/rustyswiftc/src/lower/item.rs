@@ -1324,6 +1324,14 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // an initializer requirement met by the struct's memberwise initializer
+        let memberwise_witnesses = match n {
+            Nominal::Struct(_) => self.memberwise_witnesses(name, &all_members, &trait_impls),
+            Nominal::Enum(_) => vec![],
+        };
+        for (i, w) in &memberwise_witnesses {
+            routed.entry(*i).or_default().push(w);
+        }
         let mut inherent: Vec<&Item> = default_fns.iter().collect();
         for m in &all_members {
             let stored = matches!(&m.kind, ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static);
@@ -3001,8 +3009,8 @@ impl<'a> Lcx<'a> {
                     let id = self.rb.ident(&crate::index::init_mangled(i), self.sp(i.kw_span));
                     let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
                     let mut f = self.rb.fn_(id, g, params, Some(ret), None, i.effects.is_async, msp);
-                    // (`Result<Self, E>` and a future of `Self` need a sized `Self`)
-                    if i.effects.throws.is_some() || i.effects.is_async {
+                    // (`Option<Self>`, `Result<Self, E>` and a future of `Self` need a sized `Self`)
+                    if i.failable || i.effects.throws.is_some() || i.effects.is_async {
                         let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                         f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp));
                         f.generics.where_clause.has_where_token = true;
@@ -3155,6 +3163,16 @@ impl<'a> Lcx<'a> {
             metas.extend(stat);
             bounds.push(self.rb.trait_bound(self.rb.path(&[&format!("__TsStat_{pn}")], sp), false));
         }
+        // (the metatype of a hierarchy's dynamic class, `exist_meta.rs`)
+        if existential && clone_glue && self.existential_meta_has_classes(&p.name.name) {
+            let pn = &p.name.name;
+            let src = format!("trait X {{ #[doc(hidden)] fn __ts_meta_dyn_{pn}(&self) -> ::std::option::Option<::std::rc::Rc<dyn __TsMeta_{pn}>> where Self: 'static {{ ::std::option::Option::None }} }}");
+            for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                if let r::ItemKind::Trait(t) = parsed.kind {
+                    items.extend(t.items);
+                }
+            }
+        }
         let name = self.ident(&p.name);
         let mut out = thin_vec![self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)];
         if clone_glue {
@@ -3163,7 +3181,12 @@ impl<'a> Lcx<'a> {
             let (meta_decl, meta_impl) = if existential {
                 (
                     format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static;"),
-                    format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static {{ ::std::rc::Rc::new(::rustyswift_rt::ts_metatype::<__T>()) }}"),
+                    if self.existential_meta_has_classes(pn) {
+                        // (a class of a hierarchy: the dynamic class's, `__ts_meta_dyn_P`)
+                        format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static {{ <__T as {pn}>::__ts_meta_dyn_{pn}(self).unwrap_or_else(|| ::std::rc::Rc::new(::rustyswift_rt::ts_metatype::<__T>())) }}")
+                    } else {
+                        format!("fn __ts_meta_{pn}(&self) -> ::std::rc::Rc<dyn __TsMeta_{pn}> where Self: 'static {{ ::std::rc::Rc::new(::rustyswift_rt::ts_metatype::<__T>()) }}")
+                    },
                 )
             } else {
                 (String::new(), String::new())
@@ -3795,6 +3818,74 @@ impl<'a> Lcx<'a> {
         }
         out.into_iter().map(|(_, m)| m).collect()
     }
+}
+
+impl Lcx<'_> {
+    /// The initializer requirements of `trait_impls` that struct `sname`'s memberwise
+    /// initializer meets, as Swift's implicit initializer does (no `init` in the struct's body,
+    /// none with the requirement's labels in an extension): `init(x: Int, y: Int) { self.x = x;
+    /// self.y = y }`, with the requirement's effects.
+    fn memberwise_witnesses(&self, sname: &Ident, all_members: &[&Item], trait_impls: &[(&Type, String)]) -> Vec<(usize, Item)> {
+        let Some(info) = self.ix.structs.get(&sname.name) else { return vec![] };
+        if info.body_init || trait_impls.is_empty() {
+            return vec![];
+        }
+        let own: HashSet<String> = all_members.iter().filter_map(|m| member_key(m)).collect();
+        let mut out: Vec<(usize, Item)> = vec![];
+        for (ti, (_, pname)) in trait_impls.iter().enumerate() {
+            let mut keys: HashSet<String> = HashSet::default();
+            for o in self.ix.owners_for(pname) {
+                let Some(reqs) = self.ix.inits.get(&o) else { continue };
+                if !self.ix.protocols.contains_key(&o) {
+                    continue;
+                }
+                for f in reqs {
+                    if own.contains(&f.mangled) || !f.generics.is_empty() || !self.protocol_info(pname).is_some_and(|i| i.is_witness(&f.mangled)) || !keys.insert(f.mangled.clone()) {
+                        continue;
+                    }
+                    // the labels are the memberwise initializer's, the stored properties in
+                    // order (Swift does not leave out a defaulted one here)
+                    let mut params = vec![];
+                    for (fname, fty) in &info.fields {
+                        if info.field_defaults.contains_key(fname) && info.let_fields.contains(fname) {
+                            continue;
+                        }
+                        params.push((fname.clone(), fty.clone()));
+                    }
+                    if params.len() != f.labels.len() || params.iter().zip(&f.labels).any(|((n, t), l)| t.is_none() || l.as_deref() != Some(n.as_str())) {
+                        continue;
+                    }
+                    let params: Vec<(String, Type)> = params.into_iter().map(|(n, t)| (n, t.unwrap())).collect();
+                    let sp = sname.span;
+                    let id = |n: &str| Ident { name: n.to_string(), span: sp };
+                    let ps = params
+                        .iter()
+                        .map(|(n, t)| Param { label: Some(id(n)), name: Some(id(n)), mode: ParamMode::Owned, ty: t.clone(), default: None, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: sp })
+                        .collect();
+                    let stmts = params
+                        .iter()
+                        .map(|(n, _)| {
+                            let field = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), id(n)), span: sp };
+                            let value = Expr { kind: ExprKind::Ident(id(n), vec![]), span: sp };
+                            Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(field), Box::new(value)), span: sp }), span: sp }
+                        })
+                        .collect();
+                    let init = InitDecl {
+                        failable: f.failable,
+                        generics: Generics::default(),
+                        params: ps,
+                        effects: Effects { is_async: f.is_async, throws: f.throws.then(|| f.throws_ty.clone().map(Box::new)), ..Default::default() },
+                        body: Some(Block { stmts, span: sp }),
+                        kw_span: sp,
+                        rust_base: None,
+                    };
+                    out.push((ti, Item { attrs: vec![], vis: Visibility::Default, mods: Default::default(), kind: ItemKind::Init(init), span: sp }));
+                }
+            }
+        }
+        out
+    }
+
 }
 
 pub fn member_key(m: &Item) -> Option<String> {

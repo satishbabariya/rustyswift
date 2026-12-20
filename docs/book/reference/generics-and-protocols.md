@@ -224,6 +224,44 @@ Grams 5 g
 A static or initializer requirement is a member of the type: calling one on a value
 (`x.symbol`, `x.init(text: s)`) is an error, as in Swift.
 
+A struct's memberwise initializer meets an initializer requirement with the same labels (every
+stored property except a `let` with a value, in order), even a throwing, failable or `async`
+one. An `async` static or initializer requirement is awaited on `any P.Type` too. A class of a
+hierarchy (`required init`) is an `any P.Type` as well: its initializers make an object of the
+dynamic class.
+
+```swift
+protocol Shape {
+    init(width: Int, height: Int)
+    var area: Int { get }
+}
+struct Rect: Shape {
+    var width: Int
+    var height: Int
+    var area: Int { width * height }
+}
+class Frame: Shape {
+    let w: Int
+    let h: Int
+    required init(width: Int, height: Int) { w = width; h = height }
+    var area: Int { w * h }
+}
+class Border: Frame {
+    override var area: Int { 2 * (w + h) }
+}
+let kinds: [any Shape.Type] = [Rect.self, Frame.self, Border.self]
+for k in kinds {
+    let s = k.init(width: 2, height: 3)
+    print(k, s.area, type(of: s))
+}
+```
+
+```output
+Rect 6 Rect
+Frame 6 Frame
+Border 10 Border
+```
+
 ### Standard protocols
 
 These Swift protocols map to Rust traits, and declaring them derives the implementation:
