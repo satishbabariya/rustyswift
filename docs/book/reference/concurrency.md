@@ -573,10 +573,39 @@ func logger(_ log: Log) -> @Sendable (String) -> Void {
 capture of 'log' with non-Sendable type 'Log' in a '@Sendable' closure
 ```
 
+`class C: @unchecked Sendable` tells Swift to trust that the class is safe to share, and a
+`nonisolated(unsafe)` declaration turns the checks off for one variable, as in Swift. RustySwift
+still checks at run time: such a class's `var`s, and a Sendable class's `nonisolated(unsafe)
+var`s, trap on an access that overlaps a modification ("Simultaneous accesses to Box.n"), from
+one thread or several, instead of racing.
+
+```swift
+final class Box: @unchecked Sendable {
+    var n = 0
+}
+
+nonisolated(unsafe) var hits = 0
+
+let box = Box()
+let bump: @Sendable () -> Void = { box.n += 1; hits += 1 }
+bump()
+bump()
+let task = Task { box.n * 10 }
+print(await task.value, hits)
+```
+
+```output
+20 2
+```
+
 What is not supported yet:
 - `weak` and `unowned` references to a Sendable class, and `[weak self]` inside one;
 - a Sendable class as `AnyObject`, conforming to a class-constrained protocol, or to `Error`;
-- `@unchecked Sendable`;
+- `@unchecked Sendable` on a class with a superclass or subclasses, or with `weak` or
+  `unowned` properties; with `--threads`, an `@unchecked Sendable` class
+  whose stored properties are not all Sendable, or that has a `lazy var`;
+- changing a `nonisolated(unsafe)` local variable from a `@Sendable` closure (the local is
+  accepted, but the closure still cannot change it);
 - `@Sendable` on an `async` function type is accepted but changes nothing yet, so a Sendable
   class cannot store such a closure.
 
@@ -623,9 +652,10 @@ parallel follows from what they hold, as Swift decides from Sendable and actor i
   used from a thread other than the main thread"); Swift 6 rejects such a program when it
   compiles it.
 - A `static var`, or a global `var` outside the main file, must be isolated to a global actor
-  (`@MainActor static var`), as in Swift 6; otherwise the compiler says "static property 'x' is
-  not concurrency-safe because it is nonisolated global shared mutable state". A `let` and a
-  `@TaskLocal` are fine. The global variables of the main file belong to the main actor, as
+  (`@MainActor static var`) or be `nonisolated(unsafe)`, as in Swift 6; otherwise the compiler
+  says "static property 'x' is not concurrency-safe because it is nonisolated global shared
+  mutable state". A `let` and a `@TaskLocal` are fine. A `nonisolated(unsafe)` variable of a
+  Sendable type is shared by all threads, and an access that overlaps a modification traps. The global variables of the main file belong to the main actor, as
   in Swift.
 - Capturing a value that is not Sendable in a `@Sendable` closure is "capture of 'x' with
   non-Sendable type 'C' in a '@Sendable' closure", and changing a captured `var` there is

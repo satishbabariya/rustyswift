@@ -124,6 +124,10 @@ pub struct Modifiers {
     pub is_actor: bool,
     /// `nonisolated func` / `nonisolated let` in an actor
     pub is_nonisolated: bool,
+    /// `nonisolated(unsafe) var` (`is_nonisolated` too): concurrency-safety checks are off
+    pub nonisolated_unsafe: bool,
+    /// `class C: @unchecked Sendable`, with the attribute's span
+    pub unchecked_sendable: Option<Span>,
     /// `lazy var` (a stored property computed when first read), with the modifier's span
     pub lazy: Option<Span>,
 }

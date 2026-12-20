@@ -137,6 +137,10 @@ pub struct ClassInfo {
     pub is_final: bool,
     /// `actor A` (lowered as a class)
     pub is_actor: bool,
+    /// `class C: @unchecked Sendable`
+    pub unchecked_sendable: bool,
+    /// the stored properties declared `nonisolated(unsafe)`
+    pub unsafe_props: HashSet<String>,
 }
 
 impl ClassInfo {
@@ -218,6 +222,8 @@ pub enum MemberKind {
 
 #[derive(Default, Debug)]
 pub struct Index {
+    /// the types an extension declares `@unchecked Sendable` (`extension C: @unchecked Sendable`)
+    pub unchecked_extensions: HashSet<String>,
     /// type (or protocol) name → member base name → kind
     pub type_members: HashMap<String, HashMap<String, MemberKind>>,
     /// free functions by mangled name
@@ -331,6 +337,11 @@ impl Index {
             ix.item(item, None);
         }
         ix.hierarchy = crate::inherit::Hierarchy::build(&file.items);
+        for n in &ix.unchecked_extensions {
+            if let Some(c) = ix.classes.get_mut(n) {
+                c.unchecked_sendable = true;
+            }
+        }
         // a static needs lazy initialization unless its initializer is a Rust `const` (this
         // needs every type's initializers, so it runs after indexing, #174)
         for (owner, name, init) in std::mem::take(&mut ix.static_inits) {
@@ -503,6 +514,7 @@ impl Index {
                     generic_params: s.generics.params.iter().map(|p| p.name.name.clone()).collect(),
                     is_final: item.mods.is_final,
                     is_actor: item.mods.is_actor,
+                    unchecked_sendable: item.mods.unchecked_sendable.is_some(),
                     ..ClassInfo::default()
                 };
                 for m in &s.members {
@@ -517,6 +529,9 @@ impl Index {
                                     (None, false) => PropKind::Var,
                                 };
                                 let ty = ty.or_else(|| v.init.as_ref().and_then(|e| swift_literal_type(e).or_else(|| constructed_type(e))));
+                                if m.mods.nonisolated_unsafe {
+                                    info.unsafe_props.insert(n.clone());
+                                }
                                 info.props.push(ClassProp { name: n, kind, ty, default: v.init.clone(), span: m.span });
                             }
                         }
@@ -695,6 +710,9 @@ impl Index {
             ItemKind::Extension(x) => {
                 let owner_name = type_head_name(&x.ty).unwrap_or_default();
                 self.conforms(&owner_name, &x.inherits);
+                if item.mods.unchecked_sendable.is_some() {
+                    self.unchecked_extensions.insert(owner_name.clone());
+                }
                 if item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "_arrayLike") {
                     for m in &x.members {
                         if let ItemKind::Func(f) = &m.kind {
