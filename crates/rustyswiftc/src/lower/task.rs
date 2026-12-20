@@ -262,8 +262,16 @@ impl Lcx<'_> {
             if detached {
                 self.closure_isolation_hint = super::isolation::Isolation::Nonisolated;
             }
+            // threaded mode: a task started in an actor's code, or in code isolated to a global
+            // actor other than `MainActor`, runs its body on that actor's queue (`actor.rs`)
+            let on_queue = if detached || self.threads.is_none() { None } else { self.task_actor_queue(callee.span) };
+            self.task_inherits_turn = on_queue.as_ref().is_some_and(|(instance, _)| *instance);
             let fut = self.task_body(c, throws, sp);
             let fut = self.task_local_scope(fut, detached, sp);
+            if let Some((_, actor)) = on_queue {
+                let fut = self.rb.call_global(&["rustyswift_rt", "task", "isolated"], thin_vec![actor, fut], sp);
+                return Some(self.spawn_call("Task", "spawn", fut, throws, sp));
+            }
             let ctor = if detached {
                 "detached"
             } else if self.threads.is_some() && self.task_inherits_actor() {
@@ -442,6 +450,8 @@ impl Lcx<'_> {
         }
         self.closure_async = true;
         self.closure_force_throws = throws;
+        // threaded mode: only a `Task { }` in an actor's code holds the actor's turn (`actor.rs`)
+        self.closure_actor_turn = Some(std::mem::take(&mut self.task_inherits_turn));
         let clo = self.closure(c, None, false, sp);
         for (n, was) in saved {
             if was {

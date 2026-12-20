@@ -480,10 +480,17 @@ impl<'a> Lcx<'a> {
             let hop = self.global_actor_hop(e);
             let v = self.expr_with_unguarded(e, expected);
             self.hop_spans.remove(&(e.span.lo, e.span.hi));
-            if hop {
+            if let Some((actor, is_async)) = hop {
                 let sp = self.sp(e.span);
-                return self.on_main_thread(v, sp);
+                return self.on_global_actor(&actor, is_async, v, sp);
             }
+            return v;
+        }
+        // threaded mode: an awaited synchronous access to an actor's state takes the actor's
+        // turn (`actor.rs`)
+        if self.threads.is_some()
+            && let Some(v) = self.with_actor_turn(e, expected)
+        {
             return v;
         }
         // `W(wrappedValue: "zz")` where a `W<String?>` is expected: the type arguments come from
@@ -7449,8 +7456,10 @@ impl<'a> Lcx<'a> {
         {
             isolation = super::isolation::Isolation::Actor(a.clone());
         }
+        let actor_turn = self.closure_actor_turn.take();
         self.fns.push(FnCtx {
             isolation,
+            actor_turn,
             init,
             init_value,
             self_ref,

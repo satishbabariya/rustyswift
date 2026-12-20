@@ -1786,7 +1786,10 @@ of `main` and costs nothing.
   that uses a global finds its own thread-local copy uninitialized and traps: "global variable
   'x' used from a thread other than the main thread". Swift 6 makes top-level variables
   `@MainActor` and rejects this at compile time. A lazy global never silently gets a second
-  copy on another thread.
+  copy on another thread. With `--threads N` (§2.3.1 of "Concurrency") the cells are one plain
+  `static` instead (`global/mt.rs`): a cell of a `Send + Sync` value is shared by every thread
+  (a `RwLock` that traps on overlap, uncontended since its accesses hold the global's actor),
+  and a cell of another type is kept by the thread that initialized it and traps on any other.
 - *Exit.* The value is in `ManuallyDrop`, so a global is never destroyed at exit (as in Swift,
   whatever the platform does with thread-local destructors). `set` drops the old value after the
   access ends, so a `deinit` it runs may use the global.
@@ -2622,16 +2625,29 @@ where `task::mt` replaces the single-threaded executor (`task/st.rs`) under the 
 default build does not compile `mt`, so a program built without `--threads` gets the code it got
 before (the 12 benchmarks keep their opcodes). `rustyswiftc --threads N` (`rustyswift
 build|run|test --threads N`, a package's `[async] threads = N`) links the `mt` runtime and its own
-core (`core-mt-<key>`), and makes three changes to the lowering:
+core (`core-mt-<key>`), and makes these changes to the lowering:
 - the entry point is `block_on_threads(N, main)` (`0`: one worker per CPU);
-- `Task { }` that inherits an actor's isolation (top-level code, `@MainActor` or global-actor
-  code, an actor's method) is `Task::spawn_local`: it stays on the creating thread;
-- an awaited call or access isolated to a global actor, from outside it, is
+- `Task { }` that inherits the main actor's isolation (top-level code, `@MainActor` code) is
+  `Task::spawn_local`: it stays on the main thread. One started in an actor's method or in code
+  isolated to another global actor is `Task::spawn(isolated(<actor>, body))` (below);
+- an awaited call or access isolated to `MainActor`, from outside it, is
   `{ let __ts_main = hop_main().await; … }`, and `MainActor.run`'s body is too: the task runs on
-  the main thread while it holds the guard. In stage 3 every global actor runs its code on the
-  main thread, one job at a time; stage 4 gives each actor its own queue. A task-local's default
-  is read through its initializer (`__gi_<field>()`) and a lazy `let` cell is
-  `Global::lazy_let`, so both can be read on any worker.
+  the main thread while it holds the guard. A task-local's default is read through its
+  initializer (`__gi_<field>()`) and a lazy `let` cell is `Global::lazy_let`, so both can be
+  read on any worker;
+- actors and global actors other than `MainActor` run on their own serial queues (stage 4,
+  `task/mt/actor.rs`). An actor is lowered as a Sendable class (`Arc`, `SyncField` for each
+  `var`) with an `__ts_queue: ActorQueue` field and `impl Actor`, so it is `Send + Sync`. An
+  `async` method, or a function isolated to a global actor `G` (`global_actor("G")`, a static
+  queue per name) or taking an `isolated` parameter, wraps its body in
+  `isolated(<actor>, async move { … })`: the task takes the actor's turn for each poll and gives
+  it back when the body suspends, which keeps Swift's reentrancy. An awaited synchronous access
+  from outside (`await c.value`, `await c.bump()`, `await G.f()`) is
+  `{ let a = &c; let _g = enter(a).await; … }`. The turn belongs to a task, so one that holds it
+  takes it again without waiting. Without `--threads` none of this is emitted;
+- globals live in one plain `static` per crate (`global/mt.rs`; "Globals" above), task-locals
+  in their own `#[thread_local]` cell;
+- `T: Sendable` and `@Sendable` closure types are `SwiftSendable + Send + Sync`.
 
 The executor: the calling thread is worker 0 and the main thread, plus `N - 1` threads. A task
 whose future is `Send` is kept in a shared table and queued on the shared queue; any worker polls
@@ -2643,8 +2659,11 @@ fronts, so one worker reproduces §2.1's FIFO order, timers included: `--threads
 the default executor prints (`tests/threads/run.sh` checks this for every async program of
 `tests/run` and the conformance corpus). Timers are one heap; an idle worker waits on a condvar
 until the earliest deadline. Deadlock (every worker idle, nothing queued, no timer) traps as in
-§2.1; a trap on a worker ends the process with status 101. Actors stay `Rc` until stage 4, so a
-task that holds one is not `Send` and runs on the actor's thread.
+§2.1; a trap on a worker ends the process with status 101. A task that holds actors is `Send`
+and runs on any worker; one that holds a non-Sendable class, a stream or a continuation (still
+`Rc`) stays on its spawner's worker. Deviations of stage 4 (a `@globalActor actor`'s own methods
+on a different queue from `@G` code, non-`Send` globals tied to the main thread, `@Sendable`
+async closures not yet `Send`) are listed in the proposal's §8.
 
 #### 2.4 Plugging in tokio (optional, last phase)
 
@@ -2713,7 +2732,8 @@ print(await c.increment())
 
     Names are spelled as Swift spells them: `f()`, `f` (unlabeled parameters only), `add(_:to:)`, `init(_:)`. In top-level code that awaits, a variable cannot have a global actor ("top-level code variables cannot have a global actor").
   - **Not checked.** Members of the global actor type itself.
-- **Multi-threaded actors** (`Arc` storage + `Mutex`, or a serial queue on a thread pool) only make sense together with a multi-threaded backend. They are deferred with it (§6).
+- **`isolated` parameters** (SE-0313): `func f(_ c: isolated Counter)` is isolated to `c`, so its body reaches `c`'s state without `await`; a call from outside the actor awaits ("call to actor-isolated global function 'f' in a synchronous nonisolated context" otherwise), and a non-actor type is "'isolated' parameter type 'Int' does not conform to 'Actor' or 'DistributedActor'".
+- **Multi-threaded actors.** With `--threads N`, each actor and each global actor other than `MainActor` has a serial queue on the thread pool (§2.3.1; stage 4 of the proposal). The isolation checks above are what place the queue's turns: every place that needs `await` takes the turn.
 
 ### 4. `Sendable` and classes
 
@@ -2722,7 +2742,7 @@ print(await c.increment())
 - **With a multi-threaded backend** (deferred; designed in [the multi-threaded concurrency proposal](design/proposals/multithreaded-concurrency.md), which refines the points below):
   - `spawn` requires `Send + 'static`, and rustc enforces it.
   - The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely" / "future cannot be sent between threads safely" into Swift's "capture of 'c' with non-sendable type 'C' in a `@Sendable` closure".
-  - Actors become `Arc` + lock (Sendable classes are `Arc` already).
+  - Actors become `Arc` + lock (Sendable classes are `Arc` already). Done for the threaded executor (§2.3.1): actors are `Arc` with `SyncField`s and a queue, and `T: Sendable` is `T: SwiftSendable + Send + Sync` there.
 
 ### 5. Effects
 
@@ -2769,7 +2789,7 @@ print(await c.increment())
 - global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - distributed actors; the isolation of a global actor type's own members;
-- multi-threaded execution beyond the opt-in executor of §2.3.1: `Arc` actors on their own queues, `@Sendable` async closures, Swift 6's region-isolation errors. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md) (Sendable classes, `@Sendable` closures and the threaded executor are done);
+- multi-threaded execution beyond the opt-in executor of §2.3.1: `@Sendable` async closures, `Send` streams and continuations, Swift 6's region-isolation errors. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md) (Sendable classes, `@Sendable` closures, the threaded executor and actors on their own queues are done);
 - the tokio backend (§2.4).
 
 ### 7. Diagnostics

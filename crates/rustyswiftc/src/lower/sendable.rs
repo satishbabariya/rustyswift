@@ -87,10 +87,21 @@ impl<'a> Lcx<'a> {
         *self.mentions_sendable.get_or_insert_with(|| self.sess.source_map().files().iter().any(|f| f.src.as_ref().is_some_and(|s| s.contains("Sendable"))))
     }
 
-    /// `SwiftSendable`, the extra bound of a `@Sendable` closure (stage 2): `Send + Sync` once
-    /// actors are (stage 4).
-    pub fn swift_sendable_bound(&mut self, sp: rustc_span::Span) -> r::GenericBound {
-        self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftSendable"], sp), false)
+    /// `SwiftSendable`, the extra bound of a `@Sendable` closure (stage 2), and in threaded mode
+    /// `Send + Sync` too: there a Sendable value can cross threads (stage 4).
+    pub fn swift_sendable_bounds(&mut self, sp: rustc_span::Span) -> Vec<r::GenericBound> {
+        let mut out = vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftSendable"], sp), false)];
+        out.extend(self.thread_safe_bounds(sp));
+        out
+    }
+
+    /// Threaded mode: `Send + Sync`, which a Sendable value has there (stage 4 of
+    /// docs/design/proposals/multithreaded-concurrency.md). Nothing otherwise.
+    pub fn thread_safe_bounds(&mut self, sp: rustc_span::Span) -> Vec<r::GenericBound> {
+        if self.threads.is_none() {
+            return vec![];
+        }
+        ["Send", "Sync"].iter().map(|t| self.rb.trait_bound(self.rb.global_path(&["core", "marker", t], sp), false)).collect()
     }
 
     /// Is parameter `n` of a `@Sendable` function type?
@@ -186,7 +197,8 @@ impl<'a> Lcx<'a> {
     /// does: an actor.
     pub fn class_forwarder_references(&self, p: &str) -> (bool, bool) {
         if self.is_sendable_protocol(p) {
-            return (true, true);
+            // (threaded mode: such a protocol requires `Send + Sync`, which no `Rc` has)
+            return (self.threads.is_none(), true);
         }
         let arc = self.sendable_classes.iter().any(|c| self.ix.owners_for(c).iter().any(|o| o == p));
         (true, arc)

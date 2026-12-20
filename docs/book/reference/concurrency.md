@@ -390,7 +390,33 @@ From outside an actor, its isolated code is checked as Swift checks it, with Swi
 initializers, the implicit ones too, have the type's isolation. A closure written where a
 global-actor function type is expected runs on that actor. A library's isolated declarations
 are checked in its clients as in the library. Every task runs on the main thread, so isolation
-changes what compiles, not how the program runs.
+changes what compiles, not how the program runs (with `--threads N`, it also decides where code
+runs: see [Running tasks on several threads](#running-tasks-on-several-threads)).
+
+A function can take an actor as an `isolated` parameter: it is then isolated to that actor, so
+it reaches the actor's state without `await`, and callers outside the actor call it with
+`await`:
+
+```swift
+actor Tally {
+    var count = 0
+}
+
+func bumpTwice(_ t: isolated Tally) -> Int {
+    t.count += 1
+    t.count += 1
+    return t.count
+}
+
+let tally = Tally()
+print(await bumpTwice(tally))
+print(await bumpTwice(tally))
+```
+
+```output
+2
+4
+```
 
 ```swift
 @globalActor actor Storage {
@@ -554,22 +580,26 @@ parallel follows from what they hold, as Swift decides from Sendable and actor i
 - A task whose state is Sendable can run on any worker, and can move to another worker at each
   `await`: `Task.detached`, the children of a task group, `async let`, and `Task { }` in
   nonisolated code.
-- A task that holds a value that is not Sendable (an object of a class that is not Sendable, an
-  actor, a closure, an `AsyncStream`) stays on the thread that started it. It still runs
+- A task that holds a value that is not Sendable (an object of a class that is not Sendable, a
+  closure, an `AsyncStream`) stays on the thread that started it. It still runs
   concurrently with the other tasks there, but not at the same time as them. A program that
   Swift 6 rejects for such a capture ("sending … risks causing data races") is accepted and runs
   that task on one thread.
-- `Task { }` in top-level code, in a `@MainActor` function or in an actor's method inherits that
-  isolation, as in Swift, and runs on the thread that creates it.
-- Code isolated to a global actor (`@MainActor`, or one the program declares) runs on the main
-  thread: a task that awaits it moves there for the call, and other tasks keep running on the
-  other workers. For now every global actor runs its code on the main thread, one job at a time.
-- An actor stays on the thread that created it, so every task that uses it runs there, and its
-  state is still changed by one job at a time.
-- Global variables live on the main thread. A `static let`, or a `let` of another file, of a
-  Sendable type can be read on any worker (each thread computes its value once). Another global
-  variable used by a task on another worker traps ("global variable 'x' used from a thread other
-  than the main thread"); Swift 6 rejects such a program when it compiles it.
+- Each actor runs one job at a time, on whichever worker the task that calls it is on: an actor
+  can be created on one worker and used from tasks on others, and two actors run in parallel.
+  At each `await` inside an actor's method the actor is free for other calls, as in Swift
+  (reentrancy), and a task that already runs on the actor never waits for it.
+- `Task { }` in top-level code or a `@MainActor` function inherits that isolation, as in Swift,
+  and runs on the main thread. In an actor's method, or in code isolated to another global actor,
+  it runs on that actor once the code that created it suspends or ends.
+- Code isolated to `@MainActor` runs on the main thread: a task that awaits it moves there for
+  the call, and other tasks keep running on the other workers. Each global actor the program
+  declares (`@globalActor`) has its own queue, like an actor's, and runs on any worker.
+- Global and `static` variables are shared by all threads when their type is Sendable; their
+  global actor makes sure that one task at a time uses them. A variable of another type stays
+  on the main thread, and a task on another worker that uses it traps ("global variable 'x'
+  used from a thread other than the main thread"); Swift 6 rejects such a program when it
+  compiles it.
 
 ```swift,run,threads
 enum Limits {
@@ -610,6 +640,53 @@ chunk 3: 2199 primes
 total: 9592
 ```
 
+Actors keep their state consistent across workers. Here 8 tasks move money between 4 accounts
+at once; no transfer is lost and none overdraws an account:
+
+```swift,run,threads
+actor Account {
+    private(set) var balance: Int
+    init(balance: Int) { self.balance = balance }
+
+    func withdraw(_ amount: Int) -> Bool {
+        guard balance >= amount else { return false }
+        balance -= amount
+        return true
+    }
+    func deposit(_ amount: Int) { balance += amount }
+}
+
+func transfer(_ amount: Int, from a: Account, to b: Account) async -> Bool {
+    guard await a.withdraw(amount) else { return false }
+    await b.deposit(amount)
+    return true
+}
+
+let accounts = (0..<4).map { _ in Account(balance: 1_000) }
+let moved = await withTaskGroup(of: Int.self) { group in
+    for t in 0..<8 {
+        group.addTask {
+            var n = 0
+            for i in 0..<500 {
+                let from = accounts[(t + i) % 4], to = accounts[(t + i + 1) % 4]
+                if await transfer(7, from: from, to: to) { n += 1 }
+            }
+            return n
+        }
+    }
+    var all = 0
+    for await n in group { all += n }
+    return all
+}
+var total = 0
+for a in accounts { total += await a.balance }
+print("total:", total, "transfers:", moved > 0)
+```
+
+```output
+total: 4000 transfers: true
+```
+
 What the threaded executor guarantees, and what it does not:
 - **No data races.** Only values that are `Send` in Rust cross threads, and rustc checks it;
   nothing in the runtime uses `unsafe`.
@@ -622,9 +699,10 @@ What the threaded executor guarantees, and what it does not:
   default executor, on any worker. A task-local value must be Sendable.
 - **Traps.** A trap in a task on any worker stops the program, as a trap on the main thread does.
   When every task is waiting and nothing can resume them, the program traps, as before.
-- **Not yet:** each actor and global actor on its own queue, so that they also run in parallel;
-  `@Sendable async` closures that cross threads; Swift 6's "sending … risks causing data races"
-  errors. A library and the program that imports it must be compiled for the same executor; a
+- **Not yet:** `@Sendable async` closures that cross threads (they keep a task on its worker);
+  `AsyncStream` continuations shared between threads; Swift 6's "sending … risks causing data
+  races" errors. A `@globalActor actor G`'s own methods run on `G.shared`, separately from the
+  code marked `@G`. A library and the program that imports it must be compiled for the same executor; a
   package does that for its dependencies.
 
 ## Async protocol requirements and function parameters

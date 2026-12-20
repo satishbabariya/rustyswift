@@ -1,5 +1,5 @@
-// An actor stays on the thread that created it in threaded mode (stage 3: actors are not `Send`
-// until stage 4), so every task that reaches it runs there, one job at a time.
+// An actor is an `Arc` with its own queue in threaded mode (stage 4): the tasks that reach it run
+// on any worker, and its state is touched by one job at a time.
 
 actor Counter {
     var value = 0

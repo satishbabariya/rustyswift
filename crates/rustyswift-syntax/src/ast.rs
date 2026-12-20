@@ -260,6 +260,8 @@ pub struct Param {
     /// `@HTMLBuilder _ content: () -> [Node]`: the result builder (SE-0289) the attribute before
     /// the parameter's name names, as a type (`@ArrayBuilder<Int>`)
     pub builder: Option<Type>,
+    /// `c: isolated Counter` (SE-0313): the function is isolated to the actor `c` is
+    pub isolated: bool,
     pub span: Span,
 }
 

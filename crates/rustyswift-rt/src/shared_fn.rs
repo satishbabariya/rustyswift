@@ -39,10 +39,22 @@ shared_fn!(ts_shared_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
 /// captured, so it needs no `RefCell`, and what it captured is Sendable (`SwiftSendable`, which
 /// becomes `Send + Sync` once actors are, stage 4). `ts_send_fn<N>`
 /// stores a `@Sendable` function's returned closure or `@escaping @Sendable` parameter.
+#[cfg(not(feature = "mt"))]
 macro_rules! send_fn {
     ($name:ident, $($a:ident : $t:ident),*) => {
         /// Store a `Fn + SwiftSendable` closure as a shared `Arc<dyn Fn + SwiftSendable>`.
         pub fn $name<$($t: 'static,)* R: 'static, F: Fn($($t),*) -> R + crate::SwiftSendable + 'static>(f: F) -> std::sync::Arc<dyn Fn($($t),*) -> R + crate::SwiftSendable> {
+            std::sync::Arc::new(f)
+        }
+    };
+}
+
+// The threaded runtime (`--threads N`, stage 4): a Sendable closure is `Send + Sync` too.
+#[cfg(feature = "mt")]
+macro_rules! send_fn {
+    ($name:ident, $($a:ident : $t:ident),*) => {
+        /// Store a `Fn + SwiftSendable + Send + Sync` closure as a shared `Arc<dyn …>`.
+        pub fn $name<$($t: 'static,)* R: 'static, F: Fn($($t),*) -> R + crate::SwiftSendable + Send + Sync + 'static>(f: F) -> std::sync::Arc<dyn Fn($($t),*) -> R + crate::SwiftSendable + Send + Sync> {
             std::sync::Arc::new(f)
         }
     };
@@ -58,10 +70,21 @@ send_fn!(ts_send_fn6, a: A, b: B, c: C, d: D, e: E, g: G);
 
 /// A stored `@Sendable` closure used as a plain one (`let g: (Int) -> Int = sendableF`): Swift
 /// converts implicitly; the `Arc<dyn Fn + SwiftSendable>` is wrapped in an `Rc<dyn Fn>` that calls it.
+#[cfg(not(feature = "mt"))]
 macro_rules! unsend_fn {
     ($name:ident, $($a:ident : $t:ident),*) => {
         /// Use a stored `@Sendable` closure as a plain stored closure.
         pub fn $name<$($t: 'static,)* R: 'static>(f: std::sync::Arc<dyn Fn($($t),*) -> R + crate::SwiftSendable>) -> Rc<dyn Fn($($t),*) -> R> {
+            Rc::new(move |$($a: $t),*| f($($a),*))
+        }
+    };
+}
+
+#[cfg(feature = "mt")]
+macro_rules! unsend_fn {
+    ($name:ident, $($a:ident : $t:ident),*) => {
+        /// Use a stored `@Sendable` closure as a plain stored closure.
+        pub fn $name<$($t: 'static,)* R: 'static>(f: std::sync::Arc<dyn Fn($($t),*) -> R + crate::SwiftSendable + Send + Sync>) -> Rc<dyn Fn($($t),*) -> R> {
             Rc::new(move |$($a: $t),*| f($($a),*))
         }
     };

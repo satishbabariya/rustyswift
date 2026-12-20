@@ -1,6 +1,6 @@
 // Code isolated to a global actor, reached with `await` from tasks on other workers: in
-// threaded mode the task moves to the main thread for it (stage 3 runs every global actor's
-// code there), so the actor's state is only ever touched by one job at a time.
+// threaded mode the task takes that actor's turn for it (`MainActor` code: it moves to the main
+// thread), so the actor's state is only ever touched by one job at a time.
 
 @globalActor actor Ledger {
     static let shared = Ledger()

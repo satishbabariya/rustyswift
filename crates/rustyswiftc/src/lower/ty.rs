@@ -284,7 +284,7 @@ impl<'a> Lcx<'a> {
                 if pos == TyPos::Param || pos == TyPos::Return {
                     let mut bounds = thin_vec::thin_vec![bound];
                     if sendable {
-                        bounds.push(self.swift_sendable_bound(sp));
+                        bounds.extend(self.swift_sendable_bounds(sp));
                     }
                     if pos == TyPos::Return
                         && let Some(u) = self.precise_capture_bound(sp)
@@ -301,7 +301,7 @@ impl<'a> Lcx<'a> {
                 } else if sendable {
                     // a stored `@Sendable` closure: `Arc<dyn Fn(A) -> R + SwiftSendable>`
                     let mut bounds = thin_vec::thin_vec![bound];
-                    bounds.push(self.swift_sendable_bound(sp));
+                    bounds.extend(self.swift_sendable_bounds(sp));
                     let dynt = self.rb.ty_dyn(bounds, sp);
                     self.rb.ty_global_generic(&["std", "sync", "Arc"], thin_vec::thin_vec![dynt], sp)
                 } else {
@@ -717,6 +717,10 @@ impl<'a> Lcx<'a> {
                         let s: Vec<&str> = segs[1..].to_vec();
                         let path = self.rb.global_path(&s, sp);
                         out.push(self.rb.trait_bound(path, false));
+                    }
+                    // threaded mode: a Sendable value is `Send + Sync` (stage 4)
+                    if name == "Sendable" {
+                        out.extend(self.thread_safe_bounds(sp));
                     }
                 } else if matches!(name.as_str(), "AsyncSequence" | "AsyncIteratorProtocol") && !self.ix.types.contains(name) && !self.ix.protocols.contains_key(name) {
                     // the runtime traits (docs/DESIGN.md, "Concurrency" §1.6); conformances get

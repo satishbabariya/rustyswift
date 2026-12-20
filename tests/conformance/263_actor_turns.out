@@ -1,0 +1,9 @@
+true
+false
+true
+120 0
+111 0
+["-30", "+50", "-10", "+1"]
+["+30", "refused 80", "-50", "refused 10"]
+5050 100
+["open", "line 1", "line 2", "line 3", "close"]
