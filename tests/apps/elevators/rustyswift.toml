@@ -1,0 +1,4 @@
+# Elevators: a class hierarchy, weak delegate, unowned back references, deinit, a property wrapper.
+[package]
+name = "elevators"
+type = "bin"

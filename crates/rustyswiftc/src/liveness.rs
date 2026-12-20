@@ -1925,6 +1925,12 @@ fn run(file: &File, borrowed_fors: &HashSet<Span>, inferred: &HashSet<Span>, cor
                     live = match &item.kind {
                         ItemKind::Var(v) => {
                             an.defs(&v.pattern, &mut live);
+                            // (top-level `async let`, as in `stmt`)
+                            if item.mods.is_async
+                                && let Some(e) = &v.init
+                            {
+                                an.async_let_copies(e, &live);
+                            }
                             match &v.init {
                                 Some(e) => an.expr(e, Use::Move, live),
                                 None => live,

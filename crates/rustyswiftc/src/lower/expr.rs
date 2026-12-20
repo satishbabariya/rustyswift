@@ -112,6 +112,23 @@ const ELEMENT_CLOSURE_METHODS: &[&str] = &[
 
 /// The parameter types of a closure passed to the standard-library method `base` of an Array
 /// whose element type is `e` (see `Lcx::closure_param_hint`).
+/// A closure with one parameter: one written, or `$0` and no other `$n` (in nested closures too).
+fn closure_takes_one(c: &Closure) -> bool {
+    match &c.params {
+        Some(ps) => ps.len() == 1,
+        None => {
+            let (mut zero, mut other) = (false, false);
+            super::class::walk_block(&c.body, &mut |x| {
+                if let ExprKind::Dollar(n, _) = &x.kind {
+                    if *n == 0 { zero = true } else { other = true }
+                }
+                true
+            });
+            zero && !other
+        }
+    }
+}
+
 fn class_elem_closure_params(base: &str, e: &Type) -> Vec<Option<Type>> {
     match base {
         "sorted" | "sort" | "min" | "max" => vec![Some(e.clone()), Some(e.clone())],
@@ -924,6 +941,16 @@ impl<'a> Lcx<'a> {
                 {
                     return self.rb.expr_global(c, sp);
                 }
+                // `.zero` against a standard numeric type (`counts[k, default: .zero]`): its `0`
+                if name.name == "zero"
+                    && let Some(t) = expected.map(|t| self.norm_ty(t))
+                    && let TypeKind::Path(segs) = &t.kind
+                    && let [seg] = segs.as_slice()
+                    && !self.ix.types.contains(&seg.name.name)
+                    && self.numeric_of(&t).is_some()
+                {
+                    return self.expr_with(&Expr { kind: ExprKind::Int("0".into()), span: e.span }, expected);
+                }
                 // `.zero` where a generic `T: AdditiveArithmetic` is expected: `T.zero`
                 if let Some(t) = expected.map(|t| self.norm_ty(t))
                     && let TypeKind::Path(segs) = &t.kind
@@ -1459,7 +1486,17 @@ impl<'a> Lcx<'a> {
                 // target before evaluating its right side, but Swift reads the right side before
                 // the inout access begins; a right side that reads the target is bound first (#335).
                 // The target's own indices were bound before it, so the order stays Swift's.
-                let rhs_v = if *op != AssignOp::Assign && expr_mentions(rhs, &self.target_roots(l)) { self.hoist_owned(rhs_v, rhs_by_ref, &mut pre, sp) } else { rhs_v };
+                // So is one that reads what the target's key moves (`d[o.name, default: .zero] +=
+                // o.total`, `o.total` computed): the key was taken as the last use of `o`.
+                let key_roots: Vec<String> = match &l.kind {
+                    ExprKind::Subscript(_, args) => args.iter().filter_map(|a| place_root(&a.value)).collect(),
+                    _ => vec![],
+                };
+                let rhs_v = if *op != AssignOp::Assign && (expr_mentions(rhs, &self.target_roots(l)) || !key_roots.is_empty() && expr_mentions(rhs, &key_roots)) {
+                    self.hoist_owned(rhs_v, rhs_by_ref, &mut pre, sp)
+                } else {
+                    rhs_v
+                };
                 let v = match op {
                     AssignOp::Assign => self.rb.assign(lhs, rhs_v, sp),
                     op => self.rb.assign_op(assign_op(*op), sp, lhs, rhs_v, sp),
@@ -4154,7 +4191,17 @@ impl<'a> Lcx<'a> {
                 // a value of a std type that is not a core one (`BTreeMap`, `VecDeque`): its
                 // methods are Rust's, not the runtime's Swift ones of the same name (#427)
                 let foreign_recv = recv == Recv::Unknown && recv_ty.as_ref().is_some_and(|t| self.is_foreign_type(t));
-                let ce = expected.filter(|t| self.numeric_of(t).is_some() || self.generic_numeric(t).is_some()).cloned();
+                // `lines.reduce(.zero) { $0 + $1.price }` in a context of type `Money`: the
+                // implicit member's type is the call's
+                let implicit_init = name.name == "reduce"
+                    && args.len() == 2
+                    && args[0].label.is_none()
+                    && match &args[0].value.kind {
+                        ExprKind::ImplicitMember(_) => true,
+                        ExprKind::Call(c, _) => matches!(c.kind, ExprKind::ImplicitMember(_)),
+                        _ => false,
+                    };
+                let ce = expected.filter(|t| implicit_init || self.numeric_of(t).is_some() || self.generic_numeric(t).is_some()).cloned();
                 let saved = std::mem::replace(&mut self.call_expected, ce);
                 self.ref_closure_call = false;
                 self.method_recv_elem = if recv_ty.is_none() && args.iter().any(|a| matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_))) {
@@ -5762,12 +5809,17 @@ impl<'a> Lcx<'a> {
             };
             // `pairs.map { $0 + $1 }` over `(String, String)` pairs: each parameter takes one
             // component's type (a string's `+` borrows its right operand)
+            // (`pairs.filter { $0.1 < .zero }`, one parameter: it is the whole tuple)
             if self.closure_tuple_param
                 && self.closure_param_hint.is_empty()
-                && let Some(TypeKind::Tuple(ts, _)) = recv_elem.as_ref().map(|e| self.norm_ty(e).kind)
+                && let Some(el) = recv_elem.as_ref()
+                && let TypeKind::Tuple(ts, _) = self.norm_ty(el).kind
                 && ts.len() >= 2
             {
-                self.closure_param_hint = ts.into_iter().map(Some).collect();
+                self.closure_param_hint = match &value.kind {
+                    ExprKind::Closure(c) if closure_takes_one(c) => vec![Some(self.norm_ty(el))],
+                    _ => ts.into_iter().map(Some).collect(),
+                };
             }
             // `names.reduce("", +)`: the combining function over the initial value's type
             if base == "reduce"
@@ -5779,6 +5831,18 @@ impl<'a> Lcx<'a> {
                 && self.is_type_named(&t, "String")
             {
                 self.closure_param_hint = vec![Some(t.clone()), recv_elem.clone()];
+            }
+            // `xs.reduce(into: [String: Money]()) { acc, x in acc[k, default: .zero] += … }`: the
+            // accumulator has the initial value's type
+            if base == "reduce"
+                && i == 1
+                && args[0].label.as_ref().is_some_and(|l| l.name == "into")
+                && self.closure_param_hint.first().is_none_or(|h| h.is_none())
+                && matches!(value.kind, ExprKind::Closure(_))
+                && let Some(t) = self.type_of(&args[0].value)
+            {
+                let el = self.closure_param_hint.get(1).cloned().flatten();
+                self.closure_param_hint = vec![Some(self.norm_ty(&t)), el];
             }
             // the combining closure of a `reduce` over stored closures is passed as it is (#163)
             let fn_reduce = base == "reduce" && i == 1 && matches!(value.kind, ExprKind::Closure(_)) && ctx.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::Function { .. }));

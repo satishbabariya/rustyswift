@@ -1,0 +1,34 @@
+cars: ["passenger A x4", "freight F x2", "passenger B x2"]
+ana: 0->5 car A
+bo: 0->3 car B
+cy: 4->0 car A
+dee: 1->7 car F
+eli: 7->2 car B
+fay: 2->6 car F
+gus: rejected (already there)
+hal: rejected (no floor 12)
+idle after 24 ticks
+A: idle@0, moved 10, trips 2, service in 3
+F: idle@6, moved 8, trips 2, service in 3 (max 900kg)
+B: idle@2, moved 12, trips 2, service in 3
+trips by floor: 0:1 2:1 3:1 5:1 6:1 7:1
+maintenance due: ["A", "F", "B"]
+milestones: ["F made 2 trips by Tower", "A made 2 trips by Tower", "B made 2 trips by Tower"]
+B is a passenger car, last trips 1
+freight: ["F 900kg"]
+no car Z: true
+express: X: open@0(2), moved 0, trips 0, service in 5 false
+after retiring: ["A", "B", "X"]
+car F dismantled after 8 floors
+car A dismantled after 10 floors
+car B dismantled after 12 floors
+car X dismantled after 0 floors
+== log (29 entries)
+free panel 2 (1 presses)
+free panel 3 (0 presses)
+free panel 4 (1 presses)
+free panel 5 (0 presses)
+free panel 6 (0 presses)
+free panel 7 (1 presses)
+freed: ["free building Tower", "free panel 0 (2 presses)", "free panel 1 (1 presses)", "free panel 2 (1 presses)", "free panel 3 (0 presses)", "free panel 4 (1 presses)", "free panel 5 (0 presses)", "free panel 6 (0 presses)", "free panel 7 (1 presses)"]
+cars ever built: 4

@@ -1,0 +1,4 @@
+# A simulated web crawler: an actor frontier, task groups, async let, an AsyncStream of events.
+[package]
+name = "crawler"
+type = "bin"

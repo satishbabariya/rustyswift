@@ -28,7 +28,7 @@ use rustc_ast as ast;
 use rustc_session::Session;
 use rustc_span::{BytePos, Span};
 use thin_vec::ThinVec;
-use rustyswift_syntax::ast::{File, Item, ItemKind, TypeKind, Visibility};
+use rustyswift_syntax::ast::{File, Item, ItemKind, StructDecl, TypeKind, Visibility};
 
 use crate::rb::Rb;
 
@@ -317,6 +317,14 @@ pub fn private_spans(rb: &Rb, items: &[Item], out: &mut HashSet<(BytePos, BytePo
             out.insert((sp.lo(), sp.hi()));
         }
         match &it.kind {
+            // A struct whose stored properties all have defaults and that declares no `init` has
+            // an internal `init()`, which any file may call (`Engine()`); it is lowered where it
+            // is called, as a struct expression, so its `private` stored properties are
+            // `pub(crate)` fields. (Other uses of them are still Swift's error, `access.rs`.)
+            ItemKind::Struct(s) if implicit_init_builds_private(s) => {
+                let fields: Vec<Item> = s.members.iter().filter(|m| !(m.vis == Visibility::Private && is_stored(m))).cloned().collect();
+                private_spans(rb, &fields, out)
+            }
             ItemKind::Struct(s) | ItemKind::Class(s) => private_spans(rb, &s.members, out),
             ItemKind::Enum(e) => private_spans(rb, &e.members, out),
             ItemKind::Protocol(p) => private_spans(rb, &p.members, out),
@@ -324,6 +332,17 @@ pub fn private_spans(rb: &Rb, items: &[Item], out: &mut HashSet<(BytePos, BytePo
             _ => {}
         }
     }
+}
+
+fn is_stored(m: &Item) -> bool {
+    matches!(&m.kind, ItemKind::Var(v) if !m.mods.is_static && v.getter.is_none())
+}
+
+/// Does the struct have an implicit `init()` that sets a `private` stored property?
+fn implicit_init_builds_private(s: &StructDecl) -> bool {
+    !s.members.iter().any(|m| matches!(m.kind, ItemKind::Init(_)))
+        && s.members.iter().filter(|m| is_stored(m)).all(|m| matches!(&m.kind, ItemKind::Var(v) if v.init.is_some()))
+        && s.members.iter().any(|m| m.vis == Visibility::Private && is_stored(m))
 }
 
 fn pub_crate(sp: Span) -> ast::Visibility {

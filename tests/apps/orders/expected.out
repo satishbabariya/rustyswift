@@ -1,0 +1,60 @@
+catalog: 6 products
+found: ["Monitor", "Setup visit"]
+order 1: invoice 1001
+order 2: invoice 1002
+order 3: rejected, over credit limit by $25.76
+order 4: rejected, out of stock: SW-200 (wanted 2, have 1)
+order 5: rejected, order has no lines
+order 6: rejected, unknown product ZZ-9
+order 7: invoice 1003
+order 8: rejected, out of stock: HW-200 (wanted 3, have 2)
+
+Order #1 for Alice (gold)
+  Monitor             2 x   $219.00    $438.00
+  Cable               4 x     $4.50     $18.00
+  Setup visit         1 x   $120.00    $120.00
+  subtotal                             $576.00
+  discount                             -$57.60
+  tax                                   $41.47
+  total                                $559.87
+  best promotion: 15% off service -$18.00
+Order #2 for Bob (bronze)
+  Keyboard            1 x    $49.99     $49.99
+  Backup suite        1 x    $35.25     $35.25
+  subtotal                              $85.24
+  tax                                    $4.00
+  total                                 $89.24
+  best promotion: 3% off hardware -$1.50
+Order #7 for Carol (silver)
+  Keyboard            3 x    $49.99    $149.97
+  Cable              10 x     $4.50     $45.00
+  Editor licence      2 x    $89.00    $178.00
+  subtotal                             $372.97
+  discount                             -$18.65
+  tax                                   $14.82
+  total                                $369.14
+  best promotion: bulk 10+ -$20.00
+
+== by state
+fulfilled [1, 2, 7]
+rejected [3, 4, 5, 6, 8]
+== revenue by customer
+Alice    $559.87
+Carol    $369.14
+Bob      $89.24
+== units by category
+hardware 20
+service 1
+software 3
+== stock
+HW-100 6
+HW-200 2
+HW-300 11
+SW-100 4
+SW-200 1
+low: ["HW-200", "SW-200"]
+moves: 12
+grand total: $1018.25
+history of #1: ["pending -> fulfilled(invoice: 1001)"]
+history of #3: ["pending -> rejected(reason: \"over credit limit by $25.76\")"]
+tiers: bronze,silver,gold
