@@ -324,8 +324,26 @@ impl RustySwiftCallbacks {
                 && matches!(seg.name.name.as_str(), "StringProtocol" | "Substring")
                 && !declared.contains(&seg.name.name)
             {
-                seg.name.name = "String".into();
+                // (marked with the type it was written for: Swift calls `sub.shout` of an
+                // `extension Substring` beside an `extension StringProtocol` one, `lower::text_ext_pick`)
+                let span = seg.name.span;
+                let written = std::mem::replace(&mut seg.name.name, "String".into());
+                let name = rustyswift_syntax::ast::Ident { name: "_textExtension".into(), span };
+                item.attrs.push(rustyswift_syntax::ast::Attribute {
+                    path: vec![name.clone()],
+                    name,
+                    args: vec![rustyswift_syntax::ast::Ident { name: written, span }],
+                    meta: None,
+                    call_args: None,
+                    generic_args: vec![],
+                    span,
+                });
             }
+        }
+        // two top-level `let`s or `var`s of one name (Rust would accept a local's, and report two
+        // globals' generated statics)
+        if emit(sess, &rb, &lower::redeclared_vars(file.items.iter())) {
+            return Compilation::Stop;
         }
         // the core's functions with fixed Rust names (`@_silgen_name`)
         if emit(sess, &rb, &stdlib_core::apply_silgen_names(&mut file, self.core_mode)) {

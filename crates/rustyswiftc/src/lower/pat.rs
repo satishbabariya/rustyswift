@@ -431,7 +431,11 @@ impl<'a> Lcx<'a> {
                 let list = owners.iter().map(|o| format!("`{o}.{}`", case.name)).collect::<Vec<_>>().join(", ");
                 self.err_with_note(case.span, format!("ambiguous enum case `.{}`", case.name), format!("write one of {list}"));
             }
-            _ => self.err(case.span, format!("cannot find enum case `.{}` in this crate", case.name)),
+            // (Swift's words: the member is looked up in the type the context names)
+            _ => match expected_enum {
+                Some(e) => self.err(case.span, format!("type `{e}` has no member `{}`", case.name)),
+                None => self.err(case.span, format!("cannot infer contextual base in reference to member `{}`", case.name)),
+            },
         }
         None
     }

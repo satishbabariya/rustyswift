@@ -1,6 +1,6 @@
 // A protocol's operator requirement implemented with other parameter types: the method is
 // `__op_lt_gt` in Rust, `<>` in the error.
-// error: method `<>` has an incompatible type for trait
+// error: method `<>` does not match the protocol's requirement
 // not-error: __op
 infix operator <>
 protocol Monoid { static func <> (a: Self, b: Self) -> Self }

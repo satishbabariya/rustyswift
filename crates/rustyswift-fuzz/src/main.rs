@@ -10,11 +10,13 @@
 //! rustyswift-fuzz ice --rustyswiftc PATH [--time SECS] [--seed N] [--corpus DIR]... [--out DIR] [--minimize]
 //!     Runs rustyswiftc on generated and mutated programs and reports internal compiler errors
 //!     (rustc ICE, rustyswiftc panic, death by signal, hang).
-//! rustyswift-fuzz mutate --rustyswiftc PATH [--seed N] [--execs N] [--jobs N] [--time SECS] [--corpus DIR]... [--out DIR]
+//! rustyswift-fuzz mutate --rustyswiftc PATH [--seed N] [--execs N] [--jobs N] [--time SECS] [--corpus DIR]... [--out DIR] [--oracle SWIFTC]
 //!     Mutation driver (`drive.rs`): structured edits of real programs (tokens, statements,
 //!     types, identifiers, literals), each compiled with rustyswiftc; reports ICEs, rustc errors
 //!     that name generated code (`ts_`, `__`, `rustyswift_rt::`) and hangs (`--time` is the
-//!     per-program limit). tests/robustness/mutate.sh runs it with a fixed seed.
+//!     per-program limit). tests/robustness/mutate.sh runs it with a fixed seed. With
+//!     `--oracle SWIFTC`, every mutant is also type-checked by swiftc (`-swift-version 6`) and
+//!     the verdicts and first errors compared (tests/robustness/oracle.sh).
 //! rustyswift-fuzz check FILE...        lex + parse each file in-process (used for minimization)
 //! rustyswift-fuzz minimize FILE [--rustyswiftc PATH]   shrink a crashing input, keeping its signature
 //! rustyswift-fuzz gen --count N --out DIR [--seed N] [--corpus DIR]...
@@ -75,6 +77,8 @@ struct Opts {
     count: u64,
     files: Vec<PathBuf>,
     jobs: usize,
+    /// `mutate --oracle SWIFTC`: compare with swiftc's verdict and first error (`drive.rs`)
+    oracle: Option<PathBuf>,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -92,6 +96,7 @@ fn parse_opts(args: &[String]) -> Opts {
         count: 50,
         files: vec![],
         jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        oracle: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -105,6 +110,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--rustyswiftc" => o.rustyswiftc = Some(val().into()),
             "--start" => o.start = val().parse().unwrap_or_else(|_| die("bad --start")),
             "--execs" => o.execs = Some(val().parse().unwrap_or_else(|_| die("bad --execs"))),
+            "--oracle" => o.oracle = Some(val().into()),
             "--jobs" => o.jobs = val().parse().unwrap_or_else(|_| die("bad --jobs")),
             "--count" => o.count = val().parse().unwrap_or_else(|_| die("bad --count")),
             "--known" => {

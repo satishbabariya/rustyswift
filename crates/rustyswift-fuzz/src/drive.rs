@@ -274,6 +274,155 @@ fn leak_signature(stderr: &str, src: &str) -> Option<String> {
     None
 }
 
+/// A compiler's first error: (line, column, message).
+type FirstError = Option<(u32, u32, String)>;
+
+/// rustyswiftc's first error, from its human-readable output (`error[E0308]: …` then `--> f:L:C`).
+fn our_first_error(stderr: &str) -> FirstError {
+    let mut lines = stderr.lines();
+    while let Some(l) = lines.next() {
+        let Some(rest) = l.strip_prefix("error") else { continue };
+        let msg = rest.split_once(": ").map_or(rest, |(_, m)| m);
+        if msg.starts_with("aborting due to") {
+            continue;
+        }
+        let at = lines.next().and_then(|n| n.trim_start().strip_prefix("--> ")).and_then(|loc| {
+            let mut it = loc.rsplitn(3, ':');
+            let col = it.next()?.parse().ok()?;
+            let line = it.next()?.parse().ok()?;
+            Some((line, col))
+        });
+        let (line, col) = at.unwrap_or((0, 0));
+        return Some((line, col, msg.to_string()));
+    }
+    None
+}
+
+/// swiftc's verdict: `None` when it accepts the program, else its first error.
+fn swiftc_first_error(stderr: &str) -> FirstError {
+    stderr.lines().find_map(|l| {
+        let (loc, msg) = l.split_once(": error: ")?;
+        let mut it = loc.rsplitn(3, ':');
+        let col = it.next()?.parse().ok()?;
+        let line = it.next()?.parse().ok()?;
+        Some((line, col, msg.to_string()))
+    })
+}
+
+/// swiftc type-checks `p` in Swift 6 mode: `Some(None)` accepted, `Some(Some(first error))`
+/// rejected, `None` when it did not finish.
+fn swiftc_check(sc: &Path, p: &Path, dir: &Path, timeout: Duration) -> Option<FirstError> {
+    let mut cmd = Command::new(sc);
+    cmd.args(["-typecheck", "-swift-version", "6"]).arg(p).current_dir(dir);
+    let r = run_timeout(cmd, timeout);
+    if r.timed_out || r.code.is_none() {
+        return None;
+    }
+    if r.code == Some(0) {
+        return Some(None);
+    }
+    // (an error without a position, e.g. a driver error, still rejects)
+    Some(Some(swiftc_first_error(&r.stderr).unwrap_or((0, 0, r.stderr.lines().next().unwrap_or("").to_string()))))
+}
+
+/// A message with its program-specific parts erased: names in quotes or backquotes and numbers.
+fn template(msg: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut prev = ' ';
+    for c in msg.chars() {
+        // (an apostrophe in a word, `can't`, opens nothing)
+        let opens = c == '`' || (c == '\'' && !prev.is_alphanumeric());
+        prev = c;
+        match quote {
+            Some(q) if c == q => {
+                out.push('_');
+                out.push(c);
+                quote = None;
+            }
+            Some(_) => {}
+            None if opens => {
+                out.push(c);
+                quote = Some(c);
+            }
+            None if c.is_ascii_digit() => out.push('#'),
+            None => out.push(c),
+        }
+    }
+    out.chars().take(100).collect()
+}
+
+/// Words and spellings of Rust in a diagnostic: rustyswift's messages should read as Swift's.
+const RUST_WORDS: &[&str] = &["trait", "traits", "impl", "impls", "crate", "macro", "lifetime", "rustc"];
+const RUST_CODE: &[&str] = &["todo!", "&mut ", "Box<", "Vec<", "Rc<", "Arc<", "i64", "usize", "fn ", "::"];
+
+/// The first diagnostic line (not a line of the program) that reads as Rust: (the Rust word or
+/// spelling, the line).
+fn rusty_line(stderr: &str, src: &str) -> Option<(&'static str, String)> {
+    for line in stderr.lines() {
+        let l = line.trim_start();
+        if l.starts_with('|') || l.starts_with("-->") || l.starts_with("...") || l.is_empty() {
+            continue;
+        }
+        // the program's lines and a suggestion's diff lines (`12 |`, `12 - old`, `12 + new`)
+        if l.split_once(['|', ' ']).is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+            continue;
+        }
+        if l.starts_with("error: aborting") || l.ends_with("warnings emitted") || l.ends_with("warning emitted") {
+            continue;
+        }
+        // prose (outside backquotes) for Rust's words; code for Rust's spellings the program
+        // does not use itself
+        let mut prose = String::new();
+        let mut code = vec![];
+        for (i, part) in l.split('`').enumerate() {
+            if i % 2 == 0 {
+                prose.push_str(part);
+                prose.push(' ');
+            } else {
+                code.push(part);
+            }
+        }
+        let prose = prose.to_lowercase();
+        if let Some(w) = RUST_WORDS.iter().find(|w| prose.split(|c: char| !c.is_alphanumeric()).any(|p| p == **w)) {
+            return Some((w, l.to_string()));
+        }
+        if prose.contains("closure form") {
+            return Some(("closure form", l.to_string()));
+        }
+        if let Some(w) = RUST_CODE.iter().find(|w| code.iter().any(|c| c.contains(**w)) && !src.contains(**w)) {
+            return Some((w, l.to_string()));
+        }
+    }
+    None
+}
+
+/// The oracle's class for a mutant (`--oracle`): how rustyswiftc's verdict and first error
+/// compare with swiftc's.
+fn oracle_class(ours_ok: bool, ours_stderr: &str, swift: &FirstError, src: &str) -> Option<(&'static str, String)> {
+    match (ours_ok, swift) {
+        (true, None) => None,
+        // a semantic gap: valid Swift that rustyswiftc rejects
+        (false, None) => {
+            let e = our_first_error(ours_stderr).map_or_else(|| "no error".to_string(), |(_, _, m)| m);
+            Some(("gap", format!("gap: {}", template(&e))))
+        }
+        // invalid Swift that rustyswiftc accepts
+        (true, Some((_, _, m))) => Some(("lenient", format!("lenient: {}", template(m)))),
+        (false, Some((sl, sc, sm))) => {
+            if let Some((w, l)) = rusty_line(ours_stderr, src) {
+                return Some(("rusty", format!("rusty {w}: {}", template(&l))));
+            }
+            let (ol, oc, om) = our_first_error(ours_stderr).unwrap_or((0, 0, String::new()));
+            if (ol, oc) != (*sl, *sc) {
+                let how = if ol != *sl { "line" } else { "column" };
+                return Some(("position", format!("position ({how}): {} / swiftc: {}", template(&om), template(sm))));
+            }
+            None
+        }
+    }
+}
+
 struct Outcome {
     iter: u64,
     seed_file: usize,
@@ -282,14 +431,16 @@ struct Outcome {
     sig: String,
     src: String,
     stderr: String,
+    /// swiftc's first error (`--oracle`)
+    swift: Option<String>,
 }
 
-fn run_one(tc: &Path, s: &Seed, src: &str, dir: &Path, timeout: Duration) -> (Option<(&'static str, String)>, RunResult) {
+fn run_one(tc: &Path, s: &Seed, extra: &[String], src: &str, dir: &Path, timeout: Duration) -> (Option<(&'static str, String)>, RunResult) {
     std::fs::create_dir_all(dir).expect("mkdir");
     let p = dir.join("prog.swift");
     std::fs::write(&p, src).expect("write");
     let mut cmd = Command::new(tc);
-    cmd.args(&s.flags).arg(&p).arg("-o").arg(dir.join("prog.bin")).current_dir(dir);
+    cmd.args(&s.flags).args(extra).arg(&p).arg("-o").arg(dir.join("prog.bin")).current_dir(dir);
     let r = run_timeout(cmd, timeout);
     // rustc writes `rustc-ice-<date>-<pid>.txt` to the working directory on an ICE
     let mut ice_file = false;
@@ -327,12 +478,20 @@ pub fn mutate_cmd(o: &Opts) -> ExitCode {
     let next = Arc::new(AtomicU64::new(o.start));
     let end = o.start + execs;
     let results: Arc<Mutex<Vec<Outcome>>> = Arc::new(Mutex::new(vec![]));
-    let counts: Arc<Mutex<(u64, u64)>> = Arc::new(Mutex::new((0, 0)));
+    // (compiled, built, compared with swiftc, skipped: the program they came from is not valid
+    // Swift 6 for both compilers)
+    let counts: Arc<Mutex<(u64, u64, u64, u64)>> = Arc::new(Mutex::new((0, 0, 0, 0)));
+    // (not canonicalized: `swiftc` is a link to the driver, which reads its name)
+    let oracle = o.oracle.as_ref().map(|p| std::path::absolute(p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display()))));
+    if let Some(sc) = &oracle {
+        eprintln!("  oracle: {} -typecheck -swift-version 6", sc.display());
+    }
+    let valid_seeds: Arc<Mutex<std::collections::HashMap<usize, bool>>> = Arc::default();
     let base = std::env::temp_dir().join(format!("rustyswift-fuzz-mutate-{}", std::process::id()));
     let seed = o.seed;
     let handles: Vec<_> = (0..jobs)
         .map(|j| {
-            let (seeds, next, results, counts, tc) = (seeds.clone(), next.clone(), results.clone(), counts.clone(), tc.clone());
+            let (seeds, next, results, counts, tc, oracle, valid_seeds) = (seeds.clone(), next.clone(), results.clone(), counts.clone(), tc.clone(), oracle.clone(), valid_seeds.clone());
             let dir = base.join(format!("job{j}"));
             std::thread::spawn(move || loop {
                 let iter = next.fetch_add(1, Ordering::SeqCst);
@@ -343,7 +502,41 @@ pub fn mutate_cmd(o: &Opts) -> ExitCode {
                 if edits.is_empty() {
                     continue;
                 }
-                let (class, r) = run_one(&tc, &seeds[s], &src, &dir, timeout);
+                // the oracle compares both compilers in Swift 6 mode, on mutants of programs
+                // both accept
+                let extra: Vec<String> = if oracle.is_some() && !seeds[s].flags.iter().any(|f| f == "-swift-version") {
+                    vec!["-swift-version".into(), "6".into()]
+                } else {
+                    vec![]
+                };
+                if let Some(sc) = &oracle {
+                    let known = valid_seeds.lock().unwrap().get(&s).copied();
+                    let valid = known.unwrap_or_else(|| {
+                        let sd = dir.join("seed");
+                        let (class, r) = run_one(&tc, &seeds[s], &extra, &seeds[s].src, &sd, timeout);
+                        let v = class.is_none() && r.code == Some(0) && swiftc_check(sc, &sd.join("prog.swift"), &sd, timeout) == Some(None);
+                        valid_seeds.lock().unwrap().insert(s, v);
+                        v
+                    });
+                    if !valid {
+                        counts.lock().unwrap().3 += 1;
+                        continue;
+                    }
+                }
+                let (class, r) = run_one(&tc, &seeds[s], &extra, &src, &dir, timeout);
+                let mut swift = None;
+                let class = match (class, &oracle) {
+                    (Some(c), _) => Some(c),
+                    (None, None) => None,
+                    (None, Some(sc)) => match swiftc_check(sc, &dir.join("prog.swift"), &dir, timeout) {
+                        Some(v) => {
+                            counts.lock().unwrap().2 += 1;
+                            swift = Some(v.as_ref().map_or_else(|| "(accepted)".to_string(), |(l, c, m)| format!("{l}:{c}: error: {m}")));
+                            oracle_class(r.code == Some(0), &r.stderr, &v, &src)
+                        }
+                        None => None,
+                    },
+                };
                 {
                     let mut c = counts.lock().unwrap();
                     c.0 += 1;
@@ -353,7 +546,7 @@ pub fn mutate_cmd(o: &Opts) -> ExitCode {
                     }
                 }
                 if let Some((class, sig)) = class {
-                    results.lock().unwrap().push(Outcome { iter, seed_file: s, edits, class, sig, src, stderr: r.stderr });
+                    results.lock().unwrap().push(Outcome { iter, seed_file: s, edits, class, sig, src, stderr: r.stderr, swift });
                 }
             })
         })
@@ -364,7 +557,7 @@ pub fn mutate_cmd(o: &Opts) -> ExitCode {
     let _ = std::fs::remove_dir_all(&base);
     let mut results = std::mem::take(&mut *results.lock().unwrap());
     results.sort_by_key(|r| r.iter);
-    let (runs, built) = *counts.lock().unwrap();
+    let (runs, built, compared, skipped) = *counts.lock().unwrap();
     // group by signature; keep the first (lowest iteration) example of each
     let mut groups: BTreeMap<(&str, String), (u64, &Outcome)> = BTreeMap::new();
     for r in &results {
@@ -378,15 +571,29 @@ pub fn mutate_cmd(o: &Opts) -> ExitCode {
         let name = format!("{class}-{}", crate::hash(sig));
         std::fs::write(o.out.join(format!("{name}.swift")), &r.src).expect("write finding");
         let head: String = r.stderr.lines().take(30).collect::<Vec<_>>().join("\n");
-        let note = format!("signature: {sig}\nfrom: {} (iteration {}, seed {}; {})\n--- rustyswiftc stderr ---\n{head}\n", seeds[r.seed_file].path, r.iter, seed, r.edits.join(", "));
+        let swift = r.swift.as_ref().map_or(String::new(), |s| format!("--- swiftc ---\n{s}\n"));
+        let note = format!("signature: {sig}\nfrom: {} (iteration {}, seed {}; {})\n{swift}--- rustyswiftc stderr ---\n{head}\n", seeds[r.seed_file].path, r.iter, seed, r.edits.join(", "));
         std::fs::write(o.out.join(format!("{name}.txt")), note).expect("write finding");
         let _ = (class, n);
     }
     let mut rows: Vec<_> = groups.iter().collect();
     rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
     println!("rustyswift-fuzz mutate: seed {seed}, {runs} mutants, {built} built, {} ice, {} leak, {} hang ({} distinct)", by_class.get("ice").unwrap_or(&0), by_class.get("leak").unwrap_or(&0), by_class.get("hang").unwrap_or(&0), groups.len());
-    for ((class, sig), (n, r)) in rows {
-        println!("  {n:5} x {class:4}  {sig}   [{} #{}]", seeds[r.seed_file].path, r.iter);
+    if oracle.is_some() {
+        let n = |c: &str| *by_class.get(c).unwrap_or(&0);
+        let differ = n("gap") + n("lenient") + n("rusty") + n("position");
+        println!(
+            "oracle (swiftc -swift-version 6): {compared} compared ({skipped} skipped: their program is not valid Swift 6 for both), {} agree, {} gap, {} lenient, {} rusty, {} position",
+            compared - differ,
+            n("gap"),
+            n("lenient"),
+            n("rusty"),
+            n("position")
+        );
     }
-    if results.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    for ((class, sig), (n, r)) in rows {
+        println!("  {n:5} x {class:8}  {sig}   [{} #{}]", seeds[r.seed_file].path, r.iter);
+    }
+    // (the oracle's classes are measurements, not failures)
+    if results.iter().any(|r| matches!(r.class, "ice" | "leak" | "hang")) { ExitCode::from(1) } else { ExitCode::SUCCESS }
 }

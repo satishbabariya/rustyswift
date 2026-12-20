@@ -302,6 +302,10 @@ pub struct Index {
     /// the mangled names of the standard library's `@_arrayLike extension Sequence` members
     /// (`contains(_:)`): not members of a Set, Dictionary or String, which keep their own
     pub array_like_members: HashSet<String>,
+    /// `(text type, member)` of the instance members of the program's `extension String`,
+    /// `extension Substring` and `extension StringProtocol` (as written: the latter two are
+    /// `extension String`s by the time the index sees them, `main.rs`), by mangled name
+    pub text_ext_members: HashSet<(String, String)>,
     /// the standard library's RustySwift part, indexed from its interface: its protocols'
     /// requirements (`BinaryInteger`'s `var magnitude: Magnitude`) type a generic parameter's
     /// members (`x.magnitude` for `x: T`, `T: BinaryInteger`, is a `T.Magnitude`)
@@ -713,6 +717,21 @@ impl Index {
                 if item.mods.unchecked_sendable.is_some() {
                     self.unchecked_extensions.insert(owner_name.clone());
                 }
+                if let Some(written) = text_extension_owner(item, &owner_name) {
+                    for m in x.members.iter().filter(|m| !m.mods.is_static) {
+                        let key = match &m.kind {
+                            ItemKind::Func(f) => Some(mangle(&f.name.name, &param_labels(&f.params))),
+                            ItemKind::Var(v) if v.getter.is_some() => match &v.pattern.kind {
+                                PatternKind::Ident(id) => Some(id.name.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(k) = key {
+                            self.text_ext_members.insert((written.clone(), k));
+                        }
+                    }
+                }
                 if item.attrs.iter().any(|a| a.path.len() == 1 && a.name.name == "_arrayLike") {
                     for m in &x.members {
                         if let ItemKind::Func(f) = &m.kind {
@@ -1001,6 +1020,16 @@ pub fn named_type(n: &str) -> Type {
 }
 
 /// `Foo<Int>` / `Foo` → "Foo"; `[Int]` → "Array"; `Int?` → "Optional"
+/// The text type an `extension String` was written for: `Substring` or `StringProtocol` when
+/// `main.rs` marked it `@_textExtension(Substring)`, else `String`; `None` for another type's.
+pub fn text_extension_owner(item: &Item, head: &str) -> Option<String> {
+    if head != "String" {
+        return None;
+    }
+    let marked = item.attrs.iter().find(|a| a.path.len() == 1 && a.name.name == "_textExtension").and_then(|a| a.args.first());
+    Some(marked.map_or_else(|| "String".to_string(), |a| a.name.clone()))
+}
+
 pub fn type_head_name(t: &Type) -> Option<String> {
     match &t.kind {
         TypeKind::Path(segs) => segs.last().map(|s| s.name.name.clone()),
