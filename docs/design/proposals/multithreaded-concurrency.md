@@ -378,10 +378,16 @@ threads.
      (`impl P for Arc<__T>`), convert to it, are held weakly through it, and come back with
      `as?`/`is`/`as!` (`ts_downcast_arc`). Tests: conformance program 273,
      `tests/threads/sendable_weak_refs.swift`.
-   - Not yet: a Sendable class as `AnyObject` (an `Rc<dyn ClassObject>`; holding an `Arc` there
-     would need a second representation, since a weak `AnyObject` must point at the object
-     itself), or conforming to a class-constrained protocol that does not refine `Sendable`, or
-     to `Error`; each is an error that says so. Actors stay `Rc` (stage 4), but are
+   - Where an `Rc` of a class object is expected (`AnyObject`, an `any P` of a class-constrained
+     protocol that does not refine `Sendable`, a thrown error's `ClassError`), a Sendable object
+     is wrapped: `ts_share(obj)` is an `Rc<SharedObject<C>>`, which holds the `Arc`. The wrapper
+     is the object for everything Swift observes: `===` and `ObjectIdentifier` compare the
+     `Arc`'s address (`ClassObject::ts_addr`), it prints as the object, `as?`/`is`/`catch let e
+     as C` find it (`ts_downcast_shared`), conformances forward through
+     `impl P for SharedObject<__T>`, and a `weak`/`unowned` `AnyObject` (or `any P`) follows the
+     `Arc`, not the wrapper: its weak pointer (`RcWeak::Shared`) keeps a `sync::Weak` and makes a
+     new wrapper when read. Tests: conformance program 277,
+     `tests/threads/sendable_class_objects.swift`. Actors stay `Rc` (stage 4), but are
      `SwiftSendable`.
    - Tests: `tests/run/sendable_classes.swift`, `tests/run/sendable_actors.swift`,
      `tests/fail/sendable_class_*.swift`, `tests/fail/sendable_constraint.swift`,
@@ -486,7 +492,7 @@ threads.
        turn would trap in a `SyncField`). Tests: `tests/threads/global_actor_closures.swift`,
        `tests/fail/actor_self_nonisolated.swift`, conformance program 268.
      - `weak`/`unowned` references to an actor are `Arc`-backed in threaded mode, as for a
-       Sendable class (stage 1); an actor as `AnyObject` is an error there.
+       Sendable class (stage 1), and so is an actor as `AnyObject` there.
    - The default mode is unchanged: programs built without `--threads` lower byte for byte as
      before (`tests/lowering/same_as_base.sh`), and the 12 benchmarks keep their opcodes.
    - Tests: `tests/threads/` (actor bank transfers, reentrancy, actors made on one worker and

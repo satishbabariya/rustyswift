@@ -3371,6 +3371,12 @@ impl<'a> Lcx<'a> {
             if forwardable && !generic_req && !has_assoc {
                 // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)
                 let reference: &[&str] = if self.is_arc_class_protocol(&p.name.name) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] };
+                // a `Sendable` class that conforms is held in a `SharedObject` as an `any P`
+                let shared = !self.is_arc_class_protocol(&p.name.name)
+                    && self.sendable_classes.iter().any(|c| self.ix.owners_for(c).iter().skip(1).any(|q| *q == p.name.name));
+                if shared {
+                    out.push(self.class_protocol_forwarder(&p.name, forward.clone(), sp, false, false, &["rustyswift_rt", "SharedObject"]));
+                }
                 out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false, reference));
             } else {
                 self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");

@@ -637,9 +637,11 @@ print(total, board.current == nil, jobs.count)
 
 (`jobs` still holds the first object, so `board.current` is not `nil` yet.)
 
+A Sendable class can also be used as `AnyObject` (identity, `as?`, `weak` and `unowned`
+references included), conform to a class-constrained protocol that does not refine `Sendable`,
+and be thrown as an `Error`.
+
 What is not supported yet:
-- a Sendable class as `AnyObject`, conforming to a class-constrained protocol that does not
-  refine `Sendable`, or to `Error`;
 - `@unchecked Sendable` on a class with a superclass or subclasses, or with `weak` or
   `unowned` properties; with `--threads`, an `@unchecked Sendable` class
   whose stored properties are not all Sendable, or that has a `lazy var`;

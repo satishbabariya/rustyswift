@@ -1588,6 +1588,12 @@ impl<'a> Lcx<'a> {
                     if let Some(v) = self.hier_array_upcast(inner, ty, true, sp).or_else(|| self.hier_upcast(inner, ty, sp)) {
                         return v;
                     }
+                    // `obj as AnyObject`, `obj as any P` (class-constrained): `class_upcast`
+                    if self.is_class_existential(ty)
+                        && let Some(v) = self.class_upcast(inner, ty, sp)
+                    {
+                        return v;
+                    }
                     // `value() as Int` with `value` overloaded by result type: the coercion
                     // chooses the overload, and the call already has the type
                     if self.chosen_by_result(inner, ty) {
