@@ -891,13 +891,42 @@ subscript or property override cannot narrow its type yet. These shapes are erro
 - generic or static subscripts in a hierarchy;
 - a `where` clause on a generic class in a hierarchy that constrains more than its own type
   parameters (`where S.Element: Equatable`); `where T: P` works;
-- a client's override of a library class's generic method; an override of a generic method that
-  uses its class's type parameters, in a subclass that fixes them (`IntBox: Box<Int>`); a member
-  of a hierarchy that returns a `some` type.
+- a client's override of a library class's generic method, unless the method is `open` and has
+  the shape below; an override of a generic method that is not `open` and uses its class's type
+  parameters, in a subclass that fixes them (`IntBox: Box<Int>`); a member of a hierarchy that
+  returns a `some` type.
 
 Generic and `async` methods of the other classes of a hierarchy work, generic classes included,
 and are dispatched on the object's class as in Swift. Another module's subclass can override an
-`open` `async` method.
+`open` `async` method, and an `open` generic method whose type parameters are each constrained
+by one protocol (`CustomStringConvertible`, or a protocol of the class's module whose `any P`
+exists) and are only the types of parameters passed by value:
+
+```swift
+public protocol Labeled { var label: String { get } }
+struct Tag: Labeled { let label: String }
+
+open class Doc {
+    open func stamp<T: CustomStringConvertible>(_ t: T) -> String { "doc#" + t.description }
+    open func tag<L: Labeled>(_ l: L, times: Int) -> String { String(repeating: l.label, count: times) }
+}
+
+// (in a client module, this works the same)
+final class Letter: Doc {
+    override func stamp<T: CustomStringConvertible>(_ t: T) -> String { "letter(\(t)) " + super.stamp(t) }
+    override func tag<L: Labeled>(_ l: L, times: Int) -> String { "<" + super.tag(l, times: times) + ">" }
+}
+
+let d: Doc = Letter()
+print(d.stamp(7), d.tag(Tag(label: "ab"), times: 2))
+```
+
+```output
+letter(7) doc#7 <abab>
+```
+
+Such a method's bodies run with each type parameter bound to the erased value (`any Labeled`),
+so code that asks for the parameter's type itself (`T.self`) sees the erased type.
 
 ```swift
 class Box<T> {

@@ -129,6 +129,42 @@ pub(super) fn async_slot_name(n: &str) -> String {
     format!("__ts_async_{n}")
 }
 
+/// How a type parameter of an `open` generic method is passed to the method's slot (#423).
+#[derive(Clone, Debug)]
+pub(super) enum Erasure {
+    /// `T: P`: as `any P` (`Box<dyn P>`), which conforms to `P` (`impl P for Box<dyn P>`)
+    Protocol(String),
+    /// `T: CustomStringConvertible`: as `::rustyswift_rt::AnyDescription`
+    Description,
+}
+
+/// The slot of an `open` generic method `n` whose type parameters are erased (`gen_plan`).
+pub(super) fn gen_slot_name(n: &str) -> String {
+    format!("__ts_gen_{n}")
+}
+
+/// Does Swift type `t` name `n` anywhere (`n`, `[n]`, `n?`, `(n) -> Int`)?
+fn type_mentions(t: &Type, n: &str) -> bool {
+    crate::overloads::type_text(t).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == n)
+}
+
+/// Does Swift type `t` contain a function type, an opaque or existential type, or `Self`?
+fn type_unerasable(t: &Type) -> bool {
+    match &t.kind {
+        TypeKind::Function { .. } | TypeKind::Some(_) | TypeKind::SelfType => true,
+        TypeKind::Array(e) | TypeKind::Optional(e) | TypeKind::Suppressed(e) => type_unerasable(e),
+        TypeKind::Dictionary(k, v) => type_unerasable(k) || type_unerasable(v),
+        TypeKind::Tuple(ts, _) | TypeKind::Any(ts) | TypeKind::Composition(ts) => ts.iter().any(type_unerasable),
+        TypeKind::Path(segs) => segs.iter().any(|s| s.name.name == "Self" || s.generic_args.iter().any(type_unerasable)),
+        TypeKind::Infer => false,
+    }
+}
+
+/// Is the lowered type `t` the bare type parameter `n`?
+fn ty_is_param(t: &r::Ty, n: &str) -> bool {
+    matches!(&t.kind, r::TyKind::Path(None, p) if p.segments.len() == 1 && p.segments[0].args.is_none() && p.segments[0].ident.name.as_str() == n)
+}
+
 /// Does a lowered method use `impl Trait` (a closure parameter, an opaque result) or generic
 /// parameters? Then it cannot be a method of a dyn-compatible trait.
 fn not_dyn_compatible(f: &r::Fn) -> bool {
@@ -417,6 +453,19 @@ impl<'a> Lcx<'a> {
         let key = super::item::member_key(m)?;
         let origin = self.ix.hierarchy.ancestors(c).into_iter().rev().find(|a| self.ix.type_members.get(a).is_some_and(|ms| ms.contains_key(&key)));
         if m.mods.subclassing_mod("override").is_some()
+            && let Some(o) = &origin
+            && let Some(plan) = self.gen_plan(o, &key)
+        {
+            // an `open` generic method: its slot dispatches, in any module (#423)
+            match plan {
+                Ok(_) => return None,
+                Err(why) if self.ix.external.contains(o) => {
+                    return Some(format!("overriding a generic method of another module's class is not supported in rustyswift yet when {why} {IN_PROGRESS}"));
+                }
+                Err(_) => {}
+            }
+        }
+        if m.mods.subclassing_mod("override").is_some()
             && !plain_async(f)
             && let Some(o) = &origin
             && !self.ix.external.contains(o)
@@ -465,6 +514,252 @@ impl<'a> Lcx<'a> {
         slot.ident = self.rb.ident(&async_slot_name(&n), f.ident.span);
         slot.body = Some(boxed_forward_body(&self.rb, f, &format!("__{c}__{n}"), sp));
         slot
+    }
+
+    // ───────────────────────────────────────────── `open` generic methods (#423)
+
+    /// Records the `open` generic methods of the classes of the crate and of its imports
+    /// (`open_generics`), the protocols whose `any P` can stand for a type parameter
+    /// (`erasable_protos`), and those of this crate that some `open` generic method here may
+    /// erase to (`erased_protos`), which get `impl P for Box<dyn P>`. Run before lowering, since
+    /// a protocol can come before the classes that use it.
+    pub fn compute_open_generics(&mut self, file: &File) {
+        fn walk<'f>(items: &'f [Item], local: bool, out: &mut Vec<(&'f Item, bool)>) {
+            for it in items {
+                out.push((it, local));
+            }
+        }
+        let extern_items = std::mem::take(&mut self.extern_items);
+        let mut all = vec![];
+        walk(&file.items, true, &mut all);
+        walk(&extern_items, false, &mut all);
+        let mut bounds_here: HashSet<String> = HashSet::default();
+        for (it, local) in &all {
+            let (owner, members) = match &it.kind {
+                ItemKind::Class(d) => (d.name.name.clone(), &d.members),
+                ItemKind::Extension(x) => (type_head_name(&x.ty).unwrap_or_default(), &x.members),
+                ItemKind::Protocol(p) => {
+                    let ok_ty = |t: &Type| !type_unerasable(t);
+                    let member_ok = |m: &Item| match &m.kind {
+                        ItemKind::Func(f) => {
+                            !m.mods.is_static && f.generics.params.is_empty() && !f.effects.is_async && f.params.iter().all(|q| ok_ty(&q.ty)) && f.ret.as_ref().is_none_or(ok_ty)
+                        }
+                        ItemKind::Var(v) => !m.mods.is_static && v.ty.as_ref().is_some_and(ok_ty),
+                        _ => false,
+                    };
+                    let inherits_ok = p.inherits.iter().all(|t| type_head_name(t).as_deref() == Some("CustomStringConvertible"));
+                    if inherits_ok && p.primary.is_empty() && p.where_clause.is_empty() && p.members.iter().all(member_ok) {
+                        self.erasable_protos.insert(p.name.name.clone());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            for m in members {
+                let ItemKind::Func(f) = &m.kind else { continue };
+                if f.generics.params.is_empty() || m.mods.is_static || m.mods.subclassing_mod("open").is_none() || m.mods.subclassing_mod("override").is_some() {
+                    continue;
+                }
+                let Some(key) = super::item::member_key(m) else { continue };
+                if *local {
+                    for b in f.generics.params.iter().flat_map(|g| g.bounds.iter()).chain(f.generics.where_clause.iter().flat_map(|r| match r {
+                        Requirement::Conforms(_, ps) => ps.iter(),
+                        _ => [].iter(),
+                    })) {
+                        bounds_here.extend(type_head_name(b));
+                    }
+                }
+                self.open_generics.insert((owner.clone(), key), m.clone());
+            }
+        }
+        self.extern_items = extern_items;
+        self.erased_protos = bounds_here.into_iter().filter(|p| self.erasable_protos.contains(p) && self.clone_protos.contains(p) && !self.ix.external.contains(p)).collect();
+    }
+
+    /// The imported library that declares type `n`, if one does.
+    fn extern_crate_of(&self, n: &str) -> Option<String> {
+        self.extern_items.iter().zip(&self.extern_crates).find_map(|(it, k)| {
+            let name = match &it.kind {
+                ItemKind::Class(d) | ItemKind::Struct(d) => &d.name.name,
+                ItemKind::Protocol(p) => &p.name.name,
+                _ => return None,
+            };
+            (name == n).then(|| k.clone())
+        })
+    }
+
+    /// How the type parameters of the `open` generic method `key` (mangled) that class `o`
+    /// declares are erased in the method's slot (#423), or why they cannot be: each must be
+    /// constrained by one protocol, `CustomStringConvertible` or one of `o`'s module whose
+    /// `any P` exists, and be the whole type of parameters passed by value. Then the method has
+    /// a slot `__ts_gen_m` taking `any P` (`AnyDescription`) in place of each, so a subclass of
+    /// another module overrides it like any method. `None` when `o` declares no such method:
+    /// one that is not `open` keeps the closed-world entry (`ext_entry`).
+    pub(super) fn gen_plan(&self, o: &str, key: &str) -> Option<Result<Vec<(String, Erasure)>, String>> {
+        let m = self.open_generics.get(&(o.to_string(), key.to_string()))?;
+        let ItemKind::Func(f) = &m.kind else { return None };
+        Some(self.gen_plan_of(o, f))
+    }
+
+    fn gen_plan_of(&self, o: &str, f: &FuncDecl) -> Result<Vec<(String, Erasure)>, String> {
+        if f.effects.is_async {
+            return Err("it is `async`".into());
+        }
+        let names: Vec<String> = f.generics.params.iter().map(|g| g.name.name.clone()).collect();
+        let mut bounds: Vec<Vec<Type>> = f.generics.params.iter().map(|g| g.bounds.clone()).collect();
+        for r in &f.generics.where_clause {
+            match r {
+                Requirement::Conforms(t, ps) if let Some(i) = names.iter().position(|n| matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty() && s[0].name.name == *n)) => {
+                    bounds[i].extend(ps.iter().cloned())
+                }
+                _ => return Err("its `where` clause constrains more than its type parameters' conformances".into()),
+            }
+        }
+        let crate_of = |n: &str| if self.ix.external.contains(n) { self.extern_crate_of(n) } else { None };
+        let mut plan = vec![];
+        for (n, bs) in names.iter().zip(&bounds) {
+            let flat: Vec<&Type> = bs.iter().flat_map(|b| match &b.kind {
+                TypeKind::Composition(ts) => ts.iter().collect::<Vec<_>>(),
+                _ => vec![b],
+            }).collect();
+            let [b] = flat.as_slice() else {
+                return Err(format!("its type parameter `{n}` is not constrained by exactly one protocol"));
+            };
+            let p = type_head_name(b).unwrap_or_default();
+            let e = if p == "CustomStringConvertible" && !self.ix.protocols.contains_key(&p) {
+                Erasure::Description
+            } else if self.ix.protocols.contains_key(&p)
+                && !self.ix.class_protocols.contains(&p)
+                && self.clone_protos.contains(&p)
+                && self.erasable_protos.contains(&p)
+                && self.ix.external.contains(&p) == self.ix.external.contains(o)
+                && crate_of(&p) == crate_of(o)
+            {
+                Erasure::Protocol(p)
+            } else {
+                return Err(format!(
+                    "its type parameter `{n}` is constrained by `{}`, which is not `CustomStringConvertible` or a protocol of the class's module whose `any` type conforms to it",
+                    crate::overloads::type_text(b)
+                ));
+            };
+            plan.push((n.clone(), e));
+        }
+        for q in &f.params {
+            if type_unerasable(&q.ty) {
+                return Err("it takes a closure, an opaque type or `Self`".into());
+            }
+            for n in &names {
+                if type_mentions(&q.ty, n) {
+                    let bare = matches!(&q.ty.kind, TypeKind::Path(s) if s.len() == 1 && s[0].generic_args.is_empty() && s[0].name.name == *n);
+                    if !bare || q.mode != ParamMode::Owned || q.variadic {
+                        return Err(format!("its type parameter `{n}` is not only the type of parameters passed by value (`_ x: {n}`)"));
+                    }
+                }
+            }
+        }
+        if let Some(r) = &f.ret {
+            if type_unerasable(r) {
+                return Err("it returns a closure, an opaque type or `Self`".into());
+            }
+            if let Some(n) = names.iter().find(|n| type_mentions(r, n)) {
+                return Err(format!("its result's type mentions its type parameter `{n}`"));
+            }
+        }
+        Ok(plan)
+    }
+
+    /// `gen_plan` for member `m` that class `c` declares, when the method has a slot.
+    fn gen_plan_ok(&self, c: &str, m: &Item) -> Option<Vec<(String, Erasure)>> {
+        if m.mods.subclassing_mod("override").is_some() {
+            return None;
+        }
+        self.gen_plan(c, &super::item::member_key(m)?)?.ok()
+    }
+
+    /// The lowered type a type parameter is erased to.
+    fn erased_ty(&mut self, e: &Erasure, sp: rustc_span::Span) -> Box<r::Ty> {
+        match e {
+            Erasure::Description => self.rb.ty_path(self.rb.global_path(&["rustyswift_rt", "AnyDescription"], sp)),
+            Erasure::Protocol(p) => {
+                let span = rustyswift_syntax::Span::default();
+                let t = Type { kind: TypeKind::Any(vec![Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: p.clone(), span }, generic_args: vec![] }]), span }]), span };
+                self.ty(&t, TyPos::Other)
+            }
+        }
+    }
+
+    /// The slot of an `open` generic method `f` (lowered) that class `c` declares (`gen_plan`):
+    /// `fn __ts_gen_m(&self, t: Box<dyn P>, …) -> R`, whose default calls `c`'s body with
+    /// `T = Box<dyn P>`. A trait object cannot have a generic method, but it can have this one.
+    fn gen_slot(&mut self, c: &str, f: &r::Fn, plan: &[(String, Erasure)]) -> Box<r::Fn> {
+        let n = f.ident.name.to_string();
+        let sp = f.sig.span;
+        let mut slot = Box::new(f.clone());
+        let erased = |name: &str| plan.iter().any(|(t, _)| t == name);
+        slot.generics.params.retain(|p| !erased(p.ident.name.as_str()));
+        slot.generics.where_clause.predicates.retain(|w| match &w.kind {
+            r::WherePredicateKind::BoundPredicate(b) => !plan.iter().any(|(t, _)| ty_is_param(&b.bounded_ty, t)),
+            _ => true,
+        });
+        for i in 1..slot.sig.decl.inputs.len() {
+            if let Some((_, e)) = plan.iter().find(|(t, _)| ty_is_param(&slot.sig.decl.inputs[i].ty, t)) {
+                slot.sig.decl.inputs[i].ty = self.erased_ty(e, sp);
+            }
+        }
+        slot.ident = self.rb.ident(&gen_slot_name(&n), f.ident.span);
+        slot.body = Some(forward_body(&self.rb, f, &format!("__{c}__{n}"), sp));
+        slot
+    }
+
+    /// The body of the entry of an `open` generic method `f` with a slot: the slot, called with
+    /// each erased argument boxed (`Box::new(t) as Box<dyn P>`, `AnyDescription::new(t)`).
+    fn gen_entry(&mut self, f: &r::Fn, plan: &[(String, Erasure)]) -> Box<r::Block> {
+        let sp = f.sig.span;
+        let mut args = ThinVec::new();
+        for p in f.sig.decl.inputs.iter().skip(1) {
+            let r::PatKind::Ident(_, id, _) = &p.pat.kind else { continue };
+            let v = self.rb.expr_ident(id.name.as_str(), sp);
+            let v = match plan.iter().find(|(t, _)| ty_is_param(&p.ty, t)).map(|(_, e)| e.clone()) {
+                Some(Erasure::Description) => self.rb.call_global(&["rustyswift_rt", "AnyDescription", "new"], thin_vec![v], sp),
+                Some(e @ Erasure::Protocol(_)) => {
+                    let t = self.erased_ty(&e, sp);
+                    let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec![v], sp);
+                    self.rb.paren(self.rb.cast(b, t, sp), sp)
+                }
+                None => v,
+            };
+            args.push(v);
+        }
+        let call = self.rb.method(self.rb.expr_ident("self", sp), &gen_slot_name(f.ident.name.as_str()), sp, args, sp);
+        self.rb.block_of_expr(call)
+    }
+
+    /// `impl P for Box<dyn P>` for a protocol an `open` generic method erases a type parameter
+    /// to (`erased_protos`): each requirement forwards to the object, so the bodies of the
+    /// method run with `T = any P`.
+    pub fn erased_protocol_impl(&self, p: &str, reqs: &[Box<r::Fn>], sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let mut items = ThinVec::new();
+        for req in reqs {
+            let mut f = req.clone();
+            let fsp = f.sig.span;
+            let mutable = f.sig.decl.inputs.first().and_then(|q| q.to_self()).is_some_and(|s| matches!(s.node, r::SelfKind::Region(_, r::Mutability::Mut)));
+            let this = self.rb.deref(self.rb.deref(self.rb.expr_ident("self", fsp), fsp), fsp);
+            let mut args = thin_vec![self.rb.addr_of(mutable, this, fsp)];
+            for q in f.sig.decl.inputs.iter().skip(1) {
+                if let r::PatKind::Ident(_, id, _) = &q.pat.kind {
+                    args.push(self.rb.expr_ident(id.name.as_str(), fsp));
+                }
+            }
+            let callee = self.rb.expr_path(self.rb.path(&[p, f.ident.name.as_str()], fsp));
+            f.body = Some(self.rb.block_of_expr(self.rb.call(callee, args, fsp)));
+            items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+        }
+        let src = format!("impl {p} for ::std::boxed::Box<dyn {p}> {{}}");
+        let mut out: ThinVec<Box<r::Item>> = crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect();
+        if let Some(r::ItemKind::Impl(i)) = out.first_mut().map(|it| &mut it.kind) {
+            i.items = items;
+        }
+        out
     }
 
     /// The parameters of class `o` that the signature of its method `key` (mangled) mentions.
@@ -1257,6 +1552,15 @@ impl<'a> Lcx<'a> {
                                     slot_members.insert(sn, n.clone());
                                     trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
                                     slots.push(slot);
+                                } else if dispatch && let Some(plan) = self.gen_plan_ok(&cname, m) {
+                                    // an `open` generic method: a slot taking its type
+                                    // parameters erased, which another module's subclass can
+                                    // override (#423)
+                                    let slot = self.gen_slot(&cname, f, &plan);
+                                    entry.body = Some(self.gen_entry(f, &plan));
+                                    slot_members.insert(slot.ident.name.to_string(), n.clone());
+                                    trait_items.push(self.rb.assoc(r::AssocItemKind::Fn(slot.clone()), false, msp));
+                                    slots.push(slot);
                                 } else {
                                     entry.body = Some(self.ext_entry(&cname, m, f, f.sig.span));
                                 }
@@ -1570,6 +1874,12 @@ impl<'a> Lcx<'a> {
                     // `async` one has a boxed-future slot (`async_slot`)
                     if !is_override && plain_async(&f) {
                         let mut slot = self.async_slot(c, &f);
+                        slot.body = None;
+                        slot_members.insert(slot.ident.name.to_string(), n.clone());
+                        slots.push(slot);
+                    } else if let Some(plan) = self.gen_plan_ok(c, &m) {
+                        // (an `open` generic method's slot, #423)
+                        let mut slot = self.gen_slot(c, &f, &plan);
                         slot.body = None;
                         slot_members.insert(slot.ident.name.to_string(), n.clone());
                         slots.push(slot);

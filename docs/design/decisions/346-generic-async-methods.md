@@ -45,6 +45,8 @@ such methods lower as before.
   library's classes, so it would call the library's body. A client's subclass that does not
   override the method works (`tests/modules/packages/CopiersApp`, `BadCopiersApp`). A client can
   override an `open` `async` method ([below](#open-async-methods-across-modules));
+  now also an `open` generic method of a common shape
+  ([#423](423-open-generic-methods.md));
 - a member returning a `some` type.
 
 **Parser.** `await super.m()` parses: `super` can follow the contextual `await`.

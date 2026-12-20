@@ -504,6 +504,13 @@ pub struct Lcx<'a> {
     /// protocols whose existential (`any P`, `Box<dyn P>`) is `Clone` through the hidden
     /// `__TsClone_P` supertrait (#123, #201)
     pub clone_protos: HashSet<String>,
+    /// the `open` generic methods of the classes of this crate and its imports, by class and
+    /// member key; the protocols whose `any P` can conform to `P`; and those of this crate that
+    /// an `open` generic method here may erase a type parameter to, which get
+    /// `impl P for Box<dyn P>` (`hier.rs`, `compute_open_generics`, #423)
+    pub open_generics: HashMap<(String, String), Item>,
+    pub erasable_protos: HashSet<String>,
+    pub erased_protos: HashSet<String>,
     /// the items of imported rustyswift interfaces (indexed, not lowered)
     pub extern_items: Vec<Item>,
     /// `--implicit-copies` (`copies.rs`): moves followed by a use become copies
@@ -703,6 +710,9 @@ impl<'a> Lcx<'a> {
             access: access::Access::default(),
             generic_bounds: HashMap::default(),
             clone_protos: HashSet::default(),
+            open_generics: HashMap::default(),
+            erased_protos: HashSet::default(),
+            erasable_protos: HashSet::default(),
             extern_items: Vec::new(),
         }
     }
@@ -861,6 +871,7 @@ impl<'a> Lcx<'a> {
         self.compute_printable(file);
         self.compute_describe_params(file);
         self.compute_clone_protocols(file);
+        self.compute_open_generics(file);
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
         for item in &file.items {

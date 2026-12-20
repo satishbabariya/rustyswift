@@ -3071,6 +3071,11 @@ impl<'a> Lcx<'a> {
                 self.err(p.name.span, "internal error: could not build the copy support for `any` values of this protocol");
             }
             out.extend(glue);
+            // `any P` conforms to `P` where an `open` generic method erases a type parameter to
+            // it (#423, `hier.rs`)
+            if self.erased_protos.contains(&p.name.name) {
+                out.extend(self.erased_protocol_impl(&p.name.name, &forward, sp));
+            }
         }
         // `any P` (`Box<dyn P>`) is subscripted through its object (#206)
         let has_assoc = self.ix.protocols.get(&p.name.name).is_some_and(|i| !i.assoc_types.is_empty());

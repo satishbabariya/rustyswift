@@ -1,0 +1,21 @@
+doc#7 | doc#x | doc#1.5
+tt owner
+Page(p): p 12
+2.5/b [3, 3]
+memo memo#7 | memo memo#x | memo memo#1.5
+<tt> <owner>
+Page(p): p 112
+2.5/b [3]
+note(7) memo memo#7 | note(x) memo memo#x | note(1.5) memo memo#1.5
+<tt> <owner>
+NOTE Page(p): p 112
+note 2.5/b [3]
+note(7) memo memo#7 | note(x) memo memo#x | note(1.5) memo memo#1.5
+<tt> <owner>
+NOTE Page(p): p 112
+note 2.5/b [3]
+["note(9) memo memo#9", "note(9) memo memo#9"]
+note(Page(q)) memo memo#Page(q)
+box s box 1
+int 7 box s int 4 box 2
+wrapped box s wrapped box 3
