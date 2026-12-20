@@ -310,8 +310,9 @@ ambiguous; within one module the compiler renames the class's method to avoid it
 Another module's subclass can override a library's `open` generic method only when each type
 parameter is constrained by one protocol and is only the type of parameters passed by value; the
 method's bodies then see each type parameter as the erased `any P`, so `T.self` names that type.
-A method returning `Self` has the type of the class it is called on, as in Swift, but a protocol
-requirement returning `Self` cannot be met by a class yet (a protocol extension's method can).
+A method returning `Self` has the type of the class it is called on, as in Swift, and a class
+meets a protocol requirement returning `Self`, but not through the protocol extension's
+implementation of that requirement (implement it in the class).
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the

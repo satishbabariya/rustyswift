@@ -25,6 +25,7 @@ mod format;
 pub(crate) mod globals;
 mod hier;
 pub use globals::type_source;
+pub use class::walk_block;
 pub use dyncompat::EXT_SUFFIX;
 mod infer;
 mod item;
@@ -34,6 +35,7 @@ pub(crate) mod macros;
 pub(crate) mod lifted;
 mod overload;
 mod pat;
+mod self_reqs;
 mod sendable;
 mod stmt;
 mod stream;
@@ -430,6 +432,11 @@ pub struct Lcx<'a> {
     pub static_owner_args: Option<Vec<Type>>,
     /// protocols an `as?` / `as!` / `is` casts from to a class (`object_cast_impls`, #392)
     pub object_cast_protos: HashSet<String>,
+    /// the requirements returning `Self` of each protocol a class conforms to (`self_reqs.rs`)
+    pub self_reqs: HashMap<String, Vec<self_reqs::SelfReq>>,
+    /// requirements returning `Self` called on an `any P`: protocol, method, optional result
+    /// (`self_reqs.rs`, `existential_self_call`)
+    pub any_self_calls: HashSet<(String, String, bool)>,
     /// labels of the optional chains being lowered (innermost last): `a?` breaks out of it
     /// (with whether the chain mutates: `a?.b = v`, `xs?.append(1)`)
     pub chain_labels: Vec<(String, bool)>,
@@ -674,6 +681,8 @@ impl<'a> Lcx<'a> {
             meta_self: None,
             static_owner_args: None,
             object_cast_protos: HashSet::default(),
+            self_reqs: HashMap::default(),
+            any_self_calls: HashSet::default(),
             chain_labels: vec![],
             chain_tops: vec![],
             class_subst: Vec::new(),
@@ -988,6 +997,8 @@ impl<'a> Lcx<'a> {
         items.extend(self.any_composition_items(sp));
         // after every body is lowered: casts in the top-level code record protocols too
         self.object_cast_impls(&mut items, sp);
+        // the class side of requirements returning `Self`, on every class's impls
+        self.self_req_impls(&mut items);
         items.extend(self.class_op_trait_items(sp));
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);

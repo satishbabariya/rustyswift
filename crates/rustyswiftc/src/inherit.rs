@@ -480,6 +480,7 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
             diags.push(Diagnostic::error(f.name.span, "covariant 'Self' or 'Self?' can only appear at the top level of method result type"));
         }
     }
+    self_conformances(file, &all, &h, &classes, &mut diags);
     // each class's members: its body, then its extensions
     let mut members: HashMap<String, Vec<Member>> = HashMap::default();
     let mut actors: HashSet<String> = HashSet::default();
@@ -1384,4 +1385,139 @@ pub fn synthesize_inits(file: &mut File) -> Vec<Diagnostic> {
         convenience.insert(c.clone(), conv);
     }
     diags
+}
+
+/// Swift's rules for a class that may have subclasses conforming to a protocol whose
+/// requirements produce `Self` (`lower/self_reqs.rs`): its method meeting a requirement returning
+/// `Self` (or `Self?`) must return `Self`, and its initializer meeting an initializer requirement
+/// must be `required` (declared in the class itself, as `required` cannot be in an extension).
+fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet<String>, diags: &mut Vec<Diagnostic>) {
+    let protocols: HashMap<&str, &ProtocolDecl> = all
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Protocol(p) => Some((p.name.name.as_str(), p)),
+            _ => None,
+        })
+        .collect();
+    if protocols.is_empty() {
+        return;
+    }
+    // a protocol and those it refines, each once
+    fn with_parents<'a>(n: &str, protocols: &HashMap<&str, &'a ProtocolDecl>, out: &mut Vec<&'a ProtocolDecl>) {
+        let Some(p) = protocols.get(n) else { return };
+        if out.iter().any(|q| q.name.name == n) {
+            return;
+        }
+        out.push(p);
+        for t in &p.inherits {
+            if let Some(m) = type_head_name(t) {
+                with_parents(&m, protocols, out);
+            }
+        }
+    }
+    let labels = |ps: &[Param]| ps.iter().map(|p| p.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>();
+    let self_result = |t: &Option<Type>| match t.as_ref().map(|t| &t.kind) {
+        Some(TypeKind::SelfType) => true,
+        Some(TypeKind::Optional(w)) => matches!(w.kind, TypeKind::SelfType),
+        _ => false,
+    };
+    for it in &file.items {
+        let ItemKind::Class(c) = &it.kind else { continue };
+        let name = &c.name.name;
+        if it.mods.is_actor || h.final_classes.contains(name) {
+            continue;
+        }
+        // the class's members (with whether each is in an extension) and the protocols it adopts
+        let mut members: Vec<(&Item, bool)> = c.members.iter().map(|m| (m, false)).collect();
+        let mut adopted: Vec<&Type> = c.inherits.iter().collect();
+        for x in &file.items {
+            if let ItemKind::Extension(x) = &x.kind
+                && type_head_name(&x.ty).as_deref() == Some(name.as_str())
+            {
+                members.extend(x.members.iter().map(|m| (m, true)));
+                adopted.extend(x.inherits.iter());
+            }
+        }
+        // `Self(…)` constructs the dynamic class: only a `required` initializer is sure to exist
+        // in every subclass
+        let mut inits: Vec<(Vec<Option<String>>, bool)> = vec![];
+        let mut chain = vec![name.clone()];
+        chain.extend(h.ancestors(name));
+        for k in &chain {
+            for x in all {
+                let ms: &[Item] = match &x.kind {
+                    ItemKind::Class(d) if &d.name.name == k => &d.members,
+                    ItemKind::Extension(d) if type_head_name(&d.ty).as_deref() == Some(k.as_str()) => &d.members,
+                    _ => continue,
+                };
+                for m in ms {
+                    if let ItemKind::Init(i) = &m.kind {
+                        inits.push((labels(&i.params), m.mods.subclassing_mod("required").is_some()));
+                    }
+                }
+            }
+        }
+        for (m, _) in &members {
+            let bodies: Vec<&Block> = match &m.kind {
+                ItemKind::Func(f) => f.body.iter().collect(),
+                ItemKind::Var(v) => v.getter.iter().collect(),
+                _ => vec![],
+            };
+            for b in bodies {
+                crate::lower::walk_block(b, &mut |e| {
+                    if let ExprKind::Call(callee, args) = &e.kind
+                        && matches!(callee.kind, ExprKind::SelfType)
+                    {
+                        let want: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                        let found: Vec<bool> = inits.iter().filter(|(l, _)| *l == want).map(|(_, r)| *r).collect();
+                        if !found.is_empty() && !found.iter().any(|r| *r) {
+                            diags.push(Diagnostic::error(e.span, "constructing an object of class type 'Self' with a metatype value must use a 'required' initializer"));
+                        }
+                    }
+                    true
+                });
+            }
+        }
+        let mut protos = vec![];
+        for t in adopted {
+            if let Some(n) = type_head_name(t).filter(|n| !classes.contains(n)) {
+                with_parents(&n, &protocols, &mut protos);
+            }
+        }
+        for p in protos {
+            for req in &p.members {
+                match &req.kind {
+                    ItemKind::Func(rf) if self_result(&rf.ret) => {
+                        let want = labels(&rf.params);
+                        for (m, _) in &members {
+                            if let ItemKind::Func(f) = &m.kind
+                                && f.name.name == rf.name.name
+                                && m.mods.is_static == req.mods.is_static
+                                && labels(&f.params) == want
+                                && !f.ret.as_ref().is_some_and(crate::lower::mentions_self_value)
+                            {
+                                // (Swift names a method whose parameters are all unlabeled by its base name)
+                                let sig = if !want.is_empty() && want.iter().all(Option::is_none) { f.name.name.clone() } else { crate::overloads::signature(&f.name.name, &want) };
+                                diags.push(Diagnostic::error(f.name.span, format!("method '{sig}' in non-final class '{name}' must return 'Self' to conform to protocol '{}'", p.name.name)));
+                            }
+                        }
+                    }
+                    ItemKind::Init(ri) => {
+                        let want = labels(&ri.params);
+                        for (m, in_ext) in &members {
+                            if let ItemKind::Init(i) = &m.kind
+                                && labels(&i.params) == want
+                                && m.mods.subclassing_mod("required").is_none()
+                            {
+                                // (one in an extension: reported at the class, where a `required` one must be)
+                                let (where_, at) = if *in_ext { ("in the definition of non-final class", c.name.span) } else { ("in non-final class", i.kw_span) };
+                                diags.push(Diagnostic::error(at, format!("initializer requirement '{}' can only be satisfied by a 'required' initializer {where_} '{name}'", init_display(ri))));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }

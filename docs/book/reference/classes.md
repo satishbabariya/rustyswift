@@ -930,8 +930,49 @@ print(u.headers, u.bytes, u.validated()?.bytes ?? 0)
 As in Swift, `Self` is the whole result or `Self?`; inside another type (`-> [Self]`) it is an
 error, `covariant 'Self' or 'Self?' can only appear at the top level of method result type`.
 A protocol extension's method returning `Self`, `Self?` or `[Self]` returns the class's
-reference too. A protocol *requirement* that returns `Self` cannot be met by a class yet: that
-is an error.
+reference too.
+
+A class meets a protocol *requirement* that returns `Self` (`func copied() -> Self`,
+`static func make() -> Self`) and an initializer requirement (`init(seed:)`) as in Swift, and
+is used through a generic `T: P` (`x.copied()`, `T.make()`, `T(seed: 1)`, `T.init(seed: 1)`)
+or an `any P` (when `any P` exists: a protocol with an initializer or static requirement has no
+`any P` yet), where the requirement's result is an `any P`. A subclass inherits the
+conformance: a call through `T` or `any P` gives an object of the dynamic class.
+
+```swift
+protocol Copying {
+    init(seed: Int)
+    var seed: Int { get }
+    func copied() -> Self
+}
+
+class Doc: Copying {
+    let seed: Int
+    required init(seed: Int) { self.seed = seed }
+    func copied() -> Self { Self(seed: seed + 1) }
+}
+final class Memo: Doc {}
+
+func twice<T: Copying>(_ x: T) -> T { x.copied().copied() }
+func blank<T: Copying>(_ t: T.Type) -> T { T(seed: 0) }
+
+let m: Memo = twice(Memo(seed: 1))
+let d: Doc = Memo(seed: 7)
+print(m.seed, blank(Memo.self).seed, twice(d) is Memo, twice(d).seed)
+```
+
+```output
+3 0 true 9
+```
+
+Swift's rules for a class that may have subclasses apply: its method meeting such a
+requirement must return `Self` (`method 'copied()' in non-final class 'Doc' must return 'Self'
+to conform to protocol 'Copying'`; a `final class` may name itself instead), an initializer
+meeting an initializer requirement must be `required` (`initializer requirement 'init(seed:)'
+can only be satisfied by a 'required' initializer in non-final class 'Doc'`), and `Self(…)`
+needs a `required` initializer. Still errors: a class relying on a protocol extension's
+implementation of such a requirement, and, for a class in a hierarchy, a static or `async`
+requirement returning `Self` and one with `Self` inside another type (`-> [Self]`).
 
 `Self` works the same in a class with no superclass or subclass, generic ones included:
 `func copy() -> Self { Self(v) }`, `Self.init(v)` and `return self`. In such a class
@@ -1107,8 +1148,8 @@ body, so a method can call other methods on the same object.
 - A class is `Sendable` only under Swift 6's rules (a `final class` with only `let`s of Sendable
   types, see [Sendable](concurrency.md#sendable)); such a class is an `Arc`. Other class objects
   are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- A protocol requirement that returns `Self` cannot be met by a class yet (an error); a
-  protocol extension's method returning `Self` can. See [`Self` results](#self-results).
+- A class cannot rely on a protocol extension's implementation of a requirement returning
+  `Self` (an error: implement it in the class). See [`Self` results](#self-results).
 - A class cannot declare `mutating` methods. It can declare subscripts, operators, and
   `willSet`/`didSet` observers on its stored properties.
 - `is`, `as?` and `as!` from a class reference or `AnyObject` work only to class types. From an
