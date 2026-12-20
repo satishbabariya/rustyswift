@@ -108,6 +108,13 @@ impl<'a> Lcx<'a> {
             let m = if self.proto_has_conforms(&p) { "__ts_dyn_to_any".to_string() } else { format!("__ts_to_any_{p}") };
             return Some(self.rb.method(v, &m, sp, ThinVec::new(), sp));
         }
+        // an `any Hashable` (`assoc_exist.rs`): the `Any` it holds
+        if let TypeKind::Any(ps) = &vt.kind
+            && self.std_eq_existential(ps).is_some()
+        {
+            let v = if is_place_like(e) { self.place(e, false) } else { self.expr(e) };
+            return Some(self.rb.method(v, "ts_any_value", sp, ThinVec::new(), sp));
+        }
         // an `any Container` (`assoc_exist.rs`): the value it holds, from the object (the box
         // has the method through two traits)
         if self.pat_of(&vt).is_some() {
@@ -389,6 +396,12 @@ impl<'a> Lcx<'a> {
         }
         if let Some(p) = self.boxed_existential(vt) {
             return Some(AnyHow::Existential(self.proto_has_conforms(&p)));
+        }
+        // (an `any Hashable`: its `Any`, `assoc_exist.rs`)
+        if let TypeKind::Any(ps) = &vt.kind
+            && self.std_eq_existential(ps).is_some()
+        {
+            return Some(AnyHow::AnyValue);
         }
         // (an `any Container`, `any Container<Int>`: `assoc_exist.rs`)
         if let Some((p, _)) = self.pat_of(vt)

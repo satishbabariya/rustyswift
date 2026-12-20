@@ -38,15 +38,40 @@ The companion items are written only for protocols whose `any P` the program nam
 library exports), so programs without them generate nothing new; no runtime code beyond the
 generic `AnyBoxer` helpers.
 
+## Round 2
+
+- Structural results: an associated type inside a tuple, an Array, an Optional or a Dictionary
+  value (`[(Item, Int)]`, `[Key: Item]`) is erased piece by piece by the blanket impl, and an
+  argument of such a type is converted back (each erased associated value downcast).
+- `associatedtype Key: Hashable` (or `Equatable`, `Comparable`) erases to `any Hashable`, which
+  is `rustyswift_rt::SwiftAnyEq`: a `Box<dyn SwiftAny>` with `eq`/`hash`/`cmp` function pointers
+  captured from the concrete type when it is erased, so it is `Eq + Hash + Ord` itself.
+- Refinement: a protocol that inherits a protocol with associated types has one too (a fixpoint).
+  Its companion trait has the members of the whole chain (each called through the protocol that
+  declares it), `Box<dyn __TsDyn_Q>` implements every protocol of the chain, and an `any Q`
+  converts to `any P` of a parent by boxing a copy. Parents from the standard library
+  (`Hashable`, `Equatable`, `Comparable`, `CustomStringConvertible`) become companion members
+  `__ts_dyn_eq`/`hash`/`cmp`/`describe` and impls of the std traits on `dyn __TsDyn_Q` (not on
+  the `Box`, which std already covers).
+- `where Key: Hashable` on its own associated types merges into their bounds (and into the
+  blanket impl's where clause); `where Item == Int` on an inherited one fixes it: no erasure.
+- `async` requirements become companion methods returning `Pin<Box<dyn Future>>`; subscript
+  requirements (the lowered trait's `SubscriptGet`/`SubscriptSet` supertraits) get companion
+  getters and setters and `SubscriptGet`/`SubscriptSet` impls on the box.
+- Opening an `any P` of a protocol without associated types but with `Self` requirements: a
+  `Self` result goes through the clone glue's `__ts_any_P`, a `Self` parameter through a new glue
+  member `__ts_open_P(&self, &dyn Any)` that downcasts.
+- A generic value in an `Any` prints as itself: `any_value` picks its describer with a
+  specialization trait (`TsDescriber`) of the runtime, which already uses `specialization`.
+
 ## Deviations (errors, Swift-style)
 
-- No `any P` when an associated type has a bound other than one protocol whose `any` exists
-  (`Hashable`, `Equatable`, compositions), or when `P` refines another protocol, has a `where`
-  clause, generic, `async` or subscript requirements, or is class-constrained.
-- On `any P`, a member taking an associated type or `Self`: Swift's own error. A member whose
-  result mentions an associated type other than as itself, an Optional or an Array of it
-  (`[(Item, Int)]`): an error, where Swift erases it.
-- Opening an `any P` of a protocol without associated types but with `Self`, static or
-  initializer requirements: an error.
-- A value of a generic type erased to `Any` prints as `<value>` (as any generic value boxed as
-  `Any`).
+- No `any P` when `P` has a `where` clause other than bounds on its own associated types or
+  `==` on an inherited one, is class-constrained, or is a standard library protocol
+  (`Identifiable`).
+- On `any P`, a member taking an associated type or `Self`: Swift's own error. A generic
+  requirement: an error (Swift calls it only on an opened value).
+- Opening an `any P` whose protocol has a static requirement without a default or an
+  initializer, or associated types and a generic requirement: an error. Opening the same
+  existential for two parameters of one type `T` is accepted, where Swift rejects it.
+- `any Hashable` compares with `==` (Swift requires `AnyHashable`).

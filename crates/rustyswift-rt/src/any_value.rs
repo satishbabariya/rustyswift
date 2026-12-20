@@ -98,7 +98,28 @@ fn describe<T: SwiftDescription>(v: &T, debug: bool) -> String {
 }
 
 fn any_value<T: Any + Clone>(value: T) -> AnyValue<T> {
-    AnyValue { value, describe: None, conforms: None, object: None }
+    AnyValue { value, describe: <T as TsDescriber>::ts_describer(), conforms: None, object: None }
+}
+
+/// How a value of type `T` is described, when `T` is printable: so an `Any` made from a value
+/// of a generic type (`func f<T>(_ x: T) -> Any { x }`) prints it, as Swift does.
+#[doc(hidden)]
+pub trait TsDescriber {
+    fn ts_describer() -> Option<fn(&Self, bool) -> String>;
+}
+
+impl<T> TsDescriber for T {
+    #[inline]
+    default fn ts_describer() -> Option<fn(&T, bool) -> String> {
+        None
+    }
+}
+
+impl<T: SwiftDescription> TsDescriber for T {
+    #[inline]
+    fn ts_describer() -> Option<fn(&T, bool) -> String> {
+        Some(describe::<T>)
+    }
 }
 
 /// `v` as an `Any`.
@@ -135,7 +156,7 @@ pub fn ts_any_described_with_conforms<T: Any + Clone + SwiftDescription>(v: T, c
 
 /// A class reference `v` (`object` is the same reference) as an `Any`.
 pub fn ts_any_object<T: Any + Clone>(v: T, object: Rc<dyn ClassObject>) -> Box<dyn SwiftAny> {
-    Box::new(AnyValue { object: Some(object), ..any_value(v) })
+    Box::new(AnyValue { object: Some(object), describe: None, ..any_value(v) })
 }
 
 /// `a`, keeping `object` as its class object when there is one (an `Any` made from an
@@ -227,6 +248,135 @@ impl<T: Any + Clone> AnyBoxPlain for AnyBoxer<T> {
     }
 }
 
+/// Swift's `any Hashable`, `any Equatable`, `any Comparable` (and their compositions): an `Any`
+/// that also compares, hashes and orders as its value does. Two values of different types are
+/// unequal and unordered. It is also the erasure of an associated type with such a bound in an
+/// existential (`assoc_exist.rs`). Built as `SwiftAnyEq::ts_new(any).ts_eq(&v).ts_hash(&v)`.
+pub struct SwiftAnyEq {
+    value: Box<dyn SwiftAny>,
+    eq: Option<fn(&dyn Any, &dyn Any) -> bool>,
+    hash: Option<fn(&dyn Any) -> u64>,
+    cmp: Option<fn(&dyn Any, &dyn Any) -> Option<std::cmp::Ordering>>,
+}
+
+impl SwiftAnyEq {
+    /// `value` (an `Any` of the value), comparing as nothing yet.
+    #[inline]
+    pub fn ts_new(value: Box<dyn SwiftAny>) -> Self {
+        SwiftAnyEq { value, eq: None, hash: None, cmp: None }
+    }
+    /// Compares as `T` (the value's type) does.
+    #[inline]
+    pub fn ts_eq<T: PartialEq + 'static>(mut self, _: &T) -> Self {
+        self.eq = Some(|a, b| matches!((a.downcast_ref::<T>(), b.downcast_ref::<T>()), (Some(a), Some(b)) if a == b));
+        self
+    }
+    /// Hashes as `T` does.
+    #[inline]
+    pub fn ts_hash<T: std::hash::Hash + 'static>(mut self, _: &T) -> Self {
+        self.hash = Some(|a| {
+            use std::hash::Hasher;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            if let Some(a) = a.downcast_ref::<T>() {
+                a.hash(&mut h);
+            }
+            h.finish()
+        });
+        self
+    }
+    /// Orders as `T` does.
+    #[inline]
+    pub fn ts_cmp<T: PartialOrd + 'static>(mut self, _: &T) -> Self {
+        self.cmp = Some(|a, b| match (a.downcast_ref::<T>(), b.downcast_ref::<T>()) {
+            (Some(a), Some(b)) => a.partial_cmp(b),
+            _ => None,
+        });
+        self
+    }
+    /// The value, as an `Any`.
+    #[inline]
+    pub fn ts_any_value(&self) -> Box<dyn SwiftAny> {
+        self.value.clone()
+    }
+    /// The value, for a downcast.
+    #[doc(hidden)]
+    #[inline]
+    pub fn __ts_dyn_any(&self) -> &dyn Any {
+        self.value.ts_as_any()
+    }
+    /// Its value's conformance to `proto` ([`SwiftConforms`]).
+    #[doc(hidden)]
+    #[inline]
+    pub fn __ts_dyn_conforms(&self, proto: &str) -> Option<Box<dyn Any>> {
+        self.value.ts_conforms(proto)
+    }
+}
+
+impl Clone for SwiftAnyEq {
+    #[inline]
+    fn clone(&self) -> Self {
+        SwiftAnyEq { value: self.value.clone(), eq: self.eq, hash: self.hash, cmp: self.cmp }
+    }
+}
+
+impl PartialEq for SwiftAnyEq {
+    #[inline]
+    fn eq(&self, o: &Self) -> bool {
+        match (self.eq, self.cmp) {
+            (Some(f), _) => f(self.value.ts_as_any(), o.value.ts_as_any()),
+            (None, Some(c)) => c(self.value.ts_as_any(), o.value.ts_as_any()) == Some(std::cmp::Ordering::Equal),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for SwiftAnyEq {}
+
+impl std::hash::Hash for SwiftAnyEq {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if let Some(f) = self.hash {
+            h.write_u64(f(self.value.ts_as_any()));
+        }
+    }
+}
+
+impl PartialOrd for SwiftAnyEq {
+    #[inline]
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        self.cmp.and_then(|c| c(self.value.ts_as_any(), o.value.ts_as_any()))
+    }
+}
+
+impl SwiftDescription for SwiftAnyEq {
+    #[inline]
+    fn description(&self) -> String {
+        self.value.description()
+    }
+    #[inline]
+    fn debugDescription(&self) -> String {
+        self.value.debugDescription()
+    }
+    #[inline]
+    fn ts_type_name(n: &mut crate::describe::TypeName) {
+        n.std("AnyHashable")
+    }
+}
+
+impl std::fmt::Display for SwiftAnyEq {
+    #[inline]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.value.description())
+    }
+}
+
+impl std::fmt::Debug for SwiftAnyEq {
+    #[inline]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.value.debugDescription())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,7 +397,7 @@ mod tests {
         assert!(ys[1].ts_as_any().is::<String>());
         assert!(!ys[2].ts_as_any().is::<i64>());
         assert_eq!(ys[1].debugDescription(), "\"a\"");
-        assert_eq!(ys[2].description(), "<value>");
+        assert_eq!(ys[2].description(), "[1]");
         assert_eq!(ts_conformance::<String>(ys[3].__ts_dyn_conforms("Named")).as_deref(), Some("kid"));
         assert!(ys[3].__ts_dyn_conforms("Aged").is_none());
         assert!(ys[0].__ts_dyn_conforms("Named").is_none());
@@ -255,5 +405,11 @@ mod tests {
         let p = (&&AnyBoxer(Kid, None)).ts_any_box();
         assert_eq!(d.description(), "3");
         assert_eq!(p.description(), "<value>");
+        let a = SwiftAnyEq::ts_new(ts_any_described(2i64)).ts_eq(&2i64).ts_hash(&2i64).ts_cmp(&2i64);
+        let b = SwiftAnyEq::ts_new(ts_any_described(3i64)).ts_eq(&3i64).ts_hash(&3i64).ts_cmp(&3i64);
+        let c = SwiftAnyEq::ts_new(ts_any_described(String::from("x"))).ts_eq(&String::new());
+        assert!(a == a.clone() && a != b && a != c && a < b);
+        assert_eq!(a.description(), "2");
+        assert_eq!(a.partial_cmp(&c), None);
     }
 }
