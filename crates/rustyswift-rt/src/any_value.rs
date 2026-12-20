@@ -1,9 +1,16 @@
 //! Swift's `Any`: a copyable box of any value, `Box<dyn SwiftAny>`, that a dynamic cast
 //! (`x as? Int`, `x as? any P`, `x is Point`) looks into through [`SwiftAny::ts_as_any`].
 //!
-//! The compiler boxes a value with [`ts_any`], or with [`ts_any_described`] when its type is
-//! printable, so that `print(x)` of an `Any` shows the value as Swift does. A value of
-//! unprintable type prints as `<value>`.
+//! The compiler boxes a value with [`ts_any`], or one of its variants when it knows more about
+//! the value's type: [`ts_any_described`] when the type is printable (so `print(x)` of an `Any`
+//! shows the value as Swift does; otherwise it prints as `<value>`), [`ts_any_conforming`] when
+//! the type lists its protocol conformances ([`SwiftConforms`]), [`ts_any_object`] for a class
+//! reference (a cast to a class sees its dynamic class).
+//!
+//! [`SwiftConforms`] is how a value answers `x as? any P` and `x is P` for a type the
+//! compiler's per-protocol table cannot name: a generic type (`Box<T>: P`) or a type of another
+//! module. Each struct and enum implements it (generated), and an existential's protocol hands
+//! it on (`__ts_conforms`).
 //!
 //! Every function here is generic or `#[inline]`: the runtime's own code is the same as without
 //! `Any`, so a program that does not use it compiles to the same machine code.
@@ -15,6 +22,20 @@ use std::rc::Rc;
 use crate::class::ClassObject;
 use crate::describe::SwiftDescription;
 
+/// The protocols a type conforms to, for a dynamic cast. `proto` is the protocol's name; the
+/// result is `Some` when the value conforms: the value boxed as the protocol's existential
+/// (`Box<dyn P>`, in a `Box<dyn Any>`), or `()` for a protocol with no existential
+/// (associated types, `Equatable`).
+pub trait SwiftConforms {
+    fn ts_conforms(&self, proto: &str) -> Option<Box<dyn Any>>;
+}
+
+/// What a conformance answer holds, as `T` (`Box<dyn P>`).
+#[inline]
+pub fn ts_conformance<T: 'static>(c: Option<Box<dyn Any>>) -> Option<T> {
+    c.and_then(|b| b.downcast::<T>().ok()).map(|b| *b)
+}
+
 /// The object of an `Any` box.
 pub trait SwiftAny: Any {
     /// A copy of the boxed value, boxed (`Any` has value semantics).
@@ -25,78 +46,106 @@ pub trait SwiftAny: Any {
     fn ts_describe(&self, debug: bool) -> Option<String>;
     /// The class object, when the value is a class reference (`x as? Animal` looks at its
     /// dynamic class, a subclass too).
-    fn ts_object(&self) -> Option<Rc<dyn ClassObject>> {
-        None
+    fn ts_object(&self) -> Option<Rc<dyn ClassObject>>;
+    /// The value's conformance to the protocol named `proto` ([`SwiftConforms`]), when its
+    /// type said.
+    fn ts_conforms(&self, proto: &str) -> Option<Box<dyn Any>>;
+    /// Keep `object` as the value's class object.
+    fn ts_set_object(&mut self, object: Rc<dyn ClassObject>);
+}
+
+/// A boxed value, and what the compiler knew about its type.
+#[doc(hidden)]
+pub struct AnyValue<T> {
+    value: T,
+    describe: Option<fn(&T, bool) -> String>,
+    conforms: Option<fn(&T, &str) -> Option<Box<dyn Any>>>,
+    object: Option<Rc<dyn ClassObject>>,
+}
+
+impl<T: Clone> Clone for AnyValue<T> {
+    fn clone(&self) -> Self {
+        AnyValue { value: self.value.clone(), describe: self.describe, conforms: self.conforms, object: self.object.clone() }
     }
 }
 
-/// A value of a type that need not be printable.
-#[derive(Clone)]
-#[doc(hidden)]
-pub struct AnyPlain<T>(pub T);
-
-/// A value of a printable type.
-#[derive(Clone)]
-#[doc(hidden)]
-pub struct AnyDescribed<T>(pub T);
-
-impl<T: Any + Clone> SwiftAny for AnyPlain<T> {
+impl<T: Any + Clone> SwiftAny for AnyValue<T> {
     fn ts_clone_any(&self) -> Box<dyn SwiftAny> {
         Box::new(self.clone())
     }
     fn ts_as_any(&self) -> &dyn Any {
-        &self.0
-    }
-    fn ts_describe(&self, _debug: bool) -> Option<String> {
-        None
-    }
-}
-
-impl<T: Any + Clone + SwiftDescription> SwiftAny for AnyDescribed<T> {
-    fn ts_clone_any(&self) -> Box<dyn SwiftAny> {
-        Box::new(self.clone())
-    }
-    fn ts_as_any(&self) -> &dyn Any {
-        &self.0
+        &self.value
     }
     fn ts_describe(&self, debug: bool) -> Option<String> {
-        Some(if debug { self.0.debugDescription() } else { self.0.description() })
-    }
-}
-
-/// A class reference, with its object for a cast to a class.
-#[derive(Clone)]
-#[doc(hidden)]
-pub struct AnyObjectRef<T>(pub T, pub Rc<dyn ClassObject>);
-
-impl<T: Any + Clone> SwiftAny for AnyObjectRef<T> {
-    fn ts_clone_any(&self) -> Box<dyn SwiftAny> {
-        Box::new(self.clone())
-    }
-    fn ts_as_any(&self) -> &dyn Any {
-        &self.0
-    }
-    fn ts_describe(&self, _debug: bool) -> Option<String> {
-        Some(self.1.ts_object_description())
+        if let Some(d) = self.describe {
+            return Some(d(&self.value, debug));
+        }
+        self.object.as_ref().map(|o| o.ts_object_description())
     }
     fn ts_object(&self) -> Option<Rc<dyn ClassObject>> {
-        Some(Rc::clone(&self.1))
+        self.object.clone()
+    }
+    fn ts_conforms(&self, proto: &str) -> Option<Box<dyn Any>> {
+        self.conforms.and_then(|c| c(&self.value, proto))
+    }
+    fn ts_set_object(&mut self, object: Rc<dyn ClassObject>) {
+        self.object = Some(object);
     }
 }
 
-/// A class reference `v` (`object` is the same reference) as an `Any`.
-pub fn ts_any_object<T: Any + Clone>(v: T, object: Rc<dyn ClassObject>) -> Box<dyn SwiftAny> {
-    Box::new(AnyObjectRef(v, object))
+fn describe<T: SwiftDescription>(v: &T, debug: bool) -> String {
+    if debug { v.debugDescription() } else { v.description() }
+}
+
+fn any_value<T: Any + Clone>(value: T) -> AnyValue<T> {
+    AnyValue { value, describe: None, conforms: None, object: None }
 }
 
 /// `v` as an `Any`.
 pub fn ts_any<T: Any + Clone>(v: T) -> Box<dyn SwiftAny> {
-    Box::new(AnyPlain(v))
+    Box::new(any_value(v))
 }
 
 /// `v` (of a printable type) as an `Any`.
 pub fn ts_any_described<T: Any + Clone + SwiftDescription>(v: T) -> Box<dyn SwiftAny> {
-    Box::new(AnyDescribed(v))
+    Box::new(AnyValue { describe: Some(describe::<T>), ..any_value(v) })
+}
+
+/// `v` (of a type that lists its conformances) as an `Any`.
+pub fn ts_any_conforming<T: Any + Clone + SwiftConforms>(v: T) -> Box<dyn SwiftAny> {
+    Box::new(AnyValue { conforms: Some(<T as SwiftConforms>::ts_conforms), ..any_value(v) })
+}
+
+/// `v` (of a printable type that lists its conformances) as an `Any`.
+pub fn ts_any_conforming_described<T: Any + Clone + SwiftConforms + SwiftDescription>(v: T) -> Box<dyn SwiftAny> {
+    Box::new(AnyValue { describe: Some(describe::<T>), conforms: Some(<T as SwiftConforms>::ts_conforms), ..any_value(v) })
+}
+
+/// `v` as an `Any`, with how it answers conformance questions (an existential's value: through
+/// its protocol, `__ts_conforms`).
+pub fn ts_any_with_conforms<T: Any + Clone>(v: T, conforms: fn(&T, &str) -> Option<Box<dyn Any>>) -> Box<dyn SwiftAny> {
+    Box::new(AnyValue { conforms: Some(conforms), ..any_value(v) })
+}
+
+/// `v` (of a printable type) as an `Any`, with how it answers conformance questions (a
+/// standard type: the standard protocols it conforms to).
+pub fn ts_any_described_with_conforms<T: Any + Clone + SwiftDescription>(v: T, conforms: fn(&T, &str) -> Option<Box<dyn Any>>) -> Box<dyn SwiftAny> {
+    Box::new(AnyValue { describe: Some(describe::<T>), conforms: Some(conforms), ..any_value(v) })
+}
+
+/// A class reference `v` (`object` is the same reference) as an `Any`.
+pub fn ts_any_object<T: Any + Clone>(v: T, object: Rc<dyn ClassObject>) -> Box<dyn SwiftAny> {
+    Box::new(AnyValue { object: Some(object), ..any_value(v) })
+}
+
+/// `a`, keeping `object` as its class object when there is one (an `Any` made from an
+/// existential that holds a class reference).
+#[inline]
+pub fn ts_any_set_object(mut a: Box<dyn SwiftAny>, object: Option<Rc<dyn ClassObject>>) -> Box<dyn SwiftAny> {
+    if let Some(o) = object {
+        a.ts_set_object(o);
+    }
+    a
 }
 
 impl dyn SwiftAny {
@@ -112,6 +161,12 @@ impl dyn SwiftAny {
     #[inline]
     pub fn __ts_dyn_object(&self) -> Option<Rc<dyn ClassObject>> {
         self.ts_object()
+    }
+    /// Its value's conformance to `proto` ([`SwiftConforms`]).
+    #[doc(hidden)]
+    #[inline]
+    pub fn __ts_dyn_conforms(&self, proto: &str) -> Option<Box<dyn Any>> {
+        self.ts_conforms(proto)
     }
 }
 
@@ -148,14 +203,25 @@ impl SwiftDescription for Box<dyn SwiftAny> {
 mod tests {
     use super::*;
 
+    #[derive(Clone)]
+    struct Kid;
+    impl SwiftConforms for Kid {
+        fn ts_conforms(&self, proto: &str) -> Option<Box<dyn Any>> {
+            (proto == "Named").then(|| Box::new(String::from("kid")) as Box<dyn Any>)
+        }
+    }
+
     #[test]
     fn downcast_and_describe() {
-        let xs: Vec<Box<dyn SwiftAny>> = vec![ts_any_described(1i64), ts_any_described(String::from("a")), ts_any(vec![1u8])];
+        let xs: Vec<Box<dyn SwiftAny>> = vec![ts_any_described(1i64), ts_any_described(String::from("a")), ts_any(vec![1u8]), ts_any_conforming(Kid)];
         let ys = xs.clone();
         assert_eq!(ys[0].ts_as_any().downcast_ref::<i64>(), Some(&1));
         assert!(ys[1].ts_as_any().is::<String>());
         assert!(!ys[2].ts_as_any().is::<i64>());
         assert_eq!(ys[1].debugDescription(), "\"a\"");
         assert_eq!(ys[2].description(), "<value>");
+        assert_eq!(ts_conformance::<String>(ys[3].__ts_dyn_conforms("Named")).as_deref(), Some("kid"));
+        assert!(ys[3].__ts_dyn_conforms("Aged").is_none());
+        assert!(ys[0].__ts_dyn_conforms("Named").is_none());
     }
 }

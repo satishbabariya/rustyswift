@@ -285,6 +285,23 @@ impl<'a> Lcx<'a> {
                     self.stmt_into(&Stmt { kind: f, span: s.span }, out);
                     return;
                 }
+                // `for case (is Int, let y) in pairs { … }` (a cast inside the pattern) →
+                // `for __e in pairs { guard case (is Int, let y) = __e[, where] else { continue }; … }`
+                if *is_case && super::dyn_cast::has_nested_cast(pattern, true) {
+                    let psp = pattern.span;
+                    let el = Ident { name: self.gensym("cast_el"), span: psp };
+                    let el_e = Expr { kind: ExprKind::Ident(el.clone(), vec![]), span: psp };
+                    let mut conds = vec![Condition::Case { pattern: pattern.clone(), init: el_e, span: psp }];
+                    conds.extend(where_clause.iter().cloned().map(Condition::Expr));
+                    let cont = Stmt { kind: StmtKind::Continue(None), span: psp };
+                    let guard = Stmt { kind: StmtKind::Guard { conds, else_block: Block { stmts: vec![cont], span: psp } }, span: psp };
+                    let mut stmts = vec![guard];
+                    stmts.extend(body.stmts.iter().cloned());
+                    let pat = Pattern { kind: PatternKind::Ident(el), span: psp };
+                    let f = StmtKind::For { label: label.clone(), is_case: false, is_await: *is_await, pattern: pat, seq: seq.clone(), where_clause: None, body: Block { stmts, span: body.span } };
+                    self.stmt_into(&Stmt { kind: f, span: s.span }, out);
+                    return;
+                }
                 if !*is_case
                     && *is_await
                     && let Some(w) = self.for_await(label, pattern, seq, where_clause.as_ref(), body, s.span)
@@ -1062,6 +1079,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── guard / do-catch
 
     fn guard(&mut self, conds: &[Condition], else_block: &Block, out: &mut ThinVec<r::Stmt>, sp: rustc_span::Span) {
+        // (the casts inside a `case` pattern, as conditions after it)
+        let expanded = self.expand_cast_conditions(conds);
+        let conds = expanded.as_deref().unwrap_or(conds);
         for (ci, c) in conds.iter().enumerate() {
             // a binding read by a later condition counts as used
             let others: Vec<&Condition> = conds.iter().enumerate().filter(|(j, _)| *j != ci).map(|(_, c)| c).collect();

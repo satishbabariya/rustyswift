@@ -1,0 +1,7 @@
+# Casts of values of Shapes (generic types too) to the library's protocols and to the app's.
+[package]
+name = "ShapesApp"
+type = "bin"
+
+[dependencies]
+Shapes = { path = "../Shapes" }

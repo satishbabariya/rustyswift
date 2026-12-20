@@ -3333,6 +3333,16 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        // (the value's conformances, for a dynamic cast to another protocol: `dyn_cast.rs`,
+        // `conformance_items`)
+        if clone_glue && self.conformance_glue {
+            let src = "trait X { #[doc(hidden)] fn __ts_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> where Self: 'static { ::std::option::Option::None } }";
+            for parsed in crate::tokens::parse_items(&self.sess.psess, src, sp) {
+                if let r::ItemKind::Trait(t) = parsed.kind {
+                    items.extend(t.items);
+                }
+            }
+        }
         let name = self.ident(&p.name);
         let mut out = thin_vec![self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)];
         if clone_glue {
@@ -3351,11 +3361,29 @@ impl<'a> Lcx<'a> {
             } else {
                 (String::new(), String::new())
             };
+            // (an `Any` made from an `any P` holds the value, which answers conformance
+            // questions through `P`)
+            let to_any = if self.conformance_glue {
+                format!("::rustyswift_rt::ts_any_with_conforms(::std::clone::Clone::clone(self), |__x: &__T, __p: &str| <__T as {pn}>::__ts_conforms(__x, __p))")
+            } else {
+                "::rustyswift_rt::ts_any(::std::clone::Clone::clone(self))".to_string()
+            };
+            // (and, through the object `dyn P`: its conformances, and the `Any` of its value
+            // with the class object it may be, `__ts_object`, `object_cast_impls`)
+            let dyn_conforms = if self.conformance_glue {
+                self.object_cast_protos.insert(pn.clone());
+                format!(
+                    "#[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> {{ <Self as {pn}>::__ts_conforms(self, __p) }} \
+                     #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_to_any(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> {{ ::rustyswift_rt::ts_any_set_object(<Self as {glue_name}>::__ts_to_any_{pn}(self), <Self as {pn}>::__ts_object(self)) }}"
+                )
+            } else {
+                String::new()
+            };
             let src = format!(
                 "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ ::std::unreachable!() }} {meta_decl} }}\n\
-                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ ::rustyswift_rt::ts_any(::std::clone::Clone::clone(self)) }} {meta_impl} }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ {to_any} }} {meta_impl} }}\n\
                  impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n\
-                 impl dyn {pn} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_as_any_{pn}() }} }}\n"
+                 impl dyn {pn} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_as_any_{pn}() }} {dyn_conforms} }}\n"
             );
             let glue = crate::tokens::parse_items(&self.sess.psess, &src, sp);
             if glue.len() != 4 {

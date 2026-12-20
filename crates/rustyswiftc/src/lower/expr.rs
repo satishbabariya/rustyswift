@@ -8511,6 +8511,9 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── if / switch
 
     pub fn conditions(&mut self, conds: &[Condition], sp: rustc_span::Span) -> PExpr {
+        // (the casts inside a `case` pattern, as conditions after it)
+        let expanded = self.expand_cast_conditions(conds);
+        let conds = expanded.as_deref().unwrap_or(conds);
         let mut acc: Option<PExpr> = None;
         // names bound by earlier conditions of this chain (`if let p = …, let a = p.address`)
         let mut chain_bound: Vec<String> = vec![];
@@ -8969,16 +8972,7 @@ impl Lcx<'_> {
     }
 
     fn nested_cast_cases(&mut self, s: &SwitchExpr) -> Option<SwitchExpr> {
-        fn has_nested(p: &Pattern, top: bool) -> bool {
-            match &p.kind {
-                PatternKind::Cast(i, _) => !top || has_nested(i, false),
-                PatternKind::Is(_) => !top,
-                PatternKind::Binding { inner, .. } | PatternKind::OptionalSome(inner) | PatternKind::Typed(inner, _) => has_nested(inner, top),
-                PatternKind::Tuple(ps) => ps.iter().any(|p| has_nested(p, false)),
-                PatternKind::EnumCase { payload: Some(ps), .. } => ps.iter().any(|a| has_nested(&a.pattern, false)),
-                _ => false,
-            }
-        }
+        use super::dyn_cast::has_nested_cast as has_nested;
         if !s.cases.iter().flat_map(|c| &c.items).any(|i| has_nested(&i.pattern, true)) {
             return None;
         }
@@ -9026,11 +9020,31 @@ impl Lcx<'_> {
             for it in &c.items {
                 let (mut conds, mut pre) = (vec![], vec![]);
                 let pattern = rewrite(self, &it.pattern, true, &mut conds, &mut pre);
-                if !conds.is_empty() && it.where_clause.is_some() {
-                    self.err(it.pattern.span, "a `case` with a cast inside its pattern cannot also have a `where` clause yet");
+                // (a `where` clause runs after the casts' tests; one that reads a name an `as`
+                // binds is a closure that binds them first: `{ let s = __cast as! String;
+                // return s.count > 3 }()`)
+                let mut where_clause = it.where_clause.clone();
+                if let Some(wc) = &where_clause
+                    && !pre.is_empty()
+                {
+                    let wsp = wc.span;
+                    let mut stmts = pre.clone();
+                    stmts.push(Stmt { kind: StmtKind::Return(Some(wc.clone())), span: wsp });
+                    let clo = Closure {
+                        captures: vec![],
+                        params: Some(vec![]),
+                        effects: Effects::default(),
+                        ret: Some(crate::index::named_type("Bool")),
+                        body: Block { stmts, span: wsp },
+                        key_path: None,
+                        global_actor: None,
+                        sendable: false,
+                    };
+                    let callee = Expr { kind: ExprKind::Closure(Box::new(clo)), span: wsp };
+                    where_clause = Some(Expr { kind: ExprKind::Call(Box::new(callee), vec![]), span: wsp });
                 }
-                let mut w = it.where_clause.clone();
-                for cnd in conds {
+                let mut w: Option<Expr> = None;
+                for cnd in conds.into_iter().chain(where_clause) {
                     w = Some(match w {
                         None => cnd,
                         Some(a) => Expr { span: a.span, kind: ExprKind::Binary(BinOp::And, Box::new(a), Box::new(cnd)) },
