@@ -2171,7 +2171,7 @@ impl<'a> Lcx<'a> {
                 let n = ancestors.len();
                 let ps = fparams(self, n);
                 let clo = self.rb.closure(ps, None, level, true, asp);
-                let (call, try_kind) = super_init_call(&body.stmts[j]).expect("super.init");
+                let (call, try_kind, awaited) = super_init_call(&body.stmts[j]).expect("super.init");
                 let csp = self.sp(call.span);
                 let failable_target = match &call.kind {
                     ExprKind::Call(_, args) => self.ix.inits.get(sup).is_some_and(|v| v.iter().any(|f| f.failable && f.labels == args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect::<Vec<_>>())),
@@ -2181,6 +2181,7 @@ impl<'a> Lcx<'a> {
                 if let ExprKind::Call(c, _) = &mut call.kind {
                     **c = Expr { kind: ExprKind::Ident(Ident { name: sup.clone(), span: c.span }, vec![]), span: c.span };
                 }
+                let call = if awaited { Expr { kind: ExprKind::Await(Box::new(call.clone())), span: call.span } } else { call };
                 let call = match try_kind {
                     Some(k) => Expr { kind: ExprKind::Try(k, Box::new(call.clone())), span: call.span },
                     None => call.clone(),
@@ -2274,10 +2275,16 @@ impl<'a> Lcx<'a> {
         }
         args.push(clo);
         let mut path = self.rb.path(&["Self", &part_name], ksp);
-        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
-            span: ksp,
-            args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(self.own_ty(&cname, &cname, ksp))), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp)))],
-        })));
+        // (a generic initializer's own type parameters first: inferred)
+        let mut targs: ThinVec<r::AngleBracketedArg> = generics
+            .params
+            .iter()
+            .filter(|g| matches!(g.kind, r::GenericParamKind::Type { .. }))
+            .map(|_| r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp))))
+            .collect();
+        targs.push(r::AngleBracketedArg::Arg(r::GenericArg::Type(self.own_ty(&cname, &cname, ksp))));
+        targs.push(r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(ksp))));
+        path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: ksp, args: targs })));
         let mut v = self.rb.call(self.rb.expr_path(path), args, ksp);
         if init.effects.is_async {
             v = self.rb.await_(v, ksp);
@@ -2332,20 +2339,33 @@ impl<'a> Lcx<'a> {
     }
 }
 
-/// `super.init(…)` (or `try super.init(…)`) as a statement: the call (whose callee the caller
-/// replaces with the superclass's name) and its `try`.
-fn super_init_call(s: &Stmt) -> Option<(Expr, Option<TryKind>)> {
+/// `super.init(…)` (or `try super.init(…)`, `await super.init(…)`) as a statement: the call
+/// (whose callee the caller replaces with the superclass's name), its `try` and whether it is
+/// awaited.
+fn super_init_call(s: &Stmt) -> Option<(Expr, Option<TryKind>, bool)> {
     let StmtKind::Expr(e) = &s.kind else { return None };
-    let (inner, k) = match &e.kind {
-        ExprKind::Try(k, inner) => (&**inner, Some(*k)),
-        _ => (e, None),
-    };
+    let mut inner = e;
+    let mut k = None;
+    let mut awaited = false;
+    loop {
+        match &inner.kind {
+            ExprKind::Try(t, i) => {
+                k = Some(*t);
+                inner = i;
+            }
+            ExprKind::Await(i) => {
+                awaited = true;
+                inner = i;
+            }
+            _ => break,
+        }
+    }
     let ExprKind::Call(c, args) = &inner.kind else { return None };
     let ExprKind::Member(b, n) = &c.kind else { return None };
     if !matches!(b.kind, ExprKind::Super) || n.name != "init" {
         return None;
     }
-    Some((Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span: c.span }), args.clone()), span: inner.span }, k))
+    Some((Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::SelfType, span: c.span }), args.clone()), span: inner.span }, k, awaited))
 }
 
 /// Replaces the type parameters named in `map` (`T` → `i64`).

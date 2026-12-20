@@ -1,0 +1,14 @@
+["Shape", "Triangle"]
+[0, 3] ["shape", "triangle"]
+["shape", "triangle"] ["triangle"]
+triangle
+shape true
+shape Shape
+triangle Triangle
+1
+3
+["triangle", "shape"]
+triangle
+true ["t": "triangle"]
+Shape
+Triangle

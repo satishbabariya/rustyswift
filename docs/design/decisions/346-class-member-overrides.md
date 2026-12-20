@@ -51,13 +51,11 @@ metatype reach a client's overrides (`tests/modules/packages/GalleryApp`, verifi
 
 ## Not done (errors, or documented in the book)
 
-- Overriding a generic or `async` `class func` (not dyn-compatible slots), and overriding a
+Some of what this note left undone was done later: type members of extensions, `async`
+overrides, failable, throwing and `async` `required` initializers, and metatype elements in
+closures ([#553 leftovers](553-class-type-member-leftovers.md)). Still not done:
+
+- Overriding a generic `class func` (its slot would not be dyn-compatible), and overriding a
   `class` member in a hierarchy of generic classes: errors. Calling them works, statically.
-- A type member declared in an extension of the class is an ordinary static member: `Self` in it
-  is the extended class (the extension is lowered outside the class's metatype).
-- A `required init` that is failable or throws has no slot: constructing through a metatype
-  with it is the "must use a 'required' initializer" error.
-- A call through a metatype needs the metatype's class known at the call:
-  `types.map { $0.init() }` needs its closure parameter annotated.
 - Metatypes of other types (`Int.Type`) and of hierarchies without metatypes are unchanged:
   printable unit values.

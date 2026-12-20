@@ -1518,7 +1518,11 @@ impl<'a> Lcx<'a> {
                 && let Some((x, _)) = self.meta_base(base)
             {
                 if name.name == "init" {
-                    return Some(named_type(&x));
+                    // (an `init?` makes an optional, #553)
+                    let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                    let failable = self.ix.inits.get(&x).is_some_and(|v| v.iter().any(|f| f.failable && f.labels == labels));
+                    let t = named_type(&x);
+                    return Some(if failable { Type { span: t.span, kind: TypeKind::Optional(Box::new(t)) } } else { t });
                 }
                 if let Some(y) = self.static_declarer(&x, &name.name)
                     && let Some(f) = self.method_on(&y, &name.name, args)
