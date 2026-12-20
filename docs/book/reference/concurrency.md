@@ -600,7 +600,9 @@ parallel follows from what they hold, as Swift decides from Sendable and actor i
   `await`: `Task.detached`, the children of a task group, `async let`, and `Task { }` in
   nonisolated code.
 - A task that holds a value that is not Sendable (an object of a class that is not Sendable, a
-  closure, an `AsyncStream`) stays on the thread that started it. It still runs
+  closure, an `AsyncThrowingStream`) stays on the thread that started it. An `AsyncStream` of
+  Sendable elements and its continuation are Sendable: producers on several workers can yield
+  into one stream. It still runs
   concurrently with the other tasks there, but not at the same time as them. A program that
   Swift 6 rejects for such a capture ("sending … risks causing data races") is accepted and runs
   that task on one thread.
@@ -721,9 +723,8 @@ What the threaded executor guarantees, and what it does not:
 - **Traps.** A trap in a task on any worker stops the program, as a trap on the main thread does.
   When every task is waiting and nothing can resume them, the program traps, as before.
 - **Not yet:** `@Sendable async` closures that cross threads (they keep a task on its worker);
-  `AsyncStream` continuations shared between threads; Swift 6's "sending … risks causing data
-  races" errors. A `@globalActor actor G`'s own methods run on `G.shared`, separately from the
-  code marked `@G`. A library and the program that imports it must be compiled for the same executor; a
+  `AsyncThrowingStream` continuations shared between threads; Swift 6's "sending … risks causing
+  data races" errors. A library and the program that imports it must be compiled for the same executor; a
   package does that for its dependencies.
 
 ## Async protocol requirements and function parameters

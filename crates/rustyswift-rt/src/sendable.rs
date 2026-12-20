@@ -27,4 +27,6 @@ impl<T: ?Sized> !SwiftSendable for SelfRef<T> {}
 // on one thread.
 impl<T> SwiftSendable for crate::task::Task<T> {}
 impl<T> SwiftSendable for crate::task::stream::Continuation<T> {}
+#[cfg(feature = "mt")]
+impl<T> SwiftSendable for crate::task::stream::ThrowingContinuation<T> {}
 impl<T> SwiftSendable for crate::task::stream::CheckedContinuation<T> {}
