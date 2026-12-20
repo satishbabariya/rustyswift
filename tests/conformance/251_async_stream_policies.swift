@@ -51,16 +51,21 @@ for v in [1, 2, 3] {
 queueIn.finish()
 for await r in queue { print("handled", r) }
 
-// a consumer that waits gets each reading as it comes, so nothing is dropped
+// a consumer that keeps up (it acknowledges each reading) gets them all, so nothing is dropped
 let (live, liveIn) = AsyncStream.makeStream(of: Reading.self, bufferingPolicy: .bufferingOldest(1))
+let (acks, acksIn) = AsyncStream.makeStream(of: Int.self)
 let monitor = Task {
     var seen: [Int] = []
-    for await r in live { seen.append(r.value) }
+    for await r in live {
+        seen.append(r.value)
+        acksIn.yield(r.value)
+    }
     return seen
 }
+var acked = acks.makeAsyncIterator()
 for v in 1...3 {
-    await Task.yield()
     if case .dropped = liveIn.yield(Reading(sensor: "light", value: v)) { print("light \(v) dropped") }
+    _ = await acked.next()
 }
 liveIn.finish()
 print("monitor saw", await monitor.value)
