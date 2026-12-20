@@ -70,7 +70,8 @@ pub fn type_source(t: &Type) -> String {
                 Some(None) => " throws".into(),
                 None => String::new(),
             };
-            format!("({}){}{throws} -> {}", list(params, ", "), if effects.is_async { " async" } else { "" }, type_source(ret))
+            let actor = effects.global_actor.as_ref().map_or(String::new(), |a| format!("@{a} "));
+            format!("{actor}({}){}{throws} -> {}", list(params, ", "), if effects.is_async { " async" } else { "" }, type_source(ret))
         }
         TypeKind::Some(ts) => format!("some {}", list(ts, " & ")),
         TypeKind::Any(ts) => format!("any {}", list(ts, " & ")),

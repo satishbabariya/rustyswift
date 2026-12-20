@@ -6234,7 +6234,7 @@ impl<'a> Lcx<'a> {
                     let ft = Type {
                         kind: TypeKind::Function {
                             params: vec![],
-                            effects: Effects { is_async: false, throws: Some(None), rethrows: false },
+                            effects: Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None },
                             ret: Box::new(Type { kind: TypeKind::Infer, span: a.value.span }),
                         },
                         span: a.value.span,
@@ -7317,7 +7317,15 @@ impl<'a> Lcx<'a> {
                 cell_caps.push(n);
             }
         }
-        let isolation = self.closure_isolation(c);
+        let mut isolation = self.closure_isolation(c);
+        // (`let f: @MainActor () -> Int = { mainOnly() }`)
+        if isolation == super::isolation::Isolation::Inherit
+            && let Some(TypeKind::Function { effects, .. }) = expected.map(|t| &t.kind)
+            && let Some(a) = &effects.global_actor
+            && self.isolations.actors.contains(a)
+        {
+            isolation = super::isolation::Isolation::Actor(a.clone());
+        }
         self.fns.push(FnCtx {
             isolation,
             init,

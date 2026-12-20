@@ -508,7 +508,7 @@ impl Lcx<'_> {
     fn spawn_call(&mut self, ty: &str, f: &str, fut: Box<r::Expr>, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
         let args = if throws {
             let infer = self.rb.ty_infer(sp);
-            let res = self.result_ty(infer, &Effects { is_async: false, throws: Some(None), rethrows: false }, sp);
+            let res = self.result_ty(infer, &Effects { is_async: false, throws: Some(None), rethrows: false, global_actor: None }, sp);
             Some(thin_vec![res])
         } else {
             None

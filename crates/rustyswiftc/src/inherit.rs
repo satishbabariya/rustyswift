@@ -411,7 +411,7 @@ pub fn rewrite_with_externals(file: &mut File, externals: &mut [crate::module::U
     }
     let own = file.items.len();
     let counts: Vec<usize> = externals.iter().map(|u| u.file.items.len()).collect();
-    let mut all = File { items: std::mem::take(&mut file.items), span: file.span, inactive: vec![] };
+    let mut all = File { items: std::mem::take(&mut file.items), span: file.span, inactive: vec![], actor_fn_types: file.actor_fn_types };
     for u in externals.iter_mut() {
         all.items.append(&mut u.file.items);
     }

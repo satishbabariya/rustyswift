@@ -114,7 +114,7 @@ pub fn combine(units: &[Unit]) -> File {
     }
     let lo = units.iter().map(|u| u.lo).min().unwrap_or(0);
     let hi = units.iter().map(|u| u.hi()).max().unwrap_or(0);
-    File { items, span: rustyswift_syntax::Span::new(lo, hi), inactive: units.iter().flat_map(|u| u.file.inactive.iter().copied()).collect() }
+    File { items, span: rustyswift_syntax::Span::new(lo, hi), inactive: units.iter().flat_map(|u| u.file.inactive.iter().copied()).collect(), actor_fn_types: units.iter().any(|u| u.file.actor_fn_types) }
 }
 
 // ─────────────────────────────────────────────────────────────── interfaces
