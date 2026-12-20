@@ -179,6 +179,20 @@ print(try f(-1))
 Fatal error: Error raised at top level: bad
 ```
 
+A `try` on an expression that calls no throwing function is only a warning, as in Swift ("no
+calls to throwing functions occur within 'try' expression"), and the value is used as it is.
+`try?` of it is an optional, and `try!` of it is the value:
+
+```swift
+func double(_ x: Int) -> Int { x * 2 }
+let a = try double(2)
+print(a, try? double(3) as Any, try! double(4))
+```
+
+```output
+4 Optional(6) 8
+```
+
 Inside a function that does not throw, a `try` outside `do`/`catch` is an error:
 
 ```swift,fail
