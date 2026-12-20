@@ -380,6 +380,9 @@ impl Lcx<'_> {
             };
         }
         if self.group_handle_throws(base).is_some() && matches!(name.name.as_str(), "isEmpty" | "isCancelled") {
+            if let Some(child) = self.group_child_type(base) {
+                self.check_group_child(&child, &[name.span], None);
+            }
             let b = self.expr(base);
             return Some(self.rb.method(b, &name.name, self.sp(name.span), ThinVec::new(), sp));
         }
@@ -790,6 +793,16 @@ impl Lcx<'_> {
         }
     }
 
+    /// The child type of a task group handle (`TaskGroup<R>`), when known.
+    /// (Or, when only the enclosing `withTaskGroup` knows it, the one it reported.)
+    fn group_child_type(&self, e: &Expr) -> Option<Type> {
+        let known = self.type_of(e).and_then(|t| match &t.kind {
+            TypeKind::Path(segs) => segs.last()?.generic_args.first().filter(|a| !matches!(a.kind, TypeKind::Infer)).cloned(),
+            _ => None,
+        });
+        known.or_else(|| self.group_children.last().cloned().flatten())
+    }
+
     /// `withTaskGroup(of: T.self) { group in … }` →
     /// `with_task_group(move |group: TaskGroup<T>| async move { … }).await`
     fn with_group(&mut self, id: &Ident, args: &[Arg], sp: rustc_span::Span) -> Box<r::Expr> {
@@ -803,6 +816,25 @@ impl Lcx<'_> {
             ExprKind::Member(b, n) if n.name == "self" => super::expr::type_of_type_expr(b),
             _ => None,
         });
+        // (`of: (Int, R).self`: a tuple, for the check only)
+        let checked = elem.clone().or_else(|| {
+            args.iter().find(|a| a.label.as_ref().is_some_and(|l| l.name == "of")).and_then(|a| match &a.value.kind {
+                ExprKind::Member(b, n) if n.name == "self" => match &b.kind {
+                    ExprKind::Tuple(es) if es.iter().all(|e| e.label.is_none()) => {
+                        let ts = es.iter().map(|e| super::expr::type_of_type_expr(&e.value)).collect::<Option<Vec<_>>>()?;
+                        let n = ts.len();
+                        Some(Type { kind: TypeKind::Tuple(ts, vec![None; n]), span: b.span })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+        });
+        let reported = checked.as_ref().is_some_and(|t| {
+            let lo = args.last().map_or(id.span.lo, |a| a.value.span.lo);
+            self.check_group_child(t, &[id.span], Some(Span { lo, hi: lo + 1 }))
+        });
+        self.group_children.push(checked.filter(|_| reported));
         let group_name = if throws { "ThrowingTaskGroup" } else { "TaskGroup" };
         let seg = |n: &str, g: Vec<Type>| PathSegment { name: Ident { name: n.into(), span: Span::DUMMY }, generic_args: g };
         let group_ty = Type { kind: TypeKind::Path(vec![seg(group_name, vec![elem.clone().unwrap_or_else(super::tyenv::infer_ty)])]), span: Span::DUMMY };
@@ -815,6 +847,7 @@ impl Lcx<'_> {
         self.closure_force_throws = throws;
         self.closure_param_hint = vec![Some(group_ty)];
         let clo = self.closure(c, None, false, sp);
+        self.group_children.pop();
         // the group parameter's Rust type: `TaskGroup<T>` / `ThrowingTaskGroup<T, Box<dyn Error>>`
         let el = match &elem {
             Some(t) => self.ty(t, super::ty::TyPos::Other),
@@ -858,6 +891,13 @@ impl Lcx<'_> {
     /// `group.addTask { … }`, `group.next()`, `group.waitForAll()`, `group.cancelAll()`
     fn group_call(&mut self, base: &Expr, name: &Ident, args: &[Arg], throws: bool, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
         let nsp = self.sp(name.span);
+        // (not the `next()` a `for await` over the group calls, `for_await_loop`: reported there)
+        if matches!(name.name.as_str(), "addTask" | "next" | "waitForAll" | "cancelAll")
+            && name.span != base.span
+            && let Some(child) = self.group_child_type(base)
+        {
+            self.check_group_child(&child, &[name.span], None);
+        }
         match name.name.as_str() {
             "addTask" => {
                 let Some(Arg { value: Expr { kind: ExprKind::Closure(c), .. }, .. }) = args.last() else {
@@ -999,7 +1039,14 @@ impl Lcx<'_> {
             Some(throws) if throws && !tried => {
                 self.err(seq.span, "a throwing task group's results are read with `for try await`");
             }
-            Some(_) => {}
+            Some(_) => {
+                if let Some(child) = self.group_child_type(inner) {
+                    // (twice, as Swift reports it; the spans differ so that the emitter does
+                    // not take the second for a duplicate)
+                    let at = Span { lo: span.lo, hi: span.lo + 3 };
+                    self.check_group_child(&child, &[at, Span { hi: span.lo + 1, ..at }], None);
+                }
+            }
             None => return Some(self.for_await_sequence(label, pattern, tried, inner, where_clause, body, seq.span, span)),
         }
         Some(self.for_await_loop(label, pattern, tried, inner, where_clause, body, seq.span, span))

@@ -284,6 +284,55 @@ impl<'a> Lcx<'a> {
         self.non_sendable(t, &params, &sendable, &mut vec![]).is_some()
     }
 
+    /// Swift 6 (and `-strict-concurrency=complete`, as warnings): a task group's child type
+    /// must be Sendable. Swift reports "type 'R' does not conform to the 'Sendable' protocol" at
+    /// `withTaskGroup` (and, for a concrete type, at its body), each use of the group
+    /// (`addTask`, `next()`, `isEmpty`, …), and twice at a `for await` over it (conformance program 214).
+    /// Returns whether it reported.
+    pub(super) fn check_group_child(&mut self, t: &Type, at: &[rustyswift_syntax::Span], body: Option<rustyswift_syntax::Span>) -> bool {
+        if self.region_mode == super::region::RegionMode::Off {
+            return false;
+        }
+        let params: Vec<String> = self.generic_names.iter().flatten().cloned().collect();
+        let sendable: HashSet<String> = params
+            .iter()
+            .filter(|p| self.generic_protocols(p).iter().any(|b| self.is_sendable_protocol(b) || b == "Actor"))
+            .cloned()
+            .collect();
+        let Some(ns) = self.non_sendable(t, &params, &sendable, &mut vec![]) else { return false };
+        // a generic parameter's note is at its declaration
+        let param_at = params.contains(&ns.ty).then(|| {
+            let mut ds: Vec<_> = self.generic_decls.iter().collect();
+            ds.sort_by_key(|(d, _)| std::cmp::Reverse(**d));
+            ds.into_iter().find_map(|(_, g)| g.params.iter().find(|p| p.name.name == ns.ty).map(|p| p.name.span))
+        });
+        let warn = self.region_mode == super::region::RegionMode::Warn;
+        let msg = format!("type '{}' does not conform to the 'Sendable' protocol", ns.ty);
+        let mut spans = at.to_vec();
+        if param_at.is_none()
+            && let Some(b) = body
+        {
+            spans.insert(1.min(spans.len()), b);
+        }
+        for sp in spans {
+            let d = if warn {
+                rustyswift_syntax::Diagnostic::warning(sp, format!("{msg}; this is an error in the Swift 6 language mode"))
+            } else {
+                rustyswift_syntax::Diagnostic::error(sp, msg.clone())
+            };
+            // a class's note is at its name, when it was lowered already
+            let class_at = || {
+                let n = ns.note.strip_prefix("class '")?.split('\'').next()?;
+                self.lowered_classes.iter().find(|(c, _, _)| c == n).map(|(_, sp, _)| *sp)
+            };
+            self.diags.push(match param_at.flatten().or_else(class_at) {
+                Some(p) => d.with_label(p, ns.note.clone()),
+                None => d.with_note(ns.note.clone()),
+            });
+        }
+        true
+    }
+
     /// Which references of classes conform to protocol `p` (not class-constrained) through a
     /// forwarding impl: (`Rc<__T>`, `Arc<__T>`). `Arc` when a `Sendable` class of this module
     /// conforms, and always for a protocol refining `Sendable`. (So a client's `Sendable` class

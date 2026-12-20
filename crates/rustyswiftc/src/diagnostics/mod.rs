@@ -187,11 +187,15 @@ impl SwiftEmitter {
             if matches!(diag.level(), rustc_errors::Level::Warning(_)) {
                 self.shown_warnings += 1;
             }
-            // one Swift error for a value that fails `SwiftSendable`, `Send` and `Sync`
+            // one Swift error for a value that fails `SwiftSendable`, `Send` and `Sync`, and for
+            // a name defined twice
             if diag.is_error()
                 && let [(m, _)] = diag.messages.as_slice()
                 && let Some(text) = m.as_str()
-                && (text.ends_with("does not conform to the 'Sendable' protocol") || text.contains("in a '@Sendable' closure"))
+                && (text.ends_with("does not conform to the 'Sendable' protocol")
+                    || text.contains("in a '@Sendable' closure")
+                    // a type and its generated helper trait (`__TsClone_P`), both defined twice
+                    || (text.starts_with("the name `") && text.ends_with("` is defined multiple times")))
                 && let Some(sp) = diag.span.primary_span()
                 && !self.sendable_shown.insert((text.to_string(), sp.lo().0, sp.hi().0))
             {
@@ -328,7 +332,7 @@ fn is_rust_only_note(msg: &str) -> bool {
         // which of the runtime's same-named trait methods a call reached (`append` on an Array
         // and on a String), and those not imported
         || msg.contains("call is resolved to the method in")
-        || (msg.starts_with("additionally, there ") && msg.contains("isn't in scope"))
+        || (msg.starts_with("additionally, there ") && (msg.contains("isn't in scope") || msg.contains("aren't in scope")))
 }
 
 impl SwiftEmitter {
@@ -491,7 +495,13 @@ impl SwiftEmitter {
             kept.clear();
         // `T: Sendable` (`rustyswift_rt::SwiftSendable`, an auto trait): rustc names the part
         // that is not Sendable, which for a class is its self pointer
-        } else if let Some(ty) = title.strip_prefix("type '").and_then(|r| r.strip_suffix("' does not conform to the 'Sendable' protocol")).or_else(|| thread_safety_type(&title)) {
+        // (the lowering's own report, with no error code, is in Swift's words already: `sendable.rs`)
+        } else if let Some(ty) = title
+            .strip_prefix("type '")
+            .and_then(|r| r.strip_suffix("' does not conform to the 'Sendable' protocol"))
+            .or_else(|| thread_safety_type(&title))
+            .filter(|_| diag.code.is_some())
+        {
             let ty = ty.strip_prefix("rustyswift_rt::SelfRef<").and_then(|t| t.strip_suffix('>')).unwrap_or(ty);
             let mut ty = rewrite_code(ty);
             // a trait object prints in parentheses: `((Int) -> Int)`
@@ -537,7 +547,15 @@ impl SwiftEmitter {
             });
             kept.clear();
         // the runtime's helper traits, in Swift's words (#317)
-        } else if let Some((msg, label, note)) = runtime_trait_error(&title) {
+        } else if let Some((mut msg, label, note)) = runtime_trait_error(&title) {
+            // `[1] + 1` also fails the `+=` that `+` is built on: the operator written
+            if title.contains("protocol `SwiftConcatAssign<")
+                && let Some(sp) = diag.span.primary_span()
+                && !self.snippet(sp).is_some_and(|s| s.contains("+="))
+                && !self.sm.span_to_next_source(sp).is_ok_and(|s| s.trim_start().starts_with("+="))
+            {
+                msg = msg.replacen("`+=`", "`+`", 1);
+            }
             diag.messages = vec![(DiagMessage::from(msg), Style::NoStyle)];
             let mut span = MultiSpan::new();
             for sp in diag.span.primary_spans() {
@@ -549,9 +567,13 @@ impl SwiftEmitter {
             kept.clear();
         }
         // `Double(k)` with `k: Int?`: the runtime's conversion trait has no such source (#317)
+        // (or Rust's `From`, for a `String` or a `Character`)
         if let Some(rest) = title.strip_prefix("type `")
             && let Some((target, rest)) = rest.split_once('`')
-            && let Some(source) = rest.strip_prefix(" does not conform to protocol `ConvertFrom<").and_then(|r| r.strip_suffix(">`"))
+            && let Some(source) = rest
+                .strip_prefix(" does not conform to protocol `ConvertFrom<")
+                .or_else(|| rest.strip_prefix(" does not conform to protocol `From<"))
+                .and_then(|r| r.strip_suffix(">`"))
         {
             let source = source.strip_prefix("borrowing ").unwrap_or(source);
             diag.messages = vec![(DiagMessage::from(format!("no exact matches in call to initializer of `{target}`")), Style::NoStyle)];
@@ -625,6 +647,57 @@ impl SwiftEmitter {
                 "pass the value as a parameter: a generic or recursive nested function, or one with an `inout`, variadic or default-argument parameter, cannot capture".into(),
             ));
         }
+        // E0063 for a class's hidden self-pointer field: a memberwise call (`Solo(name: "a")`)
+        // to a class, which has no memberwise initializer
+        if let Some(ty) = title.strip_prefix("missing field `__rustyswift_self` in initializer of `").and_then(|r| r.strip_suffix('`')) {
+            diag.messages = vec![(DiagMessage::from(format!("no initializer of `{ty}` takes these arguments")), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            for sp in diag.span.primary_spans() {
+                span.push_primary_span(*sp);
+                span.push_span_label(*sp, format!("a class has no memberwise initializer: declare `init` in `{ty}`"));
+            }
+            diag.span = span;
+            diag.code = None;
+        }
+        // E0034: two extensions' members of one name, in Swift's words
+        if title == "multiple applicable items in scope"
+            && let Some(name) = diag.span.span_labels_raw().iter().find_map(|(_, l)| {
+                let l = fmt(l);
+                l.strip_prefix("multiple `").and_then(|r| r.strip_suffix("` found")).map(str::to_string)
+            })
+        {
+            diag.messages = vec![(DiagMessage::from(format!("ambiguous use of `{name}`")), Style::NoStyle)];
+        }
+        // notes that still name what the lowering generated (`rustyswift_rt::Character` in a
+        // list of conformances, `__CoreExt_Array_92`, a generated local) are Rust detail
+        // (and a class operator's trait, which "no type conforms to" yet, is not a protocol)
+        let operator = title.contains("operator `") && title.contains(" cannot be applied to ");
+        let children: Vec<Subdiag> = children
+            .into_iter()
+            .filter_map(|mut c| {
+                let m: String = c.messages.iter().map(|(m, _)| fmt(m)).collect();
+                if operator && (m == "no type conforms to this protocol yet" || m.contains("protocol operator `") || m.contains("trait operator `")) {
+                    return None;
+                }
+                if !text::has_generated_name(&m) {
+                    return Some(c);
+                }
+                // "the following traits define an item `advanced(by:)`, …:" with one candidate
+                // per line: keep the candidates the program declared
+                let mut lines = m.lines();
+                let head = lines.next()?;
+                let items: Vec<&str> = lines.collect();
+                if !head.ends_with(':') || items.is_empty() || !items.iter().all(|l| l.trim_start().starts_with("candidate #")) {
+                    return None;
+                }
+                let kept: Vec<&str> = items.into_iter().filter(|l| !text::has_generated_name(l)).collect();
+                if kept.is_empty() || text::has_generated_name(head) {
+                    return None;
+                }
+                c.messages = vec![(DiagMessage::from(format!("{head}\n{}", kept.join("\n"))), Style::NoStyle)];
+                Some(c)
+            })
+            .collect();
         diag.children = children;
         diag.suggestions = Suggestions::Enabled(kept);
         diag.args = args;
@@ -904,6 +977,10 @@ impl SwiftEmitter {
         let parts = &subst.parts;
         let one = |span: Span, snippet: String| Substitution { parts: vec![SubstitutionPart { span, snippet }] };
         let joined: String = parts.iter().map(|p| p.snippet.as_str()).collect();
+        // a fix that writes or names a generated name (`return __p6`)
+        if text::has_generated_name(&joined) || text::has_generated_name(&rewrite_message(&msg)) {
+            return Rewritten::Drop;
+        }
         // lifetimes (`&'static self`, `+ '_`) have no Swift spelling
         if joined.contains("'static") || joined.contains("'_") || joined.contains("'a") {
             return Rewritten::Drop;
@@ -1148,6 +1225,16 @@ fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> 
                 "a `String` is expected here".to_string(),
                 Some("convert it with `String(…)` or string interpolation".to_string()),
             )),
+            // `a += b`, `a + b` on strings and arrays (the runtime's concatenation traits)
+            "SwiftConcat" | "SwiftConcatAssign" => {
+                let op = if name == "SwiftConcat" { "+" } else { "+=" };
+                let arg = arg.strip_prefix("borrowing ").unwrap_or(arg);
+                Some((
+                    format!("binary operator `{op}` cannot be applied to operands of type `{ty}` and `{arg}`"),
+                    format!("`{ty}` cannot be joined with `{arg}`"),
+                    None,
+                ))
+            }
             "SwiftRepeating" => Some((
                 format!("no exact matches in call to initializer of `{ty}`"),
                 format!("`{ty}(repeating:count:)` does not take a `{arg}`"),
@@ -1171,6 +1258,15 @@ fn runtime_trait_error(title: &str) -> Option<(String, String, Option<String>)> 
             ("`Self` is any `Collection`", None)
         };
         return Some((format!("value of type 'Self' has no member '{m}'"), label.to_string(), help));
+    }
+    // a member a class's initializer uses but the class does not declare: the initializer is
+    // generic over the class's own type (`__S`, `lower/item.rs`)
+    if let Some(rest) = title.strip_prefix("no method named `")
+        && let Some((m, rest)) = rest.split_once('`')
+        && rest.starts_with(" found for type `__S` ")
+    {
+        let m = text::demangle(m);
+        return Some((format!("value of type 'Self' has no member '{m}'"), "`Self` is this class".to_string(), None));
     }
     // `for v in group` over an async sequence: "the method `iter` exists for type `ForIn<X>`, but …"
     if let Some(rest) = title.strip_prefix("the method `iter` exists for type `ForIn<")
