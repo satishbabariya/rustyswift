@@ -567,3 +567,161 @@ mod parallel {
         assert!(all.iter().all(|&s| s == 28), "{all:?}");
     }
 }
+
+/// Actors (stage 4): an actor's state is touched by one job at a time on any worker, and the
+/// actor is reentrant at suspension points.
+mod actors {
+    use super::*;
+    use crate::SyncField;
+
+    struct Account {
+        queue: ActorQueue,
+        balance: SyncField<i64>,
+        log: SyncField<Vec<i64>>,
+    }
+
+    impl Actor for Account {
+        fn actor_queue(&self) -> &ActorQueue {
+            &self.queue
+        }
+    }
+
+    impl Account {
+        fn new(balance: i64) -> Arc<Account> {
+            Arc::new(Account { queue: ActorQueue::new(), balance: SyncField::new(balance), log: SyncField::new(vec![]) })
+        }
+        /// a synchronous method: called from outside under `enter`
+        fn deposit(&self, n: i64) {
+            // a read-modify-write that would lose updates without the queue
+            let b = self.balance.get("Account.balance");
+            std::hint::black_box(&b);
+            self.balance.set("Account.balance", b + n);
+        }
+        /// an `async` method: its body is `isolated`
+        async fn deposit_slowly(&self, n: i64) {
+            isolated(self, async move {
+                for _ in 0..n {
+                    self.deposit(1);
+                    yield_now().await;
+                }
+            })
+            .await
+        }
+        /// reentrancy: `self.balance += await other()` reads after the suspension
+        async fn add_after(&self, other: Arc<Account>) {
+            isolated(self, async move {
+                let v = {
+                    let _g = enter(&other).await;
+                    other.balance.get("Account.balance")
+                };
+                yield_now().await;
+                self.balance.modify("Account.balance", |b| *b += v);
+                self.log.modify("Account.log", |l| l.push(v));
+                // a call of another async method of the same actor passes through
+                self.deposit_slowly(1).await;
+            })
+            .await
+        }
+    }
+
+    async fn deposit_from_outside(a: &Arc<Account>, n: i64) {
+        let _g = enter(a).await;
+        a.deposit(n);
+    }
+
+    #[test]
+    fn a_counter_under_many_tasks_on_many_workers() {
+        for n in [1, 2, 4] {
+            let total = block_on_threads(n, async {
+                let a = Account::new(0);
+                let tasks: Vec<Task<()>> = (0..50)
+                    .map(|i| {
+                        let a = a.clone();
+                        Task::spawn(async move {
+                            for _ in 0..100 {
+                                if i % 2 == 0 {
+                                    deposit_from_outside(&a, 1).await;
+                                } else {
+                                    a.deposit_slowly(1).await;
+                                }
+                            }
+                        })
+                    })
+                    .collect();
+                for t in tasks {
+                    t.value().await;
+                }
+                let _g = enter(&a).await;
+                a.balance.get("Account.balance")
+            });
+            assert_eq!(total, 5000, "{n} workers");
+        }
+    }
+
+    #[test]
+    fn reentrant_calls_do_not_deadlock() {
+        for n in [1, 2, 4] {
+            let (x, y) = block_on_threads(n, async {
+                let a = Account::new(10);
+                let b = Account::new(20);
+                let (a2, b2) = (a.clone(), b.clone());
+                let t1 = Task::spawn(async move { a2.add_after(b2).await });
+                let (a3, b3) = (a.clone(), b.clone());
+                let t2 = Task::spawn(async move { b3.add_after(a3).await });
+                t1.value().await;
+                t2.value().await;
+                let x = {
+                    let _g = enter(&a).await;
+                    a.balance.get("Account.balance")
+                };
+                let y = {
+                    let _g = enter(&b).await;
+                    b.balance.get("Account.balance")
+                };
+                (x, y)
+            });
+            // each read the other before or after (part of) the other's update
+            assert!([31, 51, 52].contains(&x) && [31, 41, 42].contains(&y) && (x == 31 || y == 31), "{n} workers: {x} {y}");
+        }
+    }
+
+    #[test]
+    fn global_actors_have_one_queue_each() {
+        let a = global_actor("Ledger");
+        let b = global_actor("Ledger");
+        let c = global_actor("Bank");
+        assert!(std::ptr::eq(a, b));
+        assert!(!std::ptr::eq(a, c));
+        static COUNT: crate::Global<i64> = crate::Global::lazy(|| 0);
+        let n = block_on_threads(4, async {
+            let tasks: Vec<Task<()>> = (0..20)
+                .map(|_| {
+                    Task::spawn(async {
+                        for _ in 0..50 {
+                            isolated(global_actor("Ledger"), async {
+                                let v = COUNT.get("count");
+                                yield_now().await;
+                                // reentrant: another job may have run meanwhile
+                                COUNT.modify("count", |c| *c += 1);
+                                std::hint::black_box(v);
+                            })
+                            .await;
+                        }
+                    })
+                })
+                .collect();
+            for t in tasks {
+                t.value().await;
+            }
+            COUNT.get("count")
+        });
+        assert_eq!(n, 1000);
+    }
+
+    #[test]
+    fn an_actor_task_is_send() {
+        fn check<T: Send>(_: &T) {}
+        let a = Account::new(0);
+        check(&async move { a.deposit_slowly(3).await });
+    }
+}
