@@ -54,6 +54,11 @@ impl<'a> Lcx<'a> {
         self.out_of_line_defaults().contains(&(owner.to_string(), field.to_string()))
     }
 
+    /// Does a stored-property default of the struct `name` name its generic parameters?
+    pub fn defaults_name_generics(&self, name: &str) -> bool {
+        self.ix.structs.get(name).is_some_and(|i| i.field_defaults.values().any(|d| names_any(d, &i.generic_params)))
+    }
+
     fn out_of_line_defaults(&mut self) -> Rc<HashSet<Key>> {
         if let Some(s) = &self.out_of_line_defaults {
             return s.clone();
@@ -67,6 +72,16 @@ impl<'a> Lcx<'a> {
         }
         // a default is lowered to a function when it can reach itself
         let mut out = HashSet::default();
+        // or when it names the struct's generic parameters (`Heap<Entry>(…)`, where the
+        // nested `Entry` is `PQ__nested__Entry<Value, Priority>`): they are not in scope
+        // where the default would be inlined
+        for (owner, info) in &self.ix.structs {
+            for (field, d) in &info.field_defaults {
+                if names_any(d, &info.generic_params) {
+                    out.insert((owner.clone(), field.clone()));
+                }
+            }
+        }
         for (key, start) in &edges {
             let mut seen: HashSet<&Key> = HashSet::default();
             let mut work: Vec<&Use> = start.iter().collect();
@@ -152,4 +167,13 @@ impl<'a> Lcx<'a> {
         let n = crate::index::type_head_name(self.ix.alias_targets.get(name)?)?;
         self.ix.structs.contains_key(&n).then_some(n)
     }
+}
+
+/// Does `e` name any of `params` (a type in it, or a name)?
+fn names_any(e: &Expr, params: &[String]) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    let dump = format!("{e:?}");
+    params.iter().any(|p| dump.contains(&format!("name: {p:?}")))
 }

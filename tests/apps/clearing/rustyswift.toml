@@ -1,0 +1,6 @@
+# A bank clearing simulation with actors: accounts and an audit log are actors, payment
+# requests arrive on an AsyncStream, independent work fans out in task groups, and failed
+# transfers are errors that roll back.
+[package]
+name = "clearing"
+type = "bin"

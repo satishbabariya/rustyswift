@@ -1,0 +1,5 @@
+# Generic data structures: a binary heap and a priority queue (Dijkstra, heap sort, top-k), an LRU
+# cache on a class linked list with weak back-pointers, and a trie for autocompletion.
+[package]
+name = "structures"
+type = "bin"

@@ -127,6 +127,17 @@ pub fn builtin_protocol(name: &str) -> Option<&'static [&'static [&'static str]]
 }
 
 impl<'a> Lcx<'a> {
+    /// The target of a member `typealias` of the type being declared, named without
+    /// qualification (`Node` for `typealias Node = ListNode<Key, Value>`).
+    pub fn own_member_alias(&self, name: &str) -> Option<Type> {
+        if self.is_generic_name(name) || self.ix.structs.contains_key(name) || self.ix.enums.contains_key(name) || self.ix.protocols.contains_key(name) {
+            return None;
+        }
+        self.self_types.iter().rev().filter(|t| self.ix.structs.contains_key(*t) || self.ix.enums.contains_key(*t)).find_map(|t| {
+            self.ix.member_aliases.get(t)?.get(name).filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == name)).cloned()
+        })
+    }
+
     pub fn ty(&mut self, t: &Type, pos: TyPos) -> Box<r::Ty> {
         // inside a parameter's type, `some P` may be nested (`_ xs: [some Animal]` is
         // `Vec<impl Animal>`, an argument-position `impl Trait`, as in Swift)
@@ -517,13 +528,7 @@ impl<'a> Lcx<'a> {
         // sequence, used as `AnyIterator<Element>`) is its target
         if let [seg] = segs
             && seg.generic_args.is_empty()
-            && !self.is_generic_name(&seg.name.name)
-            && !self.ix.structs.contains_key(&seg.name.name)
-            && !self.ix.enums.contains_key(&seg.name.name)
-            && !self.ix.protocols.contains_key(&seg.name.name)
-            && let Some(target) = self.self_types.iter().rev().filter(|t| self.ix.structs.contains_key(*t) || self.ix.enums.contains_key(*t)).find_map(|t| {
-                self.ix.member_aliases.get(t)?.get(&seg.name.name).filter(|a| !matches!(&a.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == seg.name.name)).cloned()
-            })
+            && let Some(target) = self.own_member_alias(&seg.name.name)
         {
             return self.ty(&target, TyPos::Other);
         }

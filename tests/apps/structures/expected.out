@@ -1,0 +1,32 @@
+== heap
+[1, 2, 2, 4, 6, 7, 8, 9]
+["pear", "kiwi", "fig", "apple"]
+top 17 count 4
+drain [17, 11, 5, 3] empty true
+top3 bob:95 dee:95 flo:77
+  [1] fix outage
+  [2] review
+  [3] write report
+  [3] lunch
+  A: 0 via A
+  B: 3 via A->C->B
+  C: 1 via A->C
+  D: 4 via A->C->B->D
+  E: 7 via A->C->B->D->E
+== lru
+LRU(3/3)[c=3, b=2, a=1]
+LRU(3/3)[d=4, a=1, c=3] evicted ["b:2"]
+["e", "b", "d"] ["d", "b", "e"]
+b = 20 zz = -1
+LRU(3/3)[g=7, f=6, b=20] evicted ["b:2", "c:3", "a:1", "d:4", "e:5"]
+hits 2 misses 1
+live blobs 2 keys [4, 3]
+live after 0
+== trie
+words 8
+car? true ca? false CART? true
+prefix car: 6 do: 2 x: 0
+["car", "card", "care", "careful", "cart"]
+["car", "card", "care"]
+["dog", "dot"] []
+common prefix: inter | empty trie: []

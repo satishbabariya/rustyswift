@@ -1148,7 +1148,7 @@ impl<'a> Lcx<'a> {
         let bsp = self.sp(body.span);
         // a body that always leaves (`return`/`throw` last) never reaches `Ok`: its `Ok` type is
         // `Infallible`, so the whole `do` diverges when every catch clause does too (#64)
-        let diverges = matches!(body.stmts.last().map(|s| &s.kind), Some(StmtKind::Return(_) | StmtKind::Throw(_)));
+        let diverges = always_leaves(&body.stmts);
         // a body that completes leaves the whole `do` at once (`break 'done`), skipping the catch
         // clauses: the inner block only ever yields an error, so a variable the body initializes
         // (`let x: T; do { x = try f() } catch { return }`) is initialized after the `do` (#255)
@@ -1919,4 +1919,30 @@ fn task_uses(x: &str, rest: &[Stmt]) -> bool {
             _ => true,
         })
     })
+}
+
+/// Does a body always leave its function (its last statement a `return` or `throw`, or a
+/// `switch` / `if`-`else` each of whose branches does)?
+fn always_leaves(stmts: &[Stmt]) -> bool {
+    match stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Throw(_)) => true,
+        Some(StmtKind::Expr(e)) => expr_always_leaves(e),
+        _ => false,
+    }
+}
+
+fn expr_always_leaves(e: &Expr) -> bool {
+    match &e.kind {
+        // (a `break` in a case may leave only the `switch`)
+        ExprKind::Switch(sw) => !sw.cases.is_empty() && sw.cases.iter().all(|c| always_leaves(&c.body) && !format!("{:?}", c.body).contains("Break(")),
+        ExprKind::If(i) => {
+            always_leaves(&i.then_block.stmts)
+                && match &i.else_branch {
+                    Some(ElseBranch::If(e)) => expr_always_leaves(e),
+                    Some(ElseBranch::Block(b)) => always_leaves(&b.stmts),
+                    None => false,
+                }
+        }
+        _ => false,
+    }
 }

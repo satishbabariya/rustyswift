@@ -1,0 +1,3 @@
+sum -1 15 0
+first failed: bad("empty")
+rule true big false
