@@ -1017,6 +1017,12 @@ impl<'a> Lcx<'a> {
     }
 
     fn member_expr_type(&self, base: &Expr, name: &Ident) -> Option<Type> {
+        // `Int?.none`, `Optional<Int>.none`
+        if name.name == "none"
+            && let Some(t) = super::expr::optional_type_expr(self.ix, base)
+        {
+            return Some(Type { kind: TypeKind::Optional(Box::new(t)), span: base.span });
+        }
         // a computed type property (or `.self`) of a class with a metatype (`meta.rs`)
         if !self.ix.hierarchy.meta.is_empty()
             && let Some((x, _)) = self.meta_base(base)
@@ -1033,11 +1039,11 @@ impl<'a> Lcx<'a> {
                 TypeRef::Named(n, _) | TypeRef::Builtin(n, _) => n.clone(),
                 TypeRef::SelfType => self.self_type_name()?,
             };
-            // `S.self` of a struct, an enum or a class outside a hierarchy: its metatype, `S.Type`
-            // (`metatype_value_member`)
+            // `S.self` of a struct, an enum, a number type or a class outside a hierarchy: its
+            // metatype, `S.Type` (`metatype_value_member`)
             if name.name == "self"
-                && matches!(&t, TypeRef::Named(_, g) if g.is_empty())
-                && (self.ix.structs.contains_key(&tname) || self.ix.enums.contains_key(&tname))
+                && matches!(&t, TypeRef::Named(_, g) | TypeRef::Builtin(_, g) if g.is_empty())
+                && (self.ix.structs.contains_key(&tname) || self.ix.enums.contains_key(&tname) || (matches!(&t, TypeRef::Builtin(..)) && numeric_rust(&tname).is_some()))
                 && (!self.ix.classes.contains_key(&tname) || !self.in_hierarchy(&tname))
             {
                 return Some(super::meta::metatype_of(&tname));
@@ -1553,19 +1559,35 @@ impl<'a> Lcx<'a> {
         let [seg] = segs.as_slice() else { return None };
         let n = &seg.name.name;
         let std_seq = |p: &String| (p == "Sequence" || super::is_collection_protocol(p)) && !self.ix.protocols.contains_key(p);
-        if !seg.generic_args.is_empty()
-            || self.ix.structs.get(n).is_some_and(|s| !s.generic_params.is_empty())
-            || !self.ix.conformances.get(n).is_some_and(|ps| ps.iter().any(std_seq))
-        {
+        // a generic collection: `Ring<Int>`, or `self`'s own `Ring` inside it, whose elements are
+        // its own `Element` (#233)
+        let gps = self.ix.structs.get(n).map(|s| s.generic_params.clone()).unwrap_or_default();
+        let map: HashMap<String, Type> = if gps.is_empty() {
+            if !seg.generic_args.is_empty() {
+                return None;
+            }
+            HashMap::default()
+        } else if seg.generic_args.len() == gps.len() {
+            gps.iter().cloned().zip(seg.generic_args.iter().cloned()).collect()
+        } else if seg.generic_args.is_empty() && self.self_type_name().as_deref() == Some(n.as_str()) {
+            HashMap::default()
+        } else {
+            return None;
+        };
+        if !self.ix.conformances.get(n).is_some_and(|ps| ps.iter().any(std_seq)) {
             return None;
         }
+        let gps_empty = gps.is_empty();
         let index = self.ix.property_type(n, "startIndex").map(|t| self.norm_ty(t));
         if let Some(index) = index
             && let Some(s) = self.ix.subscripts.get(n).and_then(|subs| {
                 subs.iter().find(|s| s.generics.is_empty() && matches!(s.params.as_slice(), [p] if p.label.is_none() && crate::overloads::type_text(&self.norm_cow(&p.ty)) == crate::overloads::type_text(&index)))
             })
         {
-            return Some(s.ret.clone());
+            return Some(subst(&s.ret, &map, None));
+        }
+        if !gps_empty {
+            return None;
         }
         let mi = self.method_on(n, "makeIterator", &[])?;
         let it = self.norm_ty(&self.ret_of(&mi, Some(t))?);

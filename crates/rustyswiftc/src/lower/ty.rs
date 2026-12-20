@@ -387,6 +387,9 @@ impl<'a> Lcx<'a> {
                     && let [el] = seg.generic_args.as_slice()
                     && super::is_collection_protocol(&seg.name.name)
                     && !self.ix.protocols.contains_key(&seg.name.name)
+                    // (not of `Character`s, which may be a `String`: a collection, not a Rust
+                    // sequence)
+                    && !matches!(&el.kind, TypeKind::Path(e) if e.len() == 1 && e[0].name.name == "Character")
                 {
                     let el = self.ty(el, TyPos::Other);
                     let mut path = self.rb.global_path(&["rustyswift_rt"], sp);

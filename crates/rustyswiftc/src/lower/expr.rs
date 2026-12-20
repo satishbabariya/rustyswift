@@ -2545,6 +2545,16 @@ impl<'a> Lcx<'a> {
             path.segments.last_mut().unwrap().args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
             return self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp);
         }
+        // `Int?.none`, `Optional<Int>.none`: `Option::<i64>::None`
+        if name.name == "none"
+            && let Some(t) = optional_type_expr(self.ix, base)
+        {
+            let ty = self.ty(&t, TyPos::Other);
+            let mut path = self.rb.global_path(&["std", "option", "Option", "None"], sp);
+            let n = path.segments.len();
+            path.segments[n - 2].args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs { span: sp, args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(ty))] })));
+            return self.rb.expr_path(path);
+        }
         // `T.Stride.zero`: the zero of an associated type of a generic parameter,
         // `<T::Stride as ::rustyswift_rt::AdditiveArithmetic>::zero()`
         if name.name == "zero"
@@ -3548,6 +3558,17 @@ impl<'a> Lcx<'a> {
     pub fn opaque_collection(&self, t: &Type) -> bool {
         matches!(&self.norm_cow(t).kind, TypeKind::Some(ps) if ps.len() == 1
             && crate::index::type_head_name(&ps[0]).is_some_and(|n| super::is_collection_protocol(&n) && !self.ix.protocols.contains_key(&n)))
+    }
+
+    /// The element type of an opaque `some Collection<T>`: `T`.
+    fn opaque_collection_elem(&self, t: &Type) -> Option<Type> {
+        match &self.norm_cow(t).kind {
+            TypeKind::Some(ps) if ps.len() == 1 && self.opaque_collection(t) => match &ps[0].kind {
+                TypeKind::Path(segs) if segs.len() == 1 && segs[0].generic_args.len() == 1 => Some(segs[0].generic_args[0].clone()),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// The runtime collection trait providing `method` (a lowered name) on `base`, a value of an
@@ -4628,6 +4649,8 @@ impl<'a> Lcx<'a> {
                 let r = if info.is_none()
                     && matches!(name.name.as_str(), "map" | "flatMap")
                     && (matches!(base.kind, ExprKind::SelfValue) || self.borrowable_place(base))
+                    // (a local at its last use is moved: liveness, `last_receivers`)
+                    && !matches!(&base.kind, ExprKind::Ident(id, _) if self.last_receivers.contains(&id.span))
                     && let Some(TypeKind::Optional(e)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
                     && self.copyable_by_clone(&self.norm_ty(&e))
                     && !self.is_class_ref(&self.norm_ty(&e))
@@ -4866,13 +4889,29 @@ impl<'a> Lcx<'a> {
         }
         let target = self.fns.last().and_then(|f| f.init_value.clone())?;
         let base = if n.name == "init" { "init" } else { n.name.as_str() };
-        let c = self.construct_with(&TypeRef::SelfType, base, args, callee.span, sp);
         let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         let mangled = mangle(base, &labels);
-        let failable = self
-            .self_type_name()
-            .and_then(|t| self.ix.inits.get(&t))
-            .is_some_and(|fs| fs.iter().any(|f| f.mangled == mangled && f.failable));
+        // in an extension of a standard type (`extension Int { init?(hex: String) {
+        // self.init(hex, radix: 16) } }`): the standard initializer, as `Int(hex, radix: 16)`
+        // reads, failable when that is
+        let std_self = self.self_type_name().filter(|t| {
+            n.name == "init"
+                && super::ty::builtin_type(t).is_some()
+                && !self.ix.types.contains(t)
+                && !self.ix.inits.get(t).is_some_and(|fs| fs.iter().any(|f| f.mangled == mangled))
+        });
+        let (c, failable) = if let Some(t) = std_self {
+            let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: t, span: callee.span }, vec![]), span: callee.span }), args.to_vec()), span: callee.span };
+            let failable = matches!(self.type_of(&call).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Optional(_)));
+            (self.expr(&call), failable)
+        } else {
+            let c = self.construct_with(&TypeRef::SelfType, base, args, callee.span, sp);
+            let failable = self
+                .self_type_name()
+                .and_then(|t| self.ix.inits.get(&t))
+                .is_some_and(|fs| fs.iter().any(|f| f.mangled == mangled && f.failable));
+            (c, failable)
+        };
         let c = if failable {
             let v = self.gensym("init");
             let some = self.rb.pat_some(self.rb.pat_ident(&v, false, sp), sp);
@@ -5599,6 +5638,14 @@ impl<'a> Lcx<'a> {
                 for ((p, m), orig) in substituted.iter().zip(mapping).zip(&f.params) {
                     let single = if let ArgMap::Arg(i) = m { Some(i) } else { None };
                     let v = match m {
+                        // a generic `C: Collection` (not a Rust sequence) passed for a
+                        // `some Sequence<T>`: an Array of its elements, `ts_collection_array(&c)`
+                        ArgMap::Arg(i) if self.collection_for_some_sequence(&args[i].value, orig) => {
+                            let v = if is_place_like(&args[i].value) { self.place(&args[i].value, false) } else { self.expr(&args[i].value) };
+                            let vsp = v.span;
+                            let r = self.rb.addr_of(false, v, vsp);
+                            self.rb.call_global(&["rustyswift_rt", "ts_collection_array"], thin_vec![r], vsp)
+                        }
                         // a `Self` parameter of an `extension BinaryInteger` member, called on a
                         // generic `T: BinaryInteger`: the argument is a `T` (a literal too)
                         ArgMap::Arg(i)
@@ -6010,6 +6057,12 @@ impl<'a> Lcx<'a> {
                 // (not the predicate of `ys.contains { $0 == nil }` over optionals, #217)
                 Callee::Method(recv, _) if element_arg(i) && a.label.as_ref().is_none_or(|l| l.name == "of") && !(matches!(a.value.kind, ExprKind::Closure(_)) && matches!(base, "contains" | "firstIndex" | "lastIndex")) => match (&elem, recv) {
                     (Some(e), _) => Some(e.clone()),
+                    // `word().contains("e")` on a `some Collection<Character>`: its element
+                    (None, _) if let Callee::Method(_, Some(t)) = callee
+                        && let Some(e) = self.opaque_collection_elem(t) =>
+                    {
+                        Some(e)
+                    }
                     (None, Recv::Unknown) if base != "reduce" => Some(infer_ty()),
                     (None, _) => None,
                 },
@@ -6623,6 +6676,23 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is `value` a generic `C: Collection` that is not a Rust sequence (or `self` in an
+    /// `extension Collection`), passed for a `some Sequence<T>` (or `S: Sequence`) parameter `p`?
+    fn collection_for_some_sequence(&self, value: &Expr, p: &Param) -> bool {
+        // (`some Sequence<T>` is a type parameter of the callee's by now: `<__Some0: Sequence>`)
+        let seq_param = match &p.ty.kind {
+            TypeKind::Some(ps) => ps.len() == 1 && crate::index::type_head_name(&ps[0]).as_deref() == Some("Sequence"),
+            TypeKind::Path(segs) if segs.len() == 1 => self.callee_bounds.iter().any(|(n, b)| *n == segs[0].name.name && b.iter().any(|q| q == "Sequence")),
+            _ => false,
+        };
+        seq_param
+            && !self.ix.protocols.contains_key("Sequence")
+            && matches!(p.mode, ParamMode::Owned | ParamMode::Consuming)
+            && self.is_generic_collection(value)
+            && !self.type_of(value).is_some_and(|t| self.opaque_collection(&t))
+            && !matches!(self.type_of(value).map(|t| self.norm_ty(&t).kind), Some(TypeKind::Path(segs)) if segs.len() == 1 && self.generic_protocols(&segs[0].name.name).iter().any(|q| q == "Sequence"))
+    }
+
     pub(super) fn arg_for_param(&mut self, a: &Arg, p: &Param) -> PExpr {
         let sp = self.sp(a.span);
         let generic = type_is_generic(&p.ty, self);
@@ -6906,6 +6976,13 @@ impl<'a> Lcx<'a> {
                 ("String", [_, ..]) if super::format::is_printf_format_call(args) => return self.printf_format_removed(args, sp),
                 // `String(x, format: ".2")`, `"\(x, format: ".2")"`: Rust's format spec (#427)
                 ("String", [_, _]) if super::format::is_format_spec_call(args) => return self.string_format_spec(args, sp),
+                // `String(word())` of a `some Collection<Character>`: its characters, joined
+                ("String", [a]) if a.label.is_none() && self.type_of(&a.value).is_some_and(|t| self.opaque_collection(&t)) => {
+                    let v = self.expr(&a.value);
+                    let vsp = v.span;
+                    let r = self.rb.addr_of(false, v, vsp);
+                    return self.rb.call_global(&["rustyswift_rt", "ts_string_of_chars"], thin_vec![r], sp);
+                }
                 ("String", [a]) if a.label.is_none() => {
                     // Swift's `String(_:)`: joins a sequence of characters, else describes the
                     // value like `print` → `(&&&::rustyswift_rt::StringInit(&x)).ts_string()`
@@ -7107,6 +7184,20 @@ impl<'a> Lcx<'a> {
         // generic param / unknown / enum: conventional constructors; `C()` with
         // `C: RangeReplaceableCollection` is the protocol's empty collection
         let rrc = self.is_generic_name(&tname) && self.generic_protocols(&tname).iter().any(|p| p == "RangeReplaceableCollection");
+        // `T()` with `T: Counter` and `extension Counter { init() … }`: `T::init()`
+        if args.is_empty()
+            && self.is_generic_name(&tname)
+            && let Some(o) = self.generic_protocols(&tname).into_iter().flat_map(|p| self.ix.owners_for(&p)).find(|o| {
+                self.ix.protocols.contains_key(o) && self.ix.inits.get(o).is_some_and(|fs| fs.iter().any(|f| f.params.is_empty() && f.generics.is_empty()))
+            })
+        {
+            let (mname, lowered, finfo) = self.resolve_args("init", args, Callee::Static(o));
+            let throws = finfo.as_ref().is_some_and(|f| f.throws) && self.in_known_try();
+            let mut p = self.type_ref_path(t, csp);
+            p.segments.push(r::PathSegment::from_ident(self.rb.ident(&mname, csp)));
+            let c = self.rb.call(self.rb.expr_path(p), lowered, sp);
+            return if throws { self.apply_try_inner(c, sp) } else { c };
+        }
         match args {
             [] => {
                 let mut p = self.type_ref_path(t, csp);
@@ -10812,5 +10903,16 @@ pub fn is_range_expr(e: &Expr) -> bool {
         ExprKind::Paren(x) => is_range_expr(x),
         ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..) => true,
         _ => false,
+    }
+}
+
+/// The wrapped type of an Optional written as a type expression: `Int?` (`Int` chained with
+/// `?`) or `Optional<Int>`, the standard one (not a program type of that name).
+pub fn optional_type_expr(ix: &crate::index::Index, e: &Expr) -> Option<Type> {
+    match &e.kind {
+        ExprKind::OptionalChain(inner) => type_of_type_expr(inner),
+        ExprKind::Ident(id, g) if id.name == "Optional" && g.len() == 1 && !ix.types.contains("Optional") => Some(g[0].clone()),
+        ExprKind::Paren(i) => optional_type_expr(ix, i),
+        _ => None,
     }
 }

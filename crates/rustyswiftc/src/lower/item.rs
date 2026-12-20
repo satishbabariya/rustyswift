@@ -3873,6 +3873,11 @@ impl<'a> Lcx<'a> {
                     None if coll_ext.is_some() && self.collection_assoc_used => {
                         thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "Collection"], sp), false)]
                     }
+                    // (`trait Ext: Sized` for a concrete standard type: `init?(hex:)` returns
+                    // `Option<Self>`)
+                    None if !seq_ext && coll_ext.is_none() && matches!(head.as_str(), "Int" | "Double" | "Float" | "Bool" | "String" | "Character" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "UInt" | "Int8" | "Int16" | "Int32" | "Int64") && !self.ix.types.contains(&head) => {
+                        thin_vec![self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], sp), false)]
+                    }
                     None => ThinVec::new(),
                 };
                 out.push(self.rb.trait_(tid, trait_generics, supers, sigs, public_trait, sp));

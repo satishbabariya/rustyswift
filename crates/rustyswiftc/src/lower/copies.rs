@@ -38,6 +38,7 @@ impl Lcx<'_> {
         self.for_origins = a.for_origins;
         self.last_copies = a.last_copies;
         self.last_captures = a.last_captures;
+        self.last_receivers = a.last_receivers;
         self.capture_moves = a.capture_moves;
         // (a word search of the source: `weak` and `unowned` are only contextual keywords, so a
         // name spelled so only makes more copies)

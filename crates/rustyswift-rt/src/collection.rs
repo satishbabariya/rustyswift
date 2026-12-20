@@ -1124,3 +1124,13 @@ mod tests {
         assert_eq!(it, vec![1, 2]);
     }
 }
+
+/// Swift `String(c)` of a collection of `Character`s that is not a Rust sequence (an opaque
+/// `some Collection<Character>`, which may be a `String`): its characters, joined.
+pub fn ts_string_of_chars<C: Collection<Element = crate::character::Character> + ?Sized>(c: &C) -> String {
+    let mut s = String::new();
+    for ch in c.ts_elems() {
+        s.push_str(ch.as_str());
+    }
+    s
+}
