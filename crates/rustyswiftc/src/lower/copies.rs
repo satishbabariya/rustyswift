@@ -162,7 +162,7 @@ impl Lcx<'_> {
             if self.fns.last().is_some_and(|f| f.ref_captures.contains_key(&n)) {
                 continue;
             }
-            if out.iter().any(|(m, ..)| *m == n) || n == "self" || n.starts_with('$') || self.global_cell(&n).is_some() || c.captures.iter().any(|cap| cap.name.name == n) {
+            if out.iter().any(|(m, ..)| *m == n) || n == "self" || n.starts_with('$') || self.global_cell(&n).is_some() || self.boxed_var(&n).is_some() || c.captures.iter().any(|cap| cap.name.name == n) {
                 continue;
             }
             let id = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: c.body.span }, vec![]), span: c.body.span };
@@ -180,7 +180,7 @@ impl Lcx<'_> {
         if names.is_empty() {
             return vec![];
         }
-        let names: Vec<String> = names.into_iter().filter(|n| self.global_cell(n).is_none()).collect();
+        let names: Vec<String> = names.into_iter().filter(|n| self.global_cell(n).is_none() && self.boxed_var(n).is_none()).collect();
         let precopied = self.capture_precopied.clone();
         let async_let = self.async_let_closure;
         names

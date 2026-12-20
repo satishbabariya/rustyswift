@@ -10,6 +10,7 @@ mod access;
 mod async_rec;
 mod actor;
 mod attr;
+mod boxes;
 mod class;
 mod copies;
 pub use copies::with_borrowing_params;
@@ -107,6 +108,12 @@ pub struct FnCtx {
     pub local_async_fns: HashSet<String>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
+    /// local `var`s an escaping closure shares (`boxes.rs`): name → Swift type; uses go
+    /// through the box, `Rc<rustyswift_rt::Field<T>>`
+    pub boxed_vars: HashMap<String, Option<Type>>,
+    /// local closures (and nested functions) that share boxed variables: `Clone`, so a
+    /// closure that uses one gets its own copy
+    pub box_fns: HashSet<String>,
     /// locals initialized from a labeled tuple literal: `t.second` → `t.1`
     pub tuple_labels: HashMap<String, Vec<Option<String>>>,
     /// names bound in this function so far (params, lets, pattern bindings): they shadow
@@ -613,6 +620,13 @@ pub struct Lcx<'a> {
     /// and shared closures, `task.rs`; a stored closure's nested captures, `expr.rs`): the
     /// implicit copies leave them out (`copies.rs`, `capture_copy_stmts`)
     pub capture_precopied: Vec<String>,
+    /// the `var` declarations (their names' spans) that are boxed (`boxes.rs`)
+    pub box_decls: HashSet<rustyswift_syntax::Span>,
+    /// the bodies (spans) of the closures and nested functions that share boxed variables and
+    /// escape (`boxes.rs`): `move` closures
+    pub box_escaping: HashSet<rustyswift_syntax::Span>,
+    /// the closure lowered last shares boxed variables (`boxes.rs`)
+    pub closure_shares_boxes: bool,
     /// lowering an `async let`'s child closure: its implicit copies (`liveness.rs`,
     /// `async_let_copies`) also leave out the captures it copies already, whatever their type
     pub async_let_closure: bool,
@@ -780,6 +794,9 @@ impl<'a> Lcx<'a> {
             capture_moves: HashMap::default(),
             weak_refs_used: false,
             capture_precopied: Vec::new(),
+            box_decls: HashSet::default(),
+            box_escaping: HashSet::default(),
+            closure_shares_boxes: false,
             async_let_closure: false,
             call_inout_roots: Vec::new(),
             for_origins: HashMap::default(),

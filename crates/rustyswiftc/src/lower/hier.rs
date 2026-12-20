@@ -315,6 +315,10 @@ impl<'a> Lcx<'a> {
     /// The field of stored property `prop` declared by `class`, on a receiver: `recv.prop`, or
     /// `recv.__f_C().prop` when `class` has subclasses.
     pub fn class_field(&mut self, recv: PExpr, class: &str, prop: &str, nsp: rustc_span::Span, sp: rustc_span::Span) -> PExpr {
+        // a boxed variable (`boxes.rs`): the local `Rc<Field<T>>` itself
+        if class == super::boxes::BOX_CLASS {
+            return self.rb.expr_ident(prop, nsp);
+        }
         if !class.is_empty() && self.is_dispatch_class(class) {
             let f = self.rb.method(recv, &format!("__f_{class}"), nsp, ThinVec::new(), sp);
             return self.rb.field(f, prop, nsp, sp);
