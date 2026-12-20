@@ -1,13 +1,39 @@
-// error: a class ('Node') conforming to a protocol requirement that returns 'Self' ('renamed') is not supported in rustyswift yet
-// What rustyswift does not support yet: Swift compiles it. A protocol extension's method
-// returning `Self` works on a class; a requirement does not have a class's witness yet.
+// error: method 'renamed' in non-final class 'Node' must return 'Self' to conform to protocol 'Named'
+// error: method 'make()' in non-final class 'Node' must return 'Self' to conform to protocol 'Spawning'
+// error: method 'smaller()' in non-final class 'Leaf' must return 'Self' to conform to protocol 'Shrinking'
+// error: initializer requirement 'init(name:)' can only be satisfied by a 'required' initializer in non-final class 'Node'
+// error: initializer requirement 'init(size:)' can only be satisfied by a 'required' initializer in the definition of non-final class 'Leaf'
+// error: constructing an object of class type 'Self' with a metatype value must use a 'required' initializer
+// Swift's rules for a class that may have subclasses meeting requirements that produce
+// `Self`: a subclass inherits the conformance, so the witness must return `Self` (or be in a
+// `final` class) and an initializer requirement needs a `required` initializer.
 protocol Named {
     var name: String { get }
+    init(name: String)
     func renamed(_ n: String) -> Self
 }
-class Node: Named {
-    var name: String
-    required init(name: String) { self.name = name }
-    func renamed(_ n: String) -> Self { Self(name: n) }
+protocol Spawning {
+    static func make() -> Self
 }
-print(Node(name: "a").renamed("b").name)
+protocol Shrinking {
+    func smaller() -> Self?
+}
+protocol Sized: Shrinking {
+    init(size: Int)
+}
+class Node: Named, Spawning {
+    var name: String
+    init(name: String) { self.name = name }
+    func renamed(_ n: String) -> Node { Node(name: n) }
+    static func make() -> Node { Node(name: "new") }
+}
+class Leaf: Sized {
+    var size: Int
+    required init() { size = 0 }
+    func smaller() -> Leaf? { nil }
+    func grown() -> Self { Self(other: self) }
+    init(other: Leaf) { size = other.size + 1 }
+}
+extension Leaf {
+    convenience init(size: Int) { self.init(); self.size = size }
+}

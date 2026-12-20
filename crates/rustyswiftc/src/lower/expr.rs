@@ -474,6 +474,11 @@ impl<'a> Lcx<'a> {
     }
 
     fn expr_with_unguarded(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
+        // `C.self` for a generic `T.Type` of a class without subclasses: `T` is the class's
+        // reference (`Metatype<Rc<C>>`), the type that conforms to the generic's protocols
+        if let Some(v) = self.class_metatype_arg(e, expected) {
+            return v;
+        }
         // threaded mode: an awaited call or access isolated to a global actor runs on the main
         // thread (`isolation.rs`, `global_actor_hop`)
         if self.threads.is_some() && self.hop_spans.insert((e.span.lo, e.span.hi)) {
@@ -3674,6 +3679,10 @@ impl<'a> Lcx<'a> {
             return v;
         }
         if let Some(v) = self.init_delegation(callee, args, sp) {
+            return v;
+        }
+        // `e.copy()` on an `any P`, `copy` returning `Self` (`self_reqs.rs`)
+        if let Some(v) = self.existential_self_call(callee, args, sp) {
             return v;
         }
         // `f(&obj.p)`: one modify access to the class property for the call (`class.rs`)

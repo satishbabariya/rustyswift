@@ -2197,7 +2197,15 @@ impl<'a> Lcx<'a> {
                 let mut body = forward_body(&self.rb, req, &format!("__{y}__{n}"), req.sig.span);
                 let to = sig_owner.get(&n).and_then(|o| self.hier_class(o)).and_then(|h| h.rets.get(&n).cloned()).flatten();
                 let from = self.hier_class(y).and_then(|h| h.rets.get(&n).cloned()).flatten();
-                if let (Some(to), Some(from)) = (to, from) {
+                // (a requirement returning `Self?` met by `Self?`: the same result, which may be a
+                // throwing method's `Result`, `self_reqs.rs`)
+                let same_self = |a: &Type, b: &Type| {
+                    let t = crate::overloads::type_text(a);
+                    t == crate::overloads::type_text(b) && t.contains("Self")
+                };
+                if let (Some(to), Some(from)) = (to, from)
+                    && !same_self(&to, &from)
+                {
                     body = self.covariant_result(body, &to, &from, req.sig.span);
                 }
                 f.body = Some(body);
@@ -2679,8 +2687,8 @@ fn super_init_call(s: &Stmt) -> Option<(Expr, Option<TryKind>, bool)> {
 }
 
 /// Replaces the type parameters named in `map` (`T` → `i64`).
-struct TySubst {
-    map: HashMap<String, Box<r::Ty>>,
+pub(super) struct TySubst {
+    pub(super) map: HashMap<String, Box<r::Ty>>,
 }
 
 impl r::mut_visit::MutVisitor for TySubst {

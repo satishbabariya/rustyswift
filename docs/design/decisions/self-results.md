@@ -42,11 +42,49 @@ a struct it is the struct. `-> Self?` and `-> [Self]` work the same way.
 - `-> [Self]` (or any result with `Self` inside another type) in a class: Swift's
   `covariant 'Self' or 'Self?' can only appear at the top level of method result type`
   (`inherit::check`).
-- A protocol requirement returning `Self` that a class conforms to: an error naming the class.
-  The class's witness returns its reference, but the protocol's `Self` is the object's type
-  (the class's struct). Supporting it needs a hidden requirement returning `Rc<Self>` that the
-  references' impl forwards to, and its counterpart in a hierarchy's `impl P for
-  Rc<dyn C__Class>`.
+- A class relying on a protocol extension's implementation of a requirement returning `Self`,
+  a static requirement returning `Self` of a class in a hierarchy, and, in a hierarchy, an
+  `async` requirement or one with `Self` inside another type: errors naming the class (`lower/self_reqs.rs`,
+  `lower/class.rs`).
+- Swift's rules for non-final classes (`inherit::self_conformances`): a witness of a
+  requirement returning `Self` must itself return `Self` (`method 'copy()' in non-final class
+  'C' must return 'Self' to conform to protocol 'P'`), a witness of an initializer requirement
+  must be `required` (`initializer requirement 'init(x:)' can only be satisfied by a 'required'
+  initializer in non-final class 'C'`, `... in the definition of non-final class 'C'` from an
+  extension), and `Self(…)` needs a `required` initializer (`constructing an object of class
+  type 'Self' with a metatype value must use a 'required' initializer`).
+
+## Protocol requirements returning `Self` met by a class
+
+A class conforms with `impl P for C` (its object struct) and its reference forwards through
+`impl<__T: P + Class> P for Rc<__T>`. In `P`, `Self` is the conformer: the object's struct for
+the first impl, the reference for the second. A requirement returning `Self` (`func copy() ->
+Self`, `static func make() -> Self`, `init(seed:)`, also `Self?` and throwing methods, and `async` ones outside a hierarchy) is met
+through hidden trait items (`lower/self_reqs.rs`):
+
+- `__ts_rc_copy(&self) -> Rc<Self> where Self: Sized` (`__ts_arc_` for `Sendable` classes,
+  which are an `Arc`). The object's impl implements it with the class's witness, which stays an
+  inherent method returning the reference; the requirement itself is `unreachable!()` there.
+  The reference's forwarder implements `copy` as `<__T as P>::__ts_rc_copy(..)`, so through
+  `T: P` and `any P` the class's witness runs. Static and init requirements forward the same
+  way (`T.make()`, `T(seed:)`, `T.init(seed:)`).
+- In a hierarchy, the reference is `Rc<dyn C__Class>`, so `Self` there cannot be recovered
+  statically: `__ts_obj_copy(&self) -> Option<Rc<dyn ClassObject>>` is dispatchable (and
+  `where Self: Sized` for initializers). Each class's object impl returns its own object (a
+  subclass's impl is generated from the inherited witness, so `Self(…)` in it builds the
+  subclass), `__ts_rc_` downcasts it to the object's class, and `impl P for Rc<dyn C__Class>`
+  downcasts it to the dispatch trait. The downcast cannot fail. A hierarchy's init requirement
+  is `where Self: Sized`, so `dyn C__Class` stays dyn-compatible.
+- `any P` (a copyable existential, `compute_clone_protocols`): a call `x.copy()` on an `any P`
+  has type `any P` (`tyenv::method_ret`) and lowers to a hidden `__ts_any_copy` of the
+  existential's glue trait `__TsClone_P`, whose blanket impl boxes `P::copy(self)`.
+- `C.self` passed where a generic `T.Type` is expected is the reference's metatype, so `T` is
+  the reference (`self_reqs::class_metatype_arg`).
+- A public protocol always declares the hidden items, so another module's class can conform;
+  an imported protocol's items are rebuilt from its interface (`extern_self_reqs`).
+
+A protocol with an initializer or static requirement has no `any P` yet, and a throwing
+initializer requirement is not supported yet, for classes and structs alike.
 
 ## Also fixed
 
@@ -55,7 +93,10 @@ a struct it is the struct. `-> Self?` and `-> [Self]` work the same way.
 
 Tests: `tests/run/class_self_results.swift`, `tests/run/protocol_extension_self_results.swift`,
 `tests/fail/class_covariant_self.swift`, `tests/fail/class_self_requirement.swift`,
-`tests/modules/packages/Builders`/`BuildersApp`, `tests/conformance/261_self_results.swift`.
+`tests/modules/packages/Builders`/`BuildersApp`, `tests/conformance/261_self_results.swift`;
+for requirements: `tests/run/class_self_requirements.swift`,
+`tests/run/class_self_requirements_hierarchy.swift`,
+`tests/modules/packages/Duplicators`/`DuplicatorsApp` and a conformance program.
 
 ## Classes without a superclass or subclass
 

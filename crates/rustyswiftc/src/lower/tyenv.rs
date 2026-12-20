@@ -1324,6 +1324,21 @@ impl<'a> Lcx<'a> {
             let f = protos.iter().filter(|p| !self.ix.protocols.contains_key(**p)).find_map(|p| self.method_on(p, name, args))?;
             return self.ret_of(&f, Some(&o));
         }
+        // a requirement returning `Self` (or `Self?`) called on an `any P`: an `any P`
+        // (`self_reqs.rs`, `existential_self_call`)
+        if let TypeKind::Any(ps) = &o.kind
+            && let [p] = ps.as_slice()
+            && let Some((pn, _)) = single_name(p)
+            && self.ix.protocols.contains_key(pn)
+            && let Some(f) = self.method_on(pn, name, args)
+            && !f.is_static
+        {
+            match f.ret.as_ref().map(|r| &r.kind) {
+                Some(TypeKind::SelfType) => return Some(o.clone()),
+                Some(TypeKind::Optional(w)) if matches!(w.kind, TypeKind::SelfType) => return Some(mk(TypeKind::Optional(Box::new(o.clone())))),
+                _ => {}
+            }
+        }
         let owner_name = match self.recv_of(&o) {
             Recv::Crate(n) | Recv::Builtin(n) => n,
             Recv::Unknown => return self.requirement_method_ret(&o, name, args),

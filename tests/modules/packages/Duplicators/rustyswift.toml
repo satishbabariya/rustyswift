@@ -1,0 +1,5 @@
+# A library's protocols with requirements returning `Self` and an initializer requirement, met
+# by its own class and by a client's classes.
+[package]
+name = "Duplicators"
+type = "lib"

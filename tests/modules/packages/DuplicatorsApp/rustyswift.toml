@@ -1,0 +1,8 @@
+# A client's classes conforming to a library's protocols whose requirements return `Self`:
+# through the library's generic functions and the protocol's existential.
+[package]
+name = "DuplicatorsApp"
+type = "bin"
+
+[dependencies]
+Duplicators = { path = "../Duplicators" }

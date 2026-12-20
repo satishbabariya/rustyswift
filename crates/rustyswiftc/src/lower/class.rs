@@ -135,7 +135,7 @@ impl<'a> Lcx<'a> {
     }
 
     /// `any P` (or `P`) for a crate protocol `P` that is not class-constrained: `P`.
-    fn plain_existential(&self, t: &Type) -> Option<String> {
+    pub(super) fn plain_existential(&self, t: &Type) -> Option<String> {
         let t = self.norm_cow(t);
         let inner = match &t.kind {
             TypeKind::Any(ps) if ps.len() == 1 => &ps[0],
@@ -1087,23 +1087,34 @@ impl<'a> Lcx<'a> {
                 items.extend(imp.items.iter().cloned());
             }
         }
+        let arc = reference.last() == Some(&"Arc");
         for mut f in reqs {
             let fsp = f.sig.span;
-            let this = self.rb.expr_ident("self", fsp);
-            let d1 = self.rb.deref(this, fsp);
-            let d2 = self.rb.deref(d1, fsp);
-            let mut args = thin_vec![self.rb.addr_of(false, d2, fsp)];
-            for p in f.sig.decl.inputs.iter().skip(1) {
+            // a static requirement or an initializer (`self_reqs.rs`): `<__T as P>::m(…)`
+            let is_static = f.sig.decl.inputs.first().is_none_or(|p| !p.is_self());
+            let mut args = ThinVec::new();
+            if !is_static {
+                let this = self.rb.expr_ident("self", fsp);
+                let d1 = self.rb.deref(this, fsp);
+                let d2 = self.rb.deref(d1, fsp);
+                args.push(self.rb.addr_of(false, d2, fsp));
+            }
+            for p in f.sig.decl.inputs.iter().skip(usize::from(!is_static)) {
                 if let r::PatKind::Ident(_, id, _) = &p.pat.kind {
                     args.push(self.rb.expr_ident(id.name.as_str(), fsp));
                 }
             }
             // a `{ get set }` requirement's setter goes through the object's `&self` setter
+            // a requirement returning `Self`: the object's hidden witness returning its reference
             let target = match f.ident.name.as_str().strip_prefix("ts_set_") {
                 Some(prop) if self.ix.protocols.get(&name.name).is_some_and(|p| p.settable.contains(prop)) => format!("__ts_set_ref_{prop}"),
-                _ => f.ident.name.as_str().to_string(),
+                _ => self.self_req_target(&name.name, f.ident.name.as_str(), arc).unwrap_or_else(|| f.ident.name.as_str().to_string()),
             };
-            let callee = self.rb.expr_path(self.rb.path(&[&name.name, &target], fsp));
+            let callee = if is_static {
+                self.rb.expr_qpath(self.rb.ty_name("__T", fsp), self.rb.path(&[&name.name], fsp), &target, fsp)
+            } else {
+                self.rb.expr_path(self.rb.path(&[&name.name, &target], fsp))
+            };
             let call = self.rb.call(callee, args, fsp);
             // an `async` requirement forwards with `.await`
             let call = if f.sig.header.coroutine_marker.is_some() { self.rb.await_(call, fsp) } else { call };
@@ -1113,7 +1124,8 @@ impl<'a> Lcx<'a> {
         let tb = {
             let path = self.rb.path(&[&name.name], nsp);
             let sized = self.rb.trait_bound(self.rb.path(&["Sized"], nsp), true);
-            let mut b = thin_vec![sized, self.rb.trait_bound(path, false)];
+            // (the hidden witnesses of requirements returning `Self` are `where Self: Sized`)
+            let mut b = if self.has_self_reqs(&name.name) { thin_vec![self.rb.trait_bound(path, false)] } else { thin_vec![sized, self.rb.trait_bound(path, false)] };
             if only_classes {
                 // a protocol with generic or `async` requirements is no supertrait of a dispatch
                 // trait, so `Rc<dyn C__Class>` conforms through this impl too (`ClassObject`),
@@ -1180,8 +1192,14 @@ impl<'a> Lcx<'a> {
             if m.mods.is_mutating || m.mods.is_consuming {
                 return None;
             }
+            // (a result with `Self` goes through the object's hidden witness, `self_reqs.rs`)
             if let ItemKind::Func(f) = &m.kind
-                && (f.params.iter().any(|p| type_mentions_self(&p.ty)) || f.ret.as_ref().is_some_and(type_mentions_self))
+                && (f.params.iter().any(|p| type_mentions_self(&p.ty)) || (f.ret.as_ref().is_some_and(type_mentions_self) && !(self.has_self_reqs(&name.name) && f.generics.params.is_empty())))
+            {
+                return None;
+            }
+            if let ItemKind::Init(i) = &m.kind
+                && (i.params.iter().any(|p| type_mentions_self(&p.ty)) || !i.generics.params.is_empty())
             {
                 return None;
             }
@@ -1883,7 +1901,9 @@ impl<'a> Lcx<'a> {
                 _ => {}
             }
             let key = super::item::member_key(m);
-            let target = key.as_ref().and_then(|k| {
+            // (an initializer stays inherent: a requirement's witness is a hidden method calling
+            // it, `self_reqs.rs`)
+            let target = key.as_ref().filter(|_| !matches!(m.kind, ItemKind::Init(_))).and_then(|k| {
                 trait_impls.iter().position(|(_, pname)| self.ix.protocols.get(pname).is_some_and(|p| p.is_witness(k)))
             });
             match target {

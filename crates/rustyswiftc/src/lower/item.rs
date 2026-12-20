@@ -2794,15 +2794,6 @@ impl<'a> Lcx<'a> {
         if hier_only { hier } else { all }
     }
 
-    /// A class of the program that adopts protocol `p`, the first by name.
-    fn self_requirement_class(&self, p: &str) -> Option<String> {
-        let conforms = |c: &str| self.ix.owners_for(c).iter().any(|o| o == p);
-        // (the class that adopts it, not a subclass)
-        let mut cs: Vec<&String> = self.ix.classes.keys().filter(|c| conforms(c) && !self.ix.hierarchy.superclass.get(*c).is_some_and(|s| conforms(s))).collect();
-        cs.sort();
-        cs.first().map(|c| c.to_string())
-    }
-
     fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
         let sp = self.sp(it.span);
         self.self_types.push(p.name.name.clone());
@@ -2820,6 +2811,10 @@ impl<'a> Lcx<'a> {
         let mut forward: Vec<Box<r::Fn>> = vec![];
         let mut forwardable = !core_numeric;
         let mut generic_req = false;
+        // a class conforms through its reference, which forwards static requirements and
+        // initializers too (`self_reqs.rs`)
+        let mut class_forwardable = !core_numeric;
+        let mut self_reqs = vec![];
         let mut preds = ThinVec::new();
         for req in &p.where_clause {
             self.requirement(req, &mut preds);
@@ -2933,17 +2928,6 @@ impl<'a> Lcx<'a> {
                     }
                 }
                 ItemKind::Func(f) => {
-                    // a class's conformance has no witness for an instance requirement returning
-                    // `Self`: its object's method returns the class's reference, not the object
-                    if !m.mods.is_static
-                        && f.ret.as_ref().is_some_and(super::mentions_self_value)
-                        && let Some(c) = self.self_requirement_class(&p.name.name)
-                    {
-                        self.err(
-                            f.name.span,
-                            format!("a class ('{c}') conforming to a protocol requirement that returns 'Self' ('{}') is not supported in rustyswift yet; a protocol extension's method returning 'Self' is", f.name.name),
-                        );
-                    }
                     let mut f = f.clone();
                     if f.body.is_none()
                         && let Some(d) = member_key(m).and_then(|k| defaults.get(&k).copied())
@@ -2973,6 +2957,20 @@ impl<'a> Lcx<'a> {
                         if !f.generics.params.is_empty() {
                             generic_req = true;
                         }
+                        // a result with `Self`: a class's object has no witness of its own
+                        // (`self_reqs.rs`)
+                        if !class_proto && f.generics.params.is_empty() && f.ret.as_ref().is_some_and(super::mentions_self_value) && !f.params.iter().any(|q| super::mentions_self(&q.ty)) {
+                            self_reqs.push(super::self_reqs::SelfReq {
+                                name: func.ident.name.to_string(),
+                                is_static: m.mods.is_static,
+                                is_init: false,
+                                plain_self: f.ret.as_ref().is_some_and(|t| matches!(t.kind, TypeKind::SelfType)),
+                                optional: f.ret.as_ref().is_some_and(|t| matches!(&t.kind, TypeKind::Optional(w) if matches!(w.kind, TypeKind::SelfType))),
+                                any_ok: !m.mods.is_static && f.effects.throws.is_none() && !f.effects.is_async && f.ret.as_ref().is_some_and(|t| matches!(&t.kind, TypeKind::SelfType) || matches!(&t.kind, TypeKind::Optional(w) if matches!(w.kind, TypeKind::SelfType))),
+                                decl: func.clone(),
+                                span: f.name.span,
+                            });
+                        }
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                     }
@@ -2987,6 +2985,19 @@ impl<'a> Lcx<'a> {
                     let id = self.rb.ident(&crate::index::init_mangled(i), self.sp(i.kw_span));
                     let g = self.rb.generics(ThinVec::new(), ThinVec::new(), msp);
                     let f = self.rb.fn_(id, g, params, Some(ret), None, false, msp);
+                    if !class_proto && i.generics.params.is_empty() && !i.params.iter().any(|q| super::mentions_self(&q.ty)) {
+                        self_reqs.push(super::self_reqs::SelfReq {
+                            name: f.ident.name.to_string(),
+                            is_static: true,
+                            is_init: true,
+                            plain_self: !i.failable,
+                            optional: i.failable,
+                            any_ok: false,
+                            decl: f.clone(),
+                            span: i.kw_span,
+                        });
+                    }
+                    forward.push(f.clone());
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, msp));
                 }
                 // `subscript(i: Int) -> Cell { get set }` → supertraits
@@ -2998,6 +3009,7 @@ impl<'a> Lcx<'a> {
                         continue;
                     }
                     forwardable = false;
+                    class_forwardable = false;
                     let tys: ThinVec<Box<r::Ty>> = s.params.iter().map(|p| self.ty(&p.ty, TyPos::Other)).collect();
                     let idx = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys, msp) };
                     let ret = self.ty(&s.ret, TyPos::Other);
@@ -3079,6 +3091,7 @@ impl<'a> Lcx<'a> {
             items.extend(lowered);
         }
         self.self_types.pop();
+        self.self_req_trait_items(&p.name.name, self_reqs, it.vis == Visibility::Public, &mut items);
         // `[any P]` is `Vec<Box<dyn P>>`: Swift copies such values, so `Box<dyn P>` is `Clone`
         // through a hidden supertrait every conformer gets from a blanket impl (#123, #201)
         let clone_glue = !class_proto && forwardable && !generic_req && self.clone_protos.contains(&p.name.name);
@@ -3162,7 +3175,7 @@ impl<'a> Lcx<'a> {
             }
         }
         let class_conforms = self.class_conformed_protocols(false).contains(&p.name.name);
-        if !class_proto && (class_conforms || it.vis == Visibility::Public) && forwardable {
+        if !class_proto && (class_conforms || it.vis == Visibility::Public) && class_forwardable {
             // a class conforming to a protocol that is not class-constrained: `Rc<C>` conforms
             // too (for `T: P`), when every requirement can be forwarded through a shared reference.
             // A public protocol gets it for the classes of client modules too (#201)
@@ -3795,7 +3808,7 @@ pub fn replace_self(t: &Type, with: &Type) -> Type {
 }
 
 /// A declaration without a body (a protocol requirement) cannot have `mut` parameter patterns.
-fn strip_param_mut(params: &mut ThinVec<r::Param>) {
+pub(super) fn strip_param_mut(params: &mut ThinVec<r::Param>) {
     for p in params.iter_mut() {
         if let r::PatKind::Ident(mode, ..) = &mut p.pat.kind {
             mode.1 = r::Mutability::Not;
@@ -3894,6 +3907,12 @@ pub(super) fn bind_assoc(req: &Type, wit: &Type, assoc: &str) -> Option<Type> {
     match (&req.kind, &wit.kind) {
         (TypeKind::Path(rs), _) if rs.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>() == ["Self", assoc] || (rs.len() == 1 && rs[0].name.name == assoc && rs[0].generic_args.is_empty()) => {
             Some(wit.clone())
+        }
+        // `T.Type` against a class's metatype (`Doc.Type`, `meta.rs`): `T` is `Doc`
+        (TypeKind::Path(rs), TypeKind::Path(ws))
+            if rs.len() == 2 && ws.len() == 2 && rs[0].name.name == assoc && rs[0].generic_args.is_empty() && rs[1].name.name == "Type" && ws[1].name.name == "Type" =>
+        {
+            Some(Type { kind: TypeKind::Path(vec![ws[0].clone()]), span: wit.span })
         }
         (TypeKind::Optional(a), TypeKind::Optional(b)) | (TypeKind::Array(a), TypeKind::Array(b)) => bind_assoc(a, b, assoc),
         (TypeKind::Dictionary(k1, v1), TypeKind::Dictionary(k2, v2)) => bind_assoc(k1, k2, assoc).or_else(|| bind_assoc(v1, v2, assoc)),
