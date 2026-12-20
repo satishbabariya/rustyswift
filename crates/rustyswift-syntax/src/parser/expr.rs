@@ -556,7 +556,7 @@ impl<'a> Parser<'a> {
         let key_path = Some(Box::new(KeyPathExpr { root: root_ty.clone(), components, call_arg: false, span }));
         let params = root_ty.map(|t| vec![ClosureParam { name: Some(root), mode: ParamMode::Owned, ty: Some(t), span: lo }]);
         let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(e), span }], span };
-        let closure = Closure { key_path, captures: vec![], params, effects: Default::default(), ret: None, body };
+        let closure = Closure { key_path, global_actor: None, captures: vec![], params, effects: Default::default(), ret: None, body };
         mk(ExprKind::Closure(Box::new(closure)), span)
     }
 
@@ -632,7 +632,7 @@ impl<'a> Parser<'a> {
                     let span = lo.to(self.prev_span);
                     let call = mk(ExprKind::Call(Box::new(init_callee(e)), args), span);
                     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span }], span };
-                    let closure = Closure { key_path: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body };
+                    let closure = Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body };
                     e = mk(ExprKind::Closure(Box::new(closure)), span);
                 }
                 TokenKind::LParen if !tok.at_line_start => {
@@ -810,6 +810,7 @@ impl<'a> Parser<'a> {
             let body = operator_call(&name, Fixity::Binary, sp, vec![d(0), d(1)], sp);
             let c = Closure {
                 key_path: None,
+                global_actor: None,
                 captures: vec![],
                 params: None,
                 effects: Effects::default(),
@@ -1222,8 +1223,28 @@ impl<'a> Parser<'a> {
     /// `{ [captures] (params) throws -> R in stmts }`
     pub(crate) fn parse_closure(&mut self) -> Expr {
         let open = self.bump().span;
-        let mut closure = Closure { key_path: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![], span: open } };
-        if self.closure_signature_ahead() {
+        let mut closure = Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![], span: open } };
+        // `{ @MainActor in … }`, `{ @Sendable (x: Int) -> Int in … }`: attributes before the
+        // signature (a global actor isolates the closure; `@Sendable` changes nothing here)
+        let mut attrs = 0;
+        while self.nth(2 * attrs).kind == TokenKind::At && matches!(self.nth(2 * attrs + 1).kind, TokenKind::Ident { .. }) {
+            attrs += 1;
+        }
+        if attrs > 0 && self.closure_signature_ahead_from(2 * attrs) {
+            for _ in 0..attrs {
+                self.bump();
+                let t = self.bump();
+                let TokenKind::Ident { name, .. } = t.kind else { unreachable!() };
+                if name != "Sendable" && closure.global_actor.is_none() {
+                    closure.global_actor = Some(Ident { name, span: t.span });
+                }
+            }
+            if self.at_kw(Keyword::In) {
+                self.bump();
+            } else {
+                self.parse_closure_signature(&mut closure);
+            }
+        } else if self.closure_signature_ahead() {
             self.parse_closure_signature(&mut closure);
         }
         let stmts = self.with_ntc(false, |p| p.parse_stmt_list(super::stmt::ListEnd::Brace));
@@ -1254,7 +1275,13 @@ impl<'a> Parser<'a> {
 
     /// Bounded lookahead: does a closure signature (ending in `in`) follow the `{`?
     fn closure_signature_ahead(&self) -> bool {
-        let mut i = 0;
+        self.closure_signature_ahead_from(0)
+    }
+
+    /// `closure_signature_ahead` after `start` tokens of attributes (`@MainActor`); then a
+    /// bare `in` is a signature too.
+    fn closure_signature_ahead_from(&self, start: usize) -> bool {
+        let mut i = start;
         let skip_group = |i: &mut usize| -> bool {
             let mut depth = 0i32;
             loop {

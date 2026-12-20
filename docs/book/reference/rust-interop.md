@@ -463,7 +463,8 @@ translated:
 A label `name: value` becomes `name = value`, a dotted name becomes a `::` path, and literals
 (strings, integers, floats, `true`/`false`) and nested `name(…)` lists are copied as they are.
 Swift attributes without a Rust meaning (`@discardableResult`, `@available`, `@objc`, `@frozen`,
-`@MainActor`, …) are accepted and ignored.
+…) are accepted and ignored. `@MainActor` and the program's global actors are not passed to
+rustc: they are checked (see [Concurrency](concurrency.md#global-actors)).
 
 Rust attributes go on functions, methods, initializers, structs, enums, enum cases and stored
 properties of structs (a computed property takes only `@inlinable` and `@inline(…)`, which apply

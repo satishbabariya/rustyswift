@@ -486,6 +486,7 @@ impl<'a> Lcx<'a> {
             let call = Expr { kind: ExprKind::Call(base.clone(), vec![Arg { label: None, value: d, span: sp }]), span: sp };
             let c = Closure {
                 key_path: None,
+                global_actor: None,
                 captures: vec![],
                 params: None,
                 effects: Effects::default(),
@@ -546,6 +547,7 @@ impl<'a> Lcx<'a> {
             return self.rb.err_expr(sp);
         }
         self.check_actor_access(e);
+        self.check_global_isolation(e);
         // `super.m(…)`, `super.p` (`hier.rs`)
         if let Some(v) = self.super_member(e, expected) {
             return v;
@@ -754,7 +756,7 @@ impl<'a> Lcx<'a> {
                 let s = e.span;
                 let arg = |i| Arg { label: None, value: Expr { kind: ExprKind::Dollar(i, s), span: s }, span: s };
                 let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), vec![arg(0), arg(1)]), span: s };
-                let c = Closure { key_path: None, captures: vec![], params: None, effects: Default::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: s }], span: s } };
+                let c = Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Default::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: s }], span: s } };
                 self.expr_with(&Expr { kind: ExprKind::Closure(Box::new(c)), span: s }, expected)
             }
             ExprKind::Ident(id, gargs) if gargs.is_empty() && self.fns.last().is_some_and(|f| f.clone_caps.contains(&id.name)) => {
@@ -3365,6 +3367,7 @@ impl<'a> Lcx<'a> {
         let el = Expr { kind: ExprKind::Cast(Box::new(Expr { kind: ExprKind::Dollar(0, at), span: at }), kind, target), span: at };
         let clo = Closure {
             key_path: None,
+            global_actor: None,
             captures: vec![],
             params: None,
             effects: Default::default(),
@@ -7314,7 +7317,9 @@ impl<'a> Lcx<'a> {
                 cell_caps.push(n);
             }
         }
+        let isolation = self.closure_isolation(c);
         self.fns.push(FnCtx {
+            isolation,
             init,
             init_value,
             self_ref,
@@ -8402,7 +8407,7 @@ fn init_refs_as_closures(callee: &Expr, args: &[Arg]) -> Option<Vec<Arg>> {
     let arg = Arg { label: None, value: Expr { kind: ExprKind::Dollar(0, sp), span: sp }, span: sp };
     let call = Expr { kind: ExprKind::Call(ty.clone(), vec![arg]), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
-    let closure = Closure { key_path: None, captures: vec![], params: None, effects: Default::default(), ret: None, body };
+    let closure = Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Default::default(), ret: None, body };
     Some(vec![Arg { label: None, value: Expr { kind: ExprKind::Closure(Box::new(closure)), span: sp }, span: sp }])
 }
 
@@ -8821,6 +8826,7 @@ fn operator_closure(op: BinOp, span: rustyswift_syntax::Span) -> Expr {
     let body = Expr { kind: ExprKind::Binary(op, d(0), d(1)), span };
     let c = Closure {
         key_path: None,
+        global_actor: None,
         captures: vec![],
         params: None,
         effects: Effects::default(),
@@ -9129,7 +9135,7 @@ fn call_wrapper(e: &Expr, params: usize) -> Expr {
     let call = Expr { kind: ExprKind::Call(Box::new(e.clone()), args), span: sp };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
     let ps = named.then(|| (0..params).map(|i| ClosureParam { name: Some(name(i)), mode: ParamMode::Owned, ty: None, span: sp }).collect());
-    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
+    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, global_actor: None, captures: vec![], params: ps, effects: Default::default(), ret: None, body })), span: sp }
 }
 
 /// `{ f($0) }` (`call_wrapper`) for an `async` (and maybe throwing) `f`: `{ try await f($0) }`,
@@ -9664,7 +9670,7 @@ fn autoclosure(e: &Expr) -> Expr {
         e.clone()
     };
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(value), span: e.span }], span: e.span };
-    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
+    Expr { kind: ExprKind::Closure(Box::new(Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body })), span: e.span }
 }
 
 const SELF_COPY: &str = "__self_copy";

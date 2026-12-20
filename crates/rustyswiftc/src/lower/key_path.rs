@@ -554,6 +554,7 @@ impl Lcx<'_> {
         let block = |e: Expr| Block { stmts: vec![Stmt { kind: StmtKind::Expr(e), span }], span };
         let closure = |params: Vec<ClosureParam>, ret: Option<Type>, body: Expr| Closure {
             key_path: None,
+            global_actor: None,
             captures: vec![],
             params: Some(params),
             effects: Effects::default(),

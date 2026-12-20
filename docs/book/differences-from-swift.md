@@ -469,8 +469,15 @@ is part of the RustySwift runtime:
   wait for it to finish.
 - An actor is shared between tasks like any class reference: `let a = copy account` before
   `Task { await a.deposit(1) }`, because a task body owns what it captures.
-- `@MainActor` is accepted and has no effect, since every task runs on the main thread;
-  `MainActor.run { … }` runs its body.
+- `@MainActor` and the program's own global actors are checked at compile time, with Swift's
+  messages. At run time they change nothing, since every task runs on the main thread. What is
+  not checked:
+  - a call through a closure value of a global-actor type (`let f: @MainActor () -> Int`);
+  - an isolated initializer (Swift 5 warns, Swift 6 rejects);
+  - a global actor's own members, which are isolated to that actor instance;
+  - a library's isolated declarations, from its clients.
+
+  Overloaded functions share the isolation of the first one declared.
 - Task group results arrive in the order the children finish, which here is the same on every
   run; in Swift it is not, so portable code should not depend on it.
 - An `@escaping` async closure parameter may be stored or shared, and its calls may overlap, so
@@ -570,7 +577,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 | feature | status | issue |
 |---|---|---|
 | `Sendable` classes | designed in [docs/design/classes.md](../design/classes.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
-| `@MainActor` isolation checks, other global actors, a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
+| a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |
 | a generic `enum` without cases (write a generic result builder as a `struct`) | not yet | |

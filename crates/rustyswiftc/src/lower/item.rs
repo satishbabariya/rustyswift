@@ -520,8 +520,10 @@ impl<'a> Lcx<'a> {
         let in_class = kind == FnKind::Method && self.self_types.last().is_some_and(|c| self.is_class(c));
         let class_description = in_class && (is_description || !track);
         let saved_any = std::mem::replace(&mut self.describe_any, class_description);
+        let isolation = self.decl_isolation(it, kind != FnKind::Free);
         let body = f.body.as_ref().map(|b| {
             self.fns.push(FnCtx {
+                isolation,
                 throws: f.effects.throws.is_some(),
                 throws_ty: f.effects.throws.clone().flatten().map(|t| *t),
                 ret: f.ret.clone(),
@@ -1245,7 +1247,7 @@ impl<'a> Lcx<'a> {
                     let args = names.iter().map(|n| Arg { label: None, value: Expr { kind: ExprKind::Ident(n.clone(), vec![]), span: sp }, span: sp }).collect();
                     let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(f, vec![]), span: sp }), args), span: sp };
                     let cparams = names.into_iter().map(|n| ClosureParam { name: Some(n), mode: ParamMode::Owned, ty: None, span: sp }).collect();
-                    let c = Closure { key_path: None, captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
+                    let c = Closure { key_path: None, global_actor: None, captures: vec![], params: Some(cparams), effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp } };
                     let clo = Expr { kind: ExprKind::Closure(Box::new(c)), span: sp };
                     vec![Stmt { kind: StmtKind::Item(Box::new(bind)), span: sp }, Stmt { kind: StmtKind::Return(Some(clo)), span: sp }]
                 } else {

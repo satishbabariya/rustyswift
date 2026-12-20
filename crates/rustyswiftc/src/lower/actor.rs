@@ -164,6 +164,8 @@ impl Lcx<'_> {
         }
         let throws = c.effects.throws.is_some() || super::task::body_throws(&c.body);
         self.closure_force_throws = throws;
+        // the body runs on the main actor
+        self.closure_isolation_hint = super::isolation::Isolation::Actor("MainActor".into());
         let clo = self.closure(c, None, false, sp);
         let call = self.rb.call(self.rb.paren(clo, sp), ThinVec::new(), sp);
         Some(if throws && self.fns.last().is_some_and(|f| f.known_try > 0) { self.apply_try_inner(call, sp) } else { call })
