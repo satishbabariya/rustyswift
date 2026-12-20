@@ -136,37 +136,69 @@ integer type, such as `sync_channel(4)`, `std.process.exit(0)` and `Duration.fro
 Any other integer literal passed to a Rust function is an `Int`, so `Mutex.new(0)` holds an
 `Int`. Convert other values explicitly, with `UInt(n)` or `Int(s.len())`.
 
-### No runtime type information
+### Dynamic casts look up a table the compiler builds
 
-`is`, `as?` and `as!` are supported in three places only:
+Rust values carry no type metadata, so `is`, `as?` and `as!` work on the values that can be seen
+as Rust's `&dyn Any`: an `Any`, an `any P` (or `any A & B`), a value of a generic type `T`, or a
+value of a concrete type, optionally wrapped in an `Optional`. They also work on errors (an
+`any Error` is a `Box<dyn Error>`) and on class references, whose objects know their class; see
+[Classes](reference/classes.md#casts).
 
-- On errors. An `any Error` is a `Box<dyn Error>` that can be downcast, in `catch` clauses and with
-  `error as? T`.
-- From a class reference to a class. A class object knows its class, so `as`/`is` patterns work in
-  a `switch` over one too; see [Classes](reference/classes.md#casts).
-- From an `any P` value to a concrete type that conforms to `P`: a struct, enum or class of the
-  program, or a standard type such as `Int` that an extension makes conform. Every conformer of a protocol used
-  as `any P` can hand out its value as Rust's `&dyn Any`, so `event as? Click`,
-  `case let k as Key:` and `for case let k as Key in events` work. A struct or enum comes out as a
-  copy, as in Swift.
+- `Any` is a box (`Box<dyn SwiftAny>`) that holds a copy of any value. Putting an `any P` into an
+  `Any` puts in the value the existential holds, as Swift does.
+- A cast to a type (`x as? Int`, `x as! Point`, `x is [Int]`, `x as? T`) compares the exact
+  type. A cast to a class also accepts a subclass.
+- A cast to a protocol (`x as? any P`, `x is P`, `x as? any A & B`, a `typealias` of a
+  composition) tries each type of the program that conforms to all of them. The compiler emits
+  the table for each protocol the program casts to. A conformer is a struct, enum or class, or
+  a standard type such as `Int` that an extension makes conform. Conformances inherited through
+  a refined protocol or a superclass count.
 
-There is no `Any` and no `Mirror`;
-`type(of: x)` is the static type of `x` (printing it prints the type's name), except for a class
-object, whose `type(of:)` is its dynamic class. The metatypes of a class hierarchy with
-overridable type members (`class func`, `class var`, `required init`) are values that dispatch
-on the class (`let t: Shape.Type = Triangle.self; t.describe()`); see
-[Classes](reference/classes.md#type-members-and-metatypes).
+Differences:
 
-**Why:** Rust values carry no type metadata. Generics are compiled per type, and `any P` is a trait
-object with a vtable for `P` only.
+- A generic type (`struct Box<T>: P`) and a type of another module are not in the table, so a cast
+  of one of their values to a protocol fails.
+- `x is P` works for any protocol of the program, one with associated types too. `x as? any P`
+  needs `P` usable as `any P`. `x as? any Container` for a protocol with associated types is an
+  error, as is any cast to a standard-library protocol (`as? CustomStringConvertible`,
+  `is Equatable`).
+- An `any P` holding a class object turns into an `Any` that holds only the reference, so a cast of
+  that `Any` to a class fails. Cast the `any P` itself instead.
+- A value of a type that does not print (such as a struct with a closure property) prints as
+  `<value>` inside an `Any`.
+- There is no `Mirror`. `type(of: x)` is the static type of `x` (printing it prints the type's
+  name), except for a class object, whose `type(of:)` is its dynamic class. The metatypes of a class
+  hierarchy with overridable type members (`class func`, `class var`, `required init`) are values
+  that dispatch on the class (`let t: Shape.Type = Triangle.self; t.describe()`); see
+  [Classes](reference/classes.md#type-members-and-metatypes).
+
+```swift
+protocol Named { var name: String { get } }
+struct Robot: Named { var name: String }
+extension Int: Named { var name: String { "number \(self)" } }
+let things: [Any] = [Robot(name: "R2"), 7, "text"]
+for t in things {
+    if let n = t as? any Named { print(n.name) } else { print("not named:", t) }
+}
+```
+
+```output
+R2
+number 7
+not named: text
+```
+
+**Why:** Generics are compiled per type, and `any P` is a trait object with a vtable for `P` only.
+A cast cannot ask a value which protocols its type conforms to, so the compiler lists the
+conformers itself.
 
 ```swift,fail
-let x = 3
-if x is Int { print("int") }
+let x: Any = 3
+if let d = x as? CustomStringConvertible { print(d.description) }
 ```
 
 ```error
-dynamic casts (`as?`, `as!`, `is`) are not supported
+dynamic cast from 'Any' to 'CustomStringConvertible' is not supported in rustyswift
 ```
 
 ### Globals belong to the main thread and are checked when used

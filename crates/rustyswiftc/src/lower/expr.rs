@@ -772,6 +772,10 @@ impl<'a> Lcx<'a> {
                 self.rb.call_global(&["rustyswift_rt", "AnySequence", "new"], thin_vec![v], sp)
             };
         }
+        // a value where an `Any` is expected: boxed (`dyn_cast.rs`)
+        if let Some(v) = self.any_value_coerce(e, expected, sp) {
+            return v;
+        }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
         // (`c ? A() : B()`: each branch is converted, by the ternary's lowering)
         if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
@@ -1672,8 +1676,9 @@ impl<'a> Lcx<'a> {
                 _ if let Some(v) = self.error_downcast(inner, *kind, ty, sp) => v,
                 _ if let Some(v) = self.existential_downcast(inner, *kind, ty, sp) => v,
                 _ if let Some(v) = self.array_downcast(inner, *kind, ty, sp) => v,
+                _ if let Some(v) = self.dyn_cast(inner, *kind, ty, sp) => v,
                 _ => {
-                    self.err(e.span, "dynamic casts (`as?`, `as!`, `is`) are not supported: rustyswift has no runtime type information");
+                    self.dyn_cast_error(inner, ty, e.span);
                     self.rb.err_expr(sp)
                 }
             },
@@ -6257,7 +6262,9 @@ impl<'a> Lcx<'a> {
                     // stored closures: `fs.map { apply($0, to: 1) }`
                     || matches!(e.kind, TypeKind::Function { .. })
                     // metatypes of a class hierarchy: `types.map { $0.init() }` (#553)
-                    || self.metatype_class(e).is_some())
+                    || self.metatype_class(e).is_some()
+                    // `Any`s: `bag.filter { $0 is Int }`
+                    || self.is_any_value_type(e))
                     && self.class_of_type(e).is_none()
             });
             // `Dictionary(grouping: accounts, by: { $0.owner })`: the key closure takes an element
@@ -8559,6 +8566,10 @@ impl<'a> Lcx<'a> {
                     self.bind_pattern(pattern, bound_ty.as_ref());
                     let p = self.rb.pat_some(inner, csp);
                     self.rb.let_expr(p, init, csp)
+                }
+                // `if case is Kid = x`: the dynamic test `x is Kid`
+                Condition::Case { pattern: Pattern { kind: PatternKind::Is(t), .. }, init, span } => {
+                    self.expr(&Expr { kind: ExprKind::Cast(Box::new(init.clone()), CastKind::Is, t.clone()), span: *span })
                 }
                 Condition::Case { pattern, init, span } => {
                     let csp = self.sp(*span);

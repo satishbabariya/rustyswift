@@ -215,8 +215,8 @@ always a plain value. See [Values and ownership](ownership.md#pattern-bindings-b
 
 ## Not supported
 
-- `is T` and `as T` patterns, except in `catch` clauses (see [Errors](errors.md)), in a
-  `switch` over a class value (see [Classes](classes.md#casts)), and on an error or class value
-  inside a `switch` case's payload (`case .failure(let e as Timeout):`, `case .pet(is Cat):`,
-  without a `where` on that case); other values carry no runtime type information.
+- `is T` and `as T` patterns, except as a whole `switch` case or `catch` clause, in
+  `if case is T = x` and `for case let x as T in xs`, and inside a `switch` case's payload
+  (`case .failure(let e as Timeout):`, `case .pet(is Cat):`, without a `where` on that case). They
+  test the type as `is` and `as?` do (see [Expressions](expressions.md#casts)).
 - Expression patterns with non-literal values (`case someVariable:`); use `where`.

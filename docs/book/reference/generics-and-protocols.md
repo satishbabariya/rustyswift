@@ -1,8 +1,9 @@
 # Generics and protocols
 
 A `protocol` is a Rust trait. A generic function or type is a Rust generic, compiled once for each
-concrete type it is used with (monomorphization). There is no runtime type information and no
-dynamic dispatch unless you ask for it with `any P`.
+concrete type it is used with (monomorphization). There is no dynamic dispatch unless you ask for
+it with `any P` (or `Any`, which a dynamic cast looks into; see
+[Expressions](expressions.md#casts)).
 
 ## Protocols
 

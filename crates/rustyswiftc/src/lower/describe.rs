@@ -241,6 +241,11 @@ impl<'a> Lcx<'a> {
         self.describe_params = need;
     }
 
+    /// Does a value of this (non-generic) type print through `SwiftDescription`?
+    pub(super) fn printable_value_type(&self, t: &Type) -> bool {
+        self.printable_type(t, &[], &self.printable, &HashSet::default(), 0)
+    }
+
     fn printable_type(&self, t: &Type, generics: &[String], set: &HashSet<String>, std_names: &HashSet<String>, depth: u32) -> bool {
         if depth > 16 {
             return false;

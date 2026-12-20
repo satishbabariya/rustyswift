@@ -285,8 +285,9 @@ code. The main differences (the full list, with reasons, is in
   strings Swift's semantics (grapheme-cluster `count`, canonical `==`).
 - **Rust std instead of Foundation.** There is no Foundation layer; Rust's standard library is
   the standard library, and Swift names are kept for the core collections and strings.
-- **No runtime type information.** `is`, `as?` and `as!` work only on errors and between
-  classes; there is no `Any` or `Mirror`.
+- **Dynamic casts from a compiler-built table.** `is`, `as?` and `as!` work on `Any`, existentials,
+  generic values, errors and classes. A cast to a protocol tries each conforming type the program
+  declares, so generic conformers are not found. There is no `Mirror`.
 - **Modules are crates.** Several `.swift` files compile together into one crate; `public`,
   `internal`, `fileprivate`/`private` are `pub`, `pub(crate)` and file-private; a library is an
   `.rlib` that another module `import`s; a `rustyswift.toml` package builds a module and its

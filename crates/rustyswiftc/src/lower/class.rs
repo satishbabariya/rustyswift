@@ -1385,6 +1385,23 @@ impl<'a> Lcx<'a> {
                 _ => d,
             });
         }
+        // from an `Any`: the class object it holds (`dyn_cast.rs`)
+        if it.as_ref().is_some_and(|t| self.is_any_value_type(t)) && !self.is_sendable_class(&target) {
+            if kind == CastKind::As {
+                return None;
+            }
+            let v = if super::expr::is_place_like(inner) { self.place(inner, false) } else { self.expr(inner) };
+            let o = self.rb.method(v, "__ts_dyn_object", sp, ThinVec::new(), sp);
+            let d = self.object_downcast(o, &target, ty, sp);
+            return Some(match kind {
+                CastKind::Is => self.rb.method(d, "is_some", sp, ThinVec::new(), sp),
+                CastKind::AsForce => {
+                    let msg = format!("Could not cast value to '{}.{target}'", self.module_name());
+                    self.rb.method(d, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+                }
+                _ => d,
+            });
+        }
         if self.is_dispatch_class(&target) {
             return Some(self.dispatch_cast(inner, kind, &target, ty, sp));
         }
