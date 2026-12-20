@@ -29,6 +29,8 @@ const IGNORED: &[&str] = &[
     // the standard library's `@_arrayLike extension Sequence` (`stdlib_core.rs`; read by
     // `foreign_extension`)
     "_arrayLike",
+    // an `extension Substring` or `extension StringProtocol`, made an `extension String` (`main.rs`)
+    "_textExtension",
     "available",
     "main",
     "objc",

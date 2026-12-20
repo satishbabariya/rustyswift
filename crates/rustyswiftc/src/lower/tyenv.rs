@@ -521,6 +521,12 @@ impl<'a> Lcx<'a> {
     /// Memoized per function context (`FnCtx::ty_cache`): lowering asks for the type of the
     /// same node at every level of a chain, and `type_of` itself recurses into operands, so
     /// without the cache `x[0][0]…` is exponential and `a + b + …` cubic (issue #85).
+    /// Does the program's `extension Substring` declare a member another text type's extension
+    /// declares too (`super::text_ext_owners`)? Then a substring is typed `Substring`, not `String`.
+    pub fn substring_members(&self) -> bool {
+        self.ix.text_ext_members.iter().any(|(o, k)| o == "Substring" && super::text_ext_owners(self.ix, "", k).len() > 1)
+    }
+
     pub fn type_of(&self, e: &Expr) -> Option<Type> {
         // a global cell as the marker member `__tsG.x` (#220)
         if let ExprKind::Member(b, n) = &e.kind
@@ -1745,6 +1751,14 @@ impl<'a> Lcx<'a> {
             (TypeKind::Array(_), "sorted" | "filter" | "shuffled" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "reversed") => o.clone(),
             // the runtime's `reversed()`/`filter` on a String return a String
             // (and `dropFirst`/`dropLast`/`prefix`/`suffix`, Swift's `Substring`s, are Strings here)
+            // (a program with an `extension Substring` beside another text type's that declares
+            // the same member tells them apart: Swift calls the Substring one on these,
+            // `super::text_ext_pick`)
+            (TypeKind::Path(_), "dropFirst" | "dropLast" | "prefix" | "suffix")
+                if self.substring_members() && (self.is_type_named(&o, "String") || self.is_type_named(&o, "Substring")) =>
+            {
+                named_type("Substring")
+            }
             (TypeKind::Path(_), "reversed" | "filter" | "lowercased" | "uppercased" | "replacing" | "dropFirst" | "dropLast" | "prefix" | "suffix" | "trimmingPrefix")
                 if self.is_type_named(&o, "String") || self.is_type_named(&o, "Substring") =>
             {
@@ -1760,7 +1774,9 @@ impl<'a> Lcx<'a> {
             }
             (TypeKind::Path(_), "sorted") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("Character")))),
             // the runtime's `split` on a String returns `[String]` (#262)
-            (TypeKind::Path(_), "split") if self.is_type_named(&o, "String") => mk(TypeKind::Array(Box::new(named_type("String")))),
+            (TypeKind::Path(_), "split") if self.is_type_named(&o, "String") || self.is_type_named(&o, "Substring") => {
+                mk(TypeKind::Array(Box::new(named_type(if self.substring_members() { "Substring" } else { "String" }))))
+            }
             (TypeKind::Array(_), "joined") => named_type("String"),
             // `(offset: Int, element: T)`
             (TypeKind::Array(e), "enumerated") if args.is_empty() => mk(TypeKind::Array(Box::new(mk(TypeKind::Tuple(

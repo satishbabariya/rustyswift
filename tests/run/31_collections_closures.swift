@@ -18,9 +18,9 @@ s += a
 s += "\(1)"
 let t = s + "!" + a
 print(t)
-var xs = [1, 2]
-xs += [3]
-let ys = [0] + xs + [4]
+var zs = [1, 2]
+zs += [3]
+let ys = [0] + zs + [4]
 print(ys)
 func f<T>(_ v: [T]) -> [T] { v + v }
 print(f([1]))
