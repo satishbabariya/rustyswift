@@ -1259,6 +1259,12 @@ impl IntoStrSeq for StrSeq {
         self
     }
 }
+/// A borrowed one (a closure's parameter, `{ $0.elementsEqual($1) }`): a copy.
+impl<T: IntoStrSeq + Clone> IntoStrSeq for &T {
+    fn ts_into_str_seq(self) -> StrSeq {
+        self.clone().ts_into_str_seq()
+    }
+}
 /// `ts_str_seq(s)`: a `String` where a sequence is needed (#384).
 pub fn ts_str_seq<T: IntoStrSeq>(v: T) -> StrSeq {
     v.ts_into_str_seq()

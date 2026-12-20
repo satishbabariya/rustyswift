@@ -7,7 +7,7 @@ and prints its result. The probe passes when rustyswift compiles it and prints w
 prints. The probes are in `tests/stdlib/probes/`, and `tests/stdlib/run.sh` runs them.
 Foundation is not covered here; see [Strings and characters](strings.md).
 
-**528 of 528 probes pass.**
+**532 of 532 probes pass.**
 
 | area | passing | total |
 |---|---:|---:|
@@ -16,7 +16,7 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | ContiguousArray | 2 | 2 |
 | Dictionary | 45 | 45 |
 | Set | 24 | 24 |
-| String | 92 | 92 |
+| String | 96 | 96 |
 | Substring | 10 | 10 |
 | Character | 16 | 16 |
 | Int | 25 | 25 |
@@ -269,6 +269,10 @@ Foundation is not covered here; see [Strings and characters](strings.md).
 | `Character in a switch` | yes |
 | `trimPrefix(_:)` | yes |
 | `removeAll(keepingCapacity:)` | yes |
+| `elementsEqual(_:)` | yes |
+| `starts(with:) of a sequence of Characters` | yes |
+| `lexicographicallyPrecedes(_:)` | yes |
+| `elementsEqual(_:by:)` | yes |
 | `split(separator:) on a Character` | yes |
 | `split(whereSeparator:) on spaces` | yes |
 | `split mapped to String` | yes |

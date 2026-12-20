@@ -320,6 +320,68 @@ extension Sequence where Element: Comparable {
     }
 }
 
+// A String's comparisons with another sequence of Characters (a String, a Substring, an Array of
+// Characters): the array-like ones above are not a String's. Its `starts(with:)` of text is the
+// runtime's (`SwiftString`); this one takes any other sequence of Characters.
+extension String {
+    /// Whether the first Characters of `self` are those of `possiblePrefix`.
+    public func starts<PossiblePrefix: Sequence & ~Copyable>(with possiblePrefix: PossiblePrefix) -> Bool where PossiblePrefix.Element == Character {
+        var want: [Character] = []
+        for p in possiblePrefix {
+            want.append(p)
+        }
+        var i = 0
+        for e in self {
+            if i == want.count {
+                return true
+            }
+            if e != want[i] {
+                return false
+            }
+            i += 1
+        }
+        return i == want.count
+    }
+
+    /// Whether `self` and `other` have equal Characters, in the same order.
+    public func elementsEqual<OtherSequence: Sequence & ~Copyable>(_ other: OtherSequence) -> Bool where OtherSequence.Element == Character {
+        var theirs: [Character] = []
+        for o in other {
+            theirs.append(o)
+        }
+        var i = 0
+        for e in self {
+            if i == theirs.count || e != theirs[i] {
+                return false
+            }
+            i += 1
+        }
+        return i == theirs.count
+    }
+
+    /// Whether `self` orders before `other`, Character by Character.
+    public func lexicographicallyPrecedes<OtherSequence: Sequence & ~Copyable>(_ other: OtherSequence) -> Bool where OtherSequence.Element == Character {
+        var theirs: [Character] = []
+        for o in other {
+            theirs.append(o)
+        }
+        var i = 0
+        for e in self {
+            if i == theirs.count {
+                return false
+            }
+            if e < theirs[i] {
+                return true
+            }
+            if theirs[i] < e {
+                return false
+            }
+            i += 1
+        }
+        return i < theirs.count
+    }
+}
+
 // `split`: the pieces between separators, as Arrays (Swift's are `ArraySlice`s). Each form is its
 // own overload, as a call names the arguments it gives (#470).
 @_arrayLike

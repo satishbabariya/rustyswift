@@ -3922,8 +3922,48 @@ impl<'a> Lcx<'a> {
                 } else {
                     None
                 };
-                let (mname, lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
+                let (mname, mut lowered, info) = self.resolve_args(&name.name, args, Callee::Method(recv.clone(), recv_ty.clone()));
                 self.method_recv_elem = None;
+                // a String or Substring compared with another sequence of Characters:
+                // `xs.elementsEqual("ab")`, `s.lexicographicallyPrecedes(t)`,
+                // `s.starts(with: t, by: …)` (a String's own `starts(with:)` takes text as it is)
+                if info.is_none()
+                    && matches!(name.name.as_str(), "elementsEqual" | "starts" | "lexicographicallyPrecedes")
+                    && !matches!(recv, Recv::Crate(_))
+                    && lowered.len() == args.len()
+                    && args.first().is_some_and(|a| self.is_text_value(&a.value))
+                    && !(name.name == "starts" && args.len() == 1 && self.is_text_value(base))
+                {
+                    let vsp = lowered[0].span;
+                    let inner = std::mem::replace(&mut lowered[0], self.rb.err_expr(vsp));
+                    lowered[0] = self.rb.call_global(&["rustyswift_rt", "ts_str_seq"], thin_vec![inner], vsp);
+                }
+                // and a String's own `elementsEqual(_:)` and `lexicographicallyPrecedes(_:)`, of the
+                // core's `extension String` (named as `shadowing_ext_name` names it there: the
+                // core's `extension Sequence` has members of the same name)
+                // (and its `starts(with:)` of a sequence that is not text, such as an Array of
+                // Characters)
+                let text_compare = info.is_none()
+                    && args.len() == 1
+                    && match (name.name.as_str(), args[0].label.as_ref().map(|l| l.name.as_str())) {
+                        ("elementsEqual" | "lexicographicallyPrecedes", None) => true,
+                        ("starts", Some("with")) => {
+                            !self.is_text_value(&args[0].value)
+                                && !matches!(args[0].value.kind, ExprKind::Str(_))
+                                && !self.type_of(&args[0].value).is_some_and(|t| self.is_type_named(&t, "Character"))
+                        }
+                        _ => false,
+                    }
+                    && self.is_text_value(base);
+                // `"ab".elementsEqual(["a", "b"])`: the literal's elements are Characters
+                if text_compare
+                    && let ExprKind::Array(es) = &args[0].value.kind
+                    && !es.is_empty()
+                    && es.iter().all(|e| matches!(&e.kind, ExprKind::Str(parts) if parts.iter().all(|p| matches!(p, StrPart::Lit(_)))))
+                {
+                    let chars = Type { kind: TypeKind::Array(Box::new(crate::index::named_type("Character"))), span: args[0].value.span };
+                    lowered[0] = self.expr_with(&args[0].value, Some(&chars));
+                }
                 // `kind()` on `self` in an `extension Sequence` is the extension's own member, not
                 // one of an `extension Array` of the same name (#372)
                 let info = match info {
@@ -4041,6 +4081,7 @@ impl<'a> Lcx<'a> {
                         _ => rename_method(&mname).to_string(),
                     },
                 };
+                let mname = if text_compare { format!("ts_String_{mname}") } else { mname };
                 // a slot a protocol adopted lower in the hierarchy also requires (#378)
                 let mname = match info.as_ref().and_then(|f| self.receiver_slot(base, &f.mangled)) {
                     Some(a) => a,
