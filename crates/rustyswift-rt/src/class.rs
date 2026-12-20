@@ -175,10 +175,15 @@ pub fn alloc<T>(build: impl FnOnce(SelfRef<T>) -> T) -> Rc<T> {
     Rc::new_cyclic(|w| build(SelfRef(w.clone())))
 }
 
-/// Allocates a `Sendable` class object (`Arc`); see `docs/design/classes.md` ("Sendable").
-/// A Sendable class has only `let` properties, so it needs no [`Field`] and no [`SelfRef`].
-pub fn alloc_sendable<T>(value: T) -> Arc<T> {
-    Arc::new(value)
+/// Allocates a `Sendable` class object (`Arc`); see `docs/design/classes.md` §17. A Sendable
+/// class has only `let` properties, so it needs no [`Field`]; its self pointer is a
+/// [`SendableSelfRef`], so `self` can be used as a value as in any class.
+///
+/// ```text
+/// ::rustyswift_rt::alloc_sendable(|__this| Point { __rustyswift_self: __this, x: __self_x })
+/// ```
+pub fn alloc_sendable<T>(build: impl FnOnce(SendableSelfRef<T>) -> T) -> Arc<T> {
+    Arc::new_cyclic(|w| build(SendableSelfRef(w.clone())))
 }
 
 // ───────────────────────────────────────────────────────────── Field
@@ -427,6 +432,48 @@ impl<T: ?Sized> fmt::Debug for SelfRef<T> {
         f.write_str("self")
     }
 }
+/// The self pointer of a `Sendable` class object (an `Arc`, [`alloc_sendable`]): a
+/// [`SelfRef`] that can cross threads. `weak` and `unowned` references to a `Sendable` class are
+/// not supported yet, so it has only [`SendableSelfRef::get`] and [`SendableSelfRef::id`].
+pub struct SendableSelfRef<T: ?Sized>(std::sync::Weak<T>);
+
+impl<T: ?Sized> SendableSelfRef<T> {
+    /// `self` used as a value inside a method or `init` phase 2: a new strong reference. Traps
+    /// inside `deinit`, as [`SelfRef::get`] does.
+    #[track_caller]
+    #[inline]
+    pub fn get(&self) -> Arc<T> {
+        match self.0.upgrade() {
+            Some(arc) => arc,
+            None => panic!(
+                "Fatal error: `self` escaped from `deinit` (object {:p} is being deallocated)",
+                self.0.as_ptr() as *const ()
+            ),
+        }
+    }
+
+    /// `ObjectIdentifier(self)` without a retain.
+    #[inline]
+    pub fn id(&self) -> ObjectIdentifier {
+        ObjectIdentifier(self.0.as_ptr() as *const () as usize)
+    }
+}
+
+impl<T: ?Sized> fmt::Debug for SendableSelfRef<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("self")
+    }
+}
+impl<T: ?Sized> PartialEq for SendableSelfRef<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl<T: ?Sized> Eq for SendableSelfRef<T> {}
+impl<T: ?Sized> Hash for SendableSelfRef<T> {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
 /// The self pointer does not take part in derived comparisons.
 impl<T: ?Sized> PartialEq for SelfRef<T> {
     fn eq(&self, _: &Self) -> bool {
@@ -735,6 +782,12 @@ pub fn ts_downcast_dyn<T: ?Sized + 'static, U: ?Sized + ClassObject>(object: &Rc
 /// the class object `x` holds, if it holds one (`P::__ts_object`, generated).
 pub fn ts_downcast_object<T: Class>(object: Option<Rc<dyn ClassObject>>) -> Option<Rc<T>> {
     object.and_then(|o| ts_downcast::<T, dyn ClassObject>(&o))
+}
+
+/// [`ts_downcast_object`] to a `Sendable` class (an `Arc<T>`): `object` is the boxed `Arc`
+/// `x` holds, if it holds one (`P::__ts_send_object`, generated).
+pub fn ts_downcast_send_object<T: 'static>(object: Option<Box<dyn Any>>) -> Option<Arc<T>> {
+    object.and_then(|o| o.downcast::<Arc<T>>().ok()).map(|b| *b)
 }
 
 /// [`ts_downcast_object`] to a class with subclasses: `T` is its dispatch trait object.

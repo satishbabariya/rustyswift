@@ -648,13 +648,15 @@ conforming to `Equatable` without a `==`, or to `Hashable` without `hash(into:)`
 - Class objects are `Rc`, which is `!Send + !Sync`. Moving one into `std::thread::spawn`, or into any `Send` bound, is a compile error.
   The rewriter should say: "`C` cannot be sent between threads safely: class instances are not `Sendable`".
   This matches Swift 6's strict-concurrency checking of non-Sendable classes.
-- A `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types (Swift's own rule) lowers to:
-  - `Arc<C>` in type position;
-  - `::rustyswift_rt::alloc_sendable(C { … })` at the end of `init`;
-  - no `SelfRef` and no `Field`s.
+- A `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types (Swift's own rule) lowers to (implemented: `lower/sendable.rs`, stage 1 of [multithreaded-concurrency.md](proposals/multithreaded-concurrency.md)):
+  - `Arc<C>` in type position (`Lcx::class_ref_path`), so `C: Send + Sync` follows from its fields through Rust's auto traits;
+  - `::rustyswift_rt::alloc_sendable(|__this| C { __rustyswift_self: __this, … })` at the end of `init`'s phase 1 (`Arc::new_cyclic`);
+  - a `SendableSelfRef<C>` (a `sync::Weak`) as the self pointer, so `self` can be used as a value; no `Field`s.
 
-  Identity, printing and `AnyObject` work for `Arc`. In v1 such a class may not use `self` as a value, and may not be the target of `weak`/`unowned`.
-- `@unchecked Sendable` and `actor` are out of scope: actors belong to the async work.
+  The conformance can be declared on the class, in an extension, or through a protocol that refines `Sendable`. A class that conforms but breaks the rule keeps `Rc` and gets Swift 6's error: "non-final class 'C' cannot conform to the 'Sendable' protocol", "class 'C' cannot conform to the 'Sendable' protocol" (a superclass that is not Sendable), "stored property 'x' of 'Sendable'-conforming class 'C' is mutable", or "… has non-Sendable type 'K'" / "… contains non-Sendable type 'K'" (`[K]`, `K?`). Sendability is Swift's: value types are inferred from what they store, function types must be `@Sendable`, generic parameters must be constrained to `Sendable`, and `any P` needs `P: Sendable`.
+
+  Identity, printing, `Equatable`/`Hashable`, protocol conformances (`impl P for Arc<__T>` forwarders; only that one for a protocol refining `Sendable`, whose trait is `Send + Sync`) and `as?` from an `any P` (`__ts_send_object`) work for `Arc`. Not supported yet, each with its own error: `weak`/`unowned` references to such a class (and `[weak self]` in it), converting one to `AnyObject` or conforming it to a class-constrained protocol (both `Rc<dyn …>`), and conforming it to `Error` (a thrown class is an `Rc<dyn ClassObject>`).
+- `@unchecked Sendable` is stage 6 of the proposal. Actors keep their class lowering (`Rc`) until stage 4, so `T: Sendable` does not accept one yet.
 
 ## 18. Generics
 

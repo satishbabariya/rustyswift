@@ -725,7 +725,7 @@ fn print_list(v: &[Ty]) -> String {
 fn needs_parens_for_postfix(t: &Ty) -> bool {
     match t {
         Ty::Func { .. } | Ty::Ref { .. } | Ty::Impl(_) | Ty::Dyn(_) => true,
-        Ty::Path { segs, args } if segs.last().map(String::as_str).is_some_and(|s| s == "Box" || s == "Rc") => args.first().is_some_and(needs_parens_for_postfix),
+        Ty::Path { segs, args } if segs.last().map(String::as_str).is_some_and(|s| s == "Box" || s == "Rc" || s == "Arc") => args.first().is_some_and(needs_parens_for_postfix),
         _ => false,
     }
 }
@@ -838,11 +838,11 @@ fn print_path_at(segs: &[String], args: &[Ty], depth: usize) -> String {
             }
             ("HashMap", [k, v]) => return format!("[{}: {}]", print_ty(k), print_ty(v)),
             ("HashSet", [t]) => return format!("Set<{}>", print_ty(t)),
-            ("Box" | "Rc", [d @ Ty::Dyn(_)]) => return print_ty(d),
+            ("Box" | "Rc" | "Arc", [d @ Ty::Dyn(_)]) => return print_ty(d),
             // `Box<(dyn Error + 'static)>` (#317)
-            ("Box" | "Rc", [Ty::Paren(d)]) if matches!(**d, Ty::Dyn(_)) => return print_ty(d),
-            // a class type `C` is `Rc<C>` (docs/design/classes.md)
-            ("Rc", [t]) => return print_ty(t),
+            ("Box" | "Rc" | "Arc", [Ty::Paren(d)]) if matches!(**d, Ty::Dyn(_)) => return print_ty(d),
+            // a class type `C` is `Rc<C>` (docs/design/classes.md), a `Sendable` class `Arc<C>`
+            ("Rc" | "Arc", [t]) => return print_ty(t),
             ("Field" | "Unowned", [t]) => return print_ty(t),
             // the runtime's wrappers of a value passed as a sequence (#359, #384)
             ("ClassSeq" | "ClassIter", [t]) => return print_ty(t),

@@ -38,10 +38,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_inner(&mut self) -> Type {
-        // `@Sendable () async -> Int`: nothing crosses a thread, so the attribute changes nothing
-        // (as on a parameter). `@MainActor () -> Void`, `@DB () -> Void`: the function type's
+        // `@Sendable () async -> Int` is recorded on the function type (`Effects::sendable`).
+        // `@MainActor () -> Void`, `@DB () -> Void`: the function type's
         // global actor, checked where a value of it is called (rustyswiftc's `isolation.rs`)
         let mut global_actor = None;
+        let mut sendable = false;
         while self.at(&TokenKind::At)
             && let Some(name) = self.nth(1).ident_name().map(str::to_string)
             && (name == "Sendable"
@@ -50,19 +51,24 @@ impl<'a> Parser<'a> {
         {
             self.bump();
             self.bump();
-            if name != "Sendable" {
+            if name == "Sendable" {
+                sendable = true;
+            } else {
                 global_actor = Some(name);
                 self.actor_fn_types = true;
             }
         }
         let first = self.parse_type_postfix();
-        let first = match (global_actor, first) {
+        let mut first = match (global_actor, first) {
             (Some(a), Type { kind: TypeKind::Function { params, mut effects, ret }, span }) => {
                 effects.global_actor = Some(a);
                 Type { kind: TypeKind::Function { params, effects, ret }, span }
             }
             (_, t) => t,
         };
+        if sendable {
+            mark_sendable(&mut first);
+        }
         let lo = first.span;
         if !self.at_op(Op::Amp) {
             return self.maybe_unparenthesized_fn(first);
@@ -262,14 +268,17 @@ impl<'a> Parser<'a> {
             }
             labels.push(label);
             let mode_tok = self.tok().clone();
-            let mode = self.parse_param_mode();
+            let (mode, sendable) = self.parse_param_mode_sendable();
             if !matches!(mode, ParamMode::Owned | ParamMode::Inout | ParamMode::Borrowing) {
                 self.error(
                     mode_tok.span,
                     format!("`{}` in function types is not supported in rustyswift", self.token_text(&mode_tok)),
                 );
             }
-            let t = self.parse_type();
+            let mut t = self.parse_type();
+            if sendable {
+                mark_sendable(&mut t);
+            }
             // `(inout T) -> Void`: the parameter type `inout<T>`, a `&mut T` (`crate::ast::INOUT_TYPE`);
             // `(borrowing T) -> Bool`: `borrowing<T>`, a `&T` (`crate::ast::BORROWING_TYPE`)
             let wrapper = match mode {
@@ -332,5 +341,12 @@ impl<'a> Parser<'a> {
             labels.clear();
         }
         Type { kind: TypeKind::Tuple(elems, labels), span: paren_span }
+    }
+}
+
+/// `@Sendable` written before a function type: set `Effects::sendable` on it.
+pub(crate) fn mark_sendable(t: &mut Type) {
+    if let TypeKind::Function { effects, .. } = &mut t.kind {
+        effects.sendable = true;
     }
 }

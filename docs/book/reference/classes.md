@@ -983,6 +983,7 @@ the conformance of a class in a hierarchy to 'Sequence' is not supported in rust
 | `deinit` | `impl Drop` |
 | `copy a` | `Rc::clone(&a)` |
 | `a === b` | `Rc::ptr_eq` |
+| a `Sendable` class `C` | `Arc<C>`, built with `alloc_sendable` (its properties are all `let`s) |
 
 Every property access is one short access to its `Field`; no borrow is held across a method
 body, so a method can call other methods on the same object.
@@ -993,7 +994,9 @@ body, so a method can call other methods on the same object.
   dispatches statically; see [Inheritance](#inheritance) and
   [Type members and metatypes](#type-members-and-metatypes).
 - A reference held in a variable moves; `copy` makes a second reference.
-- Class objects are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
+- A class is `Sendable` only under Swift 6's rules (a `final class` with only `let`s of Sendable
+  types, see [Sendable](concurrency.md#sendable)); such a class is an `Arc`. Other class objects
+  are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
 - In a class that has a superclass or subclasses, a method's `-> Self` result has the declaring
   class's type: `p.learn("sit").learn("roll")` chains on a `Puppy`, but the result is a `Dog`
   (the class that declares `learn`). Store it as a `Dog`, or cast it with `as!`.

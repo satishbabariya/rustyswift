@@ -958,9 +958,11 @@ impl<'a> Parser<'a> {
             autoclosure |= self.nth(i + 1).is_contextual("autoclosure");
             i += 2;
         }
-        let mode = self.parse_param_mode();
-        let ty = self.parse_type();
-        let mut ty = ty;
+        let (mode, sendable) = self.parse_param_mode_sendable();
+        let mut ty = self.parse_type();
+        if sendable {
+            super::ty::mark_sendable(&mut ty);
+        }
         let mut variadic = false;
         if self.at_op(Op::Closed) {
             // `xs: Int...` is an `[Int]` inside the function

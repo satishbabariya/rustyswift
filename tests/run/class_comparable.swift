@@ -1,7 +1,7 @@
 // Comparable on classes: a `static func <` (or a global one) gives `PartialOrd` on the class,
 // so `<`, `>`, `<=`, `>=`, `sort()`, `min()` and `max()` work; in a hierarchy, mixed operands
 // compare as their nearest common superclass.
-class Animal: Comparable, Identifiable, Sendable {
+class Animal: Comparable, Identifiable {
     let id: Int
     let w: Int
     init(id: Int, w: Int) { self.id = id; self.w = w }

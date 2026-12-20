@@ -34,6 +34,7 @@ pub(crate) mod macros;
 pub(crate) mod lifted;
 mod overload;
 mod pat;
+mod sendable;
 mod stmt;
 mod stream;
 mod task;
@@ -405,6 +406,8 @@ pub struct Lcx<'a> {
     pub lowered_classes: Vec<(String, rustyswift_syntax::Span, Option<(r::Generics, Box<r::Ty>)>)>,
     /// classes declaring `func hash(into:)`
     pub class_hashers: HashSet<String>,
+    /// the `Sendable` classes, lowered to `Arc<C>` (`sendable.rs`)
+    pub sendable_classes: HashSet<String>,
     /// lowering the `self.m(…)` a `super.m(…)` was rewritten to (`hier.rs`, `super_member`)
     pub super_call: bool,
     /// lowering a type member of class `C` that has a metatype (`meta.rs`): `Self` is the
@@ -635,6 +638,7 @@ impl<'a> Lcx<'a> {
             class_op_traits: Default::default(),
             lowered_classes: vec![],
             class_hashers: HashSet::default(),
+            sendable_classes: sendable::sendable_classes(ix),
             super_call: false,
             meta_self: None,
             static_owner_args: None,

@@ -126,8 +126,8 @@ pub mod unbox;
 
 pub use character::{Character, UnicodeScalarInit, char_pattern, ts_unicode_scalar};
 pub use class::{
-    AnyObject, Class, ClassMeta, ClassObject, ClassType, Field, ObjectIdentifier, ObjectRef, SelfRef, StrongRef, Unowned, WeakRef,
-    KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_identical,
+    AnyObject, Class, ClassMeta, ClassObject, ClassType, Field, ObjectIdentifier, ObjectRef, SelfRef, SendableSelfRef, StrongRef, Unowned, WeakRef,
+    KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_downcast_send_object, ts_identical,
     ClassError, ts_error_object,
     ts_keep_alive, ts_object_addr, ts_strong,
 };
