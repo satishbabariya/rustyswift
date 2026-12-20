@@ -1,0 +1,10 @@
+defer a
+3
+defer b
+missing b
+-1
+-2
+map: missing q
+1
+typed: missing x
+rethrown: r

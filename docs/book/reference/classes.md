@@ -461,7 +461,28 @@ print(shapes[0] === square, largest(square, Square(side: 1.0)))
 true 9.0
 ```
 
-`[AnyObject]` holds references to objects of any class.
+`[AnyObject]` holds references to objects of any class. An Array of a class converts to an
+Array of `AnyObject` or of a class-constrained protocol, as it converts to an Array of a
+superclass: the new Array holds the same objects.
+
+```swift
+protocol Shape: AnyObject { func area() -> Double }
+final class Square: Shape {
+    let side: Double
+    init(side: Double) { self.side = side }
+    func area() -> Double { side * side }
+}
+
+let squares = [Square(side: 2), Square(side: 3)]
+let shapes: [any Shape] = squares
+var objects: [AnyObject] = squares
+objects += shapes as [AnyObject]
+print(shapes.map { $0.area() }, objects.count, objects[0] === squares[0])
+```
+
+```output
+[4.0, 9.0] 4 true
+```
 
 ## Casts
 

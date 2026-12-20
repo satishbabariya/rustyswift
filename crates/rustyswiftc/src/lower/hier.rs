@@ -1036,8 +1036,44 @@ impl<'a> Lcx<'a> {
             let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
             Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp))
         } else {
-            None
+            self.existential_array_upcast(e, expected, sp)
         }
+    }
+
+    /// An Array of a class (or of a class existential) where an Array of a class existential is
+    /// expected (`let objs: [AnyObject] = boxes`, `[any Shape]`, a parameter, `boxes as
+    /// [AnyObject]`): a new Array of the elements, each coerced as `class_upcast` does (`Rc<C>`
+    /// to `Rc<dyn P>`, `Rc<dyn P>` to `Rc<dyn ClassObject>`).
+    fn existential_array_upcast(&mut self, e: &Expr, expected: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let TypeKind::Array(target_el) = &self.norm_cow(expected).kind else { return None };
+        let target_el = (**target_el).clone();
+        let Some(TypeKind::Array(src_el)) = self.type_of(e).map(|t| self.norm_ty(&t).kind) else { return None };
+        if matches!(e.kind, ExprKind::Array(_)) || matches!(self.norm_cow(&target_el).kind, TypeKind::Optional(_)) || !self.is_class_existential(&target_el) {
+            return None;
+        }
+        match self.class_of_type(&src_el) {
+            // (a `Sendable` class is an `Arc`: only an `Arc<dyn P>` holds one, `class_upcast`)
+            Some(src) if self.is_sendable_class(&src) && !self.is_arc_existential(&target_el) => return None,
+            Some(_) => {}
+            // `shapes as [AnyObject]`: from another class existential (trait upcasting)
+            None => {
+                let (s, t) = (super::globals::type_source(&src_el), super::globals::type_source(&self.norm_cow(&target_el)));
+                if !self.is_class_existential(&src_el) || s == t || self.is_arc_existential(&src_el) != self.is_arc_existential(&target_el) {
+                    return None;
+                }
+            }
+        }
+        let t = self.ty(&target_el, TyPos::Other);
+        let v = self.place(e, false);
+        let o = self.gensym("o");
+        let param = self.rb.param(self.rb.pat_ident(&o, false, sp), self.rb.ty_infer(sp), sp);
+        let cloned = self.rb.method(self.rb.expr_ident(&o, sp), "clone", sp, ThinVec::new(), sp);
+        let cast = self.rb.cast(cloned, t.clone(), sp);
+        let body = self.rb.block_expr(self.rb.block_of_expr(cast), None);
+        let clo = self.rb.closure(thin_vec![param], Some(t), body, false, sp);
+        let it = self.rb.method(v, "iter", sp, ThinVec::new(), sp);
+        let mapped = self.rb.method(it, "map", sp, thin_vec![clo], sp);
+        Some(self.rb.call_global(&["std", "vec", "Vec", "from_iter"], thin_vec![mapped], sp))
     }
 
     /// A class reference flowing into a superclass type (an annotated `let`, an argument, an

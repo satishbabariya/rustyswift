@@ -3467,6 +3467,12 @@ impl<'a> Lcx<'a> {
 
     /// An operand of Array `+`/`+=`: a named value is borrowed (`&xs`), anything else is moved.
     fn concat_operand(&mut self, e: &Expr, ty: Option<&Type>) -> PExpr {
+        // `animals += dogs`, `objects += boxes`: the elements upcast
+        if let Some(t) = ty
+            && let Some(v) = self.hier_array_upcast(e, t, false, self.sp(e.span))
+        {
+            return v;
+        }
         if cmp_place(e) {
             let p = self.place(e, false);
             let psp = p.span;
@@ -5668,6 +5674,17 @@ impl<'a> Lcx<'a> {
                 }
                 continue;
             }
+            // `animals.append(contentsOf: dogs)`, `objects.insert(contentsOf: boxes, at: 0)`: an
+            // Array of a subclass, or of a class into one of a class existential, is upcast
+            if let Callee::Method(_, Some(t)) = callee
+                && matches!(base, "append" | "insert")
+                && a.label.as_ref().is_some_and(|l| l.name == "contentsOf")
+                && matches!(self.norm_ty(t).kind, TypeKind::Array(_))
+                && let Some(v) = self.hier_array_upcast(&a.value, &t.clone(), false, self.sp(a.value.span))
+            {
+                out.push(v);
+                continue;
+            }
             let ctx = match callee {
                 Callee::Free => free_ctx.clone(),
                 // `perms.insert(.write)`, `perms.formUnion([.execute])`: an option set's set
@@ -7039,6 +7056,9 @@ impl<'a> Lcx<'a> {
     }
 
     fn try_expr_inner(&mut self, kind: TryKind, inner: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if kind == TryKind::Plain {
+            self.note_class_error_calls(inner, sp);
+        }
         let known = contains_known_throwing(inner, self);
         // `try f()` of a function that does not throw: a warning, as in Swift, and the value
         if !known && surely_nonthrowing(inner, self) {
@@ -7256,8 +7276,73 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// The calls in `inner` (outside closures) whose error is a class object: a `Result<T, C>`'s
+    /// `get()`, a call of a `throws(C)` function (`class_error_calls`); the `try` itself (`sp`)
+    /// when it is one.
+    fn note_class_error_calls(&mut self, inner: &Expr, sp: rustc_span::Span) {
+        let mut found: Vec<rustyswift_syntax::Span> = vec![];
+        super::class::walk_expr(inner, &mut |x| {
+            if matches!(x.kind, ExprKind::Closure(_)) {
+                return false;
+            }
+            if self.class_error_of_call(x) {
+                found.push(x.span);
+            }
+            true
+        });
+        let mut top = inner;
+        while let ExprKind::Await(b) | ExprKind::Paren(b) = &top.kind {
+            top = b;
+        }
+        if found.contains(&top.span) {
+            self.class_error_calls.insert((sp.lo().0, sp.hi().0));
+        }
+        for s in found {
+            let r = self.sp(s);
+            self.class_error_calls.insert((r.lo().0, r.hi().0));
+        }
+    }
+
+    /// Does the call `e` throw a class object (`Result<T, C>.get()`, a `throws(C)` function)?
+    fn class_error_of_call(&self, e: &Expr) -> bool {
+        let ExprKind::Call(callee, args) = &e.kind else { return false };
+        let err = if args.is_empty()
+            && let ExprKind::Member(b, n) = &callee.kind
+            && n.name == "get"
+            && let Some(t) = self.type_of(b)
+            && let TypeKind::Path(segs) = &self.norm_cow(&t).kind
+            && let [seg] = segs.as_slice()
+            && seg.name.name == "Result"
+            && !self.ix.types.contains("Result")
+            && let [_, f] = seg.generic_args.as_slice()
+        {
+            Some(f.clone())
+        } else {
+            self.callee_throws(callee, args).ok().flatten()
+        };
+        err.is_some_and(|t| self.class_of_type(&t).is_some())
+    }
+
     /// `e?` – or, inside `do`, `match e { Ok(v) => v, Err(e) => break 'do Err(e) }`
     pub fn apply_try_inner(&mut self, e: PExpr, sp: rustc_span::Span) -> PExpr {
+        // a class object thrown on to an untyped catch: a `ClassError` (`class_error_value`)
+        let untyped = match self.fns.last().and_then(|f| f.do_labels.last().cloned()) {
+            Some((_, typed)) => !typed,
+            None => self.fns.last().is_none_or(|f| f.throws_ty.is_none()),
+        };
+        let e = if untyped && self.fns.last().is_none_or(|f| f.try_wrap.is_empty()) && self.class_error_calls.contains(&(sp.lo().0, sp.hi().0)) {
+            let x = self.gensym("x");
+            let param = self.rb.param(self.rb.pat_ident(&x, false, sp), self.rb.ty_infer(sp), sp);
+            let b = self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "ClassObject"], sp), false);
+            let t = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self.rb.ty_dyn(thin_vec![b], sp)], sp);
+            let c = self.rb.cast(self.rb.expr_ident(&x, sp), t, sp);
+            let wrapped = self.rb.call_global(&["rustyswift_rt", "ClassError"], thin_vec![c], sp);
+            let body = self.rb.block_expr(self.rb.block_of_expr(wrapped), None);
+            let clo = self.rb.closure(thin_vec![param], None, body, false, sp);
+            self.rb.method(e, "map_err", sp, thin_vec![clo], sp)
+        } else {
+            e
+        };
         if let Some(wrap) = self.fns.last().and_then(|f| f.try_wrap.last().cloned()) {
             return match wrap {
                 None => self.rb.method(e, "unwrap", sp, ThinVec::new(), sp),

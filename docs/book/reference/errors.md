@@ -558,6 +558,33 @@ case .failure(let e):
 timeout 7
 ```
 
+A `Result` whose failure is a class (`Result<Int, Failure>`), like a `throws(Failure)` function,
+passes its error on to an untyped `catch` with `try r.get()`, where `as?` gets the object back:
+
+```swift
+class Failure: Error {
+    let code: Int
+    init(code: Int) { self.code = code }
+}
+
+func check(_ n: Int) -> Result<Int, Failure> { n > 0 ? .success(n) : .failure(Failure(code: n)) }
+
+func total() throws -> Int { try check(2).get() + 1 }
+func broken() throws -> Int { try check(-4).get() }
+
+do {
+    print(try total())
+    print(try broken())
+} catch {
+    print("failed:", (error as? Failure)?.code ?? 0)
+}
+```
+
+```output
+3
+failed: -4
+```
+
 ## Throwing closures and `rethrows`
 
 A closure passed for a throwing function type may throw. A function declared `rethrows` throws only
