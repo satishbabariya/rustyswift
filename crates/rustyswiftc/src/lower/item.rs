@@ -1841,7 +1841,19 @@ impl<'a> Lcx<'a> {
         let public = m.vis == Visibility::Public;
         match &m.kind {
             ItemKind::Func(f) => {
-                if let Some(func) = self.func(m, f, kind) {
+                if let Some(mut func) = self.func(m, f, kind) {
+                    // a protocol extension's method that returns `Self` by value
+                    // (`func copied() -> Self { self }`): `where Self: Sized + Clone`, so that
+                    // `dyn P` (and a class's dispatch trait, which `P` is a supertrait of)
+                    // exists, and its body can copy `self`. A class's reference (`Rc<C>`, through
+                    // the protocol's impl for references) is the `Self` it is called on.
+                    if kind == FnKind::TraitItem && !m.mods.is_static && f.body.is_some() && f.ret.as_ref().is_some_and(super::mentions_self_value) {
+                        let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], sp), false);
+                        let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp), false);
+                        let pred = self.rb.where_bound(self.rb.ty_name("Self", sp), thin_vec![sized, clone], sp);
+                        func.generics.where_clause.predicates.push(pred);
+                        func.generics.where_clause.has_where_token = true;
+                    }
                     out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
                 }
             }
@@ -2782,6 +2794,15 @@ impl<'a> Lcx<'a> {
         if hier_only { hier } else { all }
     }
 
+    /// A class of the program that adopts protocol `p`, the first by name.
+    fn self_requirement_class(&self, p: &str) -> Option<String> {
+        let conforms = |c: &str| self.ix.owners_for(c).iter().any(|o| o == p);
+        // (the class that adopts it, not a subclass)
+        let mut cs: Vec<&String> = self.ix.classes.keys().filter(|c| conforms(c) && !self.ix.hierarchy.superclass.get(*c).is_some_and(|s| conforms(s))).collect();
+        cs.sort();
+        cs.first().map(|c| c.to_string())
+    }
+
     fn protocol(&mut self, it: &Item, p: &ProtocolDecl, exts: Vec<&Item>) -> ThinVec<Box<r::Item>> {
         let sp = self.sp(it.span);
         self.self_types.push(p.name.name.clone());
@@ -2912,6 +2933,17 @@ impl<'a> Lcx<'a> {
                     }
                 }
                 ItemKind::Func(f) => {
+                    // a class's conformance has no witness for an instance requirement returning
+                    // `Self`: its object's method returns the class's reference, not the object
+                    if !m.mods.is_static
+                        && f.ret.as_ref().is_some_and(super::mentions_self_value)
+                        && let Some(c) = self.self_requirement_class(&p.name.name)
+                    {
+                        self.err(
+                            f.name.span,
+                            format!("a class ('{c}') conforming to a protocol requirement that returns 'Self' ('{}') is not supported in rustyswift yet; a protocol extension's method returning 'Self' is", f.name.name),
+                        );
+                    }
                     let mut f = f.clone();
                     if f.body.is_none()
                         && let Some(d) = member_key(m).and_then(|k| defaults.get(&k).copied())

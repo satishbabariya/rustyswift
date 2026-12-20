@@ -460,6 +460,26 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
     let classes = class_names(&all);
     let extern_classes: HashSet<String> = externals.iter().flat_map(|f| class_names(&f.items)).collect();
     let mut diags = vec![];
+    // Swift's rule for a class's methods: `Self` only as the whole result, or `Self?`
+    let actor_names: HashSet<&str> = all.iter().filter_map(|it| match &it.kind {
+        ItemKind::Class(s) if it.mods.is_actor => Some(s.name.name.as_str()),
+        _ => None,
+    }).collect();
+    let class_members = file.items.iter().flat_map(|it| match &it.kind {
+        ItemKind::Class(s) if !it.mods.is_actor => s.members.iter().collect::<Vec<_>>(),
+        ItemKind::Extension(x) if type_head_name(&x.ty).is_some_and(|n| classes.contains(&n) && !actor_names.contains(n.as_str())) => x.members.iter().collect(),
+        _ => vec![],
+    });
+    for m in class_members {
+        if let ItemKind::Func(f) = &m.kind
+            && let Some(r) = &f.ret
+            && crate::lower::mentions_self_value(r)
+            && !matches!(&r.kind, TypeKind::SelfType)
+            && !matches!(&r.kind, TypeKind::Optional(w) if matches!(w.kind, TypeKind::SelfType))
+        {
+            diags.push(Diagnostic::error(f.name.span, "covariant 'Self' or 'Self?' can only appear at the top level of method result type"));
+        }
+    }
     // each class's members: its body, then its extensions
     let mut members: HashMap<String, Vec<Member>> = HashMap::default();
     let mut actors: HashSet<String> = HashSet::default();

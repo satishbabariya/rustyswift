@@ -891,9 +891,47 @@ These are errors or differ for now:
   a `class` member in a hierarchy of generic classes, are errors (calling them works,
   statically);
 - constructing through a metatype with a generic `required init` is an error (calling it on a
-  class works);
-- a method or type member returning `Self` returns the class that declares it:
-  `let t: Triangle = Triangle.make()` is a type error when `make` is declared in `Shape`.
+  class works).
+
+### `Self` results
+
+A method or type member that returns `Self` (or `Self?`) returns an object of the class it is
+called on, as in Swift. A call on a subclass has the subclass's type, so a fluent chain keeps
+it, and a `class func` that returns `Self` makes the class it is called on:
+
+```swift
+class Request {
+    var headers: [String] = []
+    required init() {}
+    class func make() -> Self { Self() }
+    func header(_ h: String) -> Self {
+        headers.append(h)
+        return self
+    }
+    func validated() -> Self? { headers.isEmpty ? nil : self }
+}
+
+final class Upload: Request {
+    var bytes = 0
+    func size(_ n: Int) -> Self {
+        bytes = n
+        return self
+    }
+}
+
+let u: Upload = Upload.make().header("A").size(42).header("B")
+print(u.headers, u.bytes, u.validated()?.bytes ?? 0)
+```
+
+```output
+["A", "B"] 42 42
+```
+
+As in Swift, `Self` is the whole result or `Self?`; inside another type (`-> [Self]`) it is an
+error, `covariant 'Self' or 'Self?' can only appear at the top level of method result type`.
+A protocol extension's method returning `Self`, `Self?` or `[Self]` returns the class's
+reference too. A protocol *requirement* that returns `Self` cannot be met by a class yet: that
+is an error.
 
 ### `open` and other modules
 
@@ -1065,9 +1103,8 @@ body, so a method can call other methods on the same object.
 - A class is `Sendable` only under Swift 6's rules (a `final class` with only `let`s of Sendable
   types, see [Sendable](concurrency.md#sendable)); such a class is an `Arc`. Other class objects
   are not `Sendable` and cannot cross threads (`Rc` is `!Send`).
-- In a class that has a superclass or subclasses, a method's `-> Self` result has the declaring
-  class's type: `p.learn("sit").learn("roll")` chains on a `Puppy`, but the result is a `Dog`
-  (the class that declares `learn`). Store it as a `Dog`, or cast it with `as!`.
+- A protocol requirement that returns `Self` cannot be met by a class yet (an error); a
+  protocol extension's method returning `Self` can. See [`Self` results](#self-results).
 - A class cannot declare `mutating` methods. It can declare subscripts, operators, and
   `willSet`/`didSet` observers on its stored properties.
 - `is`, `as?` and `as!` from a class reference or `AnyObject` work only to class types. From an

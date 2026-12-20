@@ -566,6 +566,9 @@ pub struct Lcx<'a> {
     /// the expression `expr_with` copied last, so an enclosing lowering of the same expression
     /// does not copy it again
     pub copied: Option<rustyswift_syntax::Span>,
+    /// the calls whose `Self` result has been downcast (`covariant_self_result`), innermost
+    /// lowering last: an expression lowered again around its own lowering is not cast twice
+    pub self_cast: Vec<rustyswift_syntax::Span>,
     /// with `implicit_copies`: the crate's `~Copyable` types, which are never copied implicitly
     pub noncopyable: HashSet<String>,
     /// Swift's `private` members and where each is visible (`access.rs`)
@@ -706,6 +709,7 @@ impl<'a> Lcx<'a> {
             param_copies: HashSet::default(),
             borrowed_args: HashSet::default(),
             copied: None,
+            self_cast: Vec::new(),
             noncopyable: HashSet::default(),
             access: access::Access::default(),
             generic_bounds: HashMap::default(),

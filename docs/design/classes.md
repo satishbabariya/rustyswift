@@ -495,6 +495,7 @@ differs from it:
 - [overridden `class func` / `class var`, metatypes and `required init` through them](decisions/346-class-member-overrides.md), and [the leftovers of #553](decisions/553-class-type-member-leftovers.md);
 - [generic and `async` methods](decisions/346-generic-async-methods.md);
 - [a client's override of an `open` generic method](decisions/423-open-generic-methods.md);
+- [`Self` results on subclasses](decisions/self-results.md);
 - [the lowering-identity check](decisions/346-inheritance-lowering-check.md).
 
 This section summarizes the result.
