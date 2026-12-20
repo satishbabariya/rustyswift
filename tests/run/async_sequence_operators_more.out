@@ -1,0 +1,25 @@
+long alpha
+long gamma
+again ALPHA
+again GAMMA
+[5, 2, 5, 2]
+gamma true true
+alpha pi
+[(key: "a", value: 1), (key: "b", value: 1), (key: "g", value: 1), (key: "p", value: 1)]
+got a!
+got b!
+broken at 2
+pt 2 4
+pt 4 16
+pt 6 36
+seen 3
+sum 9
+true true
+["item-1", "item-2", "item-3", "item-4"] item
+["n3", "n4"]
+["n5"]
+[2, 4, 6, 8] [2, 4] 20
+xxx
+xx
+v 3
+v 4

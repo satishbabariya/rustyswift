@@ -1,4 +1,4 @@
-// A struct whose private stored properties all have defaults: its implicit `init()` is usable
+// A struct whose private (or fileprivate) stored properties all have defaults: its implicit `init()` is usable
 // from another file even though the properties are not.
 struct Engine {
     private var tables: [String: [Int]] = [:]
@@ -17,4 +17,12 @@ struct Engine {
 
     func sum(_ t: String) -> Int { tables[t, default: []].reduce(0, +) }
     var history: [String] { log }
+}
+
+// (and so with `fileprivate` stored properties)
+struct Tally {
+    fileprivate var counts: [String: Int] = [:]
+    private(set) var total = 0
+    mutating func add(_ k: String) { counts[k, default: 0] += 1; total += 1 }
+    func count(_ k: String) -> Int { counts[k] ?? 0 }
 }

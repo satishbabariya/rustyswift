@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 pub mod local;
+pub mod ops;
 pub mod stream;
 pub use local::{task_local_get, with_task_local, with_task_local_async};
 pub use stream::{

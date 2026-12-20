@@ -510,6 +510,8 @@ instead, and the points about order below no longer hold; see
 - `for await` over a concrete type checks the `AsyncSequence` conformance by shape: it calls
   `makeAsyncIterator()` and `next()` directly. Over a generic `S: AsyncSequence`, `next()` always
   throws, as in Swift 5, so the loop is `for try await`. `any AsyncSequence` is not supported.
+  The `AsyncSequence` operators (`map`, `filter`, …) take synchronous closures only, and the
+  sequence one returns is typed `AsyncOps<T>` (Swift's `AsyncMapSequence<Base, T>` & co.).
   A continuation that is never resumed ends in the deadlock trap rather than a leak warning.
 - An `AsyncStream` and its continuation are Swift's, with buffering policies, `yield`'s result
   and `onTermination`. The differences:

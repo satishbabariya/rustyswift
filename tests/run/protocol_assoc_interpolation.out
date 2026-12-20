@@ -1,0 +1,8 @@
+u#3 v#Key(a: 1, b: "k") w#C7
+parent=none
+parent=Key(a: 0, b: "r")
+parent=none
+3 -> [4, 5] C7 -> [C1]
+show 3 3
+show Key(a: 1, b: "k") Key(a: 1, b: "k")
+show C7 C7

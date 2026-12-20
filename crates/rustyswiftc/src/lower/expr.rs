@@ -617,6 +617,23 @@ impl<'a> Lcx<'a> {
         {
             let probe: Vec<Arg> = (0..arity).map(|_| Arg { label: None, value: Expr { kind: ExprKind::Nil, span: e.span }, span: e.span }).collect();
             if matches!(self.lifted_call(id, &probe), Some(super::lifted::LiftedCall::Call(..))) {
+                // stored as a Swift closure value (`Rc<dyn Fn>`) while it changes what it
+                // captures (an `FnMut`): shared through `ts_shared_fn<N>`, as a closure
+                // variable is (`let f: (Int) -> Int = { …; return fib }()`)
+                let mutates = self.fns.iter().rev().find_map(|f| f.lifted_fns.get(&id.name)).is_some_and(|l| l.caps.iter().any(|(_, m)| *m == ParamMode::Inout));
+                if mutates
+                    && !self.unboxed_fn
+                    && let Some(TypeKind::Function { params, effects, .. }) = expected.map(|t| self.norm_ty(t).kind)
+                    && !effects.is_async
+                    && !effects.sendable
+                    && params.len() <= 6
+                {
+                    self.closure_escaping = true;
+                    let v = self.expr_with_unguarded(&call_wrapper(e, arity), None);
+                    self.closure_escaping = false;
+                    let sp = self.sp(e.span);
+                    return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_fn{}", params.len())], thin_vec![v], sp);
+                }
                 return self.expr_with_unguarded(&call_wrapper(e, arity), expected);
             }
         }
@@ -3507,7 +3524,7 @@ impl<'a> Lcx<'a> {
         if let Some((labels, wrap)) = self.tuple_labels_of(e) {
             return self.describe_labeled(e, &labels, wrap, sp);
         }
-        if self.describe_any && self.param_rooted(e) {
+        if (self.describe_any && self.param_rooted(e)) || self.protocol_assoc_rooted(e) {
             let v = self.expr(e);
             let r = self.rb.addr_of(false, v, sp);
             return self.rb.call_global(&["rustyswift_rt", "ts_describe_any"], thin_vec![r], sp);
@@ -3563,6 +3580,30 @@ impl<'a> Lcx<'a> {
     /// Is the type whose member is being lowered a struct or an enum (a value `self`)?
     fn value_self_type(&self) -> bool {
         self.self_types.last().is_some_and(|t| (self.ix.structs.contains_key(t) && !self.is_class(t)) || self.ix.enums.contains_key(t))
+    }
+
+    /// In a protocol's default member: is `e`'s type an associated type of the protocol (`id`
+    /// with `associatedtype ID: Hashable`), or built from one? Its type is only known per
+    /// conforming type, so it prints through `ts_describe_any`.
+    fn protocol_assoc_rooted(&self, e: &Expr) -> bool {
+        let Some(t) = self.type_of(e) else { return false };
+        let names = self.self_assoc_names();
+        if names.is_empty() {
+            return false;
+        }
+        let mut own: crate::fx::HashMap<String, Vec<String>> = names.into_iter().map(|a| (a, vec![])).collect();
+        own.insert("Self".into(), vec![]);
+        let mut found = Vec::new();
+        collect_param_rooted(&t, &own, &mut found);
+        found.iter().any(|f| matches!(&f.kind, TypeKind::Path(segs) if segs.iter().any(|s| s.name.name != "Self")))
+    }
+
+    /// In a protocol's own members (its default implementations): the associated types of
+    /// the protocol and of those it refines.
+    fn self_assoc_names(&self) -> Vec<String> {
+        let Some(p) = self.self_types.last() else { return vec![] };
+        let Some(ix) = self.protocol_index(p) else { return vec![] };
+        ix.owners_for(p).iter().filter_map(|o| ix.protocols.get(o)).flat_map(|i| i.assoc_types.iter().cloned()).collect()
     }
 
     /// Is `e`'s type rooted in a type parameter the enclosing function tracks for printing?
@@ -3754,6 +3795,19 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        // `let f: (Int) -> Int = { …; return localFunc }()`: a closure called at once returns
+        // the function type expected of the call (a stored closure), as if it were written
+        // `{ () -> (Int) -> Int in … }()`
+        if let ExprKind::Closure(c) = &callee.kind
+            && c.ret.is_none()
+            && let Some(t) = expected
+            && matches!(self.norm_ty(t).kind, TypeKind::Function { .. })
+        {
+            let mut c = (**c).clone();
+            c.ret = Some(t.clone());
+            let callee = Expr { kind: ExprKind::Closure(Box::new(c)), span: callee.span };
+            return self.call(&callee, args, expected, sp);
+        }
         if let Some(v) = self.task_call(callee, args, sp) {
             return v;
         }
@@ -5771,7 +5825,13 @@ impl<'a> Lcx<'a> {
                 Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                     TypeKind::Array(e) => Some(*e),
                     // `try T(text: s).map { $0.v }`: an optional of a generic parameter
-                    TypeKind::Optional(e) if matches!(base, "map" | "flatMap") && matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)) => Some(*e),
+                    // (or of a protocol's associated type, in its default members: `parent.map { "\($0)" }`)
+                    TypeKind::Optional(e)
+                        if matches!(base, "map" | "flatMap")
+                            && matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && (self.is_generic_name(&segs[0].name.name) || self.self_assoc_names().contains(&segs[0].name.name))) =>
+                    {
+                        Some(*e)
+                    }
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)
@@ -5786,7 +5846,7 @@ impl<'a> Lcx<'a> {
                 (!matches!(self.recv_of(e), Recv::Unknown)
                     || matches!(&e.kind, TypeKind::Path(segs) if (1..=2).contains(&segs.len()) && self.is_generic_name(&segs[0].name.name))
                     // an associated type a protocol extension constrains (`where Item: Numeric`)
-                    || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.assoc_bounds.iter().any(|(a, _)| *a == segs[0].name.name))
+                    || matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && (self.assoc_bounds.iter().any(|(a, _)| *a == segs[0].name.name) || self.self_assoc_names().contains(&segs[0].name.name)))
                     // stored closures: `fs.map { apply($0, to: 1) }`
                     || matches!(e.kind, TypeKind::Function { .. })
                     // metatypes of a class hierarchy: `types.map { $0.init() }` (#553)
@@ -8756,6 +8816,14 @@ fn surely_nonthrowing(e: &Expr, cx: &Lcx<'_>) -> bool {
         }
         ExprKind::Tuple(args) => args_ok(args),
         ExprKind::Array(es) => es.iter().all(|x| surely_nonthrowing(x, cx)),
+        // a reduction over an async sequence whose iterator does not throw (`try await s.reduce(0, +)`)
+        ExprKind::Call(callee, args) if cx.async_reduction(callee, args) == Some(false) => {
+            args.iter().all(|a| match &a.value.kind {
+                ExprKind::Closure(c) => !closure_throws(c),
+                ExprKind::OperatorRef(op) => !op_throws(*op),
+                _ => surely_nonthrowing(&a.value, cx),
+            })
+        }
         ExprKind::Call(callee, args) => {
             // a closure argument that does not throw, for a `rethrows` method (`xs.map { $0 * 2 }`)
             let closures_ok = args.iter().all(|a| match &a.value.kind {
