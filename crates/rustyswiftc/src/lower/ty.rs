@@ -218,8 +218,17 @@ impl<'a> Lcx<'a> {
             // in a class hierarchy's members, `Self` is the class (its dispatch trait's `Self`,
             // the concrete type, can't be returned through a trait object, E0038): `-> Self`
             // returns the declaring class, as `func learn() -> Self { …; return self }` needs
-            TypeKind::SelfType if self.self_types.last().is_some_and(|c| self.in_hierarchy(c)) => {
+            // and in any class's, `Self` is the class's reference (`Rc<C>`), the value its
+            // methods return (`self`, `Self(v)`), generic classes included
+            TypeKind::SelfType if self.self_types.last().is_some_and(|c| self.in_hierarchy(c) || self.ix.classes.contains_key(c)) => {
                 let c = self.self_types.last().cloned().expect("checked");
+                if !self.in_hierarchy(&c)
+                    && let Some(ps) = self.ix.structs.get(&c).map(|s| s.generic_params.clone()).filter(|ps| !ps.is_empty())
+                {
+                    let args = ps.iter().map(|p| crate::index::named_type(p)).collect();
+                    let t = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: c.clone(), span: t.span }, generic_args: args }]), span: t.span };
+                    return self.ty(&t, pos);
+                }
                 self.ty(&crate::index::named_type(&c), pos)
             }
             TypeKind::SelfType => self.rb.ty_name("Self", sp),

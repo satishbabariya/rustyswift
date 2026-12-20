@@ -266,6 +266,7 @@ Program shape
 - **Numeric conversions trap** (`ts_convert`, `#[track_caller]`) and never use `as`. `as` is reserved for the explicit `x as T`.
 - **Labeled tuples:** `t.label` resolves to `t.N` for locals initialised from a labeled tuple literal.
 - **`drop` is `ts_drop` (#257).** A function or method whose base name is `drop` and whose parameters are all unlabeled is mangled to `ts_drop`; otherwise `obj.drop(n)` on a class reference (`Rc<C>`) resolves to `Drop::drop`, an explicit destructor call (E0040). Rust code calling such a method uses `ts_drop`.
+- **Std trait method names are `ts_<name>`.** The same holds for the other method names of the std traits that every value has or that the lowering calls with method syntax (`index::RESERVED_METHOD_NAMES`: `clone`, `to_string`, `eq`, `cmp`, `hash`, `fmt`, `into`, `deref`, `borrow`, `as_ref`…), for methods and computed properties without argument labels. An inherent `clone()` would otherwise be called for each implicit copy of a struct (a silent miscompile), and a class's `clone()` would be ambiguous with `Rc::clone`. A call of such a name on a Rust or standard value keeps Rust's method.
 
 ## Response to docs/REVIEW.md
 

@@ -510,7 +510,9 @@ A Rust crate can then link it with `--extern mylib=libmylib.rlib` (plus `-L` for
 `librustyswift_rt.rlib`, and for the directory of `librustyswift_core.rlib`, which
 `rustyswiftc --build-core` prints) and call its items. Function names include the argument labels, so
 `public func greet(person name: String)` is `mylib::greet__person` in Rust (and an unlabeled
-`drop(_:)` is `ts_drop`, so that it does not collide with `Drop::drop`). This mangling is an
+`drop(_:)` is `ts_drop`, so that it does not collide with `Drop::drop`; so are the other names of
+the std traits' methods, such as `clone()`, `eq(_:)`, `hash()` and `into()`, and computed
+properties of those names). This mangling is an
 implementation detail, not a stable interface yet. Only `public` declarations, and the `public`
 members of public types, are visible outside the crate (see
 [access control](modules.md#access-control)); another RustySwift module imports the library with

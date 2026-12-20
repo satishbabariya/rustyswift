@@ -2181,6 +2181,14 @@ impl<'a> Lcx<'a> {
         if let Some(t) = self.type_ref_of_ident(id, gargs) {
             return self.type_ref_expr(&t, sp);
         }
+        // a program's function named like a std trait's method, as a value: `ts_clone`
+        // (`index::RESERVED_METHOD_NAMES`)
+        let mangled = crate::index::mangle(name, &[]);
+        let name = if mangled != name && self.var_type(name).is_none() && self.ix.candidates(name, false).iter().any(|f| f.owner.is_empty() && f.mangled == mangled) {
+            mangled.as_str()
+        } else {
+            name
+        };
         let args: ThinVec<_> = gargs.iter().map(|t| self.ty(t, TyPos::Other)).collect();
         let seg = self.rb.segment(name, self.sp(id.span), Some(args));
         self.rb.expr_path(self.rb.path_from_segments(thin_vec![seg], sp))
@@ -2430,7 +2438,13 @@ impl<'a> Lcx<'a> {
                 || (self.ix.computed.contains(&name.name) && !self.ix.member_types.get(&tname).is_some_and(|m| m.contains_key(&name.name)))
                 || matches!(t, TypeRef::Builtin(..))
                 || self.ix.lazy_statics.contains(&(tname.clone(), name.name.clone()));
-            let mname = if is_call { rename_method(&name.name) } else { name.name.as_str() };
+            // (a computed `static var` named like a std trait's method: `ts_eq`, as declared)
+            let reserved = (is_call && !matches!(t, TypeRef::Builtin(..))).then(|| crate::index::mangle(&name.name, &[])).filter(|m| *m != name.name);
+            let mname = match &reserved {
+                Some(m) => m.as_str(),
+                None if is_call => rename_method(&name.name),
+                None => name.name.as_str(),
+            };
             let mut p = self.type_ref_path(&t, sp);
             p.segments.push(r::PathSegment::from_ident(self.rb.ident(mname, nsp)));
             p.span = sp;
@@ -2530,7 +2544,16 @@ impl<'a> Lcx<'a> {
             // computed property / zero-argument accessor (`n.abs` of an `extension Int`, #347)
             let own = matches!(self.type_of(base).map(|t| self.recv_of(&t)), Some(Recv::Crate(_)));
             let renamed = self.receiver_slot(base, &name.name).or_else(|| if own { None } else { self.foreign_ext_member(&name.name) });
-            let mname = renamed.as_deref().unwrap_or(rename_method(&name.name));
+            // (a computed property named like a std trait's method: `ts_hash`, as declared)
+            let program = own
+                || (self.ix.computed.contains(&name.name)
+                    && match self.type_of(base).map(|t| self.recv_of(&t)) {
+                        // (an extension's computed property of a standard type)
+                        Some(Recv::Builtin(n)) => self.ix.computed_on.contains(&(n, name.name.clone())),
+                        _ => true,
+                    });
+            let reserved = program.then(|| crate::index::mangle(&name.name, &[])).filter(|m| *m != name.name);
+            let mname = renamed.as_deref().or(reserved.as_deref()).unwrap_or(rename_method(&name.name));
             self.rb.method(b, mname, nsp, ThinVec::new(), sp)
         }
     }
@@ -3939,6 +3962,22 @@ impl<'a> Lcx<'a> {
                 self.rb.call(f, a, sp)
             }
             ExprKind::Member(base, name) => {
+                // `type(of: x).init(…)` of a class with no superclass and no subclass: its
+                // dynamic type is its static one, so it constructs the class (`C(…)`)
+                if name.name == "init"
+                    && let ExprKind::Call(f, fargs) = &base.kind
+                    && let ExprKind::Ident(id, g) = &f.kind
+                    && id.name == "type"
+                    && g.is_empty()
+                    && !self.ix.funcs_by_base.contains_key("type")
+                    && let [a] = fargs.as_slice()
+                    && a.label.as_ref().is_some_and(|l| l.name == "of")
+                    && let Some(c) = self.type_of(&a.value).and_then(|t| self.class_of_type(&t))
+                    && self.ix.hierarchy.kind(&c) == crate::inherit::ClassKind::Plain
+                {
+                    let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: c, span: name.span }, vec![]), span: callee.span }), args.to_vec()), span: callee.span };
+                    return self.expr(&call);
+                }
                 // a type member of a class with a metatype: through the metatype (`meta.rs`)
                 if let Some(v) = self.meta_type_call(base, name, args, callee.span, sp) {
                     return v;
@@ -4194,6 +4233,8 @@ impl<'a> Lcx<'a> {
                         .or_else(|| super::std_collision_name(self.ix, &f.owner, &f.mangled))
                         .unwrap_or_else(|| rename_method(&f.mangled).to_string()),
                     None if foreign_recv && !self.ix.methods.contains_key(&mname) => mname.clone(),
+                    // (a Rust or standard type's `clone()`, though the program has a method of that name)
+                    None if (foreign_recv || matches!(recv, Recv::Builtin(_))) && let Some(b) = mname.strip_prefix("ts_").filter(|b| crate::index::RESERVED_METHOD_NAMES.contains(b)) => b.to_string(),
                     None => match ARITY_RENAMES.iter().find(|(n, a, _)| *n == mname && *a == args.len()) {
                         // `insert(x)` is the runtime's only on a known `Set` (a foreign Rust type
                         // such as `BTreeSet` keeps its own `insert`)
@@ -5212,7 +5253,12 @@ impl<'a> Lcx<'a> {
             // `drop(tx)` with no `func drop(_:)` of the program is Rust's `drop`, which ends a
             // value early (a channel's sender, a lock's guard, #427)
             Callee::Free if base == "drop" && call_labels.iter().all(|l| l.is_none()) => base.to_string(),
-            _ => mangle(base, &call_labels),
+            // `name.clone()` of a value of a Rust type: Rust's method, unless the program
+            // declares one of that name (`index::RESERVED_METHOD_NAMES`)
+            _ => match mangle(base, &call_labels) {
+                m if m != base && call_labels.iter().all(|l| l.is_none()) && !self.ix.methods.contains_key(&m) => base.to_string(),
+                m => m,
+            },
         };
         let lowered = self.foreign_args(base, args, &callee);
         (name, lowered, None)
