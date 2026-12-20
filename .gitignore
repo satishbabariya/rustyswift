@@ -12,3 +12,4 @@ dist/
 
 # rustc internal compiler error dumps
 rustc-ice-*.txt
+/tests/threads/out/

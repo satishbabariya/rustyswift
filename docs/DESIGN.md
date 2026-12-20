@@ -2607,10 +2607,43 @@ is still in the list, so cancellation is unchanged.
 
 Generated code uses only these, and never a type from an executor:
 - `task::{block_on, Task, spawn_child, with_task_group, with_throwing_task_group, sleep_ns, yield_now, is_cancelled, check_cancellation, CancellationError}`;
+- with `--threads N` also `task::{block_on_threads, hop_main}` and `Task::spawn_local` (§2.3.1);
 - the actor helpers in §3.
 
 Every future the compiler produces is plain Rust `async`. So the same generated crate can run
 on another backend if that backend implements those entry points.
+
+#### 2.3.1 The threaded executor (`--threads N`, `task/mt.rs`)
+
+Opt-in (docs/design/proposals/multithreaded-concurrency.md, stage 3). The runtime is built twice
+(`crates/rustyswiftc/build.rs`): the default one, and in `mt/` one with the `mt` Cargo feature,
+where `task::mt` replaces the single-threaded executor (`task/st.rs`) under the same names. The
+default build does not compile `mt`, so a program built without `--threads` gets the code it got
+before (the 12 benchmarks keep their opcodes). `rustyswiftc --threads N` (`rustyswift
+build|run|test --threads N`, a package's `[async] threads = N`) links the `mt` runtime and its own
+core (`core-mt-<key>`), and makes three changes to the lowering:
+- the entry point is `block_on_threads(N, main)` (`0`: one worker per CPU);
+- `Task { }` that inherits an actor's isolation (top-level code, `@MainActor` or global-actor
+  code, an actor's method) is `Task::spawn_local`: it stays on the creating thread;
+- an awaited call or access isolated to a global actor, from outside it, is
+  `{ let __ts_main = hop_main().await; … }`, and `MainActor.run`'s body is too: the task runs on
+  the main thread while it holds the guard. In stage 3 every global actor runs its code on the
+  main thread, one job at a time; stage 4 gives each actor its own queue. A task-local's default
+  is read through its initializer (`__gi_<field>()`) and a lazy `let` cell is
+  `Global::lazy_let`, so both can be read on any worker.
+
+The executor: the calling thread is worker 0 and the main thread, plus `N - 1` threads. A task
+whose future is `Send` is kept in a shared table and queued on the shared queue; any worker polls
+it, one at a time (a wake during a poll re-queues it afterwards). Any other future stays in its
+spawner's thread-local table and queue (§4 of the proposal). The choice is made with
+specialization on `Send`, at monomorphization, where an `async` block's type is fully known.
+Queue entries carry a ticket, and a worker runs the oldest of its local and the shared queue's
+fronts, so one worker reproduces §2.1's FIFO order, timers included: `--threads 1` prints what
+the default executor prints (`tests/threads/run.sh` checks this for every async program of
+`tests/run` and the conformance corpus). Timers are one heap; an idle worker waits on a condvar
+until the earliest deadline. Deadlock (every worker idle, nothing queued, no timer) traps as in
+§2.1; a trap on a worker ends the process with status 101. Actors stay `Rc` until stage 4, so a
+task that holds one is not `Send` and runs on the actor's thread.
 
 #### 2.4 Plugging in tokio (optional, last phase)
 
@@ -2735,7 +2768,7 @@ print(await c.increment())
 - global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - distributed actors; the isolation of a global actor type's own members;
-- multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md);
+- multi-threaded execution beyond the opt-in executor of §2.3.1: `Arc` actors on their own queues, `@Sendable` async closures, Swift 6's region-isolation errors. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md) (Sendable classes, `@Sendable` closures and the threaded executor are done);
 - the tokio backend (§2.4).
 
 ### 7. Diagnostics

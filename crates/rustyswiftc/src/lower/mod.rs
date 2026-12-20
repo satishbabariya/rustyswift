@@ -495,6 +495,11 @@ pub struct Lcx<'a> {
     /// the program links the standard library's RustySwift part (`rustyswift_core`); false while
     /// compiling that library itself (`stdlib_core.rs`)
     pub with_core: bool,
+    /// `--threads N`: the program runs on the threaded executor (`rustyswift_rt::task::mt`) with
+    /// `N` workers (`0`: one per CPU)
+    pub threads: Option<usize>,
+    /// threaded mode: the expressions being lowered, checked once for a hop to the main thread
+    pub hop_spans: HashSet<(u32, u32)>,
     /// the protocols each generic parameter in scope is constrained to, by
     /// (`generic_names` depth, name) (#198)
     pub generic_bounds: HashMap<(usize, String), Vec<String>>,
@@ -687,6 +692,8 @@ impl<'a> Lcx<'a> {
             std_pinned: HashSet::default(),
             library: false,
             with_core: false,
+            threads: None,
+            hop_spans: Default::default(),
             implicit_copies: false,
             moves: HashMap::default(),
             capture_copies: HashMap::default(),
@@ -941,7 +948,7 @@ impl<'a> Lcx<'a> {
             let body = self.rb.block(stmts, body_sp);
             let body = if is_async {
                 let fut = self.rb.async_block(body, true, body_sp);
-                let run = self.rb.call_global(&["rustyswift_rt", "task", "block_on"], thin_vec![fut], body_sp);
+                let run = self.block_on(fut, body_sp);
                 self.rb.block(thin_vec![self.rb.semi(run)], body_sp)
             } else {
                 body
@@ -1015,6 +1022,17 @@ impl<'a> Lcx<'a> {
         out
     }
 
+    /// `block_on(fut)`, or with `--threads N`, `block_on_threads(N, fut)`
+    fn block_on(&mut self, fut: Box<r::Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
+        match self.threads {
+            None => self.rb.call_global(&["rustyswift_rt", "task", "block_on"], thin_vec![fut], sp),
+            Some(n) => {
+                let n = self.rb.int(&n.to_string(), Some("usize"), sp);
+                self.rb.call_global(&["rustyswift_rt", "task", "block_on_threads"], thin_vec![n, fut], sp)
+            }
+        }
+    }
+
     /// `@main struct App { static func main() [async] [throws] }`: the program's `fn main`
     /// calls `App::main()`, on the executor when it is `async`, ending the program on an
     /// error when it `throws`.
@@ -1044,7 +1062,7 @@ impl<'a> Lcx<'a> {
         let callee = self.rb.expr_path(self.rb.path(&[&name.name, expr::rename_method(&f.mangled)], sp));
         let mut call = self.rb.call(callee, ThinVec::new(), sp);
         if f.is_async {
-            call = self.rb.call_global(&["rustyswift_rt", "task", "block_on"], thin_vec![call], sp);
+            call = self.block_on(call, sp);
         }
         if f.throws {
             call = self.rb.call_global(&["rustyswift_rt", "ts_try_top"], thin_vec![call], sp);

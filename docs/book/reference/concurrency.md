@@ -8,10 +8,12 @@ RustySwift has Swift's structured concurrency:
 - actors;
 - `AsyncSequence`, `AsyncStream` and continuations.
 
-`async func` is a Rust `async fn`, and `await` is `.await`. A small executor in the RustySwift
-runtime runs all tasks on the main thread, in a fixed order. Every run of a program therefore
-prints the same output, though Swift itself makes no such promise. The design is described in
-[docs/DESIGN.md](../../DESIGN.md), "Concurrency".
+`async func` is a Rust `async fn`, and `await` is `.await`. By default a small executor in the
+RustySwift runtime runs all tasks on the main thread, in a fixed order. Every run of a program
+therefore prints the same output, though Swift itself makes no such promise. A program can opt
+into running its tasks on several threads instead (`--threads N`, see
+[Running tasks on several threads](#running-tasks-on-several-threads)). The design is described
+in [docs/DESIGN.md](../../DESIGN.md), "Concurrency".
 
 ## `async` functions and `await`
 
@@ -436,9 +438,10 @@ main actor-isolated property 'title' can not be mutated from a nonisolated conte
 
 ## Sendable
 
-`Sendable` marks values that can be shared between tasks that may run at the same time. Every
-task runs on the main thread today, so a Sendable value changes no output; it changes what a
-value is allowed to be, as in Swift 6:
+`Sendable` marks values that can be shared between tasks that may run at the same time. On the
+default executor every task runs on the main thread, so a Sendable value changes no output; it
+changes what a value is allowed to be, as in Swift 6 (and, with `--threads N`, which tasks can
+run in parallel):
 
 - A struct or enum is Sendable when everything it stores is, without saying so (Swift infers
   this for a type that is not `public`). The standard value types are Sendable, and so are
@@ -530,9 +533,99 @@ What is not supported yet:
 - `weak` and `unowned` references to a Sendable class, and `[weak self]` inside one;
 - a Sendable class as `AnyObject`, conforming to a class-constrained protocol, or to `Error`;
 - `@unchecked Sendable`;
-- Sendable values do not cross threads yet: every task runs on the main thread.
 - `@Sendable` on an `async` function type is accepted but changes nothing yet, so a Sendable
   class cannot store such a closure.
+
+## Running tasks on several threads
+
+`rustyswift run --threads 4 app.swift` (also `build` and `test`, and `rustyswiftc --threads 4`)
+runs the program's tasks on the threaded executor, with 4 worker threads; `--threads auto` uses
+one per CPU. A package opts in with its manifest:
+
+```toml
+[async]
+threads = 4
+```
+
+Without it, nothing changes: tasks run on the default single-threaded executor, and the program
+is compiled exactly as before. The main thread is one of the workers. Which tasks run in
+parallel follows from what they hold, as Swift decides from Sendable and actor isolation:
+
+- A task whose state is Sendable can run on any worker, and can move to another worker at each
+  `await`: `Task.detached`, the children of a task group, `async let`, and `Task { }` in
+  nonisolated code.
+- A task that holds a value that is not Sendable (an object of a class that is not Sendable, an
+  actor, a closure, an `AsyncStream`) stays on the thread that started it. It still runs
+  concurrently with the other tasks there, but not at the same time as them. A program that
+  Swift 6 rejects for such a capture ("sending … risks causing data races") is accepted and runs
+  that task on one thread.
+- `Task { }` in top-level code, in a `@MainActor` function or in an actor's method inherits that
+  isolation, as in Swift, and runs on the thread that creates it.
+- Code isolated to a global actor (`@MainActor`, or one the program declares) runs on the main
+  thread: a task that awaits it moves there for the call, and other tasks keep running on the
+  other workers. For now every global actor runs its code on the main thread, one job at a time.
+- An actor stays on the thread that created it, so every task that uses it runs there, and its
+  state is still changed by one job at a time.
+- Global variables live on the main thread. A `static let`, or a `let` of another file, of a
+  Sendable type can be read on any worker (each thread computes its value once). Another global
+  variable used by a task on another worker traps ("global variable 'x' used from a thread other
+  than the main thread"); Swift 6 rejects such a program when it compiles it.
+
+```swift,run,threads
+enum Limits {
+    static let chunk = 25_000
+}
+
+func primes(in range: Range<Int>) -> Int {
+    var n = 0
+    for k in range where k > 1 {
+        var p = true
+        var d = 2
+        while d * d <= k {
+            if k % d == 0 { p = false; break }
+            d += 1
+        }
+        if p { n += 1 }
+    }
+    return n
+}
+
+let counts = await withTaskGroup(of: (Int, Int).self) { group in
+    for c in 0..<4 {
+        group.addTask { (c, primes(in: c * Limits.chunk..<(c + 1) * Limits.chunk)) }
+    }
+    var all: [(Int, Int)] = []
+    for await r in group { all.append(r) }
+    return all.sorted { $0.0 < $1.0 }
+}
+for (c, n) in counts { print("chunk \(c): \(n) primes") }
+print("total:", counts.reduce(0) { $0 + $1.1 })
+```
+
+```output
+chunk 0: 2762 primes
+chunk 1: 2371 primes
+chunk 2: 2260 primes
+chunk 3: 2199 primes
+total: 9592
+```
+
+What the threaded executor guarantees, and what it does not:
+- **No data races.** Only values that are `Send` in Rust cross threads, and rustc checks it;
+  nothing in the runtime uses `unsafe`.
+- **Order.** With more than one worker, the order in which tasks run, and so the order of lines
+  that different tasks print, changes from run to run, as in Swift. A program whose output must
+  not change sorts its results or joins its tasks before printing, as the sample above does.
+  Each `print` writes its whole line at once, so lines never mix. `--threads 1` runs the threaded
+  executor on one worker and prints exactly what the default executor prints.
+- **Cancellation, task groups, `async let`, `Task.sleep` and task-local values** work as on the
+  default executor, on any worker. A task-local value must be Sendable.
+- **Traps.** A trap in a task on any worker stops the program, as a trap on the main thread does.
+  When every task is waiting and nothing can resume them, the program traps, as before.
+- **Not yet:** each actor and global actor on its own queue, so that they also run in parallel;
+  `@Sendable async` closures that cross threads; Swift 6's "sending … risks causing data races"
+  errors. A library and the program that imports it must be compiled for the same executor; a
+  package does that for its dependencies.
 
 ## Async protocol requirements and function parameters
 

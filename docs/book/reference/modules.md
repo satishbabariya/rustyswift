@@ -310,11 +310,21 @@ Json = { git = "https://github.com/acme/json.git", tag = "v1.2.0" }   # or branc
 
 [rust]
 deps = "rust-deps"      # a Cargo package whose [dependencies] the module can import
+
+[async]
+threads = 4             # run tasks on 4 worker threads (or "auto": one per CPU)
 ```
 
 `[rust] deps` is the `--deps` flag of [Rust interop](rust-interop.md#using-rust-crates): the
 Cargo package's crates are built with RustySwift's toolchain and can be imported (`import serde`).
-The manifest is a small subset of TOML: sections, strings and one-line inline tables.
+
+`[async] threads` is the `--threads` flag of [Concurrency](concurrency.md#running-tasks-on-several-threads):
+the program's tasks run on the threaded executor. It is the root package's setting: every module
+of the build, its dependencies included, is compiled for that executor, since they link one
+runtime. `rustyswift build|run|test --threads N` overrides it. Without it, tasks run on the
+default single-threaded executor.
+
+The manifest is a small subset of TOML: sections, strings, numbers and one-line inline tables.
 
 In a package directory (or below one):
 

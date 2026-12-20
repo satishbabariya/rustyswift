@@ -41,6 +41,8 @@ jobs:
         run: ./editors/vscode/test.sh
       - name: Standard-library coverage probes
         run: ./tests/stdlib/run.sh
+      - name: Threaded executor (--threads 1, 2, 4; async suites at --threads 1)
+        run: ./tests/threads/run.sh
       - name: Lowering identity (class-inheritance series)
         # docs/design/proposals/class-inheritance.md, section 7: a program without inheritance
         # lowers byte for byte as with the base revision. Run on the series' branches

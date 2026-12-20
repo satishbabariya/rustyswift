@@ -456,7 +456,9 @@ impl Lcx<'_> {
                 inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::new(), ", c.field));
             } else {
                 let f = format!("__gi_{}", c.field);
-                inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::lazy({f}), ", c.field));
+                // threaded mode: a constant can be read on any worker (`Global::lazy_let`)
+                let ctor = if self.threads.is_some() && c.decl.is_let { "lazy_let" } else { "lazy" };
+                inits.push_str(&format!("r#{}: ::rustyswift_rt::Global::{ctor}({f}), ", c.field));
                 self.fns.push(FnCtx { top_level: c.owner.is_none(), is_static: c.owner.is_some(), ..FnCtx::default() });
                 if let Some(o) = &c.owner {
                     self.self_types.push(o.clone());

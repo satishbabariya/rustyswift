@@ -10,6 +10,7 @@
 //! bin/rustyswift  bin/rustyswiftc          the CLI and the compiler
 //! lib/rustyswift/librustyswift_rt.rlib     the runtime, built by the same rustc as rustyswiftc
 //! lib/rustyswift/core-<key>/               the standard library's RustySwift part (`stdlib/`)
+//! lib/rustyswift/mt/                       the runtime with the threaded executor (`--threads N`)
 //! TOOLCHAIN                        the rustup toolchain rustyswiftc was built with
 //! toolchain -> <rustup sysroot>    symlink created by `rustyswift setup` (rustyswiftc's rpath uses it)
 //! ```
@@ -363,8 +364,9 @@ impl Crates {
 /// `rustyswift run [--release] <file.swift | dir> [args...]`: everything after the program goes to
 /// it. Without a program, in a package (`rustyswift.toml`): build the package and run it.
 fn run(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "usage: rustyswift run [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [<file.swift> | <dir>] [args...]";
+    const USAGE: &str = "usage: rustyswift run [--release] [--threads <N | auto>] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [<file.swift> | <dir>] [args...]";
     let mut release = false;
+    let mut threads = None;
     let mut crates = Crates::default();
     let mut package_path = None;
     let mut it = args.iter();
@@ -380,6 +382,7 @@ fn run(args: &[OsString]) -> Result<ExitCode, String> {
             // the lock file must not change (`git.rs`)
             Some("--locked") => git::set_mode(git::Mode::Locked),
             Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
+            Some("--threads") => threads = Some(package::parse_threads(it.next().map(|v| v.as_os_str()))?),
             Some("--") => {
                 i = args.len() - it.len();
                 break;
@@ -400,7 +403,7 @@ fn run(args: &[OsString]) -> Result<ExitCode, String> {
         if m.kind == package::Kind::Lib {
             return Err(format!("`{}` is a library package (type = \"lib\"); `rustyswift run` needs a program", m.name));
         }
-        let Some(bin) = build_package(&inst, &dir, release, crates)? else {
+        let Some(bin) = build_package(&inst, &dir, release, crates, threads)? else {
             return Ok(ExitCode::from(1));
         };
         let mut cmd = Command::new(&bin);
@@ -408,7 +411,8 @@ fn run(args: &[OsString]) -> Result<ExitCode, String> {
         return exec(cmd);
     };
     let src = &args[p];
-    let extra = crates.resolve(&inst, release)?;
+    let mut extra = crates.resolve(&inst, release)?;
+    push_threads(&mut extra, threads);
     let Some(bin) = compile_cached(&inst, Path::new(src), release, &extra)? else {
         return Ok(ExitCode::from(1));
     };
@@ -438,8 +442,20 @@ fn update(args: &[OsString]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates) -> Result<Option<PathBuf>, String> {
-    let root = package::Manifest::load(dir)?;
+/// `--threads N` for rustyswiftc, when asked for.
+fn push_threads(flags: &mut Vec<OsString>, threads: Option<usize>) {
+    if let Some(n) = threads {
+        flags.push("--threads".into());
+        flags.push(package::threads_arg(n).into());
+    }
+}
+
+/// `threads`: `--threads N` on the command line, over the manifest's `[async] threads`.
+fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates, threads: Option<usize>) -> Result<Option<PathBuf>, String> {
+    let mut root = package::Manifest::load(dir)?;
+    if threads.is_some() {
+        root.threads = threads;
+    }
     let toolchain = inst.toolchain.clone();
     let steps = package::plan(&root, release, &mut |c: &Path| deps::flags(c, &toolchain, release))?;
     let extra = crates.resolve(inst, release)?;
@@ -656,8 +672,9 @@ fn exec(mut cmd: Command) -> Result<ExitCode, String> {
 /// `rustyswift build [--release] [-o out] <file.swift | dir>... [-- rustc flags...]`; without
 /// sources, in a package: build the package.
 fn build(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "usage: rustyswift build [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [-o <out>] [<file.swift> | <dir>]... [-- <rustc flags>...]";
+    const USAGE: &str = "usage: rustyswift build [--release] [--threads <N | auto>] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [-o <out>] [<file.swift> | <dir>]... [-- <rustc flags>...]";
     let (mut release, mut out, mut srcs, mut extra) = (false, None, Vec::new(), Vec::new());
+    let mut threads = None;
     let mut crates = Crates::default();
     let mut package_path = None;
     let mut it = args.iter();
@@ -667,6 +684,7 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
             // the lock file must not change (`git.rs`)
             Some("--locked") => git::set_mode(git::Mode::Locked),
             Some("-o") => out = Some(PathBuf::from(it.next().ok_or(format!("`-o` needs a value\n{USAGE}"))?)),
+            Some("--threads") => threads = Some(package::parse_threads(it.next().map(|v| v.as_os_str()))?),
             Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
             Some("--") => {
                 extra.extend(it.by_ref().cloned());
@@ -684,7 +702,7 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
         if out.is_some() || !extra.is_empty() {
             return Err("`-o` and rustc flags are not supported when building a package".into());
         }
-        return Ok(match build_package(&inst, &dir, release, crates)? {
+        return Ok(match build_package(&inst, &dir, release, crates, threads)? {
             Some(out) => {
                 eprintln!("    Finished {}", out.display());
                 ExitCode::SUCCESS
@@ -700,6 +718,7 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
         PathBuf::from(name)
     });
     let mut flags = crates.resolve(&inst, release)?;
+    push_threads(&mut flags, threads);
     flags.extend(extra);
     Ok(if compile(&inst, &srcs, &out, release, &flags)? { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
@@ -726,8 +745,9 @@ fn collect_sources(p: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 /// `rustyswift test [--release] [paths...]`: compile and run each program; see `HELP`. In a package
 /// without paths: build the package, then run its `tests/`, which can `import` a library package.
 fn test(args: &[OsString]) -> Result<ExitCode, String> {
-    const USAGE: &str = "usage: rustyswift test [--release] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [<file-or-dir>...]";
+    const USAGE: &str = "usage: rustyswift test [--release] [--threads <N | auto>] [--deps <Cargo.toml>] [--extern <name>=<path>] [-L <dir>] [<file-or-dir>...]";
     let mut release = false;
+    let mut threads = None;
     let mut paths = Vec::new();
     let mut crates = Crates::default();
     let mut package_path = None;
@@ -738,6 +758,7 @@ fn test(args: &[OsString]) -> Result<ExitCode, String> {
             // the lock file must not change (`git.rs`)
             Some("--locked") => git::set_mode(git::Mode::Locked),
             Some("--package-path") => package_path = Some(PathBuf::from(it.next().ok_or(format!("`--package-path` needs a value\n{USAGE}"))?)),
+            Some("--threads") => threads = Some(package::parse_threads(it.next().map(|v| v.as_os_str()))?),
             _ if crates.take(a, &mut it).map_err(|e| format!("{e}\n{USAGE}"))? => {}
             Some(s) if s.starts_with('-') => return Err(format!("unexpected argument `{s}`\n{USAGE}")),
             _ => paths.push(PathBuf::from(a)),
@@ -747,10 +768,13 @@ fn test(args: &[OsString]) -> Result<ExitCode, String> {
     let mut extra = vec![];
     let pkg = if paths.is_empty() { package::find(package_path.as_deref()) } else { None };
     if let Some(dir) = &pkg {
-        let m = package::Manifest::load(dir)?;
+        let mut m = package::Manifest::load(dir)?;
+        if threads.is_some() {
+            m.threads = threads;
+        }
         let toolchain = inst.toolchain.clone();
         let steps = package::plan(&m, release, &mut |c: &Path| deps::flags(c, &toolchain, release))?;
-        let Some(out) = build_package(&inst, dir, release, Crates::default())? else {
+        let Some(out) = build_package(&inst, dir, release, Crates::default(), threads)? else {
             return Ok(ExitCode::from(1));
         };
         // the tests see the package's own crates, and the package itself if it is a library
@@ -784,6 +808,9 @@ fn test(args: &[OsString]) -> Result<ExitCode, String> {
         collect_sources(p, &mut files)?;
     }
     extra.extend(crates.resolve(&inst, release)?);
+    if pkg.is_none() {
+        push_threads(&mut extra, threads);
+    }
 
     let (mut passed, mut failed) = (0, Vec::new());
     for f in &files {

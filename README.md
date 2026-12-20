@@ -237,6 +237,7 @@ to `rustyswift.toml`, then reinstall (see above).
 | `rustyswift build [--release] [-o out] file.swift... [-- rustc flags...]` | Compile an executable (default name: the file's stem, in the current directory). Several files, or a directory, are compiled together as one module. Debug builds use `-g`, `--release` uses `-O`. Anything after `--` goes to rustc. |
 | `rustyswift test [--release] [file-or-dir...]` | Compile and run every `.swift` file under the given paths (default `./tests`). A test passes when it exits with status 0 and, if `name.out` exists next to `name.swift`, its stdout matches that file exactly. There are no `@test` functions yet. |
 | `rustyswift build`, `rustyswift run [args...]`, `rustyswift test` in a package | A directory with a `rustyswift.toml` is a package: its module is `src/`, it can depend on other RustySwift packages (libraries) and on Cargo crates, and it builds into `.build/`. See [Modules, access control and packages](docs/book/reference/modules.md). |
+| `rustyswift run`/`build`/`test` with `--threads N` (or `auto`) | Run tasks on the threaded executor with `N` worker threads instead of the default single-threaded, deterministic one. A package sets it with `[async] threads = N`. See [Concurrency](docs/book/reference/concurrency.md#running-tasks-on-several-threads). |
 | `rustyswift run`/`build`/`test` with `--deps <Cargo package>`, `--extern name=path`, `-L dir` | Make Rust crates importable: `--deps` builds a Cargo package's `[dependencies]` with the pinned toolchain; `--extern` and `-L` pass crates you built yourself. See [Rust interop](docs/book/reference/rust-interop.md#using-rust-crates). |
 | `rustyswift setup [--bundle path-or-url] [--force]` | Install the pinned toolchain and the compiler (see above). |
 | `rustyswift lsp` | Run the language server over stdin and stdout (see [Editor support](#editor-support)). |
@@ -244,7 +245,8 @@ to `rustyswift.toml`, then reinstall (see above).
 | `rustyswift <command> --help` | Print the usage and options of `run`, `build`, `test`, `setup` or `lsp` (`-h` too; `--version` works on every command). For `run`, a flag after the program goes to the program. |
 
 `rustyswiftc` is the compiler underneath: `rustyswiftc file.swift... -o out [rustc flags...]` (with
-`--crate-type lib`, a library and its `.rustyswiftmodule` interface). You can run
+`--crate-type lib`, a library and its `.rustyswiftmodule` interface; `--threads N` for the
+threaded executor). You can run
 it directly, but `rustyswift` is the supported interface. Environment variables: `RUSTYSWIFT_HOME`
 (install root, default `~/.rustyswift`), `RUSTYSWIFTC` (use this compiler), `RUSTYSWIFT_SYSROOT` (use this
 Rust sysroot), `RUSTYSWIFT_CACHE_DIR`, and `RUSTYSWIFT_RUST_DIAGNOSTICS=1` (show rustc's untranslated
@@ -351,6 +353,7 @@ run the suites from the repository root:
 | `./tests/modules/run.sh` | multi-file modules, libraries and packages |
 | `./tests/apps/run.sh` | larger apps: multi-file packages of 300 to 800 lines each, with library packages, built from scratch and run |
 | `./tests/interop/run.sh` | Rust crates: serde from crates.io, proc-macro derives, attribute macros, crate paths |
+| `./tests/threads/run.sh` | the threaded executor: `tests/threads` at `--threads` 1, 2 and 4, and the async programs of `tests/run` and `tests/conformance` at `--threads 1` |
 | `./tests/stdlib/run.sh` | standard-library coverage probes, kept in sync with [stdlib coverage](docs/book/reference/stdlib-coverage.md) |
 | `./tests/lsp/run.sh` | scripted language server sessions |
 | `./editors/vscode/test.sh` | the VS Code extension's manifest, grammar and keyword lists |

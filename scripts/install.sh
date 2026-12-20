@@ -7,7 +7,8 @@
 #   scripts/install.sh --dest DIR       write only the bare layout into DIR (used by package.sh)
 #
 # Layout of an install:
-#   bin/rustyswift bin/rustyswiftc  lib/rustyswift/librustyswift_rt.rlib  lib/rustyswift/core-<key>/  TOOLCHAIN
+#   bin/rustyswift bin/rustyswiftc  lib/rustyswift/librustyswift_rt.rlib  lib/rustyswift/core-<key>/
+#   lib/rustyswift/mt/ (the threaded runtime and its core-mt-<key>/)  TOOLCHAIN
 #   [toolchain -> rustup sysroot]   (core-<key>: the standard library's RustySwift part, stdlib/)
 # Nothing in it refers back to this checkout, so the checkout can be moved or deleted afterwards.
 set -euo pipefail
@@ -47,9 +48,13 @@ rm -rf "$root"
 mkdir -p "$root/bin" "$root/lib/rustyswift"
 cp "$target_dir/release/rustyswiftc$exe" "$target_dir/release/rustyswift$exe" "$root/bin/"
 cp "$rt" "$root/lib/rustyswift/"
+# The runtime with the threaded executor (`--threads N`), built beside it.
+mkdir -p "$root/lib/rustyswift/mt"
+cp "$out_dir/rt/mt/librustyswift_rt.rlib" "$root/lib/rustyswift/mt/"
 # The standard library's RustySwift part (stdlib/*.swift), compiled by the installed rustyswiftc
 # into lib/rustyswift/core-<key>/; otherwise the first compile would build it.
 "$root/bin/rustyswiftc$exe" --build-core > /dev/null
+"$root/bin/rustyswiftc$exe" --build-core --threads auto > /dev/null
 echo "$toolchain" > "$root/TOOLCHAIN"
 echo "installed rustyswift $version into $root" >&2
 [[ -n "$dest" ]] && exit 0

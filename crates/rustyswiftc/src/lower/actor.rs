@@ -146,7 +146,8 @@ impl Lcx<'_> {
         }
     }
 
-    /// `await MainActor.run { body }`: every task runs on the main thread, so the body just runs.
+    /// `await MainActor.run { body }`: every task runs on the main thread, so the body just runs
+    /// (in threaded mode, after the task moves to the main thread).
     pub fn main_actor_run(&mut self, callee: &Expr, args: &[Arg], sp: rustc_span::Span) -> Option<Box<r::Expr>> {
         let ExprKind::Member(b, n) = &callee.kind else { return None };
         if n.name != "run" || !matches!(&b.kind, ExprKind::Ident(id, g) if id.name == "MainActor" && g.is_empty()) || self.ix.types.contains("MainActor") {
@@ -168,6 +169,8 @@ impl Lcx<'_> {
         self.closure_isolation_hint = super::isolation::Isolation::Actor("MainActor".into());
         let clo = self.closure(c, None, false, sp);
         let call = self.rb.call(self.rb.paren(clo, sp), ThinVec::new(), sp);
+        // threaded mode: the task moves to the main thread for the body
+        let call = if self.threads.is_some() { self.on_main_thread(call, sp) } else { call };
         Some(if throws && self.fns.last().is_some_and(|f| f.known_try > 0) { self.apply_try_inner(call, sp) } else { call })
     }
 }
