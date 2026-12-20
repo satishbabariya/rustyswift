@@ -2647,7 +2647,7 @@ print(await c.increment())
 
 - **Today.** Class objects are `Rc` (`!Send`). `classes.md` §17 specifies `Arc` for a `final class C: Sendable` whose stored properties are all `let`s of `Sendable` types. `alloc_sendable` exists, but the lowering does not use it yet. That lowering is the roadmap item "Sendable classes (Arc)".
 - **With the single-threaded executor.** Nothing crosses a thread. `Task { }` can capture `Rc` classes, which Swift 6 also allows in many region-isolated cases. So v1 does not check `Sendable`: it accepts `Sendable`, `@Sendable` and `@unchecked Sendable`, and ignores them.
-- **With a multi-threaded backend** (deferred):
+- **With a multi-threaded backend** (deferred; designed in [the multi-threaded concurrency proposal](design/proposals/multithreaded-concurrency.md), which refines the points below):
   - `spawn` requires `Send + 'static`, and rustc enforces it.
   - The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely" / "future cannot be sent between threads safely" into Swift's "capture of 'c' with non-sendable type 'C' in a `@Sendable` closure".
   - Sendable classes then become `Arc` per §17, and actors become `Arc` + lock.
@@ -2698,7 +2698,7 @@ print(await c.increment())
 - global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
 - distributed actors; calls through values of a global-actor function type; isolated initializers;
-- multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking;
+- multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking. The design and a staged plan are in [the proposal](design/proposals/multithreaded-concurrency.md);
 - the tokio backend (§2.4).
 
 ### 7. Diagnostics

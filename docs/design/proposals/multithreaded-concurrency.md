@@ -1,0 +1,298 @@
+# Proposal: multi-threaded concurrency and `Sendable` classes
+
+**Status:** design only. Nothing here is implemented. The single-threaded, deterministic
+executor ([DESIGN.md](../../DESIGN.md), "Concurrency", §2) stays the default, and no step below
+changes the code that programs get by default.
+
+This note covers three things:
+- what running Swift tasks on several threads would take;
+- how `Sendable` maps onto Rust's `Send` and `Sync`;
+- what it costs.
+
+It ends with a staged plan. It completes DESIGN.md "Concurrency" §4 (`Sendable` and classes)
+and §6 (deferred), and `classes.md` §17.
+
+## 0. Summary
+
+| Question | Answer |
+|---|---|
+| Can the current runtime run tasks on several threads? | No. Task futures, task states, class objects, actor storage, stream state and task-local bindings are all `Rc`/`RefCell`. That is sound only because everything stays on one thread, and rustc enforces it (`Rc: !Send`). |
+| `Sendable` ↔ `Send`/`Sync` | A Sendable value type is `Send + Sync` through Rust's auto traits, with nothing to emit. A Sendable class is `Arc<C>`. An actor is `Arc` storage behind a serial queue. A `@Sendable` closure is `Arc<dyn Fn + Send + Sync>`. Everything else keeps `Rc` and stays on the thread that made it. |
+| The gap | Swift 6's region isolation (SE-0414, `sending`) lets a non-Sendable value move into a task when nothing else can reach it any more. Rust's `Send` has no such rule. A task whose future is not `Send` therefore stays on the worker that spawned it (§4). |
+| Executor | A pool of `available_parallelism()` workers. One shared run queue takes `Send` tasks, and each worker has a local queue for the rest. The main thread drains the `MainActor` queue. Each actor and global actor has a serial queue: a wrapper future takes the actor's turn on each poll and gives it back at every suspension, which keeps Swift's reentrancy (§5). |
+| Determinism | Lost with more than one worker, so threading is opt-in (`--threads N`, `[async] threads = N`). The conformance and test suites stay on the single-threaded default. |
+| Cost | Uncontended, on this machine (4 vCPUs): an `Arc` clone plus drop costs 15 ns, against 1 ns for `Rc`. An uncontended `Mutex` access costs 14 ns, against 0.5 ns for a `RefCell` borrow. So `Arc` for every class is ruled out; only Sendable classes, actors and `@Sendable` closures pay (§7). |
+| Plan | Seven stages (§8). The first two, Sendable classes as `Arc` and `@Sendable` closures as `Arc`, are useful on one thread and change no existing program's code. |
+
+## 1. What relies on one thread today
+
+| Part | Representation | Why it needs one thread |
+|---|---|---|
+| Class objects | `Rc<C>`, each `var` a `Field<T>` (a `RefCell` with Swift's exclusivity traps) | `Rc` and `RefCell` are `!Sync`, and `Rc` is `!Send`. |
+| Actors | The class lowering (DESIGN.md "Concurrency" §3), with isolation checked at compile time | No lock: on one thread no two tasks ever run at once. |
+| Executor | `thread_local! EXECUTOR`, `Rc<TaskState>` (cancel flag, waker, children), futures `Pin<Box<dyn Future>>` without `Send` | It polls everything on the thread that called `block_on`. Its wakers are already `Arc<TaskWaker>` and `Send + Sync`. |
+| Globals | One `#[thread_local] static __tsG_<crate>: __TsGlobals` per crate (#220, #241) | Every thread would see its own copy. |
+| Task-local values | `TaskLocals(Option<Rc<Binding>>)` in a `RefCell` field of `__TsGlobals`. The `Scoped` wrapper future installs a task's bindings while it is polled. | `Rc`. The install-while-polled design itself works on any thread. |
+| Stored `async` closures | `Rc<dyn Fn(..) -> AsyncFnFuture>`, with `AsyncFnFuture = Pin<Box<dyn Future>>` | Neither is `Send`. |
+| `AsyncStream` | `Rc<RefCell<StreamState>>`, shared by the stream, its continuation and its iterators | The continuation is meant to be called from anywhere, so it must be `Send` once threads exist. |
+| `@MainActor`, global actors | Isolation checked at compile time (`lower/isolation.rs`); no run-time effect | Every task already runs on the main thread. |
+
+Nothing in the runtime uses `unsafe` (`#![forbid(unsafe_code)]`), and a multi-threaded version
+must not either. Every claim below about soundness is rustc's to check, not ours.
+
+## 2. Goals and non-goals
+
+Goals:
+- Swift programs that compile under Swift 6 strict concurrency run in parallel where Swift
+  would run them in parallel: detached tasks, task groups, `async let`, and actors on
+  different executors.
+- Swift 6's data-race errors, in Swift's words, from rustc's `Send`/`Sync` errors and from the
+  isolation pass that already exists.
+- The default mode is unchanged: the same generated code, and the same opcodes for the 12
+  benchmark binaries (the method of `stdlib-in-rustyswift.md` §2).
+
+Non-goals:
+- Swift 5 mode's permissiveness under threads. A program that races in Swift 5 is rejected in
+  threaded mode, or it keeps a task on one thread (§4).
+- Custom executors (`SerialExecutor`, `TaskExecutor`, SE-0392/SE-0417), task priorities as
+  scheduling input, and `Distributed`.
+
+## 3. Mapping `Sendable`
+
+| Swift | Rust, threaded mode | Notes |
+|---|---|---|
+| `struct`/`enum` whose stored values are Sendable | the same type; `Send + Sync` comes from the auto traits | Swift infers `Sendable` for non-`public` value types; Rust infers it for all. Rust is more permissive for a `public` type that does not declare it, which loses no safety. |
+| `T: Sendable` (constraint) | `T: Send` (already: `ty.rs`) | It should become `Send + Sync`: a Sendable value is shared as well as moved. |
+| `final class C: Sendable` with only `let`s of Sendable types | `Arc<C>`, plain fields, `alloc_sendable` (`classes.md` §17) | Swift's own rule. Otherwise Swift says "stored property 'x' of 'Sendable'-conforming class 'C' is mutable". |
+| `class C: @unchecked Sendable` with `var`s | `Arc<C>`, each `var` a `SyncField<T>` | `SyncField` is `Field` over a `Mutex`: `try_lock` and Swift's exclusivity trap when it is held, so a race traps as an overlapping access does today. Swift trusts the programmer here; without `unsafe` we cannot, so we check. |
+| `actor A` | `Arc<A>`, `SyncField`s, plus an `ActorQueue` (§5) | The queue gives one job at a time, so the `try_lock` never fails, and costs one uncontended atomic operation. |
+| Other classes | `Rc<C>`, unchanged | `!Send`: such a value stays on its thread. |
+| `@Sendable` function type | `Arc<dyn Fn(..) + Send + Sync>` | Non-Sendable function types stay `Rc<dyn Fn>`. |
+| `@Sendable` `async` function type | `Arc<dyn Fn(..) -> SendAsyncFnFuture + Send + Sync>`, with `SendAsyncFnFuture = Pin<Box<dyn Future + Send>>` | The non-Sendable form (PR #556) stays as it is. |
+| Global `var` | a cell of a `static` (not thread-local) behind the global actor it is isolated to | Swift 6 requires a global `var` to be isolated to a global actor or `nonisolated(unsafe)`: "var 'counter' is not concurrency-safe because it is nonisolated global shared mutable state". `lower/isolation.rs` already knows each global's actor. `nonisolated(unsafe) var` becomes a `Mutex` cell that traps on overlap. |
+| `AsyncStream.Continuation` | `Sendable` in Swift, so `Arc<Mutex<StreamState>>` in threaded mode | The element type must be `Sendable` for the continuation to cross threads; rustc checks that through `T: Send`. |
+
+Two representations of a class depending on the mode would double the class lowering. The plan
+avoids that. `Arc` is chosen by the declaration (`Sendable`, `@unchecked Sendable`, `actor`) in
+both modes, so the single-threaded mode runs the same code for those types. Only the executor,
+the actor queue and the globals' storage depend on the mode.
+
+## 4. Region isolation: the gap
+
+Swift 6 accepts this, because `b` is never used again after the task takes it:
+
+```swift
+final class Box { var n = 0 }
+func f() {
+    let b = Box()
+    Task.detached { b.n += 1 }
+}
+```
+
+It rejects the same task when `b` is used afterwards, or when `b` is a parameter:
+- "sending value of non-Sendable type '() async -> ()' risks causing data races";
+- "passing closure as a 'sending' parameter risks causing data races between code in the
+  current isolation context and concurrent execution of the closure".
+
+(These come from a SIL pass: `swiftc -typecheck` does not report them, while `-emit-sil` and a
+full build do.)
+
+Rust has no notion of a value that is `!Send` in general but sendable once it is disconnected:
+`Rc<Box>` is never `Send`. Requiring `Send` on every spawn would reject `f` above, and much
+ordinary Swift 6 code with it. The design does not ask for that:
+- **A task whose future is `Send` goes to the shared queue** and may run on any worker.
+- **A task whose future is not `Send` stays on the worker that spawned it**, in that worker's
+  local queue, as `tokio::task::spawn_local` does. It is still concurrent with the other tasks,
+  but not parallel to its spawner's thread. The program then runs as it does today.
+
+The choice is made per spawn site, at compile time, without `unsafe` and without
+specialization. Generated code calls `(&&SpawnProbe(fut)).spawn()`:
+- `impl<F: Future + Send> Spawn for &SpawnProbe<F>` sends the task to the shared queue;
+- `impl<F: Future> Spawn for &&SpawnProbe<F>` sends it to the local queue.
+
+Method resolution picks the first impl whose bound holds ("autoref specialization"). This works
+at concrete types, which every `Task { }` the compiler emits has. Inside a generic function it
+falls back to the local queue, which is safe.
+
+The check Swift does is still wanted, since a program that passes here can be rejected by
+swiftc. It would be a later pass over `lower/`'s data: a captured non-Sendable binding that is
+used after the spawn. That pass is stage 7, and it is optional: without it, the difference is
+only that such a program runs that one task on fewer threads.
+
+## 5. The executor
+
+### 5.1 Tasks
+
+- **Workers.** `N = available_parallelism()` threads, or `--threads N`. The thread that calls
+  `block_on` is worker 0 and the main thread.
+- **Queues.**
+  - Each worker has a local queue (`!Send` tasks, §4).
+  - One shared injector queue (`Mutex<VecDeque<TaskId>>`, then a lock-free deque if it shows
+    in profiles) holds `Send` tasks. An idle worker steals from it.
+  - The main thread also drains the `MainActor` queue (§5.3).
+- **Task table.** `Send` futures live in a sharded `Mutex<Slab<Slot>>`. Local futures stay in
+  their worker's thread-local table, as all futures do today.
+- **`TaskState`** becomes `Arc` with an `AtomicBool` for cancellation, `Mutex<Option<Waker>>`,
+  and `Mutex<Vec<Arc<TaskState>>>` for children. `TaskWaker` is unchanged: it is already
+  `Arc` + `AtomicBool`.
+- **Timers.** One heap under a `Mutex`. The worker that finds no work sleeps until the next
+  deadline, or until it is woken (a `Condvar`).
+- **Task-locals.** `Rc<Binding>` becomes `Arc<Binding>`. The `Scoped` future already installs
+  the task's bindings for the length of each poll, on whatever thread polls. So the cell has to
+  be per worker: a `thread_local!` in the program crate, not a field of a shared globals
+  struct.
+
+### 5.2 Actors
+
+An actor is a serial executor: one job at a time, and reentrant at suspension points. Without
+custom executors, a queue per actor is enough:
+
+```rust
+pub struct ActorQueue { state: Mutex<QueueState> }     // owned by the actor's Arc storage
+struct QueueState { busy: bool, waiting: VecDeque<Waker> }
+
+/// Runs `body` isolated to the actor: it takes the actor's turn for each poll and gives it
+/// back whenever `body` suspends, so other jobs can run on the actor while it waits.
+pub fn isolated<F: Future>(q: &Arc<ActorQueue>, body: F) -> Isolated<F> { … }
+```
+
+- `Isolated::poll` takes the queue if it is free. If it is not, it registers its waker in
+  `waiting` and returns `Pending`.
+- It then polls `body`.
+- On `Pending` and on `Ready` it releases the queue and wakes the first waiter.
+
+This is Swift's model:
+- between two suspension points an actor runs one job;
+- at an `await` the actor is free, so `balance += await f()` behaves as it does today
+  (DESIGN.md "Concurrency" §3).
+
+**Where the compiler emits it.** The isolation pass (`lower/actor.rs`, `lower/isolation.rs`)
+already finds every cross-actor access, the one place an `await` is required:
+- **An `async` method of an actor** wraps its body in `isolated(&self.queue, async move { … })`.
+- **A synchronous method called from outside** with `await` is lowered today by dropping the
+  `await`. In threaded mode it becomes `isolated(&a.queue, async { a.m() }).await`.
+- **Inside the actor** (`self`), nothing is emitted: the caller already holds the turn.
+
+**`Field` borrows across `.await`.** The rule that no `Field` is borrowed across a suspension
+point (DESIGN.md "Concurrency" §1) is what makes releasing the turn at `Pending` sound, so it
+carries over unchanged.
+
+### 5.3 `MainActor` and global actors
+
+- **A global actor** is an actor whose queue is a static: `G.shared`'s `ActorQueue`. Code
+  isolated to it is wrapped like an actor's.
+- **`MainActor`** is the same, except that its jobs must run on the main thread.
+  - `isolated_main(body)` checks the thread. Off the main thread, it moves the task to the main
+    thread's queue (re-registering its waker there) and returns `Pending`. That move is Swift's
+    hop to the main actor.
+  - `MainActor.run { }` is `isolated_main` around its closure.
+  - Top-level code that awaits is already on the main actor (SE-0343, `lower/isolation.rs`).
+- **Global `var`s isolated to a global actor** are only reached while holding that actor's turn
+  (the isolation pass guarantees it). So their cells can be `Mutex`es that are never contended.
+
+### 5.4 Output
+
+`print` takes the stdout lock for the whole line, as Swift's does, so lines never interleave
+within each other. Their order across tasks is up to the scheduler, as in Swift.
+
+## 6. Determinism and testing
+
+With more than one worker, the interleaving depends on the machine, as Swift's does. That is
+why the threaded mode is opt-in, and why every existing suite (run, fail, conformance, apps,
+docs) stays on the default executor.
+
+The threaded mode gets its own tests:
+- **Order-independent programs.** They sort their output, or join every task before printing.
+  They run at `--threads 1`, `2` and `4`, and every run must print the same.
+- **A stress test** for each primitive: an actor counter under 10,000 concurrent increments, a
+  task group fan-out, and stream producers on several threads.
+- **Fail tests** for each Sendable error the mode adds (§3, §4).
+
+`--threads 1` runs the threaded runtime on one worker. It keeps the default executor's FIFO
+order, so the existing suites can also run against the new runtime. That is a cheap and broad
+check of its single-thread behaviour.
+
+## 7. Cost
+
+### 7.1 Measured
+
+Measured on the development machine (4 vCPUs), rustc `-O`, uncontended, 10⁸ iterations per
+row:
+
+| Operation | ns per operation |
+|---|---|
+| `Rc` clone + drop | 0.98 |
+| `Arc` clone + drop | 15.0 |
+| `RefCell::borrow_mut`, increment | 0.48 |
+| `Mutex::lock`, increment | 13.7 |
+| `AtomicI64` relaxed load + store | 0.48 |
+
+### 7.2 Consequences
+
+- **Classes stay `Rc` unless they are Sendable.** A retain/release is about 15× slower as
+  `Arc`. Class-heavy code (the `binarytrees` benchmark) would pay
+  that on every retain and release if every class were `Arc` (not measured end to end). Only Sendable classes and actors pay, as in Swift,
+  where non-Sendable classes are also confined to one isolation domain.
+- **Actor state** is behind a lock taken once per isolated section, not per access. A property
+  access inside the actor then costs about what `Field` costs today. Entering an actor from
+  outside costs about 30 ns (lock plus unlock) more than today, against Swift's hop through
+  its executor.
+- **Task-local reads** go through `Arc` instead of `Rc`: one atomic per bind, none per read.
+- **Default mode: nothing.** The threaded runtime is a separate module (`task::mt`) behind a
+  Cargo feature of `rustyswift-rt`, built into its own runtime directory key, as `core-<key>`
+  is. The default build does not compile it. The benchmark opcode check
+  (`stdlib-in-rustyswift.md` §2) applies to every stage: new non-generic runtime code, even an
+  unused `static`, changes the generated code of every benchmark, which is why the code must
+  sit behind the feature.
+
+## 8. Staged plan
+
+Each stage is one PR with run, fail and conformance tests. Stages 1 and 2 are useful without
+threads.
+
+1. **Sendable classes as `Arc`** (`classes.md` §17). A `final class C: Sendable` with only
+   `let`s of Sendable types becomes `Arc<C>`, built with `alloc_sendable`.
+   - Swift's errors for the rest: "stored property 'x' of 'Sendable'-conforming class 'C' is
+     mutable", "non-final class 'C' cannot conform to the 'Sendable' protocol".
+   - `T: Sendable` becomes `T: Send + Sync`.
+   - Existing programs keep `Rc`.
+2. **`@Sendable` closure types as `Arc`**, including stored `async` ones (`SendAsyncFnFuture`).
+   Non-Sendable function types stay `Rc`.
+3. **The threaded executor**, `task::mt` behind a feature, with `--threads N` /
+   `[async] threads = N`.
+   - Covers tasks, groups, `async let`, timers, cancellation, task-locals as `Arc`, and the
+     spawn probe of §4.
+   - Tests: order-independent programs at 1, 2 and 4 threads, and the existing suites at
+     `--threads 1`.
+4. **Actors and global actors on the threaded executor**: `ActorQueue`, `isolated`, the
+   `MainActor` main-thread queue, `SyncField`, and global `var`s behind their actor.
+5. **Diagnostics.** The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely"
+   and "future cannot be sent between threads safely" (where a `Send` bound is required:
+   `@Sendable` closures, Sendable stored properties) into Swift's wording. Also "var 'x' is not
+   concurrency-safe because it is nonisolated global shared mutable state", in threaded mode.
+6. **`@unchecked Sendable` classes and `nonisolated(unsafe)`**, as trapping `Mutex` cells.
+7. **Optional.**
+   - Region isolation's "sending … risks causing data races" checks (§4), so threaded mode
+     rejects what swiftc rejects.
+   - A tokio multi-thread backend (DESIGN.md "Concurrency" §2.4).
+
+Stages 1 and 2 are a few hundred lines each in `lower/`. Stage 3 is the bulk: the runtime's
+`task/` doubles in size. Stage 4 rides on the isolation passes that exist.
+
+## 9. Open questions
+
+- **Should threaded mode require Swift 6's strict rules everywhere?** The plan only rejects
+  what would be unsound in Rust, and keeps non-`Send` tasks local (§4). Swift 6 rejects more
+  (stage 7).
+- **`deinit` order.** The last `Arc` release may run on any worker, so a `deinit`'s `print`
+  can move. Swift has the same behaviour; tests must not depend on it.
+- **Libraries.** A library and its clients must agree on the mode, since a Sendable class or an
+  actor's representation must match. The runtime key already separates the builds. The interface
+  file should record the mode, and the driver should report a mismatch.
+- **Isolated `deinit`** (SE-0371) and **`nonisolated(nonsending)`** (SE-0461; the default for
+  `async` functions in Swift 6.2 and later under the approachable-concurrency settings). In the
+  threaded mode, the second changes which executor a nonisolated `async` function runs on.
+  Neither is needed for stage 4.
+- **Work stealing between local queues** is impossible for `!Send` tasks. A worker that is
+  stuck on a long synchronous job delays its local tasks. Swift's cooperative pool has the same
+  property for every task.
