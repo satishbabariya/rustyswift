@@ -249,12 +249,17 @@ parentheses. See [Closures](closures.md).
 
 `x as T` is only for numeric conversions between literal-compatible types (`3 as Double`). Use
 `Int(x)`, `Double(x)` and friends to convert values; they check the range. `is`, `as?` and `as!`
-work in two cases:
+test a value's type at run time:
 
 - From a class existential (`any P` for a class-constrained `P`, or `AnyObject`) to a class; see
   [Classes](classes.md#casts).
-- From any other `any P` to a concrete type that conforms to `P`: a struct, enum or class, or a
-  standard type such as `Int` that an extension makes conform. A value type comes out as a copy.
+- From an `Any`, an `any P`, an `any A & B`, a generic `T` or a value of a concrete type (or an
+  optional one) to a type: a struct, enum or class, a standard type such as `Int`, an Array or a
+  generic parameter. A value type comes out as a copy.
+- From the same values to a protocol of the program, or a composition of protocols: `as? any P`,
+  `is P`, `as! any A & B`. The compiler lists the program's conforming types for each protocol
+  cast to. See [Differences from Swift](../differences-from-swift.md#dynamic-casts-look-up-a-table-the-compiler-builds)
+  for what the list leaves out.
 
 ```swift
 protocol Event { var t: Int { get } }
@@ -279,15 +284,40 @@ q
 1
 ```
 
-Other values carry no runtime type information:
+An `Any` holds a copy of any value:
+
+```swift
+protocol Shape { func area() -> Double }
+struct Square: Shape { var side: Double; func area() -> Double { side * side } }
+let items: [Any] = [1, "two", Square(side: 3)]
+for item in items {
+    switch item {
+    case let i as Int: print("Int", i)
+    case let s as any Shape: print("area", s.area())
+    default: print("other", item)
+    }
+}
+print(items.filter { $0 is String }.count)
+```
+
+```output
+Int 1
+other two
+area 9.0
+1
+```
+
+A protocol with associated types has no `any P` value to cast to; test it with `is` instead:
 
 ```swift,fail
-let n = 3
-print(n is Int)
+protocol Container { associatedtype Item; var items: [Item] { get } }
+struct Bag: Container { var items: [Int] }
+let x: Any = Bag(items: [1])
+if let c = x as? any Container { print(c) }
 ```
 
 ```error
-dynamic casts (`as?`, `as!`, `is`) are not supported
+dynamic cast from 'Any' to 'any Container' is not supported in rustyswift
 ```
 
 ## Key paths

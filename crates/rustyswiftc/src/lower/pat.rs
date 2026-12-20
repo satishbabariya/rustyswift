@@ -166,7 +166,7 @@ impl<'a> Lcx<'a> {
                 self.rb.pat_wild(sp)
             }
             PatternKind::Is(_) => {
-                self.err(p.span, "`is` patterns need dynamic casts, which rustyswift does not have");
+                self.err(p.span, "an `is` pattern here is not supported in rustyswift: use it as a whole `switch` case, in `if case is T = x`, or test `x is T`");
                 self.rb.pat_wild(sp)
             }
         }

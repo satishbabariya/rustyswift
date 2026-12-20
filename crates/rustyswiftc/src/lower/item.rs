@@ -3352,12 +3352,13 @@ impl<'a> Lcx<'a> {
                 (String::new(), String::new())
             };
             let src = format!(
-                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; {meta_decl} }}\n\
-                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} {meta_impl} }}\n\
-                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n"
+                "#[doc(hidden)] #[allow(non_camel_case_types)] {pub_}trait {glue_name} {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static; fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static; fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ ::std::unreachable!() }} {meta_decl} }}\n\
+                 impl<__T: {pn} + ::std::clone::Clone> {glue_name} for __T {{ fn __ts_clone_{pn}(&self) -> ::std::boxed::Box<dyn {pn}> where Self: 'static {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any_{pn}(&self) -> &dyn ::std::any::Any where Self: 'static {{ self }} fn __ts_to_any_{pn}(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: 'static {{ ::rustyswift_rt::ts_any(::std::clone::Clone::clone(self)) }} {meta_impl} }}\n\
+                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {pn}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_{pn}() }} }}\n\
+                 impl dyn {pn} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_as_any_{pn}() }} }}\n"
             );
             let glue = crate::tokens::parse_items(&self.sess.psess, &src, sp);
-            if glue.len() != 3 {
+            if glue.len() != 4 {
                 self.err(p.name.span, "internal error: could not build the copy support for `any` values of this protocol");
             }
             out.extend(glue);

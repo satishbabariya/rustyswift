@@ -533,6 +533,16 @@ impl<'a> Lcx<'a> {
     }
 
     fn ty_path_segs(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Box<r::Ty> {
+        // `Any`: a copyable box of any value, `Box<dyn SwiftAny>` (`dyn_cast.rs`)
+        if let [seg] = segs
+            && seg.name.name == "Any"
+            && seg.generic_args.is_empty()
+            && !self.ix.types.contains("Any")
+            && !self.is_generic_name("Any")
+        {
+            let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "SwiftAny"], sp), false)], sp);
+            return self.rb.ty_global_generic(&["std", "boxed", "Box"], thin_vec::thin_vec![dynt], sp);
+        }
         // `inout T`, a parameter of a function type: `&mut T`
         if let [seg] = segs
             && seg.name.name == rustyswift_syntax::ast::INOUT_TYPE

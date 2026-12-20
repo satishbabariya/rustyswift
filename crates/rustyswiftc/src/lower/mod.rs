@@ -18,6 +18,7 @@ mod default_fns;
 mod describe;
 mod dispatch;
 mod dyncompat;
+pub mod dyn_cast;
 mod element_ref;
 mod expr;
 /// The call lowering's arity renames, which the standard library's declarations take too.
@@ -416,6 +417,8 @@ pub struct Lcx<'a> {
     pub display_via: Option<String>,
     /// `any A & B` existentials used: hidden composite trait name → the protocols
     pub any_compositions: std::collections::BTreeMap<String, Vec<rustyswift_syntax::ast::Type>>,
+    /// the protocols (and compositions) the program casts to at run time (`dyn_cast.rs`)
+    pub dyn_cast_targets: std::collections::BTreeMap<String, dyn_cast::DynCastTarget>,
     /// the core's protocols this program sees like a library's (`stdlib_core::SHARED_PROTOCOLS`)
     pub core_shared_protocols: HashSet<String>,
     /// (library, name): a library's own declaration of a name the core's glob also exports
@@ -753,6 +756,7 @@ impl<'a> Lcx<'a> {
             describe_any: false,
             display_via: None,
             any_compositions: Default::default(),
+            dyn_cast_targets: Default::default(),
             core_shared_protocols: HashSet::default(),
             core_hidden: Vec::new(),
             call_expected: None,
@@ -1107,6 +1111,8 @@ impl<'a> Lcx<'a> {
             items.push(self.rb.item(r::ItemKind::Fn(f), r::AttrVec::new(), false, msp));
         }
 
+        // the conformance tables of dynamic casts to protocols (after every body is lowered)
+        items.extend(self.dyn_cast_items(sp));
         items.extend(self.any_composition_items(sp));
         // after every body is lowered: casts in the top-level code record protocols too
         self.object_cast_impls(&mut items, sp);
@@ -1140,9 +1146,10 @@ impl<'a> Lcx<'a> {
                 .filter(|b| !matches!(b, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| matches!(s.ident.name.as_str(), "Send" | "Sync" | "SwiftSendable"))))
                 .collect();
             let src = format!(
-                "#[doc(hidden)] #[allow(non_camel_case_types, private_bounds)] pub trait {name} {{ fn __ts_clone_any(&self) -> ::std::boxed::Box<dyn {name}>; }}\n\
-                 impl<__T: ::std::clone::Clone + 'static> {name} for __T {{ fn __ts_clone_any(&self) -> ::std::boxed::Box<dyn {name}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} }}\n\
-                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {name}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_any() }} }}"
+                "#[doc(hidden)] #[allow(non_camel_case_types, private_bounds)] pub trait {name} {{ fn __ts_clone_any(&self) -> ::std::boxed::Box<dyn {name}>; fn __ts_as_any(&self) -> &dyn ::std::any::Any; }}\n\
+                 impl<__T: ::std::clone::Clone + 'static> {name} for __T {{ fn __ts_clone_any(&self) -> ::std::boxed::Box<dyn {name}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} fn __ts_as_any(&self) -> &dyn ::std::any::Any {{ self }} }}\n\
+                 impl ::std::clone::Clone for ::std::boxed::Box<dyn {name}> {{ fn clone(&self) -> Self {{ (**self).__ts_clone_any() }} }}\n\
+                 impl dyn {name} {{ #[doc(hidden)] #[allow(dead_code)] pub fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_as_any() }} }}"
             );
             let mut parsed = crate::tokens::parse_items(&self.sess.psess, &src, sp);
             for it in parsed.iter_mut() {
