@@ -299,9 +299,10 @@ members dispatched through metatypes (`type(of: obj).make()`, `Self.make()`, `t.
 or a `class` member of a generic class, is an error for now.
 These are errors for now: a hierarchy's conformances to the standard library protocols other
 than `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable` and
-the description protocols (those work, generic classes included), or to protocols with associated types or
-static requirements; a `where` clause on a generic class in a hierarchy that constrains more
-than its type parameters (`where S.Element: Equatable`; `where T: P` works). Two more are errors,
+the description protocols (those work, generic classes included), or to protocols with
+associated types; a static requirement whose type mentions `Self` (`static func make() ->
+Self`) or that a generic class of a hierarchy meets (other static requirements work); a `where`
+clause on a generic class in a hierarchy that constrains more than its type parameters (`where S.Element: Equatable`; `where T: P` works). Two more are errors,
 each message saying what to
 write instead: a generic constraint to a class without subclasses (`T: Puppy`, which admits only
 `Puppy`: write `Puppy`), and a client's subclass adopting a protocol through a method that a

@@ -1494,19 +1494,13 @@ impl<'a> Lcx<'a> {
                 ItemKind::Subscript(sd) => out.extend(self.hier_subscript_impls(&cname, dispatch, sd, (&generics_text, &params_text))),
                 // a type member of a class with a metatype: a body taking the metatype, and a
                 // slot of `C__Meta` if overridable (`meta.rs`)
-                _ if m.mods.is_static
-                    && self.is_meta_member_item(&cname, m)
-                    && !chain_protos.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| super::item::member_key(m).is_some_and(|k| pi.is_witness(&k)))) =>
-                {
+                // (a static protocol requirement's witness too: the conformance calls it with the
+                // class's metatype, `hier_static_reqs`)
+                _ if m.mods.is_static && self.is_meta_member_item(&cname, m) => {
                     self.meta_member(&cname, m, public, true, &mut inherent, &mut meta)
                 }
-                _ if m.mods.is_static => {
-                    let key = super::item::member_key(m).unwrap_or_default();
-                    if chain_protos.iter().any(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(&key))) {
-                        self.err(m.span, format!("a static protocol requirement of a class in a hierarchy is not supported in rustyswift yet {IN_PROGRESS}"));
-                    }
-                    self.member_into(m, &mut inherent, FnKind::Method, false)
-                }
+                // (a stored one meeting a protocol requirement: read as `X.n`, `hier_static_reqs`)
+                _ if m.mods.is_static => self.member_into(m, &mut inherent, FnKind::Method, false),
                 ItemKind::Func(_) | ItemKind::Var(_) => {
                     let witness = self.witness_of(&chain_protos, m).is_some();
                     let static_wit = !is_override && self.static_witness(&cname, m);
@@ -2233,6 +2227,8 @@ impl<'a> Lcx<'a> {
                     "fn __ts_set_ref_{s}(&self, newValue: {ty}) {{ {call} }} fn ts_set_{s}(&mut self, newValue: {ty}) {{ {p}::__ts_set_ref_{s}(self, newValue) }} "
                 ));
             }
+            let statics = self.hier_static_reqs(x, &p);
+            items.extend(statics.iter().cloned());
             let src = format!("impl{g} {p} for {x}{gp} {{ {setter_src} }}");
             if let Some(mut imp) = crate::tokens::parse_items(&self.sess.psess, &src, sp).pop() {
                 if let r::ItemKind::Impl(i) = &mut imp.kind {
@@ -2256,6 +2252,8 @@ impl<'a> Lcx<'a> {
                     f.body = Some(deref_forward_body(&self.rb, req, &p, req.sig.span));
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, req.sig.span));
                 }
+                // (a type member through the reference's static class)
+                items.extend(statics);
                 let mut setter_src = String::new();
                 for (s, ty) in &settable {
                     setter_src.push_str(&format!(
@@ -2275,6 +2273,81 @@ impl<'a> Lcx<'a> {
             }
         }
         out
+    }
+
+    /// The static requirements of protocol `p` (`proto_static_reqs`) in class `x`'s conformance:
+    /// each calls the class's type member with the class's metatype, through its slot
+    /// (`C__Meta::kind(&X__Type)`, overridden by a subclass's `class var`) or its body, as
+    /// `X.kind` does. A requirement whose type mentions `Self`, or one of a generic class, is
+    /// reported.
+    fn hier_static_reqs(&mut self, x: &str, p: &str) -> ThinVec<Box<r::AssocItem>> {
+        let mut out = ThinVec::new();
+        let Some(reqs) = self.proto_static_reqs.get(p).cloned() else { return out };
+        let generic = !self.gp(x).1.is_empty();
+        for req in reqs {
+            let n = req.ident.name.to_string();
+            let fsp = req.sig.span;
+            let mut sig_text: String = req.sig.decl.inputs.iter().map(|q| rustc_ast_pretty::pprust::ty_to_string(&q.ty)).collect::<Vec<_>>().join(",");
+            if let r::FnRetTy::Ty(t) = &req.sig.decl.output {
+                sig_text.push_str(&rustc_ast_pretty::pprust::ty_to_string(t));
+            }
+            let mentions_self = sig_text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == "Self").count() > 0;
+            let callee = if generic || mentions_self { None } else { self.meta_callee(x, &n, fsp) };
+            // a stored `static let`/`static var` of the class or a superclass: `D.n`, as written
+            if callee.is_none()
+                && !generic
+                && !mentions_self
+                && req.sig.decl.inputs.is_empty()
+                && req.sig.header.coroutine_marker.is_none()
+                && let Some(d) = self.stored_static_of(x, super::expr::swift_method_name(&n))
+                && let Some(hsp) = self.hier_class(x).map(|h| h.name_span)
+            {
+                let n = super::expr::swift_method_name(&n).to_string();
+                let read = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::Ident(Ident { name: d, span: hsp }, vec![]), span: hsp }), Ident { name: n, span: hsp }), span: hsp };
+                let v = self.expr(&read);
+                let mut f = req.clone();
+                f.generics.where_clause = Default::default();
+                f.body = Some(self.rb.block_of_expr(v));
+                out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+                continue;
+            }
+            let Some(callee) = callee else {
+                // (reported once, at the class that adopts the protocol)
+                let adopted_above = self.ix.hierarchy.superclass.get(x).is_some_and(|s| self.chain_protocols(s).iter().any(|q| q == p));
+                if !adopted_above && let Some(hsp) = self.hier_class(x).map(|h| h.name_span) {
+                    let what = if generic {
+                        format!("a static requirement ('{n}') met by a generic class in a hierarchy")
+                    } else if mentions_self {
+                        format!("a static requirement whose type mentions 'Self' ('{n}') met by a class in a hierarchy")
+                    } else {
+                        format!("a static requirement ('{n}') met this way by a class in a hierarchy")
+                    };
+                    self.err(hsp, format!("'{x}' conforms to '{p}': {what} is not supported in rustyswift yet {IN_PROGRESS}"));
+                }
+                continue;
+            };
+            let mut f = req.clone();
+            let mut args = thin_vec![self.rb.addr_of(false, self.rb.expr_ident(&format!("{x}__Type"), fsp), fsp)];
+            for q in &f.sig.decl.inputs {
+                if let r::PatKind::Ident(_, id, _) = &q.pat.kind {
+                    args.push(self.rb.expr_ident(id.name.as_str(), fsp));
+                }
+            }
+            let call = self.rb.call(callee, args, fsp);
+            let call = if f.sig.header.coroutine_marker.is_some() { self.rb.await_(call, fsp) } else { call };
+            f.generics.where_clause = Default::default();
+            f.body = Some(self.rb.block_of_expr(call));
+            out.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+        }
+        out
+    }
+
+    /// The class, `x` or a superclass, that declares a static property `n` that is not a type member.
+    fn stored_static_of(&self, x: &str, n: &str) -> Option<String> {
+        // (a computed one is a type member, `meta_callee`)
+        std::iter::once(x.to_string())
+            .chain(self.ix.hierarchy.ancestors(x))
+            .find(|c| matches!(self.ix.type_members.get(c).and_then(|m| m.get(n)), Some(crate::index::MemberKind::StaticVar)))
     }
 
     /// The conformance of class `x` to a `static_protocol` `p`: `impl P for X`, and

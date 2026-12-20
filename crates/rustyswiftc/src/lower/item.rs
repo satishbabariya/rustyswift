@@ -3130,7 +3130,24 @@ impl<'a> Lcx<'a> {
         // a protocol whose `any P` exists although it has static or initializer requirements:
         // those are `where Self: Sized`, not part of `dyn P` (they are called on a metatype)
         let existential = self.existential_protos.contains(&p.name.name);
-        if existential {
+        // a protocol a class of a hierarchy conforms to: its type members are `where Self:
+        // Sized` too (`P` is a supertrait of the class's dispatch trait), and the hierarchy's
+        // conformances implement the static ones (`hier.rs`, `hier_static_reqs`)
+        let hier_conformed = !class_proto && self.ix.classes.keys().any(|c| self.in_hierarchy(c) && self.ix.owners_for(c).iter().any(|o| *o == p.name.name));
+        if hier_conformed {
+            let inits: Vec<String> = self.ix.inits.get(&p.name.name).map(|v| v.iter().map(|f| f.mangled.clone()).collect()).unwrap_or_default();
+            let statics: Vec<Box<r::Fn>> = items
+                .iter()
+                .filter_map(|a| match &a.kind {
+                    r::AssocItemKind::Fn(f) if !f.sig.decl.has_self() && !inits.contains(&f.ident.name.to_string()) && !f.ident.name.as_str().starts_with("__ts_") && f.body.is_none() => Some(f.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !statics.is_empty() {
+                self.proto_static_reqs.insert(p.name.name.clone(), statics);
+            }
+        }
+        if existential || (hier_conformed && self.proto_static_reqs.contains_key(&p.name.name)) {
             for a in items.iter_mut() {
                 let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
                 if f.sig.decl.has_self() {
@@ -3171,7 +3188,12 @@ impl<'a> Lcx<'a> {
         // (the metatype of a hierarchy's dynamic class, `exist_meta.rs`)
         if existential && clone_glue && self.existential_meta_has_classes(&p.name.name) {
             let pn = &p.name.name;
-            let src = format!("trait X {{ #[doc(hidden)] fn __ts_meta_dyn_{pn}(&self) -> ::std::option::Option<::std::rc::Rc<dyn __TsMeta_{pn}>> where Self: 'static {{ ::std::option::Option::None }} }}");
+            // (and the `any P` of an object made through the metatype, as its own class's
+            // reference: `__ts_any_P`, overridden by each object of a hierarchy)
+            let src = format!(
+                "trait X {{ #[doc(hidden)] fn __ts_meta_dyn_{pn}(&self) -> ::std::option::Option<::std::rc::Rc<dyn __TsMeta_{pn}>> where Self: 'static {{ ::std::option::Option::None }} \
+                 #[doc(hidden)] fn __ts_any_{pn}(self: ::std::rc::Rc<Self>) -> ::std::option::Option<::std::boxed::Box<dyn {pn}>> where Self: 'static {{ ::std::option::Option::None }} }}"
+            );
             for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
                 if let r::ItemKind::Trait(t) = parsed.kind {
                     items.extend(t.items);

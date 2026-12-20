@@ -1125,7 +1125,8 @@ impl<'a> Lcx<'a> {
             let path = self.rb.path(&[&name.name], nsp);
             let sized = self.rb.trait_bound(self.rb.path(&["Sized"], nsp), true);
             // (the hidden witnesses of requirements returning `Self` are `where Self: Sized`)
-            let mut b = if self.has_self_reqs(&name.name) { thin_vec![self.rb.trait_bound(path, false)] } else { thin_vec![sized, self.rb.trait_bound(path, false)] };
+            // (and the static requirements of a protocol a hierarchy conforms to, `where Self: Sized`)
+            let mut b = if self.has_self_reqs(&name.name) || self.proto_static_reqs.contains_key(&name.name) { thin_vec![self.rb.trait_bound(path, false)] } else { thin_vec![sized, self.rb.trait_bound(path, false)] };
             if only_classes {
                 // a protocol with generic or `async` requirements is no supertrait of a dispatch
                 // trait, so `Rc<dyn C__Class>` conforms through this impl too (`ClassObject`),

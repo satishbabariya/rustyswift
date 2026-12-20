@@ -1,0 +1,10 @@
+text 1 text/255 hex 1 0xff strict-hex 1 0x10
+text v1: [1, 2, 3]
+strict-hex v1: [4, 5]
+error: cannot decode 'x'
+TextCodec text text/32
+HexCodec hex 0x20
+StrictHexCodec strict-hex 0x20
+TextCodec text text v1: [1, 7]
+HexCodec hex hex v1: [1, 7]
+StrictHexCodec strict-hex strict-hex v1: [1, 7]
