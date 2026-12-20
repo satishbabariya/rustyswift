@@ -2236,7 +2236,7 @@ An async call outside an `await` operand, or in a function that is not `async`, 
 | Task groups | `with_task_group(async move \|group\| { … })`. `group.addTask` → `group.add_task(async move { … })`. `for await r in group` → `while let Some(r) = group.next().await`. |
 | Cancellation | Cooperative. Each task has a flag. The flag is checked by `Task.isCancelled`, `Task.checkCancellation()`, `Task.sleep`, and by `next()` in a group. |
 | Actors | The class lowering (`Rc<storage>` + `Field<T>` per `var`), plus isolation checks at compile time. On one thread, the executor already serializes every access between suspension points. |
-| `@MainActor` | Accepted. With the single-threaded executor everything runs on the main thread, so it changes nothing. `MainActor.run { }` runs its closure. |
+| `@MainActor`, global actors | Checked at compile time with Swift's messages (§3, `lower/isolation.rs`). With the single-threaded executor everything runs on the main thread, so they change nothing at run time. `MainActor.run { }` runs its closure. |
 | `Sendable` | Not needed for soundness on one thread, so not checked in v1. Once a multi-threaded runtime is plugged in, `Send` bounds on `spawn` give the checks. Sendable classes become `Arc` (`classes.md` §17). |
 | tokio | Optional, later. It plugs in through `rustyswift.toml` / `--deps` as a different backend behind the same `task::*` calls (§2.4). |
 
@@ -2616,10 +2616,31 @@ print(await c.increment())
   - Inside the actor (`self`), access is synchronous.
   - `nonisolated func` is accepted and skips the checks.
   - "From outside" means a receiver of actor type that is not `self`. The lowering's `type_of` decides this. If the type is unknown, no check is made; the program then runs correctly, it just isn't rejected the way Swift would reject it.
-- **`@MainActor`**
-  - On a type, function or closure, it is accepted and has no effect, because every task runs on the main thread.
-  - `await MainActor.run { … }` runs the closure.
-  - Deviation: no main-actor isolation errors in v1.
+- **Global actors** (`lower/isolation.rs`): `@MainActor` and the program's `@globalActor` types (which must declare `static let shared`, else "type 'X' does not conform to protocol 'GlobalActor'").
+  - They change nothing at run time: every task runs on the main thread. `await MainActor.run { … }` runs the closure. A sync isolated call under `await` loses the `await` in lowering, as an actor's does (§1.1).
+  - **Declarations.** `isolation::collect` records, before the lowering:
+    - the global functions and `var`s marked with a global actor;
+    - each type's actor;
+    - each member's isolation: its own attribute, else its type's or its extension's, `None` if `nonisolated`.
+
+    `let`s, and stored properties of value types, are reachable from anywhere, as in Swift.
+  - **Contexts.** `FnCtx::isolation` holds a context's isolation:
+    - `func` sets it from the declaration;
+    - a closure takes `{ @G in … }` (parsed into `Closure::global_actor`) or a hint: `Task.detached` is nonisolated, `MainActor.run` is on the main actor;
+    - top-level code is on the main actor when it awaits (SE-0343), else nonisolated;
+    - otherwise a context inherits from the enclosing one, and then from its type.
+  - **Checks** (`check_global_isolation`, beside the actor checks), with swiftc 6's messages, which are errors in both language modes:
+    - "call to main actor-isolated global function 'f()' in a synchronous nonisolated context";
+    - "… cannot be called from outside of the actor" / "… cannot be accessed from outside of the actor" (async code without `await`);
+    - "… can not be referenced from global actor 'DB'";
+    - "… can not be mutated from the main actor".
+
+    Names are spelled as Swift spells them: `f()`, `f` (unlabeled parameters only), `add(_:to:)`. In top-level code that awaits, a variable cannot have a global actor ("top-level code variables cannot have a global actor").
+  - **Not checked.**
+    - Calls through closure values of a global-actor function type.
+    - Isolated initializers: Swift 5 only warns, so the conformance programs could not show the difference.
+    - Members of the global actor type itself.
+    - Isolation across a library boundary.
 - **Multi-threaded actors** (`Arc` storage + `Mutex`, or a serial queue on a thread pool) only make sense together with a multi-threaded backend. They are deferred with it (§6).
 
 ### 4. `Sendable` and classes
@@ -2676,7 +2697,7 @@ print(await c.increment())
   `AsyncStream` and continuations is v1.1, §1.6);
 - global `@TaskLocal var`s (task-local `static var`s are §1.3.1), priorities (parsed and ignored), `addTaskUnlessCancelled`, discarding groups;
 - `any P` with async requirements; async properties (`var x: T { get async }`); `async let` tuple patterns;
-- global actors other than `@MainActor`; distributed actors;
+- distributed actors; calls through values of a global-actor function type; isolated initializers;
 - multi-threaded execution: `Arc` actors, Sendable classes as `Arc` (§4), `Sendable` checking;
 - the tokio backend (§2.4).
 

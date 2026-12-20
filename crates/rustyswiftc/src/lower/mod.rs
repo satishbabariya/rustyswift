@@ -37,6 +37,7 @@ mod stmt;
 mod stream;
 mod task;
 mod task_local;
+mod isolation;
 mod ty;
 pub(crate) mod tyenv;
 mod writeback;
@@ -168,6 +169,8 @@ pub struct FnCtx {
     pub is_async: bool,
     /// >0 while lowering the operand of `await`: each async call inside gets its `.await`
     pub await_depth: u32,
+    /// the global actor this function or closure is isolated to (`isolation.rs`)
+    pub isolation: isolation::Isolation,
     /// `async let` names → whether the child throws: a use awaits the child's value
     pub async_lets: HashMap<String, bool>,
     /// recursive nested functions lifted to take their captures as parameters (`lifted.rs`)
@@ -292,6 +295,10 @@ pub struct Lcx<'a> {
     /// the file's actors, and their members reachable without `await` (`actor.rs`)
     pub actors: HashSet<String>,
     pub actor_free: HashSet<(String, String)>,
+    /// global actors and the declarations isolated to them (`isolation.rs`)
+    pub isolations: isolation::Isolations,
+    /// the isolation of the next closure lowered (`Task.detached`, `MainActor.run`)
+    pub closure_isolation_hint: isolation::Isolation,
     /// actor isolation errors already reported (by span)
     pub actor_reported: HashSet<(u32, u32)>,
     /// protocol → a requirement of it that is generic or returns `some` (not usable as `any P`, #360)
@@ -575,6 +582,8 @@ impl<'a> Lcx<'a> {
             closure_scoped_async: false,
             actors: HashSet::default(),
             actor_free: HashSet::default(),
+            isolations: Default::default(),
+            closure_isolation_hint: Default::default(),
             actor_reported: HashSet::default(),
             generic_protocols: HashMap::default(),
             async_sequence_bound: false,
@@ -808,6 +817,8 @@ impl<'a> Lcx<'a> {
             self.collect_moves(file);
         }
         (self.actors, self.actor_free) = actor::collect(file);
+        self.isolations = isolation::collect(file, &self.ix.types);
+        self.check_global_actor_decls(file);
         self.generic_protocols = file
             .items
             .iter()
@@ -881,7 +892,10 @@ impl<'a> Lcx<'a> {
             // (or that starts tasks anywhere: a task needs the executor even from synchronous code)
             let is_async = top_owned.iter().any(|s| task::starts_tasks(s) || !class::walk_stmt(s, &mut |e| !matches!(e.kind, ExprKind::Await(_))))
                 || task::file_starts_tasks(file);
-            self.fns.push(FnCtx { top_level: true, is_async, ..FnCtx::default() });
+            // top-level code that awaits is on the main actor (SE-0343), other top-level code
+            // is nonisolated
+            let isolation = if isolation::top_level_awaits(file) { isolation::Isolation::Actor("MainActor".into()) } else { isolation::Isolation::Nonisolated };
+            self.fns.push(FnCtx { top_level: true, is_async, isolation, ..FnCtx::default() });
             let mut stmts = ThinVec::new();
             self.stmts_into(&top_owned, &mut stmts);
             self.fns.pop();

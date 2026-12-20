@@ -664,6 +664,8 @@ pub struct Closure {
     /// or to the typed parameter). It is that closure where a function is expected (SE-0249),
     /// and a `KeyPath` value elsewhere.
     pub key_path: Option<Box<KeyPathExpr>>,
+    /// `{ @MainActor in … }`: the global actor the closure is isolated to
+    pub global_actor: Option<Ident>,
 }
 
 /// A key path literal, `\Person.address?.city` or `\.[0]`.

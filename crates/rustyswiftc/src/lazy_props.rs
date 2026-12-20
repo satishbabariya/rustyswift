@@ -132,7 +132,7 @@ fn rewrite(mut m: Item, lazy_sp: Span) -> Result<[Item; 2], Diagnostic> {
         span: sp,
     };
     let init_sp = init.span;
-    let closure = Closure { key_path: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(init), span: init_sp }], span: init_sp } };
+    let closure = Closure { key_path: None, global_actor: None, captures: vec![], params: None, effects: Effects::default(), ret: None, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(init), span: init_sp }], span: init_sp } };
     let get = e(ExprKind::Call(
         Box::new(e(ExprKind::Member(Box::new(self_store()), id("ts_lazy_get")))),
         vec![Arg { label: None, value: e(ExprKind::Closure(Box::new(closure))), span: sp }],

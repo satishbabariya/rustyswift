@@ -38,6 +38,8 @@ const IGNORED: &[&str] = &[
     "usableFromInline",
     "testable",
     "MainActor",
+    // a global actor type (`isolation.rs`; its name as an attribute is skipped by `rust_attrs`)
+    "globalActor",
     // a task-local value (`task_local.rs`)
     "TaskLocal",
     "preconcurrency",
@@ -71,7 +73,7 @@ impl Lcx<'_> {
     pub fn rust_attrs(&mut self, attrs: &[Attribute]) -> r::AttrVec {
         let mut out = r::AttrVec::new();
         for a in attrs {
-            if is_rustyswift_attr(a) {
+            if is_rustyswift_attr(a) || self.is_global_actor_attr(a) {
                 continue;
             }
             out.push(self.rust_attr(a));
@@ -82,7 +84,7 @@ impl Lcx<'_> {
     /// Report the Rust attributes in a position that cannot carry them.
     pub fn reject_rust_attrs(&mut self, attrs: &[Attribute], what: &str) {
         for a in attrs {
-            if !is_rustyswift_attr(a) {
+            if !is_rustyswift_attr(a) && !self.is_global_actor_attr(a) {
                 let name = a.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
                 self.diags.push(
                     rustyswift_syntax::Diagnostic::error(a.span, format!("attribute `@{name}` is not supported on {what}"))

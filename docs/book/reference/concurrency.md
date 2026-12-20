@@ -330,8 +330,70 @@ run on the same actor and change its state. `balance += await f()` reads `balanc
 suspension, so no update is lost. A value read before an `await` may be stale after it. Share
 an actor with a task the way you share any class reference, with `copy`.
 
-`@MainActor` is accepted and has no effect, since every task already runs on the main thread.
-`await MainActor.run { … }` runs its body.
+## Global actors
+
+`@MainActor`, and a global actor the program declares (`@globalActor actor Storage { static let
+shared = Storage() }`), isolate what they mark: a function, a type with its members and
+extensions, a single member, or a closure (`{ @MainActor in … }`). A member marked `nonisolated`
+opts out of its type's actor. A context gets its isolation from where it is written:
+- a function or member has its own isolation, or its type's;
+- a closure has its context's isolation, unless it names its own;
+- `Task { … }` keeps its context's actor, and `Task.detached { … }` has none;
+- the body of `await MainActor.run { … }` is on the main actor;
+- top-level code that awaits is on the main actor, and other top-level code has none.
+
+From outside an actor, its isolated code is checked as Swift checks it, with Swift's messages:
+- A synchronous context cannot call an isolated function or read an isolated `var`.
+- An asynchronous context calls it, or reads it, with `await`.
+- Nothing outside the actor can mutate an isolated `var`. `await MainActor.run { … }` gets onto
+  the main actor to do that.
+
+`let` properties, and stored properties of structs, can be read from anywhere. Every task runs
+on the main thread, so isolation changes what compiles, not how the program runs.
+
+```swift
+@globalActor actor Storage {
+    static let shared = Storage()
+}
+
+@Storage func save(_ text: String) -> String { "saved \(text)" }
+
+@MainActor final class Screen {
+    var title = "home"
+    func render() -> String { "[\(title)]" }
+    nonisolated func kind() -> String { "screen" }
+}
+
+func refresh(_ screen: Screen) async {
+    print(await save("draft"))
+    print(await screen.render(), screen.kind())
+    await MainActor.run { screen.title = "settings" }
+}
+
+let screen = Screen()
+await refresh(screen)
+print(screen.render())
+```
+
+```output
+saved draft
+[home] screen
+[settings]
+```
+
+```swift,fail
+@MainActor final class Screen {
+    var title = "home"
+}
+
+func rename(_ screen: Screen) {
+    screen.title = "settings"
+}
+```
+
+```error
+main actor-isolated property 'title' can not be mutated from a nonisolated context
+```
 
 ## Async protocol requirements and function parameters
 

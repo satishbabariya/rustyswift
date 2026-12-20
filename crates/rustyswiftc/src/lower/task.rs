@@ -257,9 +257,12 @@ impl Lcx<'_> {
                 return Some(self.rb.err_expr(sp));
             };
             let throws = c.effects.throws.is_some() || body_throws(&c.body);
-            let fut = self.task_body(c, throws, sp);
-            // a detached task does not inherit the task-local values
+            // a detached task does not inherit the task-local values, nor its context's actor
             let detached = matches!(callee.kind, ExprKind::Member(..));
+            if detached {
+                self.closure_isolation_hint = super::isolation::Isolation::Nonisolated;
+            }
+            let fut = self.task_body(c, throws, sp);
             let fut = self.task_local_scope(fut, detached, sp);
             let ctor = if detached { "detached" } else { "spawn" };
             return Some(self.spawn_call("Task", ctor, fut, throws, sp));
@@ -548,6 +551,7 @@ impl Lcx<'_> {
         let body_expr = if throws || tried { Expr { kind: ExprKind::Try(TryKind::Plain, Box::new(inner)), span: init.span } } else { inner };
         let c = Closure {
             key_path: None,
+            global_actor: None,
             captures: vec![],
             params: None,
             effects: Effects::default(),
