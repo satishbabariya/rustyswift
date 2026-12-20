@@ -498,6 +498,8 @@ fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates, thre
                 if !release {
                     flags.push("-C".into());
                     flags.push(format!("incremental={}", incremental.join(&step.manifest.name).display()).into());
+                    flags.push("-C".into());
+                    flags.push(format!("codegen-units={DEBUG_CODEGEN_UNITS}").into());
                 }
                 // the inputs' times are not enough: a dependency can move to another checkout
                 // whose files are older than the last build (`git.rs`), or change its flags
@@ -550,6 +552,13 @@ fn build_package(inst: &Install, dir: &Path, release: bool, crates: Crates, thre
     Ok(Some(last_out))
 }
 
+/// The codegen units of a package's debug build. An incremental build otherwise splits a crate
+/// into up to 256, so that an edit re-optimizes little; but a debug build barely optimizes, and
+/// with 32 a clean build of a large module is about 10% faster while a rebuild after an edit
+/// takes as long (`scripts/compile-bench.sh`; fewer units, 8 or 4, make that rebuild slower).
+/// A release build keeps rustc's default.
+const DEBUG_CODEGEN_UNITS: usize = 32;
+
 /// Exclusive locks on `<out>.lock` for each output, held until dropped.
 pub(crate) fn lock_outputs<'a>(outs: impl Iterator<Item = &'a Path>) -> Result<Vec<std::fs::File>, String> {
     let mut paths: Vec<PathBuf> = outs
@@ -581,8 +590,8 @@ pub(crate) fn lock_outputs<'a>(outs: impl Iterator<Item = &'a Path>) -> Result<V
 }
 
 /// What a package build depends on besides the inputs' contents: which files, and the flags
-/// (but not where incremental state is kept, which does not change the output; the editor's
-/// builds, without it, agree with the command line's).
+/// (but not where incremental state is kept, or the debug build's codegen units, which do not
+/// change what the output does; the editor's builds, without them, agree with the command line's).
 pub(crate) fn fingerprint(inputs: &[PathBuf], flags: &[OsString]) -> String {
     let mut s = String::new();
     for i in inputs {
@@ -591,7 +600,7 @@ pub(crate) fn fingerprint(inputs: &[PathBuf], flags: &[OsString]) -> String {
     }
     let mut it = flags.iter().peekable();
     while let Some(f) = it.next() {
-        if f == "-C" && it.peek().is_some_and(|n| n.to_string_lossy().starts_with("incremental=")) {
+        if f == "-C" && it.peek().is_some_and(|n| n.to_string_lossy().starts_with("incremental=") || n.to_string_lossy().starts_with("codegen-units=")) {
             it.next();
             continue;
         }
