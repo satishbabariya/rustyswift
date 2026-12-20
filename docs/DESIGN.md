@@ -1121,6 +1121,11 @@ Beyond that:
   lowers to one tuple pattern `|(x, y)| …`. Methods whose closure really takes two arguments
   (`sorted(by:)`, `reduce`) and closures passed to user functions are left alone.
 - `reduce(into:)`'s accumulator is `&mut U`, so `$0 += $1` lowers to `*__0 += __1`.
+- A one-expression body whose closure returns `Void` discards its value (`{ v; }`), as Swift
+  does: where the expected function type says `Void` and the call's type is known not to be, and
+  where the closure's type comes from the standard library rather than from an index entry
+  (`Lcx::closure_void_ret`: the closure of `forEach`, and a task group's `addTask` when the
+  group's children are `Void`): `xs.forEach { continuation.yield($0) }`.
 
 **Operator references** (`reduce(0, +)`, `sorted(by: <)`) are `|__lhs, __rhs| __lhs + __rhs`; the
 callee's signature types the closure (comparators receive `&T`, which compare as `T`).

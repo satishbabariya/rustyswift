@@ -27,7 +27,10 @@ print(numbers.reduce(0, +))
 
 - Parameter and return types can be omitted when the context gives them.
 - `$0`, `$1`, … are the implicit parameter names.
-- A single-expression body is returned implicitly.
+- A single-expression body is returned implicitly. Where the closure's function type returns
+  `Void`, the expression's value is discarded, as in Swift: `xs.forEach { log.add($0) }` calls a
+  method that returns a value, and a task group of `Void` children takes
+  `group.addTask { continuation.yield(i) }`.
 - A **trailing closure** is written after the call's parentheses (or instead of them, when it is
   the only argument).
 - An operator can be passed where a two-argument function is expected: `reduce(0, +)`,

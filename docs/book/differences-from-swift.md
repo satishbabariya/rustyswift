@@ -502,9 +502,6 @@ is part of the RustySwift runtime:
     than Swift releases it.
   - When the consuming task is cancelled, `onTermination` gets `.cancelled` when that task next
     runs, not inside `cancel()`.
-  - A one-expression closure that yields, written where its type is not known
-    (`xs.forEach { continuation.yield($0) }`), does not compile, because the result is not
-    discarded. Write `_ = continuation.yield($0)`, or use a `for` loop.
 
 ### Conditional compilation follows the Rust target
 

@@ -369,6 +369,10 @@ pub struct Lcx<'a> {
     /// set right before lowering a comparator closure (`sorted { … }`, whose parameters rustc
     /// types `&T`). Consumed by the next closure.
     pub closure_comparator: bool,
+    /// set right before lowering a closure whose function type returns `Void` though the
+    /// lowering has no type for it (a standard-library `forEach`): a one-expression body's
+    /// value is discarded (`xs.forEach { continuation.yield($0) }`). Consumed by the next closure.
+    pub closure_void_ret: bool,
     /// the next closure's element parameter is lent (`&T`, uses lowered as `(*x)`): see
     /// `element_ref.rs`. Consumed by the next closure.
     pub closure_ref_param: Option<String>,
@@ -610,6 +614,7 @@ impl<'a> Lcx<'a> {
             call_expected: None,
             closure_inout_first: false,
             closure_comparator: false,
+            closure_void_ret: false,
             closure_ref_param: None,
             ref_closure_call: false,
             op_fn_names: HashMap::default(),

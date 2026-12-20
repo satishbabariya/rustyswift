@@ -697,7 +697,15 @@ impl Lcx<'_> {
                     self.err(name.span, "`addTask` takes the child's body as a trailing closure");
                     return Some(self.rb.err_expr(sp));
                 };
+                // a group of `Void` children: a one-expression body's value is discarded
+                // (`group.addTask { continuation.yield(i) }`)
+                let void_children = self.type_of(base).is_some_and(|t| match &t.kind {
+                    TypeKind::Path(segs) => segs.last().and_then(|s| s.generic_args.first()).is_some_and(|a| super::item::is_void(Some(a))),
+                    _ => false,
+                });
+                self.closure_void_ret = void_children;
                 let fut = self.task_body(c, throws, sp);
+                self.closure_void_ret = false;
                 let fut = self.task_local_scope(fut, false, sp);
                 let b = self.expr(base);
                 Some(self.rb.method(b, "addTask", nsp, thin_vec![fut], sp))
