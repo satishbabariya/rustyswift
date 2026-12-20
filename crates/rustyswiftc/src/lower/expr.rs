@@ -7474,7 +7474,9 @@ impl<'a> Lcx<'a> {
         let mut nested_caps = if boxed && self.fns.last().is_some_and(|f| f.boxed_ret) { self.nested_captures(c, &locals) } else { vec![] };
         nested_caps.retain(|n| !changed_caps.contains(n) || self.fns.last().is_some_and(|f| f.vars.get(n).is_some_and(|t| self.class_of_type(t).is_some())));
         // capture lists, and `self` in a class (`class.rs`)
+        self.capture_precopied.extend(nested_caps.iter().cloned());
         let (mut capture_pre, class_self, refs) = self.closure_captures(c, boxed || escapes, sp);
+        self.capture_precopied.clear();
         let in_class = class_self.is_some();
         for n in &nested_caps {
             let v = self.ident_expr(&Ident { name: n.clone(), span: c.body.span }, &[], sp);

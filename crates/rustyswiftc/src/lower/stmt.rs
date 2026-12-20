@@ -64,6 +64,14 @@ impl<'a> Lcx<'a> {
                     continue;
                 }
             }
+            // `let work = { … }` that a task the rest of the block starts captures: the
+            // closure must own what it captures, as the task outlives the block's borrows
+            if self.closure_for_task(s, &stmts[i + 1..]) {
+                self.closure_escaping = true;
+                self.stmt_into(s, out);
+                self.closure_escaping = false;
+                continue;
+            }
             self.stmt_into(s, out);
         }
         let scope = self.fcx().defers.pop().unwrap_or_default();
@@ -74,6 +82,36 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.semi(self.rb.block_expr(blk, None)));
             }
         }
+    }
+
+    /// Is `s` `let x = { … }` (a closure literal without a type annotation, so not boxed) that
+    /// reads a local of the enclosing function, while a task body in `rest` (`Task { }`,
+    /// `Task.detached { }`, `group.addTask { }`) uses `x`? The task takes a copy of `x`
+    /// (`copies.rs`), which must not borrow the function's locals.
+    fn closure_for_task(&self, s: &Stmt, rest: &[Stmt]) -> bool {
+        let StmtKind::Item(item) = &s.kind else { return false };
+        let ItemKind::Var(v) = &item.kind else { return false };
+        let (PatternKind::Ident(x), None, Some(Expr { kind: ExprKind::Closure(c), .. })) = (&v.pattern.kind, &v.ty, &v.init) else { return false };
+        let Some(locals) = self.fns.last().map(|f| &f.locals) else { return false };
+        let reads_local = !super::class::walk_block(&c.body, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && locals.contains(&id.name)));
+        if !reads_local {
+            return false;
+        }
+        let uses_x = |b: &Block| !super::class::walk_block(b, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name == x.name));
+        let task_body = |callee: &Expr| match &callee.kind {
+            ExprKind::Ident(id, g) => id.name == "Task" && g.is_empty(),
+            ExprKind::Member(b, n) => {
+                matches!(n.name.as_str(), "addTask" | "addTaskUnlessCancelled")
+                    || n.name == "detached" && matches!(&b.kind, ExprKind::Ident(id, g) if id.name == "Task" && g.is_empty())
+            }
+            _ => false,
+        };
+        rest.iter().any(|r| {
+            !super::class::walk_stmt(r, &mut |e| match &e.kind {
+                ExprKind::Call(callee, args) if task_body(callee) => !args.iter().any(|a| matches!(&a.value.kind, ExprKind::Closure(t) if uses_x(&t.body))),
+                _ => true,
+            })
+        })
     }
 
     /// The deferred blocks an exit runs: those of every scope `leaves` selects, innermost first.
@@ -554,6 +592,9 @@ impl<'a> Lcx<'a> {
                 if v.getter.is_some() {
                     self.err(item.span, "local computed variables are not supported; use a function");
                     return;
+                }
+                if super::isolation::nonisolated_stored_var(item) {
+                    self.nonisolated_var_error(item.span);
                 }
                 if let Some(lsp) = item.mods.lazy {
                     self.err(lsp, "`lazy` is only supported on a stored property of a struct or class");

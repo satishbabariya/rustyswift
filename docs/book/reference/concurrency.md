@@ -325,7 +325,9 @@ An `actor` is a class whose mutable state other code reaches only with `await`. 
 actor, `self`'s members are used directly. From outside:
 - reading a `var` or calling a method needs `await`;
 - assigning to a property is an error;
-- `let` properties and `nonisolated` members need no `await`.
+- `let` properties and `nonisolated` members need no `await`. A stored `var` cannot be
+  `nonisolated` ("'nonisolated' cannot be applied to mutable stored properties"), as in Swift;
+  `nonisolated(unsafe)` turns the checks off for it.
 
 ```swift
 actor Counter {

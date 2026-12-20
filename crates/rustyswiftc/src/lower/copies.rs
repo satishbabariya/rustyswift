@@ -12,7 +12,9 @@
 //!
 //! A value whose type is known to be `Copyable` (a number, `Bool`, a `Copyable` struct) needs no
 //! copy, and neither a `~Copyable` value nor a function value (an `impl Fn` cannot be cloned) is
-//! copied: the move stays, and so does rustc's error if the value is used again.
+//! copied: the move stays, and so does rustc's error if the value is used again. The exception
+//! is a capture of a `move` closure (`capture_copy_stmts`): a captured function value is
+//! copied there, so that tasks started in a loop each get one.
 
 use rustyswift_syntax::ast::*;
 
@@ -113,13 +115,22 @@ impl Lcx<'_> {
     pub fn capture_copy_stmts(&mut self, c: &Closure) -> Vec<(String, Expr)> {
         let Some(names) = self.capture_copies.get(&c.body.span).cloned() else { return vec![] };
         let names: Vec<String> = names.into_iter().filter(|n| self.global_cell(n).is_none()).collect();
+        let precopied = self.capture_precopied.clone();
+        let async_let = self.async_let_closure;
         names
             .into_iter()
             // a global cell is not captured: the closure reads it where it lives
-            .filter(|n| n != "self" && !n.starts_with('$') && !c.captures.iter().any(|cap| &cap.name.name == n))
+            .filter(|n| n != "self" && !n.starts_with('$') && !c.captures.iter().any(|cap| &cap.name.name == n) && !(async_let && precopied.contains(n)))
             .filter_map(|n| {
                 let id = Expr { kind: ExprKind::Ident(Ident { name: n.clone(), span: c.body.span }, vec![]), span: c.body.span };
-                let copy = match self.type_of(&id).map(|t| self.norm_ty(&t)) {
+                // (uncached: every `id` here has the closure body's span, the type cache's key)
+                let copy = match self.type_of_uncached(&id).map(|t| self.norm_ty(&t)) {
+                    // a closure value: a handle (`Rc`/`Arc<dyn Fn>`) or a closure the lowering
+                    // left unboxed, which is `Clone` when what it captures is; without a copy
+                    // the closure (a task's, say, made in a loop) moves it, and a later use is
+                    // "use of moved value"
+                    // (unless the closure gets one already)
+                    Some(t) if matches!(t.kind, TypeKind::Function { .. }) => !precopied.contains(&n),
                     Some(t) => self.is_class_ref(&t) || self.copyable_by_clone(&t),
                     None => true,
                 };

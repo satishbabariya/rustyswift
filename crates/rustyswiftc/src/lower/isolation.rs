@@ -371,6 +371,40 @@ impl Lcx<'_> {
         }
     }
 
+    /// Swift's "'nonisolated' cannot be applied to mutable stored properties": a stored `var`
+    /// marked `nonisolated` (not `nonisolated(unsafe)`) at the top level, as a `static var`, in
+    /// an actor or a type isolated to a global actor. (An instance `var` of another struct or
+    /// class may be `nonisolated`; locals are checked where they are lowered, `stmt.rs`.)
+    pub fn check_nonisolated_vars(&mut self, file: &File) {
+        let mut bad: Vec<Span> = vec![];
+        let isolated_type = |this: &Self, it: &Item, name: &str| {
+            this.ix.classes.get(name).is_some_and(|c| c.is_actor) || actor_attr(&it.attrs, &this.isolations.actors).is_some() || this.isolations.types.contains_key(name)
+        };
+        for it in &file.items {
+            if nonisolated_stored_var(it) {
+                bad.push(it.span);
+            }
+            let (members, isolated) = match &it.kind {
+                ItemKind::Struct(d) | ItemKind::Class(d) => (&d.members, isolated_type(self, it, &d.name.name)),
+                ItemKind::Enum(e) => (&e.members, isolated_type(self, it, &e.name.name)),
+                ItemKind::Extension(x) => (&x.members, crate::index::type_head_name(&x.ty).is_some_and(|n| isolated_type(self, it, &n))),
+                _ => continue,
+            };
+            bad.extend(members.iter().filter(|m| nonisolated_stored_var(m) && (m.mods.is_static || isolated)).map(|m| m.span));
+        }
+        for span in bad {
+            self.nonisolated_var_error(span);
+        }
+    }
+
+    pub fn nonisolated_var_error(&mut self, span: Span) {
+        self.err_with_note(
+            span,
+            "'nonisolated' cannot be applied to mutable stored properties",
+            "convert it to a 'let' constant or consider declaring it 'nonisolated(unsafe)' if manually managing concurrency safety",
+        );
+    }
+
     /// The `static var`s of `owner` among `members` that no global actor isolates.
     fn unsafe_statics(&self, owner: &str, members: &[Item], bad: &mut Vec<(Span, String, String)>) {
         for m in members {
@@ -681,4 +715,9 @@ impl Lcx<'_> {
             _ => {}
         }
     }
+}
+
+/// `nonisolated var x = …` (a stored `var`, without `(unsafe)`).
+pub fn nonisolated_stored_var(it: &Item) -> bool {
+    it.mods.is_nonisolated && !it.mods.nonisolated_unsafe && matches!(&it.kind, ItemKind::Var(v) if !v.is_let && v.getter.is_none() && v.setter.is_none())
 }
