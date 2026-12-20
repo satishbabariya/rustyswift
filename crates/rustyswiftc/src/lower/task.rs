@@ -462,6 +462,7 @@ impl Lcx<'_> {
             };
             if let Some(l) = target
                 && let Some(root) = super::expr::place_root_of(l)
+                && !self.place_through_reference(l)
                 && outer.contains(&root)
                 && !own.contains(&root)
                 && !bad.iter().any(|(n, _)| *n == root)
@@ -475,6 +476,19 @@ impl Lcx<'_> {
                 rustyswift_syntax::Diagnostic::error(span, format!("mutation of captured var '{n}' in concurrently-executing code"))
                     .with_note("the task works on its own copy; return the new value from the task and read it with `await task.value`"),
             );
+        }
+    }
+
+    /// Does assigning to the place `l` go through a class reference (`obj.count`, `s.obj.count`,
+    /// `objs[0].count`)? Then it changes the object, which the task shares, not the captured
+    /// variable, and Swift allows it.
+    fn place_through_reference(&self, l: &Expr) -> bool {
+        match &l.kind {
+            ExprKind::Member(b, _) | ExprKind::Subscript(b, _) => {
+                self.type_of(b).is_some_and(|t| self.is_class_ref(&t)) || self.place_through_reference(b)
+            }
+            ExprKind::Paren(b) | ExprKind::ForceUnwrap(b) => self.place_through_reference(b),
+            _ => false,
         }
     }
 

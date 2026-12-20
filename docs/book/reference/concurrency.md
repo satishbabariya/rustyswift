@@ -112,7 +112,9 @@ task-local values. A priority argument is accepted and ignored.
 
 A task body owns what it captures, like any escaping closure. Write `copy x` inside it to give
 the task its own copy and keep using `x` outside. Mutating a captured `var` is an error, as in
-Swift 6: return the value from the task instead.
+Swift 6: return the value from the task instead. A class object is a reference, so a task may
+change the properties of one it captured (`counter.count += 1`), and the code that started the
+task sees the change.
 
 ```swift
 func square(_ n: Int) async -> Int {

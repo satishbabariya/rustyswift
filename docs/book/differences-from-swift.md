@@ -463,7 +463,8 @@ is part of the RustySwift runtime:
 - `Sendable` is accepted and not checked: nothing crosses a thread.
 - A task body owns what it captures, like any escaping closure: write `copy x` inside it to
   give the task its own copy and keep using `x` outside. Mutating a captured `var` is an error,
-  as in Swift 6.
+  as in Swift 6. Changing a property of a captured class object is not: the task shares the
+  object.
 - A throwing task's error can be read once (`try await task.value`); reading it again traps.
 - An `async let` that is never awaited is cancelled when its scope ends, but the scope does not
   wait for it to finish.
