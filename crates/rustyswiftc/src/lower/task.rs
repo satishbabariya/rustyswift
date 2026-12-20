@@ -457,6 +457,7 @@ impl Lcx<'_> {
         self.closure_force_throws = throws;
         // threaded mode: only a `Task { }` in an actor's code holds the actor's turn (`actor.rs`)
         self.closure_actor_turn = Some(std::mem::take(&mut self.task_inherits_turn));
+        self.capture_precopied = copied.iter().map(|id| id.name.clone()).collect();
         let clo = self.closure(c, None, false, sp);
         for (n, was) in saved {
             if was {
@@ -614,7 +615,9 @@ impl Lcx<'_> {
             body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(body_expr), span: init.span }], span: init.span },
         };
         let var_ty = self.type_of(init);
+        self.async_let_closure = true;
         let fut = self.task_body(&c, throws, sp);
+        self.async_let_closure = false;
         let fut = self.task_local_scope(fut, false, sp);
         let spawn = self.spawn_call("AsyncLet", "spawn", fut, throws, sp);
         self.unshadow(&v.pattern);

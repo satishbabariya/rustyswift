@@ -532,7 +532,7 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    fn type_of_uncached(&self, e: &Expr) -> Option<Type> {
+    pub(super) fn type_of_uncached(&self, e: &Expr) -> Option<Type> {
         // too deep to look into: unknown (`expr_with` reports the expression, #84)
         let d = &self.depth_guard.ty;
         if d.get() >= MAX_EXPR_DEPTH {

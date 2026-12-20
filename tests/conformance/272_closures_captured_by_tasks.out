@@ -1,0 +1,7 @@
+fanOut: 14
+repeated: 28
+apply: 39 13
+doubled: 6
+later: 10 10
+async let: 2 5 ["swift", "rust"] 3
+["hi ann", "hi bo"] hi cy

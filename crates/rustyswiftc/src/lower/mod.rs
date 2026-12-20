@@ -595,6 +595,13 @@ pub struct Lcx<'a> {
     pub last_copies: HashSet<rustyswift_syntax::Span>,
     /// `[x]` capture-list entries whose `x` is not used afterwards (`liveness::Analysis::last_captures`)
     pub last_captures: HashSet<rustyswift_syntax::Span>,
+    /// the captures the closure being lowered gets copies of already (a task body's `copy x`
+    /// and shared closures, `task.rs`; a stored closure's nested captures, `expr.rs`): the
+    /// implicit copies leave them out (`copies.rs`, `capture_copy_stmts`)
+    pub capture_precopied: Vec<String>,
+    /// lowering an `async let`'s child closure: its implicit copies (`liveness.rs`,
+    /// `async_let_copies`) also leave out the captures it copies already, whatever their type
+    pub async_let_closure: bool,
     /// with `implicit_copies`: the variables the call being lowered passes `inout`
     pub call_inout_roots: Vec<String>,
     /// `liveness::Analysis::for_origins`
@@ -753,6 +760,8 @@ impl<'a> Lcx<'a> {
             unneeded_lint_noted: false,
             last_copies: HashSet::default(),
             last_captures: HashSet::default(),
+            capture_precopied: Vec::new(),
+            async_let_closure: false,
             call_inout_roots: Vec::new(),
             for_origins: HashMap::default(),
             param_copies: HashSet::default(),
@@ -910,6 +919,7 @@ impl<'a> Lcx<'a> {
         self.isolations = isolation::collect(file, &self.extern_items, &self.ix.types);
         self.check_global_actor_decls(file);
         self.check_global_concurrency_safety(file);
+        self.check_nonisolated_vars(file);
         self.generic_protocols = file
             .items
             .iter()

@@ -1165,6 +1165,25 @@ impl Analyzer<'_> {
         live.contains(&v) || self.pinned.iter().any(|p| p.contains(&v))
     }
 
+    /// The bindings `async let`'s initializer `e` reads that are live after it (`live`), as
+    /// [`Analysis::capture_copies`] of the child's closure (keyed by `e`'s span, the body the
+    /// lowering gives that closure, `task.rs`).
+    fn async_let_copies(&mut self, e: &Expr, live: &Live) {
+        let mut used: Vec<(Span, VarId)> = self.r.uses.iter().filter(|(sp, _)| sp.lo >= e.span.lo && sp.hi <= e.span.hi).map(|(sp, v)| (*sp, *v)).collect();
+        used.sort_by_key(|(sp, _)| sp.lo);
+        let mut names: Vec<String> = vec![];
+        for (_, v) in used {
+            let var = self.var(v);
+            if self.tracked(v) && var.owner != Owner::Explicit && var.ctx == self.ctx && self.is_live(v, live) && !names.contains(&var.name) {
+                names.push(var.name.clone());
+            }
+        }
+        if !names.is_empty() {
+            names.sort();
+            self.capture_copies.insert(e.span, names);
+        }
+    }
+
     fn record(&mut self, span: Span, kind: MoveKind, origin: Option<Span>) {
         let field = self.r.implicit_self.contains(&span) || self.member_spans.contains(&span);
         let arg = self.arg_spans.contains(&span);
@@ -1279,6 +1298,13 @@ impl Analyzer<'_> {
                 ItemKind::Var(v) => {
                     let mut live = out;
                     self.defs(&v.pattern, &mut live);
+                    // `async let x = e`: a child task (a `move` closure) evaluates `e`, so it
+                    // needs a copy of what it reads that is used afterwards, as a closure does
+                    if item.mods.is_async
+                        && let Some(e) = &v.init
+                    {
+                        self.async_let_copies(e, &live);
+                    }
                     match &v.init {
                         Some(e) => self.expr(e, Use::Move, live),
                         None => live,

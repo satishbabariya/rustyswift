@@ -866,7 +866,13 @@ it knows to decide:
 - an argument for a `borrowing` parameter is not moved, and an expression the lowering copies
   already (`Clone::clone(&self.left)`) is not copied twice;
 - a `move` closure (an escaping closure, a task) gets `let x = x.clone()` before it for each
-  capture used after it is created.
+  capture used after it is created, in a later iteration of a loop included. A captured
+  function value is copied too: an `Rc`/`Arc<dyn Fn>` handle, or a closure left unboxed, which
+  is `Clone` when its captures are. An unannotated local closure (`let f = { … }`) that reads a
+  local and that a task the rest of its block starts uses is itself a `move` closure that copies
+  what it captures, since the task outlives the block (`stmt.rs`, `closure_for_task`). `async
+  let x = e` is a child task's closure too: what `e` reads and is used afterwards is copied
+  (`liveness.rs`, `async_let_copies`).
 
 A `switch` or `if case` over a place the function does not own (`switch self`) matches it in place
 and copies each binding that is moved, not the whole value. A tuple subject (`switch (a, b)`) is
