@@ -1,0 +1,14 @@
+{"a":[1,2],"b":null}
+value: {"a":[1,2],"b":null}
+{"a":[1,2],"b":null}
+Object {"a": Array [Number(1), Number(2)], "b": Null}
+[1,2]
+2.5 [Number(2.5)]
+Optional(Null)
+nil
+failure(Error("EOF while parsing an object", line: 1, column: 1))
+error: EOF while parsing an object at line 1 column 1
+Error("EOF while parsing an object", line: 1, column: 1)
+success(Array [Bool(true)])
+["x": Array [Number(1), Number(2)]]
+[:]

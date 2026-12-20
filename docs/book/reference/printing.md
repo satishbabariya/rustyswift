@@ -93,8 +93,68 @@ invalid digit found in string
 This covers `std.io.Error` and `std.io.ErrorKind`, the parse errors of `std.num`, `std.str` and
 `std.char`, `std.string.FromUtf8Error`, `std.fmt.Error`, `std.env.VarError`,
 `std.net.AddrParseError`, `std.time.SystemTimeError`, the `std.sync.mpsc` receive errors and
-`std.ffi.NulError`. Other Rust types inside a `Result` print with their `Debug` form as a whole
-(`Ok(7)`).
+`std.ffi.NulError`.
+
+## Rust types
+
+A Rust type has no Swift `description`, so RustySwift picks the closest Rust trait, the way Swift
+prefers `CustomStringConvertible` to reflection:
+
+- `print`, interpolation and `String(describing:)` use the type's `Display` when it has one, and
+  its `Debug` form otherwise.
+- `debugPrint`, and an element, payload or stored property, use its `Debug` form, Rust's
+  counterpart of `debugDescription`.
+
+Rust std's common value types follow these rules inside Swift containers and your structs too. A
+path prints its text, and inside a container it is quoted like a `String`. Rust's collections
+print like Swift's: `VecDeque`, `LinkedList` and `BTreeSet` like an array, `BTreeMap` like a
+dictionary.
+
+```swift
+import std.time
+import std.net
+
+let path = std.path.PathBuf.from("/tmp/notes.txt")
+let wait = Duration.from_millis(1500)
+let ip: IpAddr = "127.0.0.1".parse().unwrap()
+print(path, wait, ip)
+print("saving \(path) in \(wait)")
+print([path], Optional(ip), [wait])
+debugPrint(path)
+
+var ranks = std.collections.BTreeMap<String, Int>()
+ranks.insert("b", 2)
+ranks.insert("a", 1)
+print(ranks)
+
+struct Server {
+    var root: std.path.PathBuf
+    var timeout: Duration
+}
+print(Server(root: path.clone(), timeout: wait))
+```
+
+```output
+/tmp/notes.txt 1.5s 127.0.0.1
+saving /tmp/notes.txt in 1.5s
+["/tmp/notes.txt"] Optional(127.0.0.1) [1.5s]
+"/tmp/notes.txt"
+["a": 1, "b": 2]
+Server(root: "/tmp/notes.txt", timeout: 1.5s)
+```
+
+The std types covered: `std.path.PathBuf` and `Path`, `std.ffi.OsString`, `OsStr`, `CString` and
+`CStr`, `std.time.Duration`, `Instant` and `SystemTime`, the `std.net` addresses, `std.thread.ThreadId`,
+`std.cmp.Ordering`, the collections of `std.collections`, and the error types above.
+
+A crate's type follows the same rules: `print(json)` shows a `serde_json.Value` as JSON (its
+`Display`), and `debugPrint(json)` shows its `Debug` form. An `Optional`, a `Result`, a
+dictionary or a set of crate values prints in Swift's format, with each value's `Debug` form:
+`Optional(Null)`, `failure(Error("EOF while parsing", …))`, `["k": Number(1)]`. Deeper inside, for
+example an array of optional crate values, the whole value prints with Rust's `Debug`
+(`[Some(Null)]`): choosing the format per element would need a Rust feature (specialization)
+that RustySwift does not rely on. A struct of yours with a stored property of a crate type prints
+with Rust's `Debug` (`Config { value: Null }`).
 
 ## Your own types: `CustomStringConvertible`
 

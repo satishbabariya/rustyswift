@@ -31,9 +31,63 @@ fn head(t: &Type) -> Option<&str> {
     }
 }
 
-fn collect(items: &[Item], shapes: &mut HashMap<String, TypeShape>, custom: &mut HashSet<String>) {
+/// Rust std types the runtime gives a `SwiftDescription` (`rustyswift_rt::describe`, #427 gap 5):
+/// `(module, name)`. A stored property of one of these types (`std.path.PathBuf`, or `PathBuf`
+/// after `import std.path`) keeps its struct printable by reflection.
+const STD_DESCRIBED: &[(&str, &str)] = &[
+    ("path", "PathBuf"),
+    ("ffi", "OsString"),
+    ("ffi", "CString"),
+    ("time", "Duration"),
+    ("time", "Instant"),
+    ("time", "SystemTime"),
+    ("thread", "ThreadId"),
+    ("cmp", "Ordering"),
+    ("net", "IpAddr"),
+    ("net", "Ipv4Addr"),
+    ("net", "Ipv6Addr"),
+    ("net", "SocketAddr"),
+    ("net", "SocketAddrV4"),
+    ("net", "SocketAddrV6"),
+    ("collections", "HashMap"),
+    ("collections", "HashSet"),
+    ("collections", "BTreeMap"),
+    ("collections", "BTreeSet"),
+    ("collections", "VecDeque"),
+    ("collections", "LinkedList"),
+    ("io", "Error"),
+    ("io", "ErrorKind"),
+    ("num", "ParseIntError"),
+    ("num", "ParseFloatError"),
+    ("num", "TryFromIntError"),
+    ("str", "ParseBoolError"),
+    ("str", "Utf8Error"),
+    ("string", "FromUtf8Error"),
+    ("char", "ParseCharError"),
+    ("char", "TryFromCharError"),
+    ("fmt", "Error"),
+    ("env", "VarError"),
+    ("net", "AddrParseError"),
+    ("time", "SystemTimeError"),
+    ("sync.mpsc", "RecvError"),
+    ("sync.mpsc", "TryRecvError"),
+    ("ffi", "NulError"),
+];
+
+fn collect(items: &[Item], shapes: &mut HashMap<String, TypeShape>, custom: &mut HashSet<String>, std_names: &mut HashSet<String>) {
     for it in items {
         match &it.kind {
+            ItemKind::Import(path) if path.len() >= 2 && path[0].name == "std" => {
+                // `import std.time` brings `Duration`; `import std.time.Duration` brings it alone
+                let segs: Vec<&str> = path[1..].iter().map(|i| i.name.as_str()).collect();
+                let module = segs.join(".");
+                let (parent, last) = (segs[..segs.len() - 1].join("."), segs[segs.len() - 1]);
+                for (m, n) in STD_DESCRIBED {
+                    if *m == module || (*m == parent && *n == last) {
+                        std_names.insert(n.to_string());
+                    }
+                }
+            }
             ItemKind::Struct(s) => {
                 let mut members = vec![];
                 for m in &s.members {
@@ -48,7 +102,7 @@ fn collect(items: &[Item], shapes: &mut HashMap<String, TypeShape>, custom: &mut
                 let c = s.inherits.iter().filter_map(head).any(|n| n == "CustomStringConvertible" || n == "CustomDebugStringConvertible");
                 let generics = s.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 shapes.insert(s.name.name.clone(), TypeShape { generics, members, custom: c, has_fn });
-                collect(&s.members, shapes, custom);
+                collect(&s.members, shapes, custom, std_names);
             }
             ItemKind::Enum(e) => {
                 let members: Vec<Option<Type>> = e.cases.iter().flat_map(|c| c.payload.iter().flatten().map(|p| Some(p.ty.clone()))).collect();
@@ -56,7 +110,7 @@ fn collect(items: &[Item], shapes: &mut HashMap<String, TypeShape>, custom: &mut
                 let c = e.inherits.iter().filter_map(head).any(|n| n == "CustomStringConvertible" || n == "CustomDebugStringConvertible");
                 let generics = e.generics.params.iter().map(|p| p.name.name.clone()).collect();
                 shapes.insert(e.name.name.clone(), TypeShape { generics, members, custom: c, has_fn });
-                collect(&e.members, shapes, custom);
+                collect(&e.members, shapes, custom, std_names);
             }
             ItemKind::Extension(x) => {
                 if x.inherits.iter().filter_map(head).any(|n| n == "CustomStringConvertible" || n == "CustomDebugStringConvertible")
@@ -64,7 +118,7 @@ fn collect(items: &[Item], shapes: &mut HashMap<String, TypeShape>, custom: &mut
                 {
                     custom.insert(n.to_string());
                 }
-                collect(&x.members, shapes, custom);
+                collect(&x.members, shapes, custom, std_names);
             }
             _ => {}
         }
@@ -78,7 +132,8 @@ impl<'a> Lcx<'a> {
     pub fn compute_printable(&mut self, file: &File) {
         let mut shapes = HashMap::default();
         let mut custom = HashSet::default();
-        collect(&file.items, &mut shapes, &mut custom);
+        let mut std_names = HashSet::default();
+        collect(&file.items, &mut shapes, &mut custom, &mut std_names);
         for n in &custom {
             if let Some(s) = shapes.get_mut(n) {
                 s.custom = true;
@@ -90,7 +145,7 @@ impl<'a> Lcx<'a> {
                 .iter()
                 .filter(|n| {
                     let s = &shapes[*n];
-                    !s.custom && !s.members.iter().flatten().all(|t| self.printable_type(t, &s.generics, &set, 0))
+                    !s.custom && !s.members.iter().flatten().all(|t| self.printable_type(t, &s.generics, &set, &std_names, 0))
                 })
                 .cloned()
                 .collect();
@@ -186,16 +241,24 @@ impl<'a> Lcx<'a> {
         self.describe_params = need;
     }
 
-    fn printable_type(&self, t: &Type, generics: &[String], set: &HashSet<String>, depth: u32) -> bool {
+    fn printable_type(&self, t: &Type, generics: &[String], set: &HashSet<String>, std_names: &HashSet<String>, depth: u32) -> bool {
         if depth > 16 {
             return false;
         }
-        let go = |t: &Type| self.printable_type(t, generics, set, depth + 1);
+        let go = |t: &Type| self.printable_type(t, generics, set, std_names, depth + 1);
         match &t.kind {
             TypeKind::Array(e) | TypeKind::Optional(e) => go(e),
             TypeKind::Dictionary(k, v) => go(k) && go(v),
             TypeKind::Tuple(ts, _) => ts.len() <= 6 && ts.iter().all(go),
             TypeKind::SelfType => true,
+            // `std.path.PathBuf`, `std.collections.BTreeMap<Int, String>`
+            TypeKind::Path(segs) if segs.len() >= 3 && segs[0].name.name == "std" => {
+                let (last, module) = (&segs[segs.len() - 1], &segs[1..segs.len() - 1]);
+                let module = module.iter().map(|s| s.name.name.as_str()).collect::<Vec<_>>().join(".");
+                segs[..segs.len() - 1].iter().all(|s| s.generic_args.is_empty())
+                    && STD_DESCRIBED.iter().any(|(m, n)| *m == module && *n == last.name.name)
+                    && last.generic_args.iter().all(go)
+            }
             TypeKind::Path(segs) if segs.len() == 1 => {
                 let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);
                 if generics.contains(n) {
@@ -213,6 +276,10 @@ impl<'a> Lcx<'a> {
                 }
                 if self.ix.types.contains(n) {
                     return false;
+                }
+                // an imported std type, unless the name is a Swift core one (`Error`)
+                if std_names.contains(n) && n != "Error" && builtin_type(n).is_none() {
+                    return ga.iter().all(go);
                 }
                 match n.as_str() {
                     "Array" | "ArraySlice" | "Optional" | "Dictionary" | "Set" | crate::lazy_props::STORAGE => ga.iter().all(go),
