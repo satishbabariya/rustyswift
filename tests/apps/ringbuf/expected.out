@@ -1,0 +1,23 @@
+dropped 10
+dropped 20
+Ring(4/4)[30, 40, 50, 60]
+count 4, first 30, last 60
+indices [#0, #1, #2, #3]
+reversed [60, 50, 40, 30]
+offset 2: 50, offsets 1..<3: [40, 50]
+slice [40, 50] from #1 to #3, first 40
+slice sum 90, max 50
+after swap Ring(4/4)[60, 40, 50, 99]
+sorted in place Ring(4/4)[40, 50, 60, 99]
+reversed in place Ring(4/4)[99, 60, 50, 40]
+mean 62, median 50
+firstIndex(of: 40) #3
+contains 50: true, allSatisfy > 20: true
+prefix 2 [99, 60], suffix 2 [50, 40], dropFirst [60, 50, 40]
+chunks [[99, 60, 50], [40]]
+palindromes true false true
+equal true false
+Ring(3/3)[c, d, e] c Ring(2/3)[d, e]
+Ring(3/3)[e, f, g] e-f-g ["E", "F", "G"]
+moving averages [5, 7, 9, 7]
+array median 4, slice mean 3

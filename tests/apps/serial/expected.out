@@ -1,0 +1,28 @@
+== json
+{"kind":"track","title":"Morning \"loop\"","points":[{"kind":"point","x":0,"y":0},{"kind":"point","x":3,"y":4}],"rating":4.5,"tags":{"coast":1,"hills":2}}
+== outline
+kind: "track"
+title: "Morning \"loop\""
+points:
+ -
+  kind: "point"
+  x: 0
+  y: 0
+ -
+  kind: "point"
+  x: 3
+  y: 4
+rating: 4.5
+tags:
+ coast: 1
+ hills: 2
+== stats
+array=1 double=1 int=6 object=4 string=4
+["1", "2", "3"] ["\"a\\nb\""] [true,false]
+null 7 [[1],[2,3]]
+{"a":1.0,"b":2.5}
+title: Morning "loop" points: (0,0)(3,4) rating: 4.5
+same points: true
+Point(x: 9, y: 8)
+true true 3.0
+[{"kind":"point","x":0,"y":0},{"kind":"point","x":3,"y":4}] true

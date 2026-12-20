@@ -363,6 +363,8 @@ pub struct Lcx<'a> {
     pub async_sequence_bound: bool,
     /// Inside an `extension Collection` (#330): `self` is a generic `C: ::rustyswift_rt::Collection`.
     pub collection_self: bool,
+    /// a member of the `extension Collection` being lowered names `Index` or `SubSequence`
+    pub collection_assoc_used: bool,
     /// lowering the members of an `extension Sequence`: `self` is a `__S: ::rustyswift_rt::SequenceView` (#372)
     pub sequence_self: bool,
     /// lowering the standard library's (`stdlib/`) `extension Sequence`: `self` is a
@@ -727,6 +729,7 @@ impl<'a> Lcx<'a> {
             generic_protocols: HashMap::default(),
             async_sequence_bound: false,
             collection_self: false,
+            collection_assoc_used: false,
             sequence_self: false,
             core_sequence_self: false,
             twin_probe_declared: false,
@@ -1338,14 +1341,16 @@ const COLLECTION_METHODS: &[(&str, &[&str])] = &[
         "Collection",
         &[
             "allSatisfy", "compactMap", "contains__where", "count__where", "distance__from_to", "dropFirst", "dropLast", "drop__while",
-            "elementsEqual", "enumerated", "firstIndex__of", "firstIndex__where", "first__where", "flatMap", "forEach", "formIndex__after",
+            "elementsEqual", "endIndex", "enumerated", "firstIndex__of", "firstIndex__where", "first__where", "flatMap", "forEach", "formIndex__after",
             "index___offsetBy", "index___offsetBy_limitedBy", "indices", "isEmpty", "makeIterator", "max__by", "min__by", "prefix",
-            "prefix__while", "reduce__into_", "reversed", "sorted", "sorted__by", "starts__with", "suffix", "ts_contains", "ts_count",
+            "index__after", "prefix__while", "reduce__into_", "reversed", "sorted", "sorted__by", "startIndex", "starts__with", "suffix", "ts_contains", "ts_count",
             "ts_dropFirst_1", "ts_dropLast_1", "ts_filter", "ts_first", "ts_map", "ts_max", "ts_min", "ts_reduce",
         ],
     ),
-    ("BidirectionalCollection", &["formIndex__before", "lastIndex__of", "lastIndex__where", "ts_last"]),
-    ("MutableCollection", &["swapAt"]),
+    ("BidirectionalCollection", &["formIndex__before", "index__before", "lastIndex__of", "lastIndex__where", "ts_last"]),
+    ("MutableCollection", &["reverse", "sort__by", "swapAt", "ts_sort"]),
+    // (every collection is a sequence; these are the sequence view's own algorithms)
+    ("SequenceView", &["joined", "joined__separator", "lazy"]),
     (
         "RangeReplaceableCollection",
         &[
@@ -1355,10 +1360,27 @@ const COLLECTION_METHODS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// `Slice<Base>`, the runtime's slice of a program's own collection (`ring[a..<b]`, a
+/// collection extension's `SubSequence`), when the program has no type of that name.
+pub fn is_runtime_slice(ix: &crate::index::Index, name: &str) -> bool {
+    name == "Slice" && !ix.types.contains(name)
+}
+
+/// `Slice<base>`.
+pub fn slice_type(base: Type) -> Type {
+    let span = base.span;
+    Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "Slice".into(), span }, generic_args: vec![base] }]), span }
+}
+
+/// The runtime collection trait providing `method` (a lowered name).
+pub fn collection_method_trait(method: &str) -> Option<&'static str> {
+    COLLECTION_METHODS.iter().find(|(_, ms)| ms.contains(&method)).map(|(t, _)| *t)
+}
+
 /// The runtime trait providing `method` (a lowered name) when `owner`, a type of the program,
 /// declares a conformance to one of Swift's collection protocols (#330).
 pub fn user_collection_trait(ix: &crate::index::Index, owner: &str, method: &str) -> Option<&'static str> {
-    if !ix.conformances.get(owner).is_some_and(|ps| ps.iter().any(|p| is_collection_protocol(p) && !ix.protocols.contains_key(p))) {
+    if !is_runtime_slice(ix, owner) && !ix.conformances.get(owner).is_some_and(|ps| ps.iter().any(|p| is_collection_protocol(p) && !ix.protocols.contains_key(p))) {
         return None;
     }
     COLLECTION_METHODS.iter().find(|(_, ms)| ms.contains(&method)).map(|(t, _)| *t)

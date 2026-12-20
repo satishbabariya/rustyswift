@@ -1,0 +1,6 @@
+# Protocol-oriented generic code: primary associated types with `some` and `any`
+# (`any Collection<Int>`, `some Sequence<String>`), opaque results, conditional conformances
+# and protocol extensions constrained with `where`.
+[package]
+name = "shapes"
+type = "bin"

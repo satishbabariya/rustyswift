@@ -214,9 +214,29 @@ impl<'a> Lcx<'a> {
         if self.is_normal(t, 0) { std::borrow::Cow::Borrowed(t) } else { std::borrow::Cow::Owned(self.norm_depth(t, 0)) }
     }
 
+    /// `any Sequence<T>` is an `AnySequence<T>`; `any Collection<T>` (or a refinement of it) holds
+    /// a copy of the elements, an Array `[T]`.
+    pub fn erased_std_sequence(&self, t: &Type) -> Option<Type> {
+        let TypeKind::Any(ps) = &t.kind else { return None };
+        let [p] = ps.as_slice() else { return None };
+        let TypeKind::Path(segs) = &p.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let [el] = seg.generic_args.as_slice() else { return None };
+        let n = seg.name.name.as_str();
+        if self.ix.protocols.contains_key(n) || self.ix.types.contains(n) {
+            return None;
+        }
+        if n == "Sequence" {
+            let span = t.span;
+            return Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "AnySequence".into(), span }, generic_args: vec![el.clone()] }]), span });
+        }
+        (super::is_collection_protocol(n) && n != "MutableCollection" && n != "RangeReplaceableCollection").then(|| Type { kind: TypeKind::Array(Box::new(el.clone())), span: t.span })
+    }
+
     /// Whether `norm_depth(t, depth)` would return `t` unchanged (`false` when unsure).
     fn is_normal(&self, t: &Type, depth: u32) -> bool {
         match &t.kind {
+            TypeKind::Any(_) if self.erased_std_sequence(t).is_some() => false,
             TypeKind::Path(segs) if segs.len() == 1 && depth < 16 => {
                 let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);
                 if self.ix.alias_targets.contains_key(n) || self.ix.generic_aliases.contains_key(n) {
@@ -243,6 +263,11 @@ impl<'a> Lcx<'a> {
 
     fn norm_depth(&self, t: &Type, depth: u32) -> Type {
         let go = |t: &Type| Box::new(self.norm_depth(t, depth + 1));
+        if depth < 16
+            && let Some(x) = self.erased_std_sequence(t)
+        {
+            return self.norm_depth(&x, depth + 1);
+        }
         match &t.kind {
             // `String.UnicodeScalarView`: an Array of scalars (as `ty` lowers it)
             TypeKind::Path(segs) if scalar_view(segs) => {
@@ -344,7 +369,7 @@ impl<'a> Lcx<'a> {
                 let n = &segs[0].name.name;
                 if self.is_generic_name(n) {
                     Recv::Unknown
-                } else if self.ix.structs.contains_key(n) || self.ix.enums.contains_key(n) {
+                } else if self.ix.structs.contains_key(n) || self.ix.enums.contains_key(n) || super::is_runtime_slice(self.ix, n) {
                     Recv::Crate(n.clone())
                 } else if !self.ix.types.contains(n) && builtin_type(n).is_some() {
                     Recv::Builtin(n.clone())
@@ -863,6 +888,15 @@ impl<'a> Lcx<'a> {
                 return self.call_type(callee, args);
             }
             ExprKind::Subscript(base, args) => {
+                if let Some(t) = self.collection_slice_type(base, args) {
+                    return Some(t);
+                }
+                // an element of a `Slice`
+                if let Some(bt) = self.type_of(base).map(|t| self.norm_ty(&t))
+                    && matches!(self.recv_of(&bt), Recv::Crate(o) if super::is_runtime_slice(self.ix, &o))
+                {
+                    return self.user_collection_elem(&bt);
+                }
                 if let Some(info) = self.user_subscript(base, args) {
                     // `g[0, 0]` of a `Grid<Double>`: `T` is `Double`; when the receiver's
                     // arguments are not known, the type's parameters are left to rustc
@@ -897,6 +931,31 @@ impl<'a> Lcx<'a> {
             _ => return None,
         };
         Some(self.norm_ty(&t))
+    }
+
+    /// `ring[a..<b]` of the program's own collection, which has no subscript taking that range:
+    /// a `Slice<Ring>` (the runtime's, `stream.rs`).
+    pub(super) fn collection_slice_type(&self, base: &Expr, args: &[Arg]) -> Option<Type> {
+        let [arg] = args else { return None };
+        if arg.label.is_some() || !super::expr::is_range_expr(&arg.value) {
+            return None;
+        }
+        // `self[i..<j]` in an `extension Collection`: its `SubSequence`
+        if matches!(base.kind, ExprKind::SelfValue) && self.collection_self {
+            return Some(super::slice_type(named_type("Self")));
+        }
+        let bt = self.norm_ty(&self.type_of(base)?);
+        let Recv::Crate(o) = self.recv_of(&bt) else { return None };
+        if super::is_runtime_slice(self.ix, &o) {
+            return Some(bt);
+        }
+        if super::user_collection_trait(self.ix, &o, "ts_count").is_none() {
+            return None;
+        }
+        if self.ix.subscript_on(&o, &[None]).is_some_and(|s| s.params.len() == 1 && crate::index::type_head_name(&s.params[0].ty).is_some_and(|n| n.contains("Range"))) {
+            return None;
+        }
+        Some(super::slice_type(bt))
     }
 
     fn binary_type(&self, op: BinOp, l: &Expr, r: &Expr) -> Option<Type> {
@@ -1029,12 +1088,48 @@ impl<'a> Lcx<'a> {
         let TypeKind::Path(segs) = &owner.kind else { return HashMap::default() };
         let [seg] = segs.as_slice() else { return HashMap::default() };
         let n = &seg.name.name;
-        let own: HashMap<String, Type> = self.ix.structs.get(n).map(|i| i.generic_params.iter().cloned().zip(seg.generic_args.iter().cloned()).collect()).unwrap_or_default();
+        let mut own: HashMap<String, Type> = self.ix.structs.get(n).map(|i| i.generic_params.iter().cloned().zip(seg.generic_args.iter().cloned()).collect()).unwrap_or_default();
+        // a collection's `SubSequence` and `Index` (in what its `extension Collection` methods return)
+        if let Some((sub, idx)) = self.collection_assoc_types(owner) {
+            own.entry("SubSequence".into()).or_insert(sub);
+            if let Some(i) = idx {
+                own.entry("Index".into()).or_insert(i);
+            }
+        }
         if !self.ix.hierarchy.generic_chain(n) || declares(n) {
             return own;
         }
         let Some(d) = self.ix.hierarchy.ancestors(n).into_iter().find(|a| declares(a)) else { return own };
         self.ix.hierarchy.ancestor_subst(n, &d).into_iter().map(|(k, t)| (k, subst(&t, &own, None))).collect()
+    }
+
+    /// The `SubSequence` (a `Slice`) and `Index` of `t`, the program's own collection or a
+    /// `Slice` of one.
+    pub fn collection_assoc_types(&self, t: &Type) -> Option<(Type, Option<Type>)> {
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        let n = &seg.name.name;
+        if super::is_runtime_slice(self.ix, n) {
+            let base = seg.generic_args.first()?;
+            return Some((t.clone(), self.collection_assoc_types(base).and_then(|(_, i)| i)));
+        }
+        if self.ix.types.contains("SubSequence") || super::user_collection_trait(self.ix, n, "ts_count").is_none() {
+            return None;
+        }
+        let idx = self.ix.member_types.get(n).and_then(|m| m.get("startIndex")).cloned();
+        Some((super::slice_type(t.clone()), idx))
+    }
+
+    /// The element type of the program's own collection `t` (its subscript's), or of a `Slice` of one.
+    pub fn user_collection_elem(&self, t: &Type) -> Option<Type> {
+        let TypeKind::Path(segs) = &t.kind else { return None };
+        let [seg] = segs.as_slice() else { return None };
+        if super::is_runtime_slice(self.ix, &seg.name.name) {
+            return self.user_collection_elem(seg.generic_args.first()?);
+        }
+        let info = self.ix.subscript_on(&seg.name.name, &[None])?;
+        let map = self.owner_subst(t, |_| true);
+        Some(self.norm_ty(&subst(&info.ret, &map, Some(t))))
     }
 
     /// Does type `c` itself declare a method named `base`?
@@ -1530,6 +1625,23 @@ impl<'a> Lcx<'a> {
         if let Some(f) = self.method_on(&owner_name, name, args) {
             return self.ret_of(&f, Some(&o)).or_else(|| self.generic_method_ret(&f, &o, args));
         }
+        // a method of the program's `extension Collection` (or `Sequence`) called on its own
+        // collection or a `Slice` of one: `Self`, `SubSequence`, `Index` and `Element` are the receiver's
+        if let Some((sub, idx)) = self.collection_assoc_types(&o)
+            && let Some(f) = ["Sequence", "Collection", "BidirectionalCollection", "RandomAccessCollection", "MutableCollection", "RangeReplaceableCollection"]
+                .iter()
+                .filter(|p| !self.ix.protocols.contains_key(**p))
+                .find_map(|p| self.method_on(p, name, args))
+        {
+            let mut extra: HashMap<String, Type> = [("SubSequence".to_string(), sub)].into_iter().collect();
+            if let Some(i) = idx {
+                extra.insert("Index".into(), i);
+            }
+            if let Some(e) = self.user_collection_elem(&o) {
+                extra.insert("Element".into(), e);
+            }
+            return self.generic_method_ret_with(&f, &o, args, extra);
+        }
         // a member of the program's extension of a numeric protocol the number conforms to
         if let Some(f) = super::numeric_protocols_of(&owner_name).iter().filter(|p| !self.ix.protocols.contains_key(**p)).find_map(|p| self.method_on(p, name, args)) {
             return self.ret_of(&f, Some(&o));
@@ -1770,10 +1882,33 @@ impl<'a> Lcx<'a> {
                 {
                     return Some(t);
                 }
+                // `sorted()` in `extension Collection`: a method of the standard protocol, typed as
+                // `self.sorted()` is (the extension's `self` is the receiver's type, `[Element]`)
+                if gargs.is_empty()
+                    && self.self_type_name().is_some_and(|n| (super::is_collection_protocol(&n) || matches!(n.as_str(), "Sequence" | "Array")) && !self.ix.types.contains(&n))
+                    && self.ix.candidates(&id.name, false).is_empty()
+                    && self.var_type(&id.name).is_none()
+                    && let recv = (Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: callee.span }), id.clone()), span: callee.span })
+                    && let Some(t) = self.call_type(&recv, args)
+                {
+                    return Some(t);
+                }
                 if gargs.is_empty()
                     && let Some(k) = self.implicit_member_of(id)
                 {
-                    let owner = named_type(&self.self_type_name()?);
+                    let sname = self.self_type_name()?;
+                    // a requirement (or extension method) called in the protocol's own extension:
+                    // its declared result, in the protocol's terms (`Value?`)
+                    if self.ix.protocols.contains_key(&sname)
+                        && matches!(k, MemberKind::Method)
+                        && let Some(f) = self.method_on(&sname, &id.name, args)
+                        && let Some(r) = f.ret.as_ref()
+                        && f.generics.is_empty()
+                        && !matches!(r.kind, TypeKind::SelfType)
+                    {
+                        return Some(self.norm_ty(r));
+                    }
+                    let owner = named_type(&sname);
                     return match k {
                         MemberKind::Method | MemberKind::StaticMethod => self.method_ret(&owner, &id.name, args),
                         _ => None,
@@ -2090,6 +2225,17 @@ impl<'a> Lcx<'a> {
             return Some(mk(TypeKind::Optional(Box::new(ty))));
         }
         if self.ix.structs.contains_key(&n) {
+            // an initializer of a protocol extension (`init?(from:)` of `extension Model`), when
+            // the struct has none with these labels (as `expr.rs` constructs it)
+            let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+            if !self.ix.inits.get(&n).is_some_and(|fs| fs.iter().any(|f| f.labels == labels))
+                && let Some(f) = self.ix.owners_for(&n).into_iter().filter(|o| self.ix.protocols.contains_key(o)).find_map(|o| {
+                    self.ix.inits.get(&o)?.iter().find(|f| f.labels == labels && f.generics.is_empty() && match_args(&f.params, args).is_some()).cloned()
+                })
+                && !labels.is_empty()
+            {
+                return Some(if f.failable { mk(TypeKind::Optional(Box::new(ty))) } else { ty });
+            }
             if let Some(f) = self.init_for(&n, args, pick).filter(|f| f.is_static && self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.mangled == f.mangled))) {
                 let ty = self.infer_init_args(&n, ty, &f, args);
                 return Some(if f.failable { mk(TypeKind::Optional(Box::new(ty))) } else { ty });

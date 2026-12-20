@@ -1135,7 +1135,14 @@ impl<'a> Lcx<'a> {
             ItemKind::Subscript(s) if !m.mods.is_static && s.params.len() == 1 && s.generics.params.is_empty() => Some(s),
             _ => None,
         });
-        let (Some((start_computed, start_ty)), Some((end_computed, _)), true, Some(sub)) = (prop("startIndex"), prop("endIndex"), method("after"), subscript) else {
+        // a `RandomAccessCollection` whose `Index` is `Int` (a `Strideable` one) gets
+        // `index(after:)` and `index(before:)`, as in Swift: `i + 1` and `i - 1`
+        let int_index = has("RandomAccessCollection")
+            && match prop("startIndex").and_then(|(_, t)| t) {
+                Some(t) => crate::index::type_head_name(&t).is_some_and(|n| n == "Int"),
+                None => subscript.is_some_and(|s| crate::index::type_head_name(&s.params[0].ty).is_some_and(|n| n == "Int")),
+            };
+        let (Some((start_computed, start_ty)), Some((end_computed, _)), true, Some(sub)) = (prop("startIndex"), prop("endIndex"), method("after") || int_index, subscript) else {
             self.err_with_note(
                 cspan,
                 format!("type '{shown}' does not conform to protocol 'Collection'"),
@@ -1143,7 +1150,8 @@ impl<'a> Lcx<'a> {
             );
             return out;
         };
-        let bidi = method("before");
+        let (after_own, bidi_own) = (method("after"), method("before"));
+        let bidi = bidi_own || int_index;
         for p in ["BidirectionalCollection", "RandomAccessCollection"] {
             if has(p) && !bidi {
                 let sp_ = named.iter().find(|(n, _)| n == p).map_or(cspan, |(_, s)| *s);
@@ -1181,11 +1189,13 @@ impl<'a> Lcx<'a> {
         };
         let n = self.subscript_index(sub);
         let (start, end) = (get("startIndex", start_computed), get("endIndex", end_computed));
+        let after = if after_own { "Self::index__after(self, i)" } else { "i + 1" };
+        let before = if bidi_own { "Self::index__before(self, i)" } else { "i - 1" };
         let src = format!(
             "impl ::rustyswift_rt::Collection for __TsSelf {{ type Element = (); type Index = (); \
              fn startIndex(&self) -> Self::Index {{ {start} }} \
              fn endIndex(&self) -> Self::Index {{ {end} }} \
-             fn index__after(&self, i: Self::Index) -> Self::Index {{ Self::index__after(self, i) }} \
+             fn index__after(&self, i: Self::Index) -> Self::Index {{ {after} }} \
              fn ts_subscript(&self, i: Self::Index) -> Self::Element {{ Self::ts_subscript_get{n}(self, i) }} }}"
         );
         let elem = self.ty(&sub.ret, super::ty::TyPos::Other);
@@ -1208,10 +1218,10 @@ impl<'a> Lcx<'a> {
             );
         }
         if bidi {
-            more.push_str(
-                " impl ::rustyswift_rt::BidirectionalCollection for __TsSelf { \
-                 fn index__before(&self, i: Self::Index) -> Self::Index { Self::index__before(self, i) } }",
-            );
+            more.push_str(&format!(
+                " impl ::rustyswift_rt::BidirectionalCollection for __TsSelf {{ \
+                 fn index__before(&self, i: Self::Index) -> Self::Index {{ {before} }} }}"
+            ));
             if has("RandomAccessCollection") {
                 more.push_str(" impl ::rustyswift_rt::RandomAccessCollection for __TsSelf {}");
             }
@@ -1220,6 +1230,31 @@ impl<'a> Lcx<'a> {
             more.push_str(&format!(
                 " impl ::rustyswift_rt::MutableCollection for __TsSelf {{ \
                  fn ts_subscript_set(&mut self, i: Self::Index, v: Self::Element) {{ Self::ts_subscript_set{n}(self, i, v) }} }}"
+            ));
+        }
+        // `ring[a..<b]` (and `a...b`, `a...`, `..<b`, `...b`): a `Slice` keeping the base's
+        // indices, unless the type declares a subscript taking that range itself
+        let idx = rustc_ast_pretty::pprust::ty_to_string(&index);
+        let own: Vec<String> = self
+            .ix
+            .subscripts
+            .get(&tname)
+            .into_iter()
+            .flatten()
+            .filter(|s| s.params.len() == 1 && s.generics.is_empty())
+            .map(|s| s.params[0].ty.clone())
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|t| rustc_ast_pretty::pprust::ty_to_string(&self.ty(t, super::ty::TyPos::Other)))
+            .collect();
+        for range in ["Range", "RangeInclusive", "RangeFrom", "RangeTo", "RangeToInclusive"] {
+            let r = format!("::std::ops::{range}<{idx}>");
+            if own.iter().any(|o| o.replace(' ', "").trim_start_matches("::").ends_with(&format!("{range}<{idx}>").replace(' ', ""))) {
+                continue;
+            }
+            more.push_str(&format!(
+                " impl ::rustyswift_rt::SubscriptGet<{r}> for __TsSelf {{ type Value = ::rustyswift_rt::Slice<Self>; \
+                 #[track_caller] fn ts_get(&self, r: {r}) -> Self::Value {{ ::rustyswift_rt::ts_slice(self, r) }} }}"
             ));
         }
         out.extend(self.glue_impl(&more, g, self_ty, |_, _| {}, sp));
