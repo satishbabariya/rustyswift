@@ -631,9 +631,10 @@ parallel follows from what they hold, as Swift decides from Sendable and actor i
   closure, an `AsyncThrowingStream`) stays on the thread that started it. An `AsyncStream` of
   Sendable elements and its continuation are Sendable: producers on several workers can yield
   into one stream. It still runs
-  concurrently with the other tasks there, but not at the same time as them. A program that
-  Swift 6 rejects for such a capture ("sending … risks causing data races") is accepted and runs
-  that task on one thread.
+  concurrently with the other tasks there, but not at the same time as them. When Swift 6 would
+  reject such a capture (the value is used again after the task starts, "sending … risks causing
+  data races"), the compiler warns, and the task runs on one thread; see "Region isolation"
+  below.
 - Each actor runs one job at a time, on whichever worker the task that calls it is on: an actor
   can be created on one worker and used from tasks on others, and two actors run in parallel.
   At each `await` inside an actor's method the actor is free for other calls, as in Swift
@@ -760,9 +761,75 @@ What the threaded executor guarantees, and what it does not:
 - **Traps.** A trap in a task on any worker stops the program, as a trap on the main thread does.
   When every task is waiting and nothing can resume them, the program traps, as before.
 - **Not yet:** `@Sendable async` closures that cross threads (they keep a task on its worker);
-  `AsyncThrowingStream` continuations shared between threads; Swift 6's "sending … risks causing
-  data races" errors. A library and the program that imports it must be compiled for the same executor; a
+  `AsyncThrowingStream` continuations shared between threads. A library and the program that imports it must be compiled for the same executor; a
   package does that for its dependencies.
+
+### Region isolation
+
+`Task { }`, `Task.detached { }` and `group.addTask { }` take their closure as a `sending`
+parameter (SE-0414): the closure, and every value that is not Sendable which it captures, must
+not be reachable from the code that starts the task any more. Swift 6 reports two errors, and
+so does `rustyswiftc -swift-version 6` (or `-language-mode 6`), at the same places:
+
+```swift,fail,swift6
+final class Counter {
+    var n = 0
+    func bump() { n += 1 }
+}
+
+func work() async {
+    let c = Counter()
+    let t = Task { c.bump() }   // error: sending value of non-Sendable type '() async -> ()'
+    await t.value               //        risks causing data races
+    print(c.n)                  // note: access can happen concurrently
+}
+
+func start(_ c: Counter) {
+    Task { c.bump() }           // error: passing closure as a 'sending' parameter risks causing
+}                               // data races between code in the current isolation context and
+                                // concurrent execution of the closure
+```
+
+```error
+error: sending value of non-Sendable type '() async -> ()' risks causing data races
+error: passing closure as a 'sending' parameter risks causing data races between code in the current isolation context and concurrent execution of the closure
+```
+
+The first is a local the task captures and the function uses afterwards, directly or through a
+value made from it (a struct that stores it, a closure that captures it), on any path; in a
+loop, the next iteration counts. The second is a capture of something the function's own code
+can still reach: a parameter, a value its enclosing closure captured, or `self` when its class
+is not Sendable. Values that are Sendable (numbers, strings, structs of them, Sendable classes,
+actors) are never a problem, and neither is a task that is the last to use its values:
+
+```swift,run,swift6
+final class Counter {
+    var n = 0
+    func bump() { n += 1 }
+}
+
+func moved() async {
+    let c = Counter()
+    let t = Task.detached { c.bump(); return c.n }
+    print(await t.value)
+}
+
+await moved()
+```
+
+```output
+1
+```
+
+`Task { }` in code isolated to the main actor (or another global actor), and in an actor's
+method when its closure uses `self`, runs on that actor, so nothing is sent.
+
+Without `-swift-version 6`, as in swiftc's default Swift 5 mode, these are not reported. With
+`--threads` or `-strict-concurrency=complete` they are warnings ("…; this is an error in the
+Swift 6 language mode"): with the threaded executor, such a task stays on the worker that
+started it. Not checked yet: top-level code (whose variables belong to the main actor), and
+values passed to an actor's method or a global-actor function ("sending 'x' risks causing data
+races").
 
 ## Async protocol requirements and function parameters
 

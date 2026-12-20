@@ -99,6 +99,16 @@ pub fn returns_value(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Is `e` (`try`/`await` aside) a call through an optional chain (`c?.f()`)?
+fn optional_chained(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::Paren(b) => optional_chained(b),
+        ExprKind::Call(c, _) => optional_chained(c),
+        ExprKind::Member(b, _) => matches!(b.kind, ExprKind::OptionalChain(_)) || optional_chained(b),
+        _ => false,
+    }
+}
+
 /// `Task { … }`, `Task(priority: …) { … }`, `Task.detached { … }`
 pub fn is_task_ctor(callee: &Expr) -> bool {
     match &callee.kind {
@@ -271,7 +281,9 @@ impl Lcx<'_> {
                 Some((instance, _)) => *instance,
                 None => self.threads.is_none() && !detached && c.global_actor.is_none() && self.actor_self_isolated(),
             };
+            let site = self.task_site(callee, args, c, detached);
             let fut = self.task_body(c, throws, sp);
+            self.task_site_type(site, c);
             let fut = self.task_local_scope(fut, detached, sp);
             if let Some((_, actor)) = on_queue {
                 let fut = self.rb.call_global(&["rustyswift_rt", "task", "isolated"], thin_vec![actor, fut], sp);
@@ -559,6 +571,84 @@ impl Lcx<'_> {
         nonisolated != Some(true) && self.self_types.last().is_some_and(|t| self.actors.contains(t))
     }
 
+    /// Record a `Task { }` / `Task.detached { }` for region isolation's checks (`region.rs`);
+    /// a body that returns a value is watched for its type (`task_site_type`).
+    fn task_site(&mut self, callee: &Expr, args: &[Arg], c: &Closure, detached: bool) -> Option<usize> {
+        let at = match &callee.kind {
+            ExprKind::Member(_, n) => n.span,
+            _ => callee.span,
+        };
+        let kind = if detached { super::region::SpawnKind::Detached } else { super::region::SpawnKind::Task };
+        let closure_span = args.last().map_or(callee.span, |a| a.value.span);
+        let site = self.record_spawn(kind, at, closure_span, c)?;
+        // the value of a one-expression body, typed here, where its names are the context's
+        let value = match (&c.ret, c.body.stmts.as_slice()) {
+            (Some(t), _) => Some(self.norm_ty(t)),
+            (None, [Stmt { kind: StmtKind::Expr(e), .. }]) => {
+                // (`c?.f()` has the type `()?`)
+                let void = || {
+                    let v = crate::index::named_type("()");
+                    if optional_chained(e) { Type { kind: TypeKind::Optional(Box::new(v)), span: e.span } } else { v }
+                };
+                Some(self.type_of(e).or_else(|| self.is_void_expr(e).then(void)).unwrap_or_else(super::tyenv::infer_ty))
+            }
+            _ => None,
+        };
+        self.spawn_sites[site].ty = value.map(|t| super::globals::type_source(&t));
+        let depth = self.fns.len() + 1;
+        self.region_ret.push((depth, None));
+        Some(site)
+    }
+
+    /// Does `e` have no value: an assignment, or a call of a function or method that returns
+    /// nothing (which `type_of` does not type)?
+    fn is_void_expr(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::Paren(b) => self.is_void_expr(b),
+            ExprKind::Assign(..) => true,
+            ExprKind::Call(callee, args) => match &callee.kind {
+                ExprKind::Member(b, m) => {
+                    let owner = match &b.kind {
+                        ExprKind::SelfValue => self.self_type_name().map(|n| crate::index::named_type(&n)),
+                        _ => self.type_of(b),
+                    };
+                    let Some(owner) = owner else { return false };
+                    match self.recv_of(&owner) {
+                        super::tyenv::Recv::Crate(n) | super::tyenv::Recv::Builtin(n) => self.method_on(&n, &m.name, args).is_some_and(|f| f.ret.is_none()),
+                        super::tyenv::Recv::Unknown => false,
+                    }
+                }
+                ExprKind::Ident(id, _) if matches!(id.name.as_str(), "print" | "debugPrint") => true,
+                ExprKind::Ident(id, _) => {
+                    if self.implicit_member(&id.name).is_some()
+                        && let Some(n) = self.self_type_name()
+                    {
+                        return self.method_on(&n, &id.name, args).is_some_and(|f| f.ret.is_none());
+                    }
+                    let mut fs = self.ix.funcs.values().filter(|f| f.base == id.name).peekable();
+                    fs.peek().is_some() && fs.all(|f| f.ret.is_none())
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The type of a recorded task's closure, once its body is lowered.
+    fn task_site_type(&mut self, site: Option<usize>, c: &Closure) {
+        let Some(i) = site else { return };
+        let returned = self.region_ret.pop().and_then(|(_, t)| t);
+        let value = match self.spawn_sites[i].ty.take() {
+            Some(t) => Some(t),
+            None if returns_value(&c.body.stmts) => returned.map(|t| super::globals::type_source(&t)),
+            None => Some("()".into()),
+        };
+        // (a value of a type rustc infers, `_`, is not one swiftc would name)
+        let value = value.filter(|v| !v.contains('_')).map(|v| if v == "Void" { "()".to_string() } else if v == "Void?" { "()?".to_string() } else { v });
+        let throws = c.effects.throws.is_some() || body_throws(&c.body);
+        self.set_spawn_type(Some(i), throws, value);
+    }
+
     /// `::rustyswift_rt::task::<ty>::<f>(fut)`, with the error type spelled for a throwing body.
     fn spawn_call(&mut self, ty: &str, f: &str, fut: Box<r::Expr>, throws: bool, sp: rustc_span::Span) -> Box<r::Expr> {
         let args = if throws {
@@ -771,6 +861,16 @@ impl Lcx<'_> {
                     _ => false,
                 });
                 self.closure_void_ret = void_children;
+                let closure_span = args.last().map_or(name.span, |a| a.value.span);
+                let site = self.record_spawn(super::region::SpawnKind::AddTask, name.span, closure_span, c);
+                if site.is_some() {
+                    // the closure's type: the group's child type
+                    let child = self.type_of(base).and_then(|t| match &t.kind {
+                        TypeKind::Path(segs) => segs.last().and_then(|s| s.generic_args.first()).filter(|a| !matches!(a.kind, TypeKind::Infer)).map(super::globals::type_source),
+                        _ => None,
+                    });
+                    self.set_spawn_type(site, c.effects.throws.is_some() || body_throws(&c.body), child);
+                }
                 let fut = self.task_body(c, throws, sp);
                 self.closure_void_ret = false;
                 let fut = self.task_local_scope(fut, false, sp);

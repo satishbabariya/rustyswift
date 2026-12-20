@@ -290,6 +290,18 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// Is `t` known not to be Sendable (`region.rs`)?
+    /// (A generic parameter in scope is Sendable only when it is constrained to be.)
+    pub(super) fn non_sendable_type(&self, t: &Type) -> bool {
+        let params: Vec<String> = self.generic_names.iter().flatten().cloned().collect();
+        let sendable: HashSet<String> = params
+            .iter()
+            .filter(|p| self.generic_protocols(p).iter().any(|b| self.is_sendable_protocol(b) || b == "Actor"))
+            .cloned()
+            .collect();
+        self.non_sendable(t, &params, &sendable, &mut vec![]).is_some()
+    }
+
     /// Which references of classes conform to protocol `p` (not class-constrained) through a
     /// forwarding impl: (`Rc<__T>`, `Arc<__T>`). `Arc` when a `Sendable` class of this module
     /// conforms, and always for a protocol refining `Sendable`. (So a client's `Sendable` class

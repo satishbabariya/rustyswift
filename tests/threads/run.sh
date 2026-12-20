@@ -4,7 +4,8 @@
 # 1. Every tests/threads/*.swift is an order-independent program (it sorts its results or joins
 #    every task before printing). It is compiled with --threads 1, 2 and 4, and without
 #    --threads (the default executor); each binary runs $REPEAT times (default 3) and must print
-#    its .out file every time.
+#    its .out file every time. A `// flags: <flags>` line adds compiler flags (`-swift-version 6`
+#    for a program Swift 6's region isolation must accept).
 # 2. The existing async programs of tests/run and tests/conformance (those that await, start a
 #    task or declare an actor) are compiled with --threads 1: one worker keeps the default
 #    executor's order, so they must print their .out files exactly. Their `// flags:`,
@@ -29,9 +30,11 @@ bad() { fail=$((fail+1)); failed+=("$1"); echo "FAIL ($2) $1"; [[ -n "${3:-}" ]]
 for f in tests/threads/*.swift; do
   name=$(basename "$f" .swift)
   [[ -n "$filter" && "$name" != *"$filter"* ]] && continue
+  # `// flags: <flags>` (`-swift-version 6`) are passed at every worker count
+  read -ra extra <<< "$(grep -oP '^// flags: \K.*' "$f" || true)"
   for n in default 1 2 4; do
     label="$name@$n"
-    flags=(); [[ $n != default ]] && flags=(--threads "$n")
+    flags=("${extra[@]}"); [[ $n != default ]] && flags+=(--threads "$n")
     exe="$OUT/$name-$n"
     if ! "$RUSTYSWIFTC" "${flags[@]}" "$f" -o "$exe" 2> "$exe.stderr"; then
       bad "$label" compile "$exe.stderr"; continue

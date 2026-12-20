@@ -35,6 +35,7 @@ pub(crate) mod macros;
 pub(crate) mod lifted;
 mod overload;
 mod pat;
+pub mod region;
 mod self_reqs;
 mod exist_meta;
 mod sendable;
@@ -524,6 +525,13 @@ pub struct Lcx<'a> {
     /// `--threads N`: the program runs on the threaded executor (`rustyswift_rt::task::mt`) with
     /// `N` workers (`0`: one per CPU)
     pub threads: Option<usize>,
+    /// region isolation's checks (`region.rs`): off, warnings, or Swift 6's errors
+    pub region_mode: region::RegionMode,
+    /// the task spawns the lowering saw, for `check_regions`
+    pub spawn_sites: Vec<region::SpawnSite>,
+    /// a task body being lowered: the depth of its function context, and the type of the
+    /// first value it returns (for `region.rs`'s message)
+    pub region_ret: Vec<(usize, Option<Type>)>,
     /// threaded mode: the expressions being lowered, checked once for a hop to the main thread
     pub hop_spans: HashSet<(u32, u32)>,
     /// the protocols each generic parameter in scope is constrained to, by
@@ -735,6 +743,9 @@ impl<'a> Lcx<'a> {
             library: false,
             with_core: false,
             threads: None,
+            region_mode: Default::default(),
+            spawn_sites: vec![],
+            region_ret: vec![],
             hop_spans: Default::default(),
             implicit_copies: false,
             moves: HashMap::default(),
@@ -1028,6 +1039,8 @@ impl<'a> Lcx<'a> {
         self.erase_closure_members(&mut items);
         // after every body is lowered: box the awaited calls of recursive async functions
         self.box_recursive_awaits(&mut items);
+        // region isolation: what each task's closure sends (`region.rs`)
+        self.check_regions(file);
         let attrs = self.crate_attrs(sp);
         r::Crate {
             id: r::DUMMY_NODE_ID,
