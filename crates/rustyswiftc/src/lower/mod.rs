@@ -36,6 +36,7 @@ pub(crate) mod macros;
 pub(crate) mod lifted;
 mod overload;
 mod pat;
+mod rust_types;
 pub mod region;
 mod self_reqs;
 mod exist_meta;

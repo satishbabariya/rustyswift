@@ -449,6 +449,10 @@ impl<'a> Lcx<'a> {
 
     /// Element type of a `for … in seq`.
     pub fn elem_type(&self, seq: &Expr) -> Option<Type> {
+        // `for (k, v) in map.iter()` over a std collection (`rust_types.rs`)
+        if let Some(t) = self.rust_elem_type(seq) {
+            return Some(t);
+        }
         match &seq.kind {
             ExprKind::Range(lo, hi, _) => {
                 let ends: Vec<&Expr> = lo.iter().chain(hi.iter()).map(|b| &**b).collect();
@@ -654,6 +658,14 @@ impl<'a> Lcx<'a> {
         }
         if let Some(t) = self.existential_meta_member_type(e) {
             return Some(t);
+        }
+        // what a common std call returns (`rust_types.rs`): `cmd.output()` under `try` is an
+        // `Output`, `map.entry(k).or_insert(v)` the map's value
+        match &e.kind {
+            ExprKind::Call(..) if let Some((t, false)) = self.rust_call_type(e) => return Some(t),
+            ExprKind::Try(TryKind::Plain | TryKind::Force, i) if let Some((t, true)) = self.rust_call_type(i) => return Some(t),
+            ExprKind::Member(b, n) if let Some(t) = self.rust_field_type(b, &n.name) => return Some(t),
+            _ => {}
         }
         // `Duration.ZERO`, `Instant.now()` of an imported Rust type: a value of that type
         let rust_self = match &e.kind {

@@ -1323,3 +1323,31 @@ impl<I: IntoIterator> EnumeratingOnce for &Enumerating<I> {
         self.ts_take().into_iter().enumerate().map(|(i, e)| (i as i64, e)).collect()
     }
 }
+
+/// A value lent to a Rust callee that takes a reference (`map.get(k)`): `(&Lent(&k)).ts_lent()`.
+/// When `k` is a reference already (an element of a Rust collection, `for k in names.iter()`),
+/// that reference is passed on ([`LentRef`]) instead of a reference to it; otherwise `&k`
+/// ([`LentValue`]).
+pub struct Lent<'a, T: ?Sized>(pub &'a T);
+/// `k` is a reference: pass it on (priority 1).
+pub trait LentRef<'b, U: ?Sized> {
+    /// The reference.
+    fn ts_lent(&self) -> &'b U;
+}
+impl<'a, 'b, U: ?Sized> LentRef<'b, U> for Lent<'a, &'b U> {
+    #[inline(always)]
+    fn ts_lent(&self) -> &'b U {
+        *self.0
+    }
+}
+/// Any other value: lend it (priority 2).
+pub trait LentValue<'a, T: ?Sized> {
+    /// `&k`.
+    fn ts_lent(&self) -> &'a T;
+}
+impl<'a, T: ?Sized> LentValue<'a, T> for &Lent<'a, T> {
+    #[inline(always)]
+    fn ts_lent(&self) -> &'a T {
+        self.0
+    }
+}
