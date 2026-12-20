@@ -63,7 +63,26 @@ pub fn emitter(opts: &Options, sm: Arc<SourceMap>) -> Box<DynEmitter> {
         ),
     };
     let raw = std::env::var_os("RUSTYSWIFT_RUST_DIAGNOSTICS").is_some_and(|v| !v.is_empty() && v != "0");
-    Box::new(SwiftEmitter { inner, sm, raw, held: vec![], shown_warnings: 0, sendable_shown: Default::default(), dropped_errors: 0 })
+    Box::new(SwiftEmitter { inner, sm, raw, held: vec![], pending: vec![], after_pending: vec![], flow: vec![], shown_warnings: 0, sendable_shown: Default::default(), dropped_errors: 0 })
+}
+
+thread_local! {
+    /// The program's declarations other than top-level code (`set_declarations`).
+    static DECLARATIONS: std::cell::RefCell<Vec<rustc_span::Span>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// Records the spans of the program's declarations other than top-level code (functions, types,
+/// extensions), whose errors are shown after the top-level code's, as Swift reports them.
+pub fn set_declarations(spans: Vec<rustc_span::Span>) {
+    DECLARATIONS.with(|d| *d.borrow_mut() = spans);
+}
+
+/// An error held until its phase ends: `resolve` for a name that resolves to nothing, `of_flow`
+/// for what Rust says of a body that ends without a value.
+struct Pending {
+    resolve: bool,
+    of_flow: bool,
+    d: DiagInner,
 }
 
 pub struct SwiftEmitter {
@@ -73,6 +92,15 @@ pub struct SwiftEmitter {
     raw: bool,
     /// while [`borrow_probe`] is on: the diagnostics held back until the compilation ends
     held: Vec<DiagInner>,
+    /// the errors of the current phase, shown in source order when it ends (rustc reports a
+    /// phase's errors as it finds them; Swift, and a reader, start at the first in the source)
+    pending: Vec<Pending>,
+    /// the warnings that came after the pending errors, shown after them
+    after_pending: Vec<DiagInner>,
+    /// the flow errors (a missing `return`, `lower::missing_returns`): Swift reports them only
+    /// for a program that type-checks, so they are shown when the compilation ends if the only
+    /// other errors are what Rust says of the same functions (a body that ends in `()`)
+    flow: Vec<DiagInner>,
     /// warnings shown: rustc's closing count ("2 warnings emitted") also counts the warnings
     /// about generated code that are not shown, so it is replaced by this one
     shown_warnings: usize,
@@ -143,10 +171,55 @@ impl SwiftEmitter {
         })
     }
 
+    /// Shows the pending errors in Swift's order: the top-level code's, then the declarations'
+    /// (Swift type-checks function bodies last), each in source order, a line's names that
+    /// resolve to nothing first (Swift looks an expression's names up before it type-checks
+    /// it). The sort is stable: one place's errors keep theirs. With flow errors held, only at
+    /// the `last` flush, the compilation's end.
+    fn flush(&mut self, last: bool) {
+        if !self.flow.is_empty() {
+            if !last {
+                return;
+            }
+            let flow = std::mem::take(&mut self.flow);
+            if self.pending.iter().all(|p| p.of_flow) {
+                self.dropped_errors += self.pending.len();
+                self.pending = flow.into_iter().map(|d| Pending { resolve: false, of_flow: true, d }).collect();
+            } else {
+                // (Swift reports the other errors; what Rust says of the bodies waits with them)
+                let n = self.pending.len();
+                self.pending.retain(|p| !p.of_flow);
+                self.dropped_errors += flow.len() + n - self.pending.len();
+            }
+        }
+        let mut pending = std::mem::take(&mut self.pending);
+        let decls = DECLARATIONS.with(|d| d.borrow().clone());
+        pending.sort_by_cached_key(|p| match p.d.span.primary_span() {
+            Some(sp) => {
+                let loc = self.sm.lookup_char_pos(sp.lo());
+                (decls.iter().any(|d| d.contains(sp)), loc.file.start_pos.0, loc.line, !p.resolve, sp.lo().0)
+            }
+            None => (true, u32::MAX, usize::MAX, true, u32::MAX),
+        });
+        for Pending { d, .. } in pending {
+            self.inner.emit_diagnostic(d);
+        }
+        for d in std::mem::take(&mut self.after_pending) {
+            self.inner.emit_diagnostic(d);
+        }
+    }
+
     fn show(&mut self, diag: DiagInner) {
         if self.raw {
             self.inner.emit_diagnostic(diag);
             return;
+        }
+        // (a diagnostic without a place, "aborting due to …", or a fatal one ends the phase;
+        // the last two, the compilation)
+        let fatal = matches!(diag.level(), rustc_errors::Level::Fatal);
+        if diag.span.primary_spans().is_empty() || fatal {
+            let aborting = matches!(diag.messages.as_slice(), [(m, _)] if m.as_str().is_some_and(|t| t.starts_with("aborting due to ")));
+            self.flush(fatal || aborting);
         }
         if diag.span.primary_spans().is_empty()
             && let [(m, _)] = diag.messages.as_slice()
@@ -183,6 +256,8 @@ impl SwiftEmitter {
             self.inner.emit_diagnostic(d);
             return;
         }
+        // (a name that resolves to nothing)
+        let resolve = diag.code.is_some_and(|c| matches!(c.to_string().as_str(), "E0405" | "E0412" | "E0422" | "E0423" | "E0425" | "E0433" | "E0531" | "E0532"));
         if let Some(diag) = self.swiftify(diag) {
             if matches!(diag.level(), rustc_errors::Level::Warning(_)) {
                 self.shown_warnings += 1;
@@ -195,14 +270,32 @@ impl SwiftEmitter {
                 && (text.ends_with("does not conform to the 'Sendable' protocol")
                     || text.contains("in a '@Sendable' closure")
                     // a type and its generated helper trait (`__TsClone_P`), both defined twice
-                    || (text.starts_with("the name `") && text.ends_with("` is defined multiple times")))
+                    || (text.starts_with("the name `") && text.ends_with("` is defined multiple times"))
+                    || text.starts_with("invalid redeclaration of `"))
                 && let Some(sp) = diag.span.primary_span()
                 && !self.sendable_shown.insert((text.to_string(), sp.lo().0, sp.hi().0))
             {
                 self.dropped_errors += 1;
                 return;
             }
-            self.inner.emit_diagnostic(diag);
+            let text = |m: &DiagMessage| m.as_str().map(|t| t.to_string()).unwrap_or_default();
+            let message = diag.messages.iter().map(|(m, _)| text(m)).collect::<String>();
+            if diag.is_error() && diag.code.is_none() && message.starts_with("missing return in ") {
+                self.flow.push(diag);
+                return;
+            }
+            if diag.is_error() && diag.span.primary_span().is_some() && !matches!(diag.level(), rustc_errors::Level::Fatal) {
+                // (what Rust says of a body that ends without a value)
+                let labels = diag.span.span_labels().into_iter().filter_map(|l| l.label.as_ref().map(text)).collect::<Vec<_>>();
+                let of_flow = message.contains("may be missing an `else` clause")
+                    || (message == "mismatched types" && labels.iter().any(|l| l.ends_with("found `Void`") || l.starts_with("implicitly returns `Void`")));
+                self.pending.push(Pending { resolve, of_flow, d: diag });
+            } else if !self.pending.is_empty() && diag.span.primary_span().is_some() && !diag.is_error() {
+                // (a warning that came after the held errors stays after them, as rustc's did)
+                self.after_pending.push(diag);
+            } else {
+                self.inner.emit_diagnostic(diag);
+            }
         }
     }
 
@@ -221,12 +314,12 @@ impl SwiftEmitter {
 impl Drop for SwiftEmitter {
     fn drop(&mut self) {
         let held = std::mem::take(&mut self.held);
-        if held.is_empty() || borrow_probe::with(|p| p.retry()) {
-            return;
+        if !held.is_empty() && !borrow_probe::with(|p| p.retry()) {
+            for d in held {
+                self.show(d);
+            }
         }
-        for d in held {
-            self.show(d);
-        }
+        self.flush(true);
     }
 }
 
@@ -342,6 +435,11 @@ fn is_rust_only_note(msg: &str) -> bool {
         // E0599's "items from traits can only be used if the trait is implemented and in scope"
         // (every extension and protocol of the program is in scope)
         || msg.starts_with("items from traits can only be used if")
+        // E0277's "the question mark operation (`?`) implicitly performs a conversion on the
+        // error value using the `From` trait"
+        || msg.starts_with("the question mark operation")
+        // "`Point` implements trait `Hashable`:" and its list of Rust impls
+        || msg.lines().next().is_some_and(|l| l.contains("` implements trait `") && l.ends_with(':'))
         // E0423's "a macro named `print` exists in another namespace" (`print!`)
         || (msg.starts_with("a macro named `") && msg.ends_with("` exists in another namespace"))
         || msg.starts_with("type parameters must be constrained to match other types")
@@ -632,6 +730,31 @@ impl SwiftEmitter {
             children.retain(|c| c.level != Sublevel::Help);
             children.push(help("do you want to add protocol stubs?".into()));
             kept.clear();
+        }
+        // E0428 / E0124: a member declared twice, in Swift's words, at the second one's name (a
+        // second declaration that does not spell the name is two names the lowering mangles
+        // alike: Rust's words)
+        if let Some(name) = title
+            .strip_prefix("the name `")
+            .and_then(|r| r.strip_suffix("` is defined multiple times"))
+            .or_else(|| title.strip_prefix("field `").and_then(|r| r.strip_suffix("` is already declared")))
+            .map(|n| n.rsplit('.').next().unwrap_or(n).to_string())
+            && let Some(primary) = diag.span.primary_span()
+            // (`scaled(by:)` is found by its base name)
+            && let base = name.split('(').next().unwrap_or(&name)
+            && let Some(i) = self.snippet(primary).and_then(|d| word_at(&d, base))
+        {
+            let named = primary.with_lo(primary.lo() + BytePos(i as u32)).with_hi(primary.lo() + BytePos((i + base.len()) as u32));
+            diag.messages = vec![(DiagMessage::from(format!("invalid redeclaration of `{name}`")), Style::NoStyle)];
+            let mut span = MultiSpan::new();
+            span.push_primary_span(named);
+            for (sp, _) in diag.span.span_labels_raw() {
+                if *sp != primary {
+                    span.push_span_label(*sp, format!("`{name}` previously declared here"));
+                }
+            }
+            diag.span = span;
+            children.retain(|c| c.level == Sublevel::Help);
         }
         // E0072: a value type that stores itself (#371), in Swift's words
         if let Some(rest) = title.strip_prefix("recursive type").or_else(|| title.strip_prefix("recursive types"))
@@ -1443,6 +1566,22 @@ fn unmet_same_type(found: &str, actual: &str, params: &[String]) -> Option<(Stri
         } else if w != g {
             return Some((g.clone(), w.clone()));
         }
+    }
+    None
+}
+
+/// Where `name` first occurs in `text` as a whole word (after the declaration's keyword).
+fn word_at(text: &str, name: &str) -> Option<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name) {
+        let at = from + i;
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        if !before.is_some_and(is_word) && !after.is_some_and(is_word) {
+            return Some(at);
+        }
+        from = at + name.len();
     }
     None
 }

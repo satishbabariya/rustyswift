@@ -9,6 +9,19 @@
 /// Rewrite a whole diagnostic message: code spans (`` `…` ``) get [`rewrite_code`],
 /// then Rust-specific prose is rephrased.
 pub fn rewrite_message(msg: &str) -> String {
+    // "the trait `P` is not implemented for `T`\n  but trait `Q` is implemented for it": each line
+    if let Some((first, more)) = msg.split_once('\n')
+        && first.starts_with("the trait `")
+        && first.contains("` is not implemented for ")
+        // (an operator's two lines are said together, `rewrite_operator_traits`)
+        && !first.contains("`__TsOp_")
+    {
+        let more = match more.trim_start().strip_prefix("but trait `").and_then(|r| r.strip_suffix("` is implemented for it")) {
+            Some(q) => format!("but it conforms to protocol `{q}`"),
+            None => more.to_string(),
+        };
+        return format!("{}\n{}", rewrite_message(first), rewrite_message(&more));
+    }
     // "cannot find macro `nosuch` in this scope": called as `#nosuch(…)` (#427)
     if let Some(rest) = msg.strip_prefix("cannot find macro `")
         && let Some((name, tail)) = rest.split_once('`')
@@ -103,11 +116,12 @@ fn rewrite_extension_traits(s: &str) -> String {
     let Some(at) = s.find(MARK) else { return s.to_string() };
     let rest = &s[at + MARK.len()..];
     let Some((tr, rest)) = rest.split_once('`') else { return s.to_string() };
-    if !(tr.starts_with("__Ext_") || tr.starts_with("__CoreExt_")) {
-        return s.to_string();
-    }
     let Some(ty) = rest.strip_prefix(" for the type `").and_then(|r| r.split('`').next()) else { return s.to_string() };
     let tail = &rest[" for the type `".len() + ty.len() + 1..];
+    // (a protocol's: "is declared in the conformance of `Sq` to protocol `Shape`")
+    if !(tr.starts_with("__Ext_") || tr.starts_with("__CoreExt_")) {
+        return format!("{} is declared in the conformance of `{ty}` to protocol `{tr}`{tail}", &s[..at]);
+    }
     format!("{} is defined in an extension of `{ty}`{tail}", &s[..at])
 }
 
@@ -241,6 +255,17 @@ fn rewrite_prose(s: &str) -> String {
         ("but its trait bounds were not satisfied", "but its protocol requirements are not met"),
         ("a trait with a similar name exists", "a protocol with a similar name exists"),
         ("similarly named trait `", "similarly named protocol `"),
+        // E0599's notes on a member that only a protocol declares
+        ("the following trait defines an item ", "the following protocol declares "),
+        ("the following traits define an item ", "the following protocols declare "),
+        (", perhaps you need to implement it:", "; perhaps the type should conform to it:"),
+        (", perhaps you need to implement one of them:", "; perhaps the type should conform to one of them:"),
+        (", perhaps you need to restrict type parameter `", "; perhaps constrain generic parameter `"),
+        ("consider further restricting type parameter `", "consider adding a requirement to generic parameter `"),
+        ("` with unstable trait `", "` for protocol `"),
+        ("` with trait `", "` for protocol `"),
+        ("the type in the corresponding trait method signature", "the type in the protocol requirement's signature"),
+        ("` to implement `", "` to conform to `"),
         // class references are `Rc`s (docs/book/reference/classes.md)
         ("the type `Rc` does not implement `Copyable`", "a class reference is not `Copyable`: assigning or passing it moves it"),
         ("this move could be avoided by cloning the original `Rc`, which is inexpensive", "use `copy` to share the object"),
@@ -336,12 +361,50 @@ fn rewrite_prose(s: &str) -> String {
     {
         return format!("type `{ty}` does not conform to protocol `{proto}`");
     }
-    // "the trait `P` is not implemented for `T`" → "`T` does not conform to `P`"
+    // "the trait bound `T: P` is not satisfied in `W`" (an auto trait through a field)
+    if let Some(rest) = s.strip_prefix("the trait bound `")
+        && let Some((bound, within)) = rest.split_once("` is not satisfied in `")
+        && let Some((ty, proto)) = bound.split_once(": ")
+    {
+        return format!("type `{ty}` does not conform to protocol `{proto}` (within `{}`)", within.trim_end_matches('`'));
+    }
+    // "trait bound `T: P` was not satisfied" (a note under an unmet member requirement)
+    if let Some(bound) = s.strip_prefix("trait bound `").and_then(|r| r.strip_suffix("` was not satisfied")) {
+        return format!("requirement `{bound}` is not met");
+    }
+    // "the trait `P` is not implemented for `T`" → "`T` does not conform to `P`" (also for a
+    // closure, and "within `W`, …")
+    let (within, rest) = match s.strip_prefix("within `").and_then(|r| r.split_once("`, ")) {
+        Some((w, rest)) => (Some(w), rest),
+        None => (None, s.as_str()),
+    };
+    if let Some(rest) = rest.strip_prefix("the trait `")
+        && let Some((proto, rest)) = rest.split_once("` is not implemented for ")
+        && let Some(ty) = rest.strip_prefix("closure `").or_else(|| rest.strip_prefix('`')).and_then(|t| t.strip_suffix('`'))
+    {
+        let what = if rest.starts_with("closure ") { "the closure" } else { "type" };
+        let what = if what == "type" { format!("type `{ty}`") } else { what.to_string() };
+        // (a function type is no protocol: `(Character) -> Void`)
+        let does = if proto.contains("->") { format!("is not of type `{proto}`") } else { format!("does not conform to protocol `{proto}`") };
+        return match within {
+            Some(w) => format!("within `{w}`, {what} {does}"),
+            None => format!("{what} {does}"),
+        };
+    }
+    // "the trait `P` is implemented for `T`" (a help listing the conforming types)
     if let Some(rest) = s.strip_prefix("the trait `")
-        && let Some((proto, rest)) = rest.split_once("` is not implemented for `")
+        && let Some((proto, rest)) = rest.split_once("` is implemented for `")
         && let Some(ty) = rest.strip_suffix('`')
     {
-        return format!("type `{ty}` does not conform to protocol `{proto}`");
+        return format!("type `{ty}` conforms to protocol `{proto}`");
+    }
+    // "the trait `P` is not dyn compatible" (E0038)
+    if let Some(proto) = s.strip_prefix("the trait `").and_then(|r| r.strip_suffix("` is not dyn compatible")) {
+        return format!("protocol `{proto}` cannot be used as a type (`any {proto}`) here");
+    }
+    // "the candidate is defined in the trait `P`"
+    if let Some(proto) = s.strip_prefix("the candidate is defined in the trait `").and_then(|r| r.strip_suffix('`')) {
+        return format!("the candidate is declared in protocol `{proto}`");
     }
     s = drop_kind_words(&s);
     s
@@ -1200,6 +1263,18 @@ mod tests {
     }
 
     #[test]
+    fn protocol_notes() {
+        assert_eq!(rewrite_message("trait bound `Box: Shape` was not satisfied"), "requirement `Box: Shape` is not met");
+        assert_eq!(rewrite_message("the trait `Hashable` is implemented for `Point`"), "type `Point` conforms to protocol `Hashable`");
+        assert_eq!(rewrite_message("the trait `Shape` is not dyn compatible"), "protocol `Shape` cannot be used as a type (`any Shape`) here");
+        assert_eq!(rewrite_message("candidate #1 is defined in an impl of the trait `Shape` for the type `Sq`"), "candidate #1 is declared in the conformance of `Sq` to protocol `Shape`");
+        assert_eq!(
+            rewrite_message("the following trait defines an item `area`, perhaps you need to implement it:"),
+            "the following protocol declares `area`; perhaps the type should conform to it:"
+        );
+    }
+
+    #[test]
     fn conformances() {
         assert_eq!(rewrite_message("conflicting implementations of trait `Shape` for type `Circle`"), "redundant conformance of `Circle` to protocol `Shape`");
         assert_eq!(rewrite_message("cannot find trait `Shap` in this scope"), "cannot find type `Shap` in scope");
@@ -1372,6 +1447,10 @@ mod tests {
         assert_eq!(rewrite_message("no method named `ts_foo` found for struct `Vec<i64>` in the current scope"), "no method named `foo` found for type `[Int]` in the current scope");
         assert_eq!(rewrite_message("the trait `std::fmt::Display` is not implemented for `P`"), "type `P` does not conform to protocol `CustomStringConvertible`");
         assert_eq!(
+            rewrite_message("the trait `PartialEq<i64>` is not implemented for `Day`\n      but trait `PartialEq<Day>` is implemented for it"),
+            "type `Day` does not conform to protocol `PartialEq<Int>`\nbut it conforms to protocol `PartialEq<Day>`"
+        );
+        assert_eq!(
             rewrite_message("consider changing this parameter type in function `sum` to borrow instead if owning the value isn't necessary"),
             "if function `sum` only reads it, consider declaring this parameter `borrowing`"
         );
@@ -1387,7 +1466,7 @@ mod tests {
         assert_eq!(rewrite_message("the trait bound `std::rc::Rc<Pl>: std::cmp::Eq` is not satisfied"), "type `Pl` does not conform to protocol `Hashable`");
         assert_eq!(rewrite_message("the trait bound `Eq: std::cmp::Eq` is not satisfied"), "type `Eq` does not conform to protocol `Hashable`");
         assert_eq!(rewrite_message("the trait `std::cmp::Eq` is not implemented for `Eq`"), "type `Eq` does not conform to protocol `Hashable`");
-        assert_eq!(rewrite_message("required for `crate::fx::HashSet<std::rc::Rc<Eq>>` to implement `std::convert::From<[std::rc::Rc<Eq>; 1]>`"), "required for `Set<Eq>` to implement `From<[Eq]>`");
+        assert_eq!(rewrite_message("required for `crate::fx::HashSet<std::rc::Rc<Eq>>` to implement `std::convert::From<[std::rc::Rc<Eq>; 1]>`"), "required for `Set<Eq>` to conform to `From<[Eq]>`");
         assert_eq!(rewrite_message("an implementation of `PartialEq` might be missing for `P`"), "`P` might need to conform to `Equatable`");
     }
 

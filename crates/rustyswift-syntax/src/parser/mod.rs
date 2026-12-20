@@ -668,13 +668,59 @@ impl<'a> Parser<'a> {
             ),
         };
         let tok = self.tok().clone();
+        // (a list missing its `,` before what can start another element: Swift's "expected ','
+        // separator"; a keyword such as `let` instead ends the list)
+        let starts_element = match &tok.kind {
+            TokenKind::Keyword(k) => matches!(k.as_str(), "true" | "false" | "nil" | "self" | "Self" | "super" | "try" | "await"),
+            TokenKind::Ident { .. }
+            | TokenKind::Dollar(_)
+            | TokenKind::Backslash
+            | TokenKind::Underscore
+            | TokenKind::Int(_)
+            | TokenKind::Float(_)
+            | TokenKind::Str(_)
+            | TokenKind::Char(_)
+            | TokenKind::LParen
+            | TokenKind::LBracket => true,
+            _ => false,
+        };
+        let separator = exp.len() == 2 && exp[0] == "`,`" && matches!(exp[1].as_str(), "`)`" | "`]`") && starts_element;
+        let msg = if separator { "expected `,` separator".to_string() } else { msg };
         let mut d = Diagnostic::error(tok.span, msg);
-        if (tok.at_line_start || tok.kind == TokenKind::Eof) && self.prev_span != Span::DUMMY {
+        if separator && tok.at_line_start && self.prev_span != Span::DUMMY {
+            // what the line lacks is reported at its end, as Swift does
+            let end = self.prev_span.shrink_to_hi();
+            d = Diagnostic::error(end, d.message.clone()).with_label(end, label).with_label(tok.span, "unexpected token");
+        } else if (tok.at_line_start || tok.kind == TokenKind::Eof) && self.prev_span != Span::DUMMY {
             d = d.with_label(self.prev_span.shrink_to_hi(), label).with_label(tok.span, "unexpected token");
         } else {
             d = d.with_label(tok.span, label);
         }
         Some(d)
+    }
+
+    /// A `.` with no member name after it, reported at the `.` as Swift does: "expected member
+    /// name following `.`", or, when whitespace follows it, "extraneous whitespace after `.` is
+    /// not permitted".
+    pub(crate) fn error_member_name(&mut self, dot: Span) {
+        let key = (self.pos, self.span().lo);
+        if self.last_err_pos == Some(key) {
+            return;
+        }
+        self.last_err_pos = Some(key);
+        self.expected.clear();
+        let found = self.found_desc();
+        let msg = if self.span().lo > dot.hi && self.tok().kind != TokenKind::Eof {
+            "extraneous whitespace after `.` is not permitted"
+        } else {
+            "expected member name following `.`"
+        };
+        // (Swift reports it at what directly follows the `.` when that opens something, `(`,
+        // `[`, `{` or a string, else at the `.`)
+        let opens = matches!(self.tok().kind, TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Str(_));
+        let at = if self.span().lo == dot.hi && opens { self.span() } else { dot };
+        let d = Diagnostic::error(at, msg).with_label(self.span(), format!("expected member name, found {found}"));
+        self.emit(d);
     }
 
     /// Report "expected one of ..., found ..." at the current token.

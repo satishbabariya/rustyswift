@@ -309,11 +309,13 @@ fn swiftc_first_error(stderr: &str) -> FirstError {
     })
 }
 
-/// swiftc type-checks `p` in Swift 6 mode: `Some(None)` accepted, `Some(Some(first error))`
-/// rejected, `None` when it did not finish.
+/// swiftc checks `p` in Swift 6 mode: `Some(None)` accepted, `Some(Some(first error))`
+/// rejected, `None` when it did not finish. It emits SIL, not only type-checks: a missing
+/// `return`, a variable read before it is initialized and other flow errors are diagnosed on
+/// SIL (`-typecheck` accepts them).
 fn swiftc_check(sc: &Path, p: &Path, dir: &Path, timeout: Duration) -> Option<FirstError> {
     let mut cmd = Command::new(sc);
-    cmd.args(["-typecheck", "-swift-version", "6"]).arg(p).current_dir(dir);
+    cmd.args(["-emit-sil", "-swift-version", "6", "-o"]).arg(dir.join("prog.sil")).arg(p).current_dir(dir);
     let r = run_timeout(cmd, timeout);
     if r.timed_out || r.code.is_none() {
         return None;
@@ -484,7 +486,7 @@ pub fn mutate_cmd(o: &Opts) -> ExitCode {
     // (not canonicalized: `swiftc` is a link to the driver, which reads its name)
     let oracle = o.oracle.as_ref().map(|p| std::path::absolute(p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display()))));
     if let Some(sc) = &oracle {
-        eprintln!("  oracle: {} -typecheck -swift-version 6", sc.display());
+        eprintln!("  oracle: {} -emit-sil -swift-version 6", sc.display());
     }
     let valid_seeds: Arc<Mutex<std::collections::HashMap<usize, bool>>> = Arc::default();
     let base = std::env::temp_dir().join(format!("rustyswift-fuzz-mutate-{}", std::process::id()));
@@ -560,21 +562,27 @@ pub fn mutate_cmd(o: &Opts) -> ExitCode {
     let (runs, built, compared, skipped) = *counts.lock().unwrap();
     // group by signature; keep the first (lowest iteration) example of each
     let mut groups: BTreeMap<(&str, String), (u64, &Outcome)> = BTreeMap::new();
+    let mut extra: Vec<(String, &Outcome)> = vec![];
     for r in &results {
-        groups.entry((r.class, r.sig.clone())).and_modify(|e| e.0 += 1).or_insert((1, r));
+        let e = groups.entry((r.class, r.sig.clone())).or_insert((0, r));
+        e.0 += 1;
+        // (`--examples N`: the 2nd to Nth mutants of a signature, `<name>-<k>.swift`)
+        if e.0 > 1 && e.0 <= o.examples as u64 {
+            extra.push((format!("{}-{}-{}", r.class, crate::hash(&r.sig), e.0 - 1), r));
+        }
     }
     let mut by_class: BTreeMap<&str, u64> = BTreeMap::new();
     for r in &results {
         *by_class.entry(r.class).or_default() += 1;
     }
-    for ((class, sig), (n, r)) in &groups {
-        let name = format!("{class}-{}", crate::hash(sig));
+    let named = groups.iter().map(|((class, sig), (_, r))| (format!("{class}-{}", crate::hash(sig)), *r));
+    for (name, r) in named.chain(extra) {
+        let sig = &r.sig;
         std::fs::write(o.out.join(format!("{name}.swift")), &r.src).expect("write finding");
         let head: String = r.stderr.lines().take(30).collect::<Vec<_>>().join("\n");
         let swift = r.swift.as_ref().map_or(String::new(), |s| format!("--- swiftc ---\n{s}\n"));
         let note = format!("signature: {sig}\nfrom: {} (iteration {}, seed {}; {})\n{swift}--- rustyswiftc stderr ---\n{head}\n", seeds[r.seed_file].path, r.iter, seed, r.edits.join(", "));
         std::fs::write(o.out.join(format!("{name}.txt")), note).expect("write finding");
-        let _ = (class, n);
     }
     let mut rows: Vec<_> = groups.iter().collect();
     rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));

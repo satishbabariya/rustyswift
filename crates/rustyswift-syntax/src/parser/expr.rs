@@ -592,6 +592,13 @@ impl<'a> Parser<'a> {
                     self.bump();
                     match &self.tok().kind {
                         TokenKind::Ident { .. } | TokenKind::Keyword(_) => {
+                            // `w. count`: Swift's error (whitespace goes before the `.`)
+                            if self.span().lo > tok.span.hi {
+                                let msg = if self.tok().at_line_start { "expected member name following `.`" } else { "extraneous whitespace after `.` is not permitted" };
+                                let d = Diagnostic::error(tok.span, msg)
+                                    .with_suggestion(Span::new(tok.span.hi, self.span().lo), "", "remove the whitespace");
+                                self.emit(d);
+                            }
                             let name = self.bump_name();
                             e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
                             // `std.collections.BTreeMap<String, Int>()`, `mpsc.channel<Int>()` (#442)
@@ -607,8 +614,7 @@ impl<'a> Parser<'a> {
                             e = mk(ExprKind::Member(Box::new(e), name), lo.to(self.prev_span));
                         }
                         _ => {
-                            self.expect_thing("member name");
-                            self.error_expected();
+                            self.error_member_name(tok.span);
                             return mk(ExprKind::Error, lo.to(self.prev_span));
                         }
                     }
@@ -926,8 +932,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     mk(ExprKind::Float(format!("0.{text}")), sp)
                 } else {
-                    self.expect_thing("member name");
-                    self.error_expected();
+                    self.error_member_name(lo);
                     mk(ExprKind::Error, lo)
                 }
             }

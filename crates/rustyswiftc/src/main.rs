@@ -340,11 +340,19 @@ impl RustySwiftCallbacks {
                 });
             }
         }
+        // the declarations, whose bodies Swift type-checks after the top-level code
+        diagnostics::set_declarations(
+            file.items.iter().filter(|it| !matches!(it.kind, rustyswift_syntax::ast::ItemKind::Stmt(_) | rustyswift_syntax::ast::ItemKind::Var(_) | rustyswift_syntax::ast::ItemKind::Import(_))).map(|it| rb.sp(it.span)).collect(),
+        );
         // two top-level `let`s or `var`s of one name (Rust would accept a local's, and report two
         // globals' generated statics)
         if emit(sess, &rb, &lower::redeclared_vars(file.items.iter())) {
             return Compilation::Stop;
         }
+        // a body that can end without its `return`: shown when the compilation ends, unless Rust
+        // finds other errors (Swift checks a program's flow once it type-checks; see
+        // `diagnostics::SwiftEmitter::flow`)
+        emit(sess, &rb, &lower::missing_returns(&file.items));
         // the core's functions with fixed Rust names (`@_silgen_name`)
         if emit(sess, &rb, &stdlib_core::apply_silgen_names(&mut file, self.core_mode)) {
             return Compilation::Stop;
