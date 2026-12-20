@@ -521,8 +521,13 @@ impl<'a> Lcx<'a> {
         let class_description = in_class && (is_description || !track);
         let saved_any = std::mem::replace(&mut self.describe_any, class_description);
         let isolation = self.decl_isolation(it, kind != FnKind::Free);
-        // threaded mode: an actor's method (not `static`, not `nonisolated`) holds its turn
-        let actor_turn = Some(kind == FnKind::Method && !it.mods.is_static && !it.mods.is_nonisolated && self.self_types.last().is_some_and(|c| self.is_threaded_actor(c)));
+        // an actor's method (not `static`, not `nonisolated`) is isolated to it, and in threaded
+        // mode holds its turn; a local function is as its context
+        let actor_turn = match kind {
+            FnKind::Method => Some(!it.mods.is_static && !it.mods.is_nonisolated && self.self_types.last().is_some_and(|c| self.actors.contains(c))),
+            _ if self.fns.is_empty() => Some(false),
+            _ => None,
+        };
         // `c: isolated Counter`: the body holds `c`'s turn
         let isolated_param = self.isolated_param(&f.params);
         let body = f.body.as_ref().map(|b| {
@@ -1956,7 +1961,7 @@ impl<'a> Lcx<'a> {
                     };
                     let owner = self.self_type_name().unwrap_or_default();
                     // a `static var` is a global cell (#241), declared with the module's globals
-                    if !v.is_let && self.static_cell(&owner, &id.name).is_some() {
+                    if (!v.is_let || self.static_let_object(v)) && self.static_cell(&owner, &id.name).is_some() {
                         return;
                     }
                     if self.ix.lazy_statics.contains(&(owner, id.name.clone())) {

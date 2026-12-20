@@ -178,9 +178,13 @@ pub struct FnCtx {
     pub await_depth: u32,
     /// the global actor this function or closure is isolated to (`isolation.rs`)
     pub isolation: isolation::Isolation,
-    /// threaded mode: does this code hold the turn of the actor `self` is (an actor's method, a
-    /// `Task { }` started in one)? `None`: as its context (`actor.rs`, `in_actor_turn`)
+    /// is this code isolated to the actor `self` is (an actor's method, a `Task { }` started in
+    /// one, a closure it runs)? In threaded mode it then holds the actor's turn. `Some(false)`: a
+    /// `nonisolated` method, a task body that does not inherit the isolation, a `@Sendable`
+    /// closure. `None`: as its context (`actor.rs`, `actor_self_isolated`, `in_actor_turn`)
     pub actor_turn: Option<bool>,
+    /// a `@Sendable` closure (Swift's isolation messages say "from a Sendable closure")
+    pub sendable_closure: bool,
     /// `async let` names → whether the child throws: a use awaits the child's value
     pub async_lets: HashMap<String, bool>,
     /// recursive nested functions lifted to take their captures as parameters (`lifted.rs`)

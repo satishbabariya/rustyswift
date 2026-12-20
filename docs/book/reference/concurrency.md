@@ -362,6 +362,25 @@ c.value = 3
 actor-isolated property 'value' can not be mutated from a nonisolated context
 ```
 
+Code that runs outside the actor reaches `self`'s state as other code does, with `await`, even
+inside the actor's declaration: a `nonisolated` method, a `@Sendable` closure, and the body of
+`Task.detached { }` or of a task group's `addTask { }` (`async let x = self.count` awaits the
+read for you). A plain closure, and `Task { }`, belong to the actor like the method that makes
+them.
+
+```swift,fail
+actor Counter {
+    var count = 0
+    func share() -> @Sendable () -> Int {
+        { self.count }
+    }
+}
+```
+
+```error
+actor-isolated property 'count' can not be referenced from a Sendable closure
+```
+
 Actors are re-entrant, as in Swift. While a method is suspended at an `await`, other tasks can
 run on the same actor and change its state. `balance += await f()` reads `balance` after the
 suspension, so no update is lost. A value read before an `await` may be stale after it. Share
@@ -594,7 +613,9 @@ parallel follows from what they hold, as Swift decides from Sendable and actor i
   it runs on that actor once the code that created it suspends or ends.
 - Code isolated to `@MainActor` runs on the main thread: a task that awaits it moves there for
   the call, and other tasks keep running on the other workers. Each global actor the program
-  declares (`@globalActor`) has its own queue, like an actor's, and runs on any worker.
+  declares (`@globalActor`) has its own queue, like an actor's, and runs on any worker. The
+  global actor's own instance (`Storage.shared`) runs its methods on that same queue, and so does
+  an `async` closure isolated to the global actor (`{ @Storage in … }`, `Task { @Storage in … }`).
 - Global and `static` variables are shared by all threads when their type is Sendable; their
   global actor makes sure that one task at a time uses them. A variable of another type stays
   on the main thread, and a task on another worker that uses it traps ("global variable 'x'

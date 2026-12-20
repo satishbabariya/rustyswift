@@ -264,8 +264,13 @@ impl Lcx<'_> {
             }
             // threaded mode: a task started in an actor's code, or in code isolated to a global
             // actor other than `MainActor`, runs its body on that actor's queue (`actor.rs`)
-            let on_queue = if detached || self.threads.is_none() { None } else { self.task_actor_queue(callee.span) };
-            self.task_inherits_turn = on_queue.as_ref().is_some_and(|(instance, _)| *instance);
+            // (`Task { @G in … }` runs on `G`, which its closure takes, `isolate_async_closure`)
+            let on_queue = if detached || self.threads.is_none() || c.global_actor.is_some() { None } else { self.task_actor_queue(callee.span) };
+            // it inherits the isolation to the actor `self` is, unless detached or `@G in`
+            self.task_inherits_turn = match &on_queue {
+                Some((instance, _)) => *instance,
+                None => self.threads.is_none() && !detached && c.global_actor.is_none() && self.actor_self_isolated(),
+            };
             let fut = self.task_body(c, throws, sp);
             let fut = self.task_local_scope(fut, detached, sp);
             if let Some((_, actor)) = on_queue {
@@ -644,7 +649,8 @@ impl Lcx<'_> {
                 ExprKind::Ident(id, _) => self.ix.candidates(&id.name, false).iter().any(|f| f.is_async),
                 ExprKind::Member(b, n) if is_task_ident(b) => matches!(n.name.as_str(), "sleep" | "yield"),
                 // an actor's method called from outside the actor (`async let a = c.add(1)`, #317)
-                ExprKind::Member(b, n) if let Some(a) = self.outside_actor(b) => !self.actor_free.contains(&(a, n.name.clone())),
+                // (or of `self`'s: the child is not isolated to it)
+                ExprKind::Member(b, n) if let Some(a) = self.child_actor(b) => !self.actor_free.contains(&(a, n.name.clone())),
                 ExprKind::Member(_, n) => {
                     let _ = args;
                     self.ix.candidates(&n.name, true).iter().any(|f| f.is_async)
@@ -653,8 +659,19 @@ impl Lcx<'_> {
             },
             ExprKind::Ident(id, _) => !self.fns.last().is_some_and(|f| f.async_lets.contains_key(&id.name)),
             ExprKind::Member(b, n) if n.name == "value" => self.task_handle_throws(b).is_none(),
+            // an actor's property read from outside it (`async let n = self.count`)
+            ExprKind::Member(b, n) if let Some(a) = self.child_actor(b) => self.actor_free.contains(&(a, n.name.clone())),
             _ => true,
         })
+    }
+
+    /// The actor type of `b` as seen from a child task (`async let`): an actor other than
+    /// `self`, or `self` (the child is not isolated to it).
+    fn child_actor(&self, b: &Expr) -> Option<String> {
+        match &b.kind {
+            ExprKind::SelfValue => self.self_types.last().filter(|t| self.actors.contains(*t) && !self.fns.iter().any(|f| f.is_static)).cloned(),
+            _ => self.outside_actor(b),
+        }
     }
 
     // ───────────────────────────────────────────── task groups
