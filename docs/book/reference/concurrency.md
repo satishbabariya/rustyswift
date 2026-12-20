@@ -559,8 +559,7 @@ print(await task.value)
 [4]
 ```
 
-A `@Sendable` closure can capture an actor, but not a value that is not Sendable (Swift says
-"capture of 'log' with non-Sendable type 'Log' in a '@Sendable' closure"):
+A `@Sendable` closure can capture an actor, but not a value that is not Sendable:
 
 ```swift,fail
 final class Log { var lines: [String] = [] }
@@ -571,7 +570,7 @@ func logger(_ log: Log) -> @Sendable (String) -> Void {
 ```
 
 ```error
-type 'Log' does not conform to the 'Sendable' protocol
+capture of 'log' with non-Sendable type 'Log' in a '@Sendable' closure
 ```
 
 What is not supported yet:
@@ -623,6 +622,14 @@ parallel follows from what they hold, as Swift decides from Sendable and actor i
   on the main thread, and a task on another worker that uses it traps ("global variable 'x'
   used from a thread other than the main thread"); Swift 6 rejects such a program when it
   compiles it.
+- A `static var`, or a global `var` outside the main file, must be isolated to a global actor
+  (`@MainActor static var`), as in Swift 6; otherwise the compiler says "static property 'x' is
+  not concurrency-safe because it is nonisolated global shared mutable state". A `let` and a
+  `@TaskLocal` are fine. The global variables of the main file belong to the main actor, as
+  in Swift.
+- Capturing a value that is not Sendable in a `@Sendable` closure is "capture of 'x' with
+  non-Sendable type 'C' in a '@Sendable' closure", and changing a captured `var` there is
+  "mutation of captured var 'x' in concurrently-executing code", in both modes, as in Swift.
 
 ```swift,run,threads
 enum Limits {

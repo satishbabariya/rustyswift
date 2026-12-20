@@ -332,6 +332,63 @@ impl Lcx<'_> {
         }
     }
 
+    /// Threaded mode: Swift 6's rule for mutable global state. A `static var`, and a global
+    /// `var` outside the main file (whose top-level variables are the main actor's), must be
+    /// isolated to a global actor (or `nonisolated(unsafe)`, or a task-local): "static property
+    /// 'level' is not concurrency-safe because it is nonisolated global shared mutable state".
+    /// (Without `--threads` every task runs on the main thread, and Swift 5 mode accepts these.)
+    pub fn check_global_concurrency_safety(&mut self, file: &File) {
+        if self.threads.is_none() {
+            return;
+        }
+        let mut bad: Vec<(Span, String, String)> = vec![];
+        let stored_var = |m: &Item| matches!(&m.kind, ItemKind::Var(v) if !v.is_let && v.getter.is_none() && v.init.is_some());
+        for it in &file.items {
+            match &it.kind {
+                ItemKind::Var(v) if stored_var(it) && !self.in_main_file(it.span) && actor_attr(&it.attrs, &self.isolations.actors).is_none() && !it.mods.is_nonisolated => {
+                    for n in super::expr::bound_names(&v.pattern) {
+                        bad.push((simple_name_span(&v.pattern).unwrap_or(it.span), "var".into(), n));
+                    }
+                }
+                ItemKind::Struct(d) | ItemKind::Class(d) => self.unsafe_statics(&d.name.name, &d.members, &mut bad),
+                ItemKind::Enum(e) => self.unsafe_statics(&e.name.name, &e.members, &mut bad),
+                ItemKind::Extension(x) => {
+                    if let Some(n) = crate::index::type_head_name(&x.ty) {
+                        self.unsafe_statics(&n, &x.members, &mut bad);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (span, what, name) in bad {
+            let kind = if what == "var" { "var" } else { "static property" };
+            self.diags.push(
+                rustyswift_syntax::Diagnostic::error(span, format!("{kind} '{name}' is not concurrency-safe because it is nonisolated global shared mutable state"))
+                    .with_note(format!("convert '{name}' to a 'let' constant to make 'Sendable' shared state immutable"))
+                    .with_note(format!("add '@MainActor' to make {kind} '{name}' part of global actor 'MainActor'"))
+                    .with_note("disable concurrency-safety checks if accesses are protected by an external synchronization mechanism: `nonisolated(unsafe)`"),
+            );
+        }
+    }
+
+    /// The `static var`s of `owner` among `members` that no global actor isolates.
+    fn unsafe_statics(&self, owner: &str, members: &[Item], bad: &mut Vec<(Span, String, String)>) {
+        for m in members {
+            let ItemKind::Var(v) = &m.kind else { continue };
+            if !m.mods.is_static || v.is_let || v.getter.is_some() || v.init.is_none() || m.mods.is_nonisolated || super::task_local::is_task_local(m) {
+                continue;
+            }
+            for n in super::expr::bound_names(&v.pattern) {
+                let isolated = matches!(self.isolations.members.get(&(owner.to_string(), n.clone())), Some(Some(_)))
+                    || actor_attr(&m.attrs, &self.isolations.actors).is_some()
+                    || self.isolations.types.contains_key(owner);
+                if !isolated {
+                    bad.push((simple_name_span(&v.pattern).unwrap_or(m.span), "static".into(), n));
+                }
+            }
+        }
+    }
+
     fn in_main_file(&self, s: Span) -> bool {
         match self.main_file {
             Some((lo, hi)) => s.lo >= lo && s.hi <= hi,

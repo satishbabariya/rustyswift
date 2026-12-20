@@ -37,6 +37,8 @@ wrapping emitter that rewrites each diagnostic just before rendering, so users s
 | `ts_count`, `ts_removeFirst_1`, `insert___at`, `init__x_y`, `__dollar0`, `__self_n`, `::rustyswift_rt::Promote` | `count`, `removeFirst`, `insert(_:at:)`, `init(x:y:)`, `$0`, `self.n`, `Promote` |
 | "cannot assign twice to immutable variable `x`" | "cannot assign to value: `x` is a `let` constant" |
 | "the trait bound `T: P` is not satisfied" | "type `T` does not conform to protocol `P`" |
+| "`Rc<C>` cannot be sent between threads safely", noted "required because `c` is used within this closure" | "capture of 'c' with non-Sendable type 'C' in a '@Sendable' closure" |
+| "cannot assign to `x`, as it is a captured variable in a `Fn` closure" | "mutation of captured var 'x' in concurrently-executing code" |
 
 How it works:
 - **Hook.** `Config::psess_created` calls `DiagCtxtHandle::set_emitter`. The emitter that is already
@@ -2297,7 +2299,7 @@ through a generic parameter) is not in the graph; a cycle through one is still r
   - An `@escaping` async parameter that a closure or task body calls (`group.addTask { await transform(x) }`) is shared instead.
     - Its type is `impl AsyncFn(..) -> T + 'static`. The function body rebinds it as `ts_shared_async_fn<N>(op)`: an `Rc` of the closure, called through a shared `Fn` that returns a boxed future holding its own `Rc`.
     - Each task body that names it starts with `let op = op.clone();`, the same hoisting as `copy x`.
-    - Because the calls may overlap, the closure is `AsyncFn` and cannot mutate its captures. That matches a `@Sendable` closure. A non-`Sendable` one that mutates is a rustc error ("captured variable in a `Fn` closure").
+    - Because the calls may overlap, the closure is `AsyncFn` and cannot mutate its captures. That matches a `@Sendable` closure. A non-`Sendable` one that mutates is rustc's error, in Swift's words: "mutation of captured var 'n' in concurrently-executing code" (Swift itself accepts this one).
   - `copy x` inside any escaping closure is hoisted to `let x = x.clone();` before the closure, as in a task body. This gives the closure its own copy, and the enclosing scope keeps `x`.
   - A task body that ends with `throw` has no `Ok(())` tail: its value type comes from the context, as with a body that returns a value.
   - A stored async closure is `Rc<dyn Fn() -> AsyncFnFuture<T>>` (see "Stored and returned async closures as built" above).
@@ -2758,7 +2760,7 @@ print(await c.increment())
 - **With the single-threaded executor.** Nothing crosses a thread. `Task { }` can capture `Rc` classes, which Swift 6 also allows in many region-isolated cases. So `Task` closures are not checked for `Sendable` captures, and `@unchecked Sendable` and `@Sendable` on an `async` function type are accepted and ignored.
 - **With a multi-threaded backend** (deferred; designed in [the multi-threaded concurrency proposal](design/proposals/multithreaded-concurrency.md), which refines the points below):
   - `spawn` requires `Send + 'static`, and rustc enforces it.
-  - The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely" / "future cannot be sent between threads safely" into Swift's "capture of 'c' with non-sendable type 'C' in a `@Sendable` closure".
+  - The rewriter turns rustc's "`Rc<C>` cannot be sent between threads safely" into Swift's "capture of 'c' with non-Sendable type 'C' in a '@Sendable' closure", and the lowering reports the same for an `async` `@Sendable` closure, whose future rustc does not check. Done (stage 5); "future cannot be sent between threads safely" has no case, since a future that is not `Send` stays on its worker. In threaded mode a `static var` that no global actor isolates is "static property 'x' is not concurrency-safe because it is nonisolated global shared mutable state", as in Swift 6.
   - Actors become `Arc` + lock (Sendable classes are `Arc` already). Done for the threaded executor (§2.3.1): actors are `Arc` with `SyncField`s and a queue, and `T: Sendable` is `T: SwiftSendable + Send + Sync` there.
 
 ### 5. Effects
@@ -2822,6 +2824,8 @@ diagnostics. The `tests/fail` programs check the key phrase in each.
 | mutating an actor's property from outside | `actor-isolated property 'value' can not be mutated from a nonisolated context` |
 | calling an actor method from outside without `await` | `expression is 'async' but is not marked with 'await'`, plus a note naming the method |
 | mutating a captured `var` in `Task { }` / `addTask` | `mutation of captured var 'x' in concurrently-executing code` |
+| a value that is not Sendable captured by an `async` `@Sendable` closure | `capture of 'x' with non-Sendable type 'C' in a '@Sendable' closure` |
+| `--threads`: a `static var` (or a global `var` outside the main file) no global actor isolates | `static property 'x' is not concurrency-safe because it is nonisolated global shared mutable state` |
 | `any P` with an async requirement | `a protocol with 'async' requirements cannot be used as 'any P' yet` |
 
 Rust errors that could leak are rewritten:
