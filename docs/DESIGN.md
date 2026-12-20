@@ -2316,7 +2316,10 @@ expression as `seq`.
 A `Task` body captures by `move`, as every escaping closure in RustySwift already does
 ("Closures do not share captured variables"). Swift 6 rejects mutating a captured `var` inside
 a `Task` ("mutation of captured var 'x' in concurrently-executing code"). RustySwift reports the same
-error rather than silently mutating a copy.
+error rather than silently mutating a copy. An assignment whose place goes through a class
+reference (`counter.count += 1`, `tally.counter.count`, `counters[0].count`) changes the shared
+object, not the captured variable, so it is allowed, as in Swift (`task::place_through_reference`,
+by the type of each base along the place).
 
 #### 1.3.1 Task-local values (`lower/task_local.rs`, runtime `task::local`)
 
