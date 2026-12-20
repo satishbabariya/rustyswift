@@ -1081,6 +1081,21 @@ impl<'a> Lcx<'a> {
                 add(d, &mut derives);
             }
         }
+        // a struct of plain values that a collection uses as its `Index` (`var startIndex:
+        // RingIndex`): the runtime's `Collection` needs a `Copy` index, and Swift copies it freely
+        if let Nominal::Struct(_) = n
+            && !has_fn_field
+            && derives.contains(&"Clone")
+            && self.is_collection_index(&name.name)
+            && members.iter().all(|m| match &m.kind {
+                ItemKind::Var(v) if v.getter.is_none() && !m.mods.is_static => {
+                    v.ty.as_ref().is_some_and(|t| crate::index::type_head_name(t).is_some_and(|n| super::tyenv::numeric_rust(&n).is_some() || n == "Bool"))
+                }
+                _ => true,
+            })
+        {
+            add("Copy", &mut derives);
+        }
         if noncopyable {
             derives.retain(|d| !matches!(*d, "Clone" | "Copy"));
         }
@@ -1588,7 +1603,27 @@ impl<'a> Lcx<'a> {
             self.ext_subst = subst.clone();
             let mut routed: HashMap<String, Vec<&Item>> = HashMap::default();
             let mut inherent = ThinVec::new();
+            // `extension Ring: Equatable where Element: Equatable { static func == … }`: the
+            // operator's trait impl (`PartialEq`) carries the extension's requirements
+            let cond_ops: Vec<&Item> = xd.members.iter().filter(|m| matches!(&m.kind, ItemKind::Func(f) if is_operator_name(&f.name.name))).collect();
+            let has_op = |op: &str| cond_ops.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.name.name == op && !m.mods.is_prefix));
+            if !cond_ops.is_empty() {
+                let mut op_assoc = ThinVec::new();
+                let mut op_items = ThinVec::new();
+                for m in &cond_ops {
+                    if let ItemKind::Func(f) = &m.kind {
+                        self.operator_fn(m, f, Some((&name.name, &cg, &self_ty)), &mut op_assoc, &mut op_items);
+                    }
+                }
+                if !op_assoc.is_empty() {
+                    out.push(self.rb.impl_(cg.clone(), None, self_ty.clone(), op_assoc, xsp));
+                }
+                out.extend(op_items);
+            }
             for m in &xd.members {
+                if cond_ops.iter().any(|o| std::ptr::eq(*o, m)) {
+                    continue;
+                }
                 let key = member_key(m);
                 let target = key.as_ref().and_then(|k| {
                     xd.inherits.iter().filter_map(type_head_name).find(|p| self.ix.protocols.get(p).is_some_and(|pi| pi.is_witness(k)))
@@ -1613,6 +1648,10 @@ impl<'a> Lcx<'a> {
                 let TypeKind::Path(segs) = &c.kind else { continue };
                 // (`CustomStringConvertible`: the printing impls above carry the condition)
                 if matches!(cname.as_str(), "CustomStringConvertible" | "CustomDebugStringConvertible") && subst.is_empty() {
+                    continue;
+                }
+                // (its operator is implemented above)
+                if !self.ix.protocols.contains_key(&cname) && ((cname == "Equatable" && has_op("==")) || (cname == "Comparable" && has_op("<"))) {
                     continue;
                 }
                 if KNOWN_PROTOCOLS.contains(&cname.as_str()) && !self.ix.protocols.contains_key(&cname) {
@@ -3229,6 +3268,28 @@ impl<'a> Lcx<'a> {
         // `[any P]` is `Vec<Box<dyn P>>`: Swift copies such values, so `Box<dyn P>` is `Clone`
         // through a hidden supertrait every conformer gets from a blanket impl (#123, #201)
         let clone_glue = !class_proto && (forwardable || existential) && !generic_req && self.clone_protos.contains(&p.name.name);
+        // (then `Self` is not `Clone` in the trait: a default outside `dyn P` (`where Self: Sized`)
+        // that copies `self`, `func merged(with: Self) -> Self { self }`, says it is, as every
+        // conformer is)
+        if clone_glue {
+            for a in items.iter_mut() {
+                let r::AssocItemKind::Fn(f) = &mut a.kind else { continue };
+                // (not the hidden witnesses, `__ts_rc_duplicate`, which a class's `Rc` forwards to)
+                // (nor static members, which have no `self` to copy)
+                if f.body.is_none() || f.ident.name.as_str().starts_with("__ts_") || !f.sig.decl.inputs.first().is_some_and(|p| p.is_self()) {
+                    continue;
+                }
+                let sized_self = f.generics.where_clause.predicates.iter().any(|w| {
+                    matches!(&w.kind, r::WherePredicateKind::BoundPredicate(b) if rustc_ast_pretty::pprust::ty_to_string(&b.bounded_ty) == "Self"
+                        && b.bounds.iter().any(|x| matches!(x, r::GenericBound::Trait(t) if t.trait_ref.path.segments.last().is_some_and(|s| s.ident.name.as_str() == "Sized"))))
+                });
+                if sized_self {
+                    let sp_ = f.sig.span;
+                    let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp_), false);
+                    f.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", sp_), thin_vec![clone], sp_));
+                }
+            }
+        }
         let mut bounds = bounds;
         bounds.extend(subscript_bounds);
         let pub_ = if it.vis == Visibility::Public { "pub " } else { "" };
@@ -3473,11 +3534,18 @@ impl<'a> Lcx<'a> {
             let name = &p.name.name;
             let ex = existential.contains(name);
             let mut own_exts = exts.iter().filter(|x| type_head_name(&x.ty).as_deref() == Some(name.as_str()));
+            // (an extension's default implementation of a requirement is held to the
+            // requirement's rule: `func merged(with: Self) -> Self { self }`)
+            let required = |m: &Item| {
+                matches!(&m.kind, ItemKind::Func(f) if !m.mods.is_static
+                    && p.members.iter().any(|r| matches!(&r.kind, ItemKind::Func(g) if !r.mods.is_static && g.name.name == f.name.name
+                        && param_labels(&g.params) == param_labels(&f.params))))
+            };
             if !self.ix.class_protocols.contains(name)
                 && p.primary.is_empty()
                 && p.where_clause.is_empty()
                 && p.members.iter().all(|m| requirement_ok(m) || (ex && static_ok(m) && !matches!(&m.kind, ItemKind::Func(f) if !f.generics.params.is_empty())))
-                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(|m| member_ok(m) || (ex && m.mods.is_static && matches!(&m.kind, ItemKind::Func(f) if f.generics.params.is_empty()))))
+                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(|m| member_ok(m) || (required(m) && requirement_ok(m)) || (ex && m.mods.is_static && matches!(&m.kind, ItemKind::Func(f) if f.generics.params.is_empty()))))
             {
                 set.insert(name.clone());
             }
@@ -3631,6 +3699,7 @@ impl<'a> Lcx<'a> {
                 }
                 impl_generics.params.push(self.rb.generic_param(self.rb.ident("__C", sp), bounds));
                 self.collection_self = true;
+                self.collection_assoc_used = false;
                 self.rb.ty_name("__C", sp)
             }
             // `impl<Element, __S: ::rustyswift_rt::SequenceView<Element = Element>> Ext<Element> for __S`
@@ -3791,8 +3860,13 @@ impl<'a> Lcx<'a> {
                     _ => None,
                 }).collect();
                 // (`trait Ext: ::rustyswift_rt::BinaryInteger`: `Self` is a sized number in the signatures)
+                // (`trait Ext: ::rustyswift_rt::Collection` when a signature names `Self::Index` or
+                // `Slice<Self>`)
                 let supers = match &num_ext {
                     Some(proto) => thin_vec![self.rb.trait_bound(self.numeric_trait_path(proto, sp), false)],
+                    None if coll_ext.is_some() && self.collection_assoc_used => {
+                        thin_vec![self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "Collection"], sp), false)]
+                    }
                     None => ThinVec::new(),
                 };
                 out.push(self.rb.trait_(tid, trait_generics, supers, sigs, public_trait, sp));
@@ -4113,6 +4187,11 @@ pub(super) fn strip_param_mut(params: &mut ThinVec<r::Param>) {
 }
 
 impl<'a> Lcx<'a> {
+    /// Is `name` the `Index` of a collection of the program (the type of its `startIndex`)?
+    fn is_collection_index(&self, name: &str) -> bool {
+        self.ix.member_types.values().any(|m| m.get("startIndex").and_then(type_head_name).is_some_and(|t| t == name))
+    }
+
     /// The `==` and `<` a conformance to the core's `Strideable` gives a type that does not
     /// declare them, as Swift's `extension Strideable` does: `x == y` is
     /// `x.distance(to: copy y) == 0` and `x < y` is `x.distance(to: copy y) > 0`. (A blanket

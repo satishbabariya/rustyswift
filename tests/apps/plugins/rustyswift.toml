@@ -1,0 +1,6 @@
+# A plugin registry as a library author writes it: existential arrays of `any Plugin`, plugin
+# types registered by `any Plugin.Type` metatypes and made through a `static func make()`
+# requirement, `Self` requirements, and default implementations that conformers override.
+[package]
+name = "plugins"
+type = "bin"

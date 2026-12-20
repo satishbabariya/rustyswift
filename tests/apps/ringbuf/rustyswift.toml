@@ -1,0 +1,6 @@
+# A generic ring buffer as a library author writes it: a custom Index, conformances to Sequence,
+# Collection, BidirectionalCollection and RandomAccessCollection, range subscripts and slicing,
+# and the standard algorithms it gets from them.
+[package]
+name = "ringbuf"
+type = "bin"

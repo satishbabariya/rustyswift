@@ -1,0 +1,6 @@
+# Codable-free serialization written with protocols: a hand-written `Encodable`-like hierarchy
+# (`Serializable`, with conformances for the standard types, conditional ones for Optional,
+# Array and Dictionary), generic encoders behind an `Encoder` protocol, and decoding back.
+[package]
+name = "serial"
+type = "bin"

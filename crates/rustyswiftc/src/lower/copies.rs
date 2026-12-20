@@ -235,7 +235,7 @@ impl Lcx<'_> {
 
     /// Whether `for … in seq` can borrow `seq` in place: a local or parameter, or a stored
     /// property (not a computed one, whose value is new).
-    fn borrowable_place(&self, e: &Expr) -> bool {
+    pub(super) fn borrowable_place(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Ident(id, _) => self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) || self.stored_property(e),
             ExprKind::Member(b, _) => self.stored_property(e) && (matches!(b.kind, ExprKind::SelfValue) || self.borrowable_place(b)),
@@ -263,7 +263,7 @@ impl Lcx<'_> {
     }
 
     /// A type whose values `clone()` copies, and that is not `Copy` already.
-    fn copyable_by_clone(&self, t: &Type) -> bool {
+    pub(super) fn copyable_by_clone(&self, t: &Type) -> bool {
         match &t.kind {
             TypeKind::Function { .. } | TypeKind::Suppressed(_) => false,
             TypeKind::Path(segs) if segs.len() == 1 => {
@@ -347,6 +347,9 @@ impl Lcx<'_> {
                     || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
                     || reqs.contains(name)
                     || values.contains(name)
+                    // (a collection's witnesses, which the runtime's `Collection` impl calls
+                    // with owned indices, `stream.rs`)
+                    || matches!(name.as_str(), "index" | "replaceSubrange")
                 {
                     continue;
                 }

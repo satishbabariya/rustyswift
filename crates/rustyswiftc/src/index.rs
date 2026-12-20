@@ -733,6 +733,15 @@ impl Index {
                             }
                             p.methods.insert(k);
                         }
+                        // (an initializer too: `init?(from:)` in `extension Model` is the
+                        // default of a refined protocol's requirement)
+                        if let ItemKind::Init(i) = &m.kind {
+                            let k = init_mangled(i);
+                            if !p.methods.contains(&k) {
+                                p.ext_only.insert(k.clone());
+                            }
+                            p.methods.insert(k);
+                        }
                         if let ItemKind::Var(v) = &m.kind {
                             if let PatternKind::Ident(id) = &v.pattern.kind {
                                 if !p.properties.contains(&id.name) {

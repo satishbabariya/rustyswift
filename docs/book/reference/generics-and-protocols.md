@@ -1078,7 +1078,8 @@ for s in borrow shapes {
 Requirements may take closures (`@escaping` or not) and return them, as in a visitor or a
 callback API. A closure read from a function-typed property requirement (`let a = listener.accepts`)
 can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) cannot
-be used as `any P` yet; use a generic parameter or `some P` there. A protocol with `async`
+be used as `any P` yet; use a generic parameter or `some P` there. A generic member of a protocol
+extension (`func encode<T: Codec>(value: T)`) is fine: `any P` values have it too. A protocol with `async`
 requirements can (see [Concurrency](concurrency.md#async-protocol-requirements-and-function-parameters)).
 
 ```swift
@@ -1107,7 +1108,9 @@ print(total, next(), next())
 
 A composition works too: `any Named & Aged` (in an array, a parameter or a variable) holds
 any value that conforms to both, and converts to `any Named`. It is a box of a hidden trait that
-refines both protocols.
+refines both protocols. A composition can be named (`typealias Record = Named & Aged`) and used
+in a conformance list or as a generic bound (`struct Item: Record`, `<T: Record>`), but not yet
+as `any Record`; write `any Named & Aged` there.
 
 A `borrowing any P` parameter is a `&dyn P` and takes no box. An `any P` value cannot be printed
 or compared, so a struct holding one gets no automatic `Debug` or `Equatable`.

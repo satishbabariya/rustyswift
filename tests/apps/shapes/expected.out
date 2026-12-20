@@ -1,0 +1,19 @@
+a=3 b=2 c=1
+a=3 b=2 c=1 z=10 total 16
+y=2 z=3 x is -1
+4 keys: a=3 b=2 c=1 z=10
+2 keys: y=2 z=3
+tea 3.75 total 3.75
+Box(3) false true [Box(3), Box(5)] 2
+Box(#3) Box(1.5)
+true (2, 5.0)
+circle of area 3.14
+square of area 9.0
+circle of area 12.57
+biggest is a circle
+circles total 31.42, largest r=3.0
+doubled square 16.0
+[0, 2, 4, 6, 8] 56
+4 the THE QUICK BROWN FOX A B
+6 9 10 6
+true false 14

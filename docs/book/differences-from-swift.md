@@ -435,8 +435,12 @@ A `Set` or `Dictionary` index is an `Int`, the element's position in iteration o
 `ClosedRange`'s index is its element. A collection's `Index` must be copyable; a struct of copyable
 values is. Algorithms
 such as `map`, `filter`, `reversed()` and `prefix(_:)` on a collection return an Array, not a lazy
-view or a `SubSequence`. **Why:** the runtime's `Collection` trait gives one index type per
-collection, and Arrays are the one result type the rest of the language already handles.
+view or a `SubSequence`. A range subscript on the program's own collection (`ring[2..<5]`) and
+its `SubSequence` are a `Slice` that copies the elements it covers and keeps the base's
+indices. An `any Collection<T>` value is a copy of the elements in an Array, and an
+`any Sequence<T>` is a type-erased sequence. **Why:** the runtime's `Collection` trait gives one
+index type per collection, and Arrays are the one result type the rest of the language already
+handles.
 
 ### Rust's std instead of Foundation
 

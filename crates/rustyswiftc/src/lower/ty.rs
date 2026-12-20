@@ -164,6 +164,10 @@ impl<'a> Lcx<'a> {
             self.err(s.name.span, format!("`{}` is not supported in rustyswift: it reads a value as `Any`; use `KeyPath<Root, Value>`", s.name.name));
             return self.rb.ty_infer(sp);
         }
+        // `any Sequence<Int>`: an `AnySequence<Int>`; `any Collection<Int>`: an Array `[Int]` (`tyenv.rs`)
+        if let Some(x) = self.erased_std_sequence(t) {
+            return self.ty(&x, pos);
+        }
         // `S.Element` of a `SequenceOf` parameter is its fixed element type
         if let TypeKind::Path(segs) = &t.kind
             && let [s, e] = segs.as_slice()
@@ -174,6 +178,51 @@ impl<'a> Lcx<'a> {
         {
             let x = x.clone();
             return self.ty(&x, pos);
+        }
+        // `Index` and `SubSequence` in an `extension Collection`: the receiver's index type and
+        // the runtime's `Slice` of it (the extension trait then refines `Collection`, `item.rs`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let Some(seg) = match segs.as_slice() {
+                [seg] => Some(seg),
+                [s, seg] if s.name.name == "Self" && s.generic_args.is_empty() => Some(seg),
+                _ => None,
+            }
+            && seg.generic_args.is_empty()
+            && self.collection_self
+            && matches!(seg.name.name.as_str(), "Index" | "SubSequence")
+            && !self.is_generic_name(&seg.name.name)
+            && !self.ix.types.contains(&seg.name.name)
+        {
+            self.collection_assoc_used = true;
+            let me = self.rb.ty_name("Self", sp);
+            return if seg.name.name == "Index" {
+                self.rb.ty_qpath(me, self.rb.global_path(&["rustyswift_rt", "Collection"], sp), "Index", sp)
+            } else {
+                self.rb.ty_global_generic(&["rustyswift_rt", "Slice"], thin_vec::thin_vec![me], sp)
+            };
+        }
+        // `C.SubSequence` of a generic `C: Collection`: the runtime's `Slice<C>` (`c[i...]`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let [c, seg] = segs.as_slice()
+            && c.generic_args.is_empty()
+            && seg.generic_args.is_empty()
+            && seg.name.name == "SubSequence"
+            && c.name.name != "Self"
+            && self.is_generic_name(&c.name.name)
+            && self.generic_protocols(&c.name.name).iter().any(|p| super::is_collection_protocol(p) && !self.ix.protocols.contains_key(p))
+        {
+            let me = self.rb.ty_name(&c.name.name, sp);
+            return self.rb.ty_global_generic(&["rustyswift_rt", "Slice"], thin_vec::thin_vec![me], sp);
+        }
+        // `Slice<Base>`: the runtime's slice of a collection (`ring[a..<b]`)
+        if let TypeKind::Path(segs) = &t.kind
+            && let [seg] = segs.as_slice()
+            && let [base] = seg.generic_args.as_slice()
+            && super::is_runtime_slice(self.ix, &seg.name.name)
+            && !self.is_generic_name(&seg.name.name)
+        {
+            let base = self.ty(base, TyPos::Other);
+            return self.rb.ty_global_generic(&["rustyswift_rt", "Slice"], thin_vec::thin_vec![base], sp);
         }
         // inside a generic class, its bare name is the class with its own parameters
         // (`var next: Node?` in `Node<Key, Value>`)
@@ -329,6 +378,21 @@ impl<'a> Lcx<'a> {
             }
             TypeKind::Some(ps) => {
                 let mut bounds = self.bounds(ps);
+                // a `some Collection<T>` result is a sequence of its elements too (`for x in c`,
+                // `Array(c)`, passed on as a `some Sequence<T>`): `+ ::rustyswift_rt::Sequence<Element = T>`
+                if pos == TyPos::Return
+                    && let [p] = ps.as_slice()
+                    && let TypeKind::Path(segs) = &p.kind
+                    && let [seg] = segs.as_slice()
+                    && let [el] = seg.generic_args.as_slice()
+                    && super::is_collection_protocol(&seg.name.name)
+                    && !self.ix.protocols.contains_key(&seg.name.name)
+                {
+                    let el = self.ty(el, TyPos::Other);
+                    let mut path = self.rb.global_path(&["rustyswift_rt"], sp);
+                    path.segments.push(self.rb.segment_with_constraints("Sequence", sp, ThinVec::new(), vec![("Element".into(), el)]));
+                    bounds.push(self.rb.trait_bound(path, false));
+                }
                 // like a generic parameter, an opaque type is implicitly `Copyable` (#122)
                 if !ps.iter().any(|p| matches!(p.kind, TypeKind::Suppressed(_))) {
                     let clone = self.rb.global_path(&["std", "clone", "Clone"], sp);

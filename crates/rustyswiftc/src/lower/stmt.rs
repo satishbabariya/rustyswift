@@ -222,6 +222,17 @@ impl<'a> Lcx<'a> {
                 out.push(self.rb.semi(l));
             }
             StmtKind::For { label, is_case, is_await, pattern, seq, where_clause, body } => {
+                // `for t: any Plugin.Type in [A.self, B.self]`: the literal is an Array of the
+                // annotated type, `[A.self, B.self] as [any Plugin.Type]`
+                if let PatternKind::Typed(_, t) = &pattern.kind
+                    && matches!(seq.kind, ExprKind::Array(_))
+                {
+                    let arr = Type { kind: TypeKind::Array(Box::new(t.clone())), span: t.span };
+                    let seq = Expr { kind: ExprKind::Cast(Box::new(seq.clone()), CastKind::As, arr), span: seq.span };
+                    let f = StmtKind::For { label: label.clone(), is_case: *is_case, is_await: *is_await, pattern: pattern.clone(), seq, where_clause: where_clause.clone(), body: body.clone() };
+                    self.stmt_into(&Stmt { kind: f, span: s.span }, out);
+                    return;
+                }
                 // `for case let k as Key in events { … }` →
                 // `for __e in events { guard let k = __e as? Key[, where] else { continue }; … }`
                 if *is_case
@@ -1060,6 +1071,7 @@ impl<'a> Lcx<'a> {
                     let csp = self.sp(*span);
                     let owned = *is_let && self.core_owned_next(pattern, init.as_ref());
                     let bound_ty = self.optional_binding_type(pattern, ty.as_ref(), init.as_ref());
+                    let init_expr = init.as_ref();
                     let init = match init {
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
@@ -1070,12 +1082,18 @@ impl<'a> Lcx<'a> {
                             }
                         },
                     };
+                    // `guard let x: Int = r.get("x")`: the annotation binds a generic callee's
+                    // result type (`let Some(x): Option<i64> = …`)
+                    let annot = match (ty, init_expr) {
+                        (Some(t), Some(Expr { kind: ExprKind::Call(..), .. })) => Some(self.ty(&Type { kind: TypeKind::Optional(Box::new(t.clone())), span: t.span }, TyPos::Other)),
+                        _ => None,
+                    };
                     let inner = self.pat_irrefutable(pattern, !*is_let);
                     let p = self.rb.pat_some(inner, csp);
                     let els = self.block(else_block);
                     self.unshadow(pattern);
                     self.bind_pattern(pattern, bound_ty.as_ref());
-                    out.push(self.rb.local(p, None, Some(init), Some(els), csp));
+                    out.push(self.rb.local(p, annot, Some(init), Some(els), csp));
                     if !owned {
                         out.extend(self.rebind_in(pattern, !*is_let, &others));
                     }

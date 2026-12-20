@@ -1,0 +1,14 @@
+known: counter, reverse, upper
+true false true
+upper: HELLO
+reverse: desserts
+counter: 4 chars letters
+unhandled: plain
+["counter (priority 9)", "reverse, the backwards one", "upper (priority 0)"]
+[9, 5, 0]
+[counter][reverse][upper]
+5 u upper (priority 0)
+["letters"]
+1 1
+["reverse, the backwards one", "upper (priority 0)"] ["ba"]
+["reverse", "upper"]
