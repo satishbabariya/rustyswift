@@ -128,6 +128,15 @@ pub trait ClassObject: Any {
     fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>>;
     /// The `TypeId` of the dynamic class's storage (for [`ts_downcast_arc`]).
     fn ts_object_type_id(&self) -> std::any::TypeId;
+    /// The object's address, its identity (`===`, `ObjectIdentifier`): its own, or for a
+    /// [`SharedObject`], the `Sendable` object it holds.
+    fn ts_addr(&self) -> *const () {
+        self as *const Self as *const ()
+    }
+    /// For a [`SharedObject`]: how a weak reference to it reaches the `Sendable` object.
+    fn ts_shared_weak(&self) -> Option<Rc<dyn SharedRevive>> {
+        None
+    }
 }
 
 impl<T: Class> ClassObject for T {
@@ -167,6 +176,12 @@ impl<T: ?Sized + ClassObject> ClassObject for Rc<T> {
     fn ts_object_type_id(&self) -> std::any::TypeId {
         (**self).ts_object_type_id()
     }
+    fn ts_addr(&self) -> *const () {
+        (**self).ts_addr()
+    }
+    fn ts_shared_weak(&self) -> Option<Rc<dyn SharedRevive>> {
+        (**self).ts_shared_weak()
+    }
 }
 
 /// A `Sendable` class reference (or an `any P` of a class-constrained protocol that refines
@@ -189,6 +204,94 @@ impl<T: ?Sized + ClassObject> ClassObject for Arc<T> {
     fn ts_object_type_id(&self) -> std::any::TypeId {
         (**self).ts_object_type_id()
     }
+    fn ts_addr(&self) -> *const () {
+        (**self).ts_addr()
+    }
+}
+
+/// A `Sendable` class object (an `Arc`) where an `Rc` of a class object is expected: as
+/// `AnyObject` (`Rc<dyn ClassObject>`), as an `any P` of a class-constrained protocol that does
+/// not refine `Sendable` (`Rc<dyn P>`, through the blanket `impl P for SharedObject<__T>`), or
+/// thrown (`ClassError`). It is the object for everything Swift can observe: its identity is the
+/// `Sendable` object's ([`ClassObject::ts_addr`]), it prints as it, `as?` finds it
+/// ([`ts_downcast_shared`]), and a weak reference to it follows the `Sendable` object, not this
+/// wrapper ([`ClassObject::ts_shared_weak`]).
+///
+/// ```text
+/// let o: AnyObject = token      →  (::rustyswift_rt::ts_share(token) as Rc<dyn ClassObject>)
+/// ```
+pub struct SharedObject<T: ?Sized>(pub Arc<T>);
+
+impl<T: ?Sized> std::ops::Deref for SharedObject<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+impl<T: ?Sized> fmt::Debug for SharedObject<T>
+where
+    Arc<T>: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// `x as AnyObject` (or as `any P`, or thrown) for a `Sendable` class object `x`.
+pub fn ts_share<T>(object: Arc<T>) -> Rc<SharedObject<T>> {
+    Rc::new(SharedObject(object))
+}
+
+impl<T: ?Sized + ClassObject> ClassObject for SharedObject<T> {
+    fn ts_class_name(&self) -> &'static str {
+        (*self.0).ts_class_name()
+    }
+    fn ts_object_description(&self) -> String {
+        (*self.0).ts_object_description()
+    }
+    fn ts_as_any(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+    fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>> {
+        (target == std::any::TypeId::of::<Arc<T>>()).then(|| Box::new(Arc::clone(&self.0)) as Box<dyn Any>)
+    }
+    fn ts_object_type_id(&self) -> std::any::TypeId {
+        (*self.0).ts_object_type_id()
+    }
+    fn ts_addr(&self) -> *const () {
+        Arc::as_ptr(&self.0) as *const ()
+    }
+    fn ts_shared_weak(&self) -> Option<Rc<dyn SharedRevive>> {
+        Some(Rc::new(Arc::downgrade(&self.0)))
+    }
+}
+
+/// A weak reference to a `Sendable` object held in a [`SharedObject`]: it makes a new wrapper
+/// while the object is alive.
+pub trait SharedRevive {
+    /// `Rc::into_raw` of a new `Rc<SharedObject<T>>`, or `None` once the object is gone.
+    fn ts_revive(&self) -> Option<*const ()>;
+    /// The object's address.
+    fn ts_revive_addr(&self) -> *const ();
+}
+impl<T: ?Sized + 'static> SharedRevive for std::sync::Weak<T> {
+    fn ts_revive(&self) -> Option<*const ()> {
+        self.upgrade().map(|a| Rc::into_raw(Rc::new(SharedObject(a))) as *const ())
+    }
+    fn ts_revive_addr(&self) -> *const () {
+        self.as_ptr() as *const ()
+    }
+}
+
+/// `x as? C` / `x is C` for a `Sendable` class `C` and an `AnyObject` or class-constrained
+/// existential `x` (an `Rc<dyn …>` holding a [`SharedObject`]).
+pub fn ts_downcast_shared<T: 'static, U: ?Sized + ClassObject>(object: &Rc<U>) -> Option<Arc<T>> {
+    Rc::clone(object).ts_as_any().downcast::<SharedObject<T>>().ok().map(|w| Arc::clone(&w.0))
+}
+
+/// [`ts_downcast_shared`] of the class object an `any Error` holds ([`ts_error_object`]).
+pub fn ts_downcast_shared_object<T: 'static>(object: Option<Rc<dyn ClassObject>>) -> Option<Arc<T>> {
+    object.and_then(|o| ts_downcast_shared::<T, dyn ClassObject>(&o))
 }
 
 /// `x as? C` / `x is C` for a `Sendable` class `C` and an `x` of a class-constrained protocol
@@ -453,13 +556,13 @@ impl<T: ?Sized + ClassObject> SelfRef<T> {
     /// `[weak self]`: a weak reference to this object.
     #[inline]
     pub fn weak(&self) -> WeakRef<T> {
-        WeakRef(Some(self.0.clone()))
+        WeakRef(Some(RcWeak::Local(self.0.clone())))
     }
 
     /// `[unowned self]`: an unowned reference to this object.
     #[inline]
     pub fn unowned(&self) -> Unowned<T> {
-        Unowned(self.0.clone())
+        Unowned(RcWeak::Local(self.0.clone()))
     }
 
     /// `ObjectIdentifier(self)` without a retain.
@@ -553,20 +656,46 @@ pub trait RefPtr: Clone {
     /// The object's address (its identity), alive or not.
     fn ts_weak_addr(weak: &Self::WeakPtr) -> *const ();
 }
-impl<T: ?Sized> RefPtr for Rc<T> {
+/// The weak pointer of an `Rc` reference ([`RefPtr`]): an `rc::Weak`, or for a [`SharedObject`]
+/// (a `Sendable` object as `AnyObject` or `any P`), a weak reference to the `Sendable` object,
+/// with the `dyn` metadata to make a new wrapper of the same type.
+pub enum RcWeak<T: ?Sized> {
+    Local(Weak<T>),
+    Shared(Rc<dyn SharedRevive>, <T as std::ptr::Pointee>::Metadata),
+}
+impl<T: ?Sized> Clone for RcWeak<T> {
+    fn clone(&self) -> Self {
+        match self {
+            RcWeak::Local(w) => RcWeak::Local(w.clone()),
+            RcWeak::Shared(r, m) => RcWeak::Shared(Rc::clone(r), *m),
+        }
+    }
+}
+impl<T: ?Sized + ClassObject> RefPtr for Rc<T> {
     type Target = T;
-    type WeakPtr = Weak<T>;
+    type WeakPtr = RcWeak<T>;
     #[inline]
-    fn ts_weak_ptr(&self) -> Weak<T> {
-        Rc::downgrade(self)
+    fn ts_weak_ptr(&self) -> RcWeak<T> {
+        match (**self).ts_shared_weak() {
+            Some(r) => RcWeak::Shared(r, std::ptr::metadata(Rc::as_ptr(self))),
+            None => RcWeak::Local(Rc::downgrade(self)),
+        }
     }
     #[inline]
-    fn ts_upgrade_ptr(weak: &Weak<T>) -> Option<Self> {
-        weak.upgrade()
+    fn ts_upgrade_ptr(weak: &RcWeak<T>) -> Option<Self> {
+        match weak {
+            RcWeak::Local(w) => w.upgrade(),
+            // SAFETY: `raw` is `Rc::into_raw` of a new `Rc<SharedObject<C>>`, and `m` is the
+            // metadata of the `Rc<T>` it was made from, a `SharedObject<C>` of the same `C`.
+            RcWeak::Shared(r, m) => r.ts_revive().map(|raw| unsafe { Rc::from_raw(std::ptr::from_raw_parts::<T>(raw, *m)) }),
+        }
     }
     #[inline]
-    fn ts_weak_addr(weak: &Weak<T>) -> *const () {
-        weak.as_ptr() as *const ()
+    fn ts_weak_addr(weak: &RcWeak<T>) -> *const () {
+        match weak {
+            RcWeak::Local(w) => w.as_ptr() as *const (),
+            RcWeak::Shared(r, _) => r.ts_revive_addr(),
+        }
     }
 }
 impl<T: ?Sized> RefPtr for Arc<T> {
@@ -670,7 +799,7 @@ pub trait StrongRef {
     /// A new strong reference, or `None` for `nil` (or a dead weak reference).
     fn ts_strong(&self) -> Option<Self::Ptr>;
 }
-impl<T: ?Sized> StrongRef for Rc<T> {
+impl<T: ?Sized + ClassObject> StrongRef for Rc<T> {
     type Ptr = Rc<T>;
     fn ts_strong(&self) -> Option<Rc<T>> {
         Some(Rc::clone(self))
@@ -682,7 +811,7 @@ impl<T: ?Sized> StrongRef for Arc<T> {
         Some(Arc::clone(self))
     }
 }
-impl<T: ?Sized> StrongRef for Option<Rc<T>> {
+impl<T: ?Sized + ClassObject> StrongRef for Option<Rc<T>> {
     type Ptr = Rc<T>;
     fn ts_strong(&self) -> Option<Rc<T>> {
         self.clone()
@@ -806,9 +935,9 @@ pub fn ts_object_addr<T: ?Sized>(object: &T) -> Option<ObjectIdentifier> {
     Some(addr(object as *const T))
 }
 
-impl<T: ?Sized> ObjectRef for Rc<T> {
+impl<T: ?Sized + ClassObject> ObjectRef for Rc<T> {
     fn ts_object_id(&self) -> Option<ObjectIdentifier> {
-        Some(addr(Rc::as_ptr(self)))
+        Some(addr((**self).ts_addr()))
     }
 }
 impl<T: ?Sized> ObjectRef for Arc<T> {

@@ -177,16 +177,6 @@ impl<'a> Lcx<'a> {
                 _ => None,
             }))
             .collect();
-        // a class-constrained protocol's existential is an `Rc<dyn P>`
-        for p in self.ix.owners_for(name).into_iter().skip(1) {
-            if self.ix.class_protocols.contains(&p) && !self.is_arc_class_protocol(&p) {
-                self.err(s.name.span, format!("'Sendable' class '{name}' cannot conform to class-constrained protocol '{p}' yet"));
-            }
-        }
-        // a thrown class object is an `Rc<dyn ClassObject>` (`ClassError`)
-        if self.ix.owners_for(name).iter().any(|p| p == "Error") && !self.ix.protocols.contains_key("Error") {
-            self.err(s.name.span, format!("'Sendable' class '{name}' cannot conform to 'Error' yet"));
-        }
         let generic_word = if s.generics.params.is_empty() { "class" } else { "generic class" };
         for p in &info.props {
             match p.kind {

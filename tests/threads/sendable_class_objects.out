@@ -1,0 +1,23 @@
+sensor10 overheat 10 true
+sensor11=33 true
+sensor12=36 true
+sensor13=39 true
+sensor14=42 true
+sensor15 overheat 15 true
+sensor16=48 true
+sensor17=51 true
+sensor18=54 true
+sensor19=57 true
+sensor1=3 true
+sensor20 overheat 20 true
+sensor2=6 true
+sensor3=9 true
+sensor4=12 true
+sensor5 overheat 5 true
+sensor6=18 true
+sensor7=21 true
+sensor8=24 true
+sensor9=27 true
+even 10
+watched true
+objects 20

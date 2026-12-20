@@ -322,6 +322,9 @@ impl<'a> Lcx<'a> {
                 return self.rb.err_expr(sp);
             };
             ("ts_downcast_dyn_object", t)
+        } else if self.is_sendable_class(target) {
+            // a `Sendable` object thrown (a `SharedObject` in the `ClassError`)
+            ("ts_downcast_shared_object", self.class_target_ty(ty, "shared cast", ty.span))
         } else {
             ("ts_downcast_object", self.class_target_ty(ty, "cast", ty.span))
         };
@@ -341,9 +344,11 @@ impl<'a> Lcx<'a> {
     /// A thrown class object as an untyped error: `ClassError(v as Rc<dyn ClassObject>)`, which
     /// `From` boxes (`Rc<C>` cannot implement `Error` itself).
     pub fn class_error_value(&mut self, e: &Expr, v: PExpr, sp: rustc_span::Span) -> PExpr {
-        if self.type_of(e).and_then(|t| self.class_of_type(&t)).is_none() {
+        let Some(c) = self.type_of(e).and_then(|t| self.class_of_type(&t)) else {
             return v;
-        }
+        };
+        // (a `Sendable` object in a `SharedObject`)
+        let v = if self.is_sendable_class(&c) { self.rb.call_global(&["rustyswift_rt", "ts_share"], thin_vec![v], sp) } else { v };
         let b = self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "ClassObject"], sp), false);
         let t = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![self.rb.ty_dyn(thin_vec![b], sp)], sp);
         let c = self.rb.cast(self.rb.paren(v, sp), t, sp);
@@ -947,7 +952,21 @@ impl<'a> Lcx<'a> {
                 let target = self.ty(&t, TyPos::Other);
                 let o = self.gensym("o");
                 let param = self.rb.param(self.rb.pat_ident(&o, false, sp), self.rb.ty_infer(sp), sp);
-                let body = self.rb.block_expr(self.rb.block_of_expr(self.rb.expr_ident(&o, sp)), None);
+                // a `Sendable` object into an `Rc<dyn P>`: in a `SharedObject`
+                let shared = !self.is_arc_existential(&t)
+                    && self
+                        .type_of(rhs)
+                        .map(|rt| match self.norm_ty(&rt).kind {
+                            TypeKind::Optional(i) => *i,
+                            _ => rt,
+                        })
+                        .and_then(|rt| self.class_of_type(&rt))
+                        .is_some_and(|c| self.is_sendable_class(&c));
+                let mut ov = self.rb.expr_ident(&o, sp);
+                if shared {
+                    ov = self.rb.call_global(&["rustyswift_rt", "ts_share"], thin_vec![ov], sp);
+                }
+                let body = self.rb.block_expr(self.rb.block_of_expr(ov), None);
                 let clo = self.rb.closure(thin_vec![param], Some(target), body, false, sp);
                 self.rb.method(s, "map", sp, thin_vec![clo], sp)
             }
@@ -1274,14 +1293,13 @@ impl<'a> Lcx<'a> {
         if matches!(e.kind, ExprKind::Nil | ExprKind::Ternary(..)) || self.class_of_expr(e).is_none() {
             return None;
         }
-        // a `Sendable` class is an `Arc`, which no `Rc<dyn P>` can hold (`sendable.rs`); an
-        // `Arc<dyn P>` can
-        if let Some(c) = self.class_of_expr(e).filter(|c| self.is_sendable_class(c) && !self.is_arc_existential(expected)) {
-            let target = super::globals::type_source(&self.norm_cow(expected));
-            self.err(e.span, format!("a value of 'Sendable' class '{c}' cannot be converted to '{target}' yet"));
-            return Some(self.rb.err_expr(sp));
+        // a `Sendable` class is an `Arc`: an `Rc<dyn P>` (or `AnyObject`) holds it in a
+        // `SharedObject` (`ts_share`); an `Arc<dyn P>` holds it as it is
+        let shared = self.class_of_expr(e).is_some_and(|c| self.is_sendable_class(&c) && !self.is_arc_existential(expected));
+        let mut v = self.expr_with_none(e);
+        if shared {
+            v = self.rb.call_global(&["rustyswift_rt", "ts_share"], thin_vec![v], sp);
         }
-        let v = self.expr_with_none(e);
         let t = self.ty(expected, TyPos::Other);
         let p = self.rb.paren(v, sp);
         Some(self.rb.cast(p, t, sp))
@@ -1370,11 +1388,20 @@ impl<'a> Lcx<'a> {
         if self.is_dispatch_class(&target) {
             return Some(self.dispatch_cast(inner, kind, &target, ty, sp));
         }
-        // from an `Arc<dyn P>` (`is_arc_existential`) to a `Sendable` class
-        let arc = self.is_sendable_class(&target) && it.as_ref().is_some_and(|t| self.is_arc_existential(t));
-        let storage = self.class_target_ty(ty, if arc { "arc cast" } else { "cast" }, ty.span);
+        // to a `Sendable` class: from an `Arc<dyn P>` (`is_arc_existential`), or from an
+        // `Rc<dyn …>` holding a `SharedObject`
+        let sendable = self.is_sendable_class(&target);
+        let arc = sendable && it.as_ref().is_some_and(|t| self.is_arc_existential(t));
+        let storage = self.class_target_ty(ty, if sendable { "shared cast" } else { "cast" }, ty.span);
         let r_ = self.cast_source(inner, sp);
-        let mut path = self.rb.global_path(&["rustyswift_rt", if arc { "ts_downcast_arc" } else { "ts_downcast" }], sp);
+        let f = if arc {
+            "ts_downcast_arc"
+        } else if sendable {
+            "ts_downcast_shared"
+        } else {
+            "ts_downcast"
+        };
+        let mut path = self.rb.global_path(&["rustyswift_rt", f], sp);
         path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
             span: sp,
             args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(storage)), r::AngleBracketedArg::Arg(r::GenericArg::Type(self.rb.ty_infer(sp)))],

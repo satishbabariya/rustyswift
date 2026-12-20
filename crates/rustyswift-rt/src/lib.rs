@@ -83,7 +83,7 @@
 //! `docs/DESIGN.md` ("Unicode strings").
 
 #![allow(non_snake_case, incomplete_features, internal_features)]
-#![feature(auto_traits, negative_impls, specialization, core_intrinsics, rustc_attrs, trusted_len, unboxed_closures, fn_traits, coerce_unsized, unsize)]
+#![feature(auto_traits, negative_impls, ptr_metadata, specialization, core_intrinsics, rustc_attrs, trusted_len, unboxed_closures, fn_traits, coerce_unsized, unsize)]
 // `_isDebugAssertConfiguration()` is evaluated in the program that inlines it (`functions.rs`)
 #![rustc_preserve_ub_checks]
 
@@ -133,7 +133,7 @@ pub use class::{
     AnyObject, Class, ClassMeta, ClassObject, ClassType, Field, ObjectIdentifier, ObjectRef, RefPtr, SelfRef, SendableSelfRef, StrongRef, Unowned, WeakRef,
     KeepAlive, alloc, alloc_sendable, swift_type_name, ts_downcast, ts_downcast_dyn, ts_downcast_dyn_object, ts_downcast_object, ts_downcast_send_object, ts_identical,
     ClassError, ts_error_object,
-    ts_downcast_arc, ts_keep_alive, ts_object_addr, ts_strong,
+    ts_downcast_arc, ts_downcast_shared, ts_downcast_shared_object, ts_keep_alive, ts_object_addr, ts_share, ts_strong, RcWeak, SharedObject, SharedRevive,
 };
 pub use errors::{
     AnyError, SwiftError, ts_err_ref, Catch, CatchDyn, CatchSame, ts_result_catching, ts_try_opt, ts_try_pred, ts_try_run, ts_try_top, ts_try_unit, ts_try_unwrap_all,
