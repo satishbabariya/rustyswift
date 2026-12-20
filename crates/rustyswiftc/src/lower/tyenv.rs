@@ -2017,7 +2017,10 @@ impl<'a> Lcx<'a> {
                 let ty = self.infer_init_args(&n, ty, &f, args);
                 return Some(if f.failable { mk(TypeKind::Optional(Box::new(ty))) } else { ty });
             }
-            if self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.failable)) {
+            // (a failable initializer with these labels was not picked: unknown; the memberwise
+            // initializer of a struct whose initializers are all in extensions: the struct)
+            let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+            if self.ix.inits.get(&n).is_some_and(|v| v.iter().any(|i| i.failable && (i.labels == labels || self.ix.structs[&n].body_init))) {
                 return None;
             }
             return Some(self.infer_struct_args(&n, ty, args));

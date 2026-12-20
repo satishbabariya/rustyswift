@@ -14,8 +14,13 @@
 //! - `type(of: x)` for `x: any P` is the metatype of the value's dynamic type, through the
 //!   existential's copy support (`__TsClone_P::__ts_meta_P`).
 //!
-//! A member whose parameters mention `Self`, whose result has `Self` inside another type, an
-//! `async` one, or a generic one is not on the metatype (rustc then reports the call).
+//! - an `async` member returns its future, boxed, and the call awaits it;
+//! - a class of a hierarchy that conforms is `ClassType<dyn R__Meta>` of the topmost conforming
+//!   class `R`, which implements `__TsMeta_P` through the metatype's initializer slots (an object
+//!   of the dynamic class); `type(of: x)` gives it through `P::__ts_meta_dyn_P`.
+//!
+//! A member whose parameters mention `Self`, whose result has `Self` inside another type, or a
+//! generic one is not on the metatype (rustc then reports the call).
 
 use rustc_ast as r;
 use rustc_ast_pretty::pprust;
@@ -25,6 +30,25 @@ use rustyswift_syntax::ast::*;
 
 use super::Lcx;
 use crate::rb::PExpr;
+
+/// A member of `__TsMeta_P`: its name, its parameters (`, size: i64`), the arguments it passes
+/// (`size`), its result, and the conversion of the type's own result (`existential_meta_items`).
+#[derive(Clone)]
+pub struct MetaMember {
+    pub name: String,
+    pub params: String,
+    pub args: String,
+    pub ret: String,
+    pub conv: String,
+    pub is_init: bool,
+    /// the result is a boxed future (`async_ret`)
+    pub is_async: bool,
+}
+
+/// The result of an `async` member of `__TsMeta_P`: a boxed future of `ret`.
+fn async_ret(ret: &str) -> String {
+    format!("::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = {ret}> + '_>>")
+}
 
 /// Whether Rust type text `t` names `Self` (as a whole word).
 fn names_self(t: &str) -> bool {
@@ -44,10 +68,12 @@ impl Lcx<'_> {
         let up = format!("|__v| ::std::boxed::Box::new(__v) as {boxed}");
         let (mut decls, mut impls) = (String::new(), String::new());
         let (mut glue_decls, mut glue_impls) = (String::new(), String::new());
+        let inits: Vec<String> = self.ix.inits.get(p).map(|v| v.iter().map(|f| f.mangled.clone()).collect()).unwrap_or_default();
+        let mut members = vec![];
         for a in items {
             let r::AssocItemKind::Fn(f) = &a.kind else { continue };
             let name = f.ident.name.to_string();
-            if f.sig.decl.has_self() || name.starts_with("__ts_") || f.sig.header.coroutine_marker.is_some() || !f.generics.params.is_empty() {
+            if f.sig.decl.has_self() || name.starts_with("__ts_") || !f.generics.params.is_empty() {
                 continue;
             }
             let mut params = vec![];
@@ -88,12 +114,17 @@ impl Lcx<'_> {
             };
             let ps: Vec<String> = params.iter().map(|(n, t)| format!(", {n}: {t}")).collect();
             let args: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
+            let is_async = f.sig.header.coroutine_marker.is_some();
             let call = format!("<__T as {p}>::{name}({})", args.join(", "));
+            let call = if is_async { format!("{call}.await") } else { call };
             let body = if conv == "__MAP" { format!("::std::boxed::Box::new({call}) as {boxed}") } else { format!("{call}{conv}") };
-            if conv.is_empty() {
+            // an `async` member: its future, boxed (`existential_meta_member` awaits it)
+            let (ret, body) = if is_async { (async_ret(&ret), format!("::std::boxed::Box::pin(async move {{ {body} }})")) } else { (ret, body) };
+            if conv.is_empty() && !is_async {
                 glue_decls.push_str(&format!("fn __ts_s_{name}(&self{}) -> {ret};\n", ps.concat()));
                 glue_impls.push_str(&format!("#[allow(unused_variables)] fn __ts_s_{name}(&self{}) -> {ret} {{ {body} }}\n", ps.concat()));
             }
+            members.push(MetaMember { name: name.clone(), params: ps.concat(), args: args.join(", "), ret: ret.clone(), conv: conv.clone(), is_init: inits.contains(&name), is_async });
             decls.push_str(&format!("fn {name}(&self{}) -> {ret};\n", ps.concat()));
             impls.push_str(&format!("#[allow(unused_variables)] fn {name}(&self{}) -> {ret} {{ {body} }}\n", ps.concat()));
         }
@@ -103,11 +134,77 @@ impl Lcx<'_> {
              impl ::std::fmt::Debug for dyn __TsMeta_{p} {{ fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ f.write_str(&self.__ts_meta_name()) }} }}\n\
 "
         );
+        self.exist_meta_members.insert(p.to_string(), members);
         let out: ThinVec<Box<r::Item>> = crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect();
         if out.len() != 3 {
             self.err(rustyswift_syntax::Span::DUMMY, "internal error: could not build the metatype support for `any P.Type`");
         }
         (out, glue_decls, glue_impls)
+    }
+
+    /// The class of a hierarchy whose metatype stands for class `c`'s in an `any P.Type`: the
+    /// topmost class (`c` or a superclass) that conforms to `P`.
+    pub fn existential_meta_root(&self, c: &str, p: &str) -> Option<String> {
+        if !self.in_hierarchy(c) || !self.ix.owners_for(c).iter().any(|o| o == p) {
+            return None;
+        }
+        let mut r = c.to_string();
+        while let Some(s) = self.ix.hierarchy.superclass.get(&r) {
+            if !self.ix.owners_for(s).iter().any(|o| o == p) {
+                break;
+            }
+            r = s.clone();
+        }
+        self.is_meta_class(&r).then_some(r)
+    }
+
+    /// Does some class of a hierarchy conform to `P` (so `__TsMeta_P` is implemented for its
+    /// metatype, `existential_meta_class_items`)?
+    pub fn existential_meta_has_classes(&self, p: &str) -> bool {
+        self.ix.classes.keys().any(|c| self.existential_meta_root(c, p).is_some())
+    }
+
+    /// `impl __TsMeta_P for ClassType<dyn R__Meta>` for the root `R` of a hierarchy that
+    /// conforms to `P`: an initializer through the metatype's slot (so it makes an object of the
+    /// dynamic class), any other member through the class's reference, `Rc<dyn R__Class>`.
+    /// And the override of `P::__ts_meta_dyn_P` in `impl P for Rc<dyn C__Class>`, the dynamic
+    /// class's metatype for `type(of: x)`.
+    pub fn existential_meta_class_items(&mut self, p: &str, r: &str, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let Some(members) = self.exist_meta_members.get(p).cloned() else { return ThinVec::new() };
+        let boxed = format!("::std::boxed::Box<dyn {p}>");
+        let rc = format!("::std::rc::Rc<dyn {r}__Class>");
+        let mut impls = String::new();
+        for m in &members {
+            let call = if m.is_init {
+                // the slot of the class (`r` or a superclass) that declares the initializer
+                let mut c = r.to_string();
+                loop {
+                    if self.ix.inits.get(&c).is_some_and(|v| v.iter().any(|f| f.mangled == m.name)) {
+                        break;
+                    }
+                    match self.ix.hierarchy.superclass.get(&c) {
+                        Some(s) => c = s.clone(),
+                        None => return ThinVec::new(),
+                    }
+                }
+                let sep = if m.args.is_empty() { "" } else { ", " };
+                format!("{r}__Meta::__init_{c}_{}(self.0{sep}{})", m.name, m.args)
+            } else {
+                format!("<{rc} as {p}>::{}({})", m.name, m.args)
+            };
+            let call = if m.is_async { format!("{call}.await") } else { call };
+            let body = if m.conv == "__MAP" { format!("::std::boxed::Box::new({call}) as {boxed}") } else { format!("{call}{}", m.conv) };
+            let body = if m.is_async { format!("::std::boxed::Box::pin(async move {{ {body} }})") } else { body };
+            impls.push_str(&format!("#[allow(unused_variables)] fn {}(&self{}) -> {} {{ {body} }}\n", m.name, m.params, m.ret));
+        }
+        let src = format!(
+            "#[allow(non_snake_case)] impl __TsMeta_{p} for ::rustyswift_rt::ClassType<dyn {r}__Meta> {{ {impls} fn __ts_meta_name(&self) -> ::std::string::String {{ ::rustyswift_rt::SwiftDescription::description(self) }} }}\n"
+        );
+        let out: ThinVec<Box<r::Item>> = crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect();
+        if out.len() != 1 {
+            self.err(rustyswift_syntax::Span::DUMMY, "internal error: could not build the metatype support for `any P.Type` of a class");
+        }
+        out
     }
 
     /// `Self.kind` / `Self.named(x)` in an instance member of an extension of `P` (`any P`
@@ -197,10 +294,19 @@ impl Lcx<'_> {
                 _ => return None,
             },
         };
-        if self.in_hierarchy(&x) || self.ix.protocols.contains_key(&x) || !self.ix.structs.get(&x).is_none_or(|s| s.generic_params.is_empty()) {
+        let sp = self.sp(e.span);
+        let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsMeta_{p}")], sp), false)], sp);
+        let target = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp);
+        // a class of a hierarchy: its metatype as the root conformer's, `ClassType<dyn R__Meta>`
+        if self.in_hierarchy(&x) {
+            let root = self.existential_meta_root(&x, &p)?;
+            let v = self.expr_with(e, Some(&super::meta::metatype_of(&root)));
+            let rc = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec::thin_vec![v], sp);
+            return Some(self.rb.cast(rc, target, sp));
+        }
+        if self.ix.protocols.contains_key(&x) || !self.ix.structs.get(&x).is_none_or(|s| s.generic_params.is_empty()) {
             return None;
         }
-        let sp = self.sp(e.span);
         let m = if matches!(&e.kind, ExprKind::Member(_, n) if n.name == "self") {
             let ty = self.ty(&crate::index::named_type(&x), super::ty::TyPos::Other);
             let f = self.turbofish(&["rustyswift_rt", "ts_metatype"], ty, sp);
@@ -209,8 +315,6 @@ impl Lcx<'_> {
             self.expr_with(e, None)
         };
         let rc = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec::thin_vec![m], sp);
-        let dynt = self.rb.ty_dyn(thin_vec::thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsMeta_{p}")], sp), false)], sp);
-        let target = self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec::thin_vec![dynt], sp);
         Some(self.rb.cast(rc, target, sp))
     }
 
@@ -293,6 +397,7 @@ impl Lcx<'_> {
         }
         let trait_ = format!("__TsMeta_{p}");
         let call = self.rb.call(self.rb.expr_path(self.rb.path(&[&trait_, &f.mangled], sp)), out, sp);
+        let call = if f.is_async { self.awaited(call, true, sp) } else { call };
         // a throwing member's call is a `Result`, unwrapped by its `try`
         Some(if f.throws && self.in_known_try() { self.apply_try_inner(call, sp) } else { call })
     }

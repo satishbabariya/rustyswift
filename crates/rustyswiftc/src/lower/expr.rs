@@ -5723,6 +5723,8 @@ impl<'a> Lcx<'a> {
             let recv_elem = match callee {
                 Callee::Method(_, Some(t)) => match self.norm_ty(t).kind {
                     TypeKind::Array(e) => Some(*e),
+                    // `try T(text: s).map { $0.v }`: an optional of a generic parameter
+                    TypeKind::Optional(e) if matches!(base, "map" | "flatMap") && matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && self.is_generic_name(&segs[0].name.name)) => Some(*e),
                     // `w.map { $0.isLetter ? $0 : " " }`: a string's elements are `Character`s (#209)
                     _ if self.is_type_named(t, "String") => Some(crate::index::named_type("Character")),
                     // `s.map { "\($0)" }` with `S: Sequence`: `S.Element` (#384)

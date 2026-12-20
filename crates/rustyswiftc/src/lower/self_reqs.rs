@@ -263,6 +263,15 @@ impl Lcx<'_> {
     }
 
     /// The dispatch trait object of `Rc<dyn C__Class<…>>`, if `t` is one.
+    /// `C` of `dyn C__Class`.
+    fn dyn_class_name(t: &r::Ty) -> Option<String> {
+        let r::TyKind::TraitObject(bounds, _) = &t.kind else { return None };
+        bounds.iter().find_map(|b| match b {
+            r::GenericBound::Trait(t) => t.trait_ref.path.segments.last().and_then(|s| s.ident.name.as_str().strip_suffix("__Class").map(str::to_string)),
+            _ => None,
+        })
+    }
+
     fn dyn_class_ref(t: &r::Ty) -> Option<Box<r::Ty>> {
         let r::TyKind::Path(None, p) = &t.kind else { return None };
         let last = p.segments.last()?;
@@ -336,6 +345,7 @@ impl Lcx<'_> {
         }
         let mut extra = ThinVec::new();
         let mut reported: crate::fx::HashSet<(String, String)> = Default::default();
+        let mut class_metas: crate::fx::HashSet<(String, String)> = Default::default();
         for it in items.iter_mut() {
             let r::ItemKind::Impl(im) = &mut it.kind else { continue };
             let Some(tr) = &im.of_trait else { continue };
@@ -468,6 +478,25 @@ impl Lcx<'_> {
                     extra.push(self.rb.impl_(g, None, im.self_ty.clone(), inherent, sp));
                 }
             } else if let Some(dynty) = Self::dyn_class_ref(&im.self_ty) {
+                // `any P.Type` of a hierarchy's class (`exist_meta.rs`): `type(of: x)` is the
+                // dynamic class's metatype
+                if let Some(c) = Self::dyn_class_name(&dynty)
+                    && self.existential_protos.contains(&p)
+                    && self.exist_meta_members.contains_key(&p)
+                    && let Some(root) = self.existential_meta_root(&c, &p)
+                {
+                    let src = format!(
+                        "impl X {{ fn __ts_meta_dyn_{p}(&self) -> ::std::option::Option<::std::rc::Rc<dyn __TsMeta_{p}>> where Self: 'static {{ ::std::option::Option::Some(::std::rc::Rc::new(::rustyswift_rt::ClassType(self.__meta_{root}())) as ::std::rc::Rc<dyn __TsMeta_{p}>) }} }}"
+                    );
+                    for parsed in crate::tokens::parse_items(&self.sess.psess, &src, sp) {
+                        if let r::ItemKind::Impl(pi) = parsed.kind {
+                            im.items.extend(pi.items);
+                        }
+                    }
+                    if class_metas.insert((p.clone(), root.clone())) {
+                        extra.extend(self.existential_meta_class_items(&p, &root, sp));
+                    }
+                }
                 // `impl P for Rc<dyn C__Class>`: the dynamic class's witness, downcast; an
                 // initializer is the class's own (`<C as P>::__ts_obj_init__v(v)`)
                 for q in reqs.iter().filter(|q| (!q.is_static || q.is_init) && (q.plain_self || q.optional) && q.decl.sig.header.coroutine_marker.is_none()) {
