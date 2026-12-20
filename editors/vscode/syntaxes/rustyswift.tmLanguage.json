@@ -77,6 +77,9 @@
           "include": "#contextual-ownership"
         },
         {
+          "include": "#contextual-type-modifier"
+        },
+        {
           "include": "#type-names"
         },
         {
@@ -310,6 +313,11 @@
     "contextual-ownership": {
       "name": "keyword.operator.ownership.rustyswift",
       "match": "\\b(?:borrow|consume|copy)\\b(?=\\s+[A-Za-z_(])"
+    },
+    "contextual-type-modifier": {
+      "comment": "`isolated` (SE-0313) and `sending` (SE-0430) before a parameter's or a result's type.",
+      "name": "storage.modifier.rustyswift",
+      "match": "\\b(?:isolated|sending)\\b(?=\\s+[A-Za-z_(])"
     },
     "type-names": {
       "name": "entity.name.type.rustyswift",

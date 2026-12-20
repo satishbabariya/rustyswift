@@ -3,7 +3,8 @@
 Status: implemented in four pull requests (section 8): PR 1 (JSON-RPC, lifecycle, document
 symbols, the session runner), PR 2 (diagnostics, `lsp/check.rs`), PR 3 (definition and hover:
 `--ide-facts` in rustyswiftc, `lsp/nav.rs`) and PR 4 (the VS Code extension in `editors/vscode` and
-the book page "Editor setup").
+the book page "Editor setup"). A second round added completion, signature help, references,
+rename, workspace symbols, formatting and semantic tokens (section 11).
 
 The review settled the open questions (section 10): `rustyswift-syntax` is the CLI's one dependency;
 `ide.rs` joins the rustc-API allow-list, with `--ide-facts` under 20% of a check's time; the VS
@@ -24,8 +25,8 @@ it. VS Code gets a small extension in `editors/vscode`. Version 1 provides:
    `rustyswift lsp`.
 
 Not in v1: completion, rename, find references, formatting, semantic tokens, workspace symbols,
-diagnostics as you type, and code actions. Section 9 sketches how the design extends to some of
-them.
+diagnostics as you type, and code actions. The second round (section 11) added all of these but
+diagnostics as you type and code actions.
 
 ## 1. Where the server lives
 
@@ -227,7 +228,9 @@ The file is JSON lines, one fact per line, offsets in bytes into the named (cano
     {"type":["/abs/main.swift",lo,hi],"ty":"[Int]"}
 
 **Errors.** rustc calls `after_analysis` only when analysis found no errors, so a module with
-errors has no facts, and the server uses the fallback (5b) until a check succeeds. Running the
+errors has no facts, and the server uses the fallback (5b) until a check succeeds. Such a check
+keeps the facts of the last successful one: definition and hover ignore them (the text differs),
+but completion maps them through the edit (section 11). Running the
 facts earlier (forcing `typeck` from `after_expansion`) would change the order of diagnostics.
 
 **Cost** (release `rustyswiftc`, medians of 15 interleaved runs, CPU time of the compiler process;
@@ -374,11 +377,10 @@ PR 4 adds the book page "Editor setup" (`docs/book/editors.md`).
 
 ## 9. Later
 
-- Completion: members from the facts' receiver types, plus scope names from the fallback.
-- Find references: invert the `use → def` facts.
-- Workspace symbols: the index of every module in the package.
-- Semantic tokens: from the parser, plus facts for type versus value.
 - Checks of unsaved buffers: write the buffers to a shadow directory and check that.
+- Members of Rust interop types in completion (they would need a facts entry per member).
+- Semantic tokens from facts, to tell types from values where the parser cannot.
+- Code actions (fix-its from the diagnostics).
 
 ## 10. Questions settled in review
 
@@ -393,3 +395,71 @@ Answered yes to 1 and 2; for 3, `package.json` and `package-lock.json` are commi
 3. Should the VS Code client's npm dependency (`vscode-languageclient`) be committed as a
    `package-lock.json` only, with no `node_modules`, and kept out of the gate except for the
    JSON and keyword checks?
+
+## 11. Editing features (second round)
+
+All of these run in the server process, from the parser (`rustyswift-syntax`), the outline
+(section 4), the fallback's scopes (5b) and the facts of the last check (5a). None of them starts
+`rustyswiftc`, so they answer at typing speed.
+
+**Completion** (`lsp/complete.rs`, trigger `.`):
+- After `x.`, the members of `x`'s type. The type comes from, in order: the facts' type of the
+  receiver, mapped through the edits since the check (`nav::diff_bounds`/`map_span`: one common
+  prefix and suffix, so a span outside the edited range moves with it); an annotation; the
+  binding's initializer, `if let`, or `for … in` element, typed by a small expression typer over
+  the AST (literals, calls of type names, member and method result types, subscripts, `!`, `?`).
+- Members are the module's declarations of that type, its extensions and the protocols it
+  adopts, plus the standard library: `lsp/stdapi.rs` holds a table of Swift declarations per
+  area (`Sequence`, `Collection`, `Array`, `Dictionary`, `String`, `Int`, `Optional`, …), and
+  the core library's `stdlib/*.swift` is parsed for its public extension members. A test checks
+  that every name in the table is a member listed in `docs/book/reference/stdlib-coverage.md`, so
+  completion offers only what is tested to compile. Generic parameters (`Element`, `Key`,
+  `Wrapped`, …) are substituted, so `xs.first!.` on `[String]` lists `String`'s members.
+- After `Type.`, static members and enum cases; after a bare `.`, the cases and static members
+  of every type (the expected type is not known).
+- Elsewhere: locals and parameters in scope, members of the enclosing type, the module's
+  top-level declarations, the standard library's global functions and type names, and keywords.
+- At the start of a line in a type body that adopts protocols: a stub for every requirement not
+  yet implemented (the module's protocols and the core ones: `Equatable`, `Hashable`,
+  `Comparable`, `CustomStringConvertible`, `Identifiable`, …), then the declaration keywords.
+- Nothing in comments and strings (outside interpolations). Items are filtered by a
+  case-insensitive prefix of the word before the cursor.
+
+**Signature help** (triggers `(` and `,`): the call around the cursor is found by matching
+brackets backwards; the callee is a function, a method (typed as in completion), a type's
+initializers (or the synthesized memberwise one), or a standard library function. The active
+parameter is the number of top-level commas before the cursor.
+
+**References and rename** (`lsp/refs.rs`), within a package: the files under the package's root,
+or the file alone outside a package. The definition at the cursor comes from the facts when
+the file is unchanged since its check, else from the fallback, which must find exactly one.
+Every identifier token with that name in the package's files (the lexer's tokens, so comments
+and strings do not match, but interpolations do) is then resolved the same way, and the ones
+whose definition is the target are the references. A struct's memberwise initializer labels
+count as references of its stored properties. Rename checks that the new name is an identifier
+and not a keyword, refuses names declared outside the package (`prepareRename` returns null)
+and edits every reference. Limits: without facts, `a.name` where several types declare `name`
+is ambiguous and not renamed; argument labels other than the memberwise ones are not renamed.
+
+**Workspace symbols**: the outline of every `.swift` file under the workspace folders (open
+buffers use their text), cached by modification time; at most 5000 files are read and 1000
+symbols returned. The query matches a symbol's name as a case-insensitive subsequence.
+
+**Formatting** (`lsp/format.rs`): indentation only, since there is no formatter. Each line's
+indentation is its bracket depth in the lexer's tokens, where a closing bracket returns to the
+level of the line that opened it; `case` and `default` sit one level out in a `switch`, and a
+line starting with `.` or a binary operator is a continuation (one level in). Lines inside
+multi-line strings and block comments are left alone, and whitespace-only lines are emptied.
+`tabSize` and `insertSpaces` choose the unit.
+
+**Semantic tokens** (`lsp/semtok.rs`, full document only): from the lexer, the outline and the
+fallback's bindings. A name is classified by its declaration (type kinds, function, method,
+property, enum case, parameter, variable, with the `declaration` and `static` modifiers), else
+by the module's type names, else by context (a call is a function, a name after `.` a
+property). Keywords, contextual keywords where they act as keywords, comments, strings
+(split around interpolations), numbers and operators are included.
+
+**Tests**: one session per feature in `tests/lsp` (`complete`, `complete_facts`,
+`signature_help`, `refs`, `refs_facts`, `workspace_symbols`, `formatting`, `semantic_tokens`);
+the `_facts` ones need the compiler. Session lines starting with `<~` match an array as a
+subsequence, for lists whose full contents the test should not pin.

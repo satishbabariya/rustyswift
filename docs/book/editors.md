@@ -19,10 +19,25 @@ What it gives you:
 - **Hover**: the declaration, plus the type the compiler inferred, such as `let q: Point` for
   `let q = p.moved(by: 1)`.
 
+- **Completion**: after `.`, the members of the value's type, including the standard library's
+  (`Array`, `Dictionary`, `String`, `Int`, `Optional`, …); elsewhere, the names in scope and
+  keywords. In a type that adopts a protocol, it offers stubs for the requirements not yet
+  implemented.
+- **Signature help** for calls of functions, methods and initializers.
+- **Find references** and **rename**, across the package.
+- **Workspace symbols** ("go to symbol in workspace").
+- **Formatting**, of indentation only.
+- **Semantic highlighting** of types, functions, properties, parameters and enum cases.
+
 Definition and hover are exact after a check without errors. While the file has unsaved edits,
 or its module does not compile, they use the parser instead. Then they find locals, parameters,
 members and top-level declarations by name, and hover shows only the types that are written in
 the source.
+
+Completion, references and rename work the same way: precise where the compiler's facts apply,
+by name otherwise. Without facts, renaming `a.name` when several types declare `name` is refused
+as ambiguous; save once the file compiles. Completion keeps using the last successful check's
+types while you edit, and does not offer members of Rust types.
 
 Diagnostics are not updated as you type. They come from the file on disk, so save to see them.
 
