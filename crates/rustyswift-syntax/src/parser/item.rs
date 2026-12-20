@@ -832,7 +832,12 @@ impl<'a> Parser<'a> {
             }
         }
         let effects = self.parse_effects();
-        let ret = if self.eat_op(Op::Arrow) { Some(self.parse_type()) } else { None };
+        let ret = if self.eat_op(Op::Arrow) {
+            self.eat_sending();
+            Some(self.parse_type())
+        } else {
+            None
+        };
         if self.at_kw(Keyword::Where) {
             generics.where_clause = self.parse_where_clause();
         }
@@ -982,6 +987,7 @@ impl<'a> Parser<'a> {
         if isolated {
             self.bump();
         }
+        let sending = self.eat_sending();
         let mut ty = self.parse_type();
         if sendable {
             super::ty::mark_sendable(&mut ty);
@@ -995,7 +1001,7 @@ impl<'a> Parser<'a> {
             ty = Type { kind: TypeKind::Array(Box::new(ty)), span };
         }
         let default = if self.eat_op(Op::Assign) { Some(self.parse_expr()) } else { None };
-        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, builder, isolated, span: lo.to(self.prev_span) })
+        Some(Param { label, name, mode, ty, default, variadic, escaping, autoclosure, builder, isolated, sending, span: lo.to(self.prev_span) })
     }
 
     /// Optional `<T: P & Q, U>`.

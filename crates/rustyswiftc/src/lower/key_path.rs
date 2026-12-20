@@ -555,6 +555,7 @@ impl Lcx<'_> {
         let closure = |params: Vec<ClosureParam>, ret: Option<Type>, body: Expr| Closure {
             key_path: None,
             global_actor: None,
+            sendable: false,
             captures: vec![],
             params: Some(params),
             effects: Effects::default(),

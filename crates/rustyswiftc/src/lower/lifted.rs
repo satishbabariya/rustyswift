@@ -128,6 +128,7 @@ impl Lcx<'_> {
                 autoclosure: false,
                 builder: None,
                 isolated: false,
+                sending: false,
                 span,
             });
         }

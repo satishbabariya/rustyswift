@@ -698,6 +698,7 @@ impl Lcx<'_> {
         let c = Closure {
             key_path: None,
             global_actor: None,
+            sendable: false,
             captures: vec![],
             params: None,
             effects: Effects::default(),
@@ -705,6 +706,7 @@ impl Lcx<'_> {
             body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(body_expr), span: init.span }], span: init.span },
         };
         let var_ty = self.type_of(init);
+        self.record_async_let(&id.name, init, &c);
         self.async_let_closure = true;
         let fut = self.task_body(&c, throws, sp);
         self.async_let_closure = false;

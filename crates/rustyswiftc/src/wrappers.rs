@@ -778,7 +778,7 @@ fn rewrite_type(ty: &Ident, members: &mut Vec<Item>, owner: Owner, wrappers: &Wr
             };
             let lhs = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), Ident { name: target, span: sp }), span: sp };
             stmts.push(Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Assign(AssignOp::Assign, Box::new(lhs), Box::new(value)), span: sp }), span: sp });
-            params.push(Param { label: Some(name.clone()), name: Some(name), mode: ParamMode::Owned, ty, default, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, span: sp });
+            params.push(Param { label: Some(name.clone()), name: Some(name), mode: ParamMode::Owned, ty, default, variadic: false, escaping: false, autoclosure: false, builder: None, isolated: false, sending: false, span: sp });
         }
         let init = InitDecl { failable: false, generics: Generics::default(), params, effects: Effects::default(), body: Some(Block { stmts, span: sp }), kw_span: sp, rust_base: None };
         members.push(Item { attrs: vec![], vis: Visibility::Default, mods: Modifiers::default(), kind: ItemKind::Init(init), span: sp });

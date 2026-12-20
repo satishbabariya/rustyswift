@@ -213,7 +213,7 @@ impl Lcx<'_> {
 
     /// The actor type of `b` when an access through it is from outside the actor: an actor
     /// other than `self` (`outside_actor`), or `self` from code not isolated to it.
-    fn outside_receiver(&self, b: &Expr) -> Option<String> {
+    pub(super) fn outside_receiver(&self, b: &Expr) -> Option<String> {
         match &b.kind {
             ExprKind::SelfValue => self.self_outside(),
             _ => self.outside_actor(b),

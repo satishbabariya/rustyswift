@@ -92,7 +92,7 @@ fn func_name(f: &FuncDecl) -> String {
 
 /// `init()`, `init(_:)`, `init(a:_:)`: an initializer's name as Swift's messages spell it (every
 /// label written, unlike a function's).
-fn init_name<'a>(labels: impl Iterator<Item = Option<&'a str>>) -> String {
+pub(super) fn init_name<'a>(labels: impl Iterator<Item = Option<&'a str>>) -> String {
     let labels: String = labels.map(|l| format!("{}:", l.unwrap_or("_"))).collect();
     format!("init({labels})")
 }
@@ -124,7 +124,7 @@ pub fn isolated_words(actor: &str) -> String {
     if actor == "MainActor" { "main actor-isolated".into() } else { format!("global actor '{actor}'-isolated") }
 }
 
-fn kind_words(k: DeclKind) -> &'static str {
+pub(super) fn kind_words(k: DeclKind) -> &'static str {
     match k {
         DeclKind::GlobalFunction => "global function",
         DeclKind::InstanceMethod => "instance method",
@@ -432,7 +432,7 @@ impl Lcx<'_> {
 
     /// The isolated declaration `e` reaches, with whether it is a call's callee: a global function
     /// or variable, a member through a value or a type, or a member of `self` named alone.
-    fn isolated_target(&self, e: &Expr) -> Option<Isolated> {
+    pub(super) fn isolated_target(&self, e: &Expr) -> Option<Isolated> {
         let member = |t: &str, n: &str| self.isolations.members.get(&(t.to_string(), n.to_string())).cloned().flatten();
         match &e.kind {
             ExprKind::Ident(id, _) => {
@@ -497,7 +497,7 @@ impl Lcx<'_> {
     /// The isolation of what the call `c(args)` calls when that is an initializer, or one of
     /// several functions or methods of a name: the one whose labels, and then argument types,
     /// match (`Some(None)`: a nonisolated one). `None` leaves the call to `isolated_target`.
-    fn isolated_call(&self, c: &Expr, args: &[Arg]) -> Option<Option<Isolated>> {
+    pub(super) fn isolated_call(&self, c: &Expr, args: &[Arg]) -> Option<Option<Isolated>> {
         let (owner, base) = self.callee_decl(c)?;
         let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
         let Some(cands) = self.isolations.overloads.get(&(owner.clone(), base.clone())) else {

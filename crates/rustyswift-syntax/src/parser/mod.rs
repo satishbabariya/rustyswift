@@ -509,6 +509,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `sending` before a parameter's or a result's type (SE-0430).
+    pub(crate) fn eat_sending(&mut self) -> bool {
+        let at = self.at_contextual("sending")
+            && !self.nth(1).at_line_start
+            && matches!(self.nth(1).kind, TokenKind::Ident { .. } | TokenKind::LParen | TokenKind::LBracket | TokenKind::Keyword(Keyword::SelfType));
+        if at {
+            self.bump();
+        }
+        at
+    }
+
     pub(crate) fn at_contextual(&self, text: &str) -> bool {
         self.tok().is_contextual(text)
     }

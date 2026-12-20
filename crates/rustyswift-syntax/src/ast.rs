@@ -266,6 +266,9 @@ pub struct Param {
     pub builder: Option<Type>,
     /// `c: isolated Counter` (SE-0313): the function is isolated to the actor `c` is
     pub isolated: bool,
+    /// `b: sending Box` (SE-0430): the argument's region is sent to the callee, and the
+    /// parameter is a value nothing else holds (region isolation, `lower/region.rs`)
+    pub sending: bool,
     pub span: Span,
 }
 
@@ -681,6 +684,9 @@ pub struct Closure {
     pub key_path: Option<Box<KeyPathExpr>>,
     /// `{ @MainActor in … }`: the global actor the closure is isolated to
     pub global_actor: Option<Ident>,
+    /// `{ @Sendable in … }` (the closure's inferred type is unchanged; region isolation takes
+    /// the value to be Sendable)
+    pub sendable: bool,
 }
 
 /// A key path literal, `\Person.address?.city` or `\.[0]`.

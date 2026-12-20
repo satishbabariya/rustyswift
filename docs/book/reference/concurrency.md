@@ -866,9 +866,55 @@ method when its closure uses `self`, runs on that actor, so nothing is sent.
 Without `-swift-version 6`, as in swiftc's default Swift 5 mode, these are not reported. With
 `--threads` or `-strict-concurrency=complete` they are warnings ("…; this is an error in the
 Swift 6 language mode"): with the threaded executor, such a task stays on the worker that
-started it. Not checked yet: top-level code (whose variables belong to the main actor), and
-values passed to an actor's method or a global-actor function ("sending 'x' risks causing data
-races").
+started it.
+
+A value is also sent when it is passed to code with another isolation (an actor's method or
+initializer, a function isolated to a global actor, or, from isolated code, a nonisolated
+`async` function), into an `async let`, or as an argument for a `sending` parameter (SE-0430).
+It must not be used afterwards (for an `async let`, until its value is read), and a value the
+calling code's isolation holds, such as a parameter, must not be sent at all:
+
+```swift,fail,swift6
+final class Box { var n = 0 }
+actor Store { func keep(_ b: Box) { _ = b } }
+func adopt(_ b: sending Box) { _ = b }
+
+func store(_ s: Store) async {
+    let b = Box()
+    await s.keep(b)   // error: sending 'b' risks causing data races
+    print(b.n)        // note: access can happen concurrently
+}
+
+func forward(_ p: Box) {
+    adopt(p)          // error: sending 'p' risks causing data races
+}
+```
+
+```error
+error: sending 'b' risks causing data races
+error: sending 'p' risks causing data races
+```
+
+A `sending` parameter is a value nothing else holds, so a task may take it:
+
+```swift,run,swift6
+final class Box { var n = 0 }
+
+func detach(_ b: sending Box) async -> Int {
+    let t = Task { b.n += 1; return b.n }
+    return await t.value
+}
+
+print(await detach(Box()))
+```
+
+```output
+1
+```
+
+In top-level code, swiftc checks the closures (a `Task { }`, a task group's body), which run on
+the main actor, and in which the top-level variables are the main actor's: a task may not send
+one. It does not check the top-level statements themselves, and neither does `rustyswiftc`.
 
 ## Async protocol requirements and function parameters
 
