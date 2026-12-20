@@ -7545,10 +7545,14 @@ impl<'a> Lcx<'a> {
         {
             isolation = super::isolation::Isolation::Actor(a.clone());
         }
-        let actor_turn = self.closure_actor_turn.take();
+        // a `@Sendable` closure is not isolated to the actor `self` is (`actor.rs`)
+        let sendable_closure = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.sendable);
+        let actor_turn = self.closure_actor_turn.take().or(if sendable_closure { Some(false) } else { None });
+        let own_isolation = isolation.clone();
         self.fns.push(FnCtx {
             isolation,
             actor_turn,
+            sendable_closure,
             init,
             init_value,
             self_ref,
@@ -7588,6 +7592,8 @@ impl<'a> Lcx<'a> {
         };
         let dollar = self.fns.last().and_then(|f| f.dollar_max);
         self.fns.pop();
+        // threaded mode: an `async` closure isolated to a global actor runs on its queue
+        let body = if is_async { self.isolate_async_closure(&own_isolation, body, sp) } else { body };
         // `let mut __g_total = __cell_total.borrow_mut(); let total = &mut *__g_total;`
         let body = if cell_caps.is_empty() {
             body

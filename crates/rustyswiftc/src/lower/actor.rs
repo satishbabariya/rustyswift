@@ -85,6 +85,14 @@ fn replace_root(e: &Expr, root: &Expr, by: &Expr) -> Expr {
     Expr { kind, span: e.span }
 }
 
+/// The root of a place: `count` in `count[0].x`.
+fn place_base(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Member(b, _) | ExprKind::Subscript(b, _) | ExprKind::ForceUnwrap(b) | ExprKind::Paren(b) | ExprKind::OptionalChain(b) => place_base(b),
+        _ => e,
+    }
+}
+
 /// `f(_:from:)`
 fn signature(name: &str, args: &[Arg]) -> String {
     let labels: String = args.iter().map(|a| format!("{}:", a.label.as_ref().map_or("_", |l| l.name.as_str()))).collect();
@@ -114,10 +122,17 @@ impl Lcx<'_> {
         self.threads.is_some() && self.sendable_classes.contains(n) && self.ix.classes.get(n).is_some_and(|c| c.is_actor)
     }
 
-    /// `impl ::rustyswift_rt::task::Actor for A { fn actor_queue(&self) -> &ActorQueue { &self.__ts_queue } }`
-    pub fn actor_queue_impl(&mut self, g: &r::Generics, self_ty: Box<r::Ty>, sp: rustc_span::Span) -> Box<r::Item> {
-        let src = "trait __T { #[inline] fn actor_queue(&self) -> &::rustyswift_rt::task::ActorQueue { &self.__ts_queue } }";
-        let f = match crate::tokens::parse_items(&self.sess.psess, src, sp).pop().map(|i| i.kind) {
+    /// `impl ::rustyswift_rt::task::Actor for A { fn actor_queue(&self) -> &ActorQueue { &self.__ts_queue } }`.
+    /// A global actor's instances (`@globalActor actor G`) use the queue of the code isolated to
+    /// `G`, `global_actor("G")`: Swift runs `G.shared`'s methods and `@G` code on one executor.
+    pub fn actor_queue_impl(&mut self, name: &str, g: &r::Generics, self_ty: Box<r::Ty>, sp: rustc_span::Span) -> Box<r::Item> {
+        let queue = if self.isolations.actors.contains(name) && name != "MainActor" {
+            format!("::rustyswift_rt::task::global_actor({name:?})")
+        } else {
+            "&self.__ts_queue".to_string()
+        };
+        let src = format!("trait __T {{ #[inline] fn actor_queue(&self) -> &::rustyswift_rt::task::ActorQueue {{ {queue} }} }}");
+        let f = match crate::tokens::parse_items(&self.sess.psess, &src, sp).pop().map(|i| i.kind) {
             Some(r::ItemKind::Trait(t)) => t.items.into_iter().collect(),
             _ => ThinVec::new(),
         };
@@ -155,11 +170,59 @@ impl Lcx<'_> {
         self.rb.block(thin_vec::thin_vec![self.rb.tail(call)], sp)
     }
 
+    /// Threaded mode: the body of an `async` closure isolated to a global actor (`{ @G in … }`,
+    /// a closure for a `@G () async -> T`) runs on that actor:
+    /// `isolated(global_actor("G"), async { body }).await`, or after a hop to the main thread for
+    /// `MainActor` (`on_main_thread`). A closure that inherits its context's isolation is left
+    /// as it is: a task body takes its queue in `task_call`.
+    pub fn isolate_async_closure(&mut self, isolation: &super::isolation::Isolation, body: Box<r::Expr>, sp: rustc_span::Span) -> Box<r::Expr> {
+        let super::isolation::Isolation::Actor(g) = isolation else { return body };
+        if self.threads.is_none() {
+            return body;
+        }
+        if g == "MainActor" {
+            return self.on_main_thread(body, sp);
+        }
+        let q = self.rb.call_global(&["rustyswift_rt", "task", "global_actor"], thin_vec::thin_vec![self.rb.str_lit(g, sp)], sp);
+        let inner = self.rb.async_block(self.rb.block_of_expr(body), false, sp);
+        let call = self.rb.call_global(&["rustyswift_rt", "task", "isolated"], thin_vec::thin_vec![q, inner], sp);
+        self.rb.await_(call, sp)
+    }
+
     /// Threaded mode: does the code being lowered hold the turn of the actor `self` is (an
     /// actor's method, a `Task { }` started in one, a closure they run in place)? A task body
     /// (`addTask`, `async let`, `Task.detached`) does not.
     pub fn in_actor_turn(&self) -> bool {
-        self.threads.is_some() && self.fns.iter().rev().find_map(|f| f.actor_turn).unwrap_or(false)
+        self.threads.is_some() && self.self_types.last().is_some_and(|c| self.is_threaded_actor(c)) && self.actor_self_isolated()
+    }
+
+    /// Is the code being lowered isolated to the actor `self` is? Not in a `nonisolated` method,
+    /// a task body that does not inherit the isolation (`Task.detached`, `addTask`, `async let`),
+    /// or a `@Sendable` closure; a closure or local function is as its context, and an
+    /// initializer or accessor is isolated.
+    pub fn actor_self_isolated(&self) -> bool {
+        self.fns.iter().rev().find_map(|f| f.actor_turn).unwrap_or(true)
+    }
+
+    /// The actor `self` is, when the code being lowered is not isolated to it
+    /// (`actor_self_isolated`): its state is then reached as from outside, with `await`.
+    fn self_outside(&self) -> Option<String> {
+        let me = self.self_types.last()?;
+        (self.actors.contains(me) && !self.fns.is_empty() && !self.fns.iter().any(|f| f.is_static) && !self.actor_self_isolated()).then(|| me.clone())
+    }
+
+    /// The actor type of `b` when an access through it is from outside the actor: an actor
+    /// other than `self` (`outside_actor`), or `self` from code not isolated to it.
+    fn outside_receiver(&self, b: &Expr) -> Option<String> {
+        match &b.kind {
+            ExprKind::SelfValue => self.self_outside(),
+            _ => self.outside_actor(b),
+        }
+    }
+
+    /// Is the innermost context that decides the isolation a `@Sendable` closure?
+    fn in_sendable_closure(&self) -> bool {
+        self.fns.iter().rev().find(|f| f.actor_turn.is_some()).is_some_and(|f| f.sendable_closure)
     }
 
     /// Threaded mode: the queue a `Task { }` created here runs its body on: `self`'s, in an
@@ -311,17 +374,45 @@ impl Lcx<'_> {
         }
         // top-level code may always `await` (it then runs on the executor)
         let (in_async, awaited) = self.fns.last().map_or((false, false), |f| (f.is_async || f.top_level, f.await_depth > 0));
+        // `count`, `bump()` naming a member of `self` alone, from code not isolated to the actor
+        let implicit = |id: &Ident| self.implicit_member_of(id).is_some() && !self.fns.iter().any(|f| f.locals.contains(&id.name));
+        let self_expr = |span: Span| Expr { kind: ExprKind::SelfValue, span };
+        match &e.kind {
+            ExprKind::Ident(id, _) if implicit(id) && self.self_outside().is_some() => {
+                let m = Expr { kind: ExprKind::Member(Box::new(self_expr(id.span)), id.clone()), span: e.span };
+                return self.check_actor_access(&m);
+            }
+            ExprKind::Call(c, args) if matches!(&c.kind, ExprKind::Ident(id, _) if implicit(id)) && self.self_outside().is_some() => {
+                let ExprKind::Ident(id, _) = &c.kind else { return };
+                let callee = Expr { kind: ExprKind::Member(Box::new(self_expr(id.span)), id.clone()), span: c.span };
+                let call = Expr { kind: ExprKind::Call(Box::new(callee), args.clone()), span: e.span };
+                return self.check_actor_access(&call);
+            }
+            ExprKind::Assign(_, l, _) | ExprKind::InOut(l) if matches!(&place_base(l).kind, ExprKind::Ident(id, _) if implicit(id)) && self.self_outside().is_some() => {
+                let ExprKind::Ident(id, _) = &place_base(l).kind else { return };
+                let m = Expr { kind: ExprKind::Member(Box::new(self_expr(id.span)), id.clone()), span: id.span };
+                if self.actor_free.contains(&(self.self_types.last().cloned().unwrap_or_default(), id.name.clone())) || !self.report_once(m.span) {
+                    return;
+                }
+                let from = if self.in_sendable_closure() { "a Sendable closure" } else { "a nonisolated context" };
+                self.err(id.span, format!("actor-isolated property '{}' can not be mutated from {from}", id.name));
+                return;
+            }
+            _ => {}
+        }
+        let sendable = self.in_sendable_closure();
+        let from = if sendable { "a Sendable closure" } else { "a nonisolated context" };
         match &e.kind {
             ExprKind::Assign(_, l, _) | ExprKind::InOut(l) => {
                 let mut cur: &Expr = l;
                 loop {
                     match &cur.kind {
                         ExprKind::Member(b, prop) => {
-                            if let Some(a) = self.outside_actor(b)
+                            if let Some(a) = self.outside_receiver(b)
                                 && !self.actor_free.contains(&(a, prop.name.clone()))
                             {
                                 if self.report_once(cur.span) {
-                                    self.err(prop.span, format!("actor-isolated property '{}' can not be mutated from a nonisolated context", prop.name));
+                                    self.err(prop.span, format!("actor-isolated property '{}' can not be mutated from {from}", prop.name));
                                 }
                                 return;
                             }
@@ -333,12 +424,12 @@ impl Lcx<'_> {
                 }
             }
             ExprKind::Member(b, prop) => {
-                let Some(a) = self.outside_actor(b) else { return };
+                let Some(a) = self.outside_receiver(b) else { return };
                 if self.actor_free.contains(&(a, prop.name.clone())) || !self.report_once(e.span) {
                     return;
                 }
                 if !in_async {
-                    self.err(prop.span, format!("actor-isolated property '{}' can not be referenced from a nonisolated context", prop.name));
+                    self.err(prop.span, format!("actor-isolated property '{}' can not be referenced from {from}", prop.name));
                 } else if !awaited {
                     self.diags.push(
                         rustyswift_syntax::Diagnostic::error(e.span, "expression is 'async' but is not marked with 'await'")
@@ -365,7 +456,7 @@ impl Lcx<'_> {
                     return;
                 }
                 let ExprKind::Member(b, m) = &c.kind else { return };
-                let Some(a) = self.outside_actor(b) else { return };
+                let Some(a) = self.outside_receiver(b) else { return };
                 if self.actor_free.contains(&(a.clone(), m.name.clone())) || !self.report_once(c.span) {
                     return;
                 }

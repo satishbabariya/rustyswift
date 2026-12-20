@@ -249,10 +249,16 @@ default can be read on any worker. Stage 4 replaces this with the queues below.
   is never contended. A cell of a non-`Send` type is kept by the thread that initialized it
   (the main thread), and traps on another one. Task-locals keep their own `#[thread_local]`
   cell.
-- **Deviation:** a `@globalActor actor G`'s own instance methods use `G.shared`'s queue, which is
-  not `global_actor("G")`. Swift runs both on one executor; here `@G` code and `G.shared`'s
-  methods may run at the same time. They share no state the isolation pass allows to be reached
-  from both, so this only changes ordering.
+- **A `@globalActor actor G`'s own instances** use `global_actor("G")` as their queue (their
+  `impl Actor`), so `G.shared`'s methods and `@G` code run on one executor, as in Swift (stage 4
+  leftovers). Another instance of `G` (Swift lets a program make one, though global actors
+  usually have a `private init()`) shares that queue too: more serial than Swift, never less.
+  `static let shared = G()` is a lazy global cell, made once (before, a `static let` of a class
+  was evaluated at each access, so every `G.shared` was a new instance).
+- **`async` closures isolated to a global actor** (`{ @G in … }`, `Task { @G in … }`, a closure
+  for a `@G () async -> T`, also a `@Sendable` one) run their body in
+  `isolated(global_actor("G"), async { … })`, or after `hop_main` for `@MainActor`
+  (`isolate_async_closure`). A `Task { @G in }` does not also take its context's queue.
 
 - **A global actor** is an actor whose queue is a static: `G.shared`'s `ActorQueue`. Code
   isolated to it is wrapped like an actor's.
@@ -421,7 +427,6 @@ threads.
      turn (a synchronous `f`) or `f`'s body does (an `async` one). A non-actor type is
      "'isolated' parameter type 'T' does not conform to 'Actor' or 'DistributedActor'".
    - Deviations and gaps:
-     - A `@globalActor actor G`'s methods use `G.shared`'s queue, not `@G` code's (§5.3).
      - A global or static `var` of a non-`Send` type stays on the thread that initialized it
        (the main thread), and traps when used on another one.
      - `AsyncStream` and its continuations are still `Rc` in threaded mode, so a task that holds
@@ -429,10 +434,16 @@ threads.
      - `@Sendable` async function types (`SendAsyncFnFuture`) are still lowered as the
        non-Sendable ones: their futures would need every runtime future they await to be
        `Send`, streams included, and a second form of every async-closure path in the lowering.
-     - `{ @G in … }` closures and `@G` async function values are not put on `G`'s queue; the
-       calls they make into actors are.
-     - A nonisolated closure that reaches `self`'s state of an actor without `await` (Swift
-       rejects it) is not wrapped.
+     - *Done since (stage 4 leftovers):* a `@globalActor actor G`'s methods run on `@G` code's
+       queue; `{ @G in … }` closures and `@G` async function values run on `G`'s queue (§5.3).
+       Code inside an actor's declaration that is not isolated to it reaches `self`'s state as
+       from outside, in both modes, with swiftc's errors: a `nonisolated` method, a `@Sendable`
+       closure ("actor-isolated property 'count' can not be referenced from a Sendable
+       closure"), a `Task.detached`/`addTask` body; `async let x = self.count` awaits the read,
+       which in threaded mode takes the turn. A plain closure stays isolated, as in Swift (it
+       is not `Send`, so it cannot leave its worker; a call of it while another task holds the
+       turn would trap in a `SyncField`). Tests: `tests/threads/global_actor_closures.swift`,
+       `tests/fail/actor_self_nonisolated.swift`, conformance program 268.
      - `weak`/`unowned` references to an actor, and an actor as `AnyObject`, are errors in
        threaded mode, as for a Sendable class (stage 1).
    - The default mode is unchanged: programs built without `--threads` lower byte for byte as

@@ -615,7 +615,7 @@ impl Lcx<'_> {
                 if task_local && (!m.mods.is_static || v.is_let || v.getter.is_some()) {
                     self.task_local_misuse(m);
                 }
-                if !m.mods.is_static || v.is_let || v.getter.is_some() {
+                if !m.mods.is_static || (v.is_let && !self.static_let_object(v)) || v.getter.is_some() {
                     continue;
                 }
                 let Some(id) = simple_binding(&v.pattern) else { continue };
@@ -652,6 +652,15 @@ impl Lcx<'_> {
             }
         }
         out
+    }
+
+    /// A `static let` that makes an object: `static let shared = Ledger()`, where `Ledger` is a
+    /// class or an actor of the module. It is a lazy global cell, like a `static var`, so that
+    /// every access reaches the one instance (a global actor's `shared`, a singleton).
+    pub fn static_let_object(&self, v: &VarDecl) -> bool {
+        v.is_let
+            && v.getter.is_none()
+            && matches!(v.init.as_ref().map(|e| &e.kind), Some(ExprKind::Call(c, _)) if matches!(&c.kind, ExprKind::Ident(t, g) if g.is_empty() && self.ix.classes.get(&t.name).is_some_and(|k| k.generic_params.is_empty())))
     }
 
     /// The public globals and `static var`s of the imported rustyswift libraries (#241): cells in

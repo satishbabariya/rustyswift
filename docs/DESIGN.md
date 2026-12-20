@@ -1728,7 +1728,9 @@ indexed. Anything else (a `String`, an Array, a function call, a user-written `i
 `init(rawValue:)`, a class) lowers to an associated function `fn names() -> T { init }`, recorded
 in `lazy_statics`, and `Type.names` / `Self.names` lower to the call. The type is the annotation
 if there is one, otherwise the initializer's `type_of`. A `static var` is a lazy global cell
-(#241, see "Global variables" below).
+(#241, see "Global variables" below), and so is a `static let` whose initializer is `C(…)` for a
+class or actor `C` of the module (`static let shared = Ledger()`): an object has an identity, so
+it is made once, not at each access.
 
 **Top-level constants that functions use** (`lower/globals.rs`, #68). A top-level `let name =
 init` that a declaration names without binding the name itself, and that is no type's member, is
@@ -2644,7 +2646,11 @@ core (`core-mt-<key>`), and makes these changes to the lowering:
   it back when the body suspends, which keeps Swift's reentrancy. An awaited synchronous access
   from outside (`await c.value`, `await c.bump()`, `await G.f()`) is
   `{ let a = &c; let _g = enter(a).await; … }`. The turn belongs to a task, so one that holds it
-  takes it again without waiting. Without `--threads` none of this is emitted;
+  takes it again without waiting. A `@globalActor actor G`'s instances use `global_actor("G")`
+  as their queue, so `G.shared`'s methods and `@G` code run on one executor, as in Swift. An
+  `async` closure isolated to `G` (`{ @G in … }`, `Task { @G in … }`, a closure for a
+  `@G () async -> T`) runs its body in `isolated(global_actor("G"), async { … })`, or after
+  `hop_main` for `@MainActor`. Without `--threads` none of this is emitted;
 - globals live in one plain `static` per crate (`global/mt.rs`; "Globals" above), task-locals
   in their own `#[thread_local]` cell;
 - `T: Sendable` and `@Sendable` closure types are `SwiftSendable + Send + Sync`.
@@ -2661,9 +2667,8 @@ the default executor prints (`tests/threads/run.sh` checks this for every async 
 until the earliest deadline. Deadlock (every worker idle, nothing queued, no timer) traps as in
 §2.1; a trap on a worker ends the process with status 101. A task that holds actors is `Send`
 and runs on any worker; one that holds a non-Sendable class, a stream or a continuation (still
-`Rc`) stays on its spawner's worker. Deviations of stage 4 (a `@globalActor actor`'s own methods
-on a different queue from `@G` code, non-`Send` globals tied to the main thread, `@Sendable`
-async closures not yet `Send`) are listed in the proposal's §8.
+`Rc`) stays on its spawner's worker. Deviations of stage 4 (non-`Send` globals tied to the main
+thread, `@Sendable` async closures not yet `Send`) are listed in the proposal's §8.
 
 #### 2.4 Plugging in tokio (optional, last phase)
 
@@ -2696,8 +2701,14 @@ print(await c.increment())
   - From outside the actor, reading a stored `var` requires `await`; mutating it is an error: "actor-isolated property 'value' can not be mutated from a nonisolated context".
   - A call to an actor method from outside must be marked `await`: "expression is 'async' but is not marked with 'await'". The note says "calls to instance method 'increment()' from outside of its actor context are implicitly asynchronous". The `await` is then dropped in lowering (§1.1).
   - Inside the actor (`self`), access is synchronous.
-  - `nonisolated func` is accepted and skips the checks.
-  - "From outside" means a receiver of actor type that is not `self`. The lowering's `type_of` decides this. If the type is unknown, no check is made; the program then runs correctly, it just isn't rejected the way Swift would reject it.
+  - `nonisolated func` is accepted; its own body is outside the actor, so `self`'s state is
+    reached as from outside ("actor-isolated property 'count' can not be referenced from a
+    nonisolated context"). So is the body of a `@Sendable` closure ("… can not be referenced
+    from a Sendable closure", "… can not be mutated from a Sendable closure") and of a task that
+    does not inherit the actor's isolation (`Task.detached`, `addTask`, `async let`, whose
+    initializer is awaited implicitly). `FnCtx::actor_turn` records which contexts are isolated
+    to `self`'s actor; a closure or local function inherits its context's, as `Task { }` does.
+  - "From outside" means a receiver of actor type that is not `self`, or `self` in such a context. The lowering's `type_of` decides this. If the type is unknown, no check is made; the program then runs correctly, it just isn't rejected the way Swift would reject it.
 - **Global actors** (`lower/isolation.rs`): `@MainActor` and the program's `@globalActor` types (which must declare `static let shared`, else "type 'X' does not conform to protocol 'GlobalActor'").
   - They change nothing at run time: every task runs on the main thread. `await MainActor.run { … }` runs the closure. A sync isolated call under `await` loses the `await` in lowering, as an actor's does (§1.1).
   - **Declarations.** `isolation::collect` records, before the lowering:
@@ -2732,6 +2743,9 @@ print(await c.increment())
 
     Names are spelled as Swift spells them: `f()`, `f` (unlabeled parameters only), `add(_:to:)`, `init(_:)`. In top-level code that awaits, a variable cannot have a global actor ("top-level code variables cannot have a global actor").
   - **Not checked.** Members of the global actor type itself.
+  - A `static let` whose initializer makes an object of one of the module's classes or actors
+    (`static let shared = Ledger()`) is a lazy global cell, like a `static var`, so every
+    access reaches the one instance.
 - **`isolated` parameters** (SE-0313): `func f(_ c: isolated Counter)` is isolated to `c`, so its body reaches `c`'s state without `await`; a call from outside the actor awaits ("call to actor-isolated global function 'f' in a synchronous nonisolated context" otherwise), and a non-actor type is "'isolated' parameter type 'Int' does not conform to 'Actor' or 'DistributedActor'".
 - **Multi-threaded actors.** With `--threads N`, each actor and each global actor other than `MainActor` has a serial queue on the thread pool (§2.3.1; stage 4 of the proposal). The isolation checks above are what place the queue's turns: every place that needs `await` takes the turn.
 

@@ -1746,7 +1746,7 @@ impl<'a> Lcx<'a> {
         let st = r::ItemKind::Struct(self.ident(name), g.clone(), r::VariantData::Struct { fields, recovered: r::Recovered::No });
         out.push(self.rb.item(st, r::AttrVec::new(), public, sp));
         if threaded_actor {
-            out.push(self.actor_queue_impl(&g, self_ty.clone(), nsp));
+            out.push(self.actor_queue_impl(&name.name, &g, self_ty.clone(), nsp));
         }
 
         // `impl ::rustyswift_rt::Class for C`: the printed name
