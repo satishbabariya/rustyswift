@@ -79,7 +79,5 @@ with an `inout` parameter is not supported in rustyswift yet`
   `C.Type` would be `ClassType<dyn C__Meta<T>>` for each `T`. Overriding a `class` member there
   is an error, `overriding the class method `m()` in a generic class hierarchy is not supported
   in rustyswift yet`; calling one works, statically.
-- **`-> Self` results.** A method or type member returning `Self` returns the declaring class's
-  type, not the subclass's, so `let t: Triangle = Triangle.make()` with `make` declared in
-  `Shape` is a type error (and so is `Triangle().copy()` with an instance method). This is not
-  special to type members: the result would be downcast to the class named at the call.
+- **`-> Self` results** were the declaring class's type; now they are the receiver's class
+  ([`Self` results](self-results.md)).

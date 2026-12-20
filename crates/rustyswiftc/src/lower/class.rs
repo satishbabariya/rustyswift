@@ -231,6 +231,74 @@ impl<'a> Lcx<'a> {
         crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
     }
 
+    /// A call of a method returning `Self` (or `Self?`) that a superclass of the receiver's
+    /// class `X` introduced: its Rust result is the superclass's object, so it is downcast to
+    /// `X`, the type Swift gives it (`let t: Tri = Tri.make()`, `sub.copy().subOnly()`).
+    /// The downcast cannot fail: the object is of the receiver's class or a subclass.
+    pub fn covariant_self_result(&mut self, e: &Expr, v: PExpr) -> (PExpr, bool) {
+        if self.ix.hierarchy.superclass.is_empty() {
+            return (v, false);
+        }
+        let ExprKind::Call(callee, args) = &e.kind else { return (v, false) };
+        // (`copy()` in a method: the call on `self`)
+        let name = match &callee.kind {
+            ExprKind::Member(_, name) | ExprKind::Ident(name, _) => name,
+            _ => return (v, false),
+        };
+        let Some(t) = self.type_of(e).map(|t| self.norm_ty(&t)) else { return (v, false) };
+        // (the class, whatever optional the context's `try?` or the method's `Self?` adds)
+        let ty = match &t.kind {
+            TypeKind::Optional(w) => (**w).clone(),
+            _ => t.clone(),
+        };
+        let Some(x) = self.class_of_type(&ty) else { return (v, false) };
+        if self.is_sendable_class(&x) || !self.ix.hierarchy.superclass.contains_key(&x) {
+            return (v, false);
+        }
+        let Some(f) = self.method_on(&x, &name.name, args) else { return (v, false) };
+        let optional = match f.ret.as_ref().map(|r| &r.kind) {
+            Some(TypeKind::SelfType) => false,
+            Some(TypeKind::Optional(w)) if matches!(w.kind, TypeKind::SelfType) => true,
+            _ => return (v, false),
+        };
+        if f.rethrows {
+            return (v, false);
+        }
+        // a throwing one's value is still a `Result` outside a `try` that unwraps each call
+        let result = f.throws && !self.in_known_try();
+        // the class whose declaration the Rust method's result type comes from: the topmost
+        // declarer of the chain (a class's own method returns its own object)
+        let intro = std::iter::once(x.clone()).chain(self.ix.hierarchy.ancestors(&x)).filter(|c| self.declares_method(c, &f.base)).last();
+        if intro.is_none_or(|c| c == x) {
+            return (v, false);
+        }
+        let sp = v.span;
+        let (func, target) = if self.is_dispatch_class(&x) {
+            let Some(t) = self.dispatch_cast_ty(&x, &ty, sp) else { return (v, false) };
+            ("ts_downcast_dyn", t)
+        } else {
+            ("ts_downcast", self.class_target_ty(&ty, "cast", ty.span))
+        };
+        let cast = |this: &mut Self, o: PExpr| -> PExpr {
+            let mut path = this.rb.global_path(&["rustyswift_rt", func], sp);
+            path.segments.last_mut().expect("seg").args = Some(Box::new(r::GenericArgs::AngleBracketed(r::AngleBracketedArgs {
+                span: sp,
+                args: thin_vec![r::AngleBracketedArg::Arg(r::GenericArg::Type(target.clone())), r::AngleBracketedArg::Arg(r::GenericArg::Type(this.rb.ty_infer(sp)))],
+            })));
+            let d = this.rb.call(this.rb.expr_path(path), thin_vec![this.rb.addr_of(false, o, sp)], sp);
+            this.rb.method(d, "unwrap", sp, ThinVec::new(), sp)
+        };
+        // `v.map(|__o| downcast(&__o).unwrap())` for an optional, the same for a `Result`
+        let map = |this: &mut Self, v: PExpr, x: &str, body: &dyn Fn(&mut Self, PExpr) -> PExpr| -> PExpr {
+            let p = this.rb.param(this.rb.pat_ident(x, false, sp), this.rb.ty_infer(sp), sp);
+            let b = body(this, this.rb.expr_ident(x, sp));
+            let clo = this.rb.closure(thin_vec![p], None, b, false, sp);
+            this.rb.method(v, "map", sp, thin_vec![clo], sp)
+        };
+        let value = |this: &mut Self, v: PExpr| -> PExpr { if optional { map(this, v, "__o", &cast) } else { cast(this, v) } };
+        (if result { map(self, v, "__r", &value) } else { value(self, v) }, true)
+    }
+
     /// `ts_downcast_object::<C>(object)` (`Option<Rc<C>>`), or `ts_downcast_dyn_object::<dyn
     /// C__Class<…>>(object)` for a class with subclasses, of an `Option<Rc<dyn ClassObject>>`.
     pub fn object_downcast(&mut self, object: PExpr, target: &str, ty: &Type, sp: rustc_span::Span) -> PExpr {

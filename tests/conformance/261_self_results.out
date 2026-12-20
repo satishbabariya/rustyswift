@@ -1,0 +1,10 @@
+JSONRequest /users ["Accept", "Auth"] body={"a":1}
+UploadRequest /upload ["X"] body=[] bytes=64 64
+UploadRequest /upload ["X", "Copy"] body={} bytes=0 1 2
+valid {}
+invalid bad
+log: UploadRequest /upload ["X"] body=[] bytes=64
+7 [7, 7]
+Request Request /a ["H"]
+JSONRequest JSONRequest /b ["H"] body={}
+UploadRequest UploadRequest /c ["H"] body={} bytes=0

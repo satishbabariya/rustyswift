@@ -421,7 +421,20 @@ impl<'a> Lcx<'a> {
     pub fn expr_with(&mut self, e: &Expr, expected: Option<&Type>) -> PExpr {
         self.check_private(e);
         let outer = self.copied.take();
+        let mark = self.self_cast.len();
         let v = self.depth_guarded(e, |l| l.expr_with_unguarded(e, expected));
+        let cast_inside = self.self_cast[mark..].contains(&e.span);
+        self.self_cast.truncate(mark);
+        let v = if cast_inside {
+            self.self_cast.push(e.span);
+            v
+        } else {
+            let (v, cast) = self.covariant_self_result(e, v);
+            if cast {
+                self.self_cast.push(e.span);
+            }
+            v
+        };
         // the lowering of `e` lowered `e` itself again, and copied it there (`Promote::new(x.clone())`)
         let copied_inside = self.copied == Some(e.span);
         self.copied = outer;
@@ -6801,7 +6814,13 @@ impl<'a> Lcx<'a> {
                 }
             };
         }
-        let v = self.expr_with(inner, expected);
+        // (`let x: T? = try? f()`: the call is a `T`, which `try?` makes optional)
+        let inner_optional = self.type_of(inner).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_)));
+        let wrapped = match expected.map(|t| self.norm_ty(t)) {
+            Some(Type { kind: TypeKind::Optional(w), .. }) if kind == TryKind::Optional && !inner_optional => Some(*w),
+            _ => None,
+        };
+        let v = self.expr_with(inner, if wrapped.is_some() { wrapped.as_ref() } else { expected });
         match kind {
             TryKind::Plain => self.apply_try_inner(v, sp),
             TryKind::Optional => {

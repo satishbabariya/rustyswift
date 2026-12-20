@@ -292,8 +292,7 @@ generic superclasses and subclasses (`IntBox: Box<Int>`, `Sub<T>: Box<T>`), subc
 library's `open` classes, generic ones included, and overridden `class func` and `class var`
 members dispatched through metatypes (`type(of: obj).make()`, `Self.make()`, `t.init()` with
 `t: Base.Type`), failable, throwing and `async` ones included. Overriding a generic `class func`,
-or a `class` member of a generic class, is an error for now, and a result of type `Self` has the
-type of the class that declares the member.
+or a `class` member of a generic class, is an error for now.
 These are errors for now: a hierarchy's conformances to the standard library protocols other
 than `Equatable`, `Hashable`, `Comparable`, `Error`, `Identifiable`, `Sendable`, `Codable` and
 the description protocols (those work, generic classes included), or to protocols with associated types or
@@ -308,6 +307,8 @@ ambiguous; within one module the compiler renames the class's method to avoid it
 Another module's subclass can override a library's `open` generic method only when each type
 parameter is constrained by one protocol and is only the type of parameters passed by value; the
 method's bodies then see each type parameter as the erased `any P`, so `T.self` names that type.
+A method returning `Self` has the type of the class it is called on, as in Swift, but a protocol
+requirement returning `Self` cannot be met by a class yet (a protocol extension's method can).
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the

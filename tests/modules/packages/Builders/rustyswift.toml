@@ -1,0 +1,4 @@
+# A library's methods and type members returning `Self`, called on another module's subclasses.
+[package]
+name = "Builders"
+type = "lib"
