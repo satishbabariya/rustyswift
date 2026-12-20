@@ -425,6 +425,7 @@ impl Lcx<'_> {
             if let ExprKind::Ident(id, g) = &e.kind
                 && g.is_empty()
                 && (shared_fns.contains(&id.name)
+                    || task && self.fns.last().is_some_and(|f| f.task_nested_fns.contains(&id.name))
                     || task && outer.contains(&id.name) && self.fns.last().and_then(|f| f.vars.get(&id.name)).is_some_and(|t| self.is_async_fn_type(t)))
                 && !own.contains(&id.name)
                 && !copied.iter().any(|c| c.name == id.name)
@@ -591,7 +592,9 @@ impl Lcx<'_> {
                     let v = crate::index::named_type("()");
                     if optional_chained(e) { Type { kind: TypeKind::Optional(Box::new(v)), span: e.span } } else { v }
                 };
-                Some(self.type_of(e).or_else(|| self.is_void_expr(e).then(void)).unwrap_or_else(super::tyenv::infer_ty))
+                // (a call of a local closure the lowering could not type is `_`)
+                let known = self.type_of(e).filter(|t| !(matches!(t.kind, TypeKind::Infer) && self.is_void_expr(e)));
+                Some(known.or_else(|| self.is_void_expr(e).then(void)).unwrap_or_else(super::tyenv::infer_ty))
             }
             _ => None,
         };
@@ -603,7 +606,7 @@ impl Lcx<'_> {
 
     /// Does `e` have no value: an assignment, or a call of a function or method that returns
     /// nothing (which `type_of` does not type)?
-    fn is_void_expr(&self, e: &Expr) -> bool {
+    pub(super) fn is_void_expr(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Try(_, b) | ExprKind::Await(b) | ExprKind::Paren(b) => self.is_void_expr(b),
             ExprKind::Assign(..) => true,
@@ -620,6 +623,8 @@ impl Lcx<'_> {
                     }
                 }
                 ExprKind::Ident(id, _) if matches!(id.name.as_str(), "print" | "debugPrint") => true,
+                // a nested function or local closure that returns nothing
+                ExprKind::Ident(id, _) if self.fns.iter().any(|f| f.local_void_fns.contains(&id.name)) => true,
                 ExprKind::Ident(id, _) => {
                     if self.implicit_member(&id.name).is_some()
                         && let Some(n) = self.self_type_name()

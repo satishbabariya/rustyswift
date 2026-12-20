@@ -47,6 +47,17 @@ impl<'a> Lcx<'a> {
                 let rest = &stmts[i + 1..];
                 let returned = rest.iter().any(|r| matches!(&r.kind, StmtKind::Return(Some(e)) if is_name(e)))
                     || rest.last().is_some_and(|r| matches!(&r.kind, StmtKind::Expr(e) if is_name(e)));
+                // one a task the rest of the block starts uses: its closure owns what it
+                // captures too, as the task outlives the block's borrows
+                if !returned && used_in_task(n, rest) && self.capturing_nested_func(f, item.span).is_some() {
+                    self.fcx().task_nested_fns.insert(n.to_string());
+                    self.closure_escaping = true;
+                    self.closure_copies_all = true;
+                    self.stmt_into(s, out);
+                    self.closure_escaping = false;
+                    self.closure_copies_all = false;
+                    continue;
+                }
                 if returned {
                     self.returned_nested_fn = Some(n.to_string());
                     self.stmt_into(s, out);
@@ -99,21 +110,7 @@ impl<'a> Lcx<'a> {
         if !reads_local {
             return false;
         }
-        let uses_x = |b: &Block| !super::class::walk_block(b, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name == x.name));
-        let task_body = |callee: &Expr| match &callee.kind {
-            ExprKind::Ident(id, g) => id.name == "Task" && g.is_empty(),
-            ExprKind::Member(b, n) => {
-                matches!(n.name.as_str(), "addTask" | "addTaskUnlessCancelled")
-                    || n.name == "detached" && matches!(&b.kind, ExprKind::Ident(id, g) if id.name == "Task" && g.is_empty())
-            }
-            _ => false,
-        };
-        rest.iter().any(|r| {
-            !super::class::walk_stmt(r, &mut |e| match &e.kind {
-                ExprKind::Call(callee, args) if task_body(callee) => !args.iter().any(|a| matches!(&a.value.kind, ExprKind::Closure(t) if uses_x(&t.body))),
-                _ => true,
-            })
-        })
+        used_in_task(&x.name, rest)
     }
 
     /// The deferred blocks an exit runs: those of every scope `leaves` selects, innermost first.
@@ -598,6 +595,21 @@ impl<'a> Lcx<'a> {
             self.err(lsp, "`lazy` may only be used on `var`");
             return;
         }
+        // `let work = { print(x) }`: a closure that returns nothing (a task body that calls it
+        // has the type `() async -> ()`, `region.rs`)
+        if let ItemKind::Var(v) = &item.kind
+            && v.ty.is_none()
+            && let (PatternKind::Ident(x), Some(Expr { kind: ExprKind::Closure(c), .. })) = (&v.pattern.kind, &v.init)
+            && c.params.as_ref().is_none_or(|p| p.is_empty())
+            && super::item::count_returns(&c.body.stmts) == 0
+            && match (&c.ret, c.body.stmts.as_slice()) {
+                (Some(t), _) => super::item::is_void(Some(t)),
+                (None, [Stmt { kind: StmtKind::Expr(e), .. }]) => self.is_void_expr(e),
+                (None, _) => true,
+            }
+        {
+            self.fcx().local_void_fns.insert(x.name.clone());
+        }
         match &item.kind {
             ItemKind::Var(v) => {
                 if v.getter.is_some() {
@@ -759,6 +771,10 @@ impl<'a> Lcx<'a> {
             ItemKind::Func(f) => {
                 if f.effects.is_async {
                     self.fcx().local_async_fns.insert(f.name.name.clone());
+                }
+                self.note_local_fn(f);
+                if f.ret.is_none() {
+                    self.fcx().local_void_fns.insert(f.name.name.clone());
                 }
                 // its result type, for `switch kind(x)` over a local function's optional (#317)
                 if let Some(r) = &f.ret
@@ -1872,4 +1888,35 @@ impl super::Lcx<'_> {
 fn only_returns_leave(body: &Block) -> bool {
     let text = format!("{:?}", body.stmts);
     !["Break(", "Continue(", "Throw(", "Try(", "Await(", "Defer(", "Fallthrough", "Labeled(", "Assign(Assign,"].iter().any(|k| text.contains(k))
+}
+
+/// Does a task body (`Task { }`, `Task.detached { }`, `group.addTask { }`) in `rest` use `x`,
+/// directly or through a nested function `rest` declares?
+fn used_in_task(x: &str, rest: &[Stmt]) -> bool {
+    if task_uses(x, rest) {
+        return true;
+    }
+    rest.iter().enumerate().any(|(i, r)| {
+        matches!(&r.kind, StmtKind::Item(item) if matches!(&item.kind, ItemKind::Func(g)
+            if g.body.as_ref().is_some_and(|b| !super::class::walk_block(b, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, gs) if gs.is_empty() && id.name == x)))
+                && used_in_task(&g.name.name, &rest[i + 1..])))
+    })
+}
+
+fn task_uses(x: &str, rest: &[Stmt]) -> bool {
+    let uses_x = |b: &Block| !super::class::walk_block(b, &mut |e| !matches!(&e.kind, ExprKind::Ident(id, g) if g.is_empty() && id.name == x));
+    let task_body = |callee: &Expr| match &callee.kind {
+        ExprKind::Ident(id, g) => id.name == "Task" && g.is_empty(),
+        ExprKind::Member(b, n) => {
+            matches!(n.name.as_str(), "addTask" | "addTaskUnlessCancelled")
+                || n.name == "detached" && matches!(&b.kind, ExprKind::Ident(id, g) if id.name == "Task" && g.is_empty())
+        }
+        _ => false,
+    };
+    rest.iter().any(|r| {
+        !super::class::walk_stmt(r, &mut |e| match &e.kind {
+            ExprKind::Call(callee, args) if task_body(callee) => !args.iter().any(|a| matches!(&a.value.kind, ExprKind::Closure(t) if uses_x(&t.body))),
+            _ => true,
+        })
+    })
 }

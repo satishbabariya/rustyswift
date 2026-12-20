@@ -69,6 +69,10 @@ pub struct Isolations {
     /// (type, member) → its isolation, `None` for a `nonisolated` member or a stored property
     /// of a value type (reachable from anywhere)
     pub members: HashMap<(String, String), Option<Isolated>>,
+    /// (protocol, requirement) → the global actor a protocol's method requirement is isolated
+    /// to (`@MainActor protocol P`, or the requirement's own attribute): region isolation's
+    /// sends (`region.rs`)
+    pub requirements: HashMap<(String, String), String>,
     /// (type, or "" for a global function; name, `init` for an initializer) → every declaration
     /// of that name, in order: overloads may differ in isolation
     pub overloads: HashMap<(String, String), Vec<Overload>>,
@@ -197,6 +201,16 @@ pub fn collect(file: &File, extern_items: &[Item], types_declared: &HashSet<Stri
             ItemKind::Extension(x) => {
                 if let Some(name) = crate::index::type_head_name(&x.ty) {
                     type_members.push((name, attr.clone(), false, &x.members));
+                }
+            }
+            ItemKind::Protocol(p) => {
+                for m in &p.members {
+                    if let ItemKind::Func(f) = &m.kind
+                        && !m.mods.is_nonisolated
+                        && let Some(a) = actor_attr(&m.attrs, &iso.actors).or_else(|| attr.clone())
+                    {
+                        iso.requirements.entry((p.name.name.clone(), f.name.name.clone())).or_insert(a);
+                    }
                 }
             }
             _ => {}
