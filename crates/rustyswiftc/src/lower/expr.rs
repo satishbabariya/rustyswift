@@ -5626,7 +5626,10 @@ impl<'a> Lcx<'a> {
                 && matches!(base, "sorted" | "sort" | "min" | "max")
                 && (a.label.as_ref().is_some_and(|l| l.name == "by") || (a.label.is_none() && i + 1 == args.len()))
                 && matches!(value.kind, ExprKind::Closure(_));
+            // `xs.forEach { f($0) }`: the closure returns `Void`, whatever `f` returns
+            self.closure_void_ret = matches!(callee, Callee::Method(..)) && base == "forEach" && args.len() == 1 && matches!(value.kind, ExprKind::Closure(_));
             let v = if fn_reduce { self.expr_unboxed(value, ctx.as_ref()) } else { self.expr_with(value, ctx.as_ref()) };
+            self.closure_void_ret = false;
             self.closure_comparator = false;
             self.closure_ref_param = None;
             self.closure_param_hint = Vec::new();
@@ -7188,6 +7191,7 @@ impl<'a> Lcx<'a> {
         let inferred_async = !escaping_async && !scoped_async && expected.is_none_or(|t| matches!(t.kind, TypeKind::Infer)) && super::task::closure_is_async(c);
         let is_async = escaping_async || scoped_async || async_expected || inferred_async;
         let force_throws = std::mem::take(&mut self.closure_force_throws);
+        let void_ret = std::mem::take(&mut self.closure_void_ret);
         // a closure for a throwing function type throws (`try apply { x in throw E.bad }`)
         let closure_throws = force_throws
             || c.effects.throws.is_some()
@@ -7365,7 +7369,10 @@ impl<'a> Lcx<'a> {
             let v = if c.ret.is_none() && !fn_ret && !rt.is_some_and(|t| self.is_async_fn_type(t)) { self.expr_unboxed(e, rt) } else { self.expr_expect(e, rt) };
             // a call whose result is discarded where the closure returns `Void`
             // (`hub.start(onReading: { continuation.yield($0) })`)
-            let discard = ret_swift.as_ref().is_some_and(|t| is_void(Some(t))) && matches!(e.kind, ExprKind::Call(..)) && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer));
+            // (or where the closure's type comes from the standard library: `xs.forEach { continuation.yield($0) }`)
+            let discard = (ret_swift.as_ref().is_some_and(|t| is_void(Some(t))) || ret_swift.is_none() && void_ret)
+                && matches!(e.kind, ExprKind::Call(..))
+                && self.type_of(e).is_some_and(|t| !is_void(Some(&t)) && !matches!(t.kind, TypeKind::Infer));
             let v = if discard { self.rb.block_expr(self.rb.block(thin_vec![self.rb.semi(v)], sp), None) } else { v };
             if closure_throws { self.ok(v) } else { v }
         } else {
