@@ -1078,8 +1078,10 @@ for s in borrow shapes {
 
 Requirements may take closures (`@escaping` or not) and return them, as in a visitor or a
 callback API. A closure read from a function-typed property requirement (`let a = listener.accepts`)
-can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) cannot
-be used as `any P` yet; use a generic parameter or `some P` there. A generic member of a protocol
+can be stored, captured by an escaping closure, or returned, as in Swift. A protocol with a generic requirement (`func f<T>(_ x: T)`) has
+an `any P` too; on it the requirement is called with `Any` for its type parameters, so each must
+be unconstrained (or only `CustomStringConvertible`) and the type of a parameter (`T`, `[T]` or
+`T?`), not of the result. A generic member of a protocol
 extension (`func encode<T: Codec>(value: T)`) is fine: `any P` values have it too. A protocol with `async`
 requirements can (see [Concurrency](concurrency.md#async-protocol-requirements-and-function-parameters)).
 
@@ -1142,9 +1144,10 @@ print(shapes[1].area())
 
 An `any P` passed for a generic parameter (`func f<T: P>(_ x: T)`, `func f(_ x: some P)`) is
 opened, as in Swift (SE-0352): the function runs with the value inside. Requirements that take or
-return `Self` work on the opened value; for a protocol with a static requirement without a
-default, or an initializer, opening is an error for now (pass a concrete value, or make the
-parameter `any P`).
+return `Self` work on the opened value, and so do static requirements and initializers
+(`T.make()`, `T(v: 1)`): they are called on the type of the value the call opened. As in Swift,
+an `any P` is not opened for a type parameter that another parameter mentions too
+(`func same<T: P>(_ a: T, _ b: T)`): that is an error.
 
 ### `any P` of a protocol with associated types
 
@@ -1208,7 +1211,11 @@ of such a type is converted back. A protocol that refines another (`protocol She
 has an `any` too, with the parent's members and requirements such as `Hashable`, and converts to
 `any Container`; a `where` clause that bounds its associated types (`where Key: Hashable`) or fixes
 an inherited one (`where Item == Int`) is supported. `async` requirements are awaited on `any P`,
-and subscript requirements work on it (a setter only with `var`).
+and subscript requirements work on it (a setter only with `var`). A class-constrained protocol
+(`protocol Node: AnyObject`) has an `any` that is a shared reference to the object, as for a
+protocol without associated types. The standard library's `any Identifiable` exists too, and
+`any Sequence`, `any Collection` and `any IteratorProtocol` without their element type have
+elements of type `Any`. An `any P` prints the value inside.
 
 ```swift
 protocol Store {
@@ -1233,10 +1240,10 @@ bob 25
 ```
 
 Some protocols still have no `any P` in rustyswift, and using one is an error that says why: a
-`where` clause other than the ones above, a class-constrained protocol, a standard library
-protocol with associated types (`any Identifiable`). Calling a generic requirement
-(`func put<T>`) on `any P` is an error too. Passing an `any P` for a generic parameter opens it;
-this is an error when `P` has associated types and a generic or static requirement.
+`where` clause other than the ones above, or a class-constrained protocol with primary associated
+types (`any Node<Int>`) or that refines `Sendable`. Calling a generic requirement whose type
+parameter has another constraint (`func put<T: Hashable>`) on `any P` is an error, and so is
+opening such an `any P` for a generic parameter.
 
 When the set of types is closed, an enum with one case per type is the alternative without boxing:
 

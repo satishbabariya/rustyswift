@@ -215,16 +215,30 @@ impl<'a> Lcx<'a> {
     }
 
     /// `any Sequence<T>` is an `AnySequence<T>`; `any Collection<T>` (or a refinement of it) holds
-    /// a copy of the elements, an Array `[T]`.
+    /// a copy of the elements, an Array `[T]`; `any IteratorProtocol<T>` is an `AnyIterator<T>`.
+    /// Without `<T>`, the elements are `Any`.
     pub fn erased_std_sequence(&self, t: &Type) -> Option<Type> {
         let TypeKind::Any(ps) = &t.kind else { return None };
         let [p] = ps.as_slice() else { return None };
         let TypeKind::Path(segs) = &p.kind else { return None };
         let [seg] = segs.as_slice() else { return None };
-        let [el] = seg.generic_args.as_slice() else { return None };
         let n = seg.name.name.as_str();
         if self.ix.protocols.contains_key(n) || self.ix.types.contains(n) {
             return None;
+        }
+        // (`any Sequence` without its element: of `Any`, as Swift erases it)
+        let any_el;
+        let el = match seg.generic_args.as_slice() {
+            [el] => el,
+            [] if n == "Sequence" || n == "IteratorProtocol" || super::is_collection_protocol(n) => {
+                any_el = named_type("Any");
+                &any_el
+            }
+            _ => return None,
+        };
+        if n == "IteratorProtocol" {
+            let span = t.span;
+            return Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "AnyIterator".into(), span }, generic_args: vec![el.clone()] }]), span });
         }
         if n == "Sequence" {
             let span = t.span;
@@ -1600,7 +1614,14 @@ impl<'a> Lcx<'a> {
         if !gps_empty {
             return None;
         }
-        let mi = self.method_on(n, "makeIterator", &[])?;
+        // (a sequence that is its own iterator: its `next()`'s)
+        let Some(mi) = self.method_on(n, "makeIterator", &[]) else {
+            let nx = self.method_on(n, "next", &[])?;
+            return match self.norm_ty(&self.ret_of(&nx, Some(t))?).kind {
+                TypeKind::Optional(e) => Some(*e),
+                _ => None,
+            };
+        };
         let it = self.norm_ty(&self.ret_of(&mi, Some(t))?);
         let TypeKind::Path(isegs) = &it.kind else { return None };
         let nx = self.method_on(&isegs.last()?.name.name, "next", &[])?;
@@ -1777,6 +1798,10 @@ impl<'a> Lcx<'a> {
             (_, "contains" | "hasPrefix" | "hasSuffix" | "isEmpty") => named_type("Bool"),
             (TypeKind::Array(_), "firstIndex" | "lastIndex") => mk(TypeKind::Optional(Box::new(named_type("Int")))),
             (TypeKind::Array(e), "min" | "max" | "popLast" | "randomElement") if args.is_empty() => mk(TypeKind::Optional(e.clone())),
+            // `it.next()` of an `AnyIterator<T>` (an `any IteratorProtocol<T>`)
+            (TypeKind::Path(segs), "next") if args.is_empty() && segs.len() == 1 && segs[0].name.name == "AnyIterator" && segs[0].generic_args.len() == 1 && !self.ix.types.contains("AnyIterator") => {
+                mk(TypeKind::Optional(Box::new(segs[0].generic_args[0].clone())))
+            }
             // `first(where:)`, `last(where:)`, `min(by:)`, `max(by:)`
             (TypeKind::Array(e), "first" | "last" | "min" | "max") if matches!(args, [a] if matches!(a.value.kind, ExprKind::Closure(_))) => mk(TypeKind::Optional(e.clone())),
             (TypeKind::Array(e), "removeLast" | "removeFirst") if args.is_empty() => (**e).clone(),

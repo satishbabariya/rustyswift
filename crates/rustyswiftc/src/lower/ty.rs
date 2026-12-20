@@ -520,6 +520,14 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `<base as P>::Item` when `ix.assoc_qualifier` says `base::Item` would be ambiguous.
+    fn qualified_assoc(&mut self, base: &str, protos: &[String], seg: &PathSegment, sp: rustc_span::Span) -> Option<Box<r::Ty>> {
+        let decl = self.ix.assoc_qualifier(protos, &seg.name.name)?;
+        let pseg = PathSegment { name: Ident { name: decl, span: seg.name.span }, generic_args: vec![] };
+        let tpath = self.type_path(&[pseg], sp);
+        Some(self.rb.ty_qpath(self.rb.ty_name(base, sp), tpath, &seg.name.name, sp))
+    }
+
     fn nested_assoc_ty(&mut self, segs: &[PathSegment], sp: rustc_span::Span) -> Option<Box<r::Ty>> {
         let (last, prefix) = segs.split_last()?;
         if prefix.is_empty() || !last.generic_args.is_empty() || !self.is_assoc_projection(prefix) || (prefix.len() == 1 && self.is_generic_name(&prefix[0].name.name)) || (prefix.len() == 1 && prefix[0].name.name == "Self") {
@@ -593,7 +601,28 @@ impl<'a> Lcx<'a> {
             && self.ix.protocols.contains_key(&owner)
             && self.ix.owners_for(&owner).iter().any(|p| self.ix.protocols.get(p).is_some_and(|i| i.assoc_types.contains(&segs[0].name.name)))
         {
+            if let Some(t) = self.qualified_assoc("Self", &[owner], &segs[0], sp) {
+                return t;
+            }
             return self.rb.ty_path(self.rb.path(&["Self", &segs[0].name.name], sp));
+        }
+        // `T.Item` / `Self.Item` whose plain projection would be ambiguous: `<T as P>::Item`
+        if let [base, seg] = segs
+            && base.generic_args.is_empty()
+            && seg.generic_args.is_empty()
+        {
+            let protos = if base.name.name == "Self" {
+                self.self_type_name().filter(|o| self.ix.protocols.contains_key(o)).into_iter().collect()
+            } else if self.is_generic_name(&base.name.name) {
+                self.generic_protocols(&base.name.name)
+            } else {
+                vec![]
+            };
+            if !protos.is_empty()
+                && let Some(t) = self.qualified_assoc(&base.name.name, &protos, seg, sp)
+            {
+                return t;
+            }
         }
         // so is one of the core's numeric protocols in an extension of one (`extension Strideable
         // { func hop(_ n: Stride) -> Self }`)

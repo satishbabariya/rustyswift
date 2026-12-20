@@ -175,13 +175,12 @@ Differences:
   supported, and some protocols with associated types have no `any P` (see below), so casting to
   one with `as?` is an error; test with `is`.
 - `any P` of a protocol with associated types: a protocol with a `where` clause other than
-  bounds on its associated types or `==` on an inherited one, or a class-constrained one, has no
-  `any P` yet (an error), nor do standard library protocols with associated types
-  (`any Identifiable`). Calling a generic requirement on `any P` is an error. Passing an `any P`
-  for a generic parameter (opening it) is an error when `P` has a static requirement without a default or an initializer, or has
-  associated types and a generic requirement; opening an `any P` for two parameters of the same
-  type `T` is accepted, where Swift rejects it. `any Hashable` (and `any Equatable`,
-  `any Comparable`) values compare with `==`, which Swift does not allow on them.
+  bounds on its associated types or `==` on an inherited one, or a class-constrained one with
+  primary associated types or that refines `Sendable`, has no `any P` yet (an error). A generic
+  requirement called on `any P` gets `Any` for its type parameters (a type parameter with a
+  constraint other than `CustomStringConvertible` is an error there, and so is opening such an
+  `any P`). `any Hashable` (and `any Equatable`, `any Comparable`) values compare with `==`,
+  which Swift does not allow on them.
 - A value of a type that does not print (such as a struct with a closure property) prints as
   `<value>` inside an `Any`.
 - There is no `Mirror`. `type(of: x)` is the static type of `x` (printing it prints the type's

@@ -1,4 +1,4 @@
-// error: a protocol with a generic requirement ('scaled') cannot be used as 'any Shape' yet
+// error: member 'scaled' of 'any Shape' is not supported in rustyswift: it is generic
 // not-error: E0038
 protocol Shape {
     func scaled<T: Equatable>(_ by: T) -> Int

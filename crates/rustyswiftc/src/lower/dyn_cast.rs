@@ -723,7 +723,9 @@ impl<'a> Lcx<'a> {
                     .iter()
                     .map(|x| {
                         format!(
-                            "if let ::std::option::Option::Some(__x) = __v.downcast_ref::<{x}>() {{ return ::std::option::Option::Some(::std::boxed::Box::new(::std::clone::Clone::clone(__x)) as {b}); }} "
+                            "if let ::std::option::Option::Some(__x) = __v.downcast_ref::<{x}>() {{ return ::std::option::Option::Some({}(::std::clone::Clone::clone(__x)) as {b}); }} ",
+                            // (a class-constrained protocol's `Rc<dyn …>` holds the reference itself)
+                            if b.starts_with("::std::rc::Rc<") { "" } else { "::std::boxed::Box::new" }
                         )
                     })
                     .collect();

@@ -200,6 +200,9 @@ pub struct ProtocolInfo {
     /// associated types the protocol's `where` clause fixes (`BinaryInteger`'s
     /// `where Stride == Int`): name → type (`Self` for the conforming type)
     pub same_types: HashMap<String, Type>,
+    /// whether it has a subscript requirement (its trait then refines the runtime's
+    /// `SubscriptGet`, whose associated `Value` a projection `Self::Value` would also name)
+    pub has_subscript: bool,
 }
 
 impl ProtocolInfo {
@@ -703,6 +706,7 @@ impl Index {
                         ItemKind::AssociatedType(a) => {
                             info.assoc_types.insert(a.name.name.clone());
                         }
+                        ItemKind::Subscript(s) if s.getter.is_none() && s.setter.is_none() => info.has_subscript = true,
                         _ => {}
                     }
                 }
@@ -807,6 +811,28 @@ impl Index {
     fn conforms(&mut self, name: &str, inherits: &[Type]) {
         let v = self.conformances.entry(name.to_string()).or_default();
         v.extend(inherits.iter().filter_map(type_head_name));
+    }
+
+    /// For an associated type `name` of a value bound by `protos`: the protocol of this program
+    /// that declares it, when its projection must be written `<T as P>::name`, because a trait
+    /// the protocols refine that is not one of the program's (`Iterator`, `Add`, the runtime's
+    /// `SubscriptGet`) may have an associated type of the same name (`Item`, `Output`, `Value`),
+    /// which would make `T::name` ambiguous (E0221) or cyclic (E0391).
+    pub fn assoc_qualifier(&self, protos: &[String], name: &str) -> Option<String> {
+        let mut chain: Vec<String> = vec![];
+        for p in protos {
+            for q in self.owners_for(p) {
+                if !chain.contains(&q) {
+                    chain.push(q);
+                }
+            }
+        }
+        let mut decl = chain.iter().filter(|p| self.types.contains(*p) && self.protocols.get(*p).is_some_and(|i| i.assoc_types.contains(name)));
+        let d = decl.next()?.clone();
+        if decl.next().is_some() {
+            return None;
+        }
+        chain.iter().any(|p| self.protocols.get(p).is_none_or(|i| i.has_subscript)).then_some(d)
     }
 
     /// `name` and every protocol it conforms to, transitively (for member lookup).

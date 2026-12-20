@@ -60,6 +60,10 @@ pub struct PatExist {
     pub std: StdParents,
     /// inherited associated types its `where` clause fixes (`where Item == Int`): their type
     pub fixed: HashMap<String, Type>,
+    /// class-constrained (`protocol Node: AnyObject`): `any P` is `Rc<dyn __TsDyn_P>`, a shared
+    /// reference to the object, with `impl P for dyn __TsDyn_P` (the class protocol's own
+    /// `impl P for Rc<T>` reaches it)
+    pub class: bool,
 }
 
 /// `Equatable` (`eq`), `Hashable` (`hash`), `Comparable` (`cmp`), `CustomStringConvertible`
@@ -95,6 +99,15 @@ enum Shape {
     /// a dictionary (`HashMap<K, V>`) whose key does not mention `Self`
     Dict(String, Box<Shape>),
     Unsupported,
+}
+
+fn has_self_shape(s: &Shape) -> bool {
+    match s {
+        Shape::SelfT => true,
+        Shape::Opt(x) | Shape::Vec(x) | Shape::Result(x, _) | Shape::Dict(_, x) => has_self_shape(x),
+        Shape::Tuple(xs) => xs.iter().any(|(_, x)| has_self_shape(x)),
+        _ => false,
+    }
 }
 
 /// The top-level, comma-separated parts of a Rust type list (`i64, Vec<(A, B)>`).
@@ -208,6 +221,11 @@ struct Member {
     params: Vec<(String, String, Shape)>,
     ret: Option<(String, Shape)>,
     is_async: bool,
+    /// for a generic requirement, each parameter that is of a type parameter: `T` (0), `[T]` (1)
+    /// or `T?` (2), passed as `Any`
+    gens: Vec<Option<u8>>,
+    /// a static requirement or an initializer
+    is_static: bool,
 }
 
 impl<'a> Lcx<'a> {
@@ -222,9 +240,21 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
+        self.static_protos = all
+            .iter()
+            .filter(|(p, ..)| p.members.iter().any(|m| (m.mods.is_static && matches!(m.kind, ItemKind::Func(_) | ItemKind::Var(_))) || matches!(m.kind, ItemKind::Init(_))))
+            .map(|(p, ..)| p.name.name.clone())
+            .collect();
         let parents_of = |p: &ProtocolDecl| -> Vec<String> { p.inherits.iter().filter_map(crate::index::type_head_name).collect() };
         let mut pat: std::collections::HashSet<String> =
             all.iter().filter(|(p, ..)| p.members.iter().any(|m| matches!(m.kind, ItemKind::AssociatedType(_)))).map(|(p, ..)| p.name.name.clone()).collect();
+        // (and those with a generic requirement, whose `any P` needs the companion too: a trait
+        // object has no generic methods)
+        pat.extend(
+            all.iter()
+                .filter(|(p, ..)| p.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if !f.generics.params.is_empty())))
+                .map(|(p, ..)| p.name.name.clone()),
+        );
         loop {
             let more: Vec<String> = all.iter().filter(|(p, ..)| !pat.contains(&p.name.name) && parents_of(p).iter().any(|q| pat.contains(q))).map(|(p, ..)| p.name.name.clone()).collect();
             if more.is_empty() {
@@ -243,11 +273,12 @@ impl<'a> Lcx<'a> {
             let n = &p.name.name;
             let mut info = PatExist { primary: p.primary.iter().map(|i| i.name.clone()).collect(), ..Default::default() };
             let mut why: Option<String> = None;
-            if self.ix.class_protocols.contains(n) {
-                why = Some(format!("protocol '{n}' is class-constrained"));
+            info.class = self.ix.owners_for(n).iter().any(|q| self.ix.class_protocols.contains(q));
+            if info.class && !info.primary.is_empty() {
+                why = Some(format!("protocol '{n}' is class-constrained and has primary associated types"));
             }
             // (the standard library's own, which it builds no companion for)
-            if !*local && (self.is_core_shared_protocol(n) || super::is_core_numeric_protocol(n)) {
+            if !*local && !self.is_core_shared_protocol(n) && super::is_core_numeric_protocol(n) {
                 why = Some(format!("'{n}' is a standard library protocol"));
             }
             // `where Key: Hashable` (on an associated type of its own): more bounds of it
@@ -294,6 +325,10 @@ impl<'a> Lcx<'a> {
                     continue;
                 }
                 match t.as_str() {
+                    "AnyObject" if info.class => {}
+                    "Sendable" if info.class => {
+                        why.get_or_insert(format!("protocol '{n}' is class-constrained and refines 'Sendable'"));
+                    }
                     "Sendable" | "Copyable" | "Escapable" => {}
                     "Equatable" => info.std.eq = true,
                     "Hashable" => (info.std.eq, info.std.hash) = (true, true),
@@ -340,7 +375,7 @@ impl<'a> Lcx<'a> {
             info.unsupported = why;
             let head = format!("Type {{ kind: Path([PathSegment {{ name: Ident {{ name: {n:?}, ");
             let used = ["Any([", "ty: Some(", "ret: Some(", "Array(", "Optional("].iter().any(|pre| dump.contains(&format!("{pre}{head}")));
-            info.emit = *local && info.unsupported.is_none() && (used || (*public && self.with_core && super::globals::makes_library(self.sess)));
+            info.emit = *local && info.unsupported.is_none() && (used || (*public && (self.with_core || crate::stdlib_core::SHARED_PROTOCOLS.contains(&n.as_str())) && super::globals::makes_library(self.sess)));
             out.insert(n.clone(), info);
         }
         // what a protocol inherits: the associated types (and their erasure) of its ancestors,
@@ -549,7 +584,9 @@ impl<'a> Lcx<'a> {
         }
         let v = if super::expr::is_place_like(e) { self.place(e, false) } else { self.expr(e) };
         let v = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec::thin_vec![self.rb.addr_of(false, v, sp)], sp);
-        let b = self.rb.call_global(&["std", "boxed", "Box", "new"], thin_vec::thin_vec![v], sp);
+        // (a class-constrained one's reference: the `Rc` held in another, which forwards)
+        let holder: &[&str] = if self.pat_exist.get(&p).is_some_and(|i| i.class) { &["std", "rc", "Rc", "new"] } else { &["std", "boxed", "Box", "new"] };
+        let b = self.rb.call_global(holder, thin_vec::thin_vec![v], sp);
         let ty = self.ty(&t, super::ty::TyPos::Other);
         Some(self.rb.paren(self.rb.cast(b, ty, sp), sp))
     }
@@ -572,13 +609,16 @@ impl<'a> Lcx<'a> {
     /// An `any P` (`P` without associated types) passed for a generic parameter bound by `P`
     /// (`T: P`, `some P`): Swift opens it (SE-0352), and rustyswift passes the box, which
     /// conforms through its object (`opened_existential_impls`).
-    pub fn note_opened_existential(&mut self, value: &Expr, pty: &Type) {
-        let Some(vt) = self.type_of(value).map(|t| self.norm_ty(&t)) else { return };
-        let TypeKind::Any(ps) = &vt.kind else { return };
-        let [pt] = ps.as_slice() else { return };
-        let Some(p) = crate::index::type_head_name(pt) else { return };
+    /// `Some(key)`: the value's protocol has static requirements, which the callee calls on the
+    /// value's type: the closure (Rust source) that gives what they are called on, a copy of the
+    /// box or the value's metatype (`ts_open_arg`).
+    pub fn note_opened_existential(&mut self, value: &Expr, pty: &Type) -> Option<String> {
+        let vt = self.type_of(value).map(|t| self.norm_ty(&t))?;
+        let TypeKind::Any(ps) = &vt.kind else { return None };
+        let [pt] = ps.as_slice() else { return None };
+        let p = crate::index::type_head_name(pt)?;
         if !self.ix.protocols.contains_key(&p) || self.ix.class_protocols.contains(&p) {
-            return;
+            return None;
         }
         let bound = match &pty.kind {
             TypeKind::Some(qs) => qs.iter().filter_map(crate::index::type_head_name).any(|q| q == p),
@@ -587,9 +627,35 @@ impl<'a> Lcx<'a> {
             }
             _ => false,
         };
-        if bound && !self.opened_protos.iter().any(|(q, _)| *q == p) {
-            self.opened_protos.push((p, value.span));
+        // (a type parameter another parameter mentions too, `func same<T: P>(_ a: T, _ b: T)`,
+        // cannot be opened: Swift's error)
+        if bound
+            && let TypeKind::Path(segs) = &pty.kind
+            && let [seg] = segs.as_slice()
+            && self.callee_param_types.iter().filter(|t| super::tyenv::mentions(t, std::slice::from_ref(&seg.name.name))).count() > 1
+        {
+            let msg = format!("type 'any {p}' cannot conform to '{p}'");
+            if !self.diags.iter().any(|d| d.span == value.span && d.message == msg) {
+                self.diags.push(rustyswift_syntax::Diagnostic::error(value.span, msg).with_note(format!("'{}' is also the type of another parameter, so the value inside cannot be opened for it", seg.name.name)));
+            }
+            return None;
         }
+        if !bound {
+            return None;
+        }
+        if !self.opened_protos.iter().any(|(q, _)| *q == p) {
+            self.opened_protos.push((p.clone(), value.span));
+        }
+        let statics = self.ix.owners_for(&p).iter().any(|o| self.static_protos.contains(o));
+        if !statics {
+            return None;
+        }
+        Some(match self.pat_exist.get(&p) {
+            Some(i) if !i.class => "|__v| ::std::clone::Clone::clone(__v)".to_string(),
+            Some(_) => return None,
+            None if self.existential_protos.contains(&p) => format!("|__v: &::std::boxed::Box<dyn {p}>| (**__v).__ts_meta_{p}()"),
+            None => return None,
+        })
     }
 
     /// `impl P for Box<dyn P>` for each protocol whose `any P` is opened for a generic
@@ -693,7 +759,18 @@ impl<'a> Lcx<'a> {
                 if f.body.is_some() {
                     continue;
                 }
-                return Err(format!("its requirement '{name}' is static or an initializer"));
+                // (a static requirement or an initializer: through the metatype of the value the
+                // call opened, `ts_opened`, which `any P.Type` has too, `exist_meta.rs`)
+                let Some(m) = self.exist_meta_members.get(p).and_then(|ms| ms.iter().find(|m| m.name == name)).filter(|m| !m.is_async).cloned() else {
+                    return Err(format!("its requirement '{name}' is static or an initializer"));
+                };
+                let ret = match &f.sig.decl.output {
+                    r::FnRetTy::Default(_) => String::new(),
+                    r::FnRetTy::Ty(t) => format!(" -> {}", pprust::ty_to_string(t)),
+                };
+                let call = format!("::rustyswift_rt::ts_opened::<::std::rc::Rc<dyn __TsMeta_{p}>>().{name}({})", m.args);
+                box_fns.push_str(&format!("#[allow(unused_variables)] fn {name}({}){ret} {{ {call} }} ", m.params.trim_start_matches(", ")));
+                continue;
             };
             if !f.generics.params.is_empty() || f.sig.header.coroutine_marker.is_some() {
                 return Err(format!("its requirement '{name}' is generic or 'async'"));
@@ -791,9 +868,21 @@ impl<'a> Lcx<'a> {
         if f.is_static {
             return false;
         }
-        if !f.generics.is_empty() {
+        // (a generic one is called with `Any` for its type parameters: each bounded at most by
+        // `CustomStringConvertible`, given by an argument `T`, `[T]` or `T?`, not in the result)
+        let generic_ok = f.generics.iter().all(|g| {
+            let in_param = |t: &Type| match &t.kind {
+                TypeKind::Path(s) => s.len() == 1 && s[0].name.name == *g && s[0].generic_args.is_empty(),
+                _ => false,
+            };
+            f.generic_bounds.iter().filter(|(n, _)| n == g).all(|(_, bs)| bs.iter().all(|b| b == "CustomStringConvertible"))
+                && f.param_types.iter().any(|t| in_param(t) || matches!(&t.kind, TypeKind::Array(x) | TypeKind::Optional(x) if in_param(x)))
+                && f.param_types.iter().all(|t| !names_in(t, std::slice::from_ref(g)) || in_param(t) || matches!(&t.kind, TypeKind::Array(x) | TypeKind::Optional(x) if in_param(x)))
+                && f.ret.as_ref().is_none_or(|r| !names_in(r, std::slice::from_ref(g)))
+        });
+        if !f.generics.is_empty() && !generic_ok {
             self.diags.push(
-                rustyswift_syntax::Diagnostic::error(name.span, format!("member '{}' of '{}' is not supported in rustyswift: it is generic", name.name, super::globals::type_source(&bt)))
+                rustyswift_syntax::Diagnostic::error(name.span, format!("member '{}' of '{}' is not supported in rustyswift: it is generic, and rustyswift calls a generic member on it only with 'Any' for its type parameters", name.name, super::globals::type_source(&bt)))
                     .with_note("call it through a generic constraint instead"),
             );
             return true;
@@ -847,6 +936,9 @@ impl<'a> Lcx<'a> {
         let mut to_any_overrides: Vec<(String, String)> = vec![];
         for n in &names {
             let info = self.pat_exist[n].clone();
+            // (the core's shared protocols have the conformance glue whatever the core itself uses,
+            // as its clients may)
+            let glue = self.conformance_glue || (!self.with_core && crate::stdlib_core::SHARED_PROTOCOLS.contains(&n.as_str()));
             let Some(trait_item) = items.iter().find(|it| matches!(&it.kind, r::ItemKind::Trait(t) if t.ident.name.as_str() == n)) else { continue };
             let pub_ = if matches!(trait_item.vis.kind, r::VisibilityKind::Public) { "pub " } else { "" };
             let r::ItemKind::Trait(tr) = &trait_item.kind else { continue };
@@ -911,12 +1003,13 @@ impl<'a> Lcx<'a> {
                     let r::WherePredicateKind::BoundPredicate(b) = &w.kind else { continue };
                     let ty = pprust::ty_to_string(&b.bounded_ty);
                     let bs = pprust::bounds_to_string(&b.bounds);
-                    if let Some(a) = ty.strip_prefix("Self::")
+                    let own = ty.strip_prefix("Self::").or_else(|| ty.strip_prefix("<Self as ").and_then(|t| t.split_once(">::")).map(|(_, a)| a));
+                    if let Some(a) = own
                         && let Some(x) = abounds.get_mut(a)
                     {
                         *x = if x.is_empty() { bs.clone() } else { format!("{x} + {bs}") };
                     }
-                    let ty = if ty == "Self" { "__T".to_string() } else { ty.replace("Self::", &format!("<__T as {o}>::")) };
+                    let ty = if ty == "Self" { "__T".to_string() } else { ty.replace("<Self as ", "<__T as ").replace("Self::", &format!("<__T as {o}>::")) };
                     blanket_where.push(format!("{ty}: {bs}"));
                 }
             }
@@ -934,25 +1027,50 @@ impl<'a> Lcx<'a> {
             for (owner, ai) in chain.iter().flat_map(|(o, t)| t.items.iter().map(move |ai| (o, ai))) {
                 let r::AssocItemKind::Fn(f) = &ai.kind else { continue };
                 let name = f.ident.name.to_string();
-                if name.starts_with("__ts_") || seen_fns.contains(&name) {
+                if (name.starts_with("__ts_") && !(info.class && name.starts_with("__ts_set_ref_"))) || seen_fns.contains(&name) {
                     continue;
                 }
                 seen_fns.push(name.clone());
-                let Some(slf) = f.sig.decl.inputs.first().and_then(|q| q.to_self()) else {
-                    statics.push(name);
-                    continue;
-                };
-                let mutable = match slf.node {
-                    r::SelfKind::Region(_, m) => m == r::Mutability::Mut,
-                    _ => {
-                        uncallable.insert(name, "it consumes its value".into());
-                        continue;
+                // (a static requirement or an initializer: called on the value the call that opened
+                // the `any P` remembered, `ts_opened`)
+                let (mutable, is_static) = match f.sig.decl.inputs.first().and_then(|q| q.to_self()) {
+                    None => {
+                        statics.push(name.clone());
+                        if info.class || f.sig.header.coroutine_marker.is_some() {
+                            continue;
+                        }
+                        (false, true)
                     }
+                    Some(slf) => match slf.node {
+                        r::SelfKind::Region(_, m) => (m == r::Mutability::Mut, false),
+                        _ => {
+                            uncallable.insert(name, "it consumes its value".into());
+                            continue;
+                        }
+                    },
                 };
-                if !f.generics.params.is_empty() {
-                    uncallable.insert(name, "it is generic".into());
+                // a generic requirement (`func put<T>(_ x: T)`): called on the value with each type
+                // parameter as `Any` (`Box<dyn SwiftAny>`), which the box's own generic member
+                // boxes its arguments into; each parameter must be bounded only by what `Any` meets
+                let mut gnames: Vec<String> = vec![];
+                let mut gen_ok = f.generics.where_clause.predicates.iter().all(|w| matches!(&w.kind, r::WherePredicateKind::BoundPredicate(b) if pprust::ty_to_string(&b.bounded_ty) == "Self"));
+                for gp in &f.generics.params {
+                    match &gp.kind {
+                        r::GenericParamKind::Type { default: None } => {
+                            let bs = pprust::bounds_to_string(&gp.bounds).split_whitespace().collect::<Vec<_>>().join(" ");
+                            gen_ok &= bs.split(" + ").map(str::trim).all(|b| {
+                                matches!(b, "::std::clone::Clone" | "'static" | "::rustyswift_rt::SwiftDescription" | "::std::fmt::Display" | "")
+                            });
+                            gnames.push(gp.ident.name.to_string());
+                        }
+                        _ => gen_ok = false,
+                    }
+                }
+                if !gen_ok {
+                    uncallable.insert(name, "it is generic, with a constraint that 'Any' does not meet".into());
                     continue;
                 }
+                let mentions_gen = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| gnames.iter().any(|g| g == w));
                 // (a member of a constrained extension, `where Value: AdditiveArithmetic`: the
                 // box keeps its default body, which applies when the erased type meets the bound)
                 if f.body.is_some() && !f.generics.where_clause.predicates.is_empty() {
@@ -960,26 +1078,47 @@ impl<'a> Lcx<'a> {
                 }
                 let is_async = f.sig.header.coroutine_marker.is_some();
                 let mut params = vec![];
+                let mut gens: Vec<Option<u8>> = vec![];
                 let mut ok = true;
-                for q in f.sig.decl.inputs.iter().skip(1) {
+                for q in f.sig.decl.inputs.iter().skip(usize::from(!is_static)) {
                     let r::PatKind::Ident(_, id, _) = &q.pat.kind else {
                         ok = false;
                         break;
                     };
-                    let ts = pprust::ty_to_string(&q.ty);
+                    let mut ts = pprust::ty_to_string(&q.ty);
+                    let mut g = None;
+                    if mentions_gen(&ts) {
+                        const ANY: &str = "::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny>";
+                        let inner = |pre: &str| ts.strip_prefix(pre).and_then(|r| r.strip_suffix('>')).map(str::to_string);
+                        (g, ts) = if gnames.contains(&ts) {
+                            (Some(0u8), ANY.to_string())
+                        } else if let Some(i) = inner("::std::vec::Vec<") && gnames.contains(&i) {
+                            (Some(1), format!("::std::vec::Vec<{ANY}>"))
+                        } else if let Some(i) = inner("::std::option::Option<") && gnames.contains(&i) {
+                            (Some(2), format!("::std::option::Option<{ANY}>"))
+                        } else {
+                            ok = false;
+                            break;
+                        };
+                    }
                     let shape = classify(&ts, &info.assoc, n);
                     if !param_shape_ok(&shape, true) || ts.contains("impl ") {
                         ok = false;
                         break;
                     }
                     params.push((id.name.to_string(), ts, shape));
+                    gens.push(g);
+                }
+                // (each type parameter must be given by an argument)
+                if ok && gnames.iter().any(|g| !f.sig.decl.inputs.iter().skip(usize::from(!is_static)).any(|q| pprust::ty_to_string(&q.ty).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == g))) {
+                    ok = false;
                 }
                 let ret = match &f.sig.decl.output {
                     r::FnRetTy::Default(_) => None,
                     r::FnRetTy::Ty(t) => {
                         let ts = pprust::ty_to_string(t);
                         let shape = classify(&ts, &info.assoc, n);
-                        if shape == Shape::Unsupported || ts.contains("impl ") {
+                        if shape == Shape::Unsupported || ts.contains("impl ") || mentions_gen(&ts) {
                             ok = false;
                         }
                         Some((ts, shape))
@@ -989,7 +1128,12 @@ impl<'a> Lcx<'a> {
                     uncallable.insert(name, "rustyswift cannot erase its signature".into());
                     continue;
                 }
-                members.push(Member { owner: owner.clone(), name, mutable, params, ret, is_async });
+                // (`Self` of a class-constrained protocol is the class's reference: not erased yet)
+                if info.class && (params.iter().any(|(_, _, s)| has_self_shape(s)) || ret.as_ref().is_some_and(|(_, s)| has_self_shape(s))) {
+                    uncallable.insert(name, "it takes or returns 'Self'".into());
+                    continue;
+                }
+                members.push(Member { owner: owner.clone(), name, mutable, params, ret, is_async, gens, is_static });
             }
             // (a static requirement without a default: an opened `any P` has no type to call it on)
             for (_, t) in &chain {
@@ -997,6 +1141,8 @@ impl<'a> Lcx<'a> {
                     if let r::AssocItemKind::Fn(f) = &ai.kind
                         && statics.contains(&f.ident.name.to_string())
                         && f.body.is_none()
+                        && !members.iter().any(|m| m.name == f.ident.name.as_str())
+                        && !uncallable.contains_key(f.ident.name.as_str())
                     {
                         uncallable.insert(f.ident.name.to_string(), "it is a static requirement or an initializer".into());
                     }
@@ -1091,18 +1237,26 @@ impl<'a> Lcx<'a> {
                         _ => v.to_string(),
                     }
                 }
-                let mut tr_items = format!(
+                let mut tr_items = if info.class {
+                    "fn __ts_dyn_as_any(&self) -> &dyn ::std::any::Any; ".to_string()
+                } else {
+                    format!(
                     "fn __ts_dyn_clone(&self) -> ::std::boxed::Box<dyn {tuse}>; fn __ts_dyn_as_any(&self) -> &dyn ::std::any::Any; fn __ts_dyn_to_any(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny>; "
-                );
-                let mut im_items = format!(
+                    )
+                };
+                let mut im_items = if info.class {
+                    "fn __ts_dyn_as_any(&self) -> &dyn ::std::any::Any { self } ".to_string()
+                } else {
+                    format!(
                     "fn __ts_dyn_clone(&self) -> ::std::boxed::Box<dyn {tuse_impl}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} \
                      fn __ts_dyn_as_any(&self) -> &dyn ::std::any::Any {{ self }} \
                      fn __ts_dyn_to_any(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> {{ <__T as {n}>::__ts_to_any_value(self) }} "
-                );
+                    )
+                };
                 if typed {
                     tr_items.push_str(&format!("fn __ts_dyn_erase(&self) -> ::std::boxed::Box<dyn __TsDyn_{n}>; "));
                     im_items.push_str(&format!("fn __ts_dyn_erase(&self) -> ::std::boxed::Box<dyn __TsDyn_{n}> {{ ::std::boxed::Box::new(::std::clone::Clone::clone(self)) }} "));
-                } else if !anames.is_empty() {
+                } else if !anames.is_empty() && !info.class {
                     // (`as? any P<Int>`: the value as an `any P<…>` of its own types, to downcast)
                     let own = format!("__TsDynC_{n}<{}>", anames.iter().map(|a| format!("<__T as {}>::{a}", ow[a])).collect::<Vec<_>>().join(", "));
                     tr_items.push_str("fn __ts_dyn_typed(&self) -> ::std::boxed::Box<dyn ::std::any::Any>; ");
@@ -1110,7 +1264,7 @@ impl<'a> Lcx<'a> {
                         "fn __ts_dyn_typed(&self) -> ::std::boxed::Box<dyn ::std::any::Any> {{ <__T as {n}>::__ts_typed_value(self).unwrap_or_else(|| ::std::boxed::Box::new(::std::boxed::Box::new(::std::clone::Clone::clone(self)) as ::std::boxed::Box<dyn {own}>)) }} "
                     ));
                 }
-                if self.conformance_glue {
+                if glue {
                     tr_items.push_str("fn __ts_dyn_conf(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>>; ");
                     im_items.push_str(&format!("fn __ts_dyn_conf(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> {{ <__T as {n}>::__ts_conforms(self, __p) }} "));
                 }
@@ -1156,37 +1310,53 @@ impl<'a> Lcx<'a> {
                         std_impls.push_str(&format!("impl{bounds_} ::std::fmt::Display for dyn {tuse} {{ fn fmt(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ __f.write_str(&self.__ts_dyn_describe(false)) }} }}\n"));
                     }
                 }
-                // (subscripts: through the value)
+                // (printed as the value inside, which `Any` describes)
+                if !s_desc && !info.class {
+                    std_impls.push_str(&format!(
+                        "impl{bounds_} ::rustyswift_rt::SwiftDescription for dyn {tuse} {{ fn description(&self) -> ::std::string::String {{ ::rustyswift_rt::SwiftDescription::description(&self.__ts_dyn_to_any()) }} fn debugDescription(&self) -> ::std::string::String {{ ::rustyswift_rt::SwiftDescription::debugDescription(&self.__ts_dyn_to_any()) }} }}\n"
+                    ));
+                }
+                // (subscripts: through the value; an associated type in the index is erased and
+                // downcast back, as for a member's parameter)
+                let (boxed, me) = if info.class { (format!("dyn {tuse}"), "self") } else { (format!("::std::boxed::Box<dyn {tuse}>"), "(**self)") };
+                let own = |t: &str| {
+                    let mut t = t.replace("<Self as ", "<__T as ");
+                    for a in &info.assoc {
+                        t = t.replace(&format!("Self::{a}"), &format!("<__T as {}>::{a}", ow[a]));
+                    }
+                    t
+                };
                 for (k, (idx, v)) in subs_get.iter().enumerate() {
                     let (shape, ishape) = (classify(v, &info.assoc, n), classify(idx, &info.assoc, n));
-                    if shape == Shape::Unsupported || ishape != Shape::Plain {
+                    if shape == Shape::Unsupported || !param_shape_ok(&ishape, false) {
                         continue;
                     }
                     let (tv, iv) = (sty(&shape, v, false, false), sty(&shape, v, true, false));
-                    tr_items.push_str(&format!("fn __ts_dyn_sub_get{k}(&self, __i: {idx}) -> {tv}; "));
-                    let call = format!("<__T as ::rustyswift_rt::SubscriptGet<{idx}>>::ts_get(self, __i)");
-                    im_items.push_str(&format!("fn __ts_dyn_sub_get{k}(&self, __i: {idx}) -> {iv} {{ {} }} ", conv(&shape, &call, &er, &ow, &tuse_impl)));
+                    let (ti, ii) = (sty(&ishape, idx, false, true), sty(&ishape, idx, true, true));
+                    tr_items.push_str(&format!("fn __ts_dyn_sub_get{k}(&self, __i: {ti}) -> {tv}; "));
+                    let call = format!("<__T as ::rustyswift_rt::SubscriptGet<{}>>::ts_get(self, {})", own(idx), unconv(&ishape, "__i", &er, &ow));
+                    im_items.push_str(&format!("fn __ts_dyn_sub_get{k}(&self, __i: {ii}) -> {iv} {{ {} }} ", conv(&shape, &call, &er, &ow, &tuse_impl)));
                     std_impls.push_str(&format!(
-                        "impl{bounds_} ::rustyswift_rt::SubscriptGet<{idx}> for ::std::boxed::Box<dyn {tuse}> {{ type Value = {tv}; fn ts_get(&self, __i: {idx}) -> {tv} {{ (**self).__ts_dyn_sub_get{k}(__i) }} }}\n"
+                        "impl{bounds_} ::rustyswift_rt::SubscriptGet<{ti}> for {boxed} {{ type Value = {tv}; fn ts_get(&self, __i: {ti}) -> {tv} {{ {me}.__ts_dyn_sub_get{k}(__i) }} }}\n"
                     ));
                 }
                 for (k, (idx, v)) in subs_set.iter().enumerate() {
                     let (shape, ishape) = (classify(v, &info.assoc, n), classify(idx, &info.assoc, n));
-                    if !param_shape_ok(&shape, false) || ishape != Shape::Plain {
+                    if !param_shape_ok(&shape, false) || !param_shape_ok(&ishape, false) {
                         continue;
                     }
                     let (tv, iv) = (sty(&shape, v, false, true), sty(&shape, v, true, true));
-                    let mut own_v = v.clone();
-                    for a in &info.assoc {
-                        own_v = own_v.replace(&format!("Self::{a}"), &format!("<__T as {}>::{a}", ow[a]));
-                    }
-                    tr_items.push_str(&format!("fn __ts_dyn_sub_set{k}(&mut self, __i: {idx}, __v: {tv}); "));
+                    let (ti, ii) = (sty(&ishape, idx, false, true), sty(&ishape, idx, true, true));
+                    tr_items.push_str(&format!("fn __ts_dyn_sub_set{k}(&mut self, __i: {ti}, __v: {tv}); "));
                     im_items.push_str(&format!(
-                        "fn __ts_dyn_sub_set{k}(&mut self, __i: {idx}, __v: {iv}) {{ <__T as ::rustyswift_rt::SubscriptSet<{idx}, {own_v}>>::ts_set(self, __i, {}) }} ",
+                        "fn __ts_dyn_sub_set{k}(&mut self, __i: {ii}, __v: {iv}) {{ <__T as ::rustyswift_rt::SubscriptSet<{}, {}>>::ts_set(self, {}, {}) }} ",
+                        own(idx),
+                        own(v),
+                        unconv(&ishape, "__i", &er, &ow),
                         unconv(&shape, "__v", &er, &ow)
                     ));
                     std_impls.push_str(&format!(
-                        "impl{bounds_} ::rustyswift_rt::SubscriptSet<{idx}, {tv}> for ::std::boxed::Box<dyn {tuse}> {{ fn ts_set(&mut self, __i: {idx}, __v: {tv}) {{ (**self).__ts_dyn_sub_set{k}(__i, __v) }} }}\n"
+                        "impl{bounds_} ::rustyswift_rt::SubscriptSet<{ti}, {tv}> for {boxed} {{ fn ts_set(&mut self, __i: {ti}, __v: {tv}) {{ {me}.__ts_dyn_sub_set{k}(__i, __v) }} }}\n"
                     ));
                 }
                 src.push_str(&std_impls);
@@ -1202,7 +1372,11 @@ impl<'a> Lcx<'a> {
                         .iter()
                         .map(|(p, _, s)| unconv(s, p, &er, &ow))
                         .collect();
-                    let call = format!("<__T as {}>::{}(self{}{})", m.owner, m.name, if args.is_empty() { "" } else { ", " }, args.join(", "));
+                    let call = if m.is_static {
+                        format!("<__T as {}>::{}({})", m.owner, m.name, args.join(", "))
+                    } else {
+                        format!("<__T as {}>::{}(self{}{})", m.owner, m.name, if args.is_empty() { "" } else { ", " }, args.join(", "))
+                    };
                     let body = match &m.ret {
                         Some((_, s)) => conv(s, &call, &er, &ow, &tuse_impl),
                         None => call,
@@ -1232,7 +1406,7 @@ impl<'a> Lcx<'a> {
                 }
                 // (an inherent method of the object, as for any other `any P`: a trait method would
                 // be found ambiguously on the box, which implements both traits)
-                let conforms_inh = if self.conformance_glue {
+                let conforms_inh = if glue {
                     format!("#[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> {{ self.__ts_dyn_conf(__p) }}")
                 } else {
                     String::new()
@@ -1242,6 +1416,14 @@ impl<'a> Lcx<'a> {
                 } else {
                     String::new()
                 };
+                if info.class {
+                    src.push_str(&format!(
+                        "#[doc(hidden)] #[allow(non_camel_case_types, dead_code, non_snake_case)] {pub_}trait {tdecl}: ::rustyswift_rt::ClassObject {{ {tr_items} }}\n\
+                         impl<__T: {n} + 'static> {tuse_impl} for __T {blanket_where} {{ {im_items} }}\n\
+                         impl dyn {tuse} {{ #[doc(hidden)] #[allow(dead_code)] {pub_}fn __ts_dyn_any(&self) -> &dyn ::std::any::Any {{ self.__ts_dyn_as_any() }} {conforms_inh} }}\n"
+                    ));
+                    continue;
+                }
                 src.push_str(&format!(
                     "#[doc(hidden)] #[allow(non_camel_case_types, dead_code, non_snake_case)] {pub_}trait {tdecl} {{ {tr_items} }}\n\
                      impl<__T: {n} + ::std::clone::Clone + 'static> {tuse_impl} for __T {blanket_where} {{ {im_items} }}\n\
@@ -1275,19 +1457,21 @@ impl<'a> Lcx<'a> {
             erase_overrides.push((n.clone(), erasers.iter().filter_map(|(a, t, _, o)| o.clone().map(|o| (a.clone(), t.clone(), o))).collect()));
             let mut hidden = String::new();
             for (a, t, d, _) in &erasers {
-                hidden.push_str(&format!("#[doc(hidden)] fn __ts_erase_{a}(__v: Self::{a}) -> {t} where Self: Sized {{ {d} }} "));
+                hidden.push_str(&format!("#[doc(hidden)] fn __ts_erase_{a}(__v: <Self as {n}>::{a}) -> {t} where Self: Sized {{ {d} }} "));
             }
-            let conforms = if self.conformance_glue { format!("::std::option::Option::Some(|__x: &Self, __p: &str| <Self as {n}>::__ts_conforms(__x, __p))") } else { "::std::option::Option::None".to_string() };
+            let conforms = if glue { format!("::std::option::Option::Some(|__x: &Self, __p: &str| <Self as {n}>::__ts_conforms(__x, __p))") } else { "::std::option::Option::None".to_string() };
             let to_any = format!(
                 "#[doc(hidden)] fn __ts_to_any_value(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> where Self: Sized + ::std::clone::Clone + 'static {{ #[allow(unused_imports)] use ::rustyswift_rt::{{AnyBoxDescribed as _, AnyBoxPlain as _}}; (&&::rustyswift_rt::AnyBoxer(::std::clone::Clone::clone(self), {conforms})).ts_any_box() }} "
             );
+            // (a class's `any P` is its reference: to `Any` as any object)
+            let to_any = if info.class { String::new() } else { to_any };
             hidden.push_str(&to_any);
             // (an `any P` boxed again, as a generic value: its own value's typed copy)
             if !anames.is_empty() {
                 hidden.push_str("#[doc(hidden)] fn __ts_typed_value(&self) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> where Self: Sized { ::std::option::Option::None } ");
             }
             to_any_overrides.push((n.clone(), to_any));
-            if self.conformance_glue && !tr.items.iter().any(|i| i.kind.ident().is_some_and(|x| x.name.as_str() == "__ts_conforms")) {
+            if glue && !tr.items.iter().any(|i| i.kind.ident().is_some_and(|x| x.name.as_str() == "__ts_conforms")) {
                 hidden.push_str("#[doc(hidden)] fn __ts_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> where Self: 'static { ::std::option::Option::None } ");
             }
             let extra = parse_trait_items(self, &hidden, sp);
@@ -1306,7 +1490,7 @@ impl<'a> Lcx<'a> {
                         let ps: Vec<String> = anames.iter().enumerate().map(|(i, a)| format!("__A{i}: {}", abounds.get(a).cloned().unwrap_or_else(|| "'static".into()))).collect();
                         (format!("impl<{}>", ps.join(", ")), format!("::std::boxed::Box<dyn __TsDynC_{n}<{}>>", gparams.join(", ")))
                     } else {
-                        ("impl".to_string(), format!("::std::boxed::Box<dyn __TsDyn_{n}>"))
+                        ("impl".to_string(), if info.class { format!("dyn __TsDyn_{n}") } else { format!("::std::boxed::Box<dyn __TsDyn_{n}>") })
                     };
                     let mut body = String::new();
                     for a in assoc.iter().filter(|a| ow[*a] == *o) {
@@ -1316,14 +1500,16 @@ impl<'a> Lcx<'a> {
                         };
                         body.push_str(&format!("type {a} = {t}; "));
                         if !(typed && anames.contains(a)) && erased_rust.contains_key(a) && !info.fixed.contains_key(a) {
-                            body.push_str(&format!("fn __ts_erase_{a}(__v: Self::{a}) -> {t} {{ __v }} "));
+                            body.push_str(&format!("fn __ts_erase_{a}(__v: <Self as {o}>::{a}) -> {t} {{ __v }} "));
                         }
                     }
-                    if o_pat {
+                    if o_pat && !info.class {
                         body.push_str("fn __ts_to_any_value(&self) -> ::std::boxed::Box<dyn ::rustyswift_rt::SwiftAny> { (**self).__ts_dyn_to_any() } ");
-                        if self.conformance_glue {
+                        if glue {
                             body.push_str("fn __ts_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> { (**self).__ts_dyn_conf(__p) } ");
                         }
+                    } else if o_pat && glue {
+                        body.push_str("fn __ts_conforms(&self, __p: &str) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> { self.__ts_dyn_conf(__p) } ");
                     }
                     if o == n && !anames.is_empty() {
                         body.push_str(if typed {
@@ -1338,13 +1524,31 @@ impl<'a> Lcx<'a> {
                 for ai in &t.items {
                     let r::AssocItemKind::Fn(f) = &ai.kind else { continue };
                     let name = f.ident.name.to_string();
-                    if name.starts_with("__ts_") {
+                    if name.starts_with("__ts_") && !members_by.contains_key(&name) {
                         continue;
                     }
                     let mut g = f.clone();
                     let body = if let Some(m) = members_by.get(&name) {
-                        let args: Vec<String> = m.params.iter().map(|(p, _, s)| if *s == Shape::SelfT { format!("(*{p}).__ts_dyn_as_any()") } else { p.clone() }).collect();
-                        format!("(**self).__ts_dyn_{name}({}){}", args.join(", "), if m.is_async { ".await" } else { "" })
+                        let args: Vec<String> = m
+                            .params
+                            .iter()
+                            .zip(&m.gens)
+                            .map(|((p, _, s), g)| match g {
+                                Some(0) => format!("::rustyswift_rt::ts_any({p})"),
+                                Some(1) => format!("{p}.into_iter().map(::rustyswift_rt::ts_any).collect::<::std::vec::Vec<_>>()"),
+                                Some(_) => format!("{p}.map(::rustyswift_rt::ts_any)"),
+                                None if *s == Shape::SelfT => format!("(*{p}).__ts_dyn_as_any()"),
+                                None => p.clone(),
+                            })
+                            .collect();
+                        let recv = if m.is_static {
+                            "(*::rustyswift_rt::ts_opened::<Self>())"
+                        } else if info.class {
+                            "self"
+                        } else {
+                            "(**self)"
+                        };
+                        format!("{recv}.__ts_dyn_{name}({}){}", args.join(", "), if m.is_async { ".await" } else { "" })
                     } else if f.body.is_some() && (statics.contains(&name) || !f.generics.where_clause.predicates.is_empty()) {
                         continue;
                     } else {
@@ -1378,11 +1582,14 @@ impl<'a> Lcx<'a> {
         }
         // each conformance's erasure of a printable associated type
         for (n, erasers) in erase_overrides {
-            let mut s = to_any_overrides.iter().find(|(m, _)| *m == n).map(|(_, t)| t.clone()).unwrap_or_default();
+            let mut s = String::new();
             for (a, t, body) in &erasers {
-                s.push_str(&format!("#[doc(hidden)] fn __ts_erase_{a}(__v: Self::{a}) -> {t} {{ {body} }} "));
+                s.push_str(&format!("#[doc(hidden)] fn __ts_erase_{a}(__v: <Self as {n}>::{a}) -> {t} {{ {body} }} "));
             }
-            let over = parse_trait_items(self, &s, sp);
+            // (a class is no `Clone`: its own `__ts_to_any_value` is the default's)
+            let over_class = parse_trait_items(self, &s, sp);
+            let to_any = to_any_overrides.iter().find(|(m, _)| *m == n).map(|(_, t)| t.clone()).unwrap_or_default();
+            let over = parse_trait_items(self, &(to_any + &s), sp);
             for it in items.iter_mut() {
                 let r::ItemKind::Impl(im) = &mut it.kind else { continue };
                 let Some(tr) = &im.of_trait else { continue };
@@ -1393,7 +1600,8 @@ impl<'a> Lcx<'a> {
                 if p.segments.iter().any(|s| s.ident.name.as_str() == "Box") {
                     continue;
                 }
-                im.items.extend(over.iter().cloned());
+                let class = p.segments.len() == 1 && self.is_class(p.segments[0].ident.name.as_str());
+                im.items.extend(if class { &over_class } else { &over }.iter().cloned());
             }
         }
     }
@@ -1408,7 +1616,7 @@ fn parse_trait_items(cx: &Lcx<'_>, body: &str, sp: rustc_span::Span) -> Vec<Box<
 }
 
 /// A compiler-written Rust expression.
-fn parse_expr_src(cx: &Lcx<'_>, src: &str, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+pub(super) fn parse_expr_src(cx: &Lcx<'_>, src: &str, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
     let item = crate::tokens::parse_items(&cx.sess.psess, &format!("fn __ts_glue() {{ {src} }}"), sp).pop()?;
     let r::ItemKind::Fn(f) = item.kind else { return None };
     let stmt = f.body?.stmts.pop()?;

@@ -392,6 +392,9 @@ pub struct Lcx<'a> {
     /// the generic bounds of the function whose arguments are being lowered (a class object
     /// passed for an `S: Sequence` is wrapped, #359)
     pub callee_bounds: Vec<(String, Vec<String>)>,
+    /// the parameter types of that function (an `any P` is opened for a type parameter only
+    /// when no other parameter mentions it, SE-0352)
+    pub callee_param_types: Vec<Type>,
     /// `S.Element` of a function's `S: Sequence where S.Element == X` parameter: `X` (its
     /// parameter is a `::rustyswift_rt::SequenceOf<X>`, see `Lcx::sequence_of_params`)
     pub seq_elem_subst: Vec<(String, Type)>,
@@ -606,6 +609,9 @@ pub struct Lcx<'a> {
     /// per protocol of `existential_protos`: the members of `__TsMeta_P` (`exist_meta.rs`), for
     /// the implementation for a class hierarchy's metatype
     pub exist_meta_members: HashMap<String, Vec<exist_meta::MetaMember>>,
+    /// the protocols with static requirements or initializers (an `any P` opened for a generic
+    /// parameter remembers what they are called on, `ts_open_arg`)
+    pub static_protos: HashSet<String>,
     /// per protocol that a class of a hierarchy conforms to: its static requirements (not
     /// initializers), as lowered in its trait (`hier.rs`, `hier_static_reqs`)
     pub proto_static_reqs: HashMap<String, Vec<Box<rustc_ast::Fn>>>,
@@ -761,6 +767,7 @@ impl<'a> Lcx<'a> {
             closure_annotate: false,
             generic_call_expected: None,
             callee_bounds: Vec::new(),
+            callee_param_types: Vec::new(),
             seq_elem_subst: Vec::new(),
             init_pick: None,
             printable: HashSet::default(),
@@ -876,6 +883,7 @@ impl<'a> Lcx<'a> {
             clone_protos: HashSet::default(),
             existential_protos: HashSet::default(),
             exist_meta_members: HashMap::default(),
+            static_protos: HashSet::default(),
             proto_static_reqs: HashMap::default(),
             open_generics: HashMap::default(),
             erased_protos: HashSet::default(),

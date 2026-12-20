@@ -1544,6 +1544,20 @@ impl<'a> Lcx<'a> {
                     _ => t,
                 };
                 let TypeKind::Path(segs) = &inner.kind else { return None };
+                // (a class-constrained protocol with associated types: its companion, `assoc_exist.rs`)
+                if let Some(info) = self.pat_exist.get(&segs[0].name.name) {
+                    if info.unsupported.is_some() || !segs[0].generic_args.is_empty() {
+                        let n = &segs[0].name.name;
+                        let why = info.unsupported.clone().unwrap_or_else(|| format!("protocol '{n}' is class-constrained and has primary associated types"));
+                        self.diags.push(
+                            rustyswift_syntax::Diagnostic::error(t.span, format!("'{}' is not supported in rustyswift: {why}", super::globals::type_source(t)))
+                                .with_note(format!("use a generic parameter or `some {n}` instead")),
+                        );
+                        return Some(self.rb.ty_infer(sp));
+                    }
+                    let d = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&format!("__TsDyn_{}", segs[0].name.name)], sp), false)], sp);
+                    return Some(self.rb.ty_global_generic(&["std", "rc", "Rc"], thin_vec![d], sp));
+                }
                 let path = if segs[0].name.name == "AnyObject" && !self.ix.types.contains("AnyObject") {
                     self.rb.global_path(&["rustyswift_rt", "ClassObject"], sp)
                 } else {

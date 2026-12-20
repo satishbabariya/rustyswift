@@ -220,6 +220,15 @@ impl SwiftDescription for Box<dyn SwiftAny> {
     }
 }
 
+/// `Any` as a `CustomStringConvertible` type parameter (a generic requirement called on an
+/// `any P` with `Any` for its type parameter).
+impl std::fmt::Display for Box<dyn SwiftAny> {
+    #[inline]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&SwiftDescription::description(self))
+    }
+}
+
 /// A value of a type the caller may not know is printable, to box as an `Any`
 /// (`(&&AnyBoxer(v, conforms)).ts_any_box()`): described when its type is printable. The choice
 /// is made where the type is concrete (a conformance's erasure of an associated type,
@@ -413,3 +422,4 @@ mod tests {
         assert_eq!(a.partial_cmp(&c), None);
     }
 }
+

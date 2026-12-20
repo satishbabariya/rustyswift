@@ -3463,7 +3463,7 @@ impl<'a> Lcx<'a> {
             }
         }
         if class_proto {
-            if forwardable && !generic_req && !has_assoc {
+            if forwardable && !generic_req {
                 // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)
                 let reference: &[&str] = if self.is_arc_class_protocol(&p.name.name) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] };
                 // a `Sendable` class that conforms is held in a `SharedObject` as an `any P`
