@@ -4,7 +4,8 @@
 # `expected.out` is an app: it is built from scratch with `rustyswift build`, run, and its stdout must
 # equal `expected.out`. A package without one is a library that apps depend on. An app runs in its
 # own directory (so it can read input files kept next to it), with the words of its `args` file,
-# if it has one, as command-line arguments.
+# if it has one, as command-line arguments, and its `stdin` file, if it has one, as standard input
+# (otherwise standard input is empty).
 #
 # Prints a table of build (compile) time and run time per app.
 #
@@ -39,7 +40,9 @@ for d in tests/apps/*/; do
   args=()
   [[ -f "$d/args" ]] && read -ra args < "$d/args"
   t2=$(now)
-  (cd "$d" && "$bin" "${args[@]}") > "$log.stdout" 2> "$log.stderr"; code=$?
+  input=/dev/null
+  [[ -f "$d/stdin" ]] && input="$ROOT/$d/stdin"
+  (cd "$d" && "$bin" "${args[@]}") < "$input" > "$log.stdout" 2> "$log.stderr"; code=$?
   t3=$(now)
   if [[ $code != 0 ]]; then
     echo "FAIL (exit $code) $name"; sed 's/^/    /' "$log.stderr" | tail -20

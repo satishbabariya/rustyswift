@@ -1281,3 +1281,45 @@ impl<T: Clone> SeqCopy for T {
         self.clone()
     }
 }
+
+/// `e.enumerated()` on a call's result that the compiler has no Swift type for (a Rust method's,
+/// such as `reader.lines()`): `(&Enumerating::new(e)).ts_enumerated()`. A Swift sequence keeps
+/// its `enumerated()` ([`EnumeratingSeq`]); any other Rust iterator, which need not be `Clone`
+/// (`io::Lines`, `fs::ReadDir`), is read once ([`EnumeratingOnce`]).
+pub struct Enumerating<T>(std::cell::Cell<Option<T>>);
+impl<T> Enumerating<T> {
+    /// Wraps the receiver.
+    #[inline(always)]
+    pub fn new(v: T) -> Self {
+        Enumerating(std::cell::Cell::new(Some(v)))
+    }
+    fn ts_take(&self) -> T {
+        self.0.take().expect("enumerated() is called once")
+    }
+}
+/// A Swift sequence's `enumerated()` (priority 1).
+pub trait EnumeratingSeq<K> {
+    /// The element type.
+    type Element;
+    /// `(offset, element)` pairs.
+    fn ts_enumerated(&self) -> Vec<(i64, Self::Element)>;
+}
+impl<K, T: SwiftSequence<K>> EnumeratingSeq<K> for Enumerating<T> {
+    type Element = T::Element;
+    fn ts_enumerated(&self) -> Vec<(i64, T::Element)> {
+        self.ts_take().enumerated()
+    }
+}
+/// Any other Rust iterator, consumed (priority 2).
+pub trait EnumeratingOnce {
+    /// The element type.
+    type Element;
+    /// `(offset, element)` pairs.
+    fn ts_enumerated(&self) -> Vec<(i64, Self::Element)>;
+}
+impl<I: IntoIterator> EnumeratingOnce for &Enumerating<I> {
+    type Element = I::Item;
+    fn ts_enumerated(&self) -> Vec<(i64, I::Item)> {
+        self.ts_take().into_iter().enumerate().map(|(i, e)| (i as i64, e)).collect()
+    }
+}

@@ -1,0 +1,1 @@
+-i -n -c fox data/fox.txt data/greek.txt data/missing.txt -

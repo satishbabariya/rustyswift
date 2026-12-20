@@ -1,0 +1,6 @@
+# A du-like directory walker over Rust std: it builds a sample tree under std.env.temp_dir(), walks
+# it with std.fs.read_dir and metadata, and prints sizes per directory (sorted), the largest files
+# from a std.collections.BinaryHeap, and totals per extension from a HashMap.
+[package]
+name = "dirsize"
+type = "bin"

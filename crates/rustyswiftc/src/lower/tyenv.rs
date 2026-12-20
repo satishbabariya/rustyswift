@@ -655,6 +655,21 @@ impl<'a> Lcx<'a> {
         if let Some(t) = self.existential_meta_member_type(e) {
             return Some(t);
         }
+        // `Duration.ZERO`, `Instant.now()` of an imported Rust type: a value of that type
+        let rust_self = match &e.kind {
+            ExprKind::Member(b, n) if n.name.len() > 1 && n.name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') => Some(b),
+            ExprKind::Call(c, args) if args.is_empty() && matches!(&c.kind, ExprKind::Member(_, n) if n.name == "now") => match &c.kind {
+                ExprKind::Member(b, _) => Some(b),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(b) = rust_self
+            && let ExprKind::Ident(t, _) = &b.kind
+            && self.is_imported_rust_type(b)
+        {
+            return Some(named_type(&t.name));
+        }
         // `type(of: x)` of an `any P` with static requirements: `any P.Type` (`exist_meta.rs`)
         if !self.existential_protos.is_empty()
             && let ExprKind::Call(c, args) = &e.kind

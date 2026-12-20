@@ -1,0 +1,24 @@
+opened, 0 entries
+name = Ada
+visits -> 1
+visits -> 2
+error: no key 'city'
+keys: lang, name, visits
+saved, dirty: false
+ops: del 1, get 2, incr 2, set 3
+reopened, 3 entries
+visits -> 3
+lang = Swift
+error: 'lang' is not a number
+error: no key 'nope'
+unknown command 'frobnicate'
+on disk:
+  # kvfile 4 entries
+  lang=Swift
+  motto=a\eb\\c
+  name=Ada
+  visits=3
+motto round-trips: true
+error: corrupt store, line 3: expected one '=', found 0
+error: corrupt store, line 1: unknown escape \q
+cleaned up: true

@@ -325,6 +325,10 @@ fn is_rust_only_note(msg: &str) -> bool {
         || msg.starts_with("required by a bound in")
         || msg.starts_with("the full name for the type has been written to")
         || msg.contains("closure form instead")
+        // which of the runtime's same-named trait methods a call reached (`append` on an Array
+        // and on a String), and those not imported
+        || msg.contains("call is resolved to the method in")
+        || (msg.starts_with("additionally, there ") && msg.contains("isn't in scope"))
 }
 
 impl SwiftEmitter {
@@ -441,6 +445,19 @@ impl SwiftEmitter {
         }
         // A throwing call used as a value: rustyswift's `throws` lowers to `Result`.
         let title: String = diag.messages.iter().map(|(m, _)| fmt(m)).collect();
+        // `map.get(borrow k)` with `k` already a borrow (an element of a Rust collection): the
+        // key is lent twice (`&&String`)
+        if rewrite_message(&title).contains("does not conform to protocol `Borrow<borrowing ") {
+            children.retain(|c| c.level != Sublevel::Help);
+            let arg = diag.span.primary_span().and_then(|sp| self.snippet(sp)).map(|t| t.trim_start_matches("borrow ").trim().to_string()).filter(|t| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
+            let arg = arg.unwrap_or_else(|| "key".into());
+            children.push(help(format!("`{arg}` is already a borrow (an element of a Rust collection): lend the value it refers to, `borrow {arg}.pointee`")));
+        }
+        // `out.status` on a Rust value whose type the compiler did not know: read as a getter
+        if title.starts_with("no method named `") && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l) == "field, not a method") {
+            children.retain(|c| c.level != Sublevel::Help);
+            children.push(help("this is a field of a Rust value: give the value its type (`let out: Output = try cmd.output()`) so the member reads the field".into()));
+        }
         if title == "mismatched types" && diag.span.span_labels_raw().iter().any(|(_, l)| fmt(l).contains("found `Result<")) {
             children.push(help("calls to a `throws` function must be marked with `try`".into()));
         }
@@ -871,6 +888,10 @@ impl SwiftEmitter {
     fn rewrite_suggestion(&self, mut s: CodeSuggestion, diag: &DiagInner, fmt: &dyn Fn(&DiagMessage) -> String) -> Rewritten {
         let msg = fmt(&s.msg);
         let Some(subst) = s.substitutions.first() else { return Rewritten::Drop };
+        // a runtime trait's method of the same name, by its fully-qualified Rust path
+        if msg.starts_with("you might have meant to call one of the other methods") {
+            return Rewritten::Drop;
+        }
         if subst.parts.iter().any(|p| self.local(p.span) != Some(p.span)) {
             return Rewritten::Drop;
         }
@@ -948,6 +969,20 @@ impl SwiftEmitter {
             };
         }
 
+        // `x.to_string()` of a borrowed `String` (an element of a Rust iterator, `for (k, v) in
+        // map.iter()`) where one is owned → `copy x`
+        if parts.len() == 1
+            && parts[0].snippet == ".to_string()"
+            && diag.span.span_labels_raw().iter().any(|(_, l)| {
+                let l = fmt(l);
+                l.contains("found `&String`") || l.contains("found `borrowing String`")
+            })
+            && let Some(e) = self.expr_ending_at(diag, parts[0].span.hi())
+        {
+            s.substitutions = vec![one(e.shrink_to_lo(), "copy ".into())];
+            s.msg = DiagMessage::from("the value is borrowed: copy it".to_string());
+            return Rewritten::Keep(s);
+        }
         // `x.to_string()` → `String(x)`; `x.into()` / `x.try_into().unwrap()` → `T(x)`
         if parts.len() == 1 && parts[0].span.lo() == parts[0].span.hi() {
             let target = match parts[0].snippet.as_str() {

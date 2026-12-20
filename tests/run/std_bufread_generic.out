@@ -1,0 +1,6 @@
+["1: alpha", "2: beta", "3: gamma delta"]
+longest: 3: gamma delta
+["one", "two"]
+bad(2)
+io("entity not found")
+8
