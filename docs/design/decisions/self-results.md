@@ -56,3 +56,13 @@ a struct it is the struct. `-> Self?` and `-> [Self]` work the same way.
 Tests: `tests/run/class_self_results.swift`, `tests/run/protocol_extension_self_results.swift`,
 `tests/fail/class_covariant_self.swift`, `tests/fail/class_self_requirement.swift`,
 `tests/modules/packages/Builders`/`BuildersApp`, `tests/conformance/261_self_results.swift`.
+
+## Classes without a superclass or subclass
+
+`Self` in a type lowered as `Self` (the Rust impl's type), which in a class is the object's
+struct, not its reference: `func copy() -> Self { Self(v) }` and `func me() -> Self { self }`
+were type errors in every class without a superclass or subclass, generic or not. In a class's
+members `Self` is now the class's reference type (`Rc<C>`, `Rc<Box<T>>` with the class's own
+type parameters), as it already was in a hierarchy (`lower/ty.rs`). `type(of: x).init(…)` of
+such a class, which has no metatype trait, constructs the class: its dynamic type is its
+static one (`tests/run/class_self_construction.swift`).
