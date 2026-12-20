@@ -235,6 +235,7 @@ impl<'a> Lcx<'a> {
             TypeKind::Array(e) | TypeKind::Optional(e) => self.is_normal(e, depth + 1),
             TypeKind::Dictionary(k, v) => self.is_normal(k, depth + 1) && self.is_normal(v, depth + 1),
             TypeKind::Tuple(ts, _) if depth < 16 => ts.iter().all(|x| self.is_normal(x, depth + 1)),
+            TypeKind::Path(segs) if scalar_view(segs) => false,
             TypeKind::Path(_) if depth < 16 => self.same_type_of(t).is_none(),
             _ => true,
         }
@@ -243,6 +244,10 @@ impl<'a> Lcx<'a> {
     fn norm_depth(&self, t: &Type, depth: u32) -> Type {
         let go = |t: &Type| Box::new(self.norm_depth(t, depth + 1));
         match &t.kind {
+            // `String.UnicodeScalarView`: an Array of scalars (as `ty` lowers it)
+            TypeKind::Path(segs) if scalar_view(segs) => {
+                Type { kind: TypeKind::Array(Box::new(named_type("UnicodeScalar"))), span: t.span }
+            }
             TypeKind::Path(segs) if segs.len() == 1 && depth < 16 => {
                 let (n, ga) = (&segs[0].name.name, &segs[0].generic_args);
                 if let Some(target) = self.ix.alias_targets.get(n) {
@@ -1125,7 +1130,9 @@ impl<'a> Lcx<'a> {
                     // the runtime's `SwiftCharacter` properties
                     ("Character", "isNumber" | "isLetter" | "isWhitespace" | "isNewline" | "isUppercase" | "isLowercase" | "isPunctuation" | "isASCII" | "isHexDigit") => named_type("Bool"),
                     // (the runtime's copy of the scalars)
-                    ("Character", "unicodeScalars") => mk(TypeKind::Array(Box::new(named_type("UnicodeScalar")))),
+                    ("UnicodeScalar", "value") => named_type("UInt32"),
+                    ("UnicodeScalar", "isASCII") => named_type("Bool"),
+                    ("Character" | "String" | "Substring", "unicodeScalars") => mk(TypeKind::Array(Box::new(named_type("UnicodeScalar")))),
                     ("Character", "asciiValue") => mk(TypeKind::Optional(Box::new(named_type("UInt8")))),
                     ("Character", "wholeNumberValue" | "hexDigitValue") => mk(TypeKind::Optional(Box::new(named_type("Int")))),
                     // an integer's `Magnitude`, the runtime's unsigned type of its width
@@ -2021,6 +2028,7 @@ impl<'a> Lcx<'a> {
                 "Array" | "Set" | "Dictionary" | "Optional" | "Result" => None,
                 // `UnicodeScalar(v)` is failable unless `v` is a `UInt8`
                 "UnicodeScalar" => match args {
+                    [a] if a.label.is_none() && super::expr::byte_literal(&a.value) => Some(named_type(b)),
                     [a] if a.label.is_none() => match self.type_of(&a.value).as_ref().and_then(|t| self.numeric_of(t)) {
                         Some("u8") => Some(named_type(b)),
                         Some(_) => Some(mk(TypeKind::Optional(Box::new(named_type(b))))),
@@ -2284,4 +2292,9 @@ pub struct OperatorImpl {
     pub params: Vec<Type>,
     pub modes: Vec<ParamMode>,
     pub generics: Vec<String>,
+}
+
+/// `String.UnicodeScalarView` (`Substring.UnicodeScalarView`)
+fn scalar_view(segs: &[PathSegment]) -> bool {
+    matches!(segs, [a, b] if matches!(a.name.name.as_str(), "String" | "Substring") && a.generic_args.is_empty() && b.name.name == "UnicodeScalarView")
 }

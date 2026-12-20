@@ -97,8 +97,7 @@ struct PriorityQueue<Value, Priority: Comparable> {
 }
 
 func heapSort<T: Comparable>(_ xs: [T], descending: Bool = false) -> [T] {
-    let order: (T, T) -> Bool = descending ? { $0 > $1 } : { $0 < $1 }
-    var h = Heap(xs, by: order)
+    var h = Heap(xs, by: descending ? { $0 > $1 } : { $0 < $1 })
     return h.drain()
 }
 

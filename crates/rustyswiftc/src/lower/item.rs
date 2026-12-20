@@ -543,6 +543,7 @@ impl<'a> Lcx<'a> {
                 vars,
                 is_static: it.mods.is_static,
                 self_ref: kind != FnKind::Free && !it.mods.is_static && !it.mods.is_consuming,
+                mutating_self: kind != FnKind::Free && it.mods.is_mutating,
                 fn_params: f
                     .params
                     .iter()

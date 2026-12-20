@@ -785,9 +785,11 @@ impl<'a> Lcx<'a> {
                 }
                 // a recursive one that captures takes its captures as parameters (`lifted.rs`)
                 if let Some((lifted, info)) = self.lift_nested_func(f, item.span) {
+                    let with_self = info.with_self;
                     self.fcx().lifted_fns.insert(f.name.name.clone(), info);
                     if let ItemKind::Func(lf) = &lifted.kind
-                        && let Some(func) = self.func(&lifted, lf, FnKind::Free)
+                        && let Some(mut func) = self.func(&lifted, lf, if with_self { FnKind::Method } else { FnKind::Free })
+                        && (!with_self || self.lift_with_self(&mut func, sp))
                     {
                         let it = self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp);
                         out.push(self.rb.item_stmt(it));

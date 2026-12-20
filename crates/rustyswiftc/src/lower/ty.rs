@@ -559,6 +559,11 @@ impl<'a> Lcx<'a> {
             && b.generic_args.is_empty()
             && !self.ix.types.contains(&a.name.name)
         {
+            // `String.UnicodeScalarView` is an Array of scalars (see `type_ref_of`)
+            if matches!(a.name.name.as_str(), "String" | "Substring") && b.name.name == "UnicodeScalarView" {
+                let scalar = Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: "UnicodeScalar".into(), span: b.name.span }, generic_args: vec![] }]), span: b.name.span };
+                return self.ty(&Type { kind: TypeKind::Array(Box::new(scalar)), span: b.name.span }, TyPos::Other);
+            }
             let alias = match (a.name.name.as_str(), b.name.name.as_str()) {
                 ("String" | "Substring", "Index") => Some("Int"),
                 ("Unicode", "Scalar") => Some("UnicodeScalar"),
