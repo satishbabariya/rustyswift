@@ -23,8 +23,28 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
+#[cfg(not(feature = "mt"))]
 use std::rc::Rc;
+#[cfg(feature = "mt")]
+use std::sync::Arc as Rc;
 use std::task::{Context, Poll};
+
+/// A value a task-local can hold. In the threaded runtime (`mt`) a task's bindings move between
+/// threads with it, so the value must be `Send + Sync` (Swift requires a `@TaskLocal`'s value to
+/// be `Sendable`).
+#[cfg(not(feature = "mt"))]
+pub trait TaskLocalValue: Any {}
+#[cfg(not(feature = "mt"))]
+impl<T: Any> TaskLocalValue for T {}
+#[cfg(feature = "mt")]
+pub trait TaskLocalValue: Any + Send + Sync {}
+#[cfg(feature = "mt")]
+impl<T: Any + Send + Sync> TaskLocalValue for T {}
+
+#[cfg(not(feature = "mt"))]
+type AnyValue = dyn Any;
+#[cfg(feature = "mt")]
+type AnyValue = dyn Any + Send + Sync;
 
 /// The task-local bindings of one task, newest first.
 #[derive(Clone, Default)]
@@ -42,13 +62,13 @@ pub trait Cell: Copy + Unpin + 'static {
 
 pub struct Binding {
     key: &'static str,
-    value: Rc<dyn Any>,
+    value: Rc<AnyValue>,
     next: TaskLocals,
 }
 
 impl TaskLocals {
     #[inline]
-    fn find(&self, key: &str) -> Option<Rc<dyn Any>> {
+    fn find(&self, key: &str) -> Option<Rc<AnyValue>> {
         let mut cur = self.0.as_ref();
         while let Some(b) = cur {
             if b.key == key {
@@ -92,14 +112,14 @@ impl<C: Cell> Drop for Restore<C> {
 
 /// Binds `key` to `value` on top of the current bindings; the guard restores them.
 #[inline]
-fn push<C: Cell>(cell: C, key: &'static str, value: Rc<dyn Any>) -> Restore<C> {
+fn push<C: Cell>(cell: C, key: &'static str, value: Rc<AnyValue>) -> Restore<C> {
     let prev = current(cell);
     replace(cell, TaskLocals(Some(Rc::new(Binding { key, value, next: prev.clone() }))));
     Restore(cell, prev)
 }
 
 /// `$x.withValue(v) { body }` with a synchronous body: `body` runs with `x` bound to `v`.
-pub fn with_task_local<T: 'static, R>(cell: impl Cell, key: &'static str, value: T, body: impl FnOnce() -> R) -> R {
+pub fn with_task_local<T: TaskLocalValue, R>(cell: impl Cell, key: &'static str, value: T, body: impl FnOnce() -> R) -> R {
     let _restore = push(cell, key, Rc::new(value));
     body()
 }
@@ -107,7 +127,7 @@ pub fn with_task_local<T: 'static, R>(cell: impl Cell, key: &'static str, value:
 /// `await $x.withValue(v) { body }` with an `async` body. The binding belongs to the task that
 /// awaits this future: while the body is suspended, the task's [`Scoped`] wrapper holds it, so
 /// other tasks do not see it.
-pub async fn with_task_local_async<T: 'static, R>(cell: impl Cell, key: &'static str, value: T, body: impl AsyncFnOnce() -> R) -> R {
+pub async fn with_task_local_async<T: TaskLocalValue, R>(cell: impl Cell, key: &'static str, value: T, body: impl AsyncFnOnce() -> R) -> R {
     let restore = push(cell, key, Rc::new(value));
     let r = body().await;
     drop(restore);
