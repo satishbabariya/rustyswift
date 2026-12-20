@@ -448,6 +448,9 @@ value is allowed to be, as in Swift 6:
   `Arc` rather than an `Rc` (see [Classes](classes.md)). Anything else is an error, with Swift's
   messages.
 - Actors are Sendable.
+- A function type is Sendable when it is `@Sendable`. A `@Sendable` closure may run at the
+  same time as itself, so it cannot change a variable it captured, and what it captures must be
+  Sendable. It can be used where a plain closure is expected.
 - A generic constraint `T: Sendable` accepts all of these, and not a class that is not
   Sendable or a value that holds one ("type 'C' does not conform to the 'Sendable'
   protocol").
@@ -486,11 +489,50 @@ final class Counter: Sendable {
 stored property 'count' of 'Sendable'-conforming class 'Counter' is mutable
 ```
 
+A struct that stores `@Sendable` closures is Sendable too:
+
+```swift
+typealias Rule = @Sendable (Int) -> Bool
+
+struct Validator {
+    let rules: [Rule]
+    func check(_ x: Int) -> Bool { rules.allSatisfy { $0(x) } }
+}
+
+func atMost(_ n: Int) -> Rule { { $0 <= n } }
+func share<T: Sendable>(_ value: T) -> T { value }
+
+let v = share(Validator(rules: [atMost(10), { $0 % 2 == 0 }]))
+let task = Task { [4, 7, 12].filter { v.check($0) } }
+print(await task.value)
+```
+
+```output
+[4]
+```
+
+A `@Sendable` closure can capture an actor, but not a value that is not Sendable (Swift says
+"capture of 'log' with non-Sendable type 'Log' in a '@Sendable' closure"):
+
+```swift,fail
+final class Log { var lines: [String] = [] }
+
+func logger(_ log: Log) -> @Sendable (String) -> Void {
+    { log.lines.append($0) }
+}
+```
+
+```error
+type 'Log' does not conform to the 'Sendable' protocol
+```
+
 What is not supported yet:
 - `weak` and `unowned` references to a Sendable class, and `[weak self]` inside one;
 - a Sendable class as `AnyObject`, conforming to a class-constrained protocol, or to `Error`;
 - `@unchecked Sendable`;
 - Sendable values do not cross threads yet: every task runs on the main thread.
+- `@Sendable` on an `async` function type is accepted but changes nothing yet, so a Sendable
+  class cannot store such a closure.
 
 ## Async protocol requirements and function parameters
 

@@ -647,10 +647,26 @@ impl<'a> Lcx<'a> {
                 let v = self.expr_with(e, None);
                 return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_async_fn{n}")], thin_vec![v], sp);
             }
+            // a `@Sendable` one is shared as an `Arc` (`ts_send_fn<N>`)
+            let send = if effects.sendable { "send" } else { "shared" };
             // a call keeps the expected type (it infers a generic callee's type parameters); a
             // parameter or local moves in as it is
             let v = if matches!(e.kind, ExprKind::Call(..)) { self.expr_unboxed(e, expected) } else { self.expr_with(e, None) };
-            return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_fn{n}")], thin_vec![v], sp);
+            return self.rb.call_global(&["rustyswift_rt", &format!("ts_{send}_fn{n}")], thin_vec![v], sp);
+        }
+        // a stored `@Sendable` closure (an `Arc`) where a closure that is not `@Sendable` is
+        // stored (an `Rc`): `ts_unsend_fn<N>(f)`, a closure that calls it
+        if !unboxed
+            && let Some(Type { kind: TypeKind::Function { params, effects, .. }, .. }) = expected
+            && !effects.sendable
+            && !effects.is_async
+            && params.len() <= 6
+            && !matches!(e.kind, ExprKind::Closure(_))
+            && !self.impl_fn_value(e)
+            && let Some(own) = self.type_of(e).filter(|t| matches!(&self.norm_cow(t).kind, TypeKind::Function { effects, .. } if super::sendable::is_send_fn(effects)))
+        {
+            let v = self.expr_with(e, Some(&own));
+            return self.rb.call_global(&["rustyswift_rt", &format!("ts_unsend_fn{}", params.len())], thin_vec![v], sp);
         }
         // a stored closure named where another is stored (`[inc, double]`, `let g: (Int) -> Int = inc`):
         // a second reference to it, as Swift closures are reference values (#163)
@@ -1640,7 +1656,11 @@ impl<'a> Lcx<'a> {
                 {
                     return self.rb.call_global(&["rustyswift_rt", &format!("ts_shared_async_fn{}", params.len())], thin_vec![v], sp);
                 }
-                let b = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![v], sp);
+                // a `@Sendable` one is an `Arc<dyn Fn + SwiftSendable>` (stage 2 of
+                // docs/design/proposals/multithreaded-concurrency.md)
+                let sendable = matches!(expected.map(|t| &t.kind), Some(TypeKind::Function { effects, .. }) if effects.sendable);
+                let reference: &[&str] = if sendable { &["std", "sync", "Arc", "new"] } else { &["std", "rc", "Rc", "new"] };
+                let b = self.rb.call_global(reference, thin_vec![v], sp);
                 let t = self.ty(expected.expect("function type"), TyPos::Other);
                 let c = self.rb.cast(b, t, sp);
                 self.rb.paren(c, sp)

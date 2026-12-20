@@ -106,6 +106,10 @@ fn rewrite_prose(s: &str) -> String {
         ("this move could be avoided by cloning the original `Rc`, which is inexpensive", "use `copy` to share the object"),
         ("consider using `Rc.clone`", "`copy` makes a second reference to the same object"),
         ("clone the value to increment its reference count", "share the object with `copy`"),
+        // a `Sendable` class and a `@Sendable` closure are `Arc`s
+        ("the type `Arc` does not implement `Copyable`", "a class reference is not `Copyable`: assigning or passing it moves it"),
+        ("this move could be avoided by cloning the original `Arc`, which is inexpensive", "use `copy` to share the object"),
+        ("consider using `Arc.clone`", "`copy` makes a second reference to the same object"),
     ];
     for (from, to) in REPLACE {
         if s.contains(from) {

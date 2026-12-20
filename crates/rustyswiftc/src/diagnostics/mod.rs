@@ -406,7 +406,16 @@ impl SwiftEmitter {
         // that is not Sendable, which for a class is its self pointer
         } else if let Some(ty) = title.strip_prefix("type '").and_then(|r| r.strip_suffix("' does not conform to the 'Sendable' protocol")) {
             let ty = ty.strip_prefix("rustyswift_rt::SelfRef<").and_then(|t| t.strip_suffix('>')).unwrap_or(ty);
-            let ty = rewrite_code(ty);
+            let mut ty = rewrite_code(ty);
+            // a trait object prints in parentheses: `((Int) -> Int)`
+            if let Some(inner) = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')'))
+                && inner.chars().try_fold(0i32, |d, c| {
+                    let d = d + (c == '(') as i32 - (c == ')') as i32;
+                    (d >= 0).then_some(d)
+                }) == Some(0)
+            {
+                ty = inner.to_string();
+            }
             diag.messages = vec![(DiagMessage::from(format!("type '{ty}' does not conform to the 'Sendable' protocol")), Style::NoStyle)];
             let mut span = MultiSpan::new();
             for sp in diag.span.primary_spans() {
@@ -416,7 +425,7 @@ impl SwiftEmitter {
             diag.span = span;
             children.retain(|c| {
                 let m: String = c.messages.iter().map(|(m, _)| fmt(m)).collect();
-                !m.contains("SwiftSendable") && !m.contains("RcInner") && !m.contains("pattern_type")
+                !m.contains("SwiftSendable") && !m.contains("RcInner") && !m.contains("pattern_type") && m != format!("required because it appears within the type `{ty}`")
             });
             kept.clear();
         // the runtime's helper traits, in Swift's words (#317)

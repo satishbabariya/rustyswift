@@ -465,8 +465,10 @@ is part of the RustySwift runtime:
 - A class that conforms to `Sendable` is checked with Swift 6's rules and messages (Swift 5 only
   warns): it must be `final`, and its stored properties `let`s of Sendable types. A
   `T: Sendable` constraint accepts value types of Sendable values, Sendable classes and
-  actors. Nothing crosses a thread yet, so `Sendable` changes what compiles, not what runs
-  ([Sendable](reference/concurrency.md#sendable)).
+  actors, and a `@Sendable` closure cannot mutate what it captured or capture a non-Sendable
+  value. Nothing crosses a thread yet, so `Sendable` changes what compiles, not what runs
+  ([Sendable](reference/concurrency.md#sendable)). `@Sendable` on an `async` function type
+  changes nothing yet.
 - A task body owns what it captures, like any escaping closure: write `copy x` inside it to
   give the task its own copy and keep using `x` outside. Mutating a captured `var` is an error,
   as in Swift 6. Changing a property of a captured class object is not: the task shares the
@@ -576,7 +578,7 @@ Diagnostics are rustc's, rewritten into Swift terms; their wording differs from 
 
 | feature | status | issue |
 |---|---|---|
-| `@unchecked Sendable` classes; `weak`/`unowned` references to a `Sendable` class, and one as `AnyObject`, conforming to a class-constrained protocol or to `Error` (`Sendable` classes work: [Sendable](reference/concurrency.md#sendable)) | designed in [multi-threaded concurrency](../design/proposals/multithreaded-concurrency.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
+| `@unchecked Sendable` classes; `weak`/`unowned` references to a `Sendable` class, and one as `AnyObject`, conforming to a class-constrained protocol or to `Error`; actors as `Sendable`; `@Sendable` `async` function types (`Sendable` classes and synchronous `@Sendable` closures work: [Sendable](reference/concurrency.md#sendable)) | designed in [multi-threaded concurrency](../design/proposals/multithreaded-concurrency.md) | [#7](https://github.com/satishbabariya/rustyswift/issues/7), [#59](https://github.com/satishbabariya/rustyswift/issues/59) |
 | a global `@TaskLocal var` or a library's `public` one (task-local `static var`s work), multi-threaded execution | not yet; what works is in [Concurrency](reference/concurrency.md) | |
 | binary module interfaces, library evolution, package registries | planned; a library's interface is its public source | [#10](https://github.com/satishbabariya/rustyswift/issues/10) |
 | macro declarations (Rust macros can be called, `#vec(…)`) | not planned for v1 | |

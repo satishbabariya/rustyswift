@@ -581,7 +581,9 @@ impl<'a> Lcx<'a> {
             }
             for (i, (n, arity, is_async)) in shared.iter().enumerate() {
                 let bsp = body.span;
-                let helper = if *is_async { format!("ts_shared_async_fn{arity}") } else { format!("ts_shared_fn{arity}") };
+                // a synchronous `@Sendable` one is shared as an `Arc` (`ts_send_fn<N>`)
+                let send = if self.sendable_fn_param(&f.params, n) { "send" } else { "shared" };
+                let helper = if *is_async { format!("ts_{send}_async_fn{arity}") } else { format!("ts_{send}_fn{arity}") };
                 let v = self.rb.call_global(&["rustyswift_rt", &helper], thin_vec![self.rb.expr_ident(n, bsp)], bsp);
                 body.stmts.insert(i, self.rb.local(self.rb.pat_ident(n, false, bsp), None, Some(v), None, bsp));
             }
@@ -2485,7 +2487,8 @@ impl<'a> Lcx<'a> {
         let mut stmts = ThinVec::new();
         for (n, arity, is_async) in &shared {
             let lsp = bsp.shrink_to_lo();
-            let helper = if *is_async { format!("ts_shared_async_fn{arity}") } else { format!("ts_shared_fn{arity}") };
+            let send = if self.sendable_fn_param(&init.params, n) { "send" } else { "shared" };
+            let helper = if *is_async { format!("ts_{send}_async_fn{arity}") } else { format!("ts_{send}_fn{arity}") };
             let v = self.rb.call_global(&["rustyswift_rt", &helper], thin_vec![self.rb.expr_ident(n, lsp)], lsp);
             stmts.push(self.rb.local(self.rb.pat_ident(n, false, lsp), None, Some(v), None, lsp));
         }

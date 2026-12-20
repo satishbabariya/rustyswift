@@ -243,7 +243,8 @@ An attribute starts with `@`. RustySwift understands:
 
 - `@derive(...)`, which passes Rust derives through, for example `@derive(Debug, Clone)`;
 - `@escaping` on a parameter type, for a closure that the function may store or return (see
-  [Closures](closures.md)); `@Sendable` is accepted and ignored.
+  [Closures](closures.md)); `@Sendable` on a function type, for a closure that may be sent to
+  another task (see [Sendable](concurrency.md#sendable)).
 - `@Name` before a parameter's name (`func div(@HTMLBuilder _ content: () -> [Node])`) or on a
   function or computed property applies a result builder; it can have generic arguments
   (`@ArrayBuilder<Int>`). See [Result builders](declarations.md#result-builders).
