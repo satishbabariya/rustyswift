@@ -6603,6 +6603,19 @@ impl<'a> Lcx<'a> {
 
     fn try_expr_inner(&mut self, kind: TryKind, inner: &Expr, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let known = contains_known_throwing(inner, self);
+        // `try f()` of a function that does not throw: a warning, as in Swift, and the value
+        if !known && surely_nonthrowing(inner, self) {
+            self.diags.push(rustyswift_syntax::Diagnostic::warning(self.tsp(sp), "no calls to throwing functions occur within 'try' expression"));
+            let v = self.expr_with(inner, if kind == TryKind::Optional { None } else { expected });
+            if kind != TryKind::Optional {
+                return v;
+            }
+            // `try? 3` is an `Int?`; `try? x` of an optional is that optional (SE-0230)
+            if self.type_of(inner).is_some_and(|t| matches!(self.norm_ty(&t).kind, TypeKind::Optional(_))) {
+                return v;
+            }
+            return self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp);
+        }
         if known && kind == TryKind::Plain {
             self.fcx().known_try += 1;
             let v = self.expr_with(inner, expected);
@@ -8297,6 +8310,98 @@ fn init_refs_as_closures(callee: &Expr, args: &[Arg]) -> Option<Vec<Arg>> {
     let body = Block { stmts: vec![Stmt { kind: StmtKind::Expr(call), span: sp }], span: sp };
     let closure = Closure { key_path: None, captures: vec![], params: None, effects: Default::default(), ret: None, body };
     Some(vec![Arg { label: None, value: Expr { kind: ExprKind::Closure(Box::new(closure)), span: sp }, span: sp }])
+}
+
+/// `e` has no call that can throw: each call in it is of a function, method or initializer of the
+/// program known not to throw (`try f()` with a plain `func f() -> Int`), so a `try` on it is
+/// only a warning, as in Swift. `false` when unsure (a closure, a Rust call, a call through a
+/// value of function type, a subscript).
+fn surely_nonthrowing(e: &Expr, cx: &Lcx<'_>) -> bool {
+    let args_ok = |args: &[Arg]| args.iter().all(|a| surely_nonthrowing(&a.value, cx));
+    let op_throws = |op: BinOp| cx.ix.candidates(binop_text(op), true).iter().chain(cx.ix.candidates(binop_text(op), false).iter()).any(|f| f.throws || f.rethrows);
+    let local = |n: &str| cx.fns.last().is_some_and(|f| f.locals.contains(n) || f.async_lets.contains_key(n));
+    // a value of a type that is not known, or a `Result` (`try entry` of a Rust iterator's
+    // `io::Result` item): the `try` may be what unwraps it
+    let result_like = |t: &Type| matches!(&cx.norm_ty(t).kind, TypeKind::Path(segs) if segs.last().is_some_and(|s| s.name.name == "Result") && !cx.ix.types.contains("Result"));
+    if !matches!(e.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_)) && cx.type_of(e).is_none_or(|t| result_like(&t) || matches!(t.kind, TypeKind::Infer)) {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::Nil | ExprKind::SelfValue => true,
+        ExprKind::Str(parts) => parts.iter().all(|p| match p {
+            StrPart::Interp(x) => surely_nonthrowing(x, cx),
+            _ => true,
+        }),
+        // a variable, not a throwing `async let`
+        ExprKind::Ident(id, _) => local(&id.name) && cx.fns.last().is_some_and(|f| f.async_lets.get(&id.name) != Some(&true)),
+        ExprKind::Paren(x) | ExprKind::Await(x) | ExprKind::ForceUnwrap(x) | ExprKind::Cast(x, _, _) => surely_nonthrowing(x, cx),
+        ExprKind::Unary(_, x) => surely_nonthrowing(x, cx),
+        // a stored or computed property of a value of the program's own type
+        ExprKind::Member(b, n) => {
+            surely_nonthrowing(b, cx)
+                && n.name != "value"
+                && matches!(cx.type_of(b).map(|t| cx.recv_of(&t)), Some(Recv::Crate(_)))
+        }
+        // an operator with no throwing implementation in the program
+        ExprKind::Binary(op, a, b) => {
+            !op_throws(*op) && surely_nonthrowing(a, cx)
+                && surely_nonthrowing(b, cx)
+        }
+        ExprKind::Tuple(args) => args_ok(args),
+        ExprKind::Array(es) => es.iter().all(|x| surely_nonthrowing(x, cx)),
+        ExprKind::Call(callee, args) => {
+            // a closure argument that does not throw, for a `rethrows` method (`xs.map { $0 * 2 }`)
+            let closures_ok = args.iter().all(|a| match &a.value.kind {
+                ExprKind::Closure(c) => !closure_throws(c),
+                ExprKind::OperatorRef(op) => !op_throws(*op),
+                _ => !matches!(cx.type_of(&a.value).map(|t| t.kind), Some(TypeKind::Function { .. }) | None),
+            });
+            let fn_arg = |a: &Arg| matches!(a.value.kind, ExprKind::Closure(_) | ExprKind::OperatorRef(_));
+            let has_closure = args.iter().any(fn_arg);
+            if !args.iter().all(|a| fn_arg(a) || surely_nonthrowing(&a.value, cx)) {
+                return false;
+            }
+            if has_closure {
+                return match &callee.kind {
+                    ExprKind::Member(b, n) if closures_ok && cx.type_ref_of(b).is_none() && surely_nonthrowing(b, cx) => match cx.type_of(b).map(|t| cx.recv_of(&t)) {
+                        Some(Recv::Crate(o)) => cx.method_on(&o, &n.name, args).is_some_and(|f| !f.throws),
+                        // a `rethrows` algorithm of a standard collection (not a Rust method)
+                        Some(Recv::Builtin(o)) => {
+                            matches!(o.as_str(), "Array" | "Dictionary" | "Set" | "String" | "Substring")
+                                && cx.ix.methods_on(&o, &n.name).is_empty()
+                                && (RETHROWS_TWINS.iter().any(|(m, _, _)| *m == n.name)
+                                    || matches!(n.name.as_str(), "map" | "filter" | "compactMap" | "forEach" | "contains" | "first" | "firstIndex" | "allSatisfy" | "mapValues"))
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+            }
+            match &callee.kind {
+                ExprKind::Ident(id, _) if local(&id.name) => false,
+                ExprKind::Ident(id, _) if cx.implicit_member_of(id).is_some() => false,
+                ExprKind::Ident(id, _) if cx.ix.inits.contains_key(&id.name) => {
+                    let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+                    let inits = &cx.ix.inits[&id.name];
+                    inits.iter().any(|f| f.labels == labels) && inits.iter().all(|f| f.labels != labels || !f.throws)
+                }
+                // a struct's memberwise initializer
+                ExprKind::Ident(id, _) if cx.ix.structs.contains_key(&id.name) => true,
+                ExprKind::Ident(id, _) => {
+                    let fs = cx.ix.candidates(&id.name, false);
+                    !fs.is_empty() && fs.iter().all(|f| !f.throws && !f.rethrows)
+                }
+                ExprKind::Member(b, n) if cx.type_ref_of(b).is_none() && surely_nonthrowing(b, cx) => {
+                    match cx.type_of(b).map(|t| cx.recv_of(&t)) {
+                        Some(Recv::Crate(o)) => cx.method_on(&o, &n.name, args).is_some_and(|f| !f.throws && !f.rethrows),
+                        _ => false,
+                    }
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 fn contains_known_throwing(e: &Expr, cx: &Lcx<'_>) -> bool {
