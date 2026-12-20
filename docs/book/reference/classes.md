@@ -933,6 +933,10 @@ A protocol extension's method returning `Self`, `Self?` or `[Self]` returns the 
 reference too. A protocol *requirement* that returns `Self` cannot be met by a class yet: that
 is an error.
 
+`Self` works the same in a class with no superclass or subclass, generic ones included:
+`func copy() -> Self { Self(v) }`, `Self.init(v)` and `return self`. In such a class
+`type(of: x).init(…)` constructs the class, which is `x`'s dynamic type too.
+
 ### `open` and other modules
 
 As in Swift, `open` is the access level above `public`: an `open class` can be subclassed in

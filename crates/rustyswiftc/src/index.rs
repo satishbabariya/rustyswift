@@ -11,11 +11,24 @@ use rustyswift_syntax::ast::*;
 
 /// `f(a:b:)` → `f__a_b`; unlabeled params contribute "" (`insert(_:at:)` → `insert___at`);
 /// all-unlabeled (or no params) keeps the base name.
+/// The method names of the std traits that every value has or that the lowering calls with
+/// method syntax (`Clone`, `ToString`, `PartialEq`, `Ord`, `Hash`, `Display`, `Into`, `Drop`,
+/// `Deref`, `Borrow`, `AsRef`, `Any`): a program's method of one of these names, without argument
+/// labels, is lowered as `ts_<name>`, so that it neither shadows the trait's method in the
+/// lowering's own calls (an inherent `clone()` would be called for each implicit copy) nor is
+/// ambiguous with it.
+pub const RESERVED_METHOD_NAMES: &[&str] = &[
+    "drop", "clone", "clone_from", "to_owned", "to_string", "eq", "ne", "cmp", "partial_cmp", "lt", "le", "gt", "ge", "hash", "fmt", "into",
+    "try_into", "deref", "deref_mut", "borrow", "borrow_mut", "as_ref", "as_mut", "type_id",
+];
+
 pub fn mangle(base: &str, labels: &[Option<String>]) -> String {
     if labels.iter().all(|l| l.is_none()) {
-        // `func drop(_:)` would be shadowed by `Drop::drop` on a class reference (`Rc<C>`) (#257)
-        if base == "drop" {
-            return "ts_drop".to_string();
+        // `func drop(_:)` would be shadowed by `Drop::drop` on a class reference (`Rc<C>`) (#257),
+        // and a method named like a std trait's that the lowering calls (`x.clone()` for a
+        // copy, `a.eq(&b)`) would shadow it, or be ambiguous with it on a class reference
+        if RESERVED_METHOD_NAMES.contains(&base) {
+            return format!("ts_{base}");
         }
         return base.to_string();
     }
