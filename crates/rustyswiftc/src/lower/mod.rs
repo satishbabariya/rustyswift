@@ -1122,6 +1122,10 @@ impl<'a> Lcx<'a> {
             let mut stmts = ThinVec::new();
             self.stmts_into(&top_owned, &mut stmts);
             self.fns.pop();
+            // the values of top-level code are Swift's globals, never destroyed: the program
+            // exits at its end (`ts_exit_top_level`), without dropping them (no `deinit` runs)
+            let end = body_sp.shrink_to_hi();
+            stmts.push(self.rb.semi(self.rb.call_global(&["rustyswift_rt", "ts_exit_top_level"], ThinVec::new(), end)));
             let body = self.rb.block(stmts, body_sp);
             let body = if is_async {
                 let fut = self.rb.async_block(body, true, body_sp);

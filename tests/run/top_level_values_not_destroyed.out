@@ -1,0 +1,6 @@
+deinit first
+in scope scoped
+deinit scoped
+deinit x
+end kept second ["y"]
+no newline at the end
