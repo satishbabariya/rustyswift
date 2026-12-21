@@ -840,6 +840,6 @@ Not implemented yet:
 - `@derive` on a class;
 - `weak`/`unowned` locals;
 - capture initializers (`[x = expr]`);
-- class-constrained protocols with static requirements, initializers, generic methods or
-  associated types;
+- class-constrained protocols with static requirements, initializers or subscript
+  requirements;
 - compile-time detection of conflicting accesses (they all trap at run time).

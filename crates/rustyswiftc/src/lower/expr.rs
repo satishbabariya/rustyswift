@@ -5173,7 +5173,19 @@ impl<'a> Lcx<'a> {
         };
         // only a `{ get set }` requirement has the hidden setter (a computed property that a
         // protocol extension adds has its `ts_set_x` alone)
-        proto.is_some_and(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop))))
+        let settable = |p: &str| self.ix.owners_for(p).iter().any(|o| self.ix.class_protocols.contains(o) && self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop)));
+        if proto.is_some_and(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.settable.contains(prop)))) {
+            return true;
+        }
+        // a class that meets such a requirement: the reference's `&self` setter too (its `&mut
+        // self` one is the protocol's, which a `let` cannot call)
+        match self.type_of(base).map(|t| self.norm_ty(&t).kind) {
+            Some(TypeKind::Path(segs)) if segs.len() == 1 && self.ix.classes.contains_key(&segs[0].name.name) => {
+                let c = &segs[0].name.name;
+                std::iter::once(c.clone()).chain(self.ix.hierarchy.ancestors(c)).any(|y| self.ix.conformances.get(&y).is_some_and(|ps| ps.iter().any(|p| settable(p))))
+            }
+            _ => false,
+        }
     }
 
     /// `G(args)` of a generic type `G` with no type arguments written, where a `G<…, X?, …>` is

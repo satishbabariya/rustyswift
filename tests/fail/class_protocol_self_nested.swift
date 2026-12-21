@@ -1,4 +1,4 @@
-// error: a requirement of class-constrained protocol 'Visiting' with 'Self' in a function type or a dictionary's key, or that is generic, `async` or settable and takes or returns 'Self', is not supported in rustyswift yet
+// error: a requirement of class-constrained protocol 'Visiting' with 'Self' in a function type or a dictionary's key is not supported in rustyswift yet
 // not-error: E0308
 // not-error: E0277
 // not-error: E0038

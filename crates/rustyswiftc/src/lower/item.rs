@@ -3052,14 +3052,14 @@ impl<'a> Lcx<'a> {
                         body,
                     };
                     let self_shape = (class_proto && !m.mods.is_static && super::mentions_self_value(ty)).then(|| super::class_self::self_shape(ty));
-                    if matches!(self_shape, Some(None)) || (self_shape.is_some() && v.settable) {
+                    if matches!(self_shape, Some(None)) {
                         class_self_bad.get_or_insert(id.span);
                     }
                     if let Some(mut func) = self.func(m, &f, FnKind::TraitItem) {
                         if m.mods.is_static {
                             forwardable = false;
                         }
-                        if let Some(Some(shape)) = self_shape {
+                        if let Some(Some(shape)) = self_shape.clone() {
                             let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                             func.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp));
                             func.generics.where_clause.has_where_token = true;
@@ -3086,7 +3086,17 @@ impl<'a> Lcx<'a> {
                             ret: None,
                             body: default_set.map(|a| a.body),
                         };
-                        if let Some(func) = self.func(&sm, &f, FnKind::TraitItem) {
+                        let sized_self = |l: &Self, func: &mut Box<r::Fn>| {
+                            let sized = l.rb.trait_bound(l.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                            func.generics.where_clause.predicates.push(l.rb.where_bound(l.rb.ty_name("Self", msp), thin_vec![sized], msp));
+                            func.generics.where_clause.has_where_token = true;
+                        };
+                        if let Some(mut func) = self.func(&sm, &f, FnKind::TraitItem) {
+                            // (a `Self` property: its setters are `where Self: Sized`, and the
+                            // reference's go through the object's hidden `__ts_self___ts_set_ref_x`)
+                            if matches!(self_shape, Some(Some(_))) {
+                                sized_self(self, &mut func);
+                            }
                             forward.push(func.clone());
                             items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                         }
@@ -3096,7 +3106,21 @@ impl<'a> Lcx<'a> {
                         rm.mods.is_mutating = false;
                         let fatal = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Ident(Ident { name: "fatalError".into(), span: id.span }, vec![]), span: id.span }), vec![]), span: id.span };
                         let rf = FuncDecl { name: Ident { name: format!("__ts_set_ref_{}", id.name), span: id.span }, body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Expr(fatal), span: id.span }], span: id.span }), ..f };
-                        if let Some(func) = self.func(&rm, &rf, FnKind::TraitItem) {
+                        if let Some(mut func) = self.func(&rm, &rf, FnKind::TraitItem) {
+                            if let Some(Some(shape)) = &self_shape {
+                                sized_self(self, &mut func);
+                                let mut decl = func.clone();
+                                decl.body = None;
+                                let pn = rf.params[0].name.as_ref().map_or("newValue".to_string(), |n| n.name.clone());
+                                class_self.push(super::class_self::ClassSelfReq {
+                                    name: func.ident.name.to_string(),
+                                    params: vec![(pn, shape.clone())],
+                                    ret: super::class_self::SelfShape::No,
+                                    decl,
+                                    span: id.span,
+                                    has_default: false,
+                                });
+                            }
                             forward.push(func.clone());
                             items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
                         }
@@ -3126,7 +3150,7 @@ impl<'a> Lcx<'a> {
                                 _ => None,
                             }).collect();
                             match (params, ret) {
-                                (Some(ps), Some(ret)) if f.generics.params.is_empty() && !f.effects.is_async && names.len() == ps.len() => {
+                                (Some(ps), Some(ret)) if names.len() == ps.len() => {
                                     // (a `throws` one returns a `Result`)
                                     let ret = if f.effects.throws.is_some() && ret.has_self() { super::class_self::SelfShape::Result(Box::new(ret)) } else { ret };
                                     class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: names.into_iter().zip(ps).collect(), ret, decl: func.clone(), span: f.name.span, has_default: false });
@@ -3570,9 +3594,9 @@ impl<'a> Lcx<'a> {
             }
         }
         if let Some(at) = class_self_bad {
-            self.err(at, format!("a requirement of class-constrained protocol '{}' with 'Self' in a function type or a dictionary's key, or that is generic, `async` or settable and takes or returns 'Self', is not supported in rustyswift yet", p.name.name));
+            self.err(at, format!("a requirement of class-constrained protocol '{}' with 'Self' in a function type or a dictionary's key is not supported in rustyswift yet", p.name.name));
         } else if class_proto {
-            if forwardable && !generic_req {
+            if forwardable {
                 // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)
                 let reference: &[&str] = if self.is_arc_class_protocol(&p.name.name) { &["std", "sync", "Arc"] } else { &["std", "rc", "Rc"] };
                 // a `Sendable` class that conforms is held in a `SharedObject` as an `any P`
@@ -3583,7 +3607,7 @@ impl<'a> Lcx<'a> {
                 }
                 out.push(self.class_protocol_forwarder(&p.name, forward, sp, false, false, reference));
             } else {
-                self.err(p.name.span, "a class-constrained protocol with static requirements, initializers, generic methods or associated types is not supported yet");
+                self.err(p.name.span, "a class-constrained protocol with static requirements, initializers or subscript requirements is not supported yet");
             }
         }
         out

@@ -1,0 +1,7 @@
+box: 1 ["2", "3"]
+base put 1 ["base", "2", "3"]
+sub! 1 ["sub", "2", "3"]
+box box: hi ["1.5", "2.5"]
+base base put hi ["base", "1.5", "2.5"]
+sub sub! hi ["sub", "1.5", "2.5"]
+sub! [1, 2]

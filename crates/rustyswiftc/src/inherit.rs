@@ -1446,6 +1446,23 @@ fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet
                 });
             }
         }
+        // (a member of that name in the class or a superclass)
+        let chain_has = |n: &str| {
+            chain.iter().any(|k| {
+                all.iter().any(|x| {
+                    let ms: &[Item] = match &x.kind {
+                        ItemKind::Class(d) if &d.name.name == k => &d.members,
+                        ItemKind::Extension(d) if type_head_name(&d.ty).as_deref() == Some(k.as_str()) => &d.members,
+                        _ => return false,
+                    };
+                    ms.iter().any(|m| match &m.kind {
+                        ItemKind::Func(f) => f.name.name == n,
+                        ItemKind::Var(v) => matches!(&v.pattern.kind, PatternKind::Ident(i) if i.name == n),
+                        _ => false,
+                    })
+                })
+            })
+        };
         let mut protos = vec![];
         for t in adopted {
             if let Some(n) = type_head_name(t).filter(|n| !classes.contains(n)) {
@@ -1474,6 +1491,11 @@ fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet
                     // to return an array of itself
                     ItemKind::Func(rf) if !req.mods.is_static && !self_result(&rf.ret) && rf.ret.as_ref().is_some_and(crate::lower::mentions_self_value) => {
                         let want = labels(&rf.params);
+                        let sig = if !want.is_empty() && want.iter().all(Option::is_none) { rf.name.name.clone() } else { crate::overloads::signature(&rf.name.name, &want) };
+                        // (met by a protocol extension's implementation: reported at the class)
+                        if !chain_has(&rf.name.name) {
+                            diags.push(Diagnostic::error(c.name.span, format!("protocol '{}' requirement '{sig}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name)));
+                        }
                         for (m, _) in &members {
                             if let ItemKind::Func(f) = &m.kind
                                 && f.name.name == rf.name.name
@@ -1483,6 +1505,20 @@ fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet
                                 // (Swift names a method whose parameters are all unlabeled by its base name)
                                 let sig = if !want.is_empty() && want.iter().all(Option::is_none) { rf.name.name.clone() } else { crate::overloads::signature(&rf.name.name, &want) };
                                 diags.push(Diagnostic::error(f.name.span, format!("protocol '{}' requirement '{sig}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name)));
+                            }
+                        }
+                    }
+                    // `var next: Self? { get }` (or `{ get set }`) met by `var next: B?`
+                    ItemKind::Var(rv) if !req.mods.is_static && self_result(&rv.ty) => {
+                        let PatternKind::Ident(rn) = &rv.pattern.kind else { continue };
+                        for (m, _) in &members {
+                            if let ItemKind::Var(v) = &m.kind
+                                && !m.mods.is_static
+                                && let PatternKind::Ident(n) = &v.pattern.kind
+                                && n.name == rn.name
+                                && !v.ty.as_ref().is_some_and(crate::lower::mentions_self_value)
+                            {
+                                diags.push(Diagnostic::error(n.span, format!("property '{}' in non-final class '{name}' must specify type 'Self' to conform to protocol '{}'", rn.name, p.name.name)));
                             }
                         }
                     }

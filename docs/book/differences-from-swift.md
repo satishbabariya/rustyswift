@@ -177,8 +177,7 @@ Differences:
 - `any P` of a protocol with associated types: a protocol with a `where` clause other than
   bounds on its associated types or `==` on an inherited one, or a class-constrained one that
   refines `Sendable`, has no `any P` yet (an error). A class-constrained protocol's requirement
-  cannot have `Self` in a function type or a dictionary's key, or in a generic, `async` or
-  settable requirement (errors). A generic
+  cannot have `Self` in a function type or a dictionary's key (an error). A generic
   requirement called on `any P` gets `Any` for its type parameters (a type parameter with a
   constraint other than `CustomStringConvertible` is an error there, and so is opening such an
   `any P`). `any Hashable` (and `any Equatable`, `any Comparable`) values compare with `==`,
