@@ -237,6 +237,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_binary(&mut self, min: Prec) -> Expr {
+        let outer = self.take_height();
         let mut lhs = self.parse_prefixed(min);
         let mut last_nonassoc: Option<(Prec, Span)> = None;
         let mut links = 0;
@@ -279,6 +280,7 @@ impl<'a> Parser<'a> {
             };
             lhs = self.chain_link(&mut links, lhs);
         }
+        self.hang_below(outer, 0);
         lhs
     }
 
@@ -475,6 +477,13 @@ impl<'a> Parser<'a> {
     /// root type, `{ (r: Person) in r.address?.city }`); `key_path` keeps the components for a
     /// key path used as a value (`KeyPath<Root, Value>`, `lower/key_path.rs`).
     fn parse_key_path(&mut self) -> Expr {
+        let outer = self.take_height();
+        let e = self.parse_key_path_chain();
+        self.hang_below(outer, 0);
+        e
+    }
+
+    fn parse_key_path_chain(&mut self) -> Expr {
         let lo = self.span();
         self.bump(); // `\`
         let root_ty = match &self.tok().kind {
@@ -574,11 +583,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_postfix(&mut self) -> Expr {
+        let outer = self.take_height();
         let e = self.parse_primary();
-        if matches!(e.kind, ExprKind::If(_) | ExprKind::Switch(_)) {
-            return e;
-        }
-        self.parse_postfix_suffixes(e)
+        self.parse_postfix_rest(e, outer)
+    }
+
+    /// The rest of `parse_postfix`, which is on the parser's recursion (keeping its frame small).
+    #[inline(never)]
+    fn parse_postfix_rest(&mut self, e: Expr, outer: u32) -> Expr {
+        let e = if matches!(e.kind, ExprKind::If(_) | ExprKind::Switch(_)) { e } else { self.parse_postfix_suffixes(e) };
+        self.hang_below(outer, 0);
+        e
     }
 
     #[inline(never)]

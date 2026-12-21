@@ -365,6 +365,7 @@ the steps, `--keep-going` runs past a failure. The suites one by one:
 | `./scripts/check-rustc-api.sh` | the rustc compiler API is used only in the allowed files |
 | `./tests/bench/scale.sh --check` | compile-time scaling: 4x the code takes at most 6x the time and memory |
 | `./tests/robustness/ice.sh` | no internal compiler error on any program in the repository or the fuzz corpus |
+| `./tests/robustness/stack_budget.sh` | the compiler's stack use per level of a deeply nested or chained expression stays within a budget |
 | `cargo run -p rustyswift-fuzz --profile fuzz -- parse --time 60` | fuzz the lexer and parser |
 | `./tests/bench/run.sh` | benchmarks against hand-written Rust (not a gate; timings are noisy) |
 

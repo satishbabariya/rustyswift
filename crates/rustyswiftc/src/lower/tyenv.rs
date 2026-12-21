@@ -694,23 +694,56 @@ impl<'a> Lcx<'a> {
     }
 
     fn type_of_unguarded(&self, e: &Expr) -> Option<Type> {
+        if let Some(v) = self.type_of_hooks(e) {
+            return v;
+        }
+        // `a?.b.c`: the whole chain is optional (`T?` stays `T?`, not `T??`)
+        // (except while that chain is being lowered: there each step is the unwrapped value, #135)
+        if !matches!(e.kind, ExprKind::OptionalChain(_))
+            && super::expr::chain_spine_has_optional(e)
+            && !self.chain_tops.contains(&(e.span.lo, e.span.hi))
+        {
+            let t = self.norm_ty(&self.type_of_plain(e)?);
+            return Some(if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) });
+        }
+        self.type_of_plain(e)
+    }
+
+    /// Split out of `type_of_unguarded` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn type_of_hooks(&self, e: &Expr) -> Option<Option<Type>> {
         if let Some(r) = self.metatype_value_member(e) {
-            return self.type_of(&r);
+            return Some(self.type_of(&r));
         }
         if let Some(b) = self.disambiguate_by_operand(e, None) {
-            return self.type_of(&b);
+            return Some(self.type_of(&b));
         }
         if let Some(t) = self.existential_meta_member_type(e) {
-            return Some(t);
+            return Some(Some(t));
         }
         // what a common std call returns (`rust_types.rs`): `cmd.output()` under `try` is an
         // `Output`, `map.entry(k).or_insert(v)` the map's value
         match &e.kind {
-            ExprKind::Call(..) if let Some((t, false)) = self.rust_call_type(e) => return Some(t),
-            ExprKind::Try(TryKind::Plain | TryKind::Force, i) if let Some((t, true)) = self.rust_call_type(i) => return Some(t),
-            ExprKind::Member(b, n) if let Some(t) = self.rust_field_type(b, &n.name) => return Some(t),
+            ExprKind::Call(..) if let Some((t, false)) = self.rust_call_type(e) => return Some(Some(t)),
+            ExprKind::Try(TryKind::Plain | TryKind::Force, i) if let Some((t, true)) = self.rust_call_type(i) => return Some(Some(t)),
+            ExprKind::Member(b, n) if let Some(t) = self.rust_field_type(b, &n.name) => return Some(Some(t)),
             _ => {}
         }
+        if let Some(t) = self.type_of_hooks_cold(e) {
+            return Some(Some(t));
+        }
+        // `a <> b` with a static operator function: `V.__op_lt_gt(a, b)`
+        if let Some(call) = self.operator_member_call(e) {
+            return Some(self.type_of(&call));
+        }
+        None
+    }
+
+    /// The rarely taken cases of `type_of_hooks`, split out of it to keep that function's stack
+    /// frame small: it is on the recursion of nested expressions.
+    #[inline(never)]
+    fn type_of_hooks_cold(&self, e: &Expr) -> Option<Type> {
         // `Duration.ZERO`, `Instant.now()` of an imported Rust type: a value of that type
         let rust_self = match &e.kind {
             ExprKind::Member(b, n) if n.name.len() > 1 && n.name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') => Some(b),
@@ -743,20 +776,7 @@ impl<'a> Lcx<'a> {
         {
             return Some(Self::existential_meta_type(&p));
         }
-        // `a <> b` with a static operator function: `V.__op_lt_gt(a, b)`
-        if let Some(call) = self.operator_member_call(e) {
-            return self.type_of(&call);
-        }
-        // `a?.b.c`: the whole chain is optional (`T?` stays `T?`, not `T??`)
-        // (except while that chain is being lowered: there each step is the unwrapped value, #135)
-        if !matches!(e.kind, ExprKind::OptionalChain(_))
-            && super::expr::chain_spine_has_optional(e)
-            && !self.chain_tops.contains(&(e.span.lo, e.span.hi))
-        {
-            let t = self.norm_ty(&self.type_of_plain(e)?);
-            return Some(if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) });
-        }
-        self.type_of_plain(e)
+        None
     }
 
     /// `type_of` without the optional-chain rule (and without the cache).
@@ -774,6 +794,23 @@ impl<'a> Lcx<'a> {
         if let Some(t) = self.key_path_expr_type(e) {
             return t;
         }
+        // the variants on the recursion of nested expressions go straight to their own
+        // functions, so this function's frame stays small (see `type_of_plain_kind`)
+        match &e.kind {
+            ExprKind::Paren(i) | ExprKind::Await(i) | ExprKind::Ownership(OwnershipOp::Consume | OwnershipOp::Copy, i) => self.type_of(i),
+            ExprKind::Binary(op, l, r) => self.binary_type(*op, l, r),
+            ExprKind::Member(base, name) => self.member_expr_type(base, name),
+            ExprKind::Call(_, _) => self.type_of_kind_call(e),
+            ExprKind::Subscript(_, _) => self.type_of_kind_subscript(e),
+            _ => self.type_of_plain_kind(e),
+        }
+    }
+
+    /// The rest of `type_of_plain`. Split out of it to keep that function's stack frame small:
+    /// it is on the recursion of nested expressions, and a debug build gives every local of a
+    /// function its own slot.
+    #[inline(never)]
+    fn type_of_plain_kind(&self, e: &Expr) -> Option<Type> {
         let t = match &e.kind {
             ExprKind::Int(_) => named_type("Int"),
             ExprKind::Float(_) => named_type("Double"),
@@ -783,41 +820,19 @@ impl<'a> Lcx<'a> {
             ExprKind::Macro(m) if m.path.len() == 1 && matches!(m.path[0].name.as_str(), "file" | "filePath" | "fileID" | "function") => named_type("String"),
             ExprKind::Char(_) => named_type("Character"),
             ExprKind::Bool(_) => named_type("Bool"),
-            ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.ref_captures.get(&id.name) == Some(&RefOwnership::Weak)) => {
-                let t = self.var_type(&id.name)?;
-                if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
-            }
+            ExprKind::Ident(id, g) if g.is_empty() && self.fns.last().is_some_and(|f| f.ref_captures.get(&id.name) == Some(&RefOwnership::Weak)) => return self.type_of_kind_ident(e),
             // `Metric.x`: the global of that library
             ExprKind::Ident(id, g) if g.is_empty() && let Some(t) = self.qualifier.get(&id.span.lo).and_then(|q| self.extern_cell_types.get(&(q.clone(), id.name.clone()))) => t.clone(),
-            ExprKind::Ident(id, g) if g.is_empty() => {
-                if let Some(t) = self.var_type(&id.name) {
-                    t
-                } else {
-                    return self.fn_name_type(&id.name);
-                }
-            }
-            ExprKind::SelfValue => {
-                if self.fns.last().is_some_and(|f| f.is_static) {
-                    return None;
-                }
-                let t = named_type(&self.self_type_name()?);
-                // `[weak self]`: an optional reference
-                if matches!(self.class_self(), Some(super::ClassSelf::Weak(_))) { mk(TypeKind::Optional(Box::new(t))) } else { t }
-            }
+            ExprKind::Ident(id, g) if g.is_empty() => return self.type_of_ident(e),
+            ExprKind::SelfValue => return self.type_of_kind_self_value(e),
             ExprKind::Dollar(n, _) => self.var_type(&format!("__dollar{n}"))?,
             ExprKind::Paren(i) | ExprKind::Await(i) | ExprKind::Ownership(OwnershipOp::Consume | OwnershipOp::Copy, i) => return self.type_of(i),
             ExprKind::Unary(UnOp::Not, _) => named_type("Bool"),
             ExprKind::Unary(_, i) => return self.type_of(i),
             // inside a chain, `a?` is the unwrapped value
-            ExprKind::ForceUnwrap(i) | ExprKind::OptionalChain(i) => match self.norm_ty(&self.type_of(i)?).kind {
-                TypeKind::Optional(t) => *t,
-                _ => return None,
-            },
+            ExprKind::ForceUnwrap(_) | ExprKind::OptionalChain(_) => return self.type_of_kind_force_unwrap(e),
             ExprKind::Try(TryKind::Plain | TryKind::Force, i) => return self.type_of(i),
-            ExprKind::Try(TryKind::Optional, i) => {
-                let t = self.norm_ty(&self.type_of(i)?);
-                if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
-            }
+            ExprKind::Try(TryKind::Optional, _) => return self.type_of_kind_try(e),
             // `x as Any` (silencing Swift's optional-to-Any warning) keeps the value's type
             ExprKind::Cast(i, CastKind::As, t) if is_bare_any(t) && !self.ix.types.contains("Any") => return self.type_of(i),
             ExprKind::Cast(_, CastKind::As, t) => t.clone(),
@@ -825,132 +840,254 @@ impl<'a> Lcx<'a> {
             ExprKind::Cast(_, CastKind::AsOptional, t) => mk(TypeKind::Optional(Box::new(t.clone()))),
             ExprKind::Cast(_, CastKind::Is, _) => named_type("Bool"),
             ExprKind::Binary(op, l, r) => return self.binary_type(*op, l, r),
-            ExprKind::Ternary(_, a, b) if matches!(a.kind, ExprKind::Nil) != matches!(b.kind, ExprKind::Nil) => {
-                // `c ? x : nil` is `T?`
-                let other = if matches!(a.kind, ExprKind::Nil) { b } else { a };
-                let t = self.norm_ty(&self.type_of(other)?);
-                if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
-            }
+            ExprKind::Ternary(_, a, b) if matches!(a.kind, ExprKind::Nil) != matches!(b.kind, ExprKind::Nil) => return self.type_of_kind_ternary(e),
             ExprKind::Ternary(_, a, b) if let Some(j) = self.class_join_of(&[a, b]) => named_type(&j),
-            ExprKind::Ternary(_, a, b) => {
-                let pick = |x: &Expr| if is_literalish(x) { None } else { self.type_of(x) };
-                return pick(a).or_else(|| pick(b)).or_else(|| self.type_of(a));
-            }
-            ExprKind::Tuple(args) => {
-                let ts: Option<Vec<Type>> = args.iter().map(|a| self.type_of(&a.value)).collect();
-                let mut ls: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
-                if ls.iter().all(Option::is_none) {
-                    ls.clear();
-                }
-                mk(TypeKind::Tuple(ts?, ls))
-            }
+            ExprKind::Ternary(_, _, _) => return self.type_of_ternary(e),
+            ExprKind::Tuple(_) => return self.type_of_kind_tuple(e),
             // `[Dog(), Cat()]` is `[Animal]`: the nearest common superclass
             ExprKind::Array(es) if let Some(j) = self.class_join_of(&es.iter().collect::<Vec<_>>()) => mk(TypeKind::Array(Box::new(named_type(&j)))),
-            ExprKind::Array(es) => {
-                let has_nil = es.iter().any(|x| matches!(x.kind, ExprKind::Nil));
-                let typed: Vec<&Expr> = es.iter().filter(|x| !matches!(x.kind, ExprKind::Nil)).collect();
-                let el = typed.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
-                    if typed.is_empty() || !typed.iter().all(|x| is_literalish(x)) {
-                        None
-                    } else if typed.iter().any(|x| has_float_literal(x)) {
-                        Some(named_type("Double"))
-                    } else if typed.iter().all(|x| matches!(x.kind, ExprKind::Int(_))) {
-                        Some(named_type("Int"))
-                    } else {
-                        typed.iter().find_map(|x| self.type_of(x))
-                    }
-                })?;
-                // `[1, nil, 3]` is `[Int?]`
-                let el = if has_nil && !matches!(self.norm_ty(&el).kind, TypeKind::Optional(_)) { Type { kind: TypeKind::Optional(Box::new(el)), span: e.span } } else { el };
-                mk(TypeKind::Array(Box::new(el)))
-            }
-            ExprKind::Dictionary(ps) => {
-                let (k, v) = ps.first()?;
-                mk(TypeKind::Dictionary(Box::new(self.type_of(k)?), Box::new(self.type_of(v)?)))
-            }
+            ExprKind::Array(_) => return self.type_of_kind_array(e),
+            ExprKind::Dictionary(_) => return self.type_of_kind_dictionary(e),
             ExprKind::Member(base, name) => return self.member_expr_type(base, name),
             // `{ (a: Int) -> String in … }`: its function type, as far as it is written (#317)
-            ExprKind::Closure(c) => {
-                // (an unannotated closure that awaits is `async`, as Swift infers: `{ await f() }`
-                // is a `() async -> T`)
-                let is_async = super::task::closure_is_async(c);
-                let ret = match &c.ret {
-                    Some(t) => t.clone(),
-                    None if c.params.as_ref().is_some_and(|ps| ps.iter().all(|p| p.ty.is_some())) => self.body_result_type(c)?,
-                    None if c.params.is_none() && is_async => self.body_result_type(c).unwrap_or_else(infer_ty),
-                    None => return None,
-                };
-                let params = match &c.params {
-                    Some(ps) => ps.iter().map(|p| p.ty.clone().unwrap_or_else(infer_ty)).collect(),
-                    None if is_async => vec![],
-                    None => return None,
-                };
-                let effects = Effects { is_async, ..c.effects.clone() };
-                mk(TypeKind::Function { params, effects, ret: Box::new(ret) })
-            }
-            ExprKind::Call(callee, args) => {
-                // `Node(key: k)` with a member `typealias Node = ListNode<Key, Value>` (see `call`)
-                if let ExprKind::Ident(id, g) = &callee.kind
-                    && g.is_empty()
-                    && self.var_type(&id.name).is_none()
-                    && self.implicit_member(&id.name).is_none()
-                    && let Some(target) = self.own_member_alias(&id.name)
-                    && let Some(callee) = super::expr::type_as_expr(&target, callee.span)
-                {
-                    let c = Expr { kind: ExprKind::Call(Box::new(callee), args.clone()), span: e.span };
-                    return self.type_of(&c);
-                }
-                if let Some(r) = self.resolve_overload(callee, args, e.span, None) {
-                    let ExprKind::Call(callee, args) = r.ok()?.kind else { return None };
-                    return self.call_type(&callee, &args);
-                }
-                return self.call_type(callee, args);
-            }
-            ExprKind::Subscript(base, args) => {
-                if let Some(t) = self.collection_slice_type(base, args) {
-                    return Some(t);
-                }
-                // an element of a `Slice`
-                if let Some(bt) = self.type_of(base).map(|t| self.norm_ty(&t))
-                    && matches!(self.recv_of(&bt), Recv::Crate(o) if super::is_runtime_slice(self.ix, &o))
-                {
-                    return self.user_collection_elem(&bt);
-                }
-                if let Some(info) = self.user_subscript(base, args) {
-                    // `g[0, 0]` of a `Grid<Double>`: `T` is `Double`; when the receiver's
-                    // arguments are not known, the type's parameters are left to rustc
-                    if let Some(bt) = self.type_of(base).map(|t| self.norm_ty(&t))
-                        && let TypeKind::Path(segs) = &bt.kind
-                        && let [seg] = segs.as_slice()
-                        && let Some(si) = self.ix.structs.get(&seg.name.name)
-                        && !si.generic_params.is_empty()
-                        && mentions(&info.ret, &si.generic_params)
-                        // (`self[row: y]` inside `Grid<T>` itself: `T` is in scope)
-                        && !(seg.generic_args.is_empty() && si.generic_params.iter().all(|g| self.is_generic_name(g)))
-                    {
-                        let mut map = self.owner_subst(&bt, |_| true);
-                        for g in &si.generic_params {
-                            map.entry(g.clone()).or_insert_with(infer_ty);
-                        }
-                        return Some(self.norm_ty(&subst(&info.ret, &map, Some(&bt))));
-                    }
-                    return Some(self.norm_ty(&info.ret));
-                }
-                let bt = self.norm_ty(&self.type_of(base)?);
-                let arg = &args.first()?.value;
-                match bt.kind {
-                    TypeKind::Array(el) if !matches!(arg.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)) => *el,
-                    // `chars[1...]`: an `ArraySlice`, which has the Array API (#138)
-                    TypeKind::Array(el) if args.len() == 1 => mk(TypeKind::Array(el)),
-                    TypeKind::Dictionary(_, v) if args.len() == 2 => *v,
-                    TypeKind::Dictionary(_, v) => mk(TypeKind::Optional(v)),
-                    _ => return None,
-                }
-            }
+            ExprKind::Closure(_) => return self.type_of_kind_closure(e),
+            ExprKind::Call(_, _) => return self.type_of_kind_call(e),
+            ExprKind::Subscript(_, _) => return self.type_of_kind_subscript(e),
             _ => return None,
         };
         Some(self.norm_ty(&t))
     }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_ident(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Ident(id, g) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            let t = self.var_type(&id.name)?;
+            if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_ident(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Ident(id, g) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            if let Some(t) = self.var_type(&id.name) {
+                t
+            } else {
+                return self.fn_name_type(&id.name);
+            }
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_self_value(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::SelfValue = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            if self.fns.last().is_some_and(|f| f.is_static) {
+                return None;
+            }
+            let t = named_type(&self.self_type_name()?);
+            // `[weak self]`: an optional reference
+            if matches!(self.class_self(), Some(super::ClassSelf::Weak(_))) { mk(TypeKind::Optional(Box::new(t))) } else { t }
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_force_unwrap(&self, e: &Expr) -> Option<Type> {
+        let (ExprKind::ForceUnwrap(i) | ExprKind::OptionalChain(i)) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            match self.norm_ty(&self.type_of(i)?).kind {
+                TypeKind::Optional(t) => *t,
+                _ => return None,
+        }
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_try(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Try(TryKind::Optional, i) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            let t = self.norm_ty(&self.type_of(i)?);
+            if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_ternary(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Ternary(_, a, b) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            // `c ? x : nil` is `T?`
+            let other = if matches!(a.kind, ExprKind::Nil) { b } else { a };
+            let t = self.norm_ty(&self.type_of(other)?);
+            if matches!(t.kind, TypeKind::Optional(_)) { t } else { mk(TypeKind::Optional(Box::new(t))) }
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_ternary(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Ternary(_, a, b) = &e.kind else { unreachable!() };
+        let pick = |x: &Expr| if is_literalish(x) { None } else { self.type_of(x) };
+        pick(a).or_else(|| pick(b)).or_else(|| self.type_of(a))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_tuple(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Tuple(args) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            let ts: Option<Vec<Type>> = args.iter().map(|a| self.type_of(&a.value)).collect();
+            let mut ls: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
+            if ls.iter().all(Option::is_none) {
+                ls.clear();
+            }
+            mk(TypeKind::Tuple(ts?, ls))
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_array(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Array(es) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            let has_nil = es.iter().any(|x| matches!(x.kind, ExprKind::Nil));
+            let typed: Vec<&Expr> = es.iter().filter(|x| !matches!(x.kind, ExprKind::Nil)).collect();
+            let el = typed.iter().filter(|x| !is_literalish(x)).find_map(|x| self.type_of(x)).or_else(|| {
+                if typed.is_empty() || !typed.iter().all(|x| is_literalish(x)) {
+                    None
+                } else if typed.iter().any(|x| has_float_literal(x)) {
+                    Some(named_type("Double"))
+                } else if typed.iter().all(|x| matches!(x.kind, ExprKind::Int(_))) {
+                    Some(named_type("Int"))
+                } else {
+                    typed.iter().find_map(|x| self.type_of(x))
+                }
+            })?;
+            // `[1, nil, 3]` is `[Int?]`
+            let el = if has_nil && !matches!(self.norm_ty(&el).kind, TypeKind::Optional(_)) { Type { kind: TypeKind::Optional(Box::new(el)), span: e.span } } else { el };
+            mk(TypeKind::Array(Box::new(el)))
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_dictionary(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Dictionary(ps) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            let (k, v) = ps.first()?;
+            mk(TypeKind::Dictionary(Box::new(self.type_of(k)?), Box::new(self.type_of(v)?)))
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_closure(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Closure(c) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            // (an unannotated closure that awaits is `async`, as Swift infers: `{ await f() }`
+            // is a `() async -> T`)
+            let is_async = super::task::closure_is_async(c);
+            let ret = match &c.ret {
+                Some(t) => t.clone(),
+                None if c.params.as_ref().is_some_and(|ps| ps.iter().all(|p| p.ty.is_some())) => self.body_result_type(c)?,
+                None if c.params.is_none() && is_async => self.body_result_type(c).unwrap_or_else(infer_ty),
+                None => return None,
+            };
+            let params = match &c.params {
+                Some(ps) => ps.iter().map(|p| p.ty.clone().unwrap_or_else(infer_ty)).collect(),
+                None if is_async => vec![],
+                None => return None,
+            };
+            let effects = Effects { is_async, ..c.effects.clone() };
+            mk(TypeKind::Function { params, effects, ret: Box::new(ret) })
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_call(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Call(callee, args) = &e.kind else { unreachable!() };
+        if let Some(v) = self.type_of_call_alias(e, callee, args) {
+            return v;
+        }
+        if let Some(r) = self.resolve_overload(callee, args, e.span, None) {
+            let ExprKind::Call(callee, args) = r.ok()?.kind else { return None };
+            return self.call_type(&callee, &args);
+        }
+        self.call_type(callee, args)
+    }
+
+    /// Split out of `type_of_kind_call` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn type_of_call_alias(&self, e: &Expr, callee: &Expr, args: &[Arg]) -> Option<Option<Type>> {
+        // `Node(key: k)` with a member `typealias Node = ListNode<Key, Value>` (see `call`)
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && self.var_type(&id.name).is_none()
+            && self.implicit_member(&id.name).is_none()
+            && let Some(target) = self.own_member_alias(&id.name)
+            && let Some(callee) = super::expr::type_as_expr(&target, callee.span)
+        {
+            let c = Expr { kind: ExprKind::Call(Box::new(callee), args.to_vec()), span: e.span };
+            return Some(self.type_of(&c));
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn type_of_kind_subscript(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Subscript(base, args) = &e.kind else { unreachable!() };
+        Some(self.norm_ty(&{
+            if let Some(t) = self.collection_slice_type(base, args) {
+                return Some(t);
+            }
+            // an element of a `Slice`
+            if let Some(bt) = self.type_of(base).map(|t| self.norm_ty(&t))
+                && matches!(self.recv_of(&bt), Recv::Crate(o) if super::is_runtime_slice(self.ix, &o))
+            {
+                return self.user_collection_elem(&bt);
+            }
+            if let Some(info) = self.user_subscript(base, args) {
+                // `g[0, 0]` of a `Grid<Double>`: `T` is `Double`; when the receiver's
+                // arguments are not known, the type's parameters are left to rustc
+                if let Some(bt) = self.type_of(base).map(|t| self.norm_ty(&t))
+                    && let TypeKind::Path(segs) = &bt.kind
+                    && let [seg] = segs.as_slice()
+                    && let Some(si) = self.ix.structs.get(&seg.name.name)
+                    && !si.generic_params.is_empty()
+                    && mentions(&info.ret, &si.generic_params)
+                    // (`self[row: y]` inside `Grid<T>` itself: `T` is in scope)
+                    && !(seg.generic_args.is_empty() && si.generic_params.iter().all(|g| self.is_generic_name(g)))
+                {
+                    let mut map = self.owner_subst(&bt, |_| true);
+                    for g in &si.generic_params {
+                        map.entry(g.clone()).or_insert_with(infer_ty);
+                    }
+                    return Some(self.norm_ty(&subst(&info.ret, &map, Some(&bt))));
+                }
+                return Some(self.norm_ty(&info.ret));
+            }
+            let bt = self.norm_ty(&self.type_of(base)?);
+            let arg = &args.first()?.value;
+            match bt.kind {
+                TypeKind::Array(el) if !matches!(arg.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..)) => *el,
+                // `chars[1...]`: an `ArraySlice`, which has the Array API (#138)
+                TypeKind::Array(el) if args.len() == 1 => mk(TypeKind::Array(el)),
+                TypeKind::Dictionary(_, v) if args.len() == 2 => *v,
+                TypeKind::Dictionary(_, v) => mk(TypeKind::Optional(v)),
+                _ => return None,
+            }
+        }))
+    }
+
 
     /// `ring[a..<b]` of the program's own collection, which has no subscript taking that range:
     /// a `Slice<Ring>` (the runtime's, `stream.rs`).
@@ -1904,6 +2041,27 @@ impl<'a> Lcx<'a> {
     }
 
     fn call_type(&self, callee: &Expr, args: &[Arg]) -> Option<Type> {
+        if let Some(v) = self.call_type_hooks(callee, args) {
+            return v;
+        }
+        match &callee.kind {
+            // `[Int]()`, `[String: Int]()`, `[Int](seq)`
+            ExprKind::Array(_) | ExprKind::Dictionary(_) => self.call_type_kind_array(callee, args),
+            ExprKind::Ident(_, _) => self.call_type_kind_ident(callee, args),
+            ExprKind::SelfType => self.construct_type(&TypeRef::SelfType, args),
+            // `Unicode.Scalar(v)`
+            ExprKind::Member(..) if let Some(t) = self.type_ref_of(callee) => self.construct_type(&t, args),
+            ExprKind::Member(_, _) => self.call_type_kind_member(callee, args),
+            // `curry(add)(1)`: calling a returned closure (#163); `fns[0](2)`, `(f)(1)` (#317)
+            ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::Paren(..) => self.call_type_kind_call(callee),
+            _ => None,
+        }
+    }
+
+    /// Split out of `call_type` to keep that function's stack frame small: it is on the
+    /// recursion of nested expressions, and a debug build gives every local of a function its own slot.
+    #[inline(never)]
+    fn call_type_hooks(&self, callee: &Expr, args: &[Arg]) -> Option<Option<Type>> {
         // `std.collections.BTreeMap<String, Int>()`, `std.collections.VecDeque<Int>.new()`: the
         // Rust type, by its path (#442, #444)
         let spec = match &callee.kind {
@@ -1919,7 +2077,7 @@ impl<'a> Lcx<'a> {
         {
             let last = path.len() - 1;
             let segs = path.into_iter().enumerate().map(|(i, name)| PathSegment { name, generic_args: if i == last { gargs.clone() } else { vec![] } }).collect();
-            return Some(Type { kind: TypeKind::Path(segs), span: callee.span });
+            return Some(Some(Type { kind: TypeKind::Path(segs), span: callee.span }));
         }
         // a type member of a class with a metatype, through its metatype (`meta.rs`)
         if !self.ix.hierarchy.meta.is_empty() {
@@ -1931,7 +2089,7 @@ impl<'a> Lcx<'a> {
                 && a.label.as_ref().is_some_and(|l| l.name == "of")
                 && let Some(c) = self.type_of(&a.value).and_then(|t| self.class_of_type(&t)).filter(|c| self.is_meta_class(c))
             {
-                return Some(super::meta::metatype_of(&c));
+                return Some(Some(super::meta::metatype_of(&c)));
             }
             if let ExprKind::Member(base, name) = &callee.kind
                 && let Some((x, _)) = self.meta_base(base)
@@ -1941,183 +2099,194 @@ impl<'a> Lcx<'a> {
                     let labels: Vec<Option<String>> = args.iter().map(|a| a.label.as_ref().map(|l| l.name.clone())).collect();
                     let failable = self.ix.inits.get(&x).is_some_and(|v| v.iter().any(|f| f.failable && f.labels == labels));
                     let t = named_type(&x);
-                    return Some(if failable { Type { span: t.span, kind: TypeKind::Optional(Box::new(t)) } } else { t });
+                    return Some(Some(if failable { Type { span: t.span, kind: TypeKind::Optional(Box::new(t)) } } else { t }));
                 }
                 if let Some(y) = self.static_declarer(&x, &name.name)
                     && let Some(f) = self.method_on(&y, &name.name, args)
                 {
-                    return self.ret_of(&f, Some(&named_type(&x)));
+                    return Some(self.ret_of(&f, Some(&named_type(&x))));
                 }
             }
         }
-        match &callee.kind {
-            // `[Int]()`, `[String: Int]()`, `[Int](seq)`
-            ExprKind::Array(_) | ExprKind::Dictionary(_) => {
-                let t = super::expr::type_of_type_expr(callee)?;
-                let repeating = matches!(args, [a, c] if a.label.as_ref().is_some_and(|l| l.name == "repeating") && c.label.as_ref().is_some_and(|l| l.name == "count"));
-                (repeating || args.len() <= 1 && args.iter().all(|a| a.label.is_none())).then(|| self.norm_ty(&t))
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_type_kind_array(&self, callee: &Expr, args: &[Arg]) -> Option<Type> {
+        let (ExprKind::Array(_) | ExprKind::Dictionary(_)) = &callee.kind else { unreachable!() };
+        let t = super::expr::type_of_type_expr(callee)?;
+        let repeating = matches!(args, [a, c] if a.label.as_ref().is_some_and(|l| l.name == "repeating") && c.label.as_ref().is_some_and(|l| l.name == "count"));
+        (repeating || args.len() <= 1 && args.iter().all(|a| a.label.is_none())).then(|| self.norm_ty(&t))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_type_kind_ident(&self, callee: &Expr, args: &[Arg]) -> Option<Type> {
+        let ExprKind::Ident(id, gargs) = &callee.kind else { unreachable!() };
+        // `truncatingRemainder(dividingBy: 1)` in `extension FloatingPoint`: a method of `Self`
+        if gargs.is_empty()
+            && self.self_type_name().as_deref() == Some("Self")
+            && self.generic_numeric(&named_type("Self")).is_some()
+            && let Some(t) = self.method_ret(&named_type("Self"), &id.name, args)
+        {
+            return Some(t);
+        }
+        // `sorted()` in `extension Collection`: a method of the standard protocol, typed as
+        // `self.sorted()` is (the extension's `self` is the receiver's type, `[Element]`)
+        if gargs.is_empty()
+            && self.self_type_name().is_some_and(|n| (super::is_collection_protocol(&n) || matches!(n.as_str(), "Sequence" | "Array")) && !self.ix.types.contains(&n))
+            && self.ix.candidates(&id.name, false).is_empty()
+            && self.var_type(&id.name).is_none()
+            && let recv = (Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: callee.span }), id.clone()), span: callee.span })
+            && let Some(t) = self.call_type(&recv, args)
+        {
+            return Some(t);
+        }
+        if gargs.is_empty()
+            && let Some(k) = self.implicit_member_of(id)
+        {
+            let sname = self.self_type_name()?;
+            // a requirement (or extension method) called in the protocol's own extension:
+            // its declared result, in the protocol's terms (`Value?`)
+            if self.ix.protocols.contains_key(&sname)
+                && matches!(k, MemberKind::Method)
+                && let Some(f) = self.method_on(&sname, &id.name, args)
+                && let Some(r) = f.ret.as_ref()
+                && f.generics.is_empty()
+                && !matches!(r.kind, TypeKind::SelfType)
+            {
+                return Some(self.norm_ty(r));
             }
-            ExprKind::Ident(id, gargs) => {
-                // `truncatingRemainder(dividingBy: 1)` in `extension FloatingPoint`: a method of `Self`
-                if gargs.is_empty()
-                    && self.self_type_name().as_deref() == Some("Self")
-                    && self.generic_numeric(&named_type("Self")).is_some()
-                    && let Some(t) = self.method_ret(&named_type("Self"), &id.name, args)
-                {
-                    return Some(t);
-                }
-                // `sorted()` in `extension Collection`: a method of the standard protocol, typed as
-                // `self.sorted()` is (the extension's `self` is the receiver's type, `[Element]`)
-                if gargs.is_empty()
-                    && self.self_type_name().is_some_and(|n| (super::is_collection_protocol(&n) || matches!(n.as_str(), "Sequence" | "Array")) && !self.ix.types.contains(&n))
-                    && self.ix.candidates(&id.name, false).is_empty()
-                    && self.var_type(&id.name).is_none()
-                    && let recv = (Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: callee.span }), id.clone()), span: callee.span })
-                    && let Some(t) = self.call_type(&recv, args)
-                {
-                    return Some(t);
-                }
-                if gargs.is_empty()
-                    && let Some(k) = self.implicit_member_of(id)
-                {
-                    let sname = self.self_type_name()?;
-                    // a requirement (or extension method) called in the protocol's own extension:
-                    // its declared result, in the protocol's terms (`Value?`)
-                    if self.ix.protocols.contains_key(&sname)
-                        && matches!(k, MemberKind::Method)
-                        && let Some(f) = self.method_on(&sname, &id.name, args)
-                        && let Some(r) = f.ret.as_ref()
-                        && f.generics.is_empty()
-                        && !matches!(r.kind, TypeKind::SelfType)
-                    {
-                        return Some(self.norm_ty(r));
-                    }
-                    let owner = named_type(&sname);
-                    return match k {
-                        MemberKind::Method | MemberKind::StaticMethod => self.method_ret(&owner, &id.name, args),
-                        _ => None,
-                    };
-                }
-                // `withTaskGroup(of: T.self) { group in …; return all }`: the body's result (#272)
-                if gargs.is_empty()
-                    && matches!(id.name.as_str(), "withTaskGroup" | "withThrowingTaskGroup")
-                    && self.var_type(&id.name).is_none()
-                    && !self.ix.funcs_by_base.contains_key(&id.name)
-                {
-                    if let Some(a) = args.iter().find(|a| a.label.as_ref().is_some_and(|l| l.name == "returning"))
-                        && let ExprKind::Member(t, n) = &a.value.kind
-                        && n.name == "self"
-                    {
-                        return super::expr::type_of_type_expr(t).map(|t| self.norm_ty(&t));
-                    }
-                    let Some(ExprKind::Closure(c)) = args.last().map(|a| &a.value.kind) else { return None };
-                    return self.body_result_type(c);
-                }
-                if let Some(t) = self.type_ref_of_ident(id, gargs) {
-                    return self.construct_type(&t, args);
-                }
-                if let Some(t) = self.var_type(&id.name) {
-                    return match t.kind {
-                        TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
-                        // `f(3)` with `callAsFunction` (#154)
-                        _ => self.method_ret(&t, "callAsFunction", args),
-                    };
-                }
-                // a nested function of this or an enclosing body (#317)
-                if gargs.is_empty()
-                    && let Some(r) = self.fns.iter().rev().find_map(|f| f.local_fn_rets.get(&id.name))
-                {
-                    return Some(r.clone());
-                }
-                if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
-                    // `c(1)` with `let c = { (a: Int) -> String in … }` (#317)
-                    return match self.norm_ty(&self.type_of(callee)?).kind {
-                        TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
-                        _ => None,
-                    };
-                }
-                let cands = self.ix.candidates(&id.name, false);
-                if let Some(f) = cands.iter().find(|f| match_args(&f.params, args).is_some()) {
-                    return self.ret_of(f, None).or_else(|| self.generic_ret_of(f, args));
-                }
-                if cands.is_empty() && matches!(id.name.as_str(), "abs" | "min" | "max") {
-                    let vals: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
-                    return self.range_bound_type(&vals);
-                }
-                None
+            let owner = named_type(&sname);
+            return match k {
+                MemberKind::Method | MemberKind::StaticMethod => self.method_ret(&owner, &id.name, args),
+                _ => None,
+            };
+        }
+        // `withTaskGroup(of: T.self) { group in …; return all }`: the body's result (#272)
+        if gargs.is_empty()
+            && matches!(id.name.as_str(), "withTaskGroup" | "withThrowingTaskGroup")
+            && self.var_type(&id.name).is_none()
+            && !self.ix.funcs_by_base.contains_key(&id.name)
+        {
+            if let Some(a) = args.iter().find(|a| a.label.as_ref().is_some_and(|l| l.name == "returning"))
+                && let ExprKind::Member(t, n) = &a.value.kind
+                && n.name == "self"
+            {
+                return super::expr::type_of_type_expr(t).map(|t| self.norm_ty(&t));
             }
-            ExprKind::SelfType => self.construct_type(&TypeRef::SelfType, args),
-            // `Unicode.Scalar(v)`
-            ExprKind::Member(..) if let Some(t) = self.type_ref_of(callee) => self.construct_type(&t, args),
-            ExprKind::Member(base, name) => {
-                if let Some(t) = self.type_ref_of(base) {
-                    let tname = match &t {
-                        TypeRef::Named(n, _) | TypeRef::Builtin(n, _) => n.clone(),
-                        TypeRef::SelfType => self.self_type_name()?,
-                    };
-                    if let Some((_, c)) = self.ix.case_in(&tname, &name.name) {
-                        return Some(match &t {
-                            TypeRef::Named(n, g) if !g.is_empty() => Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.clone(), span: Span::DUMMY }, generic_args: g.clone() }]), span: Span::DUMMY },
-                            _ => self.infer_case_args(&tname, c, args),
-                        });
-                    }
-                    if name.name == "init" {
-                        return self.construct_type(&t, args);
-                    }
-                    // `T.init_ts…(…)`: the initializer overload resolution chose (#326)
-                    if super::expr::is_init_overload(&name.name) {
-                        return self.construct_type_with(&t, args, Some(&name.name));
-                    }
-                    // `Double.random(in: 0..<1)`, `Bool.random()`
-                    if let TypeRef::Builtin(b, _) = &t
-                        && name.name == "random"
-                        && (super::ty::is_primitive_numeric(b) || b == "Bool")
-                    {
-                        return Some(named_type(b));
-                    }
-                    // `T.make()` with `T: P`: the static requirement's result, `Self` as `T`
-                    if self.is_generic_name(&tname) && tname != "Self" {
-                        return self.requirement_method_ret(&named_type(&tname), &name.name, args);
-                    }
-                    let f = self.method_on(&tname, &name.name, args)?;
-                    return self.ret_of(&f, Some(&named_type(&tname)));
-                }
-                // `w.prefix(1).uppercased()`: Swift's case conversions return a String whatever
-                // the (text) receiver, unless a crate method of that name could be meant
-                let text_method = args.is_empty() && matches!(name.name.as_str(), "uppercased" | "lowercased") && !self.ix.methods.contains_key(&name.name);
-                // `line.split_whitespace().map { … }`: Swift's algorithms on a Rust iterator are
-                // eager and return an Array (#427)
-                let iter_algorithm = matches!(name.name.as_str(), "map" | "filter" | "compactMap" | "flatMap")
-                    && matches!(args, [Arg { value: Expr { kind: ExprKind::Closure(_), .. }, .. }])
-                    && !self.ix.methods.contains_key(&name.name)
-                    && matches!(&base.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Member(_, m) if RUST_ITERATOR_METHODS.contains(&m.name.as_str()) && !self.ix.methods.contains_key(&m.name)));
-                // `(0..<n).map { … }`: a range's algorithms are a sequence's, with Array results
-                let mut range = base;
-                while let ExprKind::Paren(i) = &range.kind {
-                    range = i;
-                }
-                if matches!(range.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..))
-                    && matches!(name.name.as_str(), "map" | "compactMap" | "flatMap" | "filter" | "reversed" | "sorted" | "shuffled")
-                    && let Some(el) = self.elem_type(range)
-                    && let Some(t) = self.method_ret(&mk(TypeKind::Array(Box::new(el))), &name.name, args)
-                {
-                    return Some(t);
-                }
-                let Some(bt) = self.type_of(base) else {
-                    if iter_algorithm {
-                        return Some(mk(TypeKind::Array(Box::new(infer_ty()))));
-                    }
-                    return text_method.then(|| named_type("String"));
-                };
-                self.method_ret(&bt, &name.name, args).or_else(|| text_method.then(|| named_type("String")))
-            }
-            // `curry(add)(1)`: calling a returned closure (#163); `fns[0](2)`, `(f)(1)` (#317)
-            ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::Paren(..) => match self.norm_ty(&self.type_of(callee)?).kind {
+            let Some(ExprKind::Closure(c)) = args.last().map(|a| &a.value.kind) else { return None };
+            return self.body_result_type(c);
+        }
+        if let Some(t) = self.type_ref_of_ident(id, gargs) {
+            return self.construct_type(&t, args);
+        }
+        if let Some(t) = self.var_type(&id.name) {
+            return match t.kind {
+                TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
+                // `f(3)` with `callAsFunction` (#154)
+                _ => self.method_ret(&t, "callAsFunction", args),
+            };
+        }
+        // a nested function of this or an enclosing body (#317)
+        if gargs.is_empty()
+            && let Some(r) = self.fns.iter().rev().find_map(|f| f.local_fn_rets.get(&id.name))
+        {
+            return Some(r.clone());
+        }
+        if self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) {
+            // `c(1)` with `let c = { (a: Int) -> String in … }` (#317)
+            return match self.norm_ty(&self.type_of(callee)?).kind {
                 TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
                 _ => None,
-            },
-            _ => None,
+            };
         }
+        let cands = self.ix.candidates(&id.name, false);
+        if let Some(f) = cands.iter().find(|f| match_args(&f.params, args).is_some()) {
+            return self.ret_of(f, None).or_else(|| self.generic_ret_of(f, args));
+        }
+        if cands.is_empty() && matches!(id.name.as_str(), "abs" | "min" | "max") {
+            let vals: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+            return self.range_bound_type(&vals);
+        }
+        None
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_type_kind_member(&self, callee: &Expr, args: &[Arg]) -> Option<Type> {
+        let ExprKind::Member(base, name) = &callee.kind else { unreachable!() };
+        if let Some(t) = self.type_ref_of(base) {
+            let tname = match &t {
+                TypeRef::Named(n, _) | TypeRef::Builtin(n, _) => n.clone(),
+                TypeRef::SelfType => self.self_type_name()?,
+            };
+            if let Some((_, c)) = self.ix.case_in(&tname, &name.name) {
+                return Some(match &t {
+                    TypeRef::Named(n, g) if !g.is_empty() => Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.clone(), span: Span::DUMMY }, generic_args: g.clone() }]), span: Span::DUMMY },
+                    _ => self.infer_case_args(&tname, c, args),
+                });
+            }
+            if name.name == "init" {
+                return self.construct_type(&t, args);
+            }
+            // `T.init_ts…(…)`: the initializer overload resolution chose (#326)
+            if super::expr::is_init_overload(&name.name) {
+                return self.construct_type_with(&t, args, Some(&name.name));
+            }
+            // `Double.random(in: 0..<1)`, `Bool.random()`
+            if let TypeRef::Builtin(b, _) = &t
+                && name.name == "random"
+                && (super::ty::is_primitive_numeric(b) || b == "Bool")
+            {
+                return Some(named_type(b));
+            }
+            // `T.make()` with `T: P`: the static requirement's result, `Self` as `T`
+            if self.is_generic_name(&tname) && tname != "Self" {
+                return self.requirement_method_ret(&named_type(&tname), &name.name, args);
+            }
+            let f = self.method_on(&tname, &name.name, args)?;
+            return self.ret_of(&f, Some(&named_type(&tname)));
+        }
+        // `w.prefix(1).uppercased()`: Swift's case conversions return a String whatever
+        // the (text) receiver, unless a crate method of that name could be meant
+        let text_method = args.is_empty() && matches!(name.name.as_str(), "uppercased" | "lowercased") && !self.ix.methods.contains_key(&name.name);
+        // `line.split_whitespace().map { … }`: Swift's algorithms on a Rust iterator are
+        // eager and return an Array (#427)
+        let iter_algorithm = matches!(name.name.as_str(), "map" | "filter" | "compactMap" | "flatMap")
+            && matches!(args, [Arg { value: Expr { kind: ExprKind::Closure(_), .. }, .. }])
+            && !self.ix.methods.contains_key(&name.name)
+            && matches!(&base.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Member(_, m) if RUST_ITERATOR_METHODS.contains(&m.name.as_str()) && !self.ix.methods.contains_key(&m.name)));
+        // `(0..<n).map { … }`: a range's algorithms are a sequence's, with Array results
+        let mut range = base;
+        while let ExprKind::Paren(i) = &range.kind {
+            range = i;
+        }
+        if matches!(range.kind, ExprKind::Range(..) | ExprKind::Binary(BinOp::RangeHalfOpen | BinOp::RangeClosed, ..))
+            && matches!(name.name.as_str(), "map" | "compactMap" | "flatMap" | "filter" | "reversed" | "sorted" | "shuffled")
+            && let Some(el) = self.elem_type(range)
+            && let Some(t) = self.method_ret(&mk(TypeKind::Array(Box::new(el))), &name.name, args)
+        {
+            return Some(t);
+        }
+        let Some(bt) = self.type_of(base) else {
+            if iter_algorithm {
+                return Some(mk(TypeKind::Array(Box::new(infer_ty()))));
+            }
+            return text_method.then(|| named_type("String"));
+        };
+        self.method_ret(&bt, &name.name, args).or_else(|| text_method.then(|| named_type("String")))
+    }
+
+    #[inline(never)]
+    #[allow(unused_variables)]
+    fn call_type_kind_call(&self, callee: &Expr) -> Option<Type> {
+        let (ExprKind::Call(..) | ExprKind::Subscript(..) | ExprKind::Paren(..)) = &callee.kind else { unreachable!() };
+        match self.norm_ty(&self.type_of(callee)?).kind {
+            TypeKind::Function { ret, .. } => Some(self.norm_ty(&ret)),
+            _ => None,
+    }
     }
 
     /// The function type of the name of a crate function used as a value (`compose(inc, add)`):
