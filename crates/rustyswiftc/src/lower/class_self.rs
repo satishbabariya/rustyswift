@@ -562,3 +562,133 @@ impl Lcx<'_> {
         }
     }
 }
+
+impl Lcx<'_> {
+    /// `self` (or another value of type `Self`) where `any P` is expected, in an extension of
+    /// the class-constrained protocol `P` (`v.delegate = self`): the object's own reference as an
+    /// `any P`, through the hidden `P::__ts_dyn_self` that every class's impl implements
+    /// (`dyn_self_impls`). Swift's `Self` may be the trait's `Self` there (a reference) or the
+    /// object (`self.m()` in a class's method), so neither a copy nor a new `Rc` would do.
+    pub fn self_to_class_existential(&mut self, e: &rustyswift_syntax::ast::Expr, expected: &Type, sp: rustc_span::Span) -> Option<Box<r::Expr>> {
+        use rustyswift_syntax::ast::ExprKind;
+        // (`(any P)?`: `Some` of it, or of each value of a `Self?`)
+        let (t, want_opt) = match &expected.kind {
+            TypeKind::Optional(w) => (&**w, true),
+            _ => (expected, false),
+        };
+        let TypeKind::Any(ps) = &t.kind else { return None };
+        let [q] = ps.as_slice() else { return None };
+        let q = crate::index::type_head_name(q)?;
+        let p = self.self_types.last()?.clone();
+        if p != q || !self.ix.class_protocols.contains(&p) || !self.ix.protocols.contains_key(&p) || self.ix.external.contains(&p) {
+            return None;
+        }
+        // the value's type: `Self` (`false`) or `Self?` (`true`)
+        let shape = |this: &Self, raw: &Type| -> Option<bool> {
+            let (raw, opt) = match &raw.kind {
+                TypeKind::Optional(w) => (&**w, true),
+                _ => (raw, false),
+            };
+            let n = this.norm_ty(raw);
+            (matches!(raw.kind, TypeKind::SelfType) || (!matches!(n.kind, TypeKind::Any(_)) && crate::index::type_head_name(&n).is_some_and(|n| n == p || n == "Self"))).then_some(opt)
+        };
+        let opt_value = match self.type_of(e) {
+            Some(raw) => shape(self, &raw)?,
+            // (a call of a requirement returning `Self`, `copy()`, which `type_of` leaves untyped)
+            None => {
+                let ExprKind::Call(c, args) = &e.kind else { return None };
+                let n = match &c.kind {
+                    ExprKind::Ident(n, _) => n,
+                    ExprKind::Member(b, n) if matches!(b.kind, ExprKind::SelfValue) => n,
+                    _ => return None,
+                };
+                let r = self.method_on(&p, &n.name, args)?.ret?;
+                shape(self, &r)?
+            }
+        };
+        if opt_value && !want_opt {
+            return None;
+        }
+        let ty = pprust::ty_to_string(&self.ty(t, super::ty::TyPos::Other));
+        self.dyn_self_protos.insert(p.clone(), ty);
+        let callee = self.rb.expr_path(self.rb.path(&[&p, "__ts_dyn_self"], sp));
+        if opt_value {
+            // `v.map(|__ts_s| P::__ts_dyn_self(&__ts_s))`
+            let v = self.expr_with(e, None);
+            let s_ = self.rb.expr_ident("__ts_s", sp);
+            let body = self.rb.call(callee, thin_vec::thin_vec![self.rb.addr_of(false, s_, sp)], sp);
+            let param = self.rb.param(self.rb.pat_ident("__ts_s", false, sp), self.rb.ty_infer(sp), sp);
+            let clo = self.rb.closure(thin_vec::thin_vec![param], None, body, false, sp);
+            return Some(self.rb.method(v, "map", sp, thin_vec::thin_vec![clo], sp));
+        }
+        let arg = if matches!(e.kind, ExprKind::SelfValue) {
+            self.rb.expr_ident("self", sp)
+        } else {
+            let v = self.expr_with(e, None);
+            self.rb.addr_of(false, v, sp)
+        };
+        let v = self.rb.call(callee, thin_vec::thin_vec![arg], sp);
+        Some(if want_opt { self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec::thin_vec![v], sp) } else { v })
+    }
+
+    /// The hidden `__ts_dyn_self` of each protocol of `self_to_class_existential`: in the trait
+    /// (never called: every implementor below has its own), in each class's impl (its
+    /// reference, `Rc<dyn P>`), and in the impls for references (`Rc<__T>`, the object's).
+    pub fn dyn_self_impls(&mut self, items: &mut ThinVec<Box<r::Item>>) {
+        if self.dyn_self_protos.is_empty() {
+            return;
+        }
+        let protos = self.dyn_self_protos.clone();
+        let parse = |this: &Self, ret: &str, body: &str, sp: rustc_span::Span| -> Option<Box<r::AssocItem>> {
+            let src = format!("trait __T {{ fn __ts_dyn_self(&self) -> {ret} {{ {body} }} }}");
+            match crate::tokens::parse_items(&this.sess.psess, &src, sp).pop().map(|i| i.kind) {
+                Some(r::ItemKind::Trait(t)) => t.items.into_iter().next(),
+                _ => None,
+            }
+        };
+        for it in items.iter_mut() {
+            let sp = it.span;
+            match &mut it.kind {
+                r::ItemKind::Trait(t) if let Some(ret) = protos.get(t.ident.name.as_str()) => {
+                    t.items.extend(parse(self, ret, "::std::unreachable!(\"rustyswift: 'self' of a class's object\")", sp));
+                }
+                r::ItemKind::Impl(im) => {
+                    let Some(p) = im.of_trait.as_ref().and_then(|tr| tr.trait_ref.path.segments.last()).map(|s| s.ident.name.to_string()) else { continue };
+                    let Some(ret) = protos.get(&p) else { continue };
+                    let body = match &im.self_ty.kind {
+                        // (`dyn X__Class`: its root class's reference)
+                        r::TyKind::TraitObject(..) => {
+                            let Some(root) = pprust::ty_to_string(&im.self_ty)
+                                .strip_prefix("dyn ")
+                                .and_then(|t| t.split("__Class").next())
+                                .map(|x| self.ix.hierarchy.ancestors(x).last().cloned().unwrap_or_else(|| x.to_string()))
+                            else {
+                                continue;
+                            };
+                            format!("self.__self_{root}() as {ret}")
+                        }
+                        r::TyKind::Path(None, path) => {
+                            let last = path.segments.last().map(|s| s.ident.name.to_string()).unwrap_or_default();
+                            if path.segments.len() > 1 && matches!(last.as_str(), "Rc" | "Arc" | "SharedObject") {
+                                // (a reference: its object's)
+                                format!("{p}::__ts_dyn_self(&**self)")
+                            } else if path.segments.len() == 1 && self.ix.classes.contains_key(&last) {
+                                let root = self.ix.hierarchy.ancestors(&last).last().cloned().or_else(|| self.is_dispatch_class(&last).then(|| last.clone()));
+                                match root {
+                                    Some(r) => format!("self.__self_{r}() as {ret}"),
+                                    None if self.sendable_classes.contains(&last) => format!("::rustyswift_rt::ts_share(self.__rustyswift_self.get()) as {ret}"),
+                                    None => format!("self.__rustyswift_self.get() as {ret}"),
+                                }
+                            } else {
+                                continue;
+                            }
+                        }
+                        _ => continue,
+                    };
+                    im.items.extend(parse(self, ret, &body, sp));
+                }
+                _ => {}
+            }
+        }
+    }
+}

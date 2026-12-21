@@ -1,0 +1,29 @@
+quiet delegate kept: no
+intrinsic 20 6
+Padding(root) (0,0 40x12)
+  VStack(column) (1,1 38x10)
+    Label(title) (1,1 10x1) "Settings"
+    HStack(row) (1,3 18x2)
+      Button(ok) (1,3 6x2) "OK"
+      Button(cancel) (9,3 10x2) "Cancel"
+layouts: [1, 1, 1, 1, 1, 1]
+depths: [0, 1, 2, 3]
+tap (2,3) -> ok handled
+tap (12,4) -> row handled
+tap (2,1) -> title unhandled
+tap (16,3) -> row handled
+tap (39,11) -> root unhandled
+tap (60,1) -> miss
+taps: 1 0 ["OK#1"]
+ok@(1,3 6x2); row@(1,3 18x2); tap ok 2,3; tap row 12,4; tap row 16,3
+  focus ok: true
+  focus ok: false
+  focus cancel: true
+  focus cancel: false
+  focus ok: true
+focused: ["ok", "cancel"] [true, false]
+6 (1,3 6x2)
+["title"] true true
+["Settings", "OK", "Cancel"] 2 true
+controller main gone
+delegate after release: true true

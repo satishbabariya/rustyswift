@@ -525,7 +525,9 @@ impl<'a> Lcx<'a> {
         let class_description = in_class && (is_description || !track);
         // nor can a generic method meeting a protocol's requirement (its impl must not be
         // stricter than the requirement)
-        let generic_witness = kind == FnKind::Method && !f.generics.params.is_empty() && self.generic_witness(it);
+        // (and a protocol's generic default, `func take<T>(_ x: T) { "\(x)" }`, which is the
+        // requirement's body)
+        let generic_witness = !f.generics.params.is_empty() && ((kind == FnKind::Method && self.generic_witness(it)) || kind == FnKind::TraitItem);
         let saved_any = std::mem::replace(&mut self.describe_any, class_description || generic_witness);
         let isolation = self.decl_isolation(it, kind != FnKind::Free);
         // an actor's method (not `static`, not `nonisolated`) is isolated to it, and in threaded

@@ -1,0 +1,4 @@
+# An undo/redo stack: class-constrained commands with Self requirements, generic key-path commands, merging and groups.
+[package]
+name = "undostack"
+type = "bin"

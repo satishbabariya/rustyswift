@@ -66,6 +66,9 @@ pub enum MetaRecv {
     Value(Expr),
     /// the class of an object of a class without subclasses: `{ let _ = &obj; &Leaf__Type }`
     Leaf(Expr, String),
+    /// a generic parameter `T: C` (`T.kind`, `t.kind` with `t: T.Type`): the metatype of the
+    /// class `T` is bound to, `__ts_meta_of_C::<T>()` (`generic_meta_items`)
+    Generic(String, String),
 }
 
 impl Lcx<'_> {
@@ -410,11 +413,59 @@ impl Lcx<'_> {
                 Some((id.name.clone(), MetaRecv::Type(id.name.clone())))
             }
             ExprKind::SelfValue | ExprKind::Super => None,
+            ExprKind::Ident(id, g) if g.is_empty() && self.is_generic_name(&id.name) && !self.fns.last().is_some_and(|f| f.locals.contains(&id.name)) => {
+                let c = self.generic_meta_class(&id.name)?;
+                Some((c.clone(), MetaRecv::Generic(id.name.clone(), c)))
+            }
             _ => {
-                let c = self.metatype_class(&self.type_of(base)?)?;
+                let t = self.norm_ty(&self.type_of(base)?);
+                // (a value of `T.Type`)
+                if let TypeKind::Path(segs) = &t.kind
+                    && let [g, last] = segs.as_slice()
+                    && last.name.name == "Type"
+                    && g.generic_args.is_empty()
+                    && self.is_generic_name(&g.name.name)
+                {
+                    let c = self.generic_meta_class(&g.name.name)?;
+                    return Some((c.clone(), MetaRecv::Generic(g.name.name.clone(), c)));
+                }
+                let c = self.metatype_class(&t)?;
                 Some((c, MetaRecv::Value(base.clone())))
             }
         }
+    }
+
+    /// The class with a metatype that generic parameter `t` is bound to (`T: Component`).
+    fn generic_meta_class(&self, t: &str) -> Option<String> {
+        self.generic_protocols(t).into_iter().find(|c| self.is_meta_class(c) && self.ix.classes.contains_key(c))
+    }
+
+    /// `fn __ts_meta_of_C<T: ?Sized + 'static>() -> &'static dyn C__Meta`, for each class `C`
+    /// of `MetaRecv::Generic`: the metatype of the class (`C` or a subclass) whose reference
+    /// `T` is, by its `TypeId`; `C`'s own for any other (a generic subclass).
+    pub fn generic_meta_items(&mut self, sp: rustc_span::Span) -> ThinVec<Box<r::Item>> {
+        let mut cs: Vec<String> = self.generic_meta_classes.iter().cloned().collect();
+        cs.sort();
+        let mut src = String::new();
+        for c in cs {
+            let mut xs: Vec<String> = self.ix.hierarchy.meta.iter().filter(|x| **x == c || self.ix.hierarchy.ancestors(x).contains(&c)).cloned().collect();
+            xs.sort();
+            let mut tries = String::new();
+            for x in xs {
+                if self.ix.hierarchy.generics.contains_key(&x) || self.ix.classes.get(&x).is_some_and(|i| !i.generic_params.is_empty()) {
+                    continue;
+                }
+                let h = rustc_ast_pretty::pprust::ty_to_string(&self.ty(&crate::index::named_type(&x), super::ty::TyPos::Other));
+                tries.push_str(&format!("if __id == ::std::any::TypeId::of::<{h}>() {{ return &{x}__Type; }} "));
+            }
+            src.push_str(&format!(
+                "#[doc(hidden)] #[allow(non_snake_case, dead_code)] fn __ts_meta_of_{c}<__T: ?::std::marker::Sized + 'static>() -> &'static dyn {c}__Meta {{ let __id = ::std::any::TypeId::of::<__T>(); {tries}&{c}__Type }}\n"
+            ));
+        }
+        if src.is_empty() {
+            return ThinVec::new();
+        }
+        crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
     }
 
     pub fn object_recv(&self, obj: Expr, c: &str) -> MetaRecv {
@@ -457,6 +508,14 @@ impl Lcx<'_> {
             MetaRecv::Value(e) => {
                 let v = self.expr(e);
                 self.rb.field(v, "0", sp, sp)
+            }
+            MetaRecv::Generic(t, c) => {
+                self.generic_meta_classes.insert(c.clone());
+                let mut path = self.rb.path(&[&format!("__ts_meta_of_{c}")], sp);
+                if let Some(last) = path.segments.last_mut() {
+                    *last = self.rb.segment(&format!("__ts_meta_of_{c}"), sp, Some(thin_vec![self.rb.ty_name(t, sp)]));
+                }
+                self.rb.call(self.rb.expr_path(path), ThinVec::new(), sp)
             }
             MetaRecv::Leaf(e, c) => {
                 let v = if super::expr::is_place_like(e) { self.place(e, false) } else { self.expr(e) };

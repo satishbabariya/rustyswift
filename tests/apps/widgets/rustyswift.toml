@@ -1,0 +1,4 @@
+# A widget tree: views with a weak delegate, layout passes, overrides, hit testing and focus.
+[package]
+name = "widgets"
+type = "bin"

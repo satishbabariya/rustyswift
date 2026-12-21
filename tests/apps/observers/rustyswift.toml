@@ -1,0 +1,4 @@
+# An observer bus: typed events, subscriptions with tokens, [weak self] closures, deinit logging.
+[package]
+name = "observers"
+type = "bin"
