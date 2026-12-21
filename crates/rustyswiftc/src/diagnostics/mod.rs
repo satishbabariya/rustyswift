@@ -1626,6 +1626,17 @@ pub fn is_rustyswift_snippet(s: &str) -> bool {
     !matches!(s.trim(), "?" | "*") && !RUST_ONLY.iter().any(|r| s.contains(r))
 }
 
+/// rustc's closing count of warnings: `Some((head, n))` for "N warning(s) emitted" (no head) or
+/// "aborting due to …; N warning(s) emitted" (the head before `; `).
+fn closing_count(text: &str) -> Option<(Option<&str>, usize)> {
+    let (head, tail) = match text.rsplit_once("; ") {
+        Some((h, t)) => (Some(h), t),
+        None => (None, text),
+    };
+    let n = tail.strip_suffix(" warnings emitted").or_else(|| tail.strip_suffix(" warning emitted"))?;
+    Some((head, n.parse().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1647,15 +1658,4 @@ mod tests {
         assert_eq!(last_code_span("you can convert a `UInt8` to an `Int32`").as_deref(), Some("Int32"));
         assert_eq!(last_code_span("nothing"), None);
     }
-}
-
-/// rustc's closing count of warnings: `Some((head, n))` for "N warning(s) emitted" (no head) or
-/// "aborting due to …; N warning(s) emitted" (the head before `; `).
-fn closing_count(text: &str) -> Option<(Option<&str>, usize)> {
-    let (head, tail) = match text.rsplit_once("; ") {
-        Some((h, t)) => (Some(h), t),
-        None => (None, text),
-    };
-    let n = tail.strip_suffix(" warnings emitted").or_else(|| tail.strip_suffix(" warning emitted"))?;
-    Some((head, n.parse().ok()?))
 }

@@ -424,9 +424,9 @@ fn core() -> &'static Vec<(Option<String>, Symbol)> {
 
 /// A declaration without its attributes and `public`: `@inlinable public func f()` → `func f()`.
 fn clean(decl: &str) -> String {
-    let mut words = decl.split(' ').peekable();
+    let words = decl.split(' ').peekable();
     let mut out = vec![];
-    while let Some(w) = words.next() {
+    for w in words {
         if out.is_empty() && (w.starts_with('@') || w == "public") {
             continue;
         }
@@ -538,17 +538,17 @@ mod tests {
         let names = |h: &str| members(h).into_iter().map(|m| m.0).collect::<Vec<_>>();
         let a = names("Array");
         for n in ["append", "map", "count", "first", "last", "sort", "popLast"] {
-            assert!(a.contains(&n.to_string()), "Array.{n}");
+            assert!(a.iter().any(|i: &String| i == n), "Array.{n}");
         }
         let i = names("Int");
         for n in ["isMultiple", "quotientAndRemainder", "max", "description"] {
-            assert!(i.contains(&n.to_string()), "Int.{n}");
+            assert!(i.iter().any(|i: &String| i == n), "Int.{n}");
         }
-        assert!(names("Double").contains(&"squareRoot".to_string()));
+        assert!(names("Double").iter().any(|i: &String| i == "squareRoot"));
         assert!(!names("Array").iter().any(|n| n.starts_with("ts_") || n.starts_with('_')));
         let g: Vec<String> = globals().into_iter().map(|m| m.0).collect();
         for n in ["print", "min", "max", "zip", "stride", "sqrt"] {
-            assert!(g.contains(&n.to_string()), "global {n}");
+            assert!(g.iter().any(|i| i == n), "global {n}");
         }
         assert_eq!(decl_name("static func == (lhs: Self, rhs: Self) -> Bool").as_deref(), Some("=="));
         assert_eq!(decl_name("mutating func append(_ x: Element)").as_deref(), Some("append"));

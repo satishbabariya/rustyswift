@@ -101,6 +101,8 @@ impl<T: Debug> LabeledDebug for &LabeledOpt<'_, T> {
 }
 
 #[cfg(test)]
+// the tests call through `&`/`&&` on purpose: that borrow picks the autoref-specialized impl
+#[allow(clippy::needless_borrow)]
 mod tests {
     use super::*;
 

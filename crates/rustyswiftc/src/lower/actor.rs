@@ -334,10 +334,7 @@ impl Lcx<'_> {
     /// The name of `f`'s `isolated` parameter; an error if its type is not an actor.
     pub fn isolated_param(&mut self, params: &[Param]) -> Option<String> {
         let p = params.iter().find(|p| p.isolated)?;
-        let actor = match &self.norm_cow(&p.ty).kind {
-            TypeKind::Path(segs) if segs.len() == 1 && self.actors.contains(&segs[0].name.name) => true,
-            _ => false,
-        };
+        let actor = matches!(&self.norm_cow(&p.ty).kind, TypeKind::Path(segs) if segs.len() == 1 && self.actors.contains(&segs[0].name.name));
         if !actor {
             let t = super::globals::type_source(&p.ty);
             self.err(p.ty.span, format!("'isolated' parameter type '{t}' does not conform to 'Actor' or 'DistributedActor'"));

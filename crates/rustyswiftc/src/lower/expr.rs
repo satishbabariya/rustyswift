@@ -537,12 +537,11 @@ impl<'a> Lcx<'a> {
             }
         }
         // `s.kind` with a static `kind`: Swift's error
-        if !self.ix.protocols.is_empty() || !self.ix.structs.is_empty() || !self.ix.enums.is_empty() {
-            if let Some(d) = self.static_member_on_instance(e) {
+        if (!self.ix.protocols.is_empty() || !self.ix.structs.is_empty() || !self.ix.enums.is_empty())
+            && let Some(d) = self.static_member_on_instance(e) {
                 self.diags.push(d);
                 return self.rb.err_expr(self.sp(e.span));
             }
-        }
         // `t.make()` on a metatype value `t: T.Type`: `T.make()`
         if let Some(r) = self.metatype_value_member(e) {
             // (`{ let _ = &t; T.make() }`: `t` is still used)
@@ -1962,10 +1961,6 @@ impl<'a> Lcx<'a> {
         }
     }
 
-    /// An integer literal against its expected type:
-    /// - a numeric type → that type's suffix (`Double`/`Float` → a float literal);
-    /// - `Infer` (rustc knows the context, we don't) or a non-numeric type → unsuffixed;
-    /// - no context → `i64` (Swift's `Int`; rustc would fall back to `i32`).
     /// The numeric protocol a generic parameter `t` conforms to, if any: `Some(true)` for a
     /// floating-point one (`T: FloatingPoint`), `Some(false)` for another (`T: Numeric`).
     pub(super) fn generic_numeric(&self, t: &Type) -> Option<bool> {
@@ -2002,7 +1997,7 @@ impl<'a> Lcx<'a> {
         if !src_ok {
             return None;
         }
-        let v = self.expr(&arg);
+        let v = self.expr(arg);
         let ty = self.ty(target, TyPos::Other);
         let infer = self.rb.ty_infer(sp);
         let mut path = self.rb.global_path(&["rustyswift_rt", "ts_int_convert"], sp);
@@ -2023,6 +2018,10 @@ impl<'a> Lcx<'a> {
         self.rb.call(self.rb.expr_path(path), thin_vec![lit], sp)
     }
 
+    /// An integer literal against its expected type:
+    /// - a numeric type → that type's suffix (`Double`/`Float` → a float literal);
+    /// - `Infer` (rustc knows the context, we don't) or a non-numeric type → unsuffixed;
+    /// - no context → `i64` (Swift's `Int`; rustc would fall back to `i32`).
     fn int_lit(&mut self, text: &str, expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
         let Some(t) = expected else {
             return self.rb.int(text, Some("i64"), sp);
@@ -5919,7 +5918,7 @@ impl<'a> Lcx<'a> {
                                 && n.name == "self"
                                 && let ExprKind::Ident(t, g) = &b.kind
                                 && g.is_empty()
-                                && f.generics.iter().any(|gp| *gp == t.name)
+                                && f.generics.contains(&t.name)
                             {
                                 let dsp = self.sp(d.span);
                                 let path = self.rb.global_path(&["rustyswift_rt", "ts_metatype"], dsp);
@@ -6310,7 +6309,7 @@ impl<'a> Lcx<'a> {
             if matches!(base, "rounded" | "round")
                 && let ExprKind::ImplicitMember(rule) = &a.value.kind
                 && ROUNDING_RULES.contains(&rule.name.as_str())
-                && self.ix.cases_by_name.get(&rule.name).is_none()
+                && !self.ix.cases_by_name.contains_key(&rule.name)
             {
                 out.push(self.rb.expr_global(&["rustyswift_rt", "FloatingPointRoundingRule", &rule.name], self.sp(a.value.span)));
                 continue;
@@ -7525,7 +7524,7 @@ impl<'a> Lcx<'a> {
         if ai < args.len() {
             self.err(args[ai].span, format!("extra argument in call to `{tname}`"));
         }
-        if let Some(f) = self.phantom_field(&tname, sp) {
+        if let Some(f) = self.phantom_field(tname, sp) {
             fields.push(f);
         }
         let p = self.type_ref_path(t, csp);
@@ -7858,10 +7857,10 @@ impl<'a> Lcx<'a> {
                 if ra.is_none() && rb.is_none() {
                     return None;
                 }
-                Some(mk(ExprKind::Binary(op.clone(), Box::new(ra.unwrap_or_else(|| (**a).clone())), Box::new(rb.unwrap_or_else(|| (**b).clone())))))
+                Some(mk(ExprKind::Binary(*op, Box::new(ra.unwrap_or_else(|| (**a).clone())), Box::new(rb.unwrap_or_else(|| (**b).clone())))))
             }
             ExprKind::Paren(a) => Some(mk(ExprKind::Paren(Box::new(sub(a)?)))),
-            ExprKind::Unary(op, a) => Some(mk(ExprKind::Unary(op.clone(), Box::new(sub(a)?)))),
+            ExprKind::Unary(op, a) => Some(mk(ExprKind::Unary(*op, Box::new(sub(a)?)))),
             ExprKind::Member(b, n) => Some(mk(ExprKind::Member(Box::new(sub(b)?), n.clone()))),
             ExprKind::Call(callee, args) => {
                 let rc = match &callee.kind {
@@ -8476,7 +8475,6 @@ impl<'a> Lcx<'a> {
         // a stored closure (`Rc<dyn Fn>`) that changes a variable it captures
         // (`fs.append { total += i; return total }`): the variable lives in a `RefCell` the
         // closure owns, and the body reaches it through a borrow, `*total`
-        let mut parent_deref = parent_deref;
         let mut cell_caps: Vec<String> = vec![];
         if boxed {
             let own: crate::fx::HashSet<&str> = c.params.iter().flatten().filter_map(|p| p.name.as_ref().map(|n| n.name.as_str())).chain(c.captures.iter().map(|k| k.name.name.as_str())).collect();

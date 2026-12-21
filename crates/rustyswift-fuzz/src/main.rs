@@ -486,18 +486,6 @@ fn repeated_unit(src: &str) -> String {
     src[lo..hi].to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn repeated_unit() {
-        assert_eq!(super::repeated_unit("let v = \"\\(\"\\(\"\\(\"\\(1"), "\"\\(");
-        assert_eq!(super::repeated_unit("let v = x ? x ? x ? x ? x ? 1"), " x ?");
-        assert_eq!(super::repeated_unit("f()))))))))))"), ")");
-        assert_eq!(super::repeated_unit(""), "");
-        assert_eq!(super::repeated_unit("é"), "é");
-    }
-}
-
 fn hash(s: &str) -> String {
     // FNV-1a, enough for file names
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -880,4 +868,16 @@ fn gen_cmd(o: &Opts) -> ExitCode {
     }
     eprintln!("wrote {written} programs to {}", o.out.display());
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn repeated_unit() {
+        assert_eq!(super::repeated_unit("let v = \"\\(\"\\(\"\\(\"\\(1"), "\"\\(");
+        assert_eq!(super::repeated_unit("let v = x ? x ? x ? x ? x ? 1"), " x ?");
+        assert_eq!(super::repeated_unit("f()))))))))))"), ")");
+        assert_eq!(super::repeated_unit(""), "");
+        assert_eq!(super::repeated_unit("é"), "é");
+    }
 }

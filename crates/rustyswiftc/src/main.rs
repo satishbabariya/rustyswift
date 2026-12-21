@@ -280,7 +280,7 @@ impl RustySwiftCallbacks {
         let (local_diags, local_nested) = local_types::hoist(&mut units);
         diags.extend(local_diags);
         if local_nested {
-            for d in nested::hoist(&mut units, &mut vec![], &libraries) {
+            for d in nested::hoist(&mut units, &mut [], &libraries) {
                 if !diags.iter().any(|x| x.span == d.span && x.message == d.message) {
                     diags.push(d);
                 }
@@ -665,12 +665,9 @@ fn runtime_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe = exe.canonicalize().unwrap_or(exe); // `~/.rustyswift/bin/rustyswiftc` may be a symlink
     let dir = exe.parent()?;
-    for cand in [dir.to_path_buf(), dir.join("..").join("lib").join("rustyswift"), PathBuf::from(env!("RUSTYSWIFT_RT_BUILTIN_DIR"))] {
-        if cand.join("librustyswift_rt.rlib").exists() {
-            return Some(cand);
-        }
-    }
-    None
+    [dir.to_path_buf(), dir.join("..").join("lib").join("rustyswift"), PathBuf::from(env!("RUSTYSWIFT_RT_BUILTIN_DIR"))]
+        .into_iter()
+        .find(|cand| cand.join("librustyswift_rt.rlib").exists())
 }
 
 /// The runtime directory for the executor asked for: `dir` itself, or with `--threads N` its `mt/`
@@ -989,8 +986,12 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     args.len() != n
 }
 
-/// Stack size of the compiler thread (see `main`).
-const COMPILER_STACK: usize = 256 << 20;
+/// Stack size of the compiler thread (see `main`). A level of the longest chain the parser
+/// accepts (`MAX_CHAIN`, 4096 calls `f()()…`) takes about 80 KiB of stack in a debug build, in
+/// `call` and `expr_with_unguarded`, so that chain needs about 340 MiB; 256 MiB overflowed
+/// (`deep:call_chain_4096` in tests/robustness/ice.sh). rustc's `ensure_sufficient_stack` is not
+/// in this toolchain's rustc-dev, so the stack is sized for the bound instead.
+const COMPILER_STACK: usize = 512 << 20;
 
 #[cfg(target_os = "linux")]
 mod use_jemalloc {

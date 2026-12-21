@@ -259,11 +259,10 @@ impl<'a> Lcx<'a> {
                 if self.ix.types.contains(n) || self.is_generic_name(n) {
                     return true;
                 }
-                match (n.as_str(), ga.len()) {
-                    ("Array" | "ArraySlice" | "ContiguousArray" | "Optional", 1) | ("Dictionary", 2) => false,
-                    ("Array" | "Dictionary" | "Optional" | "Error", 0) => false,
-                    _ => true,
-                }
+                !matches!(
+                    (n.as_str(), ga.len()),
+                    ("Array" | "ArraySlice" | "ContiguousArray" | "Optional", 1) | ("Dictionary", 2) | ("Array" | "Dictionary" | "Optional" | "Error", 0)
+                )
             }
             TypeKind::SelfType => false,
             TypeKind::Array(e) | TypeKind::Optional(e) => self.is_normal(e, depth + 1),
@@ -969,9 +968,7 @@ impl<'a> Lcx<'a> {
         if super::is_runtime_slice(self.ix, &o) {
             return Some(bt);
         }
-        if super::user_collection_trait(self.ix, &o, "ts_count").is_none() {
-            return None;
-        }
+        super::user_collection_trait(self.ix, &o, "ts_count")?;
         if self.ix.subscript_on(&o, &[None]).is_some_and(|s| s.params.len() == 1 && crate::index::type_head_name(&s.params[0].ty).is_some_and(|n| n.contains("Range"))) {
             return None;
         }

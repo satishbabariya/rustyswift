@@ -126,7 +126,7 @@ pub fn ext_substitution(params: &[String], reqs: &[Requirement]) -> (HashMap<Str
             rest.push(r.clone());
             continue;
         };
-        let (pa, pb) = (simple(a).and_then(|n| pos(n)), simple(b).and_then(|n| pos(n)));
+        let (pa, pb) = (simple(a).and_then(pos), simple(b).and_then(pos));
         let (gone, to) = match (pa, pb) {
             (Some(x), Some(y)) if x == y => continue,
             (Some(x), Some(y)) if x < y => (simple(b).unwrap().to_string(), a.clone()),

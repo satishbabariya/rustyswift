@@ -151,8 +151,8 @@ fn rust_macros_and_pound_forms() {
     assert_eq!(ex("#line"), "#line");
     assert_eq!(ex("#line.description"), "(. #line description)");
     assert_eq!(sexp("func greet(name: String, _ n: Int) -> String { #function }"), "(func greet ([name name: String] [_ n: Int]) -> String {#function[greet(name:_:)]})");
-    assert_eq!(sexp("struct S { init(a: Int) { _ = #function } }").contains("#function[init(a:)]"), true);
-    assert_eq!(sexp("func f() { _ = \"\\(#function)\" }").contains("#function[f()]"), true);
+    assert!(sexp("struct S { init(a: Int) { _ = #function } }").contains("#function[init(a:)]"));
+    assert!(sexp("func f() { _ = \"\\(#function)\" }").contains("#function[f()]"));
     assert!(errors("# vec(1)")[0].contains("expected a macro name directly after `#`"));
     assert!(errors("#if DEBUG\nf()\n#else\ng()\n#endif\nh()").is_empty());
     assert!(errors("if #available(macOS 10.15, *) { f() }")[0].contains("`#available` is not available"));

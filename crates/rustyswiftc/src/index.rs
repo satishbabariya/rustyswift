@@ -506,14 +506,12 @@ impl Index {
                     self.setters.entry(o.to_string()).or_default().insert(id.name.clone());
                     self.setter_names.insert(id.name.clone());
                 }
-                if owner.is_some() {
-                    if v.getter.is_some() || (v.init.is_none() && v.ty.is_some() && self.protocols.contains_key(owner.unwrap_or(""))) {
-                        if let PatternKind::Ident(id) = &v.pattern.kind {
+                if owner.is_some()
+                    && (v.getter.is_some() || (v.init.is_none() && v.ty.is_some() && self.protocols.contains_key(owner.unwrap_or(""))))
+                        && let PatternKind::Ident(id) = &v.pattern.kind {
                             self.computed.insert(id.name.clone());
                             self.computed_on.insert((owner.unwrap_or_default().to_string(), id.name.clone()));
                         }
-                    }
-                }
             }
             ItemKind::Class(s) => {
                 let name = s.name.name.clone();
@@ -584,8 +582,8 @@ impl Index {
                     ..Default::default()
                 };
                 for m in &s.members {
-                    if let ItemKind::Var(v) = &m.kind {
-                        if v.getter.is_none() && !m.mods.is_static {
+                    if let ItemKind::Var(v) = &m.kind
+                        && v.getter.is_none() && !m.mods.is_static {
                             let names = stored_names(&v.pattern, v.ty.as_ref());
                             if let (Some(init), [(n, _)]) = (&v.init, names.as_slice()) {
                                 info.field_defaults.insert(n.clone(), init.clone());
@@ -606,7 +604,6 @@ impl Index {
                                 info.fields.push((n, ty));
                             }
                         }
-                    }
                 }
                 self.structs.insert(name.clone(), info);
                 for m in &s.members {
@@ -765,14 +762,13 @@ impl Index {
                             }
                             p.methods.insert(k);
                         }
-                        if let ItemKind::Var(v) = &m.kind {
-                            if let PatternKind::Ident(id) = &v.pattern.kind {
+                        if let ItemKind::Var(v) = &m.kind
+                            && let PatternKind::Ident(id) = &v.pattern.kind {
                                 if !p.properties.contains(&id.name) {
                                     p.ext_only.insert(id.name.clone());
                                 }
                                 p.properties.insert(id.name.clone());
                             }
-                        }
                     }
                 }
             }

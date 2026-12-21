@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(ts_convert::<u8, i64>(200), 200u8);
         assert_eq!(ts_convert::<i64, f64>(-3.9), -3);
         assert_eq!(ts_convert::<f64, i64>(3), 3.0);
-        assert_eq!(ts_convert::<i64, f64>(-9.223372036854775808e18), i64::MIN);
+        assert_eq!(ts_convert::<i64, f64>(i64::MIN as f64), i64::MIN);
     }
     #[test]
     #[should_panic(expected = "Not enough bits")]
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "greater than")]
     fn float_max_edge_traps() {
-        let _ = ts_convert::<i64, f64>(9.223372036854775808e18);
+        let _ = ts_convert::<i64, f64>(-(i64::MIN as f64));
     }
     #[test]
     #[should_panic(expected = "NaN")]

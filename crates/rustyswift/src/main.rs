@@ -106,7 +106,7 @@ fn main() -> ExitCode {
         Some("setup") => setup(&args[1..]),
         Some("update") => update(&args[1..]),
         Some("lsp") if args.len() == 1 => Ok(lsp::run()),
-        Some("lsp") => Err(format!("`rustyswift lsp` takes no arguments; see `rustyswift lsp --help`")),
+        Some("lsp") => Err("`rustyswift lsp` takes no arguments; see `rustyswift lsp --help`".to_string()),
         Some(a) if a.ends_with(".swift") => run(&args),
         Some(other) => Err(format!("unknown command `{other}`; see `rustyswift --help`")),
     };

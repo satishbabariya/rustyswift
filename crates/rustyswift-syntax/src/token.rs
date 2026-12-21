@@ -327,7 +327,7 @@ pub fn operator_fn_name(op: &str, fixity: Fixity) -> String {
             '|' => out.push_str("bar"),
             '^' => out.push_str("caret"),
             '~' => out.push_str("tilde"),
-            '?' => out.push_str("q"),
+            '?' => out.push('q'),
             '.' => out.push_str("dot"),
             c => out.push_str(&format!("u{:x}", c as u32)),
         }

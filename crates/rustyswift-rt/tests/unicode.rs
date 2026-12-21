@@ -361,7 +361,7 @@ fn character_type() {
     assert_eq!(slot(Character::from('a')), "a");
     assert_eq!(slot(Character::from("🇨🇭")), "🇨🇭");
     assert_eq!(slot(Character::from(String::from("e\u{301}"))), '\u{E9}');
-    assert_eq!(slot(Character::from(ch("x"))), 'x');
+    assert_eq!(slot(ch("x")), 'x');
     assert_eq!(slot(Character::from(&ch("x"))), 'x');
 }
 
