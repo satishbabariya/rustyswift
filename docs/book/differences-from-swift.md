@@ -315,6 +315,23 @@ See [Strings](reference/strings.md).
 Overflow traps as in Swift, with Rust's message (`attempt to add with overflow`). Index-out-of-range
 and conversion traps use Swift's messages.
 
+### Codable is serde
+
+`Codable` is synthesized by serde's derives, when the package depends on serde, and JSON is
+serde_json's (`try serde_json.to_string(p)`, `try serde_json.from_str(text)`). There is no
+`JSONEncoder` or `JSONDecoder`. The JSON differs from Swift's in a few places:
+- A whole `Double` is written `2.0`; Swift writes `2`.
+- A case without a payload is `"point"`; Swift writes `{"point":{}}`.
+- An unlabeled payload is `{"polygon":[…]}`; Swift writes `{"polygon":{"_0":[…]}}`.
+- Decoding errors are serde's messages ("missing field `id` at line 1 column 17"), not
+  `DecodingError` values.
+- Strategies such as `.convertToSnakeCase` have no equivalent: rename with `CodingKeys` or
+  `@serde(rename: …)`.
+
+A custom `encode(to:)` or `init(from:)` is an error (rustyswift has no `Encoder` or `Decoder`), and
+so is a `Codable` class. Without serde, `Codable` is accepted and does nothing. See
+[Rust interop](reference/rust-interop.md#codable).
+
 ### Additions that Swift does not have
 
 - Single-quoted character literals: `'x'`.

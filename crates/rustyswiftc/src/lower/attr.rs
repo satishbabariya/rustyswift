@@ -57,6 +57,9 @@ const IGNORED: &[&str] = &[
     "_implementationOnly",
     // a struct whose initializer with a `where` clause moved to an extension (`member_where.rs`)
     "_bodyInit",
+    // `Codable` through serde (`codable.rs`; read by `lower/item.rs`)
+    "_codableRawValue",
+    "_codableDefault",
 ];
 
 /// `@inlinable`, `@inline(__always)`, `@inline(never)`: the attributes a computed property takes,

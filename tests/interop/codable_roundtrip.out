@@ -1,0 +1,15 @@
+{"title":"core","members":[{"name":"ann","role":"admin","email":"ann@example.com"},{"name":"bob","role":"visitor"}],"scores":{"ann":3},"tags":["x"],"priority":5,"shapes":[{"circle":{"radius":1.5}},{"rect":{"width":2.0,"height":3.0}},"point"]}
+core 2 true true 3 true true 3
+{"user_name":"ann","id":7,"version":2}
+bob 3 [7] 2
+{"value":[1,2]}
+hi
+launch 12 {"name":"launch","at":12}
+{"DARKMODE":true,"FONTSIZE":12} true
+{
+  "name": "cy",
+  "role": "admin"
+}
+error: missing field `id` at line 1 column 17
+error: Cannot initialize Role from invalid String value owner
+error: Cannot initialize Priority from invalid Int value 7
