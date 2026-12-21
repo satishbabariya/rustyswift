@@ -1,0 +1,4 @@
+# An entity-component system: a component class hierarchy, entities, systems behind a class-constrained protocol, downcasts.
+[package]
+name = "ecs"
+type = "bin"

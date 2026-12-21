@@ -940,6 +940,13 @@ impl<'a> Lcx<'a> {
         if matches!(rhs.kind, ExprKind::Nil) {
             return self.rb.expr_global(&["std", "option", "Option", "None"], sp);
         }
+        // (`delegate = self` in an extension of a class-constrained protocol: its reference,
+        // `self_to_class_existential`)
+        if let Some(t) = prop_ty
+            && let Some(v) = self.self_to_class_existential(rhs, t, sp)
+        {
+            return v;
+        }
         let v = self.place(rhs, false);
         let r = self.rb.addr_of(false, v, sp);
         let s = self.rb.call_global(&["rustyswift_rt", "ts_strong"], thin_vec![r], sp);
@@ -2627,6 +2634,9 @@ impl<'a> Lcx<'a> {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Char(_) | ExprKind::Nil | ExprKind::Dollar(..) => true,
             ExprKind::Str(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
             ExprKind::Unary(_, i) | ExprKind::Paren(i) => self.simple_operand(i),
+            // (`self` in an extension of a class-constrained protocol: a reference, which an
+            // access cannot change; `r.nodes.append(self)` converts it in place)
+            ExprKind::SelfValue => self.self_types.last().is_some_and(|p| self.ix.class_protocols.contains(p) && self.ix.protocols.contains_key(p)),
             ExprKind::Ident(id, g) => {
                 g.is_empty()
                     && !self.qualified_extern_cell(id)

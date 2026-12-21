@@ -540,7 +540,27 @@ impl<'a> Lcx<'a> {
             let ep = self.cast_object_proto(inner);
             let (how, opt, v) = self.dyn_subject_or_object(inner)?;
             let t = self.rb.ty_name("Self", sp);
-            let c = self.dyn_with_subject(v, opt, test, |this, s| this.dyn_generic_cast(&how, s, t, test, ep.as_deref(), sp), sp);
+            // (a class-constrained protocol's, in an instance member: by `self`'s class, as its
+            // `Self` may be `any P` itself, `TsSelfCast`)
+            let on_self = self.self_types.last().is_some_and(|p| self.ix.class_protocols.contains(p)) && self.fns.last().is_some_and(|f| f.self_ref && !f.is_static);
+            let c = self.dyn_with_subject(
+                v,
+                opt,
+                test,
+                |this, s| {
+                    if !on_self {
+                        return this.dyn_generic_cast(&how, s, t, test, ep.as_deref(), sp);
+                    }
+                    let any = this.dyn_any_of_ref(&how, s.clone(), sp);
+                    let object = match &how {
+                        AnyHow::AnyValue => this.rb.method(s, "__ts_dyn_object", sp, ThinVec::new(), sp),
+                        _ => this.rb.call_global(&["rustyswift_rt", "ts_object_of"], thin_vec![s], sp),
+                    };
+                    let c = this.rb.call_global(&["rustyswift_rt", "TsSelfCast", "ts_self_cast"], thin_vec![this.rb.expr_ident("self", sp), any, object], sp);
+                    if test { this.rb.method(c, "is_some", sp, ThinVec::new(), sp) } else { c }
+                },
+                sp,
+            );
             return Some(force(self, c));
         }
         // `as? any Container<Int>`: the value as an `any Container`, then its copy typed by its
@@ -683,7 +703,37 @@ impl<'a> Lcx<'a> {
             let (how, opt, v) = self.dyn_subject_or_object(inner)?;
             let t = self.ty(&target, TyPos::Other);
             let ep = self.cast_object_proto(inner);
-            let c = self.dyn_with_subject(v, opt, test, |this, s| this.dyn_generic_cast(&how, s, t, test, ep.as_deref(), sp), sp);
+            // (a value of type `T` at hand, `a: T`: its class decides, as `T` may be an `any P`
+            // opened for it, `TsSelfCast`)
+            let g = &segs[0].name.name;
+            let witness = self.fns.last().and_then(|f| {
+                let mut ws: Vec<&String> = f
+                    .vars
+                    .iter()
+                    .filter(|(n, vt)| matches!(&vt.kind, TypeKind::Path(ss) if ss.len() == 1 && ss[0].generic_args.is_empty() && &ss[0].name.name == g) && !f.borrow_params.contains(*n) && !f.boxed_vars.contains_key(*n))
+                    .map(|(n, _)| n)
+                    .collect();
+                ws.sort();
+                ws.first().map(|n| n.to_string())
+            });
+            let c = self.dyn_with_subject(
+                v,
+                opt,
+                test,
+                |this, s| {
+                    let Some(w) = &witness else { return this.dyn_generic_cast(&how, s, t, test, ep.as_deref(), sp) };
+                    let any = this.dyn_any_of_ref(&how, s.clone(), sp);
+                    let object = match &how {
+                        AnyHow::AnyValue => this.rb.method(s, "__ts_dyn_object", sp, ThinVec::new(), sp),
+                        _ => this.rb.call_global(&["rustyswift_rt", "ts_object_of"], thin_vec![s], sp),
+                    };
+                    let me = this.rb.addr_of(false, this.rb.expr_ident(w, sp), sp);
+                    let callee = this.rb.expr_qpath(t, this.rb.global_path(&["rustyswift_rt", "TsSelfCast"], sp), "ts_self_cast", sp);
+                    let c = this.rb.call(callee, thin_vec![me, any, object], sp);
+                    if test { this.rb.method(c, "is_some", sp, ThinVec::new(), sp) } else { c }
+                },
+                sp,
+            );
             return Some(force(self, c));
         }
         let (how, opt, v) = self.dyn_subject(inner)?;
@@ -703,6 +753,46 @@ impl<'a> Lcx<'a> {
             sp,
         );
         Some(force(self, c))
+    }
+
+    /// A value of a generic parameter type `C: P` where `any P` of a class-constrained protocol
+    /// (an `Rc<dyn P>`) is expected: the reference itself, found by its class in the conformance
+    /// table (`__ts_cast_P`), so that `===` and downcasts see the object; a class the table does
+    /// not list (a generic one) is put in a new `Rc` (the protocol's `Rc<T>` forwarder).
+    pub fn generic_to_class_existential(&mut self, e: &Expr, t: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        let TypeKind::Any(ps) = &t.kind else { return None };
+        let [p] = ps.as_slice() else { return None };
+        let p = crate::index::type_head_name(p)?;
+        if !self.ix.class_protocols.contains(&p) {
+            return None;
+        }
+        let vt = self.norm_ty(&self.type_of(e)?);
+        let TypeKind::Path(segs) = &vt.kind else { return None };
+        if !(segs.len() == 1 && segs[0].generic_args.is_empty() && self.is_generic_name(&segs[0].name.name)) {
+            return None;
+        }
+        let boxed = self.ty(t, TyPos::Other);
+        let boxed_s = pprust::ty_to_string(&boxed);
+        if !boxed_s.starts_with("::std::rc::Rc<") {
+            return None;
+        }
+        let entry = self.dyn_cast_targets.entry(p.clone()).or_insert_with(|| DynCastTarget { protos: vec![p.clone()], ..Default::default() });
+        if entry.boxed.is_none() {
+            entry.boxed = Some(boxed_s);
+        }
+        let v = self.expr_with(e, None);
+        // `{ let __ts_g = v; __ts_cast_P(&__ts_g as &dyn Any).unwrap_or_else(|| Rc::new(__ts_g.clone()) as Rc<dyn P>) }`
+        let bind = self.rb.local(self.rb.pat_ident("__ts_g", false, sp), None, Some(v), None, sp);
+        let g = self.rb.expr_ident("__ts_g", sp);
+        let any = self.dyn_any_of_ref(&AnyHow::Generic(String::new()), self.rb.addr_of(false, g, sp), sp);
+        let table = self.rb.call(self.rb.expr_ident(&format!("__ts_cast_{p}"), sp), thin_vec![any], sp);
+        let g = self.rb.expr_ident("__ts_g", sp);
+        let copy = self.rb.call_global(&["std", "clone", "Clone", "clone"], thin_vec![self.rb.addr_of(false, g, sp)], sp);
+        let wrapped = self.rb.call_global(&["std", "rc", "Rc", "new"], thin_vec![copy], sp);
+        let wrapped = self.rb.paren(self.rb.cast(wrapped, boxed, sp), sp);
+        let clo = self.rb.closure(ThinVec::new(), None, wrapped, false, sp);
+        let c = self.rb.method(table, "unwrap_or_else", sp, thin_vec![clo], sp);
+        Some(self.rb.block_expr(self.rb.block(thin_vec![bind, self.rb.tail(c)], sp), None))
     }
 
     /// Why a dynamic cast is not supported, Swift-style (the cast's lowering found no way).
@@ -798,6 +888,13 @@ impl<'a> Lcx<'a> {
                         )
                     })
                     .collect();
+                // (a class-constrained protocol's: a value that is already an `Rc<dyn P>`, a
+                // generic `C` bound to the existential, is itself)
+                let tries = if b.starts_with("::std::rc::Rc<") {
+                    format!("if let ::std::option::Option::Some(__x) = __v.downcast_ref::<{b}>() {{ return ::std::option::Option::Some(::std::clone::Clone::clone(__x)); }} {tries}")
+                } else {
+                    tries
+                };
                 src.push_str(&format!(
                     "#[doc(hidden)] #[allow(non_snake_case, dead_code)] fn __ts_cast_{key}(__v: &dyn ::std::any::Any) -> ::std::option::Option<{b}> {{ {tries}::std::option::Option::None }}\n"
                 ));

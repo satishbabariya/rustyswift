@@ -398,7 +398,14 @@ impl Lcx<'_> {
             }
             ExprKind::Subscript(b, args) => {
                 let k = key_path_arg(args)?;
-                Some(self.key_path_get(b, k, e.span))
+                let v = self.key_path_get(b, k, e.span);
+                // (`old = d[keyPath: kp]` with `old: V?`: the value, promoted)
+                let opt = |l: &Self, t: &Type| matches!(l.norm_ty(t).kind, TypeKind::Optional(_));
+                if expected.is_some_and(|t| opt(self, t)) && self.type_of(e).is_some_and(|t| !opt(self, &t)) {
+                    let sp = self.sp(e.span);
+                    return Some(self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp));
+                }
+                Some(v)
             }
             ExprKind::Assign(op, l, rhs) => {
                 let (b, k) = key_path_subscript(l)?;

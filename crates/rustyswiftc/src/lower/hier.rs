@@ -1090,6 +1090,11 @@ impl<'a> Lcx<'a> {
         if matches!(e.kind, ExprKind::Nil) {
             return None;
         }
+        // (`a ?? b` of optionals where a superclass's optional is expected: each side is upcast,
+        // by the operator's lowering, as `b` may be a call whose result the type steers)
+        if matches!(e.kind, ExprKind::Binary(BinOp::NilCoalesce, ..)) && matches!(self.norm_cow(expected).kind, TypeKind::Optional(_)) {
+            return None;
+        }
         if let Some(v) = self.hier_array_upcast(e, expected, false, sp) {
             return Some(v);
         }

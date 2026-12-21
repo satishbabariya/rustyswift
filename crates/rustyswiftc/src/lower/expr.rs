@@ -732,6 +732,13 @@ impl<'a> Lcx<'a> {
             return Some(self.rb.call_global(&["std", "option", "Option", "Some"], thin_vec![v], sp));
         }
         if !matches!(e.kind, ExprKind::OptionalChain(_)) && chain_spine_has_optional(e) && !self.chain_tops.contains(&(e.span.lo, e.span.hi)) {
+            // (a subclass's object where its superclass's is expected: `e?.get(Shield.self)`
+            // where a `Health?` is, upcast, the chain lowered as it is)
+            if let Some(t) = expected
+                && let Some(v) = self.class_upcast(e, t, sp)
+            {
+                return Some(v);
+            }
             return Some(self.optional_chain(e, sp));
         }
         if let ExprKind::Assign(_, l, _) = &e.kind
@@ -829,6 +836,44 @@ impl<'a> Lcx<'a> {
             };
             return Some(self.rb.method(v, "__ts_dyn_erase", sp, ThinVec::new(), sp));
         }
+        // an optional value where `(any P)?` is expected: each value converted, as
+        // `v.map { (__ts_o: X) -> any P in __ts_o }`
+        if let Some(t) = expected
+            && let TypeKind::Optional(want) = &self.norm_cow(t).kind
+            && matches!(self.norm_cow(want).kind, TypeKind::Any(_))
+            && !matches!(e.kind, ExprKind::Ternary(..) | ExprKind::Nil)
+            && let Some(vt) = self.type_of(e)
+            && let TypeKind::Optional(have) = &self.norm_cow(&vt).kind
+            && !matches!(self.norm_cow(have).kind, TypeKind::Any(_) | TypeKind::Infer | TypeKind::Optional(_) | TypeKind::SelfType)
+            && crate::index::type_head_name(&self.norm_cow(have)).is_none_or(|n| n != "Self" && !self.ix.protocols.contains_key(&n))
+        {
+            let s = e.span;
+            let o = Ident { name: "__ts_o".into(), span: s };
+            let body = Expr { kind: ExprKind::Ident(o.clone(), vec![]), span: s };
+            let c = Closure {
+                key_path: None,
+                global_actor: None,
+                sendable: false,
+                captures: vec![],
+                params: Some(vec![ClosureParam { name: Some(o), mode: ParamMode::Owned, ty: Some((**have).clone()), span: s }]),
+                effects: Effects::default(),
+                ret: Some((**want).clone()),
+                body: Block { stmts: vec![Stmt { kind: StmtKind::Return(Some(body)), span: s }], span: s },
+            };
+            let callee = Expr { kind: ExprKind::Member(Box::new(e.clone()), Ident { name: "map".into(), span: s }), span: s };
+            let clo = Expr { kind: ExprKind::Closure(Box::new(c)), span: s };
+            let call = Expr { kind: ExprKind::Call(Box::new(callee), vec![Arg { label: None, value: clo, span: s }]), span: s };
+            return Some(self.expr_with_unguarded(&call, expected));
+        }
+        // `self` (a `Self`) in an extension of a class-constrained `P` where `any P` is expected:
+        // its reference (`class_self.rs`)
+        if let Some(t) = expected
+            && !matches!(e.kind, ExprKind::Ternary(..))
+            && !self.ix.class_protocols.is_empty()
+            && let Some(v) = self.self_to_class_existential(e, t, sp)
+        {
+            return Some(v);
+        }
         // a concrete value where `any P` is expected: `(Box::new(v) as Box<dyn P>)` (#63, #52)
         // (`c ? A() : B()`: each branch is converted, by the ternary's lowering)
         if let Some(t @ Type { kind: TypeKind::Any(_), .. }) = expected
@@ -836,6 +881,10 @@ impl<'a> Lcx<'a> {
             && self.type_of(e).is_some_and(|vt| !matches!(self.norm_cow(&vt).kind, TypeKind::Any(_) | TypeKind::Infer))
         {
             let t = t.clone();
+            // (a generic `C: P` of a class-constrained `P`: its reference, `dyn_cast.rs`)
+            if let Some(v) = self.generic_to_class_existential(e, &t, sp) {
+                return Some(v);
+            }
             let v = self.expr_with(e, None);
             // `any Error`: `SwiftError::new(v)` (a class object as a `ClassError`)
             if self.is_error_existential(&t) {
@@ -2906,6 +2955,22 @@ impl<'a> Lcx<'a> {
             let p = self.rb.path(&[&format!("{root}__Class"), &name.name], sp);
             return Some(self.rb.call(self.rb.expr_path(p), thin_vec![r_], sp));
         }
+        // `c.description` on a class-constrained protocol's `any P` whose protocol declares
+        // `description` (a protocol extension's default): the reference has it from `P` and from
+        // `SwiftDescription`, which describes the object as `P` does
+        if matches!(name.name.as_str(), "description" | "debugDescription")
+            && let Some(t) = self.type_of(base).map(|t| self.norm_ty(&t))
+            && self.is_class_existential(&t)
+            && let ps = match &t.kind {
+                TypeKind::Any(ps) => ps.clone(),
+                _ => vec![t.clone()],
+            }
+            && ps.iter().filter_map(crate::index::type_head_name).any(|p| self.ix.owners_for(&p).iter().any(|o| self.ix.protocols.get(o).is_some_and(|pi| pi.properties.contains(&name.name))))
+        {
+            let v = if is_place_like(base) { self.place(base, false) } else { self.expr(base) };
+            let r_ = self.rb.addr_of(false, v, sp);
+            return Some(self.rb.call_global(&["rustyswift_rt", "SwiftDescription", &name.name], thin_vec![r_], sp));
+        }
         // `s.utf8.count`: counted in place, without building the view's array
         if name.name == "count"
             && let ExprKind::Member(text, view) = &base.kind
@@ -3627,7 +3692,7 @@ impl<'a> Lcx<'a> {
         }
         match op {
             // `a ?? b` with an optional `b` is optional too: `a.or_else(|| b)`
-            BinOp::NilCoalesce if let Some(v) = self.binary_op_nil_coalesce(op, l, r_, sp, op_sp) => v,
+            BinOp::NilCoalesce if let Some(v) = self.binary_op_nil_coalesce(op, l, r_, expected, sp, op_sp) => v,
             BinOp::NilCoalesce => self.binary_op_nil_coalesce_default(op, l, r_, expected, sp, op_sp),
             BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::MaskShl | BinOp::MaskShr => self.binary_op_wrap_add(op, l, r_, expected, sp),
             BinOp::RangeHalfOpen | BinOp::RangeClosed => self.binary_op_range_half_open(op, l, r_, expected, sp),
@@ -3687,14 +3752,26 @@ impl<'a> Lcx<'a> {
 
     #[inline(never)]
     #[allow(unused_variables)]
-    fn binary_op_nil_coalesce(&mut self, op: BinOp, l: &Expr, r_: &Expr, sp: rustc_span::Span, op_sp: rustc_span::Span) -> Option<PExpr> {
+    fn binary_op_nil_coalesce(&mut self, op: BinOp, l: &Expr, r_: &Expr, expected: Option<&Type>, sp: rustc_span::Span, op_sp: rustc_span::Span) -> Option<PExpr> {
         let BinOp::NilCoalesce = op else { return None };
         if let Some(lt) = self.type_of(l).map(|t| self.norm_ty(&t))
             && matches!(&lt.kind, TypeKind::Optional(i) if !matches!(i.kind, TypeKind::Optional(_)))
             && (matches!(r_.kind, ExprKind::Nil) || self.type_of(r_).is_some_and(|t| matches!(self.norm_cow(&t).kind, TypeKind::Optional(_)))) {
             return Some({
-                let a = self.expr(l);
-                let b = self.expr_with(r_, Some(&lt));
+                // (a superclass's optional expected, `let h: Health? = a ?? b` with `a: Shield?`:
+                // each side upcast to it)
+                // (or the class itself, `if let h: Health = a ?? b`)
+                let want = expected
+                    .map(|t| match &self.norm_cow(t).kind {
+                        TypeKind::Optional(_) => t.clone(),
+                        _ => Type { kind: TypeKind::Optional(Box::new(t.clone())), span: t.span },
+                    })
+                    .filter(|t| matches!(&self.norm_cow(t).kind, TypeKind::Optional(i) if self.class_of_type(i).is_some()) && matches!(&lt.kind, TypeKind::Optional(i) if self.class_of_type(i).is_some()));
+                let a = match &want {
+                    Some(w) => self.expr_with(l, Some(w)),
+                    None => self.expr(l),
+                };
+                let b = self.expr_with(r_, Some(want.as_ref().unwrap_or(&lt)));
                 let bsp = b.span;
                 let clo = self.rb.closure(ThinVec::new(), None, b, false, bsp);
                 self.rb.method(a, "or_else", op_sp, thin_vec![clo], sp)
@@ -4244,8 +4321,13 @@ impl<'a> Lcx<'a> {
     /// Is `e`'s type rooted in a type parameter the enclosing function tracks for printing?
     fn param_rooted(&self, e: &Expr) -> bool {
         let Some((own, _)) = self.describe_needs.last() else {
-            // (a conditional extension's members: a bare type parameter)
-            return self.type_of(e).and_then(|t| crate::index::type_head_name(&t)).is_some_and(|n| self.is_generic_name(n.as_str()));
+            // (a conditional extension's members, a protocol's defaults: a type built from a
+            // type parameter, `T`, `[T]`, `T?`)
+            return self.type_of(e).is_some_and(|t| {
+                let mut any = false;
+                walk_type_paths(&t, &mut |n| any |= self.is_generic_name(n));
+                any
+            });
         };
         let Some(t) = self.type_of(e).or_else(|| self.assoc_member_type(e, own)) else { return false };
         let mut found = Vec::new();
@@ -4963,8 +5045,7 @@ impl<'a> Lcx<'a> {
             // (a local at its last use is moved: liveness, `last_receivers`)
             && !matches!(&base.kind, ExprKind::Ident(id, _) if self.last_receivers.contains(&id.span))
             && let Some(TypeKind::Optional(e)) = self.type_of(base).map(|t| self.norm_ty(&t).kind)
-            && self.copyable_by_clone(&self.norm_ty(&e))
-            && !self.is_class_ref(&self.norm_ty(&e))
+            && (self.copyable_by_clone(&self.norm_ty(&e)) || self.is_class_ref(&self.norm_ty(&e)))
         {
             let rsp = r.span;
             self.rb.method(r, "clone", rsp, ThinVec::new(), rsp)
@@ -6646,6 +6727,8 @@ impl<'a> Lcx<'a> {
                 {
                     Some(*e)
                 }
+                // an optional object: `shields.first.map { $0.absorb }`
+                TypeKind::Optional(e) if matches!(base, "map" | "flatMap") && (self.class_of_type(&e).is_some() || self.is_class_existential(&self.norm_cow(&e))) => Some(*e),
                 _ => None,
             },
             _ => None,
@@ -9212,6 +9295,11 @@ impl<'a> Lcx<'a> {
                                 self.rb.method(v, "clone", vsp, ThinVec::new(), vsp)
                             }
                         }
+                        // `if let h: Health = a ?? b` with `a: Shield?`: the superclass's optional
+                        Some(i) if ty.as_ref().is_some_and(|t| self.class_of_type(t).is_some()) => {
+                            let t = ty.clone().expect("annotated");
+                            self.expr_with(i, Some(&Type { span: t.span, kind: TypeKind::Optional(Box::new(t)) }))
+                        }
                         Some(i) => self.expr(i),
                         None => match &pattern.kind {
                             // (copied when used later, as `if let p = p` is; a `[weak p]` capture
@@ -9457,6 +9545,28 @@ impl<'a> Lcx<'a> {
         }
         if let Some(s2) = self.optional_subject_cases(s) {
             return self.switch(&s2, as_value, expected, label, sp);
+        }
+        // `switch e.parts["a"] ?? fallback { case let h as Health: … }`: the cast chain below tests
+        // the subject in each case, so a computed one is bound to a name first
+        if !self.fns.is_empty()
+            && s.cases.iter().flat_map(|c| c.items.iter()).any(|i| match &i.pattern.kind {
+                PatternKind::Is(_) | PatternKind::Cast(..) => true,
+                PatternKind::Binding { inner, .. } => matches!(inner.kind, PatternKind::Cast(..)),
+                _ => false,
+            })
+            && !matches!(s.subject.kind, ExprKind::Ident(..) | ExprKind::SelfValue | ExprKind::Member(..) | ExprKind::Paren(_))
+        {
+            let name = self.gensym("ts_subject");
+            let ty = self.type_of(&s.subject);
+            let ssp = self.sp(s.subject.span);
+            let init = self.expr(&s.subject);
+            self.bind_var(&name, ty);
+            self.fcx().locals.insert(name.clone());
+            let mut s2 = s.clone();
+            s2.subject = Expr { kind: ExprKind::Ident(Ident { name: name.clone(), span: s.subject.span }, vec![]), span: s.subject.span };
+            let inner = self.switch(&s2, as_value, expected, label, sp);
+            let bind = self.rb.local(self.rb.pat_ident(&name, false, ssp), None, Some(init), None, ssp);
+            return self.rb.block_expr(self.rb.block(thin_vec![bind, self.rb.tail(inner)], sp), None);
         }
         let label = label.or_else(|| self.pending_label.take());
         let rust_label = label.clone().unwrap_or_else(|| self.gensym("sw").trim_start_matches('_').to_string());
@@ -11612,5 +11722,26 @@ pub fn optional_type_expr(ix: &crate::index::Index, e: &Expr) -> Option<Type> {
         ExprKind::Ident(id, g) if id.name == "Optional" && g.len() == 1 && !ix.types.contains("Optional") => Some(g[0].clone()),
         ExprKind::Paren(i) => optional_type_expr(ix, i),
         _ => None,
+    }
+}
+
+/// Each path segment's name in `t`, nested types included.
+fn walk_type_paths(t: &Type, f: &mut dyn FnMut(&str)) {
+    match &t.kind {
+        TypeKind::Path(segs) => {
+            for s in segs {
+                f(&s.name.name);
+                for g in &s.generic_args {
+                    walk_type_paths(g, f);
+                }
+            }
+        }
+        TypeKind::Array(x) | TypeKind::Optional(x) => walk_type_paths(x, f),
+        TypeKind::Dictionary(k, v) => {
+            walk_type_paths(k, f);
+            walk_type_paths(v, f);
+        }
+        TypeKind::Tuple(ts, _) => ts.iter().for_each(|x| walk_type_paths(x, f)),
+        _ => {}
     }
 }

@@ -1,0 +1,18 @@
++ auditor
++ temp
+temp saw ["login(ann)"]
+- temp saw 1
+  (dead observer for session)
++ counter
+  (dead observer for session)
+transcript ["ann> hi", "bob> bye"]
+fired [6, 8] ticks 8
+users ["bob"]
+topics ["chat", "session"] 1 0 2
+late ["login(ann)", "login(bob)", "logout(ann)"]
+after stop ["session"] 0
+auditor 6 message(cy: anyone?)
+- counter saw 4
+- auditor saw 6
+bus gone after 15 deliveries
+done
