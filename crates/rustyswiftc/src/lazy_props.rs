@@ -146,7 +146,7 @@ fn rewrite(mut m: Item, lazy_sp: Span) -> Result<[Item; 2], Diagnostic> {
 }
 
 /// The type of a literal initializer, or of a call of a type's initializer (`Formatter()`).
-fn literal_type(e: &Expr) -> Option<Type> {
+pub(crate) fn literal_type(e: &Expr) -> Option<Type> {
     let path = |n: &str| Some(Type { kind: TypeKind::Path(vec![PathSegment { name: Ident { name: n.to_string(), span: e.span }, generic_args: vec![] }]), span: e.span });
     match &e.kind {
         ExprKind::Int(_) => path("Int"),

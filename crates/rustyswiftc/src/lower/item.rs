@@ -1255,6 +1255,9 @@ impl<'a> Lcx<'a> {
                             let id = self.rb.ident(&fname, fsp);
                             let mut fd = self.rb.field_def(Some(id), ty, m.vis == Visibility::Public, fsp);
                             fd.attrs = self.rust_attrs(&m.attrs);
+                            if let Some(a) = self.codable_default_attr(&m.attrs, name, generics, &fname) {
+                                fd.attrs.push(a);
+                            }
                             fields.push(fd);
                         }
                     }
@@ -1305,6 +1308,10 @@ impl<'a> Lcx<'a> {
             }
         };
         out.push(self.rb.item(type_item, attrs, public, sp));
+        // a `Codable` raw-value enum is coded as its raw value (`codable.rs`)
+        if let Some(raw) = raw_type {
+            out.extend(self.codable_raw_value_impls(&it.attrs, name, raw, sp));
+        }
 
         // route members: crate-protocol conformances get their requirements
         let route = |this: &Self, m: &Item| {
@@ -4254,6 +4261,65 @@ pub fn member_key(m: &Item) -> Option<String> {
         },
         ItemKind::Init(i) => Some(crate::index::init_mangled(i)),
         _ => None,
+    }
+}
+
+impl Lcx<'_> {
+    /// `#[serde(skip, default = "P::__ts_codable_default_x")]` for a stored property that
+    /// decoding fills from its default value (`codable.rs`).
+    fn codable_default_attr(&mut self, attrs: &[Attribute], ty: &Ident, generics: &Generics, prop: &str) -> Option<r::Attribute> {
+        let a = attrs.iter().find(|a| a.path.len() == 1 && a.name.name == crate::codable::DEFAULT_ATTR)?;
+        let how = match a.meta.as_deref() {
+            Some([AttrArg::Path(p)]) => p.clone(),
+            _ => return None,
+        };
+        let mut path = self.ident(ty).as_str().to_string();
+        if !generics.params.is_empty() {
+            let ps: Vec<&str> = generics.params.iter().map(|p| p.name.name.as_str()).collect();
+            path = format!("{path}::<{}>", ps.join(", "));
+        }
+        let path = format!("{path}::{}", crate::codable::default_fn(prop));
+        let sp = a.span;
+        let default = AttrArg::Labeled(Ident { name: "default".into(), span: sp }, Box::new(AttrArg::Lit(AttrLit { kind: AttrLitKind::Str(path), span: sp })));
+        let id = Ident { name: "serde".into(), span: sp };
+        let serde = Attribute { name: id.clone(), path: vec![id], args: vec![], meta: Some(vec![AttrArg::Path(how), default]), call_args: None, generic_args: vec![], span: sp };
+        self.rust_attrs(std::slice::from_ref(&serde)).pop()
+    }
+
+    /// `Serialize` and `Deserialize` of a `Codable` raw-value enum: its raw value, as Swift codes
+    /// it, and Swift's error for a value with no case.
+    fn codable_raw_value_impls(&mut self, attrs: &[Attribute], name: &Ident, raw: &Type, sp: rustc_span::Span) -> Vec<Box<r::Item>> {
+        let Some(a) = attrs.iter().find(|a| a.path.len() == 1 && a.name.name == crate::codable::RAW_VALUE_ATTR) else { return vec![] };
+        let wants = |t: &str| a.meta.iter().flatten().any(|m| matches!(m, AttrArg::Path(p) if p.len() == 1 && p[0].name == t));
+        let raw_name = match &raw.kind {
+            TypeKind::Path(segs) => segs[0].name.name.clone(),
+            _ => return vec![],
+        };
+        let raw_rust = match raw_name.as_str() {
+            "String" => "::std::string::String",
+            "Character" => "char",
+            n => match super::tyenv::numeric_rust(n) {
+                Some(t) => t,
+                None => return vec![],
+            },
+        };
+        let ty = self.ident(name).as_str().to_string();
+        let shown = &name.name;
+        let mut src = String::new();
+        if wants("Serialize") {
+            src.push_str(&format!(
+                "impl ::serde::Serialize for {ty} {{ fn serialize<__S: ::serde::Serializer>(&self, s: __S) -> ::std::result::Result<__S::Ok, __S::Error> {{ ::serde::Serialize::serialize(&self.rawValue(), s) }} }}"
+            ));
+        }
+        if wants("Deserialize") {
+            src.push_str(&format!(
+                "impl<'de> ::serde::Deserialize<'de> for {ty} {{ fn deserialize<__D: ::serde::Deserializer<'de>>(d: __D) -> ::std::result::Result<Self, __D::Error> {{ \
+                 let raw: {raw_rust} = ::serde::Deserialize::deserialize(d)?; \
+                 let shown = ::std::format!(\"{{}}\", raw); \
+                 Self::init__rawValue(raw).ok_or_else(|| <__D::Error as ::serde::de::Error>::custom(::std::format!(\"Cannot initialize {shown} from invalid {raw_name} value {{}}\", shown))) }} }}"
+            ));
+        }
+        crate::tokens::parse_items(&self.sess.psess, &src, sp).into_iter().collect()
     }
 }
 

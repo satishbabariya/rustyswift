@@ -416,6 +416,59 @@ error[E0277]: type `Secret` does not conform to protocol `serde.Serialize`
    | |_^ unsatisfied protocol requirement
 ```
 
+### `Codable`
+
+When the package depends on serde, `Codable` (and `Encodable`, `Decodable`) is synthesized by
+serde's derives. There is no `JSONEncoder`: JSON is serde_json's, called as a crate, and its errors
+are thrown. This sample needs crates too (`tests/interop/codable_roundtrip.swift` runs it):
+
+```swift,ignore
+import serde_json
+
+enum Role: String, Codable {
+    case admin
+    case guest = "visitor"
+}
+
+struct User: Codable {
+    var userName: String
+    var role: Role
+    var email: String?
+
+    enum CodingKeys: String, CodingKey {
+        case userName = "user_name"
+        case role
+        case email
+    }
+}
+
+func load(_ text: String) throws -> User {
+    try serde_json.from_str(text)
+}
+
+let json = try serde_json.to_string(User(userName: "ann", role: .guest, email: nil))
+print(json)                                  // {"user_name":"ann","role":"visitor"}
+print(try load(json).role == .guest)         // true
+```
+
+- A conformance in an extension (`extension User: Codable {}`) works too. Nested types,
+  optionals, arrays, sets and dictionaries are coded as serde codes `Option`, `Vec`, `HashSet`
+  and `HashMap`.
+- A `nil` optional is left out of the output, and a missing key decodes as `nil`, as in Swift.
+- A raw-value enum is coded as its raw value. A value with no matching case is Swift's error:
+  "Cannot initialize Role from invalid String value owner".
+- `CodingKeys` renames properties. A stored property without a key is skipped, and decoding
+  gives it its default value.
+- `T: Codable`, `T: Encodable` and `T: Decodable` are serde's traits as constraints, so a generic
+  function can encode or decode.
+- serde's own attributes (`@serde(rename_all: …)`, `@serde(default)`) can be added to a
+  `Codable` type.
+- A custom `encode(to:)` or `init(from:)` is an error, and so is a `Codable` class. Without serde,
+  `Codable` is accepted and does nothing.
+
+See [Differences from Swift](../differences-from-swift.md#codable-is-serde) for how the JSON
+differs from `JSONEncoder`'s.
+
 ## Rust macros
 
 A Rust macro is called with Swift's macro syntax: `#` directly followed by its name, then its

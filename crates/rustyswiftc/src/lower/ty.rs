@@ -841,6 +841,18 @@ impl<'a> Lcx<'a> {
                     if base != name {
                         out.push(self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", name], sp), false));
                     }
+                } else if matches!(name.as_str(), "Codable" | "Encodable" | "Decodable") && !self.ix.protocols.contains_key(name) {
+                    // serde's traits (`docs/design/decisions/codable.md`)
+                    if !self.is_extern_crate("serde") {
+                        self.err_with_note(p.span, format!("`{name}` as a generic constraint needs serde"), "add serde to the package's dependencies: `Codable` is synthesized with serde's derives");
+                    } else {
+                        if name != "Decodable" {
+                            out.push(self.rb.trait_bound(self.rb.global_path(&["serde", "Serialize"], sp), false));
+                        }
+                        if name != "Encodable" {
+                            out.push(self.rb.trait_bound(self.rb.global_path(&["serde", "de", "DeserializeOwned"], sp), false));
+                        }
+                    }
                 } else if self.with_core && super::is_core_numeric_protocol(name) && !self.ix.protocols.contains_key(name) {
                     // the core's protocol (#481)
                     out.push(self.rb.trait_bound(self.numeric_trait_path(name, sp), false));
@@ -878,7 +890,7 @@ impl<'a> Lcx<'a> {
                     }
                 } else if self.is_class(name) && !self.is_generic_name(name) && !self.ix.protocols.contains_key(name) {
                     self.err(p.span, format!("a generic constraint to '{name}', a class without subclasses, is not supported in rustyswift; use the type '{name}' itself"));
-                } else if name == "AnyObject" || name == "Any" || name == "Codable" {
+                } else if name == "AnyObject" || name == "Any" {
                     self.err(p.span, format!("`{name}` has no rustyswift equivalent"));
                 } else if !segs[0].generic_args.is_empty()
                     && let Some(primary) = self.ix.protocols.get(name).map(|i| i.primary.clone())

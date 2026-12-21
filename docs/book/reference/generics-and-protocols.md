@@ -425,8 +425,9 @@ order, as Swift's do.
 `Identifiable` is the standard library's protocol (`associatedtype ID: Hashable`, `var id: ID`):
 a struct, enum or class conforms through its `id`, and generic code can use it
 (`func index<T: Identifiable>(_ xs: [T]) -> [T.ID: T]`), across libraries too. In a class
-hierarchy it is accepted but has no effect yet. `Codable` is accepted and has
-no effect yet, and `Sendable` is described in [Concurrency](concurrency.md#sendable) (a program
+hierarchy it is accepted but has no effect yet. `Codable` is synthesized with
+serde's derives when the package depends on serde, and has no effect otherwise (see
+[Rust interop](rust-interop.md#codable)), and `Sendable` is described in [Concurrency](concurrency.md#sendable) (a program
 may also declare its own protocol with one of those names).
 
 `Sequence` can be used as a constraint (`func f<S: Sequence>(_ s: S) where S.Element: Shape`). It

@@ -32,6 +32,7 @@ mod file_private;
 mod ide;
 mod inherit;
 mod inferred_reqs;
+mod codable;
 mod lazy_props;
 mod observed_props;
 mod wrappers;
@@ -273,6 +274,9 @@ impl RustySwiftCallbacks {
         // result builders: a marked closure or body becomes calls of the builder's static methods
         // (`result_builders.rs`), before nested types are hoisted (their names are still written)
         diags.extend(result_builders::desugar(&mut units, &mut externals));
+        // `Codable`: serde's derives, `CodingKeys` as renames (`codable.rs`), before nested types
+        // (a `CodingKeys` enum) are hoisted
+        diags.extend(codable::desugar(&mut units, sess.opts.externs.get("serde").is_some()));
         // nested types become top-level types (#280), the libraries' too (#295)
         diags.extend(nested::hoist(&mut units, &mut externals, &libraries));
         // so do types declared in function bodies (#294); their own nested types are hoisted by
