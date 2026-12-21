@@ -495,6 +495,8 @@ pub struct Lcx<'a> {
     /// the instance requirements taking or returning `Self` of each class-constrained protocol
     /// (`class_self.rs`)
     pub class_self_reqs: HashMap<String, Vec<class_self::ClassSelfReq>>,
+    /// lowering the cast to the class inside `x as? Self` (`class_self_cast`)
+    pub in_self_cast: bool,
     /// requirements returning `Self` called on an `any P`: protocol, method, optional result
     /// (`self_reqs.rs`, `existential_self_call`)
     pub any_self_calls: HashSet<(String, String, bool)>,
@@ -809,6 +811,7 @@ impl<'a> Lcx<'a> {
             object_cast_protos: HashSet::default(),
             self_reqs: HashMap::default(),
             class_self_reqs: HashMap::default(),
+            in_self_cast: false,
             any_self_calls: HashSet::default(),
             chain_labels: vec![],
             chain_tops: vec![],

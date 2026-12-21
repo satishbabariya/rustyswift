@@ -1681,9 +1681,9 @@ impl<'a> Lcx<'a> {
             match f.ret.as_ref().map(|r| &r.kind) {
                 Some(TypeKind::SelfType) => return Some(o.clone()),
                 Some(TypeKind::Optional(w)) if matches!(w.kind, TypeKind::SelfType) => return Some(mk(TypeKind::Optional(Box::new(o.clone())))),
-                // (`[Self]`, of a class protocol: `class_self.rs`)
-                Some(TypeKind::Array(w)) if matches!(w.kind, TypeKind::SelfType) && self.ix.class_protocols.contains(pn) => {
-                    return Some(mk(TypeKind::Array(Box::new(o.clone()))));
+                // (`[Self]`, `[String: Self]`, of a class protocol: `class_self.rs`)
+                Some(_) if self.ix.class_protocols.contains(pn) && f.ret.as_ref().is_some_and(super::mentions_self_value) => {
+                    return f.ret.as_ref().map(|r| subst(r, &HashMap::default(), Some(&o)));
                 }
                 _ => {}
             }

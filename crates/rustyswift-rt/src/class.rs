@@ -62,6 +62,17 @@ pub trait Class: 'static {
     {
         None
     }
+
+    /// The `TypeId` that stands for the class and its subclasses: its dispatch trait object's
+    /// (`dyn Dog__Class`) for a class with subclasses (generated), its own otherwise. See
+    /// [`ts_is_kind`].
+    #[inline]
+    fn ts_kind() -> std::any::TypeId
+    where
+        Self: Sized,
+    {
+        std::any::TypeId::of::<Self>()
+    }
 }
 
 /// The metatype object of a class whose hierarchy has overridable type members (`class func`,
@@ -128,6 +139,8 @@ pub trait ClassObject: Any {
     fn ts_cast(self: Rc<Self>, target: std::any::TypeId) -> Option<Box<dyn Any>>;
     /// The `TypeId` of the dynamic class's storage (for [`ts_downcast_arc`]).
     fn ts_object_type_id(&self) -> std::any::TypeId;
+    /// [`Class::ts_kind`] of the dynamic class.
+    fn ts_kind_id(&self) -> std::any::TypeId;
     /// The object's address, its identity (`===`, `ObjectIdentifier`): its own, or for a
     /// [`SharedObject`], the `Sendable` object it holds.
     fn ts_addr(&self) -> *const () {
@@ -155,6 +168,10 @@ impl<T: Class> ClassObject for T {
     fn ts_object_type_id(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T>()
     }
+    #[inline]
+    fn ts_kind_id(&self) -> std::any::TypeId {
+        T::ts_kind()
+    }
 }
 
 /// A class reference is itself a class object, so a blanket impl of a class-constrained
@@ -175,6 +192,9 @@ impl<T: ?Sized + ClassObject> ClassObject for Rc<T> {
     }
     fn ts_object_type_id(&self) -> std::any::TypeId {
         (**self).ts_object_type_id()
+    }
+    fn ts_kind_id(&self) -> std::any::TypeId {
+        (**self).ts_kind_id()
     }
     fn ts_addr(&self) -> *const () {
         (**self).ts_addr()
@@ -203,6 +223,9 @@ impl<T: ?Sized + ClassObject> ClassObject for Arc<T> {
     }
     fn ts_object_type_id(&self) -> std::any::TypeId {
         (**self).ts_object_type_id()
+    }
+    fn ts_kind_id(&self) -> std::any::TypeId {
+        (**self).ts_kind_id()
     }
     fn ts_addr(&self) -> *const () {
         (**self).ts_addr()
@@ -258,6 +281,9 @@ impl<T: ?Sized + ClassObject> ClassObject for SharedObject<T> {
     fn ts_object_type_id(&self) -> std::any::TypeId {
         (*self.0).ts_object_type_id()
     }
+    fn ts_kind_id(&self) -> std::any::TypeId {
+        (*self.0).ts_kind_id()
+    }
     fn ts_addr(&self) -> *const () {
         Arc::as_ptr(&self.0) as *const ()
     }
@@ -281,6 +307,14 @@ impl<T: ?Sized + 'static> SharedRevive for std::sync::Weak<T> {
     fn ts_revive_addr(&self) -> *const () {
         self.as_ptr() as *const ()
     }
+}
+
+/// `x as? Self` / `x is Self` in a method of a class with subclasses: whether the object `object`
+/// is of the class `kind` stands for ([`ClassObject::ts_kind_id`] of the receiver), or of one of
+/// its subclasses.
+#[inline]
+pub fn ts_is_kind<U: ?Sized + ClassObject>(object: &Rc<U>, kind: std::any::TypeId) -> bool {
+    (**object).ts_object_type_id() == kind || ClassObject::ts_cast(Rc::clone(object), kind).is_some()
 }
 
 /// `x as? C` / `x is C` for a `Sendable` class `C` and an `AnyObject` or class-constrained
@@ -1306,4 +1340,67 @@ impl<T: Class> TsSelfHandle for Arc<T> {
 #[inline]
 pub fn ts_self_object<H: ClassObject>(h: H) -> Rc<dyn ClassObject> {
     Rc::new(h)
+}
+
+// ───────────────────────────────────────────── casts to a generic type or `Self`
+
+/// `x as? T` (`x is T`, `x as! T`) where `T` is a generic parameter, or `Self` in a protocol
+/// extension: a value of `T` itself, or, when `T` is a class reference, the reference to the
+/// object `x` holds if its dynamic class is `T`'s class or a subclass (`Leaf()` in an `Any` is a
+/// `Node`). `value` is what `x` holds, `object` its class object, if it holds one.
+#[doc(hidden)]
+pub trait TsAnyCast: Sized {
+    fn ts_any_cast(value: &dyn Any, object: Option<Rc<dyn ClassObject>>) -> Option<Self>;
+}
+
+impl<T: Clone + 'static> TsAnyCast for T {
+    #[inline]
+    default fn ts_any_cast(value: &dyn Any, _object: Option<Rc<dyn ClassObject>>) -> Option<Self> {
+        value.downcast_ref::<T>().cloned()
+    }
+}
+
+impl<T: ?Sized + ClassObject> TsAnyCast for Rc<T> {
+    #[inline]
+    fn ts_any_cast(value: &dyn Any, object: Option<Rc<dyn ClassObject>>) -> Option<Self> {
+        if let Some(r) = value.downcast_ref::<Rc<T>>() {
+            return Some(Rc::clone(r));
+        }
+        object.and_then(|o| <Rc<T> as TsSelfHandle>::ts_from_object(&o))
+    }
+}
+
+/// See [`TsAnyCast`].
+#[doc(hidden)]
+#[inline]
+pub fn ts_any_cast<T: TsAnyCast>(value: &dyn Any, object: Option<Rc<dyn ClassObject>>) -> Option<T> {
+    T::ts_any_cast(value, object)
+}
+
+/// The class object a value of a generic type is, when it is a class reference (for
+/// [`ts_any_cast`]).
+#[doc(hidden)]
+pub trait TsObjectOf {
+    fn ts_object_of(&self) -> Option<Rc<dyn ClassObject>>;
+}
+
+impl<T: ?Sized> TsObjectOf for T {
+    #[inline]
+    default fn ts_object_of(&self) -> Option<Rc<dyn ClassObject>> {
+        None
+    }
+}
+
+impl<T: ?Sized + ClassObject> TsObjectOf for Rc<T> {
+    #[inline]
+    fn ts_object_of(&self) -> Option<Rc<dyn ClassObject>> {
+        Some(ts_self_object(Rc::clone(self)))
+    }
+}
+
+/// See [`TsObjectOf`].
+#[doc(hidden)]
+#[inline]
+pub fn ts_object_of<T: ?Sized>(value: &T) -> Option<Rc<dyn ClassObject>> {
+    value.ts_object_of()
 }
