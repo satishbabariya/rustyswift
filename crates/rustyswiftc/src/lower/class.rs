@@ -1171,6 +1171,17 @@ impl<'a> Lcx<'a> {
             }
             // a `{ get set }` requirement's setter goes through the object's `&self` setter
             // a requirement returning `Self`: the object's hidden witness returning its reference
+            // (the setter of a `Self` property: the reference's own `__ts_set_ref_x`, which
+            // converts the value, `class_self.rs`)
+            if let Some(prop) = f.ident.name.as_str().strip_prefix("ts_set_")
+                && self.class_self_reqs.get(&name.name).is_some_and(|v| v.iter().any(|q| q.name == format!("__ts_set_ref_{prop}")))
+                && let Some(b) = crate::tokens::parse_items(&self.sess.psess, &format!("fn __b() {{ {}::__ts_set_ref_{prop}(self, newValue) }}", name.name), fsp).pop()
+                && let r::ItemKind::Fn(bf) = b.kind
+            {
+                f.body = bf.body;
+                items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
+                continue;
+            }
             let target = match f.ident.name.as_str().strip_prefix("ts_set_") {
                 Some(prop) if self.ix.protocols.get(&name.name).is_some_and(|p| p.settable.contains(prop)) => format!("__ts_set_ref_{prop}"),
                 _ => self.self_req_target(&name.name, f.ident.name.as_str(), arc).unwrap_or_else(|| f.ident.name.as_str().to_string()),

@@ -111,11 +111,20 @@ type covers parameters and results, and the reference impl does all the conversi
   (`[String: Self]`, `(Self, Int)`, `[[Self]]`), and a requirement may `throw`. The carrier
   type replaces each `Self` (`Result<OBJ, _>` for `throws`), and `map_shape` in
   `lower/class_self.rs` converts each level.
-- `Self` in a function type or a dictionary's key, or in a generic, `async` or settable
-  requirement: an error naming the protocol. Generic methods of class protocols are not supported
-  at all, `async` requirements go through a separate boxed member, and a settable `Self` property
-  would need the setter carrier for hierarchies too. A static requirement with `Self` keeps the
-  existing error for static requirements of class protocols.
+- A generic requirement gets a generic hidden member (its `where Self: Sized` dropped), an
+  `async` one an `async` hidden member, which the closure-member pass erases like any `async`
+  requirement (`dyncompat.rs`), and the calls await it. A settable `Self` property's
+  `__ts_set_ref_x` is a requirement with `Self` too (`__ts_self___ts_set_ref_x`); its `&mut self`
+  `ts_set_x` is `where Self: Sized`, and the reference's calls the reference's `__ts_set_ref_x`.
+  Swift lets only a final class meet a settable `Self` property.
+- A protocol with a generic or `async` requirement is no supertrait of a dispatch trait
+  (`static_protocol`), so `impl P for dyn X__Class` has its own hidden members: each calls the
+  slot that the requirement's witness calls, or the protocol extension's implementation on the
+  root's reference (`class_self_impls`). See `class-protocol-generics.md`.
+- `Self` in a function type or a dictionary's key: an error naming the protocol. A function
+  type would need a carrier in each direction (a closure that converts its arguments back), and
+  a key needs `Hashable` objects; Swift lets only final classes meet the first. A static
+  requirement with `Self` keeps the existing error for static requirements of class protocols.
 - A protocol extension's implementation of such a requirement is moved to a hidden trait member
   `__ts_default_m` (`where Self: Sized + Clone + ObjectRef`). The requirement keeps no body, and
   the object of a class without its own witness implements `__ts_self_m` by calling the default
@@ -123,7 +132,8 @@ type covers parameters and results, and the reference impl does all the conversi
   otherwise). This works for another module's protocol too.
 - Swift's rule for non-final classes is now checked (`inherit::self_conformances`): a requirement
   with `Self` in a result or property type other than `Self` or `Self?` (`-> [Self]`) cannot be
-  met by a non-final class.
+  met by a non-final class, nor by a protocol extension's implementation in one, and a property
+  requirement of type `Self` or `Self?` needs a property of that type.
 - A `Self` argument whose object is not of the witness's class cannot occur in Swift. Here it
   would trap ("a 'Self' of another class").
 

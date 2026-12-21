@@ -976,6 +976,13 @@ impl<'a> Lcx<'a> {
         })
     }
 
+    /// Is the `any P` companion of class protocol `p` (`assoc_exist.rs`) a supertrait of the
+    /// dispatch traits of the classes that adopt it? For a class protocol with a generic
+    /// requirement, which is not dyn-compatible itself.
+    pub fn companion_supertrait(&self, p: &str) -> bool {
+        self.static_protocol(p) && self.pat_exist.get(p).is_some_and(|i| i.class_generic && i.unsupported.is_none())
+    }
+
     /// Does member `m` of class `c` meet a requirement of a `static_protocol` that a class of
     /// `c`'s hierarchy adopts?
     fn static_witness(&self, c: &str, m: &Item) -> bool {
@@ -1731,8 +1738,14 @@ impl<'a> Lcx<'a> {
             // the protocols this class adopts are supertraits: `dyn C__Class` conforms, and a
             // subclass inherits the conformance
             let inherited = sup.as_ref().map(|p| self.chain_protocols(p)).unwrap_or_default();
-            for q in chain_protos.iter().filter(|q| !inherited.contains(q) && !self.static_protocol(q)) {
-                bounds.push(self.rb.trait_bound(self.rb.path(&[q], nsp), false));
+            for q in chain_protos.iter().filter(|q| !inherited.contains(q)) {
+                if !self.static_protocol(q) {
+                    bounds.push(self.rb.trait_bound(self.rb.path(&[q], nsp), false));
+                } else if self.companion_supertrait(q) {
+                    // a class protocol with a generic requirement: its `any P` companion, which
+                    // is dyn-compatible, so the class's reference converts to `any P`
+                    bounds.push(self.rb.trait_bound(self.rb.path(&[&format!("__TsDyn_{q}")], nsp), false));
+                }
             }
             let id = self.rb.ident(&format!("{cname}__Class"), nsp);
             out.push(self.rb.trait_(id, g.clone(), bounds, trait_items, public, sp));
@@ -2196,7 +2209,7 @@ impl<'a> Lcx<'a> {
                 continue;
             }
             let Some(pi) = self.ix.protocols.get(&p).cloned() else { continue };
-            let reqs: Vec<Box<r::Fn>> = wits.iter().filter(|f| pi.is_witness(f.ident.name.as_str())).cloned().collect();
+            let reqs: Vec<Box<r::Fn>> = wits.iter().filter(|f| pi.is_witness(super::expr::swift_method_name(f.ident.name.as_str()))).cloned().collect();
             let mut items = ThinVec::new();
             // a requirement met by a slot renamed by `slot_alias` (#378): `fn speak(&self) {
             // self.ts_Animal_speak() }`, which dispatches
@@ -2406,7 +2419,7 @@ impl<'a> Lcx<'a> {
         let mut wits: Vec<(Box<r::Fn>, String)> = vec![];
         for y in up {
             for (mut f, target) in self.hier_class(y).map(|h| h.static_wits.clone()).unwrap_or_default() {
-                if wits.iter().any(|(w, _)| w.ident.name == f.ident.name) || !pi.is_witness(f.ident.name.as_str()) {
+                if wits.iter().any(|(w, _)| w.ident.name == f.ident.name) || !pi.is_witness(super::expr::swift_method_name(f.ident.name.as_str())) {
                     continue;
                 }
                 self.subst_fn(x, y, &mut f);
@@ -2455,8 +2468,14 @@ impl<'a> Lcx<'a> {
         let preds: Vec<String> = self
             .chain_protocols(c)
             .into_iter()
-            .filter(|p| !self.ix.class_protocols.contains(p) && !self.static_protocol(p))
-            .map(|p| format!("::std::rc::Rc<__X>: {p}"))
+            .filter_map(|p| {
+                if !self.ix.class_protocols.contains(&p) && !self.static_protocol(&p) {
+                    Some(format!("::std::rc::Rc<__X>: {p}"))
+                } else {
+                    // (the companion supertrait of a class protocol with a generic requirement)
+                    self.companion_supertrait(&p).then(|| format!("::std::rc::Rc<__X>: __TsDyn_{p}"))
+                }
+            })
             .collect();
         let wh = if preds.is_empty() { String::new() } else { format!(" where {}", preds.join(", ")) };
         let (g, p) = self.gp(c);

@@ -1376,7 +1376,7 @@ impl<'a> Lcx<'a> {
                 }
                 (ExprKind::Closure(_), _) => continue,
                 // (`borrow xs` binds a `Sequence` parameter to `xs`'s type: its elements are `xs`'s)
-                _ => match self.type_of(unborrowed(&args[i].value)) {
+                _ => match self.type_of(unborrowed(&args[i].value)).or_else(|| class_metatype_arg(&args[i].value)) {
                     Some(t) => self.norm_ty(&t),
                     None => continue,
                 },
@@ -1412,7 +1412,7 @@ impl<'a> Lcx<'a> {
             if matches!(args[i].value.kind, ExprKind::Closure(_)) {
                 continue;
             }
-            let Some(at) = self.type_of(unborrowed(&args[i].value)) else { continue };
+            let Some(at) = self.type_of(unborrowed(&args[i].value)).or_else(|| class_metatype_arg(&args[i].value)) else { continue };
             let (pt, at) = (self.norm_cow(&p.ty), self.norm_cow(&at));
             for g in &f.generics {
                 if !map.contains_key(g)
@@ -2558,4 +2558,18 @@ pub struct OperatorImpl {
 /// `String.UnicodeScalarView` (`Substring.UnicodeScalarView`)
 fn scalar_view(segs: &[PathSegment]) -> bool {
     matches!(segs, [a, b] if matches!(a.name.name.as_str(), "String" | "Substring") && a.generic_args.is_empty() && b.name.name == "UnicodeScalarView")
+}
+
+/// `A.self` of a class with subclasses has no type here (its metatype is lowered apart), but as
+/// an argument for a `T.Type` parameter it binds `T` to `A` (`gen(x, A.self)?.name`).
+fn class_metatype_arg(e: &Expr) -> Option<Type> {
+    let ExprKind::Member(t, n) = &e.kind else { return None };
+    if n.name != "self" {
+        return None;
+    }
+    let TypeKind::Path(segs) = super::expr::type_of_type_expr(t)?.kind else { return None };
+    match segs.as_slice() {
+        [s] if s.generic_args.is_empty() => Some(super::meta::metatype_of(&s.name.name)),
+        _ => None,
+    }
 }

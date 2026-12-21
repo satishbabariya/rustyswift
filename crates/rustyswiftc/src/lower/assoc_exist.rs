@@ -49,6 +49,8 @@ pub struct PatExist {
     pub unsupported: Option<String>,
     /// a protocol of this module whose companion this crate writes
     pub emit: bool,
+    /// a class protocol with a generic requirement, whose module always writes its companion
+    pub class_generic: bool,
     /// members that a value of `any P` cannot call (name → why)
     pub uncallable: HashMap<String, String>,
     /// the protocols of the program it refines (after `compute_pat_existentials`: all its
@@ -230,6 +232,22 @@ struct Member {
 
 impl<'a> Lcx<'a> {
     /// The protocols with associated types, and whether (and how) `any P` exists for each.
+    /// The class protocols with an `async` instance requirement that get a companion: a public
+    /// one (of a library, or another module's), or one a class of a hierarchy adopts.
+    fn async_class_protocols(&self, all: &[(ProtocolDecl, bool, bool)]) -> std::collections::HashSet<String> {
+        let in_hierarchy = |c: &str| self.ix.hierarchy.superclass.contains_key(c) || self.ix.hierarchy.subclasses.get(c).is_some_and(|v| !v.is_empty());
+        all.iter()
+            .filter(|(p, local, public)| {
+                let n = &p.name.name;
+                self.ix.class_protocols.contains(n)
+                    && p.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if f.effects.is_async && !m.mods.is_static))
+                    && ((*public && (!*local || super::globals::makes_library(self.sess)))
+                        || self.ix.conformances.iter().any(|(c, ps)| self.ix.classes.contains_key(c) && in_hierarchy(c) && ps.iter().any(|q| self.ix.owners_for(q).iter().any(|o| o == n))))
+            })
+            .map(|(p, ..)| p.name.name.clone())
+            .collect()
+    }
+
     pub fn compute_pat_existentials(&mut self, file: &File) {
         // every protocol of the program; those with associated types of their own or inherited
         let mut all: Vec<(ProtocolDecl, bool, bool)> = vec![];
@@ -255,6 +273,11 @@ impl<'a> Lcx<'a> {
                 .filter(|(p, ..)| p.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if !f.generics.params.is_empty())))
                 .map(|(p, ..)| p.name.name.clone()),
         );
+        // (and a class protocol with an `async` requirement that a class of a hierarchy of this
+        // module adopts, or a library's public one: its companion is a supertrait of the
+        // dispatch trait, which the protocol cannot be, `hier.rs`)
+        let async_class = self.async_class_protocols(&all);
+        pat.extend(async_class.iter().cloned());
         loop {
             let more: Vec<String> = all.iter().filter(|(p, ..)| !pat.contains(&p.name.name) && parents_of(p).iter().any(|q| pat.contains(q))).map(|(p, ..)| p.name.name.clone()).collect();
             if more.is_empty() {
@@ -369,7 +392,11 @@ impl<'a> Lcx<'a> {
             info.unsupported = why;
             let head = format!("Type {{ kind: Path([PathSegment {{ name: Ident {{ name: {n:?}, ");
             let used = ["Any([", "ty: Some(", "ret: Some(", "Array(", "Optional("].iter().any(|pre| dump.contains(&format!("{pre}{head}")));
-            info.emit = *local && info.unsupported.is_none() && (used || (*public && (self.with_core || crate::stdlib_core::SHARED_PROTOCOLS.contains(&n.as_str())) && super::globals::makes_library(self.sess)));
+            // (a class protocol with a generic requirement: always, as the supertrait of the
+            // dispatch traits of the classes of hierarchies that adopt it, `hier.rs`)
+            let class_generic = info.class && (async_class.contains(n) || p.members.iter().any(|m| matches!(&m.kind, ItemKind::Func(f) if !f.generics.params.is_empty() && !m.mods.is_static)));
+            info.class_generic = class_generic;
+            info.emit = *local && info.unsupported.is_none() && (used || class_generic || (*public && (self.with_core || crate::stdlib_core::SHARED_PROTOCOLS.contains(&n.as_str())) && super::globals::makes_library(self.sess)));
             out.insert(n.clone(), info);
         }
         // what a protocol inherits: the associated types (and their erasure) of its ancestors,
@@ -611,7 +638,9 @@ impl<'a> Lcx<'a> {
         let TypeKind::Any(ps) = &vt.kind else { return None };
         let [pt] = ps.as_slice() else { return None };
         let p = crate::index::type_head_name(pt)?;
-        if !self.ix.protocols.contains_key(&p) || self.ix.class_protocols.contains(&p) {
+        // (a class protocol's `any P` conforms through its object, unless it has a companion,
+        // which forwards only some requirements: `uncallable`)
+        if !self.ix.protocols.contains_key(&p) || (self.ix.class_protocols.contains(&p) && !self.pat_exist.contains_key(&p)) {
             return None;
         }
         let bound = match &pty.kind {

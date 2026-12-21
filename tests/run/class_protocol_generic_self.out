@@ -1,0 +1,7 @@
+a a default 1 a default 1 a default 1 / a default 1
+b B took 1 B took q B took true / B took false
+gen 3 gen 3 default 1 gen 3 default 1 gen 3 default 1 / gen 3 default 1
+true false
+cast B took [1]
+true true
+a default 1 same B took 2.5 same gen x default 1 same

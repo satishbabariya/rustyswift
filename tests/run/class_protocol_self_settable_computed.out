@@ -1,0 +1,7 @@
+set b
+a->b b->nil
+set nil
+set b
+a->nil b->b
+set nil
+a->nil
