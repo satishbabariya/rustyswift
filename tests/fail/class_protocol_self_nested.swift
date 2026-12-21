@@ -1,14 +1,13 @@
-// error: a requirement of class-constrained protocol 'Indexed' with 'Self' inside another type, or that is generic, `throws`, `async` or settable, and takes or returns 'Self', is not supported in rustyswift yet
+// error: a requirement of class-constrained protocol 'Visiting' with 'Self' in a function type or a dictionary's key, or that is generic, `async` or settable and takes or returns 'Self', is not supported in rustyswift yet
 // not-error: E0308
 // not-error: E0277
 // not-error: E0038
-protocol Indexed: AnyObject {
+protocol Visiting: AnyObject {
     var key: String { get }
-    func index() -> [String: Self]
+    func visit(_ f: (Self) -> Void)
 }
-final class L: Indexed {
+final class L: Visiting {
     let key = "l"
-    func index() -> [String: L] { [key: self] }
+    func visit(_ f: (L) -> Void) { f(self) }
 }
-let l = L()
-print(l.index().keys.sorted())
+L().visit { print($0.key) }

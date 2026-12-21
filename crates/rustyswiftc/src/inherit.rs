@@ -1512,7 +1512,8 @@ fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet
                                 && !m.mods.is_static
                                 && labels(&f.params) == want
                             {
-                                let sig = crate::overloads::signature(&rf.name.name, &want);
+                                // (Swift names a method whose parameters are all unlabeled by its base name)
+                                let sig = if !want.is_empty() && want.iter().all(Option::is_none) { rf.name.name.clone() } else { crate::overloads::signature(&rf.name.name, &want) };
                                 diags.push(Diagnostic::error(f.name.span, format!("protocol '{}' requirement '{sig}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name)));
                             }
                         }

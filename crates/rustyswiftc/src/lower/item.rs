@@ -2002,11 +2002,16 @@ impl<'a> Lcx<'a> {
                     if kind == FnKind::TraitItem
                         && !m.mods.is_static
                         && let Some(body) = &f.body
-                        && (f.ret.as_ref().is_some_and(super::mentions_self_value) || self.self_types.last().is_some_and(|p| self.uses_class_self_reqs(p, body)))
+                        && (f.ret.as_ref().is_some_and(super::mentions_self_value) || self.self_types.last().is_some_and(|p| self.uses_class_self_reqs(p, body)) || casts_to_self(body))
                     {
                         let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], sp), false);
                         let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp), false);
-                        let pred = self.rb.where_bound(self.rb.ty_name("Self", sp), thin_vec![sized, clone], sp);
+                        let mut bounds = thin_vec![sized, clone];
+                        // (`x as? Self`: a downcast to the conforming type, `ts_any_cast`)
+                        if casts_to_self(body) {
+                            bounds.push(r::GenericBound::Outlives(r::Lifetime { id: r::DUMMY_NODE_ID, ident: rustc_span::Ident::new(rustc_span::kw::StaticLifetime, sp) }));
+                        }
+                        let pred = self.rb.where_bound(self.rb.ty_name("Self", sp), bounds, sp);
                         func.generics.where_clause.predicates.push(pred);
                         func.generics.where_clause.has_where_token = true;
                     }
@@ -3058,7 +3063,7 @@ impl<'a> Lcx<'a> {
                             let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                             func.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp));
                             func.generics.where_clause.has_where_token = true;
-                            class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: vec![], ret: shape, decl: func.clone(), span: id.span });
+                            class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: vec![], ret: shape, decl: func.clone(), span: id.span, has_default: false });
                         }
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
@@ -3121,8 +3126,10 @@ impl<'a> Lcx<'a> {
                                 _ => None,
                             }).collect();
                             match (params, ret) {
-                                (Some(ps), Some(ret)) if f.generics.params.is_empty() && f.effects.throws.is_none() && !f.effects.is_async && names.len() == ps.len() => {
-                                    class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: names.into_iter().zip(ps).collect(), ret, decl: func.clone(), span: f.name.span });
+                                (Some(ps), Some(ret)) if f.generics.params.is_empty() && !f.effects.is_async && names.len() == ps.len() => {
+                                    // (a `throws` one returns a `Result`)
+                                    let ret = if f.effects.throws.is_some() && ret.has_self() { super::class_self::SelfShape::Result(Box::new(ret)) } else { ret };
+                                    class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: names.into_iter().zip(ps).collect(), ret, decl: func.clone(), span: f.name.span, has_default: false });
                                 }
                                 _ => {
                                     class_self_bad.get_or_insert(f.name.span);
@@ -3414,10 +3421,32 @@ impl<'a> Lcx<'a> {
         let name = self.ident(&p.name);
         // (`class_self.rs`: each one's hidden `__ts_self_m`, which the references forward too)
         if class_self_bad.is_none() && !class_self.is_empty() {
-            for q in &class_self {
+            for q in class_self.iter_mut() {
                 if let Some(h) = self.class_self_hidden(q, sp) {
                     forward.push(h.clone());
                     items.push(self.rb.assoc(r::AssocItemKind::Fn(h), false, sp));
+                }
+                // a protocol extension's implementation: `__ts_default_m`, called on the
+                // reference of a class without a witness of its own (`class_self_impls`); the
+                // requirement itself has none, every impl has its own
+                if q.decl.body.is_some() {
+                    let mut d = q.decl.clone();
+                    d.ident = rustc_span::Ident::from_str_and_span(&format!("__ts_default_{}", q.name), d.ident.span);
+                    let dsp = d.sig.span;
+                    // (`Self` is a reference: copied, compared with `===`)
+                    let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], dsp), false);
+                    let oref = self.rb.trait_bound(self.rb.global_path(&["rustyswift_rt", "ObjectRef"], dsp), false);
+                    d.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", dsp), thin_vec![clone, oref], dsp));
+                    items.push(self.rb.assoc(r::AssocItemKind::Fn(d), false, sp));
+                    for a in items.iter_mut() {
+                        if let r::AssocItemKind::Fn(f) = &mut a.kind
+                            && f.ident.name.as_str() == q.name
+                        {
+                            f.body = None;
+                        }
+                    }
+                    q.decl.body = None;
+                    q.has_default = true;
                 }
             }
             self.class_self_reqs.insert(p.name.name.clone(), class_self);
@@ -3541,7 +3570,7 @@ impl<'a> Lcx<'a> {
             }
         }
         if let Some(at) = class_self_bad {
-            self.err(at, format!("a requirement of class-constrained protocol '{}' with 'Self' inside another type, or that is generic, `throws`, `async` or settable, and takes or returns 'Self', is not supported in rustyswift yet", p.name.name));
+            self.err(at, format!("a requirement of class-constrained protocol '{}' with 'Self' in a function type or a dictionary's key, or that is generic, `async` or settable and takes or returns 'Self', is not supported in rustyswift yet", p.name.name));
         } else if class_proto {
             if forwardable && !generic_req {
                 // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)
@@ -3605,6 +3634,12 @@ impl<'a> Lcx<'a> {
             ItemKind::Func(f) => !m.mods.is_static && f.generics.params.is_empty(),
             _ => member_ok(m),
         };
+        // an extension's method returning `Self` (`func me() -> Self`, `-> Self?`): `where Self:
+        // Sized + Clone` (`member_into_inner`), so not part of `dyn P` either
+        let self_result_ok = |m: &Item| match &m.kind {
+            ItemKind::Func(f) => !m.mods.is_static && f.generics.params.is_empty() && f.body.is_some() && !f.params.iter().any(|q| mentions_self(&q.ty)),
+            _ => false,
+        };
         // a protocol with static or initializer requirements (or static extension members) whose
         // existential the program uses (`any P`, or `P` as a value's type), or that is public (a
         // client may use it): those members are `where Self: Sized`, so `any P` exists, and they
@@ -3658,7 +3693,7 @@ impl<'a> Lcx<'a> {
                 && p.primary.is_empty()
                 && p.where_clause.is_empty()
                 && p.members.iter().all(|m| requirement_ok(m) || (ex && static_ok(m) && !matches!(&m.kind, ItemKind::Func(f) if !f.generics.params.is_empty())))
-                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(|m| member_ok(m) || (required(m) && requirement_ok(m)) || (ex && m.mods.is_static && matches!(&m.kind, ItemKind::Func(f) if f.generics.params.is_empty()))))
+                && own_exts.all(|x| x.where_clause.is_empty() && x.members.iter().all(|m| member_ok(m) || (required(m) && requirement_ok(m)) || self_result_ok(m) || (ex && m.mods.is_static && matches!(&m.kind, ItemKind::Func(f) if f.generics.params.is_empty()))))
             {
                 set.insert(name.clone());
             }
@@ -4735,4 +4770,9 @@ fn is_elem_path(t: &Type, n: &str) -> bool {
 /// `~Copyable`, as a generic parameter's bound.
 fn suppresses_copyable(b: &Type) -> bool {
     matches!(&b.kind, TypeKind::Suppressed(inner) if type_head_name(inner).as_deref() == Some("Copyable"))
+}
+
+/// Does a body cast to `Self` (`x as? Self`, `x is Self`, `x as! Self`)?
+fn casts_to_self(body: &rustyswift_syntax::ast::Block) -> bool {
+    !super::class::walk_block(body, &mut |e| !matches!(&e.kind, ExprKind::Cast(_, _, t) if matches!(t.kind, TypeKind::SelfType)))
 }
