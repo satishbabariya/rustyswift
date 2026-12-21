@@ -72,6 +72,8 @@ jobs:
           target/fuzz/rustyswift-fuzz parse --seed 1 --execs 20000 --time 180 --corpus tests --corpus examples \
             --known tests/robustness/known.txt --out tests/out/fuzz
           ICE_TIMEOUT=30 ICE_FUZZ_SECS=60 tests/robustness/ice.sh
+      - name: Stack budget (stack use per level of a deep expression; tests/robustness/stack_budget.sh)
+        run: ./tests/robustness/stack_budget.sh
       - name: Upload robustness findings
         if: failure()
         uses: actions/upload-artifact@v4

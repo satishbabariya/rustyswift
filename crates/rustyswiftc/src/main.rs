@@ -986,12 +986,15 @@ fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
     args.len() != n
 }
 
-/// Stack size of the compiler thread (see `main`). A level of the longest chain the parser
-/// accepts (`MAX_CHAIN`, 4096 calls `f()()…`) takes about 80 KiB of stack in a debug build, in
-/// `call` and `expr_with_unguarded`, so that chain needs about 340 MiB; 256 MiB overflowed
-/// (`deep:call_chain_4096` in tests/robustness/ice.sh). rustc's `ensure_sufficient_stack` is not
-/// in this toolchain's rustc-dev, so the stack is sized for the bound instead.
-const COMPILER_STACK: usize = 512 << 20;
+/// Stack size of the compiler thread (see `main`). The passes after the parser, ours and rustc's,
+/// recurse once per level of an expression tree, and the parser bounds its height
+/// (`MAX_TREE_HEIGHT`, 6000 levels; nesting, at up to about 27 KiB a level, only to `MAX_DEPTH`,
+/// 128). A link of a chain takes 3 to 8 KiB in a debug build (less in release), so the worst
+/// tree at that bound, two nested chains of `x[0][0]…`, needs about 48 MiB, most of it in
+/// rustc's own passes (AST lowering); this leaves more than twice that to spare. rustc's
+/// `ensure_sufficient_stack` is not in this toolchain's rustc-dev, so the stack is sized for the
+/// bound instead. `tests/robustness/stack_budget.sh` keeps the cost per level within budget.
+const COMPILER_STACK: usize = 128 << 20;
 
 #[cfg(target_os = "linux")]
 mod use_jemalloc {
@@ -1144,8 +1147,9 @@ fn main() -> ExitCode {
     // rustc runs the compiler (and so our parser and lowering) on a thread with an 8 MiB
     // stack. rustyswift's lowering recurses once per link of an expression chain, and so do
     // rustc's own passes on the AST it is given, so a long `a + b + …` chain overflowed it
-    // (issue #84). The parser bounds nesting and chain length (`MAX_DEPTH`, `MAX_CHAIN`);
-    // this stack covers those bounds with room to spare. Only touched pages are committed.
+    // (issue #84). The parser bounds nesting, chain length and the height of the tree
+    // (`MAX_DEPTH`, `MAX_CHAIN`, `MAX_TREE_HEIGHT`); this stack covers those bounds with room
+    // to spare. Only touched pages are committed.
     // `RUST_MIN_STACK` still overrides it.
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         let _ = rustc_interface::util::STACK_SIZE.set(COMPILER_STACK);

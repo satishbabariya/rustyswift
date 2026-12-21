@@ -120,6 +120,41 @@ fn long_chains() {
     }
 }
 
+/// A chain at the leaf of another (`(a + … + b) + c + …`) makes the tree as tall as both
+/// together; MAX_TREE_HEIGHT bounds that, so 40 nested chains of 4000 links are one error
+/// (they overflowed every later pass), while two of 2900 still parse.
+#[test]
+fn nested_chains() {
+    // (what, prefix, leaf, link)
+    let chains: &[(&str, &str, &str, &str)] = &[
+        ("binary", "let v = ", "1", " + 1"),
+        ("call", "let v = ", "f", "()"),
+        ("subscript", "let v = ", "x", "[0]"),
+        ("else if", "", "if x {} else ", ""),
+    ];
+    let nest = |leaf: &str, link: &str, k: usize, n: usize| {
+        if link.is_empty() {
+            // `if x {} else …×n { if x {} else …×n {} }`
+            let mut e = format!("{}{{}}", leaf.repeat(n));
+            for _ in 1..k {
+                e = format!("{}{{ {e} }}", leaf.repeat(n));
+            }
+            return e;
+        }
+        let mut e = leaf.to_string();
+        for _ in 0..k {
+            e = format!("({e}{})", link.repeat(n));
+        }
+        e
+    };
+    for &(what, prefix, leaf, link) in chains {
+        assert_clean(format!("{prefix}{}", nest(leaf, link, 2, 2900)), what);
+        let errs = errors_on_8mib(format!("{prefix}{}", nest(leaf, link, 40, 4000)));
+        assert_eq!(errs.iter().filter(|e| e.contains("expression is too complex")).count(), 1, "{what}: {:?}", &errs[..errs.len().min(4)]);
+        assert!(errs.len() <= 5, "{what}: {:?}", &errs[..errs.len().min(8)]);
+    }
+}
+
 /// #82: string interpolation nesting is bounded in the lexer, closed or not.
 #[test]
 fn deep_interpolation() {

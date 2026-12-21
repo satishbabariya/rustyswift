@@ -387,17 +387,30 @@ impl<'a> Parser<'a> {
     /// `if c {…} else if d {…} … else {…}`. The `else if` chain is parsed with a loop (it can be
     /// long), then folded into nested `IfExpr`s; past `MAX_CHAIN` branches it is an error (#81).
     pub(crate) fn parse_if_expr(&mut self) -> Expr {
+        let outer = self.take_height();
+        let e = self.parse_if_chain();
+        self.hang_below(outer, 0);
+        e
+    }
+
+    fn parse_if_chain(&mut self) -> Expr {
         let mut arms = Vec::new();
         let mut links = 0;
         let mut else_branch = None;
         loop {
             let lo = self.bump().span; // if
+            // the `n`th arm hangs `n` levels down the folded tree (`MAX_TREE_HEIGHT`)
+            let tree = self.take_height();
             let conds = self.parse_conditions();
             let then_block = self.parse_block();
             links += 1;
             if links == super::MAX_CHAIN + 1 {
                 let sp = self.prev_span;
                 self.error(sp, format!("`if` has too many `else if` branches (more than {})", super::MAX_CHAIN));
+            }
+            self.hang_below(tree, links);
+            if !self.height_ok() {
+                links = links.max(super::MAX_CHAIN + 2);
             }
             if links <= super::MAX_CHAIN {
                 arms.push((lo, conds, then_block));
@@ -406,7 +419,12 @@ impl<'a> Parser<'a> {
                 break;
             }
             if !self.at_kw(Keyword::If) {
+                let tree = self.take_height();
                 let b = self.parse_block();
+                self.hang_below(tree, links);
+                if !self.height_ok() {
+                    links = links.max(super::MAX_CHAIN + 2);
+                }
                 if links <= super::MAX_CHAIN {
                     else_branch = Some(ElseBranch::Block(b));
                 }

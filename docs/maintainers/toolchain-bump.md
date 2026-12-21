@@ -108,6 +108,9 @@ The full gate, in this order (each step needs the previous one to pass):
 Also run these:
 - `tests/robustness/ice.sh`: no internal compiler errors on any program we have. A new rustc can
   ICE on an AST it used to accept, for example because of a node id or span invariant.
+- `tests/robustness/stack_budget.sh`: rustc's own passes recurse once per level of the AST we give
+  them, so a new rustc can need more stack for a deep program. If it fails, see `COMPILER_STACK` in
+  `crates/rustyswiftc/src/main.rs`.
 - `scripts/install.sh` into a temporary directory, then run a program through the installed
   `rustyswift`. This checks the rpath to `librustc_driver-*.so` and the runtime rlib that `build.rs`
   compiles.
