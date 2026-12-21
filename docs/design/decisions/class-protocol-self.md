@@ -107,11 +107,20 @@ type covers parameters and results, and the reference impl does all the conversi
 
 ## Deviations and errors
 
-- `Self` nested in another type (other than `Self?` and `[Self]`), or in a generic, `throws`,
-  `async` or settable requirement: an error naming the protocol. A static requirement with `Self`
-  keeps the existing error for static requirements of class protocols.
-- A class that relies on a protocol extension's implementation of such a requirement: an error
-  naming the class.
+- `Self` may be nested in optionals, arrays, tuples and dictionary values, at any depth
+  (`[String: Self]`, `(Self, Int)`, `[[Self]]`), and a requirement may `throw`. The carrier
+  type replaces each `Self` (`Result<OBJ, _>` for `throws`), and `map_shape` in
+  `lower/class_self.rs` converts each level.
+- `Self` in a function type or a dictionary's key, or in a generic, `async` or settable
+  requirement: an error naming the protocol. Generic methods of class protocols are not supported
+  at all, `async` requirements go through a separate boxed member, and a settable `Self` property
+  would need the setter carrier for hierarchies too. A static requirement with `Self` keeps the
+  existing error for static requirements of class protocols.
+- A protocol extension's implementation of such a requirement is moved to a hidden trait member
+  `__ts_default_m` (`where Self: Sized + Clone + ObjectRef`). The requirement keeps no body, and
+  the object of a class without its own witness implements `__ts_self_m` by calling the default
+  on its own reference (`self.__self_Root()` in a hierarchy, the stored self reference
+  otherwise). This works for another module's protocol too.
 - Swift's rule for non-final classes is now checked (`inherit::self_conformances`): a requirement
   with `Self` in a result or property type other than `Self` or `Self?` (`-> [Self]`) cannot be
   met by a non-final class.

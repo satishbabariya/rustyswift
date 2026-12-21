@@ -177,9 +177,8 @@ Differences:
 - `any P` of a protocol with associated types: a protocol with a `where` clause other than
   bounds on its associated types or `==` on an inherited one, or a class-constrained one that
   refines `Sendable`, has no `any P` yet (an error). A class-constrained protocol's requirement
-  can have `Self` only as itself, `Self?` or `[Self]`, and not in a generic, `throws`, `async` or
-  settable one, and a class cannot rely on a protocol extension's implementation of such a
-  requirement (errors). A generic
+  cannot have `Self` in a function type or a dictionary's key, or in a generic, `async` or
+  settable requirement (errors). A generic
   requirement called on `any P` gets `Any` for its type parameters (a type parameter with a
   constraint other than `CustomStringConvertible` is an error there, and so is opening such an
   `any P`). `any Hashable` (and `any Equatable`, `any Comparable`) values compare with `==`,
@@ -371,8 +370,10 @@ Another module's subclass can override a library's `open` generic method only wh
 parameter is constrained by one protocol and is only the type of parameters passed by value; the
 method's bodies then see each type parameter as the erased `any P`, so `T.self` names that type.
 A method returning `Self` has the type of the class it is called on, as in Swift, and a class
-meets a protocol requirement returning `Self`, but not through the protocol extension's
-implementation of that requirement (implement it in the class).
+meets a protocol requirement returning `Self`. It meets it through the protocol extension's
+implementation only for a class-constrained protocol (otherwise implement it in the class).
+`x as? Self`, `x is Self` and `x as! Self` in a class's methods check the dynamic class of
+`self`, as Swift does.
 
 **Why:** a class is an `Rc` to its storage, so a move is what Rust does with an `Rc`, and `copy`
 is `Rc::clone`. A class with subclasses is a trait object (`Rc<dyn Animal__Class>`), and the

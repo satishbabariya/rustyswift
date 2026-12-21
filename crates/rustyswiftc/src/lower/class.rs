@@ -1309,6 +1309,53 @@ impl<'a> Lcx<'a> {
         Some(self.rb.cast(p, t, sp))
     }
 
+    /// `x as? Self`, `x is Self`, `x as! Self` in an instance method of a class with subclasses:
+    /// the cast to the class, then whether the object is of the receiver's dynamic class or a
+    /// subclass of it (`ts_is_kind`). Swift's `Self` is the dynamic class; the cast to the static
+    /// one alone would accept a `Base` in a `Sub`'s method.
+    fn class_self_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if self.in_self_cast || kind == CastKind::As || !matches!(ty.kind, TypeKind::SelfType) || !self.fns.last().is_some_and(|f| !f.is_static && !f.top_level) {
+            return None;
+        }
+        let c = self.self_types.last().cloned()?;
+        if !self.ix.classes.contains_key(&c) || !self.is_dispatch_class(&c) {
+            return None;
+        }
+        let diags = self.diags.len();
+        self.in_self_cast = true;
+        let d = self.class_cast(inner, CastKind::AsOptional, ty, sp);
+        self.in_self_cast = false;
+        let d = d?;
+        // (the cast to the static class may always succeed: not to `Self`)
+        let mut i = diags;
+        while i < self.diags.len() {
+            let m = &self.diags[i].message;
+            if m.contains("always succeeds") || m.contains("is always true") {
+                self.diags.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        let me = Expr { kind: ExprKind::SelfValue, span: ty.span };
+        let me = self.expr(&me);
+        let k = self.rb.call_global(&["rustyswift_rt", "ClassObject", "ts_kind_id"], thin_vec![self.rb.addr_of(false, me, sp)], sp);
+        let x = self.gensym("x");
+        let param = self.rb.param(self.rb.pat_ident(&x, false, sp), self.rb.ty_infer(sp), sp);
+        let test = self.rb.call_global(&["rustyswift_rt", "ts_is_kind"], thin_vec![self.rb.expr_ident(&x, sp), self.rb.expr_ident("__ts_kind", sp)], sp);
+        let clo = self.rb.closure(thin_vec![param], None, self.rb.block_expr(self.rb.block_of_expr(test), None), false, sp);
+        let f = self.rb.method(d, "filter", sp, thin_vec![clo], sp);
+        let f = match kind {
+            CastKind::Is => self.rb.method(f, "is_some", sp, ThinVec::new(), sp),
+            CastKind::AsForce => {
+                let msg = format!("Could not cast value to '{}.{c}'", self.module_name());
+                self.rb.method(f, "expect", sp, thin_vec![self.rb.str_lit(&msg, sp)], sp)
+            }
+            _ => f,
+        };
+        let stmts = thin_vec![self.rb.local(self.rb.pat_ident("__ts_kind", false, sp), None, Some(k), None, sp), self.rb.tail(f)];
+        Some(self.rb.block_expr(self.rb.block(stmts, sp), None))
+    }
+
     fn expr_with_none(&mut self, e: &Expr) -> PExpr {
         self.expr_expect(e, None)
     }
@@ -1317,6 +1364,9 @@ impl<'a> Lcx<'a> {
     /// `….is_some()`, `x as! C` → `….expect(…)`, for a class `C` and a class existential or
     /// class reference `x`. `None` for any other cast.
     pub fn class_cast(&mut self, inner: &Expr, kind: CastKind, ty: &Type, sp: rustc_span::Span) -> Option<PExpr> {
+        if let Some(v) = self.class_self_cast(inner, kind, ty, sp) {
+            return Some(v);
+        }
         if kind != CastKind::As && self.class_of_type(ty).is_none() {
             return self.error_value_cast(inner, kind, ty, sp);
         }

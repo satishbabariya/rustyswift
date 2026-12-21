@@ -25,16 +25,28 @@ use super::Lcx;
 use rustyswift_syntax::ast::{Type, TypeKind};
 
 /// Where a requirement's `Self` is.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum SelfShape {
     /// not at all
     No,
     /// `Self`
     Plain,
-    /// `Self?`
-    Opt,
+    /// `Self?`, `[Self]?`
+    Opt(Box<SelfShape>),
     /// `[Self]`
-    Vec,
+    Vec(Box<SelfShape>),
+    /// `(Self, Int)`
+    Tuple(Vec<SelfShape>),
+    /// `[String: Self]` (`Self` in the values)
+    Dict(Box<SelfShape>),
+    /// the result of a `throws` requirement
+    Result(Box<SelfShape>),
+}
+
+impl SelfShape {
+    pub fn has_self(&self) -> bool {
+        !matches!(self, SelfShape::No)
+    }
 }
 
 /// An instance requirement of a class-constrained protocol that takes or returns `Self`.
@@ -48,65 +60,72 @@ pub struct ClassSelfReq {
     /// the trait's declaration of the requirement
     pub decl: Box<r::Fn>,
     pub span: rustyswift_syntax::Span,
+    /// a protocol extension implements it (the trait's `__ts_default_m`)
+    pub has_default: bool,
 }
 
 const OBJ: &str = "::std::rc::Rc<dyn ::rustyswift_rt::ClassObject>";
 
 /// The shape of `Self` in a requirement's type, `None` when it is somewhere a requirement of a
-/// class-constrained protocol cannot have it yet.
+/// class-constrained protocol cannot have it yet (a function's type, a dictionary's key).
 pub fn self_shape(t: &Type) -> Option<SelfShape> {
     if !super::mentions_self_value(t) {
         return Some(SelfShape::No);
     }
     match &t.kind {
         TypeKind::SelfType => Some(SelfShape::Plain),
-        TypeKind::Optional(w) if matches!(w.kind, TypeKind::SelfType) => Some(SelfShape::Opt),
-        TypeKind::Array(w) if matches!(w.kind, TypeKind::SelfType) => Some(SelfShape::Vec),
+        TypeKind::Optional(w) => Some(SelfShape::Opt(Box::new(self_shape(w)?))),
+        TypeKind::Array(w) => Some(SelfShape::Vec(Box::new(self_shape(w)?))),
+        TypeKind::Tuple(ts, _) => Some(SelfShape::Tuple(ts.iter().map(self_shape).collect::<Option<_>>()?)),
+        TypeKind::Dictionary(k, v) if !super::mentions_self_value(k) => Some(SelfShape::Dict(Box::new(self_shape(v)?))),
         _ => None,
     }
 }
 
-fn carrier(s: SelfShape, orig: &str) -> String {
-    match s {
-        SelfShape::No => orig.to_string(),
-        SelfShape::Plain => OBJ.to_string(),
-        SelfShape::Opt => format!("::std::option::Option<{OBJ}>"),
-        SelfShape::Vec => format!("::std::vec::Vec<{OBJ}>"),
+/// A lowered type with each `Self` the carrier, `Rc<dyn ClassObject>` (as source; a projection
+/// `<Self as P>::A` keeps its `Self`).
+fn carrier_ty(t: &r::Ty) -> String {
+    let src = pprust::ty_to_string(t);
+    let mut out = String::new();
+    let mut rest = src.as_str();
+    while let Some(i) = rest.find("Self") {
+        let before = rest[..i].chars().last();
+        let after = &rest[i + 4..];
+        let word = !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        out.push_str(&rest[..i]);
+        out.push_str(if word && !after.starts_with(" as ") { OBJ } else { "Self" });
+        rest = after;
     }
+    out.push_str(rest);
+    out
 }
 
-/// `v` (of shape `s`) converted elementwise by `f` (a function path or closure).
-fn map_shape(s: SelfShape, v: &str, f: &str) -> String {
+/// `v` (of shape `s`) with each `Self` in it converted by `f` (a function path or closure);
+/// `d` keeps the bindings of nested closures apart.
+fn map_shape(s: &SelfShape, v: &str, f: &str, d: usize) -> String {
+    let x = format!("__x{d}");
     match s {
         SelfShape::No => v.to_string(),
         SelfShape::Plain => format!("({f})({v})"),
-        SelfShape::Opt => format!("{v}.map({f})"),
-        SelfShape::Vec => format!("{v}.into_iter().map({f}).collect::<::std::vec::Vec<_>>()"),
+        SelfShape::Opt(w) | SelfShape::Result(w) => format!("{v}.map(|{x}| {})", map_shape(w, &x, f, d + 1)),
+        SelfShape::Vec(w) => format!("{v}.into_iter().map(|{x}| {}).collect::<::std::vec::Vec<_>>()", map_shape(w, &x, f, d + 1)),
+        SelfShape::Dict(w) => format!("{v}.into_iter().map(|(__k{d}, {x})| (__k{d}, {})).collect::<::std::collections::HashMap<_, _>>()", map_shape(w, &x, f, d + 1)),
+        SelfShape::Tuple(ws) => {
+            let names: Vec<String> = (0..ws.len()).map(|i| format!("__t{d}_{i}")).collect();
+            let parts: Vec<String> = ws.iter().zip(&names).map(|(w, n)| map_shape(w, n, f, d + 1)).collect();
+            format!("{{ let ({}) = {v}; ({},) }}", names.join(", "), parts.join(", "))
+        }
     }
-}
-
-/// The type inside `Option<T>` / `Vec<T>` (or `t` itself), as source.
-fn element_ty(s: SelfShape, t: &r::Ty) -> String {
-    if matches!(s, SelfShape::Opt | SelfShape::Vec)
-        && let r::TyKind::Path(None, p) = &t.kind
-        && let Some(seg) = p.segments.last()
-        && let Some(args) = &seg.args
-        && let r::GenericArgs::AngleBracketed(a) = &**args
-        && let Some(r::AngleBracketedArg::Arg(r::GenericArg::Type(x))) = a.args.first()
-    {
-        return pprust::ty_to_string(x);
-    }
-    pprust::ty_to_string(t)
 }
 
 impl Lcx<'_> {
     /// `fn __ts_self_m(&self, other: Rc<dyn ClassObject>) -> bool { unreachable!() }`, the hidden
     /// item of requirement `q` (its default is never used: every object's impl has its own).
     pub fn class_self_hidden(&self, q: &ClassSelfReq, sp: rustc_span::Span) -> Option<Box<r::Fn>> {
-        let tys: Vec<String> = q.decl.sig.decl.inputs.iter().filter(|p| !p.is_self()).map(|p| pprust::ty_to_string(&p.ty)).collect();
-        let params: Vec<String> = q.params.iter().zip(&tys).map(|((n, s), t)| format!("#[allow(unused_variables)] {n}: {}", carrier(*s, t))).collect();
+        let tys: Vec<String> = q.decl.sig.decl.inputs.iter().filter(|p| !p.is_self()).map(|p| carrier_ty(&p.ty)).collect();
+        let params: Vec<String> = q.params.iter().zip(&tys).map(|((n, _), t)| format!("#[allow(unused_variables)] {n}: {t}")).collect();
         let ret = match &q.decl.sig.decl.output {
-            r::FnRetTy::Ty(t) => format!(" -> {}", carrier(q.ret, &pprust::ty_to_string(t))),
+            r::FnRetTy::Ty(t) => format!(" -> {}", carrier_ty(t)),
             r::FnRetTy::Default(_) => String::new(),
         };
         let src = format!(
@@ -129,11 +148,11 @@ impl Lcx<'_> {
     /// protocol `p`: through the object's `__ts_self_m`.
     pub fn class_self_forward_body(&self, p: &str, q: &ClassSelfReq, reference: &str, sp: rustc_span::Span) -> Option<Box<r::Block>> {
         let body = if matches!(reference, "Rc" | "Arc") {
-            let args: Vec<String> = q.params.iter().map(|(n, s)| map_shape(*s, n, "::rustyswift_rt::ts_self_object")).collect();
+            let args: Vec<String> = q.params.iter().map(|(n, s)| map_shape(s, n, "::rustyswift_rt::ts_self_object", 0)).collect();
             let call = format!("{p}::__ts_self_{}(&**self{}{})", q.name, if args.is_empty() { "" } else { ", " }, args.join(", "));
-            match q.ret {
+            match &q.ret {
                 SelfShape::No => call,
-                s => format!("{{ let __r = {call}; {} }}", map_shape(s, "__r", "|__o| ::rustyswift_rt::TsSelfHandle::ts_like(self, &__o)")),
+                s => format!("{{ let __r = {call}; {} }}", map_shape(s, "__r", "|__o| ::rustyswift_rt::TsSelfHandle::ts_like(self, &__o)", 0)),
             }
         } else {
             format!("::std::unreachable!(\"rustyswift: '{}' of a shared object\")", q.name)
@@ -192,7 +211,7 @@ impl Lcx<'_> {
             Some((p.clone(), q.clone(), f))
         })?;
         // (a result alone converts in the reference's impl, except on `self`, an object)
-        if (q.params.iter().all(|(_, s)| *s == SelfShape::No) && !(in_self && q.ret != SelfShape::No)) || args.len() != q.params.len() || f.param_types.len() != args.len() {
+        if (q.params.iter().all(|(_, s)| !s.has_self()) && !(in_self && q.ret.has_self())) || args.len() != q.params.len() || f.param_types.len() != args.len() {
             return None;
         }
         // (a `Self` argument as the class's own method takes it: `Base?`, `[Base]`)
@@ -207,7 +226,7 @@ impl Lcx<'_> {
         stmts.push(self.rb.local(self.rb.pat_ident("__s", false, bsp), None, Some(self.rb.addr_of(false, recv, bsp)), None, bsp));
         let mut call_args: Vec<String> = vec![];
         for (k, ((a, t), (_, shape))) in args.iter().zip(&f.param_types).zip(&q.params).enumerate() {
-            let v = match (&own, *shape) {
+            let v = match (&own, shape) {
                 (_, SelfShape::No) => self.expr_expect(&a.value, Some(t)),
                 (Some(w), _) => self.expr_expect(&a.value, Some(&w.param_types[k])),
                 (None, _) => self.expr(&a.value),
@@ -215,12 +234,12 @@ impl Lcx<'_> {
             let asp = self.sp(a.value.span);
             let name = format!("__a{k}");
             stmts.push(self.rb.local(self.rb.pat_ident(&name, false, asp), None, Some(v), None, asp));
-            call_args.push(map_shape(*shape, &name, "::rustyswift_rt::ts_self_object"));
+            call_args.push(map_shape(shape, &name, "::rustyswift_rt::ts_self_object", 0));
         }
         let call = format!("{p}::__ts_self_{}(&**__s, {})", q.name, call_args.join(", "));
-        let tail = match q.ret {
+        let tail = match &q.ret {
             SelfShape::No => call,
-            s => format!("{{ let __r = {call}; {} }}", map_shape(s, "__r", "|__o| ::rustyswift_rt::TsSelfHandle::ts_like(__s, &__o)")),
+            s => format!("{{ let __r = {call}; {} }}", map_shape(s, "__r", "|__o| ::rustyswift_rt::TsSelfHandle::ts_like(__s, &__o)", 0)),
         };
         let tail = super::assoc_exist::parse_expr_src(self, &tail, sp)?;
         stmts.push(self.rb.tail(tail));
@@ -243,6 +262,24 @@ impl Lcx<'_> {
             if !self.class_conformed_protocols(false).contains(&p.name.name) {
                 continue;
             }
+            // (the library's protocol extensions' implementations, `__ts_default_m` in its trait)
+            let defaults: Vec<String> = self
+                .extern_items
+                .iter()
+                .filter_map(|x| match &x.kind {
+                    ItemKind::Extension(x) if crate::index::type_head_name(&x.ty).as_deref() == Some(p.name.name.as_str()) && x.where_clause.is_empty() => Some(x),
+                    _ => None,
+                })
+                .flat_map(|x| x.members.iter())
+                .filter_map(|m| match &m.kind {
+                    ItemKind::Func(f) => Some(f.name.name.clone()),
+                    ItemKind::Var(v) => match &v.pattern.kind {
+                        rustyswift_syntax::ast::PatternKind::Ident(id) => Some(id.name.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
             let diags = self.diags.len();
             self.self_types.push(p.name.name.clone());
             let mut reqs = vec![];
@@ -257,10 +294,11 @@ impl Lcx<'_> {
                             bad = true;
                             continue;
                         };
-                        if !f.generics.params.is_empty() || f.effects.throws.is_some() || f.effects.is_async {
+                        if !f.generics.params.is_empty() || f.effects.is_async {
                             bad = true;
                             continue;
                         }
+                        let ret = if f.effects.throws.is_some() && ret.has_self() { SelfShape::Result(Box::new(ret)) } else { ret };
                         (FuncDecl { body: None, ..f.clone() }, ps, ret, f.name.span)
                     }
                     ItemKind::Var(v) if v.getter.is_none() && v.ty.as_ref().is_some_and(super::mentions_self_value) => {
@@ -273,6 +311,7 @@ impl Lcx<'_> {
                     }
                     _ => continue,
                 };
+                let has_default = defaults.contains(&fd.name.name);
                 let Some(mut func) = self.func(m, &fd, super::item::FnKind::TraitItem) else { continue };
                 let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                 func.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec::thin_vec![sized], msp));
@@ -292,7 +331,7 @@ impl Lcx<'_> {
                     bad = true;
                     continue;
                 }
-                reqs.push(ClassSelfReq { name: func.ident.name.to_string(), params: names.into_iter().zip(params).collect(), ret, decl: func, span });
+                reqs.push(ClassSelfReq { name: func.ident.name.to_string(), params: names.into_iter().zip(params).collect(), ret, decl: func, span, has_default });
             }
             self.self_types.pop();
             self.diags.truncate(diags);
@@ -353,24 +392,47 @@ impl Lcx<'_> {
             let mut moved: ThinVec<Box<r::AssocItem>> = ThinVec::new();
             for q in &reqs {
                 let Some(i) = im.items.iter().position(|a| matches!(&a.kind, r::AssocItemKind::Fn(f) if f.ident.name.as_str() == q.name)) else {
-                    missing.push((cls.clone(), q.name.clone(), q.span));
+                    if !q.has_default {
+                        missing.push((cls.clone(), q.name.clone(), q.span));
+                        continue;
+                    }
+                    // the protocol extension's implementation, on the object's reference (its
+                    // root class's, in a hierarchy)
+                    let root = self.ix.hierarchy.ancestors(&cls).last().cloned().or_else(|| self.is_dispatch_class(&cls).then(|| cls.clone()));
+                    let me = match root {
+                        Some(r) => format!("self.__self_{r}()"),
+                        None => "self.__rustyswift_self.get()".to_string(),
+                    };
+                    let args: Vec<String> = q
+                        .params
+                        .iter()
+                        .map(|(n, s)| map_shape(s, n, &format!("|__o: {OBJ}| ::rustyswift_rt::TsSelfHandle::ts_from_object(&__o).expect(\"rustyswift: a 'Self' of another class\")"), 0))
+                        .collect();
+                    let call = format!("{p}::__ts_default_{}(&__s{}{})", q.name, if args.is_empty() { "" } else { ", " }, args.join(", "));
+                    let body = map_shape(&q.ret, "__r", "::rustyswift_rt::ts_self_object", 0);
+                    let body = format!("{{ let __s = {me}; let __r = {call}; {body} }}");
+                    if let Some(mut h) = self.class_self_hidden(q, sp)
+                        && let Some(b) = self.class_self_block(&body, sp)
+                    {
+                        h.body = Some(b);
+                        im.items.push(self.rb.assoc(r::AssocItemKind::Fn(h), false, sp));
+                    }
+                    let mut stub = q.decl.clone();
+                    stub.body = self.class_self_block(&format!("::std::unreachable!(\"rustyswift: '{}' of a class's object\")", q.name), sp);
+                    im.items.push(self.rb.assoc(r::AssocItemKind::Fn(stub), false, sp));
                     continue;
                 };
                 let wit = im.items.remove(i);
                 let r::AssocItemKind::Fn(wf) = &wit.kind else { continue };
-                let wtys: Vec<&r::Ty> = wf.sig.decl.inputs.iter().filter(|p| !p.is_self()).map(|p| &*p.ty).collect();
-                // the arguments, as the witness's references
+                let _ = wf;
+                // the arguments, as the witness's references (its parameters' types)
                 let args: Vec<String> = q
                     .params
                     .iter()
-                    .zip(&wtys)
-                    .map(|((n, s), t)| {
-                        let el = element_ty(*s, t);
-                        map_shape(*s, n, &format!("|__o: {OBJ}| <{el} as ::rustyswift_rt::TsSelfHandle>::ts_from_object(&__o).expect(\"rustyswift: a 'Self' of another class\")"))
-                    })
+                    .map(|(n, s)| map_shape(s, n, &format!("|__o: {OBJ}| ::rustyswift_rt::TsSelfHandle::ts_from_object(&__o).expect(\"rustyswift: a 'Self' of another class\")"), 0))
                     .collect();
                 let call = format!("{cls}::{}(self{}{})", q.name, if args.is_empty() { "" } else { ", " }, args.join(", "));
-                let body = map_shape(q.ret, "__r", "::rustyswift_rt::ts_self_object");
+                let body = map_shape(&q.ret, "__r", "::rustyswift_rt::ts_self_object", 0);
                 let body = format!("{{ let __r = {call}; {body} }}");
                 if let Some(mut h) = self.class_self_hidden(q, sp)
                     && let Some(b) = self.class_self_block(&body, sp)

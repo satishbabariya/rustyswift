@@ -389,6 +389,24 @@ impl<'a> Lcx<'a> {
         Some((how, opt, v))
     }
 
+    /// [`dyn_subject`], or a class existential or `AnyObject` (an `Rc<dyn …>`): seen as a value,
+    /// for `ts_any_cast`, which finds its class object (`ts_object_of`).
+    fn dyn_subject_or_object(&mut self, inner: &Expr) -> Option<(AnyHow, bool, PExpr)> {
+        if let Some(s) = self.dyn_subject(inner) {
+            return Some(s);
+        }
+        let vt = self.norm_ty(&self.type_of(inner)?);
+        let (opt, vt) = match vt.kind {
+            TypeKind::Optional(t) => (true, self.norm_ty(&t)),
+            _ => (false, vt),
+        };
+        if !self.is_class_existential(&vt) || self.is_arc_existential(&vt) {
+            return None;
+        }
+        let v = if is_place_like(inner) && !opt { self.place(inner, false) } else { self.expr(inner) };
+        Some((AnyHow::Value(false), opt, v))
+    }
+
     /// How a value of this type is seen as a `&dyn Any`.
     fn dyn_any_how(&self, vt: &Type) -> Option<AnyHow> {
         if self.is_any_value_type(vt) {
@@ -444,6 +462,38 @@ impl<'a> Lcx<'a> {
         }
     }
 
+    /// `ts_any_cast::<T>(value, object)` of the subject `s` (`.is_some()` for a test): the
+    /// value, or the class object it holds, as a `T` (`Self`, or a generic parameter).
+    fn dyn_generic_cast(&mut self, how: &AnyHow, s: PExpr, t: Box<r::Ty>, test: bool, exist: Option<&str>, sp: rustc_span::Span) -> PExpr {
+        let any = self.dyn_any_of_ref(how, s.clone(), sp);
+        let object = match how {
+            AnyHow::AnyValue => self.rb.method(s, "__ts_dyn_object", sp, ThinVec::new(), sp),
+            AnyHow::Value(_) | AnyHow::Generic(_) => self.rb.call_global(&["rustyswift_rt", "ts_object_of"], thin_vec![s], sp),
+            // (an `any P` holding a class object: the protocol's hidden `__ts_object`)
+            AnyHow::Existential(_) if let Some(p) = exist => {
+                self.object_cast_protos.insert(p.to_string());
+                self.rb.method(s, "__ts_object", sp, ThinVec::new(), sp)
+            }
+            AnyHow::Existential(_) | AnyHow::Composition(_) => self.rb.expr_path(self.rb.global_path(&["std", "option", "Option", "None"], sp)),
+        };
+        let mut path = self.rb.global_path(&["rustyswift_rt"], sp);
+        path.segments.push(self.rb.segment("ts_any_cast", sp, Some(thin_vec![t])));
+        let c = self.rb.call(self.rb.expr_path(path), thin_vec![any, object], sp);
+        if test { self.rb.method(c, "is_some", sp, ThinVec::new(), sp) } else { c }
+    }
+
+    /// The protocol of a cast's subject that is an `any P` (or `any P?`) whose class objects
+    /// a cast can reach (`plain_existential`, `__ts_object`), when some class conforms to it.
+    fn cast_object_proto(&self, inner: &Expr) -> Option<String> {
+        let t = self.norm_ty(&self.type_of(inner)?);
+        let t = match t.kind {
+            TypeKind::Optional(w) => self.norm_ty(&w),
+            _ => t,
+        };
+        let p = self.plain_existential(&t)?;
+        self.ix.classes.keys().any(|c| self.ix.owners_for(c).contains(&p)).then_some(p)
+    }
+
     /// The value's own answer to "does it conform to `proto`" (`Option<Box<dyn Any>>`), when
     /// it has one.
     fn dyn_conforms_of_ref(&mut self, how: &AnyHow, s: PExpr, proto: &str, sp: rustc_span::Span) -> Option<PExpr> {
@@ -485,6 +535,14 @@ impl<'a> Lcx<'a> {
             }
         };
         let test = kind == CastKind::Is;
+        // `x as? Self` in a protocol extension: the conforming type's own (`ts_any_cast`)
+        if matches!(ty.kind, TypeKind::SelfType) && self.self_types.last().is_some_and(|p| self.ix.protocols.contains_key(p)) {
+            let ep = self.cast_object_proto(inner);
+            let (how, opt, v) = self.dyn_subject_or_object(inner)?;
+            let t = self.rb.ty_name("Self", sp);
+            let c = self.dyn_with_subject(v, opt, test, |this, s| this.dyn_generic_cast(&how, s, t, test, ep.as_deref(), sp), sp);
+            return Some(force(self, c));
+        }
         // `as? any Container<Int>`: the value as an `any Container`, then its copy typed by its
         // associated types (`__ts_dyn_typed`), if they are the ones asked for
         if let Some((p, args)) = self.pat_of(&target)
@@ -616,6 +674,17 @@ impl<'a> Lcx<'a> {
             }
             TypeKind::Array(_) | TypeKind::Dictionary(..) | TypeKind::Tuple(..) | TypeKind::Function { .. } => {}
             _ => return None,
+        }
+        // (to a generic parameter's type, which may be a class's: `ts_any_cast`)
+        if let TypeKind::Path(segs) = &target.kind
+            && segs.len() == 1
+            && self.is_generic_name(&segs[0].name.name)
+        {
+            let (how, opt, v) = self.dyn_subject_or_object(inner)?;
+            let t = self.ty(&target, TyPos::Other);
+            let ep = self.cast_object_proto(inner);
+            let c = self.dyn_with_subject(v, opt, test, |this, s| this.dyn_generic_cast(&how, s, t, test, ep.as_deref(), sp), sp);
+            return Some(force(self, c));
         }
         let (how, opt, v) = self.dyn_subject(inner)?;
         let t = self.ty(&target, TyPos::Other);

@@ -2124,6 +2124,10 @@ impl<'a> Lcx<'a> {
                 parts.join(" + \", \" + ")
             ));
         }
+        // (the class and its subclasses: `x as? Self`, `class_self_cast`)
+        if kind == ClassKind::Dispatch {
+            src.push_str(&format!("#[inline] fn ts_kind() -> ::std::any::TypeId {{ ::std::any::TypeId::of::<dyn {x}__Class{p}>() }} "));
+        }
         if !casts.is_empty() {
             src.push_str(&format!(
                 "fn ts_cast(self: ::std::rc::Rc<Self>, __t: ::std::any::TypeId) -> ::std::option::Option<::std::boxed::Box<dyn ::std::any::Any>> {{ {casts}::std::option::Option::None }} "
