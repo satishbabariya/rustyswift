@@ -4133,6 +4133,10 @@ impl<'a> Lcx<'a> {
         if let Some(v) = self.existential_self_call(callee, args, sp) {
             return v;
         }
+        // `s.same(b)`, a class-constrained protocol's requirement taking `Self` (`class_self.rs`)
+        if let Some(v) = self.class_self_direct_call(callee, args, sp) {
+            return v;
+        }
         // `f(&obj.p)`: one modify access to the class property for the call (`class.rs`)
         if let Some(v) = self.class_inout_call(callee, args, expected, sp) {
             return v;

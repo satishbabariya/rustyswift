@@ -1502,6 +1502,33 @@ fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet
                             }
                         }
                     }
+                    // `func all() -> [Self]`, `var peers: [Self] { get }`: a subclass would have
+                    // to return an array of itself
+                    ItemKind::Func(rf) if !req.mods.is_static && !self_result(&rf.ret) && rf.ret.as_ref().is_some_and(crate::lower::mentions_self_value) => {
+                        let want = labels(&rf.params);
+                        for (m, _) in &members {
+                            if let ItemKind::Func(f) = &m.kind
+                                && f.name.name == rf.name.name
+                                && !m.mods.is_static
+                                && labels(&f.params) == want
+                            {
+                                let sig = crate::overloads::signature(&rf.name.name, &want);
+                                diags.push(Diagnostic::error(f.name.span, format!("protocol '{}' requirement '{sig}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name)));
+                            }
+                        }
+                    }
+                    ItemKind::Var(rv) if !req.mods.is_static && !self_result(&rv.ty) && rv.ty.as_ref().is_some_and(crate::lower::mentions_self_value) => {
+                        let PatternKind::Ident(rn) = &rv.pattern.kind else { continue };
+                        for (m, _) in &members {
+                            if let ItemKind::Var(v) = &m.kind
+                                && !m.mods.is_static
+                                && let PatternKind::Ident(n) = &v.pattern.kind
+                                && n.name == rn.name
+                            {
+                                diags.push(Diagnostic::error(n.span, format!("protocol '{}' requirement '{}' cannot be satisfied by a non-final class ('{name}') because it uses 'Self' in a non-parameter, non-result type position", p.name.name, rn.name)));
+                            }
+                        }
+                    }
                     ItemKind::Init(ri) => {
                         let want = labels(&ri.params);
                         for (m, in_ext) in &members {

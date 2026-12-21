@@ -1219,3 +1219,91 @@ where
 pub fn ts_keep_alive<S: IntoIterator>(s: S) -> KeepAlive<S::IntoIter> {
     KeepAlive { kept: Vec::new(), rest: s.into_iter() }
 }
+
+// ───────────────────────────────────────────── `Self` of class-constrained protocols
+
+/// A class reference (`Rc<C>`, `Rc<dyn C__Class>`, `Rc<dyn P>`, `Arc<C>`) as the `Self` of a
+/// class-constrained protocol's requirement (`func same(_ other: Self) -> Bool`, `func me() ->
+/// Self`): the protocol's trait is implemented by each class's object, so a value of `Self`
+/// crosses between the reference's impl and the object's as an `Rc<dyn ClassObject>`
+/// ([`ts_self_object`]), converted back to the reference type each side has.
+#[doc(hidden)]
+pub trait TsSelfHandle: Sized {
+    /// The reference to the object `o` holds, if its class is this reference's.
+    fn ts_from_object(o: &Rc<dyn ClassObject>) -> Option<Self>;
+    /// The reference to the object `o` holds, as a reference of `self`'s type: an object of
+    /// `self`'s own class reuses `self`'s pointer metadata (the vtable of `dyn P`).
+    fn ts_like(&self, o: &Rc<dyn ClassObject>) -> Self;
+}
+
+impl<T: ?Sized + ClassObject> TsSelfHandle for Rc<T> {
+    #[inline]
+    default fn ts_from_object(o: &Rc<dyn ClassObject>) -> Option<Self> {
+        ts_downcast_dyn::<T, dyn ClassObject>(o)
+    }
+    #[inline]
+    fn ts_like(&self, o: &Rc<dyn ClassObject>) -> Self {
+        if (**o).ts_object_type_id() == (**self).ts_object_type_id() {
+            let meta = std::ptr::metadata(Rc::as_ptr(self));
+            let p: *const T = std::ptr::from_raw_parts((**o).ts_addr(), meta);
+            // SAFETY: `p` is the object `o` holds, in an `Rc` allocation (an object is only ever
+            // one), of the dynamic type of `self`'s, so `self`'s metadata describes it; the
+            // count taken is the one the new `Rc` gives back.
+            unsafe {
+                Rc::increment_strong_count(p);
+                return Rc::from_raw(p);
+            }
+        }
+        Self::ts_from_object(o).expect("rustyswift: a 'Self' of another class")
+    }
+}
+
+impl<T: Class> TsSelfHandle for Rc<T> {
+    #[inline]
+    fn ts_from_object(o: &Rc<dyn ClassObject>) -> Option<Self> {
+        ts_downcast::<T, dyn ClassObject>(o)
+    }
+}
+
+impl<T: ?Sized + ClassObject> TsSelfHandle for Arc<T> {
+    #[inline]
+    default fn ts_from_object(o: &Rc<dyn ClassObject>) -> Option<Self> {
+        Rc::clone(o).ts_as_any().downcast::<Arc<T>>().ok().map(|a| Arc::clone(&a))
+    }
+    #[inline]
+    fn ts_like(&self, o: &Rc<dyn ClassObject>) -> Self {
+        if (**o).ts_object_type_id() == (**self).ts_object_type_id() {
+            let meta = std::ptr::metadata(Arc::as_ptr(self));
+            let p: *const T = std::ptr::from_raw_parts((**o).ts_addr(), meta);
+            // SAFETY: as for `Rc`: a `Sendable` object is only ever in an `Arc`.
+            unsafe {
+                Arc::increment_strong_count(p);
+                return Arc::from_raw(p);
+            }
+        }
+        Self::ts_from_object(o).expect("rustyswift: a 'Self' of another class")
+    }
+}
+
+impl<T: Class> TsSelfHandle for Arc<T> {
+    #[inline]
+    fn ts_from_object(o: &Rc<dyn ClassObject>) -> Option<Self> {
+        if (**o).ts_object_type_id() != std::any::TypeId::of::<T>() {
+            return None;
+        }
+        let p = (**o).ts_addr() as *const T;
+        // SAFETY: the object is a `T` (checked above), in an `Arc` allocation.
+        unsafe {
+            Arc::increment_strong_count(p);
+            Some(Arc::from_raw(p))
+        }
+    }
+}
+
+/// A class reference as the `Rc<dyn ClassObject>` a requirement's `Self` crosses as
+/// ([`TsSelfHandle`]).
+#[doc(hidden)]
+#[inline]
+pub fn ts_self_object<H: ClassObject>(h: H) -> Rc<dyn ClassObject> {
+    Rc::new(h)
+}

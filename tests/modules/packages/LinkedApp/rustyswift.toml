@@ -1,0 +1,7 @@
+# A client of Linked: its own classes adopt the library's protocol, and subclass its class.
+[package]
+name = "LinkedApp"
+type = "bin"
+
+[dependencies]
+Linked = { path = "../Linked" }

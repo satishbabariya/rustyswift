@@ -1241,8 +1241,7 @@ bob 25
 
 Some protocols still have no `any P` in rustyswift, and using one is an error that says why: a
 `where` clause other than the ones above, or a class-constrained protocol that refines
-`Sendable`. A class-constrained protocol with a requirement that takes or returns `Self` is an
-error too, `any` or not. Calling a generic requirement whose type
+`Sendable`. Calling a generic requirement whose type
 parameter has another constraint (`func put<T: Hashable>`) on `any P` is an error, and so is
 opening such an `any P` for a generic parameter.
 

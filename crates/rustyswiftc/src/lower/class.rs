@@ -1184,6 +1184,10 @@ impl<'a> Lcx<'a> {
             // an `async` requirement forwards with `.await`
             let call = if f.sig.header.coroutine_marker.is_some() { self.rb.await_(call, fsp) } else { call };
             f.body = Some(self.rb.block_of_expr(call));
+            // a requirement taking or returning `Self` (`class_self.rs`)
+            if let Some(q) = self.class_self_reqs.get(&name.name).and_then(|v| v.iter().find(|q| q.name == f.ident.name.as_str())).cloned() {
+                f.body = self.class_self_forward_body(&name.name, &q, reference.last().copied().unwrap_or("Rc"), fsp);
+            }
             items.push(self.rb.assoc(r::AssocItemKind::Fn(f), false, fsp));
         }
         let tb = {

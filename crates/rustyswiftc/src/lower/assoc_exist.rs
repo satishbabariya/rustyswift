@@ -1024,7 +1024,7 @@ impl<'a> Lcx<'a> {
             for (owner, ai) in chain.iter().flat_map(|(o, t)| t.items.iter().map(move |ai| (o, ai))) {
                 let r::AssocItemKind::Fn(f) = &ai.kind else { continue };
                 let name = f.ident.name.to_string();
-                if (name.starts_with("__ts_") && !(info.class && name.starts_with("__ts_set_ref_"))) || seen_fns.contains(&name) {
+                if (name.starts_with("__ts_") && !(info.class && (name.starts_with("__ts_set_ref_") || name.starts_with("__ts_self_")))) || seen_fns.contains(&name) {
                     continue;
                 }
                 seen_fns.push(name.clone());
@@ -1125,9 +1125,12 @@ impl<'a> Lcx<'a> {
                     uncallable.insert(name, "rustyswift cannot erase its signature".into());
                     continue;
                 }
-                // (`Self` of a class-constrained protocol is the class's reference: not erased yet)
+                // (`Self` of a class-constrained protocol is the class's reference: the reference's
+                // impl calls the hidden `__ts_self_m`, a member, `class_self.rs`)
                 if info.class && (params.iter().any(|(_, _, s)| has_self_shape(s)) || ret.as_ref().is_some_and(|(_, s)| has_self_shape(s))) {
-                    uncallable.insert(name, "it takes or returns 'Self'".into());
+                    if !self.class_self_reqs.get(owner).is_some_and(|v| v.iter().any(|q| q.name == name)) {
+                        uncallable.insert(name, "it takes or returns 'Self'".into());
+                    }
                     continue;
                 }
                 members.push(Member { owner: owner.clone(), name, mutable, params, ret, is_async, gens, is_static });
@@ -1552,6 +1555,9 @@ impl<'a> Lcx<'a> {
                         };
                         format!("{recv}.__ts_dyn_{name}({}){}", args.join(", "), if m.is_async { ".await" } else { "" })
                     } else if f.body.is_some() && (statics.contains(&name) || !f.generics.where_clause.predicates.is_empty()) {
+                        continue;
+                    } else if info.class && self.class_self_reqs.get(o).is_some_and(|v| v.iter().any(|q| q.name == name)) {
+                        // (`where Self: Sized`, never met by the `dyn` type: `class_self.rs`)
                         continue;
                     } else {
                         format!("::std::unreachable!(\"rustyswift: '{name}' of an opened 'any {n}'\")")

@@ -1997,7 +1997,13 @@ impl<'a> Lcx<'a> {
                     // `dyn P` (and a class's dispatch trait, which `P` is a supertrait of)
                     // exists, and its body can copy `self`. A class's reference (`Rc<C>`, through
                     // the protocol's impl for references) is the `Self` it is called on.
-                    if kind == FnKind::TraitItem && !m.mods.is_static && f.body.is_some() && f.ret.as_ref().is_some_and(super::mentions_self_value) {
+                    // (or that uses a class-constrained protocol's requirement with `Self`,
+                    // `class_self.rs`)
+                    if kind == FnKind::TraitItem
+                        && !m.mods.is_static
+                        && let Some(body) = &f.body
+                        && (f.ret.as_ref().is_some_and(super::mentions_self_value) || self.self_types.last().is_some_and(|p| self.uses_class_self_reqs(p, body)))
+                    {
                         let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], sp), false);
                         let clone = self.rb.trait_bound(self.rb.global_path(&["std", "clone", "Clone"], sp), false);
                         let pred = self.rb.where_bound(self.rb.ty_name("Self", sp), thin_vec![sized, clone], sp);
@@ -2961,8 +2967,10 @@ impl<'a> Lcx<'a> {
         let mut forward: Vec<Box<r::Fn>> = vec![];
         let mut forwardable = !core_numeric;
         let mut generic_req = false;
-        // an instance requirement of a class-constrained protocol that takes or returns `Self`
-        let mut class_self_req: Option<rustyswift_syntax::Span> = None;
+        // instance requirements of a class-constrained protocol that take or return `Self`
+        // (`class_self.rs`), and the first one where `Self` cannot be yet
+        let mut class_self: Vec<super::class_self::ClassSelfReq> = vec![];
+        let mut class_self_bad: Option<rustyswift_syntax::Span> = None;
         // a class conforms through its reference, which forwards static requirements and
         // initializers too (`self_reqs.rs`)
         let mut class_forwardable = !core_numeric;
@@ -3038,12 +3046,19 @@ impl<'a> Lcx<'a> {
                         ret: Some(ty.clone()),
                         body,
                     };
-                    if class_proto && !m.mods.is_static && super::mentions_self_value(ty) {
-                        class_self_req.get_or_insert(id.span);
+                    let self_shape = (class_proto && !m.mods.is_static && super::mentions_self_value(ty)).then(|| super::class_self::self_shape(ty));
+                    if matches!(self_shape, Some(None)) || (self_shape.is_some() && v.settable) {
+                        class_self_bad.get_or_insert(id.span);
                     }
-                    if let Some(func) = self.func(m, &f, FnKind::TraitItem) {
+                    if let Some(mut func) = self.func(m, &f, FnKind::TraitItem) {
                         if m.mods.is_static {
                             forwardable = false;
+                        }
+                        if let Some(Some(shape)) = self_shape {
+                            let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
+                            func.generics.where_clause.predicates.push(self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp));
+                            func.generics.where_clause.has_where_token = true;
+                            class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: vec![], ret: shape, decl: func.clone(), span: id.span });
                         }
                         forward.push(func.clone());
                         items.push(self.rb.assoc(r::AssocItemKind::Fn(func), false, msp));
@@ -3099,13 +3114,31 @@ impl<'a> Lcx<'a> {
                         // in Swift (the member is then not called on an existential)
                         let sig = || f.params.iter().map(|p| &p.ty).chain(&f.ret);
                         if class_proto && !m.mods.is_static && sig().any(super::mentions_self_value) {
-                            class_self_req.get_or_insert(f.name.span);
+                            let params: Option<Vec<super::class_self::SelfShape>> = f.params.iter().map(|q| super::class_self::self_shape(&q.ty)).collect();
+                            let ret = f.ret.as_ref().map_or(Some(super::class_self::SelfShape::No), super::class_self::self_shape);
+                            let names: Vec<String> = func.sig.decl.inputs.iter().filter(|q| !q.is_self()).filter_map(|q| match &q.pat.kind {
+                                r::PatKind::Ident(_, id, _) => Some(id.name.to_string()),
+                                _ => None,
+                            }).collect();
+                            match (params, ret) {
+                                (Some(ps), Some(ret)) if f.generics.params.is_empty() && f.effects.throws.is_none() && !f.effects.is_async && names.len() == ps.len() => {
+                                    class_self.push(super::class_self::ClassSelfReq { name: func.ident.name.to_string(), params: names.into_iter().zip(ps).collect(), ret, decl: func.clone(), span: f.name.span });
+                                }
+                                _ => {
+                                    class_self_bad.get_or_insert(f.name.span);
+                                }
+                            }
                         }
                         if (m.mods.is_static && f.body.is_some() && sig().any(super::mentions_self)) || (!m.mods.is_static && sig().any(super::mentions_self_value)) {
                             let sized = self.rb.trait_bound(self.rb.global_path(&["std", "marker", "Sized"], msp), false);
                             let pred = self.rb.where_bound(self.rb.ty_name("Self", msp), thin_vec![sized], msp);
                             func.generics.where_clause.predicates.push(pred);
                             func.generics.where_clause.has_where_token = true;
+                        }
+                        if let Some(q) = class_self.last_mut()
+                            && q.name == func.ident.name.as_str()
+                        {
+                            q.decl = func.clone();
                         }
                         if m.mods.is_static {
                             forwardable = false;
@@ -3379,6 +3412,16 @@ impl<'a> Lcx<'a> {
             }
         }
         let name = self.ident(&p.name);
+        // (`class_self.rs`: each one's hidden `__ts_self_m`, which the references forward too)
+        if class_self_bad.is_none() && !class_self.is_empty() {
+            for q in &class_self {
+                if let Some(h) = self.class_self_hidden(q, sp) {
+                    forward.push(h.clone());
+                    items.push(self.rb.assoc(r::AssocItemKind::Fn(h), false, sp));
+                }
+            }
+            self.class_self_reqs.insert(p.name.name.clone(), class_self);
+        }
         let mut out = thin_vec![self.rb.trait_(name, generics, bounds, items, it.vis == Visibility::Public, sp)];
         if clone_glue {
             let pn = &p.name.name;
@@ -3497,9 +3540,8 @@ impl<'a> Lcx<'a> {
                 }
             }
         }
-        if class_proto && let Some(at) = class_self_req {
-            // (its conformers' objects implement it, and `Self` is their reference, `Rc<C>`)
-            self.err(at, format!("a requirement of class-constrained protocol '{}' that takes or returns 'Self' is not supported in rustyswift yet", p.name.name));
+        if let Some(at) = class_self_bad {
+            self.err(at, format!("a requirement of class-constrained protocol '{}' with 'Self' inside another type, or that is generic, `throws`, `async` or settable, and takes or returns 'Self', is not supported in rustyswift yet", p.name.name));
         } else if class_proto {
             if forwardable && !generic_req {
                 // (`Arc` for a protocol that refines `Sendable`: its classes are `Sendable`)

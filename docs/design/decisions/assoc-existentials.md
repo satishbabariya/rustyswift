@@ -97,9 +97,9 @@ generic `AnyBoxer` helpers.
 
 - No `any P` when `P` has a `where` clause other than bounds on its own associated types or
   `==` on an inherited one, or is class-constrained and refines `Sendable`.
-- A class-constrained protocol with an instance requirement that takes or returns `Self`: an
-  error. Its conformers' objects implement it, so its `Self` would be the object (`L`) where
-  Swift's is the reference (`Rc<L>`), which generic code holds.
+- A class-constrained protocol's instance requirement that takes or returns `Self` goes through
+  a hidden member in which `Self` is an `Rc<dyn ClassObject>` (`class-protocol-self.md`); `any P`
+  forwards that member, and calls one returning `Self` on the reference.
 - On `any P`, a member taking an associated type or `Self`: Swift's own error.
 - A generic requirement whose type parameter has a constraint `Any` does not meet: an error on
   `any P`, and opening such an `any P` is one too.

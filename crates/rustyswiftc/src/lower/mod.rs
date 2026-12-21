@@ -13,6 +13,7 @@ mod actor;
 mod attr;
 mod boxes;
 mod class;
+mod class_self;
 mod copies;
 pub use copies::with_borrowing_params;
 mod default_fns;
@@ -491,6 +492,9 @@ pub struct Lcx<'a> {
     pub object_cast_protos: HashSet<String>,
     /// the requirements returning `Self` of each protocol a class conforms to (`self_reqs.rs`)
     pub self_reqs: HashMap<String, Vec<self_reqs::SelfReq>>,
+    /// the instance requirements taking or returning `Self` of each class-constrained protocol
+    /// (`class_self.rs`)
+    pub class_self_reqs: HashMap<String, Vec<class_self::ClassSelfReq>>,
     /// requirements returning `Self` called on an `any P`: protocol, method, optional result
     /// (`self_reqs.rs`, `existential_self_call`)
     pub any_self_calls: HashSet<(String, String, bool)>,
@@ -804,6 +808,7 @@ impl<'a> Lcx<'a> {
             static_owner_args: None,
             object_cast_protos: HashSet::default(),
             self_reqs: HashMap::default(),
+            class_self_reqs: HashMap::default(),
             any_self_calls: HashSet::default(),
             chain_labels: vec![],
             chain_tops: vec![],
@@ -1051,6 +1056,7 @@ impl<'a> Lcx<'a> {
         self.compute_conformance_glue(file);
         self.compute_pat_existentials(file);
         self.compute_open_generics(file);
+        self.extern_class_self_reqs();
         let mut top_owned: Vec<Stmt> = vec![];
         let mut has_main_fn = false;
         for item in &file.items {
@@ -1149,6 +1155,7 @@ impl<'a> Lcx<'a> {
         self.object_cast_impls(&mut items, sp);
         // the class side of requirements returning `Self`, on every class's impls
         self.self_req_impls(&mut items);
+        self.class_self_impls(&mut items);
         items.extend(self.class_op_trait_items(sp));
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);
