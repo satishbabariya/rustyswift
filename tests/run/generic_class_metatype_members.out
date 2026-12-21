@@ -1,0 +1,4 @@
+health component shield
+Shield: shields Health: healthc Component: componentc
+Shield Health ["Component"] Int
+true true true

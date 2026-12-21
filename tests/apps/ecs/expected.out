@@ -1,0 +1,35 @@
+systems: move(10) combat(5) reaper(0)
+t=0
+  #1 hero {pos(2.0, 2.0), regen, hp 20/20 [shield 4], vel(1.0, 0.5)}
+  #2 orc {hp 12/12, pos(8.0, 3.0), vel(-1.0, 0.0)}
+  #3 rock {pos(19.0, 9.0)}
+  #4 bat {hp 5/5, pos(7.0, 1.0), vel(0.0, 3.0)}
+  [combat] orc hits bat: hp 0/5
+  [reaper] removed bat
+t=1 after step 1
+  #1 hero {pos(3.0, 2.5), regen, hp 20/20 [shield 4], vel(1.0, 0.5)}
+  #2 orc {hp 12/12, pos(7.0, 3.0), vel(-1.0, 0.0)}
+  #3 rock {pos(19.0, 9.0)}
+  [combat] orc hits hero: hp 17/20 [shield 1]
+t=2 after step 2
+  #1 hero {pos(4.0, 3.0), regen, hp 19/20 [shield 1], vel(1.0, 0.5)}
+  #2 orc {hp 12/12, pos(6.0, 3.0), vel(-1.0, 0.0)}
+  #3 rock {pos(19.0, 9.0)}
+  [combat] orc hits hero: hp 13/20 [shield 0]
+t=3 after step 3
+  #1 hero {pos(5.0, 3.5), regen, hp 15/20 [shield 0], vel(1.0, 0.5)}
+  #2 orc {hp 12/12, pos(5.0, 3.0), vel(-1.0, 0.0)}
+  #3 rock {pos(19.0, 9.0)}
+  [combat] orc hits hero: hp 8/20 [shield 0]
+t=4 after step 4
+  #1 hero {pos(6.0, 4.0), regen, hp 10/20 [shield 0], vel(1.0, 0.5)}
+  #2 orc {hp 12/12, pos(4.0, 3.0), vel(-1.0, 0.0)}
+  #3 rock {pos(19.0, 9.0)}
+health components: ["health:12"]
+shields: 1 0
+counts: east=1 healthy=1 other=5 shield=1
+found combat(5)
+removed regen: regen owner alive: true
+unique entities: 3 true true
+despawned: rock
+left: ["hero", "orc"]

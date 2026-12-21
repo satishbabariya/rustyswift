@@ -1109,11 +1109,58 @@ impl<T: ?Sized + ClassObject> SwiftDescription for Rc<T> {
     fn description(&self) -> String {
         (**self).ts_object_description()
     }
+    #[inline]
+    fn ts_type_name(n: &mut crate::describe::TypeName) {
+        class_type_name::<Rc<T>>(n)
+    }
 }
 impl<T: ?Sized + ClassObject> SwiftDescription for Arc<T> {
     fn description(&self) -> String {
         (**self).ts_object_description()
     }
+    #[inline]
+    fn ts_type_name(n: &mut crate::describe::TypeName) {
+        class_type_name::<Arc<T>>(n)
+    }
+}
+
+/// The name of a class reference's class (`T.self` of a generic `T` bound to a class prints
+/// `Shield`): [`swift_type_name`], each name without its module when not qualified.
+#[inline]
+fn class_type_name<R: ?Sized>(n: &mut crate::describe::TypeName) {
+    // (a class with subclasses: `Rc<dyn module::Base__Class>`, its dispatch trait object)
+    let rust = std::any::type_name::<R>();
+    let full = match rust.split_once("dyn ") {
+        Some((_, t)) => {
+            let path = t.trim_end_matches('>');
+            let mut segs: Vec<&str> = path.split("::").collect();
+            let last = segs.pop().unwrap_or(path);
+            let class = last.strip_suffix("__Class").unwrap_or(last);
+            match segs.first() {
+                Some(m) => format!("{m}.{class}"),
+                None => class.to_string(),
+            }
+        }
+        None => swift_type_name::<R>(),
+    };
+    if n.is_qualified() {
+        n.raw(&full);
+        return;
+    }
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in full.chars().chain(std::iter::once('\0')) {
+        if c.is_alphanumeric() || c == '_' || c == '.' {
+            word.push(c);
+        } else {
+            out.push_str(word.rsplit('.').next().unwrap_or(&word));
+            word.clear();
+            if c != '\0' {
+                out.push(c);
+            }
+        }
+    }
+    n.raw(&out);
 }
 
 /// The Swift spelling of a type, for the default description of a generic class
@@ -1367,6 +1414,33 @@ impl<T: ?Sized + ClassObject> TsAnyCast for Rc<T> {
             return Some(Rc::clone(r));
         }
         object.and_then(|o| <Rc<T> as TsSelfHandle>::ts_from_object(&o))
+    }
+}
+
+/// `x as? Self` in an extension of a class-constrained protocol, with `self` at hand: the
+/// trait's `Self` may be the existential itself (`any P`, `Rc<dyn P>`, which every value of
+/// `any P` is), so for a reference the class of `self`'s object decides: the object `x` holds,
+/// if it is of that class ([`TsSelfHandle::ts_like`]) or downcasts to `Self`'s.
+#[doc(hidden)]
+pub trait TsSelfCast: TsAnyCast {
+    fn ts_self_cast(&self, value: &dyn Any, object: Option<Rc<dyn ClassObject>>) -> Option<Self>;
+}
+
+impl<T: TsAnyCast> TsSelfCast for T {
+    #[inline]
+    default fn ts_self_cast(&self, value: &dyn Any, object: Option<Rc<dyn ClassObject>>) -> Option<Self> {
+        T::ts_any_cast(value, object)
+    }
+}
+
+impl<T: ?Sized + ClassObject> TsSelfCast for Rc<T> {
+    #[inline]
+    fn ts_self_cast(&self, _value: &dyn Any, object: Option<Rc<dyn ClassObject>>) -> Option<Self> {
+        let o = object?;
+        if (*o).ts_object_type_id() == (**self).ts_object_type_id() {
+            return Some(self.ts_like(&o));
+        }
+        <Rc<T> as TsSelfHandle>::ts_from_object(&o)
     }
 }
 

@@ -179,6 +179,16 @@ pub(crate) fn subst(t: &Type, map: &HashMap<String, Type>, self_ty: Option<&Type
     }
 }
 
+/// [`mentions`], with an `any P` (`any P<T>`) by its arguments: a result type that is the
+/// same whatever the type parameters are bound to.
+fn mentions_strictly(t: &Type, names: &[String]) -> bool {
+    match &t.kind {
+        TypeKind::Optional(e) | TypeKind::Array(e) => mentions_strictly(e, names),
+        TypeKind::Any(ps) => ps.iter().any(|p| mentions(p, names)),
+        _ => mentions(t, names),
+    }
+}
+
 /// Does `t` mention any of `names` (a callee's own generic parameters)?
 pub(super) fn mentions(t: &Type, names: &[String]) -> bool {
     match &t.kind {
@@ -825,6 +835,8 @@ impl<'a> Lcx<'a> {
             ExprKind::Ident(id, g) if g.is_empty() && let Some(t) = self.qualifier.get(&id.span.lo).and_then(|q| self.extern_cell_types.get(&(q.clone(), id.name.clone()))) => t.clone(),
             ExprKind::Ident(id, g) if g.is_empty() => return self.type_of_ident(e),
             ExprKind::SelfValue => return self.type_of_kind_self_value(e),
+            // `super` in a class's method: the superclass (`super.size().w`)
+            ExprKind::Super if !self.fns.last().is_some_and(|f| f.is_static) => named_type(self.ix.hierarchy.superclass.get(&self.self_type_name()?)?),
             ExprKind::Dollar(n, _) => self.var_type(&format!("__dollar{n}"))?,
             ExprKind::Paren(i) | ExprKind::Await(i) | ExprKind::Ownership(OwnershipOp::Consume | OwnershipOp::Copy, i) => return self.type_of(i),
             ExprKind::Unary(UnOp::Not, _) => named_type("Bool"),
@@ -1471,7 +1483,7 @@ impl<'a> Lcx<'a> {
 
     fn ret_of(&self, f: &FuncInfo, owner: Option<&Type>) -> Option<Type> {
         let r = f.ret.as_ref()?;
-        if mentions(r, &f.generics) {
+        if mentions_strictly(r, &f.generics) {
             return None;
         }
         let map = match owner.map(|o| self.norm_ty(o)) {

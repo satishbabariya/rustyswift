@@ -495,6 +495,12 @@ pub struct Lcx<'a> {
     /// the instance requirements taking or returning `Self` of each class-constrained protocol
     /// (`class_self.rs`)
     pub class_self_reqs: HashMap<String, Vec<class_self::ClassSelfReq>>,
+    /// class-constrained protocols whose extensions use `self` as an `any P`, with that type
+    /// (`class_self.rs`, `dyn_self_impls`)
+    pub dyn_self_protos: HashMap<String, String>,
+    /// classes whose metatype a generic parameter's type member reaches (`meta.rs`,
+    /// `generic_meta_items`)
+    pub generic_meta_classes: HashSet<String>,
     /// lowering the cast to the class inside `x as? Self` (`class_self_cast`)
     pub in_self_cast: bool,
     /// requirements returning `Self` called on an `any P`: protocol, method, optional result
@@ -811,6 +817,8 @@ impl<'a> Lcx<'a> {
             object_cast_protos: HashSet::default(),
             self_reqs: HashMap::default(),
             class_self_reqs: HashMap::default(),
+            dyn_self_protos: HashMap::default(),
+            generic_meta_classes: HashSet::default(),
             in_self_cast: false,
             any_self_calls: HashSet::default(),
             chain_labels: vec![],
@@ -1153,12 +1161,14 @@ impl<'a> Lcx<'a> {
         // each struct's and enum's conformances, for dynamic casts (`dyn_cast.rs`)
         let conditional = self.conformance_items(&mut items, sp);
         items.extend(self.dyn_cast_items(&conditional, sp));
+        items.extend(self.generic_meta_items(sp));
         items.extend(self.any_composition_items(sp));
         // after every body is lowered: casts in the top-level code record protocols too
         self.object_cast_impls(&mut items, sp);
         // the class side of requirements returning `Self`, on every class's impls
         self.self_req_impls(&mut items);
         self.class_self_impls(&mut items);
+        self.dyn_self_impls(&mut items);
         items.extend(self.class_op_trait_items(sp));
         // closure members of traits used as trait objects (#360)
         self.erase_closure_members(&mut items);

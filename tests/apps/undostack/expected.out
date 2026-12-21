@@ -1,0 +1,30 @@
+Notes [first|second] @150% (undo: 4, redo: 0)
+Notes [first|second] @100% (undo: 3, redo: 1)
+Doc [# Title|first|second] @150%
+Notes [first|second] @100% true true
+Notes [first|second] @150% (undo: 4, redo: 0)
+undid 4 Untitled [] @100%
+Notes [first|second] @150%
+false (undo: 5, redo: 0)
+  do set title
+  do insert "first"
+  do insert "second"
+  do set zoom
+  merge set zoom
+  undo set zoom
+  redo set zoom
+  do header{insert "# Title", set title}
+  undo header{insert "# Title", set title}
+  undo set zoom
+  redo set zoom
+  merge set zoom
+  undo set zoom
+  undo insert "second"
+  undo insert "first"
+  undo set title
+  redo set title
+  redo insert "first"
+  redo insert "second"
+  redo set zoom
+  do insert "x"
+[true, false, false] ["g"] ["insert \"a\"", "set zoom", "g{}"]
