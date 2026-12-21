@@ -232,3 +232,13 @@ impl<T> Default for Global<T> {
         Global::new()
     }
 }
+
+/// The end of `main.swift`'s top-level code: the program exits without destroying the values
+/// its top-level code made, which Swift keeps as globals for the program's life (an object's
+/// `deinit` does not run), once standard output is flushed.
+#[inline]
+pub fn ts_exit_top_level() -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(0)
+}

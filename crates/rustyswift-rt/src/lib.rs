@@ -180,7 +180,7 @@ pub use collection::{
 };
 pub use random::{RandomNumberGenerator, SystemRandomNumberGenerator};
 pub use task::{AsyncIteratorProtocol, AsyncSequence};
-pub use global::Global;
+pub use global::{Global, ts_exit_top_level};
 pub use hasher::{HashFloat, HashUnordered, Hasher, ts_hash_map_by, ts_hash_set_by};
 pub use set::SwiftOptionSet;
 pub use key_path::{KeyPath, KeyPathKind};
