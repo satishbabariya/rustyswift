@@ -388,7 +388,8 @@ impl Lcx<'_> {
         }
         let numeric = numeric_name(n);
         let integer = numeric && !matches!(n, "Double" | "Float" | "Float32" | "Float64");
-        let builtin = match p {
+        
+        match p {
             "Equatable" | "Hashable" => numeric || matches!(n, "String" | "Character" | "Bool" | "Substring"),
             "Comparable" => numeric || matches!(n, "String" | "Character" | "Substring"),
             "CustomStringConvertible" | "CustomDebugStringConvertible" | "LosslessStringConvertible" => numeric || matches!(n, "String" | "Character" | "Bool" | "Substring"),
@@ -401,8 +402,7 @@ impl Lcx<'_> {
             // a crate protocol: conformed to only by declaration (`extension Int: P`)
             _ if self.ix.conformances.contains_key(p) || self.ix.types.contains(p) => false,
             _ => true,
-        };
-        builtin
+        }
     }
 
     /// How an argument fits a parameter type that mentions the candidate's generic parameters:

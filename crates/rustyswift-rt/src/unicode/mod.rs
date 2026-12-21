@@ -517,7 +517,7 @@ mod tests {
             assert_eq!(whole_number_value(c), v, "{c}");
         }
         for c in (0..0x110000u32).filter_map(char::from_u32) {
-            if c.to_digit(10).is_some() {
+            if c.is_ascii_digit() {
                 assert_eq!(whole_number_value(c), c.to_digit(10).map(i64::from));
             }
         }

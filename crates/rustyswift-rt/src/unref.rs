@@ -100,5 +100,5 @@ mod tests {
 /// The `T` inside a `Box<T>` reached by value or through a reference (`&Box<dyn P>`, a loop over
 /// a borrowed `[any P]`): `ts_box_ref::<dyn P, _>(&p)`.
 pub fn ts_box_ref<T: ?Sized, B: std::borrow::Borrow<Box<T>>>(b: &B) -> &T {
-    &**b.borrow()
+    b.borrow()
 }

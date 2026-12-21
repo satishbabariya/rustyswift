@@ -344,7 +344,9 @@ many of the problems it lists have since been fixed.
 ## Tests
 
 Build with `cargo build` (`rustup` picks up the pinned nightly from `rust-toolchain.toml`), then
-run the suites from the repository root:
+run the suites from the repository root. `scripts/ci-local.sh` runs every step of the CI
+(`.github/workflows/ci.yml`, read by the script, so the two cannot drift apart); `--list` shows
+the steps, `--keep-going` runs past a failure. The suites one by one:
 
 | command | what it checks |
 |---|---|
@@ -359,6 +361,9 @@ run the suites from the repository root:
 | `./tests/stdlib/run.sh` | standard-library coverage probes, kept in sync with [stdlib coverage](docs/book/reference/stdlib-coverage.md) |
 | `./tests/lsp/run.sh` | scripted language server sessions |
 | `./editors/vscode/test.sh` | the VS Code extension's manifest, grammar and keyword lists |
+| `cargo clippy --workspace --all-targets -- -D warnings` | lints; the ones allowed are in `Cargo.toml` (`[workspace.lints.clippy]`) |
+| `./scripts/check-rustc-api.sh` | the rustc compiler API is used only in the allowed files |
+| `./tests/bench/scale.sh --check` | compile-time scaling: 4x the code takes at most 6x the time and memory |
 | `./tests/robustness/ice.sh` | no internal compiler error on any program in the repository or the fuzz corpus |
 | `cargo run -p rustyswift-fuzz --profile fuzz -- parse --time 60` | fuzz the lexer and parser |
 | `./tests/bench/run.sh` | benchmarks against hand-written Rust (not a gate; timings are noisy) |
@@ -374,5 +379,5 @@ run the suites from the repository root:
 | `crates/rustyswift-fuzz` | a dependency-free fuzzer for the front end |
 | `editors/vscode` | the VS Code extension |
 | `examples/`, `tests/` | example programs and the test suites above |
-| `scripts/` | `install.sh`, `package.sh`, `check-rustc-api.sh` |
+| `scripts/` | `install.sh`, `package.sh`, `check-rustc-api.sh`, `ci-local.sh`, `compile-bench.sh` |
 | `docs/` | the book, design notes and proposals, roadmap, review, research notes |

@@ -383,11 +383,10 @@ impl<'a> Lcx<'a> {
         let rounding_ty = |n: &str| n == "FloatingPointRoundingRule" && !self.ix.types.contains(n);
         if let Some(segs) = ty {
             let tname = segs.last().map(|s| s.name.name.as_str()).unwrap_or("");
-            if tname == "Optional" || tname == "Result" || (tname == "FloatingPointSign" && !self.ix.types.contains(tname)) {
-                if let Some(t) = builtin(&case.name) {
+            if (tname == "Optional" || tname == "Result" || (tname == "FloatingPointSign" && !self.ix.types.contains(tname)))
+                && let Some(t) = builtin(&case.name) {
                     return Some(t);
                 }
-            }
             if rounding_ty(tname)
                 && let Some(t) = rounding(&case.name)
             {

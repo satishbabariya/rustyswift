@@ -127,6 +127,7 @@ macro_rules! float_random {
         impl SwiftRandomIn<std::ops::Range<$t>> for $t {
             #[track_caller]
             fn random__in_using<G: RandomNumberGenerator + ?Sized>(r: std::ops::Range<$t>, g: &mut G) -> $t {
+                #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN bound is an empty range too
                 if !(r.start < r.end) {
                     empty_range();
                 }
@@ -149,6 +150,7 @@ macro_rules! float_random {
             #[track_caller]
             fn random__in_using<G: RandomNumberGenerator + ?Sized>(r: std::ops::RangeInclusive<$t>, g: &mut G) -> $t {
                 let (lo, hi) = r.into_inner();
+                #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN bound is an empty range too
                 if !(lo <= hi) {
                     empty_range();
                 }

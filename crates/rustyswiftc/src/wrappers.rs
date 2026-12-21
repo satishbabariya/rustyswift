@@ -797,7 +797,7 @@ fn rewrite_init_assign(s: &mut Stmt, wrapped: &[Wrapped]) {
     // (one with an initial value is set through its setter, as in Swift)
     let Some(w) = wrapped.iter().find(|w| w.name.name == name && w.init.is_none()) else { return };
     let sp = lhs.span;
-    *lhs = Box::new(Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), Ident { name: w.storage(), span: sp }), span: sp });
+    **lhs = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfValue, span: sp }), Ident { name: w.storage(), span: sp }), span: sp };
     let v = std::mem::replace(&mut **rhs, Expr { kind: ExprKind::Nil, span: sp });
     **rhs = w.make(Some(v));
 }

@@ -346,7 +346,7 @@ impl<'a> Lcx<'a> {
         let name = match (kind, self.foreign_ext_depth) {
             (FnKind::Free, _) | (_, None) => name,
             (_, Some(d)) if d != self.self_types.len() => name,
-            _ => super::STD_METHOD_NAMES.contains(&name.as_str()).then(|| format!("ts_{name}")).unwrap_or(name),
+            _ => if super::STD_METHOD_NAMES.contains(&name.as_str()) { format!("ts_{name}") } else { name },
         };
         // `extension String { func describe() }` beside `extension Collection { func describe() }`
         // (#358); a static member (`static var max`) is not an instance method's twin
@@ -900,7 +900,7 @@ impl<'a> Lcx<'a> {
         };
         let public = it.vis == Visibility::Public;
         self.self_types.push(name.name.clone());
-        self.push_generics(&generics);
+        self.push_generics(generics);
 
         // all members and conformances (decl + extensions)
         let mut all_members: Vec<&Item> = members.iter().collect();
@@ -1368,7 +1368,7 @@ impl<'a> Lcx<'a> {
                         Accessor { param: None, span: sp, body: Block { stmts: vec![Stmt { kind: StmtKind::Expr(assign), span: sp }], span: sp } }
                     });
                 let var = VarDecl { is_let: false, pattern: Pattern { kind: PatternKind::Ident(id), span: sp }, ty: Some(ty), init: None, getter: Some(getter), setter, will_set: None, did_set: None, settable: false };
-                Some((i, Item { attrs: vec![], vis: m.vis.clone(), mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
+                Some((i, Item { attrs: vec![], vis: m.vis, mods: Default::default(), kind: ItemKind::Var(var), span: sp }))
             })
             .collect();
         let mut routed: HashMap<usize, Vec<&Item>> = HashMap::default();
@@ -2475,7 +2475,7 @@ impl<'a> Lcx<'a> {
         let mut ret: Option<Box<r::Ty>> = None;
         let mut extra: ThinVec<Box<r::AssocItem>> = ThinVec::new();
         let output = |this: &mut Self, extra: &mut ThinVec<Box<r::AssocItem>>| {
-            let rt = f.ret.as_ref().map(|t| fix(t)).unwrap_or_else(|| crate::index::named_type("Void"));
+            let rt = f.ret.as_ref().map(fix).unwrap_or_else(|| crate::index::named_type("Void"));
             let ty = this.ty(&rt, TyPos::Other);
             extra.push(this.rb.assoc(
                 r::AssocItemKind::Type(Box::new(r::TyAlias {
@@ -3298,7 +3298,7 @@ impl<'a> Lcx<'a> {
         // a protocol a class of a hierarchy conforms to: its type members are `where Self:
         // Sized` too (`P` is a supertrait of the class's dispatch trait), and the hierarchy's
         // conformances implement the static ones (`hier.rs`, `hier_static_reqs`)
-        let hier_conformed = !class_proto && self.ix.classes.keys().any(|c| self.in_hierarchy(c) && self.ix.owners_for(c).iter().any(|o| *o == p.name.name));
+        let hier_conformed = !class_proto && self.ix.classes.keys().any(|c| self.in_hierarchy(c) && self.ix.owners_for(c).contains(&p.name.name));
         if hier_conformed {
             let inits: Vec<String> = self.ix.inits.get(&p.name.name).map(|v| v.iter().map(|f| f.mangled.clone()).collect()).unwrap_or_default();
             let statics: Vec<Box<r::Fn>> = items

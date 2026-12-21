@@ -112,12 +112,11 @@ impl<T> Global<T> {
     #[track_caller]
     #[inline]
     fn ensure(&self, at: &'static str) {
-        if let Ok(s) = self.cell.try_borrow() {
-            if !matches!(*s, State::Init(_)) {
+        if let Ok(s) = self.cell.try_borrow()
+            && !matches!(*s, State::Init(_)) {
                 drop(s);
                 self.ensure_slow(at);
             }
-        }
     }
 
     #[cold]

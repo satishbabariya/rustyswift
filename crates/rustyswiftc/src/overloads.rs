@@ -314,10 +314,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
             }
         };
         visit(0, &None, &file.items);
-        let mut n = 1;
-        for (owner, members) in scopes(file) {
+        for (n, (owner, members)) in (1..).zip(scopes(file)) {
             visit(n, &owner, members);
-            n += 1;
         }
     }
     // initializers overloaded by parameter type (#326): one type's inits with one label list (or
@@ -545,10 +543,8 @@ pub fn rename_with(file: &mut File, diags: &mut Vec<Diagnostic>, more_protocols:
         }
     };
     apply(0, &mut file.items);
-    let mut n = 1;
-    for (_, members) in scopes(file) {
+    for (n, (_, members)) in (1..).zip(scopes(file)) {
         apply(n, members);
-        n += 1;
     }
     for (n, (_, members)) in scopes(file).into_iter().enumerate() {
         for (i, m) in members.iter_mut().enumerate() {

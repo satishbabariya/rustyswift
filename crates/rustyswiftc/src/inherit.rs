@@ -515,60 +515,57 @@ pub fn check(file: &File, externals: &[&File]) -> Vec<Diagnostic> {
     }
     let ours = |sp: Span| file.items.iter().any(|it| it.span.lo <= sp.lo && sp.hi <= it.span.hi);
     for it in &file.items {
-        match &it.kind {
-            ItemKind::Class(s) => {
-                let name = &s.name.name;
-                // the inheritance clause
-                let supers: Vec<(usize, &Type, String)> = s.inherits.iter().enumerate().filter_map(|(i, t)| type_head_name(t).filter(|n| classes.contains(n)).map(|n| (i, t, n))).collect();
-                if let [(_, _, a), (_, t, b), ..] = supers.as_slice() {
-                    diags.push(Diagnostic::error(t.span, format!("multiple inheritance from classes '{a}' and '{b}'")));
-                }
-                // `class H<T>: T`
-                for t in &s.inherits {
-                    if let Some(n) = type_head_name(t).filter(|n| s.generics.params.iter().any(|p| &p.name.name == n)) {
-                        diags.push(Diagnostic::error(t.span, format!("inheritance from non-protocol, non-class type '{n}'")));
-                    }
-                }
-                if let Some((i, t, sup)) = supers.first() {
-                    // the superclass's type arguments: as many as its parameters
-                    let got = match &t.kind {
-                        TypeKind::Path(segs) => segs.last().map_or(0, |s| s.generic_args.len()),
-                        _ => 0,
-                    };
-                    let want = h.generics.get(sup).map_or(0, Vec::len);
-                    if got != want {
-                        let msg = if want == 0 {
-                            format!("cannot specialize non-generic type '{sup}'")
-                        } else if got == 0 {
-                            format!("reference to generic type '{sup}' requires arguments in <...>")
-                        } else {
-                            let more = if got > want { "many" } else { "few" };
-                            format!("generic type '{sup}' specialized with too {more} type parameters (got {got}, but expected {want})")
-                        };
-                        diags.push(Diagnostic::error(t.span, msg));
-                        continue;
-                    }
-                    if *i > 0 {
-                        diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' must appear first in the inheritance clause")));
-                    }
-                    if actors.contains(name) || actors.contains(sup) {
-                        diags.push(Diagnostic::error(t.span, "actor types do not support inheritance"));
-                    } else if h.final_classes.contains(sup) {
-                        diags.push(Diagnostic::error(t.span, format!("inheritance from a final class '{sup}'")));
-                    } else if extern_classes.contains(sup) && !h.open_classes.contains(sup) {
-                        // Swift's access rule: only an `open` class is subclassed outside its module
-                        diags.push(Diagnostic::error(t.span, format!("cannot inherit from non-open class '{sup}' outside of its defining module")));
-                    } else if h.open_classes.contains(name) && !extern_classes.contains(sup) && !h.open_classes.contains(sup) {
-                        diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' of open class '{name}' must be open")));
-                    }
-                    if sup == name || h.ancestors(sup).contains(name) {
-                        diags.push(Diagnostic::error(s.name.span, format!("'{name}' inherits from itself")));
-                        continue;
-                    }
-                }
-                check_members(name, &h, &members, &extern_classes, &mut diags);
+        if let ItemKind::Class(s) = &it.kind {
+            let name = &s.name.name;
+            // the inheritance clause
+            let supers: Vec<(usize, &Type, String)> = s.inherits.iter().enumerate().filter_map(|(i, t)| type_head_name(t).filter(|n| classes.contains(n)).map(|n| (i, t, n))).collect();
+            if let [(_, _, a), (_, t, b), ..] = supers.as_slice() {
+                diags.push(Diagnostic::error(t.span, format!("multiple inheritance from classes '{a}' and '{b}'")));
             }
-            _ => {}
+            // `class H<T>: T`
+            for t in &s.inherits {
+                if let Some(n) = type_head_name(t).filter(|n| s.generics.params.iter().any(|p| &p.name.name == n)) {
+                    diags.push(Diagnostic::error(t.span, format!("inheritance from non-protocol, non-class type '{n}'")));
+                }
+            }
+            if let Some((i, t, sup)) = supers.first() {
+                // the superclass's type arguments: as many as its parameters
+                let got = match &t.kind {
+                    TypeKind::Path(segs) => segs.last().map_or(0, |s| s.generic_args.len()),
+                    _ => 0,
+                };
+                let want = h.generics.get(sup).map_or(0, Vec::len);
+                if got != want {
+                    let msg = if want == 0 {
+                        format!("cannot specialize non-generic type '{sup}'")
+                    } else if got == 0 {
+                        format!("reference to generic type '{sup}' requires arguments in <...>")
+                    } else {
+                        let more = if got > want { "many" } else { "few" };
+                        format!("generic type '{sup}' specialized with too {more} type parameters (got {got}, but expected {want})")
+                    };
+                    diags.push(Diagnostic::error(t.span, msg));
+                    continue;
+                }
+                if *i > 0 {
+                    diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' must appear first in the inheritance clause")));
+                }
+                if actors.contains(name) || actors.contains(sup) {
+                    diags.push(Diagnostic::error(t.span, "actor types do not support inheritance"));
+                } else if h.final_classes.contains(sup) {
+                    diags.push(Diagnostic::error(t.span, format!("inheritance from a final class '{sup}'")));
+                } else if extern_classes.contains(sup) && !h.open_classes.contains(sup) {
+                    // Swift's access rule: only an `open` class is subclassed outside its module
+                    diags.push(Diagnostic::error(t.span, format!("cannot inherit from non-open class '{sup}' outside of its defining module")));
+                } else if h.open_classes.contains(name) && !extern_classes.contains(sup) && !h.open_classes.contains(sup) {
+                    diags.push(Diagnostic::error(t.span, format!("superclass '{sup}' of open class '{name}' must be open")));
+                }
+                if sup == name || h.ancestors(sup).contains(name) {
+                    diags.push(Diagnostic::error(s.name.span, format!("'{name}' inherits from itself")));
+                    continue;
+                }
+            }
+            check_members(name, &h, &members, &extern_classes, &mut diags);
         }
         // a struct or enum cannot inherit from a class, and its members cannot be `override`
         let (tname, inherits, ms): (&Ident, &[Type], &[Item]) = match &it.kind {
@@ -784,35 +781,6 @@ pub fn covariant(h: &Hierarchy, base: Option<&str>, over: Option<&str>) -> bool 
         (Some(bi), None) => sub(o, bi),
         (None, Some(_)) => false,
         (None, None) => sub(o, b),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn hierarchy(src: &str) -> Hierarchy {
-        let (file, diags) = rustyswift_syntax::parse_file(src);
-        assert!(diags.is_empty(), "{diags:?}");
-        Hierarchy::build(&file.items)
-    }
-
-    #[test]
-    fn kinds() {
-        let h = hierarchy("class A {}\nclass B: A {}\nfinal class C: B {}\nclass D: P {}\nprotocol P {}\nfinal class E {}\n");
-        assert_eq!(h.kind("A"), ClassKind::Dispatch);
-        assert_eq!(h.kind("B"), ClassKind::Dispatch);
-        assert_eq!(h.kind("C"), ClassKind::Leaf);
-        assert_eq!(h.kind("D"), ClassKind::Plain);
-        assert_eq!(h.kind("E"), ClassKind::Plain);
-        assert_eq!(h.ancestors("C"), vec!["B".to_string(), "A".to_string()]);
-        assert_eq!(h.subclasses["A"], vec!["B".to_string()]);
-    }
-
-    #[test]
-    fn cycles_end() {
-        let h = hierarchy("class A: B {}\nclass B: A {}\n");
-        assert_eq!(h.ancestors("A"), vec!["B".to_string()]);
     }
 }
 
@@ -1546,5 +1514,34 @@ fn self_conformances(file: &File, all: &[Item], h: &Hierarchy, classes: &HashSet
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hierarchy(src: &str) -> Hierarchy {
+        let (file, diags) = rustyswift_syntax::parse_file(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        Hierarchy::build(&file.items)
+    }
+
+    #[test]
+    fn kinds() {
+        let h = hierarchy("class A {}\nclass B: A {}\nfinal class C: B {}\nclass D: P {}\nprotocol P {}\nfinal class E {}\n");
+        assert_eq!(h.kind("A"), ClassKind::Dispatch);
+        assert_eq!(h.kind("B"), ClassKind::Dispatch);
+        assert_eq!(h.kind("C"), ClassKind::Leaf);
+        assert_eq!(h.kind("D"), ClassKind::Plain);
+        assert_eq!(h.kind("E"), ClassKind::Plain);
+        assert_eq!(h.ancestors("C"), vec!["B".to_string(), "A".to_string()]);
+        assert_eq!(h.subclasses["A"], vec!["B".to_string()]);
+    }
+
+    #[test]
+    fn cycles_end() {
+        let h = hierarchy("class A: B {}\nclass B: A {}\n");
+        assert_eq!(h.ancestors("A"), vec!["B".to_string()]);
     }
 }

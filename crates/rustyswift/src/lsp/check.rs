@@ -294,7 +294,7 @@ impl Worker {
             }
             let _ = std::fs::remove_file(&stamp_file);
             self.log(&format!("Compiling {} ({})", s.manifest.name, s.manifest.location().display()));
-            if !crate::compile(&inst, &[s.manifest.src.clone()], &s.out, false, &s.flags)? {
+            if !crate::compile(&inst, std::slice::from_ref(&s.manifest.src), &s.out, false, &s.flags)? {
                 return Err(format!("the package `{}` does not build; run `rustyswift build` in {}", s.manifest.name, s.manifest.dir.display()));
             }
             let _ = std::fs::write(&stamp_file, stamp);

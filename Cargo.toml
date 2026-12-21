@@ -13,3 +13,21 @@ license = "MIT OR Apache-2.0"
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
+
+# Clippy runs in CI (`cargo clippy --workspace --all-targets -- -D warnings`). These lints are
+# allowed because their advice does not fit this code base:
+[workspace.lints.clippy]
+# the AST and the lowering pass `Box<Expr>`/`P<…>` around as built (rustc's AST is boxed too)
+vec_box = "allow"
+borrowed_box = "allow"
+boxed_local = "allow"
+# lowering helpers take and return tuples of AST pieces and spans
+type_complexity = "allow"
+too_many_arguments = "allow"
+large_enum_variant = "allow"
+result_large_err = "allow"
+# the runtime's method names are Swift's (`next()` of an async iterator, `to_async_block`)
+should_implement_trait = "allow"
+wrong_self_convention = "allow"
+# a test module sits next to the code it tests, in the middle of a long runtime file
+items_after_test_module = "allow"

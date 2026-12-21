@@ -940,7 +940,7 @@ impl<'a> Lcx<'a> {
         for item in items.iter_mut() {
             if let r::ItemKind::Impl(imp) = &mut item.kind {
                 imp.generics = g.clone();
-                imp.self_ty = Box::new(self_ty.clone());
+                *imp.self_ty = self_ty.clone();
                 for a in imp.items.iter_mut() {
                     if let r::AssocItemKind::Type(t) = &mut a.kind
                         && let Some(ty) = t.ty.as_mut()

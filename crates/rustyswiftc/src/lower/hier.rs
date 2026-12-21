@@ -1157,7 +1157,7 @@ impl<'a> Lcx<'a> {
         if let Some(s) = src.clone().filter(|s| s == target || self.ix.hierarchy.ancestors(s).iter().any(|a| a == target)) {
             let warn = match kind {
                 CastKind::AsOptional => Some(format!("conditional cast from '{s}' to '{target}' always succeeds")),
-                CastKind::Is => Some(format!("'is' test is always true")),
+                CastKind::Is => Some("'is' test is always true".to_string()),
                 CastKind::AsForce => Some(format!("forced cast from '{s}' to '{target}' always succeeds; did you mean to use 'as'?")),
                 CastKind::As => None,
             };

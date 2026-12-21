@@ -337,36 +337,33 @@ impl<'a> Lcx<'a> {
                 }
             }
             for m in &p.members {
-                match &m.kind {
-                    ItemKind::AssociatedType(a) => {
-                        let an = a.name.name.clone();
-                        let bounds: Vec<String> = a
-                            .bounds
-                            .iter()
-                            .chain(extra.get(&an).into_iter().flatten())
-                            .filter_map(crate::index::type_head_name).filter(|b| !matches!(b.as_str(), "Sendable" | "Copyable" | "Escapable")).collect();
-                        let std_only = Type { kind: TypeKind::Any(bounds.iter().map(|b| crate::index::named_type(b)).collect()), span: Span::DUMMY };
-                        let er = match bounds.as_slice() {
-                            [] => Some(crate::index::named_type("Any")),
-                            // (`Key: Hashable`: `any Hashable`, as Swift erases it)
-                            _ if matches!(&std_only.kind, TypeKind::Any(ps) if self.std_eq_existential(ps).is_some()) => Some(std_only.clone()),
-                            [q] if (self.clone_protos.contains(q) && !self.ix.class_protocols.contains(q)) || (pat_names.contains(q) && q != n) => {
-                                Some(Type { kind: TypeKind::Any(vec![crate::index::named_type(q)]), span: Span::DUMMY })
-                            }
-                            _ => None,
-                        };
-                        match er {
-                            Some(t) => {
-                                info.erased.insert(an.clone(), t);
-                            }
-                            None => {
-                                why.get_or_insert(format!("its associated type '{an}' requires '{}'", bounds.join(" & ")));
-                            }
+                if let ItemKind::AssociatedType(a) = &m.kind {
+                    let an = a.name.name.clone();
+                    let bounds: Vec<String> = a
+                        .bounds
+                        .iter()
+                        .chain(extra.get(&an).into_iter().flatten())
+                        .filter_map(crate::index::type_head_name).filter(|b| !matches!(b.as_str(), "Sendable" | "Copyable" | "Escapable")).collect();
+                    let std_only = Type { kind: TypeKind::Any(bounds.iter().map(|b| crate::index::named_type(b)).collect()), span: Span::DUMMY };
+                    let er = match bounds.as_slice() {
+                        [] => Some(crate::index::named_type("Any")),
+                        // (`Key: Hashable`: `any Hashable`, as Swift erases it)
+                        _ if matches!(&std_only.kind, TypeKind::Any(ps) if self.std_eq_existential(ps).is_some()) => Some(std_only.clone()),
+                        [q] if (self.clone_protos.contains(q) && !self.ix.class_protocols.contains(q)) || (pat_names.contains(q) && q != n) => {
+                            Some(Type { kind: TypeKind::Any(vec![crate::index::named_type(q)]), span: Span::DUMMY })
                         }
-                        info.assoc_owner.insert(an.clone(), n.clone());
-                        info.assoc.push(an);
+                        _ => None,
+                    };
+                    match er {
+                        Some(t) => {
+                            info.erased.insert(an.clone(), t);
+                        }
+                        None => {
+                            why.get_or_insert(format!("its associated type '{an}' requires '{}'", bounds.join(" & ")));
+                        }
                     }
-                    _ => {}
+                    info.assoc_owner.insert(an.clone(), n.clone());
+                    info.assoc.push(an);
                 }
             }
             info.unsupported = why;
@@ -620,7 +617,7 @@ impl<'a> Lcx<'a> {
         let bound = match &pty.kind {
             TypeKind::Some(qs) => qs.iter().filter_map(crate::index::type_head_name).any(|q| q == p),
             TypeKind::Path(segs) if let [seg] = segs.as_slice() && seg.generic_args.is_empty() => {
-                self.callee_bounds.iter().any(|(n, b)| *n == seg.name.name && b.iter().any(|q| *q == p))
+                self.callee_bounds.iter().any(|(n, b)| *n == seg.name.name && b.contains(&p))
             }
             _ => false,
         };

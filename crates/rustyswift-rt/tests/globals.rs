@@ -67,6 +67,7 @@ fn globals() {
     n.init("n", Noisy(drops.clone()));
     n.set("n", Noisy(drops.clone()));
     assert_eq!(drops.get(), 1);
+    #[allow(clippy::drop_non_drop)] // a `Global` never drops its value; the test checks that
     drop(n);
     assert_eq!(drops.get(), 1);
 

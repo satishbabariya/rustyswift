@@ -59,8 +59,8 @@ pub trait Collection {
             if i >= end {
                 return None;
             }
-            let e = self.ts_subscript(i.clone());
-            i = self.index__after(i.clone());
+            let e = self.ts_subscript(i);
+            i = self.index__after(i);
             Some(e)
         })
     }
@@ -81,14 +81,14 @@ pub trait Collection {
         let (mut i, end) = (self.startIndex(), self.endIndex());
         let mut out = Vec::new();
         while i < end {
-            out.push(i.clone());
+            out.push(i);
             i = self.index__after(i);
         }
         out
     }
     /// Swift `formIndex(after:)`.
     fn formIndex__after(&self, i: &mut Self::Index) {
-        *i = self.index__after(i.clone());
+        *i = self.index__after(*i);
     }
     /// Swift `index(_:offsetBy:)`. A negative offset needs a `BidirectionalCollection`.
     #[track_caller]
@@ -124,7 +124,7 @@ pub trait Collection {
     }
     /// Swift `distance(from:to:)`.
     fn distance__from_to(&self, from: Self::Index, to: Self::Index) -> i64 {
-        let (mut i, mut n) = (from.clone(), 0i64);
+        let (mut i, mut n) = (from, 0i64);
         if from <= to {
             while i < to {
                 i = self.index__after(i);
@@ -214,7 +214,7 @@ pub trait Collection {
     fn firstIndex__where<F: FnMut(Self::Element) -> bool>(&self, mut f: F) -> Option<Self::Index> {
         let (mut i, end) = (self.startIndex(), self.endIndex());
         while i < end {
-            if f(self.ts_subscript(i.clone())) {
+            if f(self.ts_subscript(i)) {
                 return Some(i);
             }
             i = self.index__after(i);
@@ -281,7 +281,7 @@ pub trait Collection {
     /// Swift `reversed()`.
     fn reversed(&self) -> Vec<Self::Element> {
         let mut v: Vec<_> = self.ts_elems().collect();
-        v.as_mut_slice().reverse();
+        <[_]>::reverse(&mut v); // the slice method: `v.reverse()` finds the Swift-named one, this method's twin
         v
     }
     /// Swift `prefix(_:)`.
@@ -365,7 +365,7 @@ pub trait BidirectionalCollection: Collection {
     fn index__before(&self, i: Self::Index) -> Self::Index;
     /// Swift `formIndex(before:)`.
     fn formIndex__before(&self, i: &mut Self::Index) {
-        *i = self.index__before(i.clone());
+        *i = self.index__before(*i);
     }
     /// Swift `last`.
     fn ts_last(&self) -> Option<Self::Element> {
@@ -376,7 +376,7 @@ pub trait BidirectionalCollection: Collection {
         let (start, mut i) = (self.startIndex(), self.endIndex());
         while i > start {
             i = self.index__before(i);
-            if f(self.ts_subscript(i.clone())) {
+            if f(self.ts_subscript(i)) {
                 return Some(i);
             }
         }
@@ -401,7 +401,7 @@ pub trait MutableCollection: Collection {
     fn ts_subscript_set(&mut self, i: Self::Index, value: Self::Element);
     /// Swift `swapAt(_:_:)`.
     fn swapAt(&mut self, i: Self::Index, j: Self::Index) {
-        let (a, b) = (self.ts_subscript(i.clone()), self.ts_subscript(j.clone()));
+        let (a, b) = (self.ts_subscript(i), self.ts_subscript(j));
         self.ts_subscript_set(i, b);
         self.ts_subscript_set(j, a);
     }
@@ -551,8 +551,8 @@ impl<C: Collection> Iterator for IndexingIterator<C> {
         if self.i >= self.end {
             return None;
         }
-        let e = self.c.ts_subscript(self.i.clone());
-        self.i = self.c.index__after(self.i.clone());
+        let e = self.c.ts_subscript(self.i);
+        self.i = self.c.index__after(self.i);
         Some(e)
     }
 }
@@ -1113,6 +1113,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::reversed_empty_ranges)] // the empty range is the point
     fn indices_and_searches() {
         let v = vec![3, 1, 3];
         assert_eq!(Collection::indices(&v), vec![0, 1, 2]);

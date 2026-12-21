@@ -1337,7 +1337,7 @@ pub trait LentRef<'b, U: ?Sized> {
 impl<'a, 'b, U: ?Sized> LentRef<'b, U> for Lent<'a, &'b U> {
     #[inline(always)]
     fn ts_lent(&self) -> &'b U {
-        *self.0
+        self.0
     }
 }
 /// Any other value: lend it (priority 2).

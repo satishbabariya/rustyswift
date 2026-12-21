@@ -476,7 +476,7 @@ pub fn resolve(file: &Path, text: &str, off: usize, module: &[Parsed]) -> Option
             .filter(|s| s.span.lo <= o && o <= s.span.hi && !s.children.is_empty())
             .map(|s| s.name.strip_prefix("extension ").unwrap_or(&s.name).to_string())
             .collect();
-        for (p, t, _) in syms.iter().filter(|s| s.2 == 0 && around.contains(&s.1.name.strip_prefix("extension ").unwrap_or(&s.1.name).to_string())) {
+        for (p, t, _) in syms.iter().filter(|s| s.2 == 0 && around.iter().any(|i| i == s.1.name.strip_prefix("extension ").unwrap_or(&s.1.name))) {
             for c in t.children.iter().filter(|c| c.name == name) {
                 found.push((loc(&p.path, c.name_span), c.decl.clone()));
             }

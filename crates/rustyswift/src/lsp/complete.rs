@@ -1063,20 +1063,20 @@ mod tests {
     fn members_of_locals_through_their_initializers() {
         let src = "struct Point { var x: Int\n func moved(by d: Int) -> Point { self }\n static let origin = Point(x: 0) }\nfunc f() {\n let p = Point(x: 1)\n p.|\n}\n";
         let got = complete_src(src);
-        assert!(got.contains(&"x".to_string()) && got.contains(&"moved".to_string()), "{got:?}");
-        assert!(!got.contains(&"origin".to_string()));
+        assert!(got.iter().any(|i| i == "x") && got.iter().any(|i| i == "moved"), "{got:?}");
+        assert!(!got.iter().any(|i| i == "origin"));
         let got = complete_src("struct Point { var x: Int\n static let origin = Point(x: 0) }\nlet o = Point.|");
-        assert!(got.contains(&"origin".to_string()) && !got.contains(&"x".to_string()), "{got:?}");
+        assert!(got.iter().any(|i| i == "origin") && !got.iter().any(|i| i == "x"), "{got:?}");
         let mut got = complete_src("let xs = [1, 2, 3]\nxs.appe|");
         got.dedup();
         assert_eq!(got, ["append"]);
         let got = complete_src("let xs = [\"a\"]\nlet n = xs.first!.|");
-        assert!(got.contains(&"uppercased".to_string()) && got.contains(&"count".to_string()), "{got:?}");
+        assert!(got.iter().any(|i| i == "uppercased") && got.iter().any(|i| i == "count"), "{got:?}");
         assert_eq!(complete_src("let n = 4\nn.isMul|"), ["isMultiple"]);
         let got = complete_src("func f(names: [String: Int]) {\n names.|\n}");
-        assert!(got.contains(&"keys".to_string()) && got.contains(&"updateValue".to_string()), "{got:?}");
+        assert!(got.iter().any(|i| i == "keys") && got.iter().any(|i| i == "updateValue"), "{got:?}");
         let got = complete_src("struct P { var x: Int\n func f() { self.|\n } }");
-        assert!(got.contains(&"x".to_string()) && got.contains(&"f".to_string()), "{got:?}");
+        assert!(got.iter().any(|i| i == "x") && got.iter().any(|i| i == "f"), "{got:?}");
         assert!(complete_src("let d = 1.|").is_empty());
     }
 
@@ -1084,7 +1084,7 @@ mod tests {
     fn names_in_scope_and_keywords() {
         let got = complete_src("let total = 1\nfunc f(count: Int) {\n let local = 2\n |\n}");
         for n in ["local", "count", "total", "f", "print", "guard", "String"] {
-            assert!(got.contains(&n.to_string()), "{n} in {got:?}");
+            assert!(got.iter().any(|i| i == n), "{n} in {got:?}");
         }
         assert_eq!(complete_src("func f() {\n gua|\n}"), ["guard"]);
         assert!(complete_src("// pri|").is_empty());
@@ -1094,10 +1094,10 @@ mod tests {
     fn requirements_of_a_conformance() {
         let src = "protocol Shape { func area() -> Double\n var name: String { get } }\nstruct Sq: Shape, Equatable {\n var name: String { \"sq\" }\n |\n}";
         let got = complete_src(src);
-        assert!(got.contains(&"func area() -> Double".to_string()), "{got:?}");
-        assert!(got.contains(&"static func == (lhs: Self, rhs: Self) -> Bool".to_string()), "{got:?}");
+        assert!(got.iter().any(|i| i == "func area() -> Double"), "{got:?}");
+        assert!(got.iter().any(|i| i == "static func == (lhs: Self, rhs: Self) -> Bool"), "{got:?}");
         assert!(!got.iter().any(|l| l.starts_with("var name")), "{got:?}");
-        assert!(got.contains(&"func".to_string()));
+        assert!(got.iter().any(|i| i == "func"));
     }
 
     #[test]

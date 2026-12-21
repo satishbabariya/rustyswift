@@ -95,7 +95,7 @@ pub fn tokens(src: &str, module: &[nav::Parsed], enc: Encoding) -> Json {
     }
     let (toks, _) = rustyswift_syntax::lexer::lex(src);
     let mut spans: Vec<(u32, u32, u32, u32)> = vec![]; // lo, hi, type, modifiers
-    classify(src, &toks, &decls, &names, &bindings, &mut spans);
+    classify(&toks, &decls, &names, &bindings, &mut spans);
     // comments, between the tokens
     let mut prev = 0usize;
     let mut gaps = vec![];
@@ -122,7 +122,7 @@ pub fn tokens(src: &str, module: &[nav::Parsed], enc: Encoding) -> Json {
     encode(src, &spans, enc)
 }
 
-fn classify(src: &str, toks: &[Token], decls: &HashMap<u32, (&'static str, bool)>, names: &HashMap<String, &'static str>, bindings: &[nav::Binding], out: &mut Vec<(u32, u32, u32, u32)>) {
+fn classify(toks: &[Token], decls: &HashMap<u32, (&'static str, bool)>, names: &HashMap<String, &'static str>, bindings: &[nav::Binding], out: &mut Vec<(u32, u32, u32, u32)>) {
     for (i, t) in toks.iter().enumerate() {
         let (lo, hi) = (t.span.lo, t.span.hi);
         let next = toks.get(i + 1).map(|n| &n.kind);
@@ -137,7 +137,7 @@ fn classify(src: &str, toks: &[Token], decls: &HashMap<u32, (&'static str, bool)
                 for seg in &s.segments {
                     if let StrSeg::Interp { tokens, span } = seg {
                         out.push((from, span.lo + 2, ty("string"), 0));
-                        classify(src, tokens, decls, names, bindings, out);
+                        classify(tokens, decls, names, bindings, out);
                         from = span.hi.saturating_sub(1);
                     }
                 }

@@ -23,6 +23,10 @@ jobs:
           key: ${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tests/interop/deps/Cargo.lock') }}
       - name: Unit tests (parser, runtime, diagnostics rewriting)
         run: cargo test -p rustyswift-syntax -p rustyswift-rt -p rustyswiftc -p rustyswift
+      - name: Clippy (the allowed lints are listed in Cargo.toml's [workspace.lints.clippy])
+        run: |
+          rustup component add clippy
+          cargo clippy --workspace --all-targets -- -D warnings
       - name: Runtime unit tests with the threaded executor (`--threads N`)
         run: cargo test -p rustyswift-rt --features mt
       - name: End-to-end tests
@@ -52,6 +56,10 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin main
           tests/lowering/same_as_base.sh FETCH_HEAD
+      - name: scripts/ci-local.sh can follow this workflow (it runs these steps locally)
+        run: ./scripts/ci-local.sh --list
+      - name: rustc API use stays in the allowed files (docs/maintainers/toolchain-bump.md)
+        run: ./scripts/check-rustc-api.sh
       - name: Compile-time scaling (4x the code may take at most 6x the time and memory)
         run: ./tests/bench/scale.sh --check
       - name: Conformance corpus
@@ -107,6 +115,7 @@ jobs:
           tar xzf swift.tar.gz -C ~/swift --strip-components=1
       - name: Check the expected outputs against Swift
         run: |
-          export SWIFTC=~/swift/usr/bin/swiftc
+          # scripts/ci-local.sh runs this step with a local SWIFTC
+          export SWIFTC=${SWIFTC:-~/swift/usr/bin/swiftc}
           "$SWIFTC" --version
           ./tests/conformance/swift-verify.sh
