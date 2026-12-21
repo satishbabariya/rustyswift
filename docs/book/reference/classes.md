@@ -461,6 +461,45 @@ print(shapes[0] === square, largest(square, Square(side: 1.0)))
 true 9.0
 ```
 
+A class-constrained protocol's requirement can take or return `Self`. As in Swift, a non-final
+class meets it with a method that takes the class itself and returns `Self`, a subclass can
+override that method, and the result has the type of the object it is called on. Generic code
+gets its own type back, and so does a call on `any P` for a requirement returning `Self`.
+
+```swift
+protocol Linked: AnyObject {
+    var name: String { get }
+    func joined(_ other: Self) -> Self
+    func copy() -> Self
+}
+
+class Node: Linked {
+    let name: String
+    required init(_ name: String) { self.name = name }
+    func joined(_ other: Node) -> Self { Self(name + other.name) }
+    func copy() -> Self { Self(name) }
+}
+
+final class Leaf: Node {
+    override func copy() -> Self { Self(name + "2") }
+    func shout() -> String { name.uppercased() }
+}
+
+func pair<T: Linked>(_ a: T, _ b: T) -> T { a.joined(b).copy() }
+
+let leaf = Leaf("b")
+print(pair(Node("a"), Node("b")).name, pair(leaf, leaf).shout())
+print(leaf.joined(Node("c")).shout())
+let all: [any Linked] = [Node("x"), leaf]
+print(all.map { $0.copy().name })
+```
+
+```output
+ab BB2
+BC
+["x", "b2"]
+```
+
 `[AnyObject]` holds references to objects of any class. An Array of a class converts to an
 Array of `AnyObject` or of a class-constrained protocol, as it converts to an Array of a
 superclass: the new Array holds the same objects.

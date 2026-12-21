@@ -176,8 +176,10 @@ Differences:
   one with `as?` is an error; test with `is`.
 - `any P` of a protocol with associated types: a protocol with a `where` clause other than
   bounds on its associated types or `==` on an inherited one, or a class-constrained one that
-  refines `Sendable`, has no `any P` yet (an error). A class-constrained protocol cannot have a
-  requirement that takes or returns `Self` yet (an error). A generic
+  refines `Sendable`, has no `any P` yet (an error). A class-constrained protocol's requirement
+  can have `Self` only as itself, `Self?` or `[Self]`, and not in a generic, `throws`, `async` or
+  settable one, and a class cannot rely on a protocol extension's implementation of such a
+  requirement (errors). A generic
   requirement called on `any P` gets `Any` for its type parameters (a type parameter with a
   constraint other than `CustomStringConvertible` is an error there, and so is opening such an
   `any P`). `any Hashable` (and `any Equatable`, `any Comparable`) values compare with `==`,

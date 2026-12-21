@@ -1310,7 +1310,12 @@ impl<'a> Lcx<'a> {
             }
             TypeKind::Any(ps) => ps.iter().find_map(|p| match &p.kind {
                 TypeKind::Path(segs) if let [seg] = segs.as_slice() && self.ix.protocols.contains_key(&seg.name.name) => {
-                    self.ix.property_type(&seg.name.name, name).filter(|t| !super::mentions_self(t)).cloned()
+                    let t = self.ix.property_type(&seg.name.name, name)?;
+                    // (of a class protocol, `Self` the existential: `class_self.rs`)
+                    if super::mentions_self(t) {
+                        return self.ix.class_protocols.contains(&seg.name.name).then(|| subst(t, &HashMap::default(), Some(&o)));
+                    }
+                    Some(t.clone())
                 }
                 _ => None,
             })?,
@@ -1679,6 +1684,10 @@ impl<'a> Lcx<'a> {
             match f.ret.as_ref().map(|r| &r.kind) {
                 Some(TypeKind::SelfType) => return Some(o.clone()),
                 Some(TypeKind::Optional(w)) if matches!(w.kind, TypeKind::SelfType) => return Some(mk(TypeKind::Optional(Box::new(o.clone())))),
+                // (`[Self]`, of a class protocol: `class_self.rs`)
+                Some(TypeKind::Array(w)) if matches!(w.kind, TypeKind::SelfType) && self.ix.class_protocols.contains(pn) => {
+                    return Some(mk(TypeKind::Array(Box::new(o.clone()))));
+                }
                 _ => {}
             }
         }
