@@ -904,6 +904,20 @@ impl<'a> Lcx<'a> {
                     self.local_item(&c, out);
                     return;
                 }
+                // a Rust `fn` item cannot use the enclosing function's type parameters: the ones
+                // its signature names (`func go(_ n: Node) -> [T]` in `Tree<T>`) become its own,
+                // which rustc infers at each call
+                let outer = self.outer_generics_used(f);
+                let with_outer;
+                let (item, f) = if outer.is_empty() {
+                    (item, f)
+                } else {
+                    let mut g = f.clone();
+                    g.generics.params.extend(outer);
+                    with_outer = Item { kind: ItemKind::Func(g), ..item.clone() };
+                    let ItemKind::Func(g) = &with_outer.kind else { unreachable!() };
+                    (&with_outer, g)
+                };
                 if let Some(func) = self.func(item, f, FnKind::Free) {
                     let it = self.rb.item(r::ItemKind::Fn(func), r::AttrVec::new(), false, sp);
                     out.push(self.rb.item_stmt(it));
@@ -2059,5 +2073,31 @@ fn expr_always_leaves(e: &Expr) -> bool {
                 }
         }
         _ => false,
+    }
+}
+
+impl Lcx<'_> {
+    /// The enclosing scopes' type parameters that nested function `f`'s lowered signature names
+    /// (directly, or through a nested type of a generic type), with their protocol bounds.
+    fn outer_generics_used(&mut self, f: &FuncDecl) -> Vec<GenericParam> {
+        let names: Vec<String> = self.generic_names.iter().flatten().filter(|n| *n != "Self" && !f.generics.params.iter().any(|p| &p.name.name == *n)).cloned().collect();
+        if names.is_empty() {
+            return vec![];
+        }
+        let mut text = String::new();
+        for t in f.params.iter().map(|p| &p.ty).chain(f.ret.iter()) {
+            let rt = self.ty(t, super::ty::TyPos::Other);
+            text.push_str(&rustc_ast_pretty::pprust::ty_to_string(&rt));
+            text.push(' ');
+        }
+        let words: crate::fx::HashSet<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+        let mut out: Vec<GenericParam> = vec![];
+        for n in names {
+            if words.contains(n.as_str()) && !out.iter().any(|p| p.name.name == n) {
+                let bounds = self.generic_protocols(&n).iter().map(|p| crate::index::named_type(p)).collect();
+                out.push(GenericParam { name: Ident { name: n.clone(), span: f.name.span }, bounds });
+            }
+        }
+        out
     }
 }
