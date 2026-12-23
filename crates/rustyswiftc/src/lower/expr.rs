@@ -2655,6 +2655,13 @@ impl<'a> Lcx<'a> {
 
     fn ident_expr(&mut self, id: &Ident, gargs: &[Type], sp: rustc_span::Span) -> PExpr {
         if gargs.is_empty()
+            && let Some(names) = self.fns.iter().rev().find_map(|f| f.nested_outer_generics.get(&id.name)).cloned()
+            && self.fns.last().is_none_or(|f| !f.vars.contains_key(&id.name))
+        {
+            let gargs: Vec<Type> = names.iter().map(|n| crate::index::named_type(n)).collect();
+            return self.ident_expr(id, &gargs, sp);
+        }
+        if gargs.is_empty()
             && let Some(v) = self.async_let_use(id, sp)
         {
             return v;
@@ -4430,6 +4437,15 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && let Some(names) = self.fns.iter().rev().find_map(|f| f.nested_outer_generics.get(&id.name)).cloned()
+            && self.fns.last().is_none_or(|f| !f.vars.contains_key(&id.name))
+        {
+            let gargs: Vec<Type> = names.iter().map(|n| crate::index::named_type(n)).collect();
+            let callee = Expr { kind: ExprKind::Ident(id.clone(), gargs), ..callee.clone() };
+            return self.call(&callee, args, expected, sp);
+        }
         if let Some(v) = self.call_hooks(callee, args, expected, sp) {
             return v;
         }
@@ -7583,6 +7599,18 @@ impl<'a> Lcx<'a> {
 
     /// `T(args)`: memberwise init, explicit init, primitive conversion, or std constructor.
     pub(super) fn construct(&mut self, t: &TypeRef, args: &[Arg], callee_span: rustyswift_syntax::Span, sp: rustc_span::Span) -> PExpr {
+        // `IntPair(first: 1, second: 2)` with `typealias IntPair = Pair<Int, Int>`: the struct's
+        // initializers (its memberwise one is a struct literal, not a function the alias names)
+        if let TypeRef::Named(n, g) = t
+            && g.is_empty()
+            && let Some(target) = self.ix.alias_targets.get(n)
+            && let TypeKind::Path(segs) = &target.kind
+            && let [seg] = segs.as_slice()
+            && self.ix.structs.contains_key(&seg.name.name)
+        {
+            let t = TypeRef::Named(seg.name.name.clone(), seg.generic_args.clone());
+            return self.construct(&t, args, callee_span, sp);
+        }
         let v = self.construct_value(t, args, callee_span, sp);
         // `await T(slow: n)` for a generic `T: P` with an `async` initializer requirement, and
         // `try T(text: s)` with a throwing one inside a larger expression

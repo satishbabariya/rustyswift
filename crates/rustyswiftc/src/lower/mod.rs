@@ -119,6 +119,10 @@ pub struct FnCtx {
     /// nested functions a task in this body uses, lowered as closures that own what they
     /// capture: the task takes a clone (`copied_captures`)
     pub task_nested_fns: HashSet<String>,
+    /// nested functions without type parameters of their own that took the enclosing ones
+    /// they use (`outer_generics_used`): uses name them explicitly (`best::<C>`), as a
+    /// parameter named only through an associated type (`C.Element`) cannot be inferred
+    pub nested_outer_generics: HashMap<String, Vec<String>>,
     /// `inout`/`borrowing` parameters: uses are lowered as `(*name)`
     pub deref_names: HashSet<String>,
     /// local `var`s an escaping closure shares (`boxes.rs`): name → Swift type; uses go
