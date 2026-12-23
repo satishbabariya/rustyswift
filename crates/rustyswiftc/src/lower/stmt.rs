@@ -907,13 +907,18 @@ impl<'a> Lcx<'a> {
                 // a Rust `fn` item cannot use the enclosing function's type parameters: the ones
                 // its signature names (`func go(_ n: Node) -> [T]` in `Tree<T>`) become its own,
                 // which rustc infers at each call
-                let outer = self.outer_generics_used(f);
+                let (outer, outer_reqs) = self.outer_generics_used(f);
                 let with_outer;
                 let (item, f) = if outer.is_empty() {
                     (item, f)
                 } else {
                     let mut g = f.clone();
+                    if g.generics.params.is_empty() {
+                        let names = outer.iter().map(|p| p.name.name.clone()).collect();
+                        self.fcx().nested_outer_generics.insert(f.name.name.clone(), names);
+                    }
                     g.generics.params.extend(outer);
+                    g.generics.where_clause.extend(outer_reqs);
                     with_outer = Item { kind: ItemKind::Func(g), ..item.clone() };
                     let ItemKind::Func(g) = &with_outer.kind else { unreachable!() };
                     (&with_outer, g)
@@ -2079,25 +2084,63 @@ fn expr_always_leaves(e: &Expr) -> bool {
 impl Lcx<'_> {
     /// The enclosing scopes' type parameters that nested function `f`'s lowered signature names
     /// (directly, or through a nested type of a generic type), with their protocol bounds.
-    fn outer_generics_used(&mut self, f: &FuncDecl) -> Vec<GenericParam> {
+    /// Also returns the enclosing where-clause requirements on those parameters
+    /// (`C.Element: Comparable`).
+    fn outer_generics_used(&mut self, f: &FuncDecl) -> (Vec<GenericParam>, Vec<Requirement>) {
         let names: Vec<String> = self.generic_names.iter().flatten().filter(|n| *n != "Self" && !f.generics.params.iter().any(|p| &p.name.name == *n)).cloned().collect();
         if names.is_empty() {
-            return vec![];
+            return (vec![], vec![]);
         }
+        // a scan only: the real lowering of the signature reports any errors
+        let diags = self.diags.len();
         let mut text = String::new();
-        for t in f.params.iter().map(|p| &p.ty).chain(f.ret.iter()) {
-            let rt = self.ty(t, super::ty::TyPos::Other);
+        let params = f.params.iter().map(|p| (&p.ty, super::ty::TyPos::Param));
+        for (t, pos) in params.chain(f.ret.iter().map(|t| (t, super::ty::TyPos::Return))) {
+            let rt = self.ty(t, pos);
             text.push_str(&rustc_ast_pretty::pprust::ty_to_string(&rt));
             text.push(' ');
         }
+        self.diags.truncate(diags);
+        // without type parameters of its own, uses name the outer ones explicitly
+        // (`nested_outer_generics`), so ones only its body names can be taken too
+        if f.generics.params.is_empty() {
+            let body = format!("{:?}", f.body);
+            for n in &names {
+                if body.contains(&format!("name: {n:?}")) {
+                    text.push_str(n);
+                    text.push(' ');
+                }
+            }
+        }
         let words: crate::fx::HashSet<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
         let mut out: Vec<GenericParam> = vec![];
-        for n in names {
-            if words.contains(n.as_str()) && !out.iter().any(|p| p.name.name == n) {
-                let bounds = self.generic_protocols(&n).iter().map(|p| crate::index::named_type(p)).collect();
+        for n in &names {
+            if words.contains(n.as_str()) && !out.iter().any(|p| &p.name.name == n) {
+                let bounds = self.generic_protocols(n).iter().map(|p| crate::index::named_type(p)).collect();
                 out.push(GenericParam { name: Ident { name: n.clone(), span: f.name.span }, bounds });
             }
         }
-        out
+        let outer_names: crate::fx::HashSet<&String> = names.iter().collect();
+        let picked = |t: &Type| match &t.kind {
+            TypeKind::Path(segs) => !outer_names.contains(&segs[0].name.name) || out.iter().any(|p| p.name.name == segs[0].name.name),
+            _ => true,
+        };
+        let mut reqs: Vec<Requirement> = vec![];
+        let mut depths: Vec<&usize> = self.generic_decls.keys().collect();
+        depths.sort();
+        for d in depths {
+            for req in &self.generic_decls[d].where_clause {
+                let ok = match req {
+                    Requirement::Conforms(t, _) => matches!(&t.kind, TypeKind::Path(s) if out.iter().any(|p| p.name.name == s[0].name.name)),
+                    Requirement::SameType(a, b) => {
+                        matches!(&a.kind, TypeKind::Path(s) if out.iter().any(|p| p.name.name == s[0].name.name)) && picked(b)
+                    }
+                };
+                if ok {
+                    reqs.push(req.clone());
+                }
+            }
+        }
+        (out, reqs)
     }
 }

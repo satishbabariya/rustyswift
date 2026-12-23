@@ -27,3 +27,32 @@ struct Tree<T: Comparable> {
 }
 var tr = Tree<Int>(); for v in [5, 2, 8, 1, 9, 3] { tr.insert(v) }
 print(tr.inorder())
+
+func opaqueInner<T>(_ value: T) -> Int {
+    func inner(_ n: some Equatable) -> Int { 1 }
+    return inner(1)
+}
+print(opaqueInner(0))
+func pickBest<C: Sequence>(_ xs: C) -> C.Element? where C.Element: Comparable {
+    func best(_ a: C.Element, _ b: C.Element) -> C.Element { a < b ? b : a }
+    var r: C.Element? = nil
+    for x in xs { r = r.map { best($0, x) } ?? x }
+    return r
+}
+print(pickBest([3, 9, 2])!)
+print(pickBest(["b", "z", "a"])!)
+
+func bodyOnly<T>(_ v: T) -> Int {
+    func go() -> Int { let x: [T] = [v, v]; return x.count }
+    return go() + go()
+}
+print(bodyOnly("a"))
+struct Bag<T> {
+    var items: [T]
+    func count() -> Int {
+        func empty() -> [T] { [] }
+        func size() -> Int { let e: [T] = empty(); return items.count + e.count }
+        return size()
+    }
+}
+print(Bag(items: [1, 2, 3]).count())

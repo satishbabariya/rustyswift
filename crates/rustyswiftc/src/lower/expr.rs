@@ -2655,6 +2655,13 @@ impl<'a> Lcx<'a> {
 
     fn ident_expr(&mut self, id: &Ident, gargs: &[Type], sp: rustc_span::Span) -> PExpr {
         if gargs.is_empty()
+            && let Some(names) = self.fns.iter().rev().find_map(|f| f.nested_outer_generics.get(&id.name)).cloned()
+            && self.fns.last().is_none_or(|f| !f.vars.contains_key(&id.name))
+        {
+            let gargs: Vec<Type> = names.iter().map(|n| crate::index::named_type(n)).collect();
+            return self.ident_expr(id, &gargs, sp);
+        }
+        if gargs.is_empty()
             && let Some(v) = self.async_let_use(id, sp)
         {
             return v;
@@ -4430,6 +4437,15 @@ impl<'a> Lcx<'a> {
     // ───────────────────────────────────────────── calls
 
     fn call(&mut self, callee: &Expr, args: &[Arg], expected: Option<&Type>, sp: rustc_span::Span) -> PExpr {
+        if let ExprKind::Ident(id, g) = &callee.kind
+            && g.is_empty()
+            && let Some(names) = self.fns.iter().rev().find_map(|f| f.nested_outer_generics.get(&id.name)).cloned()
+            && self.fns.last().is_none_or(|f| !f.vars.contains_key(&id.name))
+        {
+            let gargs: Vec<Type> = names.iter().map(|n| crate::index::named_type(n)).collect();
+            let callee = Expr { kind: ExprKind::Ident(id.clone(), gargs), ..callee.clone() };
+            return self.call(&callee, args, expected, sp);
+        }
         if let Some(v) = self.call_hooks(callee, args, expected, sp) {
             return v;
         }
