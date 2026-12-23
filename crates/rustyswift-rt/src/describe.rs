@@ -104,6 +104,17 @@ impl TypeName {
             self.out.push_str(path.rsplit('.').next().unwrap_or(path));
         }
     }
+    /// A type of a library module (`"Kit"`, `"Priority"` or `"Parser.Token"`): its last name,
+    /// or `Kit.Priority` when qualified.
+    pub fn in_module(&mut self, module: &str, path: &str) {
+        if self.qualified {
+            self.out.push_str(module);
+            self.out.push('.');
+            self.out.push_str(path);
+        } else {
+            self.out.push_str(path.rsplit('.').next().unwrap_or(path));
+        }
+    }
     /// A standard library type's base name (`"Int"`): `Swift.Int` when qualified.
     pub fn std(&mut self, name: &str) {
         if self.qualified {

@@ -725,7 +725,7 @@ impl Lcx<'_> {
                     for m in members {
                         if let ItemKind::Var(v) = &m.kind
                             && m.mods.is_static
-                            && !v.is_let
+                            && (!v.is_let || self.static_let_object(v))
                             && v.getter.is_none()
                             && m.vis == Visibility::Public
                             && let Some(id) = simple_binding(&v.pattern)

@@ -1,0 +1,25 @@
+[high] fire true
+[low] memo false
+[medium] door false
+top: fire
+Stack(5) 25
+pop 25
+pop 16
+pop 9
+1 false
+["got a", "got b"]
+["ping:a", "ping:b", "other:c"]
+1.2.0 1 2
+[0, 1, 2] [Events.Priority.high, Events.Priority.medium, Events.Priority.low]
+["fire", "door", "memo"]
+Point(x: 4, y: 6) [Events.Point(x: 4, y: 6)] Point(x: 0, y: 0)
+[12, 15] 27
+rect(Events.Point(x: 0, y: 0), Events.Point(x: 3, y: 5))
+a=10,b=2 ["a", "b"]
+a=10
+Point(x: 3, y: 4)
+Rex says woof
+Tom says meow
+Generic says ...
+2 true
+true

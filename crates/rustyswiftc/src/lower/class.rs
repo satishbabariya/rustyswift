@@ -2263,7 +2263,7 @@ impl<'a> Lcx<'a> {
                 self.member_into(&m, &mut a, FnKind::Method, false);
             }
             self.settable_witnesses(pname, &mut a);
-            self.push_inferred_assoc_types(pname, &all_members, &mut a);
+            self.push_inferred_assoc_types(&name.name, pname, &all_members, &mut a);
             let psp = self.sp(pty.span);
             let TypeKind::Path(segs) = &pty.kind else { continue };
             let path = self.type_path(segs, psp);

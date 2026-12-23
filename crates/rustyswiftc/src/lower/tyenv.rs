@@ -192,6 +192,21 @@ pub(super) fn mentions(t: &Type, names: &[String]) -> bool {
     }
 }
 
+/// Does `t` name any of `names`, looking into existentials (`any P<T>`) rather than assuming
+/// they might: an opaque `some P` or an unknown type still might.
+pub(super) fn names_any(t: &Type, names: &[String]) -> bool {
+    match &t.kind {
+        TypeKind::Path(segs) => segs.iter().any(|s| names.contains(&s.name.name) || s.generic_args.iter().any(|a| names_any(a, names))),
+        TypeKind::Array(e) | TypeKind::Optional(e) => names_any(e, names),
+        TypeKind::Dictionary(k, v) => names_any(k, names) || names_any(v, names),
+        TypeKind::Tuple(ts, _) => ts.iter().any(|t| names_any(t, names)),
+        TypeKind::Function { params, ret, .. } => params.iter().any(|t| names_any(t, names)) || names_any(ret, names),
+        TypeKind::Any(ps) | TypeKind::Composition(ps) => ps.iter().any(|t| names_any(t, names)),
+        TypeKind::Some(_) | TypeKind::Infer => true,
+        _ => false,
+    }
+}
+
 fn single_name(t: &Type) -> Option<(&str, &[Type])> {
     match &t.kind {
         TypeKind::Path(segs) if segs.len() == 1 => Some((segs[0].name.name.as_str(), &segs[0].generic_args)),
@@ -1505,7 +1520,7 @@ impl<'a> Lcx<'a> {
             let pt = self.norm_ty(&subst(&p.ty, &owner_map, Some(owner)));
             let at = match (&args[i].value.kind, &pt.kind) {
                 (ExprKind::Closure(c), TypeKind::Function { params, effects, ret: _ }) => {
-                    if params.iter().any(|t| mentions(t, &f.generics)) {
+                    if params.iter().any(|t| names_any(t, &f.generics)) {
                         continue;
                     }
                     let Some(rt) = self.closure_result_type(c, params) else { continue };
@@ -1521,7 +1536,7 @@ impl<'a> Lcx<'a> {
             for g in &f.generics {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
-                    && !mentions(&t, &f.generics)
+                    && !names_any(&t, &f.generics)
                 {
                     map.insert(g.clone(), t);
                 }
@@ -1555,7 +1570,7 @@ impl<'a> Lcx<'a> {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
                     // (an `any P` opened for `T`, SE-0352: the result's `T` is `any P` again)
-                    && (!mentions(&t, &f.generics) || matches!(&t.kind, TypeKind::Any(ps) if ps.iter().all(|q| !mentions(q, &f.generics))))
+                    && !names_any(&t, &f.generics)
                 {
                     map.insert(g.clone(), t);
                 }
@@ -1572,7 +1587,7 @@ impl<'a> Lcx<'a> {
             let mut cps = vec![];
             for (k, fp) in fps.iter().enumerate() {
                 let declared = c.params.as_ref().and_then(|ps| ps.get(k)).and_then(|cp| cp.ty.as_ref()).map(|t| self.norm_ty(t));
-                let t = declared.or_else(|| Some(subst(fp, &map, None)).filter(|t| !mentions(t, &f.generics)));
+                let t = declared.or_else(|| Some(subst(fp, &map, None)).filter(|t| !names_any(t, &f.generics)));
                 let Some(t) = t else { break };
                 cps.push(t);
             }
@@ -1584,7 +1599,7 @@ impl<'a> Lcx<'a> {
             for g in &f.generics {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
-                    && !mentions(&t, &f.generics)
+                    && !names_any(&t, &f.generics)
                     && !matches!(t.kind, TypeKind::Infer)
                 {
                     map.insert(g.clone(), t);

@@ -6334,7 +6334,7 @@ impl<'a> Lcx<'a> {
                             }
                             let t = super::tyenv::subst(&self.norm_cow(&p.ty), &full, None);
                             let open = match &t.kind {
-                                TypeKind::Function { params, .. } => params.iter().any(|t| super::tyenv::mentions(t, &f.generics)),
+                                TypeKind::Function { params, .. } => params.iter().any(|t| super::tyenv::names_any(t, &f.generics)),
                                 _ => true,
                             };
                             if open {
@@ -10805,7 +10805,9 @@ impl<'a> Lcx<'a> {
             for g in &f.generics {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(pt, at, g)
-                    && !super::tyenv::mentions(&t, &f.generics)
+                    // (an existential argument binds too: `maxBy(events) { $0.priority }` with
+                    // `events: [any Event]` types the closure's `$0`)
+                    && !super::tyenv::names_any(&t, &f.generics)
                     && !matches!(t.kind, TypeKind::Infer)
                 {
                     map.insert(g.clone(), t);

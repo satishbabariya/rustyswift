@@ -1502,7 +1502,7 @@ impl<'a> Lcx<'a> {
                 self.member_into(&m, &mut assoc, FnKind::Method, false);
             }
             // an associated type without a `typealias` is inferred from the witnesses (#54)
-            self.push_inferred_assoc_types(pname, &all_members, &mut assoc);
+            self.push_inferred_assoc_types(&name.name, pname, &all_members, &mut assoc);
             let psp = self.sp(pty.span);
             let path = match &pty.kind {
                 TypeKind::Path(segs) => self.type_path(segs, psp),
@@ -1767,7 +1767,7 @@ impl<'a> Lcx<'a> {
 
     /// The associated types of `pname`: a member `typealias`, else inferred from the witnesses
     /// (#54): `type ID = String;` for `let id: String`.
-    pub(super) fn push_inferred_assoc_types(&mut self, pname: &str, all_members: &[&Item], assoc: &mut ThinVec<Box<r::AssocItem>>) {
+    pub(super) fn push_inferred_assoc_types(&mut self, tname: &str, pname: &str, all_members: &[&Item], assoc: &mut ThinVec<Box<r::AssocItem>>) {
         // `typealias Element = Int` inside the type satisfies an associatedtype
         if let Some(pinfo) = self.protocol_info(pname) {
             for m in all_members {
@@ -1797,8 +1797,11 @@ impl<'a> Lcx<'a> {
             let aliased: HashSet<String> = all_members.iter().filter_map(|m| if let ItemKind::TypeAlias(t) = &m.kind { Some(t.name.name.clone()) } else { None }).collect();
             let mut assocs: Vec<&String> = pinfo.assoc_types.iter().filter(|a| !aliased.contains(*a)).collect();
             assocs.sort();
+            // (or from a refining protocol's requirement the type also conforms to:
+            // `protocol Child: Parent { subscript(i: Int) -> Element { get } }`)
+            let refining: Vec<String> = self.ix.owners_for(tname).into_iter().filter(|q| q != pname && q != tname && self.ix.owners_for(q).iter().any(|o| o == pname)).collect();
             for a in assocs {
-                if let Some(t) = self.infer_assoc_type(pname, a, all_members) {
+                if let Some(t) = self.infer_assoc_type(pname, a, all_members).or_else(|| refining.iter().find_map(|q| self.infer_assoc_type(q, a, all_members))) {
                     let tsp = self.sp(t.span);
                     let ty = self.ty(&t, TyPos::Other);
                     let item = self.rb.assoc(
@@ -2104,6 +2107,27 @@ impl<'a> Lcx<'a> {
                     let owner = self.self_type_name().unwrap_or_default();
                     // a `static var` is a global cell (#241), declared with the module's globals
                     if (!v.is_let || self.static_let_object(v)) && self.static_cell(&owner, &id.name).is_some() {
+                        // a shared `static let` (`static let bus = Pool()`) also has a getter
+                        // reading its cell, for a protocol's `static var bus: Pool { get }`
+                        if v.is_let
+                            && let Some(ty) = v.ty.clone().or_else(|| v.init.as_ref().and_then(|e| self.type_of(e)))
+                        {
+                            let span = id.span;
+                            let read = Expr { kind: ExprKind::Member(Box::new(Expr { kind: ExprKind::SelfType, span }), id.clone()), span };
+                            let f = FuncDecl {
+                                name: id.clone(),
+                                generics: Generics::default(),
+                                params: vec![],
+                                effects: Effects::default(),
+                                ret: Some(ty),
+                                body: Some(Block { stmts: vec![Stmt { kind: StmtKind::Return(Some(read)), span }], span }),
+                            };
+                            let mut si = m.clone();
+                            si.mods = Modifiers { is_static: true, ..Default::default() };
+                            if let Some(func) = self.func(&si, &f, kind) {
+                                out.push(self.rb.assoc(r::AssocItemKind::Fn(func), public && kind != FnKind::TraitItem, sp));
+                            }
+                        }
                         return;
                     }
                     if self.ix.lazy_statics.contains(&(owner, id.name.clone())) {
@@ -3248,9 +3272,25 @@ impl<'a> Lcx<'a> {
                     }
                     forwardable = false;
                     class_forwardable = false;
+                    // (the protocol's associated types as `<Self as P>::Value`: a supertrait bound
+                    // that names `Self::Value` asks rustc for the supertraits it is computing, and
+                    // `SubscriptGet` has a `Value` of its own)
                     let tys: ThinVec<Box<r::Ty>> = s.params.iter().map(|p| self.ty(&p.ty, TyPos::Other)).collect();
                     let idx = if tys.len() == 1 { tys[0].clone() } else { self.rb.ty_tuple(tys, msp) };
-                    let ret = self.ty(&s.ret, TyPos::Other);
+                    let mut idx = idx;
+                    let mut ret = self.ty(&s.ret, TyPos::Other);
+                    // (each by the protocol declaring it: an inherited one is `<Self as Parent>::Element`)
+                    let mut declaring: Vec<(String, String)> = vec![];
+                    for o in self.ix.owners_for(&p.name.name) {
+                        for a in self.ix.protocols.get(&o).map(|i| i.assoc_types.iter().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+                            if !declaring.iter().any(|(n, _)| *n == a) {
+                                declaring.push((a, o.clone()));
+                            }
+                        }
+                    }
+                    let mut qualify = SelfAssocQualifier { declaring, span: msp, rb: &self.rb };
+                    r::mut_visit::MutVisitor::visit_ty(&mut qualify, &mut idx);
+                    r::mut_visit::MutVisitor::visit_ty(&mut qualify, &mut ret);
                     let mut get = self.rb.global_path(&["rustyswift_rt", "SubscriptGet"], msp);
                     let last = get.segments.len() - 1;
                     let value = r::AngleBracketedArg::Constraint(r::AssocItemConstraint {
@@ -3536,7 +3576,8 @@ impl<'a> Lcx<'a> {
             }
         }
         // `any P` (`Box<dyn P>`) is subscripted through its object (#206)
-        let has_assoc = self.ix.protocols.get(&p.name.name).is_some_and(|i| !i.assoc_types.is_empty());
+        // (an inherited associated type counts: `protocol Child: Parent` has no `dyn Child`)
+        let has_assoc = self.ix.owners_for(&p.name.name).iter().any(|o| self.ix.protocols.get(o).is_some_and(|i| !i.assoc_types.is_empty()));
         if !class_proto && !has_assoc {
             for (idx, ret, settable, msp) in existential_subs {
                 let dynp = self.rb.ty_dyn(thin_vec![self.rb.trait_bound(self.rb.path(&[&p.name.name], msp), false)], msp);
@@ -4520,6 +4561,30 @@ impl<'a> Lcx<'a> {
             }
         }
         None
+    }
+}
+
+/// Rewrites `Self::X` to `<Self as P>::X`, `P` the protocol declaring `X`.
+struct SelfAssocQualifier<'a> {
+    /// associated type → the protocol declaring it
+    declaring: Vec<(String, String)>,
+    span: rustc_span::Span,
+    rb: &'a crate::rb::Rb,
+}
+
+impl r::mut_visit::MutVisitor for SelfAssocQualifier<'_> {
+    fn visit_ty(&mut self, t: &mut r::Ty) {
+        if let r::TyKind::Path(None, p) = &t.kind
+            && p.segments.len() == 2
+            && p.segments[0].ident.name.as_str() == "Self"
+            && p.segments[1].args.is_none()
+            && let Some((assoc, proto)) = self.declaring.iter().find(|(n, _)| p.segments[1].ident.name.as_str() == n)
+        {
+            let sp = t.span;
+            *t = *self.rb.ty_qpath(self.rb.ty_name("Self", sp), self.rb.path(&[proto], self.span), assoc, sp);
+            return;
+        }
+        r::mut_visit::walk_ty(self, t);
     }
 }
 
