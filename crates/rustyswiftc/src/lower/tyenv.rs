@@ -1570,7 +1570,7 @@ impl<'a> Lcx<'a> {
                 if !map.contains_key(g)
                     && let Some(t) = super::item::bind_assoc(&pt, &at, g)
                     // (an `any P` opened for `T`, SE-0352: the result's `T` is `any P` again)
-                    && (!mentions(&t, &f.generics) || matches!(&t.kind, TypeKind::Any(ps) if ps.iter().all(|q| !mentions(q, &f.generics))))
+                    && !names_any(&t, &f.generics)
                 {
                     map.insert(g.clone(), t);
                 }
