@@ -6439,7 +6439,19 @@ impl<'a> Lcx<'a> {
                         ArgMap::Variadic(idx) => {
                             // `sum(1, 2, 3)` → `sum(Vec::from([1, 2, 3]))`
                             let elem = match &p.ty.kind {
-                                TypeKind::Array(e) if !type_is_generic(e, self) => Some((**e).clone()),
+                                TypeKind::Array(e) if !type_is_generic(e, self) => {
+                                    // (the callee's type parameters inside it, `((T) -> T)...`, are
+                                    // the ones bound at the call, or left for rustc to infer)
+                                    if !f.generics.is_empty() && super::tyenv::mentions(e, &f.generics) {
+                                        let mut full = gmap.clone();
+                                        for g in &f.generics {
+                                            full.entry(g.clone()).or_insert(super::tyenv::infer_ty());
+                                        }
+                                        Some(super::tyenv::subst(e, &full, None))
+                                    } else {
+                                        Some((**e).clone())
+                                    }
+                                }
                                 _ => None,
                             };
                             let asp = idx.first().map_or(self.sp(p.span), |&i| self.sp(args[i].span.to(args[*idx.last().unwrap()].span)));
@@ -6897,7 +6909,9 @@ impl<'a> Lcx<'a> {
                     // (or of a protocol's associated type, in its default members: `parent.map { "\($0)" }`)
                     TypeKind::Optional(e)
                         if matches!(base, "map" | "flatMap")
-                            && matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && (self.is_generic_name(&segs[0].name.name) || self.self_assoc_names().contains(&segs[0].name.name))) =>
+                            && (matches!(&e.kind, TypeKind::Path(segs) if segs.len() == 1 && (self.is_generic_name(&segs[0].name.name) || self.self_assoc_names().contains(&segs[0].name.name)))
+                                // or an existential: `xs.max { … }.map { $0.name }`
+                                || matches!(&e.kind, TypeKind::Any(_))) =>
                     {
                         Some(*e)
                     }
@@ -6921,7 +6935,9 @@ impl<'a> Lcx<'a> {
                     // metatypes of a class hierarchy: `types.map { $0.init() }` (#553)
                     || self.metatype_class(e).is_some()
                     // `Any`s: `bag.filter { $0 is Int }`
-                    || self.is_any_value_type(e))
+                    || self.is_any_value_type(e)
+                    // existentials: `best.map { $0.name }` with `best: (any Animal)?`
+                    || matches!(e.kind, TypeKind::Any(_)))
                     && self.class_of_type(e).is_none()
             });
             // `Dictionary(grouping: accounts, by: { $0.owner })`: the key closure takes an element
