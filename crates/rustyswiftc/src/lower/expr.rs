@@ -4834,6 +4834,19 @@ impl<'a> Lcx<'a> {
         if info.is_none() {
             self.label_mismatch(&id.name, args, &Callee::Free, sp);
         }
+        // a nested function (not in the index): its collection-literal arguments take its
+        // parameters' types (a `Set` or a `Dictionary` from a literal)
+        if info.is_none()
+            && lowered.len() == args.len()
+            && let Some(ps) = self.fns.iter().rev().find_map(|f| f.local_fn_params.get(&id.name)).cloned()
+            && ps.len() == args.len()
+        {
+            for ((v, a), t) in lowered.iter_mut().zip(args).zip(&ps) {
+                if matches!(a.value.kind, ExprKind::Array(..) | ExprKind::Dictionary(..)) {
+                    *v = self.expr_with(&a.value, Some(t));
+                }
+            }
+        }
         // `zip(object, xs)` with a class's object that is a sequence (#359)
         // (the standard library's; a call with a `borrow` argument had its arguments
         // lowered for the core's declared parameters, which wrap them)

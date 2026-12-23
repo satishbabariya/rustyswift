@@ -108,6 +108,9 @@ pub struct FnCtx {
     pub named_params: bool,
     /// nested functions declared in this body: name → return type (`func kind(_:) -> Kind?`)
     pub local_fn_rets: HashMap<String, Type>,
+    /// the parameter types of nested functions (their type parameters `_`), for their
+    /// collection-literal arguments (`size([1, 2])` for a `Set<Int>` parameter)
+    pub local_fn_params: HashMap<String, Vec<Type>>,
     /// nested `async` functions declared in this body (a call is awaited)
     pub local_async_fns: HashSet<String>,
     /// nested functions declared in this body: name → the outer values they use, each with
