@@ -4841,7 +4841,9 @@ impl<'a> Lcx<'a> {
         {
             for (i, (a, t)) in args.iter().zip(&ps).enumerate() {
                 let set = matches!(&t.kind, TypeKind::Path(s) if s.len() == 1 && s[0].name.name == "Set");
-                let literal = match a.value.kind {
+                // (a plain collection parameter: not `borrowing`, `inout` or optional)
+                let collection = set || matches!(t.kind, TypeKind::Array(_) | TypeKind::Dictionary(..));
+                let literal = collection && match a.value.kind {
                     ExprKind::Array(..) => true,
                     ExprKind::Dictionary(..) => !set,
                     _ => false,
