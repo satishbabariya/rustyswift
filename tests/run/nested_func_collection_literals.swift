@@ -18,3 +18,16 @@ func dedupe(_ xs: [Int]) -> Int {
     return count([1, 1, 2], [3: 1]) + xs.count
 }
 print(dedupe([5]))
+func outer() -> Int {
+    func count<T>(_ xs: [T]) -> Int { xs.count }
+    return count([1, 2.5])
+}
+func scoped() -> Int {
+    func count(_ xs: [Int]) -> Int { xs.count }
+    do {
+        func count(_ xs: Set<Int>) -> Int { xs.count }
+        print(count([1, 1, 2]))
+    }
+    return count([1, 2, 2])
+}
+print(outer(), scoped())
